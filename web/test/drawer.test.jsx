@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { FolderIcon, CommandIcon } from '../src/components/icons.jsx';
 import { createRoot } from 'react-dom/client';
 
-vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn() }));
+vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn(), renameProject: vi.fn(), archiveProject: vi.fn(), getProject: vi.fn() }));
 vi.mock('../src/components/DirPicker.jsx', () => ({ default: ({open, onPick, busy, hint}) => open ? <div role="dialog"><span>{hint}</span><button disabled={busy} onClick={() => onPick('/repo/demo/')}>Pick demo</button></div> : null }));
 vi.mock('../src/api.js', () => ({
   getSessions: vi.fn(async () => [
@@ -19,9 +19,10 @@ vi.mock('../src/api.js', () => ({
   getPanes: vi.fn(async () => []),
 }));
 
-import { listProjects, createProject } from '../src/projectTask/api.js';
+import { listProjects, createProject, renameProject, archiveProject, getProject } from '../src/projectTask/api.js';
 import Drawer from '../src/components/Drawer.jsx';
 import { createTerminalTouchController } from '../src/terminalTouchController.js';
+import { useBackButton } from '../src/hooks/useBackButton.js';
 import { usePageScrollLock } from '../src/hooks/usePageScrollLock.js';
 import { getPanes, getSessions, getSessionTopology } from '../src/api.js';
 
@@ -34,7 +35,8 @@ beforeEach(() => {
   root = createRoot(container);
   localStorage.removeItem('handmux.drawer.expanded-sessions');
   localStorage.removeItem('handmux.drawer.expanded-projects');
-  listProjects.mockReset().mockResolvedValue([]); createProject.mockReset();
+  listProjects.mockReset().mockResolvedValue([]); createProject.mockReset(); renameProject.mockReset(); archiveProject.mockReset(); getProject.mockReset();
+  localStorage.removeItem('handmux.drawer.project-order');
   getSessions.mockReset();
   getSessions.mockResolvedValue([
     { id: '$1', name: 'main' },
@@ -709,7 +711,7 @@ describe('Drawer projects', () => {
   await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
   await pickAndSubmit();
   await act(async()=>resolve([{...project,id:'old',name:'Existing'}]));
-  expect([...container.querySelectorAll('.session-section-label')].map(row=>row.textContent)).toEqual(['Existing','demo']);
+  expect([...container.querySelectorAll('.session-section-label')].map(row=>row.textContent)).toEqual(['demo','Existing']);
   expect(container.querySelector('.session-window-list .drawer-empty')).toBeNull();
   const empty = container.querySelector('.session-window-list .session-window-row');
   expect(empty).not.toBeNull(); expect(empty.getAttribute('role')).toBeNull(); expect(empty.hasAttribute('tabindex')).toBe(false);
@@ -743,3 +745,115 @@ async function pickAndSubmit() {
   if (pick) await act(async()=>pick.click());
   await act(async()=>container.querySelector('.bind-confirm').click());
 }
+
+const secondProject={...project,id:'p2',name:'Other',rootPath:'/repo/other'};
+const projectNames=()=>[...container.querySelectorAll('[data-project-id] .session-section-label')].map(row=>row.textContent);
+async function projectMenu(id='p1') { await act(async()=>container.querySelector(`[data-project-id="${id}"] .session-section-menu`).click()); }
+const actionButton=(text)=>[...container.querySelectorAll('.sheet-action')].find(button=>button.textContent===text);
+async function clickAction(text) { await act(async()=>actionButton(text).click()); }
+async function renameTo(name) {
+ await clickAction('重命名');fireEvent.change(container.querySelector('.bind-input'),{target:{value:name}});
+ await act(async()=>container.querySelector('.bind-confirm').click());
+}
+describe('project row menu',()=>{
+ it('uses the same overflow button without expanding and persists paired ordering across reload',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  const header=container.querySelector('[data-project-id="p1"] .session-section-header');const expanded=header.getAttribute('aria-expanded');
+  await projectMenu();expect(header.getAttribute('aria-expanded')).toBe(expanded);
+  expect(container.querySelector('.sheet-row')).not.toBeNull();expect(actionButton('前移').disabled).toBe(true);
+  await clickAction('后移');expect(projectNames()).toEqual(['Other','demo']);
+  await act(async()=>container.querySelector('.sheet-cancel').click());
+  await act(async()=>root.unmount());root=createRoot(container);listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  expect(projectNames()).toEqual(['Other','demo']);await projectMenu();expect(actionButton('后移').disabled).toBe(true);
+ });
+ it('falls back safely for corrupt or unavailable local order and omits a move pair for one project',async()=>{
+  localStorage.setItem('handmux.drawer.project-order','{broken');
+  vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new Error('Storage unavailable');});
+  listProjects.mockResolvedValue([project]);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);await projectMenu();
+  expect(container.querySelector('.sheet-row')).toBeNull();await act(async()=>container.querySelector('.sheet-cancel').click());
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'session'});await render({rootView:'project'});
+  await projectMenu();await clickAction('后移');expect(projectNames()).toEqual(['Other','demo']);
+ });
+ it('guards repeated remove clicks while the server mutation is pending',async()=>{
+  listProjects.mockResolvedValue([project]);await render({rootView:'project'});let resolve;
+  archiveProject.mockImplementation(()=>new Promise(r=>{resolve=r;}));await projectMenu();await clickAction('移除');
+  const button=container.querySelector('.sheet-action.armed');await act(async()=>{button.click();button.click();});
+  expect(archiveProject).toHaveBeenCalledTimes(1);expect(projectNames()).toEqual(['demo']);
+  await act(async()=>resolve({...project,archivedAt:'now'}));expect(projectNames()).toEqual([]);
+ });
+ it('renames Chinese names and preserves ordering when stale GET finishes',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
+  await render({rootView:'session'});await render({rootView:'project'});
+  renameProject.mockResolvedValue({...project,name:'研发 项目',version:2});await projectMenu();await renameTo('研发 项目');
+  expect(renameProject).toHaveBeenCalledWith('p1','研发 项目',1);
+  await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['研发 项目','Other']);
+ });
+ it('retains rename draft on conflict and refreshes its version for explicit retry',async()=>{
+  listProjects.mockResolvedValue([project]);await render({rootView:'project'});
+  renameProject.mockRejectedValueOnce(Object.assign(new Error('Project changed; retry'),{code:'VERSION_CONFLICT'})).mockResolvedValue({...project,name:'我的 项目',version:3});
+  getProject.mockResolvedValue({...project,name:'Remote',version:2});await projectMenu();await renameTo('我的 项目');
+  expect(container.querySelector('.bind-input').value).toBe('我的 项目');expect(container.textContent).toContain('Project changed');
+  await act(async()=>container.querySelector('.bind-confirm').click());expect(renameProject).toHaveBeenLastCalledWith('p1','我的 项目',2);
+  expect(projectNames()).toEqual(['我的 项目']);
+ });
+ it('confirms logical removal and does not resurrect from an older list',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
+  archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('移除');
+  expect(archiveProject).not.toHaveBeenCalled();expect(container.textContent).toContain('不删除代码');
+  await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1);
+  await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
+  listProjects.mockResolvedValue([secondProject]);await render({rootView:'session'});await render({rootView:'project'});expect(projectNames()).toEqual(['Other']);
+ });
+ it('keeps a row after failed remove and allows retry, cancel never removes',async()=>{
+  listProjects.mockResolvedValue([project]);await render({rootView:'project'});await projectMenu();await clickAction('移除');
+  await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
+  archiveProject.mockRejectedValueOnce(new Error('Disk full; retry')).mockResolvedValue({...project,archivedAt:'now'});
+  await projectMenu();await clickAction('移除');await act(async()=>container.querySelector('.sheet-action.armed').click());
+  expect(projectNames()).toEqual(['demo']);expect(container.querySelector('[role="alert"]').textContent).toContain('Disk full');
+  await clickAction('移除');await act(async()=>container.querySelector('.sheet-action.armed').click());expect(projectNames()).toEqual([]);
+ });
+});
+
+function ParentHistoryDrawer(props) {
+ useBackButton(true,props.onParentClose);
+ return <><div data-testid="main-terminal">%1</div><Drawer {...props}/></>;
+}
+describe('project menu history and initial order',()=>{
+ it('retains stored missing ids while a create completes before the initial list',async()=>{
+  localStorage.setItem('handmux.drawer.project-order',JSON.stringify(['p2','p1']));
+  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
+  const created={...project,id:'p3',name:'New'};createProject.mockResolvedValue(created);
+  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());await pickAndSubmit();
+  await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other','demo','New']);
+  await act(async()=>root.unmount());root=createRoot(container);listProjects.mockResolvedValue([project,secondProject,created]);
+  await render({rootView:'project'});expect(projectNames()).toEqual(['Other','demo','New']);
+ });
+ it('registers one real Back/Escape layer across menu to rename and preserves Drawer/main',async()=>{
+  vi.spyOn(history,'back').mockImplementation(()=>{});const push=vi.spyOn(history,'pushState');const parentClose=vi.fn();
+  listProjects.mockResolvedValue([project]);await render({rootView:'project',onParentClose:parentClose},ParentHistoryDrawer);
+  const main=container.querySelector('[data-testid="main-terminal"]');const parentState=history.state;
+  await projectMenu();expect(push).toHaveBeenCalledTimes(2);
+  await act(async()=>{history.replaceState(parentState,'');window.dispatchEvent(new PopStateEvent('popstate'));});
+  expect(container.querySelector('[role="dialog"]')).toBeNull();expect(parentClose).not.toHaveBeenCalled();
+  await projectMenu();const count=push.mock.calls.length;await clickAction('重命名');expect(push).toHaveBeenCalledTimes(count);
+  const back=history.back;await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})));
+  expect(back).toHaveBeenCalled();
+  await act(async()=>{history.replaceState(parentState,'');window.dispatchEvent(new PopStateEvent('popstate'));});
+  expect(container.querySelector('[role="dialog"]')).toBeNull();expect(parentClose).not.toHaveBeenCalled();
+  expect(container.querySelector('[data-testid="main-terminal"]')).toBe(main);expect(container.querySelector('.drawer.open')).not.toBeNull();
+  await projectMenu();const before=vi.mocked(history.back).mock.calls.length;await act(async()=>container.querySelector('.sheet-cancel').click());
+  expect(history.back).toHaveBeenCalledTimes(before+1);expect(parentClose).not.toHaveBeenCalled();
+ });
+ it('restores busy rename Back without dismissing its parent or allowing duplicate submit',async()=>{
+  vi.spyOn(history,'back').mockImplementation(()=>{});const forward=vi.spyOn(history,'forward').mockImplementation(()=>{});const parentClose=vi.fn();
+  listProjects.mockResolvedValue([project]);await render({rootView:'project',onParentClose:parentClose},ParentHistoryDrawer);
+  let resolve;renameProject.mockImplementation(()=>new Promise(r=>{resolve=r;}));await projectMenu();await renameTo('Pending');
+  await act(async()=>window.dispatchEvent(new PopStateEvent('popstate')));expect(forward).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('.bind-input').value).toBe('Pending');expect(parentClose).not.toHaveBeenCalled();
+  await act(async()=>window.dispatchEvent(new PopStateEvent('popstate')));expect(forward).toHaveBeenCalledTimes(1);
+  await act(async()=>resolve({...project,name:'Pending',version:2}));expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(parentClose).not.toHaveBeenCalled();expect(container.querySelector('.drawer.open')).not.toBeNull();
+ });
+});

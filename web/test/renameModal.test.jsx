@@ -68,6 +68,11 @@ describe('RenameModal', () => {
     expect(container.querySelector('.bind-confirm').disabled).toBe(false);
   });
 
+  it('supports project validation without terminal ASCII restrictions',async()=>{
+    const onSubmit=vi.fn();await render({...base,onSubmit,validateName:name=>name.length>0&&name.length<=120,nameRule:'项目名最多120字'});
+    await typeInto(container.querySelector('.bind-input'),'字'.repeat(121));await fire(container.querySelector('.bind-confirm'),'click');expect(onSubmit).not.toHaveBeenCalled();
+    await typeInto(container.querySelector('.bind-input'),'研发 项目');await fire(container.querySelector('.bind-confirm'),'click');expect(onSubmit).toHaveBeenCalledWith('研发 项目');
+  });
   it('returns null when open=false', async () => {
     await render({ ...base, open: false });
     expect(container.querySelector('[role="dialog"]')).toBeNull();

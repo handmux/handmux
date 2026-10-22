@@ -1138,6 +1138,8 @@ export default {
   'project.add': 'Add Project',
   'project.archivedProjects': 'Archived Projects ({n})',
   'project.submit': 'Add',
+  'project.nameRule': 'Enter a name of up to 120 characters',
+  'project.removeConfirm': 'Remove project? Code will not be deleted',
   'project.name': 'Name',
   'project.directory': 'Directory',
   'project.description': 'Description',

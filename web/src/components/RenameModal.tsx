@@ -15,19 +15,23 @@ interface RenameModalProps {
   onClose: () => void;
   onSubmit: (name: string) => Promise<void> | void;
   inset?: number;
+  validateName?: (name: string) => boolean;
+  nameRule?: string;
+  lockWhileBusy?: boolean;
 }
 
 export default function RenameModal({
-  open, title, currentName = '', onClose, onSubmit, inset = 0,
+  open, title, currentName = '', onClose, onSubmit, inset = 0, validateName = name => NAME_RE.test(name), nameRule = t('rename.name_rule'), lockWhileBusy = false,
 }: RenameModalProps) {
   const [name, setName] = useState(currentName);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return undefined;
-    setName(currentName); setError(''); setBusy(false);
+    setName(currentName); setError(''); setBusy(false); busyRef.current = false;
     const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(focusTimer);
   }, [open, currentName]);
@@ -35,20 +39,21 @@ export default function RenameModal({
   if (!open) return null;
 
   const submit = async (): Promise<void> => {
-    if (busy) return;
+    if (busyRef.current) return;
     const n = name.trim();
-    if (!NAME_RE.test(n)) { setError(t('rename.name_rule')); return; }
-    setBusy(true); setError('');
+    if (!validateName(n)) { setError(nameRule); return; }
+    busyRef.current = true; setBusy(true); setError('');
     try { await onSubmit(n); }
     catch (error: unknown) {
       setError(error instanceof Error && error.message ? error.message : t('rename.failed'));
-      setBusy(false);
+      busyRef.current = false; setBusy(false);
     }
   };
 
+  const close = (): void => { if (!lockWhileBusy || !busyRef.current) onClose(); };
   return (
     <>
-      <div className="settings-backdrop" onClick={onClose} />
+      <div className="settings-backdrop" onClick={close} />
       <div
         className="settings-card"
         style={{ transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}
@@ -56,7 +61,7 @@ export default function RenameModal({
       >
         <div className="settings-head">
           <span className="settings-title">{title}</span>
-          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>✕</button>
+          <button className="settings-close" disabled={lockWhileBusy && busy} onClick={close} aria-label={t('common.close')}>✕</button>
         </div>
         <div className="settings-section">
           <div className="settings-label">{t('rename.new_name')}</div>
@@ -64,7 +69,7 @@ export default function RenameModal({
             ref={inputRef}
             className="bind-input"
             value={name}
-            placeholder={t('rename.name_rule')}
+            placeholder={nameRule}
             onChange={(event: ChangeEvent<HTMLInputElement>) => {
               setName(event.target.value); setError('');
             }}
@@ -74,7 +79,7 @@ export default function RenameModal({
           />
           {error && <div className="bind-error">{error}</div>}
           <div className="settings-btns bind-actions">
-            <button className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
+            <button className="fontbtn" disabled={lockWhileBusy && busy} onClick={close}>{t('common.cancel')}</button>
             <button className="fontbtn bind-confirm" onClick={() => void submit()} disabled={busy}>
               {busy ? t('rename.saving') : t('common.save')}
             </button>

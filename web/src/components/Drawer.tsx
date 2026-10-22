@@ -4,13 +4,14 @@
 // "未接管会话" section surfaces coding-agent sessions running outside tmux (orphans) — tap 接管 to resume
 // one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { listProjects, createProject } from '../projectTask/api.js';
+import { listProjects, createProject, renameProject, archiveProject, getProject } from '../projectTask/api.js';
 import type { Project } from '../projectTask/contracts.js';
 import AddProjectSheet from './AddProjectSheet.js';
 import type { ProjectDraft } from './AddProjectSheet.js';
 import type { ReactNode } from 'react';
 import type { SyntheticEvent } from 'react';
 import { t } from '../i18n';
+import { useBackButton } from '../hooks/useBackButton.js';
 import { claimTouchGesture } from '../touchGestureClaim.js';
 import { relTime, VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
@@ -20,6 +21,7 @@ import { getLastPane } from '../storage.js';
 import type { TmuxPane, TmuxSession, TmuxWindow } from '../api.js';
 import type { MouseEvent } from 'react';
 import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
+import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
@@ -117,7 +119,7 @@ function SectionHeader({name, expanded, current, icon, onToggle, children}: {
     </button>
     <button type="button" className={`session-section-toggle${expanded ? ' is-open' : ''}`} aria-expanded={expanded}
       aria-label={`${name} — ${t(expanded ? 'doc.tocCollapse' : 'doc.tocExpand')}`}><ChevronDownIcon /></button>
-    {children}
+    {children && <div className="session-window-actions">{children}</div>}
   </div>;
 }
 
@@ -195,6 +197,23 @@ export default function Drawer({
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
 }: DrawerProps) {
+  const [projectOrder, setProjectOrder] = useState<string[]>(() => {
+    try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.project-order') || '[]');
+      return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string'))] : [];
+    } catch { return []; }
+  });
+  const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<Project | null>(null);
+  const [projectActionError, setProjectActionError] = useState<string | null>(null);
+  const [projectActionBusy, setProjectActionBusy] = useState(false);
+  const projectActionBusyRef = useRef(false);
+  const restoringProjectHistory = useRef(false);
+  useBackButton(!!menuProjectId || !!renameTarget, () => {
+    if (restoringProjectHistory.current) { restoringProjectHistory.current = false; return; }
+    if (projectActionBusyRef.current) { restoringProjectHistory.current = true; window.history.forward(); return; }
+    setMenuProjectId(null); setRenameTarget(null); setProjectActionError(null);
+  });
+  const projectMutations = useRef(new Map<string, {revision: number; project: Project | null}>());
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsReady, setProjectsReady] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -212,6 +231,62 @@ export default function Drawer({
   useEffect(() => {
     try { localStorage.setItem('handmux.drawer.expanded-projects', JSON.stringify(expandedProjects)); } catch { /* storage unavailable */ }
   }, [expandedProjects]);
+  const projectById = new Map(projects.map(project => [project.id, project]));
+  const orderedProjects = [...projectOrder.flatMap(id => projectById.has(id) ? [projectById.get(id)!] : []),
+    ...projects.filter(project => !projectOrder.includes(project.id))];
+  useEffect(() => {
+    if (!projectsReady) return;
+    const ids = [...projectOrder, ...orderedProjects.map(project => project.id).filter(id => !projectOrder.includes(id))];
+    if (ids.join('\0') !== projectOrder.join('\0')) setProjectOrder(ids);
+    try { localStorage.setItem('handmux.drawer.project-order', JSON.stringify(ids)); } catch { /* local preference unavailable */ }
+  }, [projects, projectsReady, projectOrder]);
+  const recordProjectMutation = (id: string, project: Project | null): void => {
+    projectMutationRevision.current += 1;
+    projectMutations.current.set(id, {revision: projectMutationRevision.current, project});
+    if (!project) setProjectOrder(ids => ids.filter(projectId => projectId !== id));
+    setProjects(rows => project ? rows.some(row => row.id === id)
+      ? rows.map(row => row.id === id ? project : row) : [...rows, project] : rows.filter(row => row.id !== id));
+  };
+  const refreshConflict = async (project: Project, error: unknown): Promise<void> => {
+    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'VERSION_CONFLICT') return;
+    try {
+      const latest = await getProject(project.id);
+      recordProjectMutation(latest.id, latest.archivedAt ? null : latest);
+      setRenameTarget(target => target?.id === latest.id ? {...target, version: latest.version} : target);
+    } catch { /* retain the original actionable conflict and draft */ }
+  };
+  const saveProjectName = async (name: string): Promise<void> => {
+    if (!renameTarget || projectActionBusyRef.current) return;
+    const target = renameTarget;
+    projectActionBusyRef.current = true;
+    try {
+      const renamed = await renameProject(target.id, name, target.version);
+      recordProjectMutation(renamed.id, renamed);
+      setRenameTarget(current => current?.id === target.id ? null : current);
+    } catch (error) { await refreshConflict(target, error); throw error; }
+    finally { projectActionBusyRef.current = false; }
+  };
+  const removeProject = async (project: Project): Promise<void> => {
+    if (projectActionBusyRef.current) return;
+    projectActionBusyRef.current = true; setProjectActionBusy(true); setProjectActionError(null);
+    try {
+      await archiveProject(project.id, project.version);
+      recordProjectMutation(project.id, null);
+      setMenuProjectId(current => current === project.id ? null : current);
+    } catch (error) {
+      await refreshConflict(project, error);
+      setProjectActionError(error instanceof Error ? error.message : String(error));
+    } finally { projectActionBusyRef.current = false; setProjectActionBusy(false); }
+  };
+  const moveProject = (id: string, direction: 'up' | 'down'): void => {
+    const visible = orderedProjects.map(project => project.id);
+    const visibleIndex = visible.indexOf(id);
+    const neighbor = visible[visibleIndex + (direction === 'up' ? -1 : 1)];
+    if (visibleIndex < 0 || !neighbor) return;
+    const ids = [...projectOrder, ...visible.filter(projectId => !projectOrder.includes(projectId))];
+    const index = ids.indexOf(id); const target = ids.indexOf(neighbor);
+    [ids[index], ids[target]] = [ids[target]!, ids[index]!]; setProjectOrder(ids);
+  };
   useEffect(() => {
     if (!open || rootView !== 'project') return;
     let alive = true;
@@ -219,10 +294,13 @@ export default function Drawer({
     setProjectError(null);
     void listProjects().then(rows => {
       if (!alive) return;
-      // A create can finish before this list snapshot. Retain its returned row while
-      // still accepting existing projects from the outstanding snapshot.
-      setProjects(current => revision === projectMutationRevision.current ? rows
-        : [...rows, ...current.filter(project => !rows.some(row => row.id === project.id))]);
+      // Overlay only mutations newer than this snapshot; accept unrelated rows.
+      const merged = new Map(rows.map(project => [project.id, project]));
+      for (const [id, mutation] of projectMutations.current) {
+        if (mutation.revision <= revision) continue;
+        if (mutation.project) merged.set(id, mutation.project); else merged.delete(id);
+      }
+      setProjects([...merged.values()]);
       setProjectsReady(true);
     })
       .catch(error => { if (alive && revision === projectMutationRevision.current) setProjectError(error instanceof Error ? error.message : String(error)); });
@@ -233,10 +311,9 @@ export default function Drawer({
     creatingProjectRef.current = true;
     try {
       const project = await createProject(name, rootPath, {reuseExisting: true, description});
-      projectMutationRevision.current += 1;
+      recordProjectMutation(project.id, project);
       setProjectError(null);
       setRevealedProject(project.id);
-      setProjects(rows => rows.some(row => row.id === project.id) ? rows : [...rows, project]);
       setProjectsReady(true);
       setExpandedProjects(rows => ({...rows, [project.id]: true}));
       setAddingProject(false);
@@ -806,6 +883,8 @@ export default function Drawer({
       }
     }
   }
+  const menuProject = orderedProjects.find(project => project.id === menuProjectId);
+  const menuProjectIndex = menuProject ? orderedProjects.indexOf(menuProject) : -1;
   return (
     <>
       <div id="session-drawer" ref={drawerRef} className={`drawer ${open ? 'open' : ''}${swipeOffset !== null ? ' is-dragging' : ''}`} style={swipeOffset === null ? undefined : { transform: `translateX(calc(${open ? '0px' : '-100%'} + ${swipeOffset}px))` }} onContextMenu={(event) => event.preventDefault()}>
@@ -839,9 +918,12 @@ export default function Drawer({
               {projectError && <div className="workspace-load-error" role="alert"><span>{projectError}</span><button type="button" onClick={() => setProjectRetry(value => value + 1)}>{t('common.retry')}</button></div>}
               {projectsReady && projects.length === 0 && <div className="drawer-empty">{t('project.empty')}</div>}
               {projectsReady && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
-                {projects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
+                {orderedProjects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
                   <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
-                    onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))} />
+                    onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
+                    <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
+                      onClick={event => { event.stopPropagation(); setProjectActionError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
+                  </SectionHeader>
                   <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
                     <div className="session-window-list"><div className="session-window-row"><span className="session-window-label">{t('project.noEntries')}</span></div></div>
                   </div>
@@ -1082,6 +1164,21 @@ export default function Drawer({
         onClick={open ? onClose : undefined}
         aria-hidden="true"
       />
+      {renameTarget && <RenameModal key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
+        validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
+        onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
+      <ActionSheet key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
+        onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); setProjectActionError(null); } }}
+        actions={menuProject ? [
+          ...(orderedProjects.length > 1 ? [[
+            {key:'move-project-up',icon:<ArrowUpIcon />,label:t('app.moveLeft'),disabled:projectActionBusy || menuProjectIndex <= 0,onClick:()=>moveProject(menuProject.id,'up')},
+            {key:'move-project-down',icon:<span className="drawer-order-icon-down"><ArrowUpIcon /></span>,label:t('app.moveRight'),disabled:projectActionBusy || menuProjectIndex >= orderedProjects.length-1,onClick:()=>moveProject(menuProject.id,'down')},
+          ]] : []),
+          {key:'rename',icon:<PencilIcon />,label:t('common.rename'),disabled:projectActionBusy,onClick:()=>{setRenameTarget(menuProject);setMenuProjectId(null);}},
+          {key:'remove',icon:<XIcon />,label:t('home.remove'),danger:true,confirm:true,confirmLabel:t('project.removeConfirm'),disabled:projectActionBusy,onClick:()=>removeProject(menuProject)},
+        ] : []}>
+        {projectActionError && <div className="bind-error" role="alert">{projectActionError}</div>}
+      </ActionSheet>
       <ActionSheet
         open={!!menuSession}
         title={t('app.manageSession')}

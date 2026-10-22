@@ -1135,6 +1135,8 @@ export default {
   'project.add': '添加项目',
   'project.archivedProjects': '已归档项目（{n}）',
   'project.submit': '添加',
+  'project.nameRule': '名称不能为空，最多120字',
+  'project.removeConfirm': '确认移除？不删除代码',
   'project.name': '名称',
   'project.directory': '目录',
   'project.description': '描述',
