@@ -37,6 +37,7 @@ beforeEach(() => {
   localStorage.removeItem('handmux.drawer.expanded-projects');
   listProjects.mockReset().mockResolvedValue([]); createProject.mockReset(); renameProject.mockReset(); archiveProject.mockReset(); getProject.mockReset();
   localStorage.removeItem('handmux.drawer.project-order');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1','p2']));
   getSessions.mockReset();
   getSessions.mockResolvedValue([
     { id: '$1', name: 'main' },
@@ -689,6 +690,7 @@ describe('Drawer projects', () => {
  });
  it('opens a three-field form and directory choice alone never creates',async()=>{
   await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>container.querySelector('.bind-session-create').click());
   expect(container.querySelector('#project-name')).not.toBeNull();expect(container.querySelector('#project-description')).not.toBeNull();
   await act(async()=>container.querySelector('[aria-label="目录"]').click());
   await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click());
@@ -707,6 +709,7 @@ describe('Drawer projects', () => {
   expect(container.querySelector('.session-section-label').textContent).toBe('demo');
  });
  it('preserves both existing and newly created projects when the initial list arrives late', async()=>{
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1','old']));
   let resolve; listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;})); createProject.mockResolvedValue(project);
   await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
   await pickAndSubmit();
@@ -729,7 +732,7 @@ describe('Drawer projects', () => {
   await pick(); expect(container.querySelector('[role="dialog"]').textContent).toContain('Disk full');
   await pick(); expect(createProject).toHaveBeenLastCalledWith('demo','/repo/demo/',{reuseExisting:true,description:''});
   expect(container.querySelector('[role="dialog"]')).toBeNull();
-  await act(async()=>container.querySelector('.drawer-bind').click()); await act(async()=>pick());
+  await act(async()=>container.querySelector('.drawer-bind').click()); await pick();
   expect(container.querySelectorAll('.session-section')).toHaveLength(1);
   listProjects.mockRejectedValueOnce(new Error('Refresh failed'));
   await render({rootView:'session'}); await render({rootView:'project'});
@@ -739,6 +742,8 @@ describe('Drawer projects', () => {
 });
 
 async function pickAndSubmit() {
+  const newProject = container.querySelector('.bind-session-create');
+  if (newProject) await act(async()=>newProject.click());
   const choose = container.querySelector('[aria-label="目录"]');
   if (choose) await act(async()=>choose.click());
   const pick = [...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo');
@@ -767,19 +772,13 @@ describe('project row menu',()=>{
   expect(projectNames()).toEqual(['Other','demo']);await projectMenu();expect(actionButton('后移').disabled).toBe(true);
  });
  it('falls back safely for corrupt or unavailable local order and omits a move pair for one project',async()=>{
-  localStorage.setItem('handmux.drawer.project-order','{broken');
+  localStorage.setItem('handmux.drawer.bound-projects','{broken');
   vi.spyOn(Storage.prototype,'setItem').mockImplementation(()=>{throw new Error('Storage unavailable');});
-  listProjects.mockResolvedValue([project]);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);await projectMenu();
-  expect(container.querySelector('.sheet-row')).toBeNull();await act(async()=>container.querySelector('.sheet-cancel').click());
-  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'session'});await render({rootView:'project'});
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});expect(projectNames()).toEqual([]);
+  await act(async()=>container.querySelector('.drawer-bind').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
+  expect(projectNames()).toEqual(['demo']);await projectMenu();expect(container.querySelector('.sheet-row')).toBeNull();await act(async()=>container.querySelector('.sheet-cancel').click());
+  await act(async()=>container.querySelector('.drawer-bind').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
   await projectMenu();await clickAction('后移');expect(projectNames()).toEqual(['Other','demo']);
- });
- it('guards repeated remove clicks while the server mutation is pending',async()=>{
-  listProjects.mockResolvedValue([project]);await render({rootView:'project'});let resolve;
-  archiveProject.mockImplementation(()=>new Promise(r=>{resolve=r;}));await projectMenu();await clickAction('移除');
-  const button=container.querySelector('.sheet-action.armed');await act(async()=>{button.click();button.click();});
-  expect(archiveProject).toHaveBeenCalledTimes(1);expect(projectNames()).toEqual(['demo']);
-  await act(async()=>resolve({...project,archivedAt:'now'}));expect(projectNames()).toEqual([]);
  });
  it('renames Chinese names and preserves ordering when stale GET finishes',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
@@ -797,22 +796,12 @@ describe('project row menu',()=>{
   await act(async()=>container.querySelector('.bind-confirm').click());expect(renameProject).toHaveBeenLastCalledWith('p1','我的 项目',2);
   expect(projectNames()).toEqual(['我的 项目']);
  });
- it('confirms logical removal and does not resurrect from an older list',async()=>{
+ it('local unbind cannot be resurrected by an older catalog response',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
-  archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('移除');
-  expect(archiveProject).not.toHaveBeenCalled();expect(container.textContent).toContain('不删除代码');
-  await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1);
+  await projectMenu();await clickAction('从本机移除');expect(projectNames()).toEqual(['Other']);expect(archiveProject).not.toHaveBeenCalled();
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
-  listProjects.mockResolvedValue([secondProject]);await render({rootView:'session'});await render({rootView:'project'});expect(projectNames()).toEqual(['Other']);
- });
- it('keeps a row after failed remove and allows retry, cancel never removes',async()=>{
-  listProjects.mockResolvedValue([project]);await render({rootView:'project'});await projectMenu();await clickAction('移除');
-  await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
-  archiveProject.mockRejectedValueOnce(new Error('Disk full; retry')).mockResolvedValue({...project,archivedAt:'now'});
-  await projectMenu();await clickAction('移除');await act(async()=>container.querySelector('.sheet-action.armed').click());
-  expect(projectNames()).toEqual(['demo']);expect(container.querySelector('[role="alert"]').textContent).toContain('Disk full');
-  await clickAction('移除');await act(async()=>container.querySelector('.sheet-action.armed').click());expect(projectNames()).toEqual([]);
+  await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list').textContent).toContain('demo');
  });
 });
 
@@ -822,7 +811,7 @@ function ParentHistoryDrawer(props) {
 }
 describe('project menu history and initial order',()=>{
  it('retains stored missing ids while a create completes before the initial list',async()=>{
-  localStorage.setItem('handmux.drawer.project-order',JSON.stringify(['p2','p1']));
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p2','p1']));
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));
   const created={...project,id:'p3',name:'New'};createProject.mockResolvedValue(created);
   await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());await pickAndSubmit();
@@ -855,5 +844,40 @@ describe('project menu history and initial order',()=>{
   await act(async()=>window.dispatchEvent(new PopStateEvent('popstate')));expect(forward).toHaveBeenCalledTimes(1);
   await act(async()=>resolve({...project,name:'Pending',version:2}));expect(container.querySelector('[role="dialog"]')).toBeNull();
   expect(parentClose).not.toHaveBeenCalled();expect(container.querySelector('.drawer.open')).not.toBeNull();
+ });
+});
+
+describe('device project bindings',()=>{
+ it('starts empty on a new browser despite the shared catalog',async()=>{
+  localStorage.removeItem('handmux.drawer.bound-projects');listProjects.mockResolvedValue([project,secondProject]);
+  await render({rootView:'project'});expect(projectNames()).toEqual([]);
+ });
+ it('binds an available shared project without a server mutation and persists the stable id',async()=>{
+  localStorage.removeItem('handmux.drawer.bound-projects');listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>[...container.querySelectorAll('.bind-session-row')].find(button=>button.textContent.includes('demo')).click());
+  expect(projectNames()).toEqual(['demo']);expect(createProject).not.toHaveBeenCalled();expect(renameProject).not.toHaveBeenCalled();expect(archiveProject).not.toHaveBeenCalled();
+  await act(async()=>root.unmount());root=createRoot(container);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);
+  await act(async()=>container.querySelector('.drawer-bind').click());expect([...container.querySelectorAll('.bind-session-list .bind-session-row')].map(button=>button.textContent)).toEqual(['Other']);
+ });
+ it('unbinds only this device and offers the same catalog identity for rebind',async()=>{
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1']));listProjects.mockResolvedValue([project]);await render({rootView:'project'});
+  const otherDeviceStorage=JSON.stringify(['p1']);await projectMenu();await clickAction('从本机移除');expect(projectNames()).toEqual([]);
+  expect(archiveProject).not.toHaveBeenCalled();const thisDeviceStorage=localStorage.getItem('handmux.drawer.bound-projects');
+  await act(async()=>root.unmount());root=createRoot(container);localStorage.setItem('handmux.drawer.bound-projects',otherDeviceStorage);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);
+  await act(async()=>root.unmount());root=createRoot(container);localStorage.setItem('handmux.drawer.bound-projects',thisDeviceStorage);await render({rootView:'project'});expect(projectNames()).toEqual([]);
+  await act(async()=>container.querySelector('.drawer-bind').click());await act(async()=>container.querySelector('.bind-session-list .bind-session-row').click());
+  expect(projectNames()).toEqual(['demo']);expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects'))).toEqual(['p1']);expect(createProject).not.toHaveBeenCalled();
+ });
+});
+
+describe('shared catalog request ownership',()=>{
+ it('shows a retryable catalog error after creation succeeds before the initial GET fails',async()=>{
+  localStorage.removeItem('handmux.drawer.bound-projects');let reject;listProjects.mockImplementationOnce(()=>new Promise((_,r)=>{reject=r;}));createProject.mockResolvedValue(project);
+  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());await pickAndSubmit();
+  await act(async()=>reject(new Error('Catalog unavailable; retry')));expect(projectNames()).toEqual(['demo']);
+  await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-sheet [role="alert"]').textContent).toContain('Catalog unavailable');
+  expect(container.querySelector('.bind-session-empty')).toBeNull();listProjects.mockResolvedValue([project,secondProject]);
+  await act(async()=>container.querySelector('.bind-session-sheet [role="alert"] button').click());expect(container.querySelector('.bind-session-list').textContent).toContain('Other');
  });
 });
