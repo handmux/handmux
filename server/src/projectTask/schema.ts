@@ -12,6 +12,7 @@ export type TaskPriority = 'none' | 'high' | 'medium' | 'low';
 export interface Project {
   id: string;
   name: string;
+  description: string;
   rootPath: string;
   repositoryRoot: string | null;
   defaultAgent: ProjectAgent | null;

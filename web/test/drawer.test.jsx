@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
+import { fireEvent } from '@testing-library/react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FolderIcon, CommandIcon } from '../src/components/icons.jsx';
 import { createRoot } from 'react-dom/client';
 
 vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn() }));
@@ -124,6 +127,7 @@ describe('Drawer (bound sessions)', () => {
     await waitForSessions();
     const names = [...container.querySelectorAll('.session-section-title')].map((n) => n.textContent);
     expect(names).toEqual(['main', 'server']);
+    expect(container.querySelector('.session-section-icon').innerHTML).toBe(renderToStaticMarkup(<CommandIcon />));
   });
 
   it('requests topology only for expanded bound sessions', async () => {
@@ -675,10 +679,23 @@ describe('Drawer projects', () => {
   listProjects.mockResolvedValue([project]); await render({rootView:'project'});
   const header=container.querySelector('.session-section-header'); expect(header).not.toBeNull();
   expect(container.querySelector('.project-drawer')).toBeNull();
+  expect(header.querySelector('.session-section-icon').innerHTML).toBe(renderToStaticMarkup(<FolderIcon />));
   await act(async()=>header.click()); expect(header.getAttribute('aria-expanded')).toBe('false');
   await act(async()=>root.unmount()); root=createRoot(container); await render({rootView:'project'});
   expect(container.querySelector('.session-section-header').getAttribute('aria-expanded')).toBe('false');
   expect(container.querySelector('.session-section-new')).toBeNull();
+ });
+ it('opens a three-field form and directory choice alone never creates',async()=>{
+  await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());
+  expect(container.querySelector('#project-name')).not.toBeNull();expect(container.querySelector('#project-description')).not.toBeNull();
+  await act(async()=>container.querySelector('[aria-label="目录"]').click());
+  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click());
+  expect(createProject).not.toHaveBeenCalled();expect(container.querySelector('#project-name').value).toBe('demo');
+  fireEvent.change(container.querySelector('#project-name'),{target:{value:'Custom project'}});
+  fireEvent.change(container.querySelector('#project-description'),{target:{value:'Real description'}});
+  createProject.mockResolvedValue(project);
+  await act(async()=>container.querySelector('.bind-confirm').click());
+  expect(createProject).toHaveBeenCalledWith('Custom project','/repo/demo/',{reuseExisting:true,description:'Real description'});
  });
  it('shows the existing skeleton then a retryable error',async()=>{
   let reject; listProjects.mockImplementationOnce(()=>new Promise((_,r)=>{reject=r;}));
@@ -690,7 +707,7 @@ describe('Drawer projects', () => {
  it('preserves both existing and newly created projects when the initial list arrives late', async()=>{
   let resolve; listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;})); createProject.mockResolvedValue(project);
   await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
-  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click());
+  await pickAndSubmit();
   await act(async()=>resolve([{...project,id:'old',name:'Existing'}]));
   expect([...container.querySelectorAll('.session-section-label')].map(row=>row.textContent)).toEqual(['Existing','demo']);
   expect(container.querySelector('.session-window-list .drawer-empty')).toBeNull();
@@ -700,15 +717,15 @@ describe('Drawer projects', () => {
  it.each(['resolve', 'reject'])('keeps a created project when an older list %ss afterwards', async(outcome)=>{
   let resolve, reject; listProjects.mockImplementationOnce(()=>new Promise((r,j)=>{resolve=r; reject=j;})); createProject.mockResolvedValue(project);
   await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
-  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click());
+  await pickAndSubmit();
   await act(async()=>outcome === 'resolve' ? resolve([]) : reject(new Error('Old list error'))); expect(container.querySelector('.session-section-label')?.textContent).toBe('demo');
  });
  it('creates with basename, retries failures, and selects returned duplicate without extra rows',async()=>{
   createProject.mockRejectedValueOnce(new Error('Disk full')).mockResolvedValue(project);
   await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
-  const pick=()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click();
-  await act(async()=>pick()); expect(container.querySelector('[role="dialog"]').textContent).toContain('Disk full');
-  await act(async()=>pick()); expect(createProject).toHaveBeenLastCalledWith('demo','/repo/demo/',{reuseExisting:true});
+  const pick=()=>pickAndSubmit();
+  await pick(); expect(container.querySelector('[role="dialog"]').textContent).toContain('Disk full');
+  await pick(); expect(createProject).toHaveBeenLastCalledWith('demo','/repo/demo/',{reuseExisting:true,description:''});
   expect(container.querySelector('[role="dialog"]')).toBeNull();
   await act(async()=>container.querySelector('.drawer-bind').click()); await act(async()=>pick());
   expect(container.querySelectorAll('.session-section')).toHaveLength(1);
@@ -718,3 +735,11 @@ describe('Drawer projects', () => {
   expect(container.querySelector('.session-section-label').textContent).toBe('demo');
  });
 });
+
+async function pickAndSubmit() {
+  const choose = container.querySelector('[aria-label="目录"]');
+  if (choose) await act(async()=>choose.click());
+  const pick = [...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo');
+  if (pick) await act(async()=>pick.click());
+  await act(async()=>container.querySelector('.bind-confirm').click());
+}

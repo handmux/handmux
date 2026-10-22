@@ -12,6 +12,7 @@ export interface ProjectTaskStatus {
 export interface Project {
   id: string;
   name: string;
+  description: string;
   rootPath: string;
   repositoryRoot: string | null;
   defaultAgent: 'codex' | 'claude' | null;

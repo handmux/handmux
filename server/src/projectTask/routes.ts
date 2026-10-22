@@ -52,11 +52,12 @@ export function projectTaskRoutes({ runtime }: { runtime: ProjectTaskRuntime }):
   router.post('/projects', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = bodyRecord(req.body);
-      onlyFields(body, ['name', 'rootPath', 'reuseExisting']);
+      onlyFields(body, ['name', 'rootPath', 'description', 'reuseExisting']);
       const store = runtime.requireStore();
       let project;
       try { project = await store.createProject({
         name: body.name,
+        description: body.description,
         rootPath: body.rootPath,
       });
       } catch (error) {

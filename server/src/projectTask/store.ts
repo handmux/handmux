@@ -18,6 +18,7 @@ import type {
 interface ProjectRow extends Record<string, unknown> {
   id: string;
   name: string;
+  description: string;
   root_path: string;
   repository_root: string | null;
   default_agent: 'codex' | 'claude' | null;
@@ -69,7 +70,7 @@ export interface ProjectTaskStoreOptions {
 export interface ProjectTaskStore {
   listProjects(options?: { archived?: boolean }): Promise<Project[]>;
   getProject(id: string): Promise<Project>;
-  createProject(input: { name?: unknown; rootPath?: unknown }): Promise<Project>;
+  createProject(input: { name?: unknown; rootPath?: unknown; description?: unknown }): Promise<Project>;
   updateProject(id: string, input: { name?: unknown; expectedVersion?: unknown }): Promise<Project>;
   archiveProject(id: string, input: { expectedVersion?: unknown }): Promise<Project>;
   listTasks(options: { projectId?: unknown; bucket?: unknown }): Promise<Task[]>;
@@ -87,6 +88,7 @@ function projectFromRow(row: ProjectRow): Project {
   return {
     id: row.id,
     name: row.name,
+    description: row.description,
     rootPath: row.root_path,
     repositoryRoot: row.repository_root,
     defaultAgent: row.default_agent,
@@ -237,7 +239,7 @@ export function createProjectTaskStore(
   }: ProjectTaskStoreOptions = {},
 ): ProjectTaskStore {
   const selectProject = db.prepare(`
-    SELECT id, name, root_path, repository_root, default_agent, execution_mode,
+    SELECT id, name, description, root_path, repository_root, default_agent, execution_mode,
            version, archived_at, created_at, updated_at
     FROM projects WHERE id = ?
   `);
@@ -316,7 +318,7 @@ export function createProjectTaskStore(
   return {
     async listProjects({ archived = false } = {}): Promise<Project[]> {
       const rows = db.prepare(`
-        SELECT id, name, root_path, repository_root, default_agent, execution_mode,
+        SELECT id, name, description, root_path, repository_root, default_agent, execution_mode,
                version, archived_at, created_at, updated_at
         FROM projects
         WHERE ${archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL'}
@@ -331,6 +333,10 @@ export function createProjectTaskStore(
 
     async createProject(input): Promise<Project> {
       const name = requireTrimmedString(input.name, 'name', 120, 'PROJECT_VALIDATION');
+      if (input.description !== undefined && typeof input.description !== 'string') {
+        throw new ProjectTaskError('PROJECT_VALIDATION', 400, 'description must be a string');
+      }
+      const description = input.description ?? '';
       if (typeof input.rootPath !== 'string' || !input.rootPath) {
         throw new ProjectTaskError('PROJECT_VALIDATION', 400, 'rootPath must be an absolute directory');
       }
@@ -356,10 +362,10 @@ export function createProjectTaskStore(
       }
       db.prepare(`
         INSERT INTO projects (
-          id, name, root_path, repository_root, default_agent, execution_mode,
+          id, name, description, root_path, repository_root, default_agent, execution_mode,
           version, archived_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, NULL, 'project-root', 1, NULL, ?, ?)
-      `).run(id, name, rootPath, repositoryRoot, timestamp, timestamp);
+        ) VALUES (?, ?, ?, ?, ?, NULL, 'project-root', 1, NULL, ?, ?)
+      `).run(id, name, description, rootPath, repositoryRoot, timestamp, timestamp);
       notifyWrite();
       return requireProject(id);
     },

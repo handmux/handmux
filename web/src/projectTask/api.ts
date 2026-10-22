@@ -8,7 +8,7 @@ function record(value: unknown): Record<string, unknown> {
 
 function project(value: unknown): Project {
   const row = record(value);
-  if (typeof row.id !== 'string' || typeof row.name !== 'string' || typeof row.rootPath !== 'string'
+  if (typeof row.id !== 'string' || typeof row.name !== 'string' || typeof row.description !== 'string' || typeof row.rootPath !== 'string'
     || typeof row.version !== 'number' || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string') {
     throw new Error('Invalid Project response');
   }
@@ -43,7 +43,7 @@ export const getProject = async (id: string): Promise<Project> => (
   project(await requestJson(`/api/projects/${encodeURIComponent(id)}`))
 );
 
-export const createProject = async (name: string, rootPath: string, options?: { reuseExisting: boolean }): Promise<Project> => (
+export const createProject = async (name: string, rootPath: string, options?: { reuseExisting?: boolean; description?: string }): Promise<Project> => (
   project(await requestJson('/api/projects', json('POST', { name, rootPath, ...options })))
 );
 

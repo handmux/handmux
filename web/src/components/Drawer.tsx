@@ -6,7 +6,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listProjects, createProject } from '../projectTask/api.js';
 import type { Project } from '../projectTask/contracts.js';
-import DirPicker from './DirPicker.jsx';
+import AddProjectSheet from './AddProjectSheet.js';
+import type { ProjectDraft } from './AddProjectSheet.js';
 import type { ReactNode } from 'react';
 import type { SyntheticEvent } from 'react';
 import { t } from '../i18n';
@@ -21,7 +22,7 @@ import type { MouseEvent } from 'react';
 import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 import ActionSheet from './ActionSheet.jsx';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
+import { AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
 
 const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
@@ -199,11 +200,9 @@ export default function Drawer({
   const [projectError, setProjectError] = useState<string | null>(null);
   const [projectRetry, setProjectRetry] = useState(0);
   const [addingProject, setAddingProject] = useState(false);
-  const [creatingProject, setCreatingProject] = useState(false);
   const creatingProjectRef = useRef(false);
   const projectMutationRevision = useRef(0);
   const [revealedProject, setRevealedProject] = useState<string | null>(null);
-  const [creationError, setCreationError] = useState<string | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.expanded-projects') || '{}');
       return value && typeof value === 'object' && !Array.isArray(value)
@@ -229,12 +228,11 @@ export default function Drawer({
       .catch(error => { if (alive && revision === projectMutationRevision.current) setProjectError(error instanceof Error ? error.message : String(error)); });
     return () => { alive = false; };
   }, [open, rootView, projectRetry]);
-  const addProject = async (path: string): Promise<void> => {
+  const addProject = async ({name, rootPath, description}: ProjectDraft): Promise<void> => {
     if (creatingProjectRef.current) return;
-    creatingProjectRef.current = true; setCreatingProject(true); setCreationError(null);
+    creatingProjectRef.current = true;
     try {
-      const name = path.replace(/\/+$/, '').split('/').pop() || '/';
-      const project = await createProject(name, path, {reuseExisting: true});
+      const project = await createProject(name, rootPath, {reuseExisting: true, description});
       projectMutationRevision.current += 1;
       setProjectError(null);
       setRevealedProject(project.id);
@@ -242,8 +240,7 @@ export default function Drawer({
       setProjectsReady(true);
       setExpandedProjects(rows => ({...rows, [project.id]: true}));
       setAddingProject(false);
-    } catch (error) { setCreationError(error instanceof Error ? error.message : String(error)); }
-    finally { creatingProjectRef.current = false; setCreatingProject(false); }
+    } finally { creatingProjectRef.current = false; }
   };
   useLayoutEffect(() => {
     if (!revealedProject) return;
@@ -843,7 +840,7 @@ export default function Drawer({
               {projectsReady && projects.length === 0 && <div className="drawer-empty">{t('project.empty')}</div>}
               {projectsReady && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
                 {projects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
-                  <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<CommandIcon />}
+                  <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))} />
                   <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
                     <div className="session-window-list"><div className="session-window-row"><span className="session-window-label">{t('project.noEntries')}</span></div></div>
@@ -1023,14 +1020,14 @@ export default function Drawer({
         </div>
         </div>
         <div className="drawer-footer drawer-bind-footer">
-          <button type="button" className="drawer-bind" onClick={rootView === 'session' ? onBind : () => { setCreationError(null); setAddingProject(true); }}>
+          <button type="button" className="drawer-bind" onClick={rootView === 'session' ? onBind : () => setAddingProject(true)}>
             <PlusIcon />
             <span>{t(rootView === 'session' ? 'drawer.bind' : 'project.add')}</span>
             <ChevronRightIcon />
           </button>
         </div>
       </div>
-      <DirPicker open={addingProject} onPick={(path) => { void addProject(path); }} onClose={() => { if (!creatingProjectRef.current) setAddingProject(false); }} busy={creatingProject} hint={creationError} />
+      <AddProjectSheet open={addingProject} onSubmit={addProject} onClose={() => { if (!creatingProjectRef.current) setAddingProject(false); }} />
       {paneMenuWindow && paneMenuPosition && paneMenuSessionName && <OverlayPortal>
         <div
           ref={paneMenuRef}

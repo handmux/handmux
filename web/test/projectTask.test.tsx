@@ -44,6 +44,7 @@ import ProjectRoot from '../src/projectTask/ProjectRoot.js';
 import type { Project, Task, TaskDraftInput } from '../src/projectTask/contracts.js';
 
 const project: Project = {
+  description: '',
   id: 'project-1', name: 'handmux', rootPath: '/repo', repositoryRoot: '/repo',
   defaultAgent: null, executionMode: 'project-root', version: 1, archivedAt: null,
   createdAt: '2026-08-16T00:00:00.000Z', updatedAt: '2026-08-16T00:00:00.000Z',

@@ -22,9 +22,9 @@ describe('Project Task API', () => {
     await fsp.mkdir(root); await fsp.symlink(root,alias); const runtime=await createProjectTaskRuntime({home});
     try {
       const app=appWith(runtime);
-      const created=await auth(request(app).post('/api/projects')).send({name:'Original',rootPath:root}).expect(201);
+      const created=await auth(request(app).post('/api/projects')).send({name:'Original',rootPath:root,description:'Original description'}).expect(201);
       await auth(request(app).post('/api/projects')).send({name:'Other',rootPath:alias}).expect(409);
-      const existing=await auth(request(app).post('/api/projects')).send({name:'Other',rootPath:alias+'/',reuseExisting:true}).expect(200);
+      const existing=await auth(request(app).post('/api/projects')).send({name:'Other',rootPath:alias+'/',description:'Do not overwrite',reuseExisting:true}).expect(200);
       expect(existing.body).toEqual(created.body);
       await auth(request(app).get('/api/projects')).expect(200,[created.body]);
       const concurrentRoot = path.join(home, 'concurrent'); await fsp.mkdir(concurrentRoot);
@@ -47,10 +47,14 @@ describe('Project Task API', () => {
       schemaVersion: 8,
     });
     const created = await auth(request(app).post('/api/projects'))
-      .send({ name: 'handmux', rootPath: root })
+      .send({ name: 'handmux', rootPath: root, description: 'Persistent project details' })
       .expect(201);
-    expect(created.body).toMatchObject({ name: 'handmux', rootPath: await fsp.realpath(root), version: 1 });
+    expect(created.body).toMatchObject({ name: 'handmux', description: 'Persistent project details', rootPath: await fsp.realpath(root), version: 1 });
     await auth(request(app).get('/api/projects')).expect(200, [created.body]);
+    await auth(request(app).get(`/api/projects/${created.body.id}`)).expect(200, created.body);
+    for (const description of [null, 42, {}]) {
+      await auth(request(app).post('/api/projects')).send({name:'Invalid',rootPath:root,description}).expect(400);
+    }
 
     const renamed = await auth(request(app).patch(`/api/projects/${created.body.id}`))
       .send({ name: 'handmux Next', expectedVersion: 1 })
