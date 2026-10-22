@@ -1528,6 +1528,29 @@ describe('App window switching', () => {
 });
 
 describe('App workspace recovery', () => {
+  it('switches only drawer contents without changing or remounting the main terminal or history', async () => {
+    localStorage.setItem('tw_bound', JSON.stringify(['current']));
+    api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
+    api.getWindows.mockResolvedValue([{ id: '@7', name: 'main', active: true, panes: 1 }]);
+    api.getPanes.mockResolvedValue([{ id: '%7', active: true, width: 80, height: 24, command: 'bash', cwd: '/' }]);
+    const {container} = await renderApp();
+    const terminalNode = screen.getByTestId('terminal-pane'); const pane = terminalProps().pane;
+    fireEvent.click(requiredElement(container, '.hamburger')); await flush();
+    const historyLength = history.length; const state = history.state; const hash = location.hash;
+    const push = vi.spyOn(history, 'pushState'); const replace = vi.spyOn(history, 'replaceState');
+    const buttons = container.querySelectorAll('.project-root-switch button');
+    fireEvent.click(buttons[0]!); await flush();
+    expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('terminal-pane')).toBe(terminalNode); expect(terminalProps().pane).toBe(pane);
+    expect(container.querySelector('.project-root')).toBeNull();
+    expect(requiredElement(container, '#session-drawer').classList.contains('open')).toBe(true);
+    fireEvent.click(buttons[1]!); await flush();
+    expect(screen.getByTestId('terminal-pane')).toBe(terminalNode); expect(terminalProps().pane).toBe(pane);
+    expect(requiredElement(container, '#session-drawer').classList.contains('open')).toBe(true);
+    expect(history.length).toBe(historyLength); expect(history.state).toEqual(state); expect(location.hash).toBe(hash);
+    expect(push).not.toHaveBeenCalled(); expect(replace).not.toHaveBeenCalled();
+  });
+
   it('opens the session drawer from either the hamburger or the session title', async () => {
     localStorage.setItem('tw_bound', JSON.stringify(['current']));
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);

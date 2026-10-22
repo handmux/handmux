@@ -43,8 +43,8 @@ export const getProject = async (id: string): Promise<Project> => (
   project(await requestJson(`/api/projects/${encodeURIComponent(id)}`))
 );
 
-export const createProject = async (name: string, rootPath: string): Promise<Project> => (
-  project(await requestJson('/api/projects', json('POST', { name, rootPath })))
+export const createProject = async (name: string, rootPath: string, options?: { reuseExisting: boolean }): Promise<Project> => (
+  project(await requestJson('/api/projects', json('POST', { name, rootPath, ...options })))
 );
 
 export const renameProject = async (id: string, name: string, expectedVersion: number): Promise<Project> => (

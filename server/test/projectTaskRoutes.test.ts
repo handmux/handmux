@@ -17,6 +17,23 @@ function appWith(projectTask: Awaited<ReturnType<typeof createProjectTaskRuntime
 }
 
 describe('Project Task API', () => {
+  it('optionally resolves canonical duplicates without modifying the project', async () => {
+    const home=tmpHome('hm-project-duplicate-'); const root=path.join(home,'repo'); const alias=path.join(home,'alias');
+    await fsp.mkdir(root); await fsp.symlink(root,alias); const runtime=await createProjectTaskRuntime({home});
+    try {
+      const app=appWith(runtime);
+      const created=await auth(request(app).post('/api/projects')).send({name:'Original',rootPath:root}).expect(201);
+      await auth(request(app).post('/api/projects')).send({name:'Other',rootPath:alias}).expect(409);
+      const existing=await auth(request(app).post('/api/projects')).send({name:'Other',rootPath:alias+'/',reuseExisting:true}).expect(200);
+      expect(existing.body).toEqual(created.body);
+      await auth(request(app).get('/api/projects')).expect(200,[created.body]);
+      const concurrentRoot = path.join(home, 'concurrent'); await fsp.mkdir(concurrentRoot);
+      const concurrent = await Promise.all([1, 2].map(() => auth(request(app).post('/api/projects'))
+        .send({name:'Concurrent', rootPath:concurrentRoot, reuseExisting:true})));
+      expect(concurrent.map(result => result.status).sort()).toEqual([200, 201]);
+      expect(concurrent[0]!.body).toEqual(concurrent[1]!.body);
+    } finally { await runtime.close(); }
+  });
   it('keeps status and Project persistence behind existing authentication', async () => {
     const home = tmpHome('hm-project-api-');
     const root = path.join(home, 'repo');

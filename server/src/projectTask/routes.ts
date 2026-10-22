@@ -1,4 +1,5 @@
 import express from 'express';
+import { realpath } from 'node:fs/promises';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { PublicApiError } from '../apiErrors.js';
 import type { ProjectTaskRuntime } from './runtime.js';
@@ -51,11 +52,20 @@ export function projectTaskRoutes({ runtime }: { runtime: ProjectTaskRuntime }):
   router.post('/projects', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = bodyRecord(req.body);
-      onlyFields(body, ['name', 'rootPath']);
-      const project = await runtime.requireStore().createProject({
+      onlyFields(body, ['name', 'rootPath', 'reuseExisting']);
+      const store = runtime.requireStore();
+      let project;
+      try { project = await store.createProject({
         name: body.name,
         rootPath: body.rootPath,
       });
+      } catch (error) {
+        if (!(error instanceof ProjectTaskError) || error.code !== 'PROJECT_ROOT_EXISTS' || body.reuseExisting !== true) throw error;
+        const canonical = await realpath(body.rootPath as string);
+        const existing = (await store.listProjects({archived: false})).find(row => row.rootPath === canonical);
+        if (!existing) throw error;
+        res.status(200).json(existing); return;
+      }
       res.status(201).json(project);
     } catch (error) { forward(error, next); }
   });

@@ -1134,6 +1134,7 @@ export default {
   'project.comingSoonHint': '敬请期待',
   'project.add': '添加项目',
   'project.archivedProjects': '已归档项目（{n}）',
+  'project.noEntries': '还没有 Agent 或终端',
   'project.empty': '还没有项目',
   'project.emptyHint': '选择一个本地目录，开始记录需求与任务。',
   'project.manage': '项目管理',

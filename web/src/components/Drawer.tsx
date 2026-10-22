@@ -4,6 +4,10 @@
 // "未接管会话" section surfaces coding-agent sessions running outside tmux (orphans) — tap 接管 to resume
 // one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { listProjects, createProject } from '../projectTask/api.js';
+import type { Project } from '../projectTask/contracts.js';
+import DirPicker from './DirPicker.jsx';
+import type { ReactNode } from 'react';
 import type { SyntheticEvent } from 'react';
 import { t } from '../i18n';
 import { claimTouchGesture } from '../touchGestureClaim.js';
@@ -103,6 +107,19 @@ function WindowSkeleton() {
   </div>;
 }
 
+function SectionHeader({name, expanded, current, icon, onToggle, children}: {
+  name: string; expanded: boolean; current?: boolean; icon: ReactNode; onToggle: () => void; children?: ReactNode;
+}) {
+  return <div className={`session-section-header${expanded ? ' is-open' : ''}`} role="treeitem" aria-expanded={expanded} onClick={onToggle}>
+    <button type="button" aria-expanded={expanded} aria-current={current ? 'page' : undefined} className="session-section-title">
+      <span className="session-section-icon">{icon}</span><span className="session-section-label">{name}</span>
+    </button>
+    <button type="button" className={`session-section-toggle${expanded ? ' is-open' : ''}`} aria-expanded={expanded}
+      aria-label={`${name} — ${t(expanded ? 'doc.tocCollapse' : 'doc.tocExpand')}`}><ChevronDownIcon /></button>
+    {children}
+  </div>;
+}
+
 export interface DrawerOrphan {
   pid: number;
   cwd: string;
@@ -177,6 +194,63 @@ export default function Drawer({
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
 }: DrawerProps) {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsReady, setProjectsReady] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [projectRetry, setProjectRetry] = useState(0);
+  const [addingProject, setAddingProject] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
+  const creatingProjectRef = useRef(false);
+  const projectMutationRevision = useRef(0);
+  const [revealedProject, setRevealedProject] = useState<string | null>(null);
+  const [creationError, setCreationError] = useState<string | null>(null);
+  const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => {
+    try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.expanded-projects') || '{}');
+      return value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).filter(([, expanded]) => typeof expanded === 'boolean')) : {};
+    } catch { return {}; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('handmux.drawer.expanded-projects', JSON.stringify(expandedProjects)); } catch { /* storage unavailable */ }
+  }, [expandedProjects]);
+  useEffect(() => {
+    if (!open || rootView !== 'project') return;
+    let alive = true;
+    const revision = projectMutationRevision.current;
+    setProjectError(null);
+    void listProjects().then(rows => {
+      if (!alive) return;
+      // A create can finish before this list snapshot. Retain its returned row while
+      // still accepting existing projects from the outstanding snapshot.
+      setProjects(current => revision === projectMutationRevision.current ? rows
+        : [...rows, ...current.filter(project => !rows.some(row => row.id === project.id))]);
+      setProjectsReady(true);
+    })
+      .catch(error => { if (alive && revision === projectMutationRevision.current) setProjectError(error instanceof Error ? error.message : String(error)); });
+    return () => { alive = false; };
+  }, [open, rootView, projectRetry]);
+  const addProject = async (path: string): Promise<void> => {
+    if (creatingProjectRef.current) return;
+    creatingProjectRef.current = true; setCreatingProject(true); setCreationError(null);
+    try {
+      const name = path.replace(/\/+$/, '').split('/').pop() || '/';
+      const project = await createProject(name, path, {reuseExisting: true});
+      projectMutationRevision.current += 1;
+      setProjectError(null);
+      setRevealedProject(project.id);
+      setProjects(rows => rows.some(row => row.id === project.id) ? rows : [...rows, project]);
+      setProjectsReady(true);
+      setExpandedProjects(rows => ({...rows, [project.id]: true}));
+      setAddingProject(false);
+    } catch (error) { setCreationError(error instanceof Error ? error.message : String(error)); }
+    finally { creatingProjectRef.current = false; setCreatingProject(false); }
+  };
+  useLayoutEffect(() => {
+    if (!revealedProject) return;
+    const row = Array.from(drawerRef.current?.querySelectorAll<HTMLElement>('[data-project-id]') || []).find(row => row.dataset.projectId === revealedProject);
+    row?.scrollIntoView?.({block: 'nearest'});
+    setRevealedProject(null);
+  }, [revealedProject]);
   const [orphOpen, setOrphOpen] = useState(false);
   const [sessionWindows, setSessionWindows] = useState<Record<string, TmuxWindow[]>>({});
   const [windowPanes, setWindowPanes] = useState<Record<string, TmuxPane[]>>({});
@@ -737,7 +811,7 @@ export default function Drawer({
   }
   return (
     <>
-      <div id="session-drawer" ref={drawerRef} className={`drawer${rootView === 'project' ? ' project-drawer' : ''} ${open ? 'open' : ''}${swipeOffset !== null ? ' is-dragging' : ''}`} style={swipeOffset === null ? undefined : { transform: `translateX(calc(${open ? '0px' : '-100%'} + ${swipeOffset}px))` }} onContextMenu={(event) => event.preventDefault()}>
+      <div id="session-drawer" ref={drawerRef} className={`drawer ${open ? 'open' : ''}${swipeOffset !== null ? ' is-dragging' : ''}`} style={swipeOffset === null ? undefined : { transform: `translateX(calc(${open ? '0px' : '-100%'} + ${swipeOffset}px))` }} onContextMenu={(event) => event.preventDefault()}>
         <div className="drawer-list">
         <div className="drawer-fixed-header">
         <div className="drawer-brand">
@@ -756,15 +830,27 @@ export default function Drawer({
               <button type="button" aria-pressed={rootView === 'session'} onClick={onSwitchSession}>{t('project.root.sessions')}</button>
             </div>
           )}
-          <div className="drawer-section-heading"><span>{t(rootView === 'project' ? 'project.root.title' : 'drawer.sessionWindowTitle')}</span>{rootView === 'session' && <small>{bound.length}</small>}</div>
+          <div className="drawer-section-heading"><span>{t(rootView === 'project' ? 'project.root.projects' : 'drawer.sessionWindowTitle')}</span>{(rootView === 'session' || projectsReady) && <small>{rootView === 'session' ? bound.length : projects.length}</small>}</div>
         </div>
         <div ref={drawerScrollRef} className="drawer-scroll">
         <div ref={drawerScrollContentRef} className="drawer-scroll-content">
           {rootView === 'project' ? (
-            <div className="drawer-project-coming-soon" role="status">
-              <strong>{t('project.comingSoon')}</strong>
-              <span>{t('project.comingSoonHint')}</span>
-            </div>
+            <>
+              {!projectsReady && !projectError && <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
+                {[0, 1].map(row => <div className="session-section-skeleton" key={row} aria-hidden="true"><div className="session-section-skeleton-row"><i /><i /></div><WindowSkeleton /></div>)}
+              </div>}
+              {projectError && <div className="workspace-load-error" role="alert"><span>{projectError}</span><button type="button" onClick={() => setProjectRetry(value => value + 1)}>{t('common.retry')}</button></div>}
+              {projectsReady && projects.length === 0 && <div className="drawer-empty">{t('project.empty')}</div>}
+              {projectsReady && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
+                {projects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
+                  <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<CommandIcon />}
+                    onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))} />
+                  <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
+                    <div className="session-window-list"><div className="session-window-row"><span className="session-window-label">{t('project.noEntries')}</span></div></div>
+                  </div>
+                </section>)}
+              </div>}
+            </>
           ) : <>
           {!sessionsReady && !topologyError && bound.length > 0 && (
             <div className="session-sections session-sections-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
@@ -781,20 +867,9 @@ export default function Drawer({
           {sessionsReady && <div className="session-sections" role="tree" aria-label={t('drawer.sessionWindowTitle')}>
           {bound.map((name) => (
             <section key={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
-              <div className={`session-section-header${expandedSessions.has(name) ? ' is-open' : ''}`} role="treeitem" aria-expanded={expandedSessions.has(name)} onClick={() => toggleSession(name)}>
-                  <button type="button" aria-expanded={expandedSessions.has(name)} aria-current={name === currentSessionName ? 'page' : undefined} className="session-section-title">
-                  <span className="session-section-icon"><CommandIcon />{sessionInboxViews[name] && <span
-                    className={`session-inbox-dot ${sessionInboxViews[name]}`}
-                    role="img"
-                    aria-label={VIEW_LABEL[sessionInboxViews[name] as InboxView]}
-                  />}</span><span className="session-section-label">{name}</span>
-                </button>
-                <button
-                type="button"
-                  className={`session-section-toggle${expandedSessions.has(name) ? ' is-open' : ''}`}
-                  aria-expanded={expandedSessions.has(name)}
-                  aria-label={`${name} — ${t(expandedSessions.has(name) ? 'doc.tocCollapse' : 'doc.tocExpand')}`}
-                ><ChevronDownIcon /></button>
+              <SectionHeader name={name} expanded={expandedSessions.has(name)} current={name === currentSessionName}
+                onToggle={() => toggleSession(name)} icon={<><CommandIcon />{sessionInboxViews[name] && <span
+                  className={`session-inbox-dot ${sessionInboxViews[name]}`} role="img" aria-label={VIEW_LABEL[sessionInboxViews[name] as InboxView]} />}</>}>
               <button
                 type="button"
                 className="session-section-new"
@@ -813,7 +888,7 @@ export default function Drawer({
                 aria-label={`${name} ${t('common.more')}`}
                 title={t('common.more')}
               ><MoreHorizontalIcon /></button>
-              </div>
+              </SectionHeader>
               <div className={`session-section-body${expandedSessions.has(name) ? ' is-open' : ''}`} aria-hidden={!expandedSessions.has(name)}>
                 <div className="session-window-list">
                   {expandedSessions.has(name) && topologyCache.current.ids[name] && !sessionWindows[name] && !topologyError && <WindowSkeleton />}
@@ -947,14 +1022,15 @@ export default function Drawer({
         </div>
         </div>
         </div>
-        {rootView === 'session' && <div className="drawer-footer drawer-bind-footer">
-          <button type="button" className="drawer-bind" onClick={onBind}>
+        <div className="drawer-footer drawer-bind-footer">
+          <button type="button" className="drawer-bind" onClick={rootView === 'session' ? onBind : () => { setCreationError(null); setAddingProject(true); }}>
             <PlusIcon />
-            <span>{t('drawer.bind')}</span>
+            <span>{t(rootView === 'session' ? 'drawer.bind' : 'project.add')}</span>
             <ChevronRightIcon />
           </button>
-        </div>}
+        </div>
       </div>
+      <DirPicker open={addingProject} onPick={(path) => { void addProject(path); }} onClose={() => { if (!creatingProjectRef.current) setAddingProject(false); }} busy={creatingProject} hint={creationError} />
       {paneMenuWindow && paneMenuPosition && paneMenuSessionName && <OverlayPortal>
         <div
           ref={paneMenuRef}

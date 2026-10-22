@@ -1137,6 +1137,7 @@ export default {
   'project.comingSoonHint': 'Stay tuned',
   'project.add': 'Add Project',
   'project.archivedProjects': 'Archived Projects ({n})',
+  'project.noEntries': 'No agents or terminals yet',
   'project.empty': 'No projects yet',
   'project.emptyHint': 'Choose a local folder to start capturing requirements and tasks.',
   'project.manage': 'Project settings',

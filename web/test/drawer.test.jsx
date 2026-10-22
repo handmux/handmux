@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 
+vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn() }));
+vi.mock('../src/components/DirPicker.jsx', () => ({ default: ({open, onPick, busy, hint}) => open ? <div role="dialog"><span>{hint}</span><button disabled={busy} onClick={() => onPick('/repo/demo/')}>Pick demo</button></div> : null }));
 vi.mock('../src/api.js', () => ({
   getSessions: vi.fn(async () => [
     { id: '$1', name: 'main' },
@@ -14,6 +16,7 @@ vi.mock('../src/api.js', () => ({
   getPanes: vi.fn(async () => []),
 }));
 
+import { listProjects, createProject } from '../src/projectTask/api.js';
 import Drawer from '../src/components/Drawer.jsx';
 import { createTerminalTouchController } from '../src/terminalTouchController.js';
 import { usePageScrollLock } from '../src/hooks/usePageScrollLock.js';
@@ -27,6 +30,8 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   localStorage.removeItem('handmux.drawer.expanded-sessions');
+  localStorage.removeItem('handmux.drawer.expanded-projects');
+  listProjects.mockReset().mockResolvedValue([]); createProject.mockReset();
   getSessions.mockReset();
   getSessions.mockResolvedValue([
     { id: '$1', name: 'main' },
@@ -662,4 +667,54 @@ describe('Drawer (bound sessions)', () => {
       expect(onTakeoverRequest).toHaveBeenCalledWith(orphans[0]);
     });
   });
+});
+
+const project = {id:'p1',name:'demo',rootPath:'/repo/demo',version:1};
+describe('Drawer projects', () => {
+ it('shares section rows and persists whole-row expansion after reload', async () => {
+  listProjects.mockResolvedValue([project]); await render({rootView:'project'});
+  const header=container.querySelector('.session-section-header'); expect(header).not.toBeNull();
+  expect(container.querySelector('.project-drawer')).toBeNull();
+  await act(async()=>header.click()); expect(header.getAttribute('aria-expanded')).toBe('false');
+  await act(async()=>root.unmount()); root=createRoot(container); await render({rootView:'project'});
+  expect(container.querySelector('.session-section-header').getAttribute('aria-expanded')).toBe('false');
+  expect(container.querySelector('.session-section-new')).toBeNull();
+ });
+ it('shows the existing skeleton then a retryable error',async()=>{
+  let reject; listProjects.mockImplementationOnce(()=>new Promise((_,r)=>{reject=r;}));
+  await render({rootView:'project'}); expect(container.querySelector('.session-sections-skeleton')).not.toBeNull();
+  await act(async()=>reject(new Error('Store locked'))); expect(container.textContent).toContain('Store locked');
+  listProjects.mockResolvedValue([project]); await act(async()=>container.querySelector('.workspace-load-error button').click());
+  expect(container.querySelector('.session-section-label').textContent).toBe('demo');
+ });
+ it('preserves both existing and newly created projects when the initial list arrives late', async()=>{
+  let resolve; listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;})); createProject.mockResolvedValue(project);
+  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click());
+  await act(async()=>resolve([{...project,id:'old',name:'Existing'}]));
+  expect([...container.querySelectorAll('.session-section-label')].map(row=>row.textContent)).toEqual(['Existing','demo']);
+  expect(container.querySelector('.session-window-list .drawer-empty')).toBeNull();
+  const empty = container.querySelector('.session-window-list .session-window-row');
+  expect(empty).not.toBeNull(); expect(empty.getAttribute('role')).toBeNull(); expect(empty.hasAttribute('tabindex')).toBe(false);
+ });
+ it.each(['resolve', 'reject'])('keeps a created project when an older list %ss afterwards', async(outcome)=>{
+  let resolve, reject; listProjects.mockImplementationOnce(()=>new Promise((r,j)=>{resolve=r; reject=j;})); createProject.mockResolvedValue(project);
+  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
+  await act(async()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click());
+  await act(async()=>outcome === 'resolve' ? resolve([]) : reject(new Error('Old list error'))); expect(container.querySelector('.session-section-label')?.textContent).toBe('demo');
+ });
+ it('creates with basename, retries failures, and selects returned duplicate without extra rows',async()=>{
+  createProject.mockRejectedValueOnce(new Error('Disk full')).mockResolvedValue(project);
+  await render({rootView:'project'}); await act(async()=>container.querySelector('.drawer-bind').click());
+  const pick=()=>[...container.querySelectorAll('button')].find(b=>b.textContent==='Pick demo').click();
+  await act(async()=>pick()); expect(container.querySelector('[role="dialog"]').textContent).toContain('Disk full');
+  await act(async()=>pick()); expect(createProject).toHaveBeenLastCalledWith('demo','/repo/demo/',{reuseExisting:true});
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  await act(async()=>container.querySelector('.drawer-bind').click()); await act(async()=>pick());
+  expect(container.querySelectorAll('.session-section')).toHaveLength(1);
+  listProjects.mockRejectedValueOnce(new Error('Refresh failed'));
+  await render({rootView:'session'}); await render({rootView:'project'});
+  expect(container.textContent).toContain('Refresh failed');
+  expect(container.querySelector('.session-section-label').textContent).toBe('demo');
+ });
 });
