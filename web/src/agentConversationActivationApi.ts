@@ -7,6 +7,10 @@ export interface ConversationActivationDescriptor {
   effect: 'replace-process-preserve-session';
 }
 
+export type ConversationActivationPreparation = ConversationActivationDescriptor
+  | { state: 'pending' }
+  | { state: 'unavailable'; reason: 'session_unidentified' };
+
 export interface ConversationActivationRecoveryReceipt {
   operationId: string;
   recovery: ApiRecovery;
@@ -32,13 +36,17 @@ function query(run: AgentRunRef): string {
 export async function describeConversationActivation(
   run: AgentRunRef,
   signal?: AbortSignal,
-): Promise<ConversationActivationDescriptor | null> {
+): Promise<ConversationActivationPreparation | null> {
   const response = record(await requestJson(`/api/agents/conversation-activation?${query(run)}`, {
     timeoutMs: 8_000,
     ...(signal ? { signal } : {}),
   }));
   if (response?.descriptor === null) return null;
   const descriptor = record(response?.descriptor);
+  if (descriptor?.state === 'pending') return { state: 'pending' };
+  if (descriptor?.state === 'unavailable' && descriptor.reason === 'session_unidentified') {
+    return { state: 'unavailable', reason: 'session_unidentified' };
+  }
   if (descriptor?.effect !== 'replace-process-preserve-session') {
     throw new Error('Conversation activation returned an invalid descriptor');
   }

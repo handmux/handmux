@@ -21,7 +21,8 @@ export function activationRunFor(
   paneId: string | null,
   currentRun: AgentRunRef | null,
 ): AgentRunRef | null {
-  if (currentRun?.paneId === paneId && currentRun.agentId !== target?.agentId) return currentRun;
+  if (currentRun?.paneId === paneId
+    && (currentRun.agentId !== target?.agentId || currentRun.sessionId)) return currentRun;
   return target?.paneId === paneId ? target.run : currentRun;
 }
 

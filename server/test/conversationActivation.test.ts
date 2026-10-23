@@ -38,6 +38,44 @@ const openSession = (cwd = '/repo') => ({
 });
 
 describe('Conversation activation', () => {
+  it('distinguishes managed connection preparation from a native session with no recoverable identity', async () => {
+    let managed: boolean | null = true;
+    let commandLine = '/usr/bin/codex --remote unix:///tmp/pane.sock';
+    const controller = createCodexConversationActivationController({
+      app: { discover: async () => ({ managed, threadId: null }) },
+      panes: {
+        list: async () => [{ paneId: '%1', currentCommand: 'codex', sessionName: 's', windowId: '@1', windowName: 'w' }],
+        subscribe: () => () => {},
+      },
+      process: { inspectForeground: async () => ({
+        pid: 10, startedAt: 100, tty: 'ttys001', executable: '/usr/bin/codex', commandLine,
+      }) },
+      commands: { inspectOpenSession: async () => null, openOutputCapture: vi.fn(), runPaneCommand: vi.fn() },
+    });
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
+    managed = false;
+    commandLine = '/usr/bin/codex';
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'unavailable', reason: 'session_unidentified' });
+    managed = null;
+    commandLine = '';
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
+  });
+
+  it('validates normalized preparation states without publishing provider details', async () => {
+    let state: unknown = { state: 'pending', privatePath: '/private/session' };
+    const service = new AgentConversationActivationService({ 'future-agent': {
+      apiVersion: 1,
+      describe: async () => state as never,
+      activate: async () => {},
+    } });
+    const run = { ...lease().value, ref: { agentId: 'future-agent', paneId: '%1', runId: 'future-run' } };
+    await expect(service.describe(run)).resolves.toEqual({ state: 'pending' });
+    state = { state: 'unavailable', reason: 'session_unidentified', privatePath: '/private/session' };
+    await expect(service.describe(run)).resolves.toEqual({ state: 'unavailable', reason: 'session_unidentified' });
+    state = { state: 'unavailable', reason: '/private/provider-error' };
+    await expect(service.describe(run)).rejects.toMatchObject({ code: 'contract_violation' });
+  });
+
   it('only describes takeover after Codex ownership is authoritatively unmanaged', async () => {
     let commandLine: string | undefined;
     let executable: string | undefined = '/usr/bin/codex';
@@ -66,7 +104,7 @@ describe('Conversation activation', () => {
     let threadId: string | null = null;
     const app = { discover: vi.fn(async () => ({ managed, threadId })) };
     const controller = createCodexConversationActivationController({ ...base, app });
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
 
     commandLine = '/usr/bin/codex resume';
     await expect(controller.describe(lease().value)).resolves.toEqual({
@@ -74,15 +112,15 @@ describe('Conversation activation', () => {
     });
 
     commandLine = '/usr/bin/codex --remote unix:///home/test/.handmux/codex-app/1.sock';
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
 
     managed = true;
     threadId = 'thread-1';
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
 
     managed = false;
     threadId = null;
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
 
     commandLine = '/usr/bin/codex resume';
     await expect(controller.describe(lease().value)).resolves.toEqual({
@@ -94,7 +132,7 @@ describe('Conversation activation', () => {
     }).value)).resolves.toBeNull();
     await expect(controller.describe(lease({ pid: 10 }).value)).resolves.toBeNull();
     executable = undefined;
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
   });
 
   it('activates a native Codex when only a stale App Server socket makes ownership unknown', async () => {
@@ -162,7 +200,7 @@ describe('Conversation activation', () => {
       commands: { inspectOpenSession, openOutputCapture, runPaneCommand: vi.fn() },
     });
 
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
     await expect(controller.activate(
       lease().value, new AbortController().signal, activationProgress(),
     )).rejects.toThrow(/run changed before/);
@@ -666,7 +704,7 @@ describe('Conversation activation', () => {
       receipts,
     });
 
-    await expect(controller.describe(lease().value)).resolves.toBeNull();
+    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
     expect(receipts.clearManaged).toHaveBeenCalledWith('%1', openSession().sessionId);
   });
 

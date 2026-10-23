@@ -6,6 +6,10 @@ export interface ConversationActivationDescriptor {
   effect: ConversationActivationEffect;
 }
 
+export type ConversationActivationPreparation = ConversationActivationDescriptor
+  | { state: 'pending' }
+  | { state: 'unavailable'; reason: 'session_unidentified' };
+
 export interface ConversationActivationRecovery {
   kind: 'codex_resume';
   sessionId: string;
@@ -54,7 +58,7 @@ function validRecoveryReceipt(value: unknown): value is ConversationActivationRe
 
 export interface AgentConversationActivationControllerV1 {
   apiVersion: 1;
-  describe(run: AgentRunLease): Promise<ConversationActivationDescriptor | null>;
+  describe(run: AgentRunLease): Promise<ConversationActivationPreparation | null>;
   activate(
     run: AgentRunLease,
     signal: AbortSignal,
@@ -96,20 +100,26 @@ export class AgentConversationActivationService {
     this.#timeoutMs = Math.max(1, timeoutMs);
   }
 
-  async describe(run: AgentRunLease): Promise<ConversationActivationDescriptor | null> {
+  async describe(run: AgentRunLease): Promise<ConversationActivationPreparation | null> {
     const controller = this.#controllers.get(run.ref.agentId);
     if (!controller) throw new ConversationActivationError('Conversation activation unsupported', 'unsupported');
-    let value: ConversationActivationDescriptor | null;
+    let value: ConversationActivationPreparation | null;
     try {
       value = await controller.describe(run);
     } catch {
       throw new ConversationActivationError('Conversation activation is temporarily unavailable', 'unavailable');
     }
     if (value === null) return null;
-    if (!value || value.effect !== 'replace-process-preserve-session') {
+    if (value && 'state' in value) {
+      if (value.state === 'pending') return { state: 'pending' };
+      if (value.state === 'unavailable' && value.reason === 'session_unidentified') {
+        return { state: 'unavailable', reason: 'session_unidentified' };
+      }
+    }
+    if (!value || !('effect' in value) || value.effect !== 'replace-process-preserve-session') {
       throw new ConversationActivationError('Invalid Conversation activation descriptor', 'contract_violation');
     }
-    return structuredClone(value);
+    return { effect: value.effect };
   }
 
   async activate(

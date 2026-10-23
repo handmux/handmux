@@ -43,7 +43,6 @@ describe('built-in browser App composition', () => {
     expect(source).toMatch(/<ConversationRecoveryGuide operation=\{restartRecoveryGuideVisible \? 'restart' : 'activation'\}\s+controller=\{restartRecoveryGuideVisible \? conversationRestart : conversationRecovery\}/);
     expect(source).toContain('conversationEnabled || recoveryLookupUncertain');
     expect(source).toContain("lens === 'chat' && isAgentConversationEnabled('codex')");
-    expect(source).toContain('<CodexManagedGuide run={activationRun}');
     expect(source).toContain('<AgentConversationActivationGuide run={activationRun}');
     expect(source).not.toContain('AgentConversationGuideTabs');
     expect(styles).not.toContain('.conversation-guide-tabs');

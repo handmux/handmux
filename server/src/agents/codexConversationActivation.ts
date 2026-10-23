@@ -232,13 +232,26 @@ export function createCodexConversationActivationController({
       if (!lockedProcess || lockedProcess.startedAt === undefined || !lockedProcess.tty) return null;
       let processIdentity: ForegroundProcessIdentity | null;
       try {
-        processIdentity = await nativeCodexTakeoverIdentity(run.ref.paneId);
+        processIdentity = await codexIdentity(run.ref.paneId);
       } catch {
-        return null;
+        return { state: 'pending' };
       }
       if (!processIdentity || !processIdentity.executable
         || !sameRunProcess(lockedProcess, processIdentity)) return null;
-      if (!await commands.inspectOpenSession(processIdentity.pid)) return null;
+      let ownership: Awaited<ReturnType<CodexActivationApp['discover']>>;
+      try { ownership = await app.discover(run.ref.paneId); }
+      catch { return { state: 'pending' }; }
+      if (ownership?.managed === true && ownership.threadId) {
+        receipts?.clearManaged(run.ref.paneId, ownership.threadId);
+      }
+      if (ownership?.managed === true || REMOTE_ARG_RE.test(processIdentity.commandLine ?? '')) {
+        return { state: 'pending' };
+      }
+      if (ownership?.managed !== false
+        && !(ownership?.managed === null && processIdentity.commandLine)) return { state: 'pending' };
+      if (!await commands.inspectOpenSession(processIdentity.pid)) {
+        return { state: 'unavailable', reason: 'session_unidentified' };
+      }
       return { effect: 'replace-process-preserve-session' };
     },
     async activate(run, signal, progress) {

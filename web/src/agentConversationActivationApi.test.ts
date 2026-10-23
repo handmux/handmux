@@ -3,6 +3,7 @@ import { requestJson } from './apiRequest.js';
 import {
   getConversationActivationRecovery,
   recoverConversationActivation,
+  describeConversationActivation,
 } from './agentConversationActivationApi.js';
 
 vi.mock('./apiRequest.js', () => ({ requestJson: vi.fn() }));
@@ -16,6 +17,15 @@ const recovery = {
 afterEach(() => vi.clearAllMocks());
 
 describe('Conversation activation recovery API', () => {
+  it('accepts pending and explicit unsafe preparation without accepting provider errors', async () => {
+    const run = { agentId: 'future-agent', paneId: '%1', runId: 'new-run' };
+    vi.mocked(requestJson).mockResolvedValue({ descriptor: { state: 'pending' } });
+    await expect(describeConversationActivation(run)).resolves.toEqual({ state: 'pending' });
+    vi.mocked(requestJson).mockResolvedValue({ descriptor: { state: 'unavailable', reason: 'session_unidentified' } });
+    await expect(describeConversationActivation(run)).resolves.toEqual({ state: 'unavailable', reason: 'session_unidentified' });
+    vi.mocked(requestJson).mockResolvedValue({ descriptor: { state: 'unavailable', reason: '/private/provider-error' } });
+    await expect(describeConversationActivation(run)).rejects.toThrow(/invalid descriptor/);
+  });
   it('accepts null, current, and stale recovery receipts', async () => {
     vi.mocked(requestJson)
       .mockResolvedValueOnce({ receipt: null })

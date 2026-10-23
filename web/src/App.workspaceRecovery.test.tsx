@@ -79,7 +79,7 @@ vi.mock('./agentSessionControlApi.js', () => ({
   readAgentModelControl: vi.fn(async () => ({ models: [], selected: { model: null, effort: null }, canUpdate: true })),
   updateAgentModelControl: vi.fn(),
 }));
-const recoveryApi = vi.hoisted(() => ({ getConversationActivationRecovery: vi.fn() }));
+const recoveryApi = vi.hoisted(() => ({ getConversationActivationRecovery: vi.fn(), describeConversationActivation: vi.fn() }));
 const restartHook = vi.hoisted(() => ({
   result: null as unknown,
   args: null as unknown[] | null,
@@ -338,6 +338,7 @@ beforeEach(() => {
   Object.values(conversationApi).forEach((mock) => mock.mockReset());
   controlsApi.readConversationControls.mockReset().mockResolvedValue({});
   recoveryApi.getConversationActivationRecovery.mockReset().mockResolvedValue(null);
+  recoveryApi.describeConversationActivation.mockReset().mockResolvedValue(null);
   restartHook.result = { status: 'ready', receipt: null, restart: vi.fn(async () => {}),
     recover: vi.fn(async () => {}), retry: vi.fn() };
   restartHook.args = null;
@@ -574,6 +575,49 @@ describe('App established conversation during server restart', () => {
       expect(conversation.controller?.status).toBe('ready');
     },
   );
+
+  it('keeps verified history and the focused composer while activation preparation is pending', async () => {
+    const view = await openConversation();
+    const composer = screen.getByPlaceholderText('和 Agent 对话…');
+    composer.focus();
+    recoveryApi.describeConversationActivation.mockResolvedValue({ state: 'pending' });
+    api.getAgentDiscovery.mockResolvedValue({
+      descriptors: [{ ...descriptors[0], capabilities: { ...descriptors[0]!.capabilities, conversationActivation: true } }],
+      runs: [{ agentId: 'codex', paneId: pane.id, runId: 'connecting' }], health: [],
+    });
+    await flush(5_000);
+    expect(screen.getByText('Saved answer session-1')).toBeTruthy();
+    expect(screen.getByPlaceholderText('和 Agent 对话…')).toBe(composer);
+    expect(document.activeElement).toBe(composer);
+    expect(view.container.querySelector('.codex-managed-guide')).toBeNull();
+    expect(controlsInput.run).toBeNull();
+  });
+
+  it('does not publish an old pending discovery after a newer authoritative session', async () => {
+    await openConversation();
+    const pending = {
+      descriptors: [{ ...descriptors[0], capabilities: { ...descriptors[0]!.capabilities, conversationActivation: true } }],
+      runs: [{ agentId: 'codex', paneId: pane.id, runId: 'connecting' }], health: [],
+    };
+    let settle!: (snapshot: typeof pending) => void;
+    recoveryApi.describeConversationActivation.mockImplementation(async () => {
+      api.getAgentDiscovery.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+      return { state: 'pending' };
+    });
+    api.getAgentDiscovery.mockResolvedValue(pending);
+    await flush(5_000);
+    expect(settle).toBeTypeOf('function');
+    expect(recoveryApi.describeConversationActivation).toHaveBeenCalled();
+    api.getAgentDiscovery.mockResolvedValue({
+      descriptors, runs: [{ ...run, runId: 'authoritative-new', sessionId: 'session-2' }], health: [],
+    });
+    await flush(5_000);
+    expect(controlsInput.run).toMatchObject({ runId: 'authoritative-new', sessionId: 'session-2' });
+    api.getAgentDiscovery.mockImplementation(() => new Promise(() => {}));
+    await act(async () => { settle(pending); await Promise.resolve(); });
+    await flush();
+    expect(controlsInput.run).toMatchObject({ runId: 'authoritative-new', sessionId: 'session-2' });
+  });
 
   it.each(['codex', 'pi'])('clears old content when discovery verifies a replacement %s session', async (agentId) => {
     await openConversation();

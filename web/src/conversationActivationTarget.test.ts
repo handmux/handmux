@@ -52,6 +52,11 @@ describe('Conversation activation target', () => {
     expect(activationRunFor(target, '%1', claude)).toBe(claude);
   });
 
+  it('immediately yields a pinned activation to any authoritative session on the same pane', () => {
+    const current = { ...original, runId: 'managed', sessionId: 'new-session' };
+    expect(activationRunFor(target, '%1', current)).toBe(current);
+  });
+
   it.each([true, false])('releases a target on a different verified Agent, ownsPane=%s', async (pending) => {
     const { result, rerender } = activationTargetHook();
     act(() => result.current.setPending(original, true));

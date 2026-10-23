@@ -71,7 +71,6 @@ import AgentConversationComposer from './components/AgentConversationComposer.js
 import type { AgentConversationComposerHandle } from './components/AgentConversationComposer.jsx';
 import AgentInteractionLayer from './components/AgentInteractionLayer.jsx';
 import AgentConversationActivationGuide from './components/AgentConversationActivationGuide.jsx';
-import CodexManagedGuide from './components/CodexManagedGuide.jsx';
 import ConversationRecoveryGuide from './components/ConversationRecoveryGuide.jsx';
 import { activationRecoveryAgentId } from './agents/activationRecovery.js';
 import AgentModelControl from './components/AgentModelControl.jsx';
@@ -2384,12 +2383,13 @@ export default function App() {
       && candidate.sessionId === stale.sessionId
     )) ?? null;
   }, []);
-  const discoverActivatedRun = useCallback(async (stale: AgentRunRef): Promise<AgentRunRef | null> => {
-    const next = await getAgentDiscovery();
+  const discoverActivatedRun = useCallback(async (stale: AgentRunRef, signal?: AbortSignal): Promise<AgentRunRef | null> => {
+    const next = await getAgentDiscovery(signal);
+    if (signal?.aborted) return null;
     setAgentDiscovery(next);
     return next.runs.find((candidate) => (
-      candidate.agentId === stale.agentId && candidate.paneId === stale.paneId
-      && candidate.sessionId !== undefined
+      candidate.paneId === stale.paneId
+      && (candidate.sessionId !== undefined || candidate.agentId !== stale.agentId)
     )) ?? null;
   }, []);
 
@@ -3762,25 +3762,14 @@ export default function App() {
                   onAddToComposer={(text) => agentComposerRef.current?.fill(text)} />
               ) : activationRun
                 && currentAgentDescriptor?.capabilities.conversationActivation === true ? (
-                activationRun.agentId === 'codex' ? (
-                  <CodexManagedGuide run={activationRun}
-                    controller={conversationActivation}
-                    onActivationChange={setConversationActivationPending}
-                    onTerminal={() => {
-                      clearConversationActivation();
-                      setLens('terminal');
-                      localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
-                    }} />
-                ) : (
-                  <AgentConversationActivationGuide run={activationRun}
-                    controller={conversationActivation}
-                    onActivationChange={setConversationActivationPending}
-                    onCancel={() => {
-                      clearConversationActivation();
-                      setLens('terminal');
-                      localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
-                    }} />
-                )
+                <AgentConversationActivationGuide run={activationRun}
+                  controller={conversationActivation}
+                  onActivationChange={setConversationActivationPending}
+                  onTerminal={() => {
+                    clearConversationActivation();
+                    setLens('terminal');
+                    localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
+                  }} />
               ) : (
                 <div className="chat-view">
                   <div className="agent-conversation-state">

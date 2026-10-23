@@ -13,11 +13,14 @@ export interface CodexOpenSession {
   fd: string;
   device: string;
   inode: string;
+  ownership?: { file: string; fd: string; device: string; inode: string };
 }
 
 interface OpenFile {
   fd: string;
   file: string;
+  device?: string;
+  inode?: string;
 }
 
 export interface CodexOpenSessionOptions {
@@ -35,12 +38,21 @@ function isRecord(value: unknown): value is JsonRecord {
 function lsofOpenFiles(value: unknown): OpenFile[] {
   const files: OpenFile[] = [];
   let fd = '';
+  let device: string | undefined;
+  let inode: string | undefined;
   for (const line of String(value || '').split('\n')) {
     if (line[0] === 'f') {
       fd = line.slice(1).trim();
+      device = undefined;
+      inode = undefined;
       continue;
     }
-    if (line[0] === 'n' && fd) files.push({ fd, file: line.slice(1) });
+    if (line[0] === 'D') {
+      try { device = BigInt(line.slice(1)).toString(); } catch { device = undefined; }
+    }
+    if (line[0] === 'i') inode = line.slice(1);
+    if (line[0] === 'n' && fd) files.push({ fd, file: line.slice(1),
+      ...(device ? { device } : {}), ...(inode ? { inode } : {}) });
   }
   return files;
 }
@@ -57,9 +69,8 @@ async function procOpenFiles(
     if (!/^\d+$/.test(fd)) continue;
     try {
       const file = await fs.readlink(path.join(directory, fd));
-      // Linux appends this marker after the original path once the directory entry is gone. A deleted
-      // rollout cannot be resumed by id, so it is never a takeover candidate.
-      if (file && !file.endsWith(' (deleted)')) files.push({ fd, file });
+      // Retain deleted evidence: alongside another root it makes current ownership ambiguous.
+      if (file) files.push({ fd, file });
     } catch { /* the descriptor closed while enumerating */ }
   }
   return files;
@@ -83,12 +94,14 @@ async function readFirstLine(
   }
 }
 
-function rootSessionMeta(line: string | null, sessionId: string): { cwd: string } | null {
+function rootSessionMeta(line: string | null, sessionId: string): { cwd: string } | 'non-root' | null {
   if (!line) return null;
   let value: unknown;
   try { value = JSON.parse(line); } catch { return null; }
   if (!isRecord(value) || value.type !== 'session_meta' || !isRecord(value.payload)) return null;
   const meta = value.payload;
+  if (meta.id === sessionId && meta.thread_source === 'subagent'
+    && isSessionUuid(meta.parent_thread_id)) return 'non-root';
   if (meta.id !== sessionId || meta.session_id !== sessionId
     || (meta.parent_thread_id !== undefined && meta.parent_thread_id !== null)
     || meta.thread_source !== 'user'
@@ -123,33 +136,86 @@ export async function inspectCodexOpenRootSession(
     openFiles = await procOpenFiles(pid, fs);
   } else {
     let output = '';
-    try { output = await run('lsof', ['-a', '-p', String(pid), '-Fn']); } catch { return null; }
+    try { output = await run('lsof', ['-a', '-p', String(pid), '-FfinD']); } catch { return null; }
     openFiles = lsofOpenFiles(output);
   }
   if (!openFiles.length) return null;
 
   const candidates = new Map<string, CodexOpenSession>();
-  for (const open of openFiles) {
+  const locksRoot = path.join(path.dirname(canonicalRoot), 'thread-writer-locks');
+  const matchesDescriptor = async (open: OpenFile, file: string): Promise<boolean> => {
+    try {
+      const stat = await fs.stat(file);
+      const descriptor = platform === 'linux' ? await fs.stat(`/proc/${pid}/fd/${open.fd}`) : null;
+      return stat.isFile() && (descriptor ? String(descriptor.dev) : open.device) === String(stat.dev)
+        && (descriptor ? String(descriptor.ino) : open.inode) === String(stat.ino);
+    } catch { return false; }
+  };
+  const readCandidate = async (file: string, fd: string): Promise<CodexOpenSession | 'non-root' | null> => {
     let canonicalFile: string;
-    try { canonicalFile = await fs.realpath(open.file); } catch { continue; }
-    if (!inside(canonicalRoot, canonicalFile)) continue;
+    try { canonicalFile = await fs.realpath(file); } catch { return null; }
+    if (!inside(canonicalRoot, canonicalFile)) return null;
     const sessionId = rolloutSessionId(path.basename(canonicalFile));
-    if (!sessionId || !isSessionUuid(sessionId)) continue;
+    if (!sessionId || !isSessionUuid(sessionId)) return null;
     let stat;
-    try { stat = await fs.stat(canonicalFile); } catch { continue; }
-    if (!stat.isFile()) continue;
+    try { stat = await fs.stat(canonicalFile); } catch { return null; }
+    if (!stat.isFile()) return null;
     const meta = rootSessionMeta(await readFirstLine(canonicalFile, fs), sessionId);
-    if (!meta) continue;
-    const candidate: CodexOpenSession = {
-      sessionId: sessionId.toLowerCase(),
-      file: canonicalFile,
-      cwd: meta.cwd,
-      fd: open.fd,
-      device: String(stat.dev),
-      inode: String(stat.ino),
-    };
-    const key = `${candidate.device}:${candidate.inode}`;
-    candidates.set(key, candidate);
+    if (meta === 'non-root') return meta;
+    return meta ? { sessionId: sessionId.toLowerCase(), file: canonicalFile, cwd: meta.cwd,
+      fd, device: String(stat.dev), inode: String(stat.ino) } : null;
+  };
+  for (const open of openFiles) {
+    const observedFile = open.file.replace(/ \(deleted\)$/, '');
+    const observedName = path.basename(observedFile);
+    const expectedRollout = (inside(canonicalRoot, observedFile) || inside(sessionsRoot, observedFile))
+      && isSessionUuid(rolloutSessionId(observedName));
+    const expectedLock = (path.dirname(observedFile) === locksRoot
+      || path.dirname(observedFile) === path.join(path.dirname(sessionsRoot), 'thread-writer-locks'))
+      && observedName.endsWith('.lock') && isSessionUuid(observedName.slice(0, -5));
+    if (observedFile !== open.file) {
+      if (expectedRollout || expectedLock) return null;
+      continue;
+    }
+    let canonicalFile: string;
+    try { canonicalFile = await fs.realpath(open.file); } catch {
+      if (expectedRollout || expectedLock) return null;
+      continue;
+    }
+    if ((expectedRollout && !inside(canonicalRoot, canonicalFile))
+      || (expectedLock && path.dirname(canonicalFile) !== locksRoot)) return null;
+    const lockName = path.basename(canonicalFile);
+    const lockId = lockName.endsWith('.lock') ? lockName.slice(0, -5) : '';
+    if (path.dirname(canonicalFile) === locksRoot && isSessionUuid(lockId)) {
+      // Codex's WriterLockGuard owns the exact thread UUID until its recorder has finished all work.
+      // Ownership alone is not durable history: require one matching root rollout independently.
+      let lockStat;
+      try { lockStat = await fs.stat(canonicalFile); } catch { return null; }
+      if (!lockStat.isFile()) return null;
+      if (!await matchesDescriptor(open, canonicalFile)) return null;
+      let names: string[];
+      try { names = await fs.readdir(canonicalRoot, { recursive: true }); } catch { return null; }
+      const matches = names.filter((name) => rolloutSessionId(path.basename(name))?.toLowerCase() === lockId.toLowerCase());
+      if (matches.length !== 1) return null;
+      const candidate = await readCandidate(path.join(canonicalRoot, matches[0]!), open.fd);
+      if (candidate === 'non-root') continue;
+      if (!candidate || candidate.sessionId !== lockId.toLowerCase()) return null;
+      candidate.ownership = { file: canonicalFile, fd: open.fd, device: String(lockStat.dev), inode: String(lockStat.ino) };
+      const previous = candidates.get(candidate.sessionId);
+      if (previous && (previous.file !== candidate.file || previous.inode !== candidate.inode)) return null;
+      candidates.set(candidate.sessionId, candidate);
+    } else {
+      // Unrelated descriptors are harmless; an unreadable or replaced rollout cannot prove a unique root.
+      if (!inside(canonicalRoot, canonicalFile)
+        || !isSessionUuid(rolloutSessionId(path.basename(canonicalFile)))) continue;
+      if (!await matchesDescriptor(open, canonicalFile)) return null;
+      const candidate = await readCandidate(canonicalFile, open.fd);
+      if (candidate === 'non-root') continue;
+      if (!candidate) return null;
+      const previous = candidates.get(candidate.sessionId);
+      if (previous && (previous.file !== candidate.file || previous.inode !== candidate.inode)) return null;
+      if (!previous?.ownership) candidates.set(candidate.sessionId, candidate);
+    }
   }
   return candidates.size === 1 ? [...candidates.values()][0] ?? null : null;
 }
@@ -159,5 +225,9 @@ export function sameCodexOpenSession(
   second: CodexOpenSession,
 ): boolean {
   return first.sessionId === second.sessionId && first.file === second.file
-    && first.fd === second.fd && first.device === second.device && first.inode === second.inode;
+    && first.fd === second.fd && first.device === second.device && first.inode === second.inode
+    && first.ownership?.file === second.ownership?.file
+    && first.ownership?.fd === second.ownership?.fd
+    && first.ownership?.device === second.ownership?.device
+    && first.ownership?.inode === second.ownership?.inode;
 }

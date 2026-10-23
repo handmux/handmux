@@ -4,6 +4,11 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复进入托管对话时短暂误报无法识别、无法进入的问题：连接确认期间保留已有对话并自动重查，超时可重试或前往终端，实际启动与连接等待分别显示。
+- 改善新版 Codex 原生会话接管识别：支持经当前进程 writer lock 与唯一持久根历史共同确认的会话；缺少可靠当前身份或可恢复历史时明确提示，避免无限等待或接管错误会话。
+
 ## [0.36.0] - 2026-10-22
 
 ### Added

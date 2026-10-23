@@ -150,6 +150,14 @@ async function expectClosedPendingLiveRequest({
 }
 
 describe('Agent app facade routes', () => {
+  it.each([{ state: 'pending' }, { state: 'unavailable', reason: 'session_unidentified' }])(
+    'publishes normalized activation preparation $state through the shared facade', async (preparation) => {
+      const h = runtime();
+      const supported = { ...h.value, conversationActivation: { describe: async () => preparation } } as unknown as typeof h.value;
+      await request(app(supported)).get('/agents/conversation-activation').query(h.lease.ref)
+        .expect(200, { descriptor: preparation });
+    },
+  );
   it('describes and starts Conversation activation through a current run with stable errors', async () => {
     const h = runtime();
     const describe = vi.fn(async () => ({ effect: 'replace-process-preserve-session' as const }));

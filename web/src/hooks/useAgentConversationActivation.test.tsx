@@ -1,12 +1,11 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../apiErrors.js';
+import { ApiError, UnauthorizedError } from '../apiErrors.js';
 import {
   activateConversation,
   describeConversationActivation,
 } from '../agentConversationActivationApi.js';
 import AgentConversationActivationGuide from '../components/AgentConversationActivationGuide.js';
-import CodexManagedGuide from '../components/CodexManagedGuide.js';
 import ConversationRecoveryGuide from '../components/ConversationRecoveryGuide.js';
 import { useConversationActivationTarget } from '../conversationActivationTarget.js';
 import { useAgentConversationActivation } from './useAgentConversationActivation.js';
@@ -21,10 +20,73 @@ const run = { agentId: 'future-agent', paneId: '%1', runId: 'run-1' };
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
 });
 
 describe('useAgentConversationActivation', () => {
+  it('rechecks managed preparation promptly without reporting an unavailable native session', async () => {
+    vi.useFakeTimers();
+    vi.mocked(describeConversationActivation)
+      .mockResolvedValueOnce({ state: 'pending' })
+      .mockResolvedValueOnce({ effect: 'replace-process-preserve-session' });
+    const discover = vi.fn(async () => null);
+    const { result } = renderHook(() => useAgentConversationActivation(run, true, discover));
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current).toMatchObject({ status: 'loading', error: null, descriptor: null });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(result.current.status).toBe('ready');
+  });
+
+  it('ends uncertain preparation at the elapsed deadline even when a GET never completes', async () => {
+    vi.useFakeTimers();
+    vi.mocked(describeConversationActivation).mockImplementation(() => new Promise(() => {}));
+    const { result } = renderHook(() => useAgentConversationActivation(run, true, vi.fn()));
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(result.current).toMatchObject({ status: 'error', error: 'connection_timeout', descriptor: null });
+  });
+
+  it('keeps transient preparation errors retrying but cancels reads when disabled', async () => {
+    vi.useFakeTimers();
+    vi.mocked(describeConversationActivation).mockRejectedValue(new Error('offline'));
+    const { result, rerender } = renderHook(({ enabled }) => useAgentConversationActivation(run, enabled, vi.fn()), {
+      initialProps: { enabled: true },
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.status).toBe('loading');
+    rerender({ enabled: false });
+    const calls = vi.mocked(describeConversationActivation).mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(result.current.status).toBe('idle');
+    expect(describeConversationActivation).toHaveBeenCalledTimes(calls);
+  });
+
+  it('stops preparation when discovery reports an authentication failure', async () => {
+    vi.useFakeTimers();
+    vi.mocked(describeConversationActivation).mockResolvedValue({ state: 'pending' });
+    const auth = vi.fn();
+    const discover = vi.fn(async () => { throw new UnauthorizedError(); });
+    const { result } = renderHook(() => useAgentConversationActivation(run, true, discover, auth));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(auth).toHaveBeenCalledOnce();
+    expect(result.current.status).toBe('error');
+    const count = discover.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(discover).toHaveBeenCalledTimes(count);
+  });
+
+  it('does not complete activation when discovery publishes a different recovery session', async () => {
+    const recovery = { kind: 'codex_resume' as const,
+      sessionId: '12345678-1234-1234-1234-123456789abc',
+      command: 'handmux codex resume 12345678-1234-1234-1234-123456789abc' };
+    vi.mocked(describeConversationActivation).mockResolvedValue({ effect: 'replace-process-preserve-session' });
+    vi.mocked(activateConversation).mockResolvedValue(recovery);
+    const discover = vi.fn(async () => ({ ...run, runId: 'replacement', sessionId: 'different' }));
+    const { result } = renderHook(() => useAgentConversationActivation(run, true, discover));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    await act(async () => { await result.current.activate(); });
+    expect(result.current).toMatchObject({ status: 'error', error: 'stale_run' });
+  });
+
   it('confirms activation and waits until discovery publishes a managed session', async () => {
     vi.mocked(describeConversationActivation).mockResolvedValue({ effect: 'replace-process-preserve-session' });
     vi.mocked(activateConversation).mockResolvedValue(null);
@@ -33,7 +95,7 @@ describe('useAgentConversationActivation', () => {
     await waitFor(() => expect(result.current.status).toBe('ready'));
     await act(async () => { await result.current.activate(); });
     expect(activateConversation).toHaveBeenCalledWith(run, expect.any(AbortSignal));
-    expect(discover).toHaveBeenCalledWith(run);
+    expect(discover).toHaveBeenCalledWith(run, expect.any(AbortSignal));
   });
 
   it('never exposes a ready descriptor as belonging to a replacement run or pane', async () => {
@@ -133,6 +195,22 @@ describe('useAgentConversationActivation', () => {
     expect(result.current).toMatchObject({ status: 'error', error: 'discovery_timeout', recovery });
   });
 
+  it('ignores a stale discovery result that settles after the elapsed timeout', async () => {
+    vi.useFakeTimers();
+    vi.mocked(describeConversationActivation).mockResolvedValue({ effect: 'replace-process-preserve-session' });
+    vi.mocked(activateConversation).mockResolvedValue(null);
+    let settle!: (value: typeof run) => void;
+    const discover = vi.fn(() => new Promise<typeof run>((resolve) => { settle = resolve; }));
+    const { result } = renderHook(() => useAgentConversationActivation(run, true, discover));
+    await act(async () => { await Promise.resolve(); });
+    let activation!: Promise<void>;
+    act(() => { activation = result.current.activate(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(result.current.error).toBe('discovery_timeout');
+    await act(async () => { settle({ ...run, agentId: 'replacement' }); await activation; });
+    expect(result.current.error).toBe('discovery_timeout');
+  });
+
   it('aborts an in-flight activation when the selected run is left', async () => {
     vi.mocked(describeConversationActivation).mockResolvedValue({
       effect: 'replace-process-preserve-session',
@@ -154,7 +232,7 @@ describe('useAgentConversationActivation', () => {
   });
 });
 
-describe('CodexManagedGuide', () => {
+describe('AgentConversationActivationGuide', () => {
   const readyController = () => ({
     status: 'ready' as const,
     descriptor: { effect: 'replace-process-preserve-session' as const },
@@ -167,9 +245,9 @@ describe('CodexManagedGuide', () => {
   it('restores the managed page and requires destructive confirmation', async () => {
     const controller = readyController();
     const onActivationChange = vi.fn();
-    render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={controller}
+    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={controller}
       onActivationChange={onActivationChange} onTerminal={() => {}} />);
-    expect(screen.getByRole('heading', { name: '接入 Codex 对话' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '接入对话' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '开始托管' }));
     expect(controller.activate).not.toHaveBeenCalled();
     expect(screen.getByRole('heading', { name: '开始托管？' })).toBeTruthy();
@@ -180,38 +258,40 @@ describe('CodexManagedGuide', () => {
 
   it('shows an accurate retryable state when the native Codex session cannot be verified', () => {
     const retry = vi.fn();
-    const { container } = render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={{
+    const { container } = render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'unavailable', descriptor: null, owner: null, retry,
     }} onActivationChange={() => {}} onTerminal={() => {}} />);
 
-    expect(screen.getByRole('heading', { name: '无法安全确认当前 Codex 会话' })).toBeTruthy();
-    expect(screen.getByText('请重试，或前往终端继续。')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '无法安全确认当前会话' })).toBeTruthy();
+    expect(screen.getByText('尚未确认可恢复的当前会话。请在终端继续，或稍后重试。')).toBeTruthy();
     expect(container.textContent).not.toContain('App Server');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(retry).toHaveBeenCalledOnce();
   });
 
-  it('reveals the Terminal escape only after thirty seconds while starting', async () => {
+  it('keeps a Terminal escape while starting and reveals the reminder only after thirty seconds', async () => {
     vi.useFakeTimers();
     const controller = { ...readyController(), status: 'waiting' as const };
-    render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={controller}
+    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={controller}
       onActivationChange={() => {}} onTerminal={() => {}} />);
     expect(screen.getByRole('heading', { name: '正在启动托管' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '前往终端' })).toBeNull();
+    expect(screen.getByRole('button', { name: '前往终端' })).toBeTruthy();
+    expect(screen.queryByText(/恢复尚未完成/)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
-    expect(screen.queryByRole('button', { name: '前往终端' })).toBeNull();
+    expect(screen.queryByText(/恢复尚未完成/)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(screen.getByRole('button', { name: '前往终端' })).toBeTruthy();
+    expect(screen.getByText(/恢复尚未完成/)).toBeTruthy();
   });
 
   it('keeps the timeout page pinned but clears the pin on activation failure', async () => {
     const onActivationChange = vi.fn();
-    const { rerender } = render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={{
+    const { rerender } = render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'discovery_timeout',
     }} onActivationChange={onActivationChange} onTerminal={() => {}} />);
     expect(screen.getByRole('heading', { name: '托管仍未就绪' })).toBeTruthy();
     expect(onActivationChange).not.toHaveBeenCalled();
-    rerender(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={{
+    rerender(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'activation_failed',
     }} onActivationChange={onActivationChange} onTerminal={() => {}} />);
     await waitFor(() => expect(onActivationChange)
@@ -223,7 +303,7 @@ describe('CodexManagedGuide', () => {
     const pending = new Promise<void>((resolve) => { release = resolve; });
     const controller = { ...readyController(), activate: vi.fn(() => pending) };
     const onTerminal = vi.fn();
-    render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={controller}
+    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={controller}
       onActivationChange={() => {}} onTerminal={onTerminal} />);
     fireEvent.click(screen.getByRole('button', { name: '前往终端' }));
     expect(onTerminal).toHaveBeenCalledOnce();
@@ -249,7 +329,7 @@ describe('CodexManagedGuide', () => {
       return <>
         <button type="button" onClick={() => activation.setPending(codexRun, true)}>begin</button>
         <span data-testid="ownership">{activation.ownershipPin ? 'owned' : 'released'}</span>
-        {activation.displayTarget ? <CodexManagedGuide run={activation.displayTarget.run}
+        {activation.displayTarget ? <AgentConversationActivationGuide run={activation.displayTarget.run}
           controller={controller} onActivationChange={activation.setPending}
           onTerminal={activation.clear} /> : null}
       </>;
@@ -280,7 +360,7 @@ describe('CodexManagedGuide', () => {
       sessionId: '12345678-1234-1234-1234-123456789abc',
       command: 'handmux codex resume 12345678-1234-1234-1234-123456789abc',
     };
-    render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={{
+    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'activation_failed', recovery,
     }} onActivationChange={() => {}} onTerminal={() => {}} />);
     expect(screen.getByText(recovery.command)).toBeTruthy();
@@ -312,7 +392,7 @@ describe('CodexManagedGuide', () => {
       sessionId: '12345678-1234-1234-1234-123456789abc',
       command: 'handmux codex resume 12345678-1234-1234-1234-123456789abc',
     };
-    render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={{
+    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'activation_failed', recovery,
     }} onActivationChange={() => {}} onTerminal={() => {}} />);
 
@@ -338,7 +418,7 @@ describe('CodexManagedGuide', () => {
       sessionId: '12345678-1234-1234-1234-123456789abc',
       command: 'handmux codex resume 12345678-1234-1234-1234-123456789abc',
     };
-    render(<CodexManagedGuide run={{ ...run, agentId: 'codex' }} controller={{
+    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'activation_failed', recovery,
     }} onActivationChange={() => {}} onTerminal={() => {}} />);
 
@@ -389,32 +469,24 @@ describe('ConversationRecoveryGuide', () => {
 });
 
 describe('AgentConversationActivationGuide', () => {
-  it('keeps Terminal escape available and requires explicit confirmation', () => {
-    const activate = vi.fn(async () => {});
-    const onCancel = vi.fn();
-    const controller = {
-      status: 'ready' as const, descriptor: { effect: 'replace-process-preserve-session' as const },
-      owner: { ...run },
-      error: null, activate, retry: vi.fn(),
-    };
-    const { rerender } = render(<AgentConversationActivationGuide controller={controller}
-      onCancel={onCancel} />);
-    fireEvent.click(screen.getByRole('button', { name: '继续' }));
-    expect(activate).toHaveBeenCalledOnce();
-    rerender(<AgentConversationActivationGuide controller={{ ...controller, status: 'waiting' }}
-      onCancel={onCancel} />);
-    const terminal = screen.getByRole('button', { name: '留在终端' });
-    expect((terminal as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(terminal);
-    expect(onCancel).toHaveBeenCalledOnce();
+  it('shows neutral connection confirmation before an operation starts and keeps a Terminal exit', () => {
+    const onTerminal = vi.fn();
+    render(<AgentConversationActivationGuide run={run} controller={{
+      status: 'loading', descriptor: null, owner: null, error: null,
+      activate: vi.fn(), retry: vi.fn(),
+    }} onTerminal={onTerminal} onActivationChange={() => {}} />);
+    expect(screen.getByRole('heading', { name: '正在连接对话' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '开始托管' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '前往终端' }));
+    expect(onTerminal).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/Codex/)).toBeNull();
   });
-
   it('offers retry after failure without rendering a private provider message', () => {
     const retry = vi.fn();
     const { container } = render(<AgentConversationActivationGuide controller={{
       status: 'error', descriptor: null, owner: null,
       error: 'activation_failed', activate: vi.fn(), retry,
-    }} onCancel={() => {}} />);
+    }} run={run} onTerminal={() => {}} onActivationChange={() => {}} />);
     expect(container.textContent).not.toContain('/Users/private');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(retry).toHaveBeenCalledOnce();

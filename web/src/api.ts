@@ -155,8 +155,8 @@ function parseAgentHealth(value: unknown, knownAgents: ReadonlySet<string>): Age
   };
 }
 
-export async function getAgentDiscovery(): Promise<AgentDiscoverySnapshot> {
-  const response = recordOf(await req('/api/agents/capabilities', { timeoutMs: 4_000 }));
+export async function getAgentDiscovery(signal?: AbortSignal): Promise<AgentDiscoverySnapshot> {
+  const response = recordOf(await req('/api/agents/capabilities', { timeoutMs: 4_000, ...(signal ? { signal } : {}) }));
   if (!response || !Array.isArray(response.adapters)) return { descriptors: [], runs: [], health: [] };
   const candidates = response.adapters
     .map(parseAgentCatalogDescriptor)
