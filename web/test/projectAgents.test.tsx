@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {readFileSync} from 'node:fs';
 import {useBackButton} from '../src/hooks/useBackButton.js';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
@@ -20,6 +21,40 @@ const name=()=>screen.getByRole('textbox',{name:'名称'}) as HTMLInputElement;
 const duties=()=>screen.getByRole('textbox',{name:'职责'}) as HTMLTextAreaElement;
 const save=()=>fireEvent.click(screen.getByRole('button',{name:'保存'}));
 describe('Project Agent configuration',()=>{
+ it.each([
+  {mode:'create',initialRole:null,title:'添加 Agent'},
+  {mode:'edit',initialRole:role,title:'Agent 配置'},
+ ])('uses the shared three-slot header in $mode mode, keeping close disabled only while saving',async({initialRole,title})=>{
+  const pending=deferred<ProjectAgentRole>();const onClose=vi.fn();
+  if(initialRole)vi.mocked(updateProjectAgent).mockReturnValueOnce(pending.promise);
+  else vi.mocked(createProjectAgent).mockReturnValueOnce(pending.promise);
+  render(<ProjectAgentSheet project={project} role={initialRole} onClose={onClose} onSaved={()=>{}}/>);
+  await waitFor(()=>expect(screen.queryByRole('status')).toBeNull());
+  const dialog=screen.getByRole('dialog',{name:title});
+  const header=dialog.querySelector('.settings-head')!;
+  expect(header.children).toHaveLength(3);
+  const placeholder=header.children[0]!;const heading=header.children[1]!;const close=header.children[2]!;
+  expect(placeholder.matches('span.bind-sheet-back.is-hidden')).toBe(true);
+  expect(placeholder.getAttribute('aria-hidden')).toBe('true');
+  expect(placeholder.hasAttribute('tabindex')).toBe(false);
+  expect(placeholder.querySelector('button,a,input,[tabindex]')).toBeNull();
+  expect(heading.matches('.settings-title')).toBe(true);expect(heading.textContent).toBe(title);
+  expect(close).toBe(screen.getByRole('button',{name:'关闭'}));
+  expect(close.querySelector('svg')).toBeTruthy();expect((close as HTMLButtonElement).disabled).toBe(false);
+  expect(header.querySelectorAll('button')).toHaveLength(1);
+  const styles=readFileSync('src/styles.css','utf8');
+  expect(styles).toMatch(/\.bind-session-sheet \.settings-head\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*44px minmax\(0, 1fr\) 44px/);
+  expect(styles).toMatch(/\.bind-session-sheet \.settings-title\s*\{[^}]*text-align:\s*center/);
+  expect(styles).toMatch(/\.bind-session-sheet \.settings-close\s*\{[^}]*justify-self:\s*end/);
+  if(!initialRole){
+   fireEvent.change(name(),{target:{value:'New role'}});
+   fireEvent.click(screen.getByRole('button',{name:'Agent 类型'}));fireEvent.click(screen.getByRole('option',{name:'Pi'}));
+  }
+  save();expect(dialog.getAttribute('aria-busy')).toBe('true');expect((close as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(close);expect(onClose).not.toHaveBeenCalled();
+  await act(async()=>pending.reject(new Error('Please retry')));
+  expect((close as HTMLButtonElement).disabled).toBe(false);fireEvent.click(close);expect(onClose).toHaveBeenCalledOnce();
+ });
  it('requires explicit name/type and creates configuration from catalog with plain responsibilities',async()=>{
   const onSaved=vi.fn();vi.mocked(createProjectAgent).mockResolvedValue(role);
   render(<ProjectAgentSheet project={project} role={null} onClose={()=>{}} onSaved={onSaved}/>);

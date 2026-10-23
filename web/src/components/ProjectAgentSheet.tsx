@@ -81,7 +81,9 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved}: Pro
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
     <div className="settings-card bind-session-sheet" role="dialog" aria-label={t(role ? 'project.agent.edit' : 'project.agent.add')} aria-modal="true" aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
-      <div className="settings-head"><span className="settings-title">{t(role ? 'project.agent.edit' : 'project.agent.add')}</span>
+      <div className="settings-head">
+        <span className="bind-sheet-back is-hidden" aria-hidden="true"/>
+        <span className="settings-title">{t(role ? 'project.agent.edit' : 'project.agent.add')}</span>
         <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon/></button>
       </div>
       <div className="bind-sheet-body bind-sheet-page bind-sheet-form-body">
