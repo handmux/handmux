@@ -4,7 +4,7 @@
 // "未接管会话" section surfaces coding-agent sessions running outside tmux (orphans) — tap 接管 to resume
 // one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { listProjects, createProject, renameProject, getProject } from '../projectTask/api.js';
+import { listProjects, createProject, renameProject, archiveProject, getProject } from '../projectTask/api.js';
 import type { Project } from '../projectTask/contracts.js';
 import AddProjectSheet from './AddProjectSheet.js';
 import type { ProjectDraft } from './AddProjectSheet.js';
@@ -205,11 +205,13 @@ export default function Drawer({
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const projectActionBusyRef = useRef(false);
+  const [projectDeleteBusy, setProjectDeleteBusy] = useState(false);
+  const [projectDeleteError, setProjectDeleteError] = useState<{id: string; message: string} | null>(null);
   const restoringProjectHistory = useRef(false);
   useBackButton(!!menuProjectId || !!renameTarget, () => {
     if (restoringProjectHistory.current) { restoringProjectHistory.current = false; return; }
     if (projectActionBusyRef.current) { restoringProjectHistory.current = true; window.history.forward(); return; }
-    setMenuProjectId(null); setRenameTarget(null);
+    setMenuProjectId(null); setRenameTarget(null); setProjectDeleteError(null);
   });
   const projectMutations = useRef(new Map<string, {revision: number; project: Project | null}>());
   const [projects, setProjects] = useState<Project[]>([]);
@@ -268,7 +270,19 @@ export default function Drawer({
   };
   const unbindProject = (id: string): void => {
     setBoundProjectIds(ids => ids.filter(projectId => projectId !== id));
-    setMenuProjectId(null);
+    setMenuProjectId(current => current === id ? null : current);
+  };
+  const deleteProject = async (project: Project): Promise<void> => {
+    if (projectActionBusyRef.current) return;
+    projectActionBusyRef.current = true; setProjectDeleteBusy(true); setProjectDeleteError(null);
+    try {
+      await archiveProject(project.id, project.version);
+      recordProjectMutation(project.id, null);
+      unbindProject(project.id);
+    } catch (error) {
+      await refreshConflict(project, error);
+      setProjectDeleteError({id: project.id, message: error instanceof Error ? error.message : String(error)});
+    } finally { projectActionBusyRef.current = false; setProjectDeleteBusy(false); }
   };
   const moveProject = (id: string, direction: 'up' | 'down'): void => {
     const visible = orderedProjects.map(project => project.id);
@@ -913,7 +927,7 @@ export default function Drawer({
                   <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
                     <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
-                      onClick={event => { event.stopPropagation(); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
+                      onClick={event => { event.stopPropagation(); setProjectDeleteError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
                   </SectionHeader>
                   <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
                     <div className="session-window-list"><div className="session-window-row"><span className="session-window-label">{t('project.noEntries')}</span></div></div>
@@ -1159,15 +1173,17 @@ export default function Drawer({
         validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
         onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
       <ActionSheet key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
-        onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); } }}
+        onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); setProjectDeleteError(null); } }}
         actions={menuProject ? [
           ...(orderedProjects.length > 1 ? [[
-            {key:'move-project-up',icon:<ArrowUpIcon />,label:t('app.moveLeft'),disabled:menuProjectIndex <= 0,onClick:()=>moveProject(menuProject.id,'up')},
-            {key:'move-project-down',icon:<span className="drawer-order-icon-down"><ArrowUpIcon /></span>,label:t('app.moveRight'),disabled:menuProjectIndex >= orderedProjects.length-1,onClick:()=>moveProject(menuProject.id,'down')},
+            {key:'move-project-up',icon:<ArrowUpIcon />,label:t('app.moveLeft'),disabled:projectDeleteBusy || menuProjectIndex <= 0,onClick:()=>moveProject(menuProject.id,'up')},
+            {key:'move-project-down',icon:<span className="drawer-order-icon-down"><ArrowUpIcon /></span>,label:t('app.moveRight'),disabled:projectDeleteBusy || menuProjectIndex >= orderedProjects.length-1,onClick:()=>moveProject(menuProject.id,'down')},
           ]] : []),
-          {key:'rename',icon:<PencilIcon />,label:t('common.rename'),onClick:()=>{setRenameTarget(menuProject);setMenuProjectId(null);}},
-          {key:'unbind',icon:<XIcon />,label:t('project.unbind'),onClick:()=>unbindProject(menuProject.id)},
+          {key:'rename',icon:<PencilIcon />,label:t('common.rename'),disabled:projectDeleteBusy,onClick:()=>{setRenameTarget(menuProject);setMenuProjectId(null);}},
+          {key:'unbind',icon:<XIcon />,label:t('project.unbind'),disabled:projectDeleteBusy,onClick:()=>unbindProject(menuProject.id)},
+          {key:'delete',icon:<XIcon />,label:t('project.delete'),danger:true,confirm:true,confirmLabel:t('project.deleteConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject)},
         ] : []}>
+        {projectDeleteError?.id === menuProject?.id && <div className="bind-error" role="alert">{projectDeleteError?.message}</div>}
       </ActionSheet>
       <ActionSheet
         open={!!menuSession}

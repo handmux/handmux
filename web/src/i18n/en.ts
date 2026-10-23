@@ -1139,6 +1139,8 @@ export default {
   'project.archivedProjects': 'Archived Projects ({n})',
   'project.submit': 'Add',
   'project.nameRule': 'Enter a name of up to 120 characters',
+  'project.delete': 'Delete project',
+  'project.deleteConfirm': 'Remove from all clients, keeping code and worktrees. Delete?',
   'project.unbind': 'Remove from this device',
   'project.bindExisting': 'Existing projects',
   'project.new': 'New project',

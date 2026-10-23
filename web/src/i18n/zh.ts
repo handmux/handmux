@@ -1136,6 +1136,8 @@ export default {
   'project.archivedProjects': '已归档项目（{n}）',
   'project.submit': '添加',
   'project.nameRule': '名称不能为空，最多120字',
+  'project.delete': '删除项目',
+  'project.deleteConfirm': '所有端移除，保留代码和 worktree；确认删除？',
   'project.unbind': '从本机移除',
   'project.bindExisting': '已有项目',
   'project.new': '新建项目',

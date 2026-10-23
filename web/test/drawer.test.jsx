@@ -881,3 +881,36 @@ describe('shared catalog request ownership',()=>{
   await act(async()=>container.querySelector('.bind-session-sheet [role="alert"] button').click());expect(container.querySelector('.bind-session-list').textContent).toContain('Other');
  });
 });
+
+describe('shared project deletion',()=>{
+ it('keeps local unbind separate and confirms deletion before removing catalog and own binding',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});await projectMenu();
+  expect(actionButton('从本机移除')).toBeTruthy();await clickAction('删除项目');expect(archiveProject).not.toHaveBeenCalled();
+  expect(container.querySelector('.sheet-action.armed').textContent).toContain('所有端');expect(container.querySelector('.sheet-action.armed').textContent).toContain('保留代码');
+  await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
+  let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
+  archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('删除项目');
+  await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1);
+  expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects'))).toEqual(['p2']);
+  await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
+  listProjects.mockResolvedValue([secondProject]);await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list')).toBeNull();expect(container.textContent).not.toContain('demo');
+ });
+ it('guards repeated confirm and busy Back while preserving the main and parent Drawer',async()=>{
+  vi.spyOn(history,'back').mockImplementation(()=>{});const forward=vi.spyOn(history,'forward').mockImplementation(()=>{});const parentClose=vi.fn();
+  listProjects.mockResolvedValue([project]);await render({rootView:'project',onParentClose:parentClose},ParentHistoryDrawer);const main=container.querySelector('[data-testid="main-terminal"]');
+  let resolve;archiveProject.mockImplementation(()=>new Promise(r=>{resolve=r;}));await projectMenu();await clickAction('删除项目');const button=container.querySelector('.sheet-action.armed');
+  await act(async()=>{button.click();button.click();});expect(archiveProject).toHaveBeenCalledTimes(1);expect([...container.querySelectorAll('.sheet-action')].every(button=>button.disabled)).toBe(true);
+  await act(async()=>window.dispatchEvent(new PopStateEvent('popstate')));expect(forward).toHaveBeenCalledTimes(1);expect(parentClose).not.toHaveBeenCalled();
+  await act(async()=>container.querySelector('.sheet-cancel').click());expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  await act(async()=>resolve({...project,archivedAt:'now',version:2}));expect(projectNames()).toEqual([]);expect(parentClose).not.toHaveBeenCalled();expect(container.querySelector('.drawer.open')).not.toBeNull();expect(container.querySelector('[data-testid="main-terminal"]')).toBe(main);
+ });
+ it.each([false,true])('retains menu and row on delete error for explicit retry (conflict %s)',async conflict=>{
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  const failure=Object.assign(new Error(conflict?'Project changed; retry':'Disk full; free space and retry'),conflict?{code:'VERSION_CONFLICT'}:{});
+  archiveProject.mockRejectedValueOnce(failure).mockResolvedValue({...project,archivedAt:'now',version:3});getProject.mockResolvedValue({...project,version:2});
+  await projectMenu();await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
+  expect(projectNames()).toEqual(['demo','Other']);expect(container.querySelector('[role="alert"]').textContent).toContain(failure.message);
+  expect(actionButton('删除项目').disabled).toBe(false);await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
+  expect(archiveProject).toHaveBeenLastCalledWith('p1',conflict?2:1);expect(projectNames()).toEqual(['Other']);
+ });
+});
