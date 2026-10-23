@@ -1,0 +1,43 @@
+import {EventEmitter} from 'node:events';
+import {PassThrough} from 'node:stream';
+import {expect,it,vi} from 'vitest';
+import {createCodexCliLaunch,readCodexDeveloperInstructions,tomlInstructionString,runProjectCodex} from '../src/agents/codexCliLaunch.js';
+it('preserves configured instructions, encodes control characters, and prepares only the fixed runner',async()=>{
+ const input={cwd:'/repo with spaces',instructions:'role "quoted"\nline\u0000\u007f'};
+ const read=vi.fn(async()=> 'Baseline');const run=vi.fn(async()=>({code:0,signal:null}));const binding=createCodexCliLaunch();
+ const prepared=await binding.prepare(input,new AbortController().signal);
+ await runProjectCodex(input.instructions,{cwd:input.cwd,readInstructions:read,run});
+ expect(read).toHaveBeenCalledWith(input.cwd,expect.any(AbortSignal));expect(run).toHaveBeenCalledWith([],{cwd:input.cwd,appServerArgs:['-c',`developer_instructions=${tomlInstructionString('Baseline\n\n'+input.instructions)}`]});
+ expect(prepared.executable).toBe(process.execPath);
+ expect(prepared.args[0]).toMatch(/codexProjectRunner\.js$/);
+ const merged=Buffer.from(prepared.args[1]!,'base64').toString();expect(merged).toBe(input.instructions);
+ expect(tomlInstructionString(merged)).toContain('\\u0000');expect(tomlInstructionString(merged)).toContain('\\u007f');
+ expect(prepared.args.join(' ')).not.toContain('--dangerously');
+});
+it('reads config via bounded stdio RPC without a turn or environment overrides',async()=>{
+ const child=Object.assign(new EventEmitter(),{exitCode:null,signalCode:null,stdin:new PassThrough(),stdout:new PassThrough(),kill:vi.fn(()=>{queueMicrotask(()=>child.emit('exit',0));return true})});
+ const calls:any[]=[];child.stdin.on('data',raw=>{const msg=JSON.parse(String(raw));calls.push(msg);if(msg.id===1)queueMicrotask(()=>child.stdout.write(JSON.stringify({id:1,result:{}})+'\n'));if(msg.id===2)queueMicrotask(()=>child.stdout.write(JSON.stringify({id:2,result:{config:{developer_instructions:'Existing'}}})+'\n'))});
+ const spawn=vi.fn(()=>child);
+ expect(await readCodexDeveloperInstructions('/repo',new AbortController().signal,{spawn:spawn as any})).toBe('Existing');
+ expect(spawn).toHaveBeenCalledWith('codex',['app-server'],expect.objectContaining({cwd:'/repo',env:process.env,stdio:['pipe','pipe','ignore']}));
+ expect(calls.map(row=>row.method)).toEqual(['initialize','initialized','config/read']);expect(child.kill).toHaveBeenCalled();
+});
+
+it.each(['split-utf8','null','array-config','string-config','late-message'])('validates streamed native config and cleans up: %s',async(mode)=>{
+ const child=Object.assign(new EventEmitter(),{exitCode:null,signalCode:null,stdin:new PassThrough(),stdout:new PassThrough(),kill:vi.fn(()=>{queueMicrotask(()=>child.emit('exit',0));return true})});
+ const baseline='原有职责 🧑‍💻 "quoted"';const methods:string[]=[];
+ child.stdin.on('data',raw=>{const msg=JSON.parse(String(raw));methods.push(msg.method);
+  if(msg.id===1)queueMicrotask(()=>child.stdout.write('{"id":1,"result":{}}\n'));
+  if(msg.id===2)queueMicrotask(()=>{
+   if(mode==='null'){child.stdout.write('null\n');return}
+   if(mode==='array-config'||mode==='string-config'){child.stdout.write(JSON.stringify({id:2,result:{config:mode==='array-config'?[]:'bad'}})+'\n');return}
+   const bytes=Buffer.from(JSON.stringify({id:2,result:{config:{developer_instructions:baseline}}})+'\n');
+   if(mode==='split-utf8'){for(const byte of bytes)child.stdout.write(Buffer.from([byte]));}
+   else child.stdout.write(Buffer.concat([bytes,Buffer.from('{"id":1,"result":{}}\n')]));
+  });
+ });
+ const result=readCodexDeveloperInstructions('/repo',new AbortController().signal,{spawn:vi.fn(()=>child) as any});
+ if(['null','array-config','string-config'].includes(mode))await expect(result).rejects.toThrow('Native configuration unavailable');
+ else expect(await result).toBe(baseline);
+ expect(child.kill).toHaveBeenCalledWith('SIGTERM');expect(methods).toEqual(['initialize','initialized','config/read']);
+});

@@ -72,6 +72,7 @@ function parseAgentCatalogDescriptor(value: unknown): AgentCatalogDescriptor | n
     || (capabilities.conversationCommands !== undefined
       && typeof capabilities.conversationCommands !== 'boolean')
     || typeof capabilities.interaction !== 'boolean'
+    || (capabilities.cliLaunch !== undefined && typeof capabilities.cliLaunch !== 'boolean')
     || (capabilities.sessionControl !== undefined
       && typeof capabilities.sessionControl !== 'boolean')
     || typeof capabilities.subscriptionUsage !== 'boolean') return null;
@@ -108,6 +109,7 @@ function parseAgentCatalogDescriptor(value: unknown): AgentCatalogDescriptor | n
         conversationCommands: capabilities.conversationCommands,
       }),
       interaction: capabilities.interaction,
+      ...(capabilities.cliLaunch === undefined ? {} : { cliLaunch: capabilities.cliLaunch }),
       ...(capabilities.sessionControl === undefined ? {} : {
         sessionControl: capabilities.sessionControl,
       }),
@@ -209,6 +211,7 @@ export async function markAgentTerminalNotificationsRead(
 }
 
 export interface TmuxSession {
+  projectOwned?: boolean;
   id: string;
   name: string;
 }
@@ -245,7 +248,7 @@ function parseSessions(value: unknown): TmuxSession[] {
   return value.flatMap((candidate): TmuxSession[] => {
     const session = recordOf(candidate);
     return typeof session?.id === 'string' && typeof session.name === 'string'
-      ? [{ id: session.id, name: session.name }] : [];
+      ? [{ id: session.id, name: session.name, ...(session.projectOwned === true ? {projectOwned:true} : {}) }] : [];
   });
 }
 
@@ -609,6 +612,7 @@ export const installClaudeHooks = (): Promise<unknown> => (
 );
 // Scope the inbox roster to the sessions this device has bound — the server returns only those panes.
 export interface PaneStateResponse {
+  projectAgent?: import('./inbox.js').ProjectAgentInboxIdentity;
   kind?: string | null;
   session?: string | null;
   window?: string | null;
@@ -620,16 +624,19 @@ export interface PaneStateResponse {
   terminalNotificationId?: string;
 }
 
-export const getStates = async (sessions: string[] = []): Promise<Record<string, PaneStateResponse>> => {
+export const getStates = async (sessions: string[] = [], projects: string[] = []): Promise<Record<string, PaneStateResponse>> => {
   const response = recordOf(await req(
-    `/api/states?sessions=${encodeURIComponent(sessions.join(','))}`,
+    `/api/states?sessions=${encodeURIComponent(sessions.join(','))}${projects.length ? `&projects=${encodeURIComponent(projects.join(','))}` : ''}`,
     { timeoutMs: 4_000 },
   ));
   const result: Record<string, PaneStateResponse> = {};
   for (const [pane, candidate] of Object.entries(response || {})) {
     const state = recordOf(candidate);
     if (!state) continue;
+    const role=recordOf(state.projectAgent);
     result[pane] = {
+      ...(role && typeof role.projectId==='string' && typeof role.roleId==='string' && typeof role.projectName==='string' && typeof role.roleName==='string'
+        ? {projectAgent:{projectId:role.projectId,roleId:role.roleId,projectName:role.projectName,roleName:role.roleName}} : {}),
       ...(typeof state.kind === 'string' || state.kind === null ? { kind: state.kind } : {}),
       ...(typeof state.session === 'string' || state.session === null ? { session: state.session } : {}),
       ...(typeof state.window === 'string' || state.window === null ? { window: state.window } : {}),

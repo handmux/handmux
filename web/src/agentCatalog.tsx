@@ -6,6 +6,7 @@ export interface AgentCatalogDescriptor {
   label: string;
   iconId?: string;
   capabilities: {
+    cliLaunch?: boolean;
     inbox: boolean;
     conversation: boolean;
     conversationActivation?: boolean;

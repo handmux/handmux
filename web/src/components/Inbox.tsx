@@ -6,7 +6,8 @@ import type { InboxRow, InboxView } from '../inbox.js';
 import type { ClaudeHooksStatus } from '../hooks/useServerConfig.js';
 
 interface InboxGroup {
-  session: string;
+  key: string;
+  title: string;
   items: InboxRow[];
 }
 
@@ -34,10 +35,12 @@ export default function Inbox({
   hooksStatus, onEnableHooks,
 }: InboxProps) {
   const groups: InboxGroup[] = [];
-  for (const r of rows) {
-    const last = groups[groups.length - 1];
-    if (last && last.session === r.session) last.items.push(r);
-    else groups.push({ session: r.session, items: [r] });
+  const byKey=new Map<string,InboxGroup>();
+  for (const row of rows) {
+    const key=row.projectAgent ? `project:${row.projectAgent.projectId}` : `session:${row.session}`;
+    let group=byKey.get(key);
+    if(!group){group={key,title:row.projectAgent?.projectName || row.session,items:[]};byKey.set(key,group);groups.push(group)}
+    group.items.push(row);
   }
   const now = Date.now();
   const hasTerminal = rows.some((r) => r.view === 'done' || r.view === 'error');
@@ -99,14 +102,14 @@ export default function Inbox({
                 <div className="inbox-empty">{t('inbox.empty')}</div>
               )
             ) : groups.map((g) => (
-              <div key={g.session} className="inbox-group">
-                <div className="inbox-group-title">{g.session}</div>
+              <div key={g.key} className="inbox-group">
+                <div className="inbox-group-title">{g.title}</div>
                 {g.items.map((r) => (
                   <button key={r.pane} className="inbox-row" onClick={() => onSelectRow(r)}>
                     <div className="inbox-row-head">
                       <span className={`inbox-chip ${r.view}`}>{VIEW_LABEL[r.view]}</span>
                       <AgentMark agent={r.agent} />
-                      <span className="inbox-loc">{r.windowName || r.window}</span>
+                      <span className="inbox-loc">{r.projectAgent?.roleName || r.windowName || r.window}</span>
                       <span className="inbox-time">{relTime(r.ts, now)}</span>
                     </div>
                     {r.msg && <div className="inbox-msg">{r.msg}</div>}

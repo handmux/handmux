@@ -123,3 +123,13 @@ describe('key retrieval', () => {
     expect(push.count()).toBe(3);
   });
 });
+
+it('carries project subscription preferences through subscribe and bound without changing terminal scope',async()=>{
+ await request(app).post('/api/push/subscribe').set('Authorization','Bearer good').send({subscription:subscription('C'),boundSessions:[],boundProjects:['project-1']}).expect(200);
+ sent.length=0;await push.sendToProject('project-1',{title:'Role'});expect(sent).toEqual(['C']);
+ await request(app).post('/api/push/bound').set('Authorization','Bearer good').send({endpoint:'C',boundSessions:[],boundProjects:['project-2']}).expect(200);
+ sent.length=0;await push.sendToProject('project-1',{});expect(sent).toEqual([]);
+ await push.sendToProject('project-2',{});expect(sent).toEqual(['C']);
+ await request(app).post('/api/push/bound').send({endpoint:'C',boundProjects:['project-1']}).expect(401);
+ sent.length=0;await push.sendToProject('project-1',{});expect(sent).toEqual([]);
+});

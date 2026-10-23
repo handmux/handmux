@@ -69,3 +69,12 @@ export interface ProjectAgentRole extends ProjectAgentDraft {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ProjectAgentRuntimeState {
+  status: 'stopped' | 'starting' | 'running' | 'unavailable' | 'interrupted';
+  canStart: boolean; operationId?: string; agentId: string; roleVersion: number;
+  continuity: 'new' | 'existing';
+  target?: {sessionId: string; sessionName: string; windowId: string; paneId: string};
+  run?: {agentId: string; paneId: string; runId: string; sessionId?: string};
+  error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
+}

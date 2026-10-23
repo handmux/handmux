@@ -1,3 +1,4 @@
+import type { ProjectAgentLaunchService } from './projectTask/agentLaunch.js';
 // API composition root. Applies auth + JSON parsing, then mounts the per-domain route modules under
 // /api. Each module (routes/*.js) owns one domain and receives only the deps it needs; the closure deps
 // (commands, docs, git, previews, token, home, …) pass straight through. Behaviour is unchanged from when
@@ -69,6 +70,7 @@ export interface CreateApiRouterOptions {
   apiErrors?: ApiErrorOptions;
   agentRuntime?: AgentRuntime | null;
   projectTask?: ProjectTaskRuntime | null;
+  projectAgentLaunch?: ProjectAgentLaunchService | null;
   apiAccounts?: ApiAccountService;
   home?: string;
   stateFile?: string;
@@ -91,6 +93,7 @@ export function createApiRouter({
   workspace,
   agentRuntime,
   projectTask,
+  projectAgentLaunch,
   apiAccounts,
   apiErrors,
   agentIntegrationContext,
@@ -138,6 +141,7 @@ export function createApiRouter({
     agentIdentity: agentRuntime ?? legacyAgentIdentity,
     uploadExts, maxUploadBytes, asrEnv, shortcuts, home, stateFile,
     ...(agentRuntime !== undefined ? { agentRuntime } : {}),
+    ...(projectAgentLaunch !== undefined ? { projectAgentLaunch } : {}),
     ...(previews !== undefined ? { previews } : {}),
     ...(workspace !== undefined ? { workspace } : {}),
     ...(browser !== undefined ? { browser } : {}),
@@ -161,7 +165,7 @@ export function createApiRouter({
   // the worker-owned bootstrap ticket store.
   r.use('/browser-proxy', browserRoutes(browser ? deps : { ...deps, previewDomain: null }));
   if (agentRuntime) r.use(agentRoutes({ runtime: agentRuntime }));
-  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask }));
+  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask, ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}) }));
   if (workspace) r.use(workspaceRoutes({ workspace }));
   r.use(apiNotFound(apiErrors));
   r.use(apiErrorBoundary(apiErrors));

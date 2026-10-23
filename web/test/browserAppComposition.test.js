@@ -30,7 +30,7 @@ describe('built-in browser App composition', () => {
   });
 
   it('keeps the selected chat lens mounted through transient capability failures', () => {
-    expect(source).toMatch(/const chatLens = lens === 'chat'\s*&& \(conversationEnabled \|\| recoveryLookupUncertain/);
+    expect(source).toMatch(/const chatLens = lens === 'chat'\s*&& \(projectAgentConnecting \|\| conversationEnabled \|\| recoveryLookupUncertain/);
     expect(source).not.toMatch(/const chatLens\s*=\s*chatLensAvailable\s*&&/);
     expect(source).toContain('currentAgentDescriptor?.capabilities.conversation === true');
     expect(source).toContain('normalizedConversationIdentity');
@@ -42,7 +42,8 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('authoritativePaneSession?.agentId');
     expect(source).toMatch(/<ConversationRecoveryGuide operation=\{restartRecoveryGuideVisible \? 'restart' : 'activation'\}\s+controller=\{restartRecoveryGuideVisible \? conversationRestart : conversationRecovery\}/);
     expect(source).toContain('conversationEnabled || recoveryLookupUncertain');
-    expect(source).toContain("lens === 'chat' && isAgentConversationEnabled('codex')");
+    expect(source).toContain('isAgentConversationEnabled(chatAgent)');
+    expect(source).not.toContain("activationRun.agentId === 'codex'");
     expect(source).toContain('<AgentConversationActivationGuide run={activationRun}');
     expect(source).not.toContain('AgentConversationGuideTabs');
     expect(styles).not.toContain('.conversation-guide-tabs');

@@ -1,9 +1,15 @@
+import type { ProjectAgentRuntimeState, ProjectAgentLaunchService } from './agentLaunch.js';
 import express from 'express';
 import { realpath } from 'node:fs/promises';
 import type { NextFunction, Request, Response, Router } from 'express';
 import { PublicApiError } from '../apiErrors.js';
 import type { ProjectTaskRuntime } from './runtime.js';
 import { ProjectTaskError, projectStorageError } from './schema.js';
+
+function publicAgentRuntime(state: ProjectAgentRuntimeState) {
+  const {target, ...rest}=state;
+  return {...rest,...(target ? {target:{sessionId:target.sessionId,sessionName:target.sessionName,windowId:target.windowId,paneId:target.paneId}} : {})};
+}
 
 function bodyRecord(
   value: unknown,
@@ -35,7 +41,7 @@ function forward(error: unknown, next: NextFunction): void {
   }
 }
 
-export function projectTaskRoutes({ runtime }: { runtime: ProjectTaskRuntime }): Router {
+export function projectTaskRoutes({ runtime, agentLaunch }: { runtime: ProjectTaskRuntime; agentLaunch?: ProjectAgentLaunchService | null }): Router {
   const router = express.Router();
 
   router.get('/project-task/status', (_req: Request, res: Response) => {
@@ -118,6 +124,21 @@ export function projectTaskRoutes({ runtime }: { runtime: ProjectTaskRuntime }):
       const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
       onlyFields(body, ['name', 'agentId', 'responsibilities', 'expectedVersion'], 'PROJECT_AGENT_VALIDATION');
       res.json(await runtime.requireStore().updateProjectAgent(req.params.projectId, req.params.id, body));
+    } catch (error) { forward(error, next); }
+  });
+
+  router.get('/projects/:projectId/agents/:id/runtime', async (req, res, next) => {
+    try {
+      if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable; retry after restarting handmux');
+      res.json(publicAgentRuntime(await agentLaunch.read(req.params.projectId, req.params.id)));
+    } catch (error) { forward(error, next); }
+  });
+  router.post('/projects/:projectId/agents/:id/start', async (req, res, next) => {
+    try {
+      const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
+      onlyFields(body, ['expectedVersion', 'requestId'], 'PROJECT_AGENT_VALIDATION');
+      if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable; retry after restarting handmux');
+      res.json(publicAgentRuntime(await agentLaunch.start(req.params.projectId, req.params.id, body)));
     } catch (error) { forward(error, next); }
   });
 

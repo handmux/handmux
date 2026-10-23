@@ -130,6 +130,7 @@ export interface AgentAdapter {
   process: AgentProcessIdentity;
   activate?(context: AgentAdapterContext): Promise<void | (() => void)>;
   capabilities: {
+    cliLaunch?: VersionedCapabilityAdapter;
     inbox?: VersionedCapabilityAdapter;
     conversation?: ConversationCapabilityAdapter;
     conversationActivation?: VersionedCapabilityAdapter;
@@ -181,7 +182,7 @@ function validCapabilities(value: unknown): boolean {
   const allowed = new Set([
     'inbox', 'conversation', 'conversationActivation', 'conversationRestart', 'conversationGoal', 'conversationPlan',
     'conversationContext', 'conversationPermission', 'conversationCommands', 'interaction', 'sessionControl',
-    'subscriptionUsage',
+    'subscriptionUsage', 'cliLaunch',
   ]);
   for (const [key, capability] of Object.entries(value)) {
     if (!allowed.has(key) || !isRecord(capability) || capability.apiVersion !== 1) return false;

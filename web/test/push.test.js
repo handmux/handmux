@@ -5,6 +5,7 @@ beforeEach(() => {
   localStorage.setItem('tw_notify', '1');
   localStorage.setItem('tw_bound', JSON.stringify(['proj-a', 'proj-b']));
   localStorage.setItem('tw_token', 'tok');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['project-1']));
   global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
   global.navigator.serviceWorker = { ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint: 'E' }) } }) };
   global.window.PushManager = function () {};
@@ -47,7 +48,7 @@ describe('enableNotifications', () => {
     const report = global.fetch.mock.calls.find(([url]) => url === '/api/push/subscribe');
     expect(JSON.parse(report[1].body)).toEqual({
       subscription,
-      boundSessions: ['proj-a', 'proj-b'],
+      boundSessions: ['proj-a', 'proj-b'], boundProjects:['project-1'],
     });
   });
 
@@ -75,7 +76,7 @@ describe('enableNotifications', () => {
     const report = global.fetch.mock.calls.find(([url]) => url === '/api/push/subscribe');
     expect(JSON.parse(report[1].body)).toEqual({
       subscription,
-      boundSessions: ['proj-a', 'proj-b'],
+      boundSessions: ['proj-a', 'proj-b'], boundProjects:['project-1'],
       pushKey: stableKey,
     });
     expect(localStorage.getItem('tw_push_device_key')).toBe(stableKey);
@@ -233,7 +234,7 @@ describe('reportBound', () => {
     await reportBound();
     const call = global.fetch.mock.calls.find((c) => String(c[0]).includes('/api/push/bound'));
     expect(call).toBeTruthy();
-    expect(JSON.parse(call[1].body)).toEqual({ endpoint: 'E', boundSessions: ['proj-a', 'proj-b'] });
+    expect(JSON.parse(call[1].body)).toEqual({ endpoint: 'E', boundSessions: ['proj-a', 'proj-b'], boundProjects:['project-1'] });
   });
 
   it('no-ops when notifications are disabled', async () => {

@@ -1,3 +1,4 @@
+import {createCodexCliLaunch} from '../agents/codexCliLaunch.js';
 import { BUILTIN_AGENT_ADAPTERS } from '../agents/index.js';
 import { createClaudeConversationAdapter } from '../agents/claudeConversation.js';
 import type { ClaudeConversationControl } from '../agents/claudeConversation.js';
@@ -372,6 +373,7 @@ export function createBuiltinAgentRuntime({
       });
       return {
         inbox: true,
+        cliLaunch: createCodexCliLaunch(),
         conversation: createCodexConversationAdapter({
           app: codexApp,
           sessionsRoot: resolvedCodexSessionsRoot,

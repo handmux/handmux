@@ -1,9 +1,12 @@
+import {createProjectTaskRuntime} from '../src/projectTask/runtime.js';
+import {createProjectAgentLaunchService} from '../src/projectTask/agentLaunch.js';
+import {tmpHome} from './tmphome.js';
 import { describe, expect, it, vi } from 'vitest';
 import { InboxPushProjection } from '../src/agent-runtime/inboxPushProjection.js';
 import type { InboxUserNotificationEvent } from '../src/agent-runtime/inboxTypes.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 
-async function setup() {
+async function setup(projectLocation?:ConstructorParameters<typeof InboxPushProjection>[0]['projectLocation']) {
   const runs = new AgentRunRuntime({ newRunId: () => 'run-1' });
   const lease = await runs.controller('pi', async () => true).attach({
     paneId: '%1', attachmentId: 'pi-extension', sessionId: 'session-1', process: { pid: 101 },
@@ -16,8 +19,8 @@ async function setup() {
   const panes = { list: vi.fn(async () => [{
     paneId: '%1', sessionName: 'main', windowId: '@1', windowName: 'Agent', currentCommand: 'pi',
   }]) };
-  const push = { sendToSession: vi.fn(async () => ({})) };
-  const projection = new InboxPushProjection({ inbox, runs, panes, push });
+  const push = { sendToProject:vi.fn(async()=>({})), sendToSession: vi.fn(async () => ({})) };
+  const projection = new InboxPushProjection({ inbox, runs, panes, push,...(projectLocation?{projectLocation}:{}) });
   projection.start();
   return { runs, lease, listener: () => listener!, unsubscribe, panes, push, projection };
 }
@@ -78,4 +81,40 @@ describe('InboxPushProjection', () => {
     h.projection.close();
     expect(h.unsubscribe).toHaveBeenCalledOnce();
   });
+});
+
+it('uses only stable project role identity for project push display and navigation',async()=>{
+ const identity={projectId:'project-1',roleId:'role-1',projectName:'Product',roleName:'Builder'};
+ const h=await setup(async()=>identity);
+ await h.listener()({run:h.lease.ref,state:'done',eventId:'done',acceptedAt:1000,terminalNotificationId:'read-id'});
+ expect(h.push.sendToSession).not.toHaveBeenCalled();
+ expect(h.push.sendToProject).toHaveBeenCalledWith('project-1',expect.objectContaining({title:'已完成 · Product · Builder',data:{projectAgent:identity,pane:'%1',agentId:'pi',runId:'run-1',sessionId:'session-1',terminalNotificationId:'read-id'}}),expect.any(Object));
+ expect(JSON.stringify(h.push.sendToProject.mock.calls)).not.toContain('"session":');
+});
+it('does not deliver a known but unverified role or a run revoked during role lookup',async()=>{
+ const h=await setup(async()=>null);await h.listener()({run:h.lease.ref,state:'done',eventId:'done',acceptedAt:1});
+ expect(h.push.sendToSession).not.toHaveBeenCalled();expect(h.push.sendToProject).not.toHaveBeenCalled();
+ const j=await setup(async()=>{await j.runs.revokePane('%1','process_exit');return {projectId:'p',roleId:'r',projectName:'P',roleName:'R'}});
+ await j.listener()({run:j.lease.ref,state:'done',eventId:'done',acceptedAt:1});expect(j.push.sendToProject).not.toHaveBeenCalled();
+});
+
+it('keeps ordinary terminal push delivery when an old role pane ID is reused in a different session',async()=>{
+ const home=tmpHome('hm-role-push-reuse-');const runtime=await createProjectTaskRuntime({home});
+ try {
+  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
+  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'pi'});
+  let observed:any={kind:'missing'};
+  const launch=createProjectAgentLaunchService({runtime,lock:{withLock:async(_owner,fn)=>fn()},launchFor:()=>({apiVersion:1,prepare:async()=>({executable:'/fixed',args:[]})}),currentRun:()=>null,
+   carrier:{read:async()=>observed,create:async intent=>observed={kind:'owned' as const,target:{epoch:'old',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}}}});
+  const old=await launch.start(project.id,role.id,{expectedVersion:1,requestId:'first'});observed={kind:'mismatch'};
+  const h=await setup(pane=>launch.notificationLocation(pane.paneId,pane.sessionName));
+  const event={run:h.lease.ref,state:'done' as const,eventId:'done',acceptedAt:1};
+  await h.listener()(event);
+  expect(h.push.sendToSession).toHaveBeenCalledWith('main',expect.objectContaining({title:'已完成 · main'}),expect.any(Object));
+  expect(h.push.sendToProject).not.toHaveBeenCalled();
+  h.push.sendToSession.mockClear();
+  h.panes.list.mockResolvedValue([{paneId:'%1',sessionName:old.target!.sessionName,windowId:'@1',windowName:'Agent',currentCommand:'pi'}]);
+  await h.listener()(event);
+  expect(h.push.sendToSession).not.toHaveBeenCalled();expect(h.push.sendToProject).not.toHaveBeenCalled();
+ }finally{await runtime.close()}
 });

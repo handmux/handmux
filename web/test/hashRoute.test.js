@@ -89,3 +89,8 @@ describe('readRoute inbox', () => {
     expect(buildInboxLink()).toBe('#/inbox');
   });
 });
+
+it('reads stable project notification routes without exposing carrier navigation',()=>{
+ history.replaceState(null,'','#/project/p%201/agent/r%2F2?notification=event%2F1');
+ expect(readRoute()).toEqual({session:null,window:null,pane:null,inbox:false,inboxId:null,projectId:'p 1',roleId:'r/2',terminalNotificationId:'event/1'});
+});

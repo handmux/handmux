@@ -242,18 +242,19 @@ describe('AgentConversationActivationGuide', () => {
     retry: vi.fn(),
   });
 
-  it('restores the managed page and requires destructive confirmation', async () => {
+  it.each(['codex','future-agent'])('restores the managed page for %s and requires destructive confirmation', async (agentId) => {
     const controller = readyController();
     const onActivationChange = vi.fn();
-    render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={controller}
+    render(<AgentConversationActivationGuide run={{ ...run, agentId }} controller={controller}
       onActivationChange={onActivationChange} onTerminal={() => {}} />);
     expect(screen.getByRole('heading', { name: '接入对话' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '开始托管' }));
     expect(controller.activate).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('Codex');
     expect(screen.getByRole('heading', { name: '开始托管？' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '结束并开始托管' }));
     await waitFor(() => expect(controller.activate).toHaveBeenCalledOnce());
-    expect(onActivationChange).toHaveBeenCalledWith({ ...run, agentId: 'codex' }, true);
+    expect(onActivationChange).toHaveBeenCalledWith({ ...run, agentId }, true);
   });
 
   it('shows an accurate retryable state when the native Codex session cannot be verified', () => {

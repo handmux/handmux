@@ -29,11 +29,13 @@ describe('BindSession bottom sheet', () => {
     mocks.getSessions.mockResolvedValue([
       { id: 'main-id', name: 'main' },
       { id: 'dev-id', name: 'dev' },
+      { id: 'owned', name: 'hm-private', projectOwned: true },
     ]);
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={['main']} />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'dev' })).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'main' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'hm-private' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'dev' }));
     await waitFor(() => expect(mocks.onBound).toHaveBeenCalledWith('dev'));
   });

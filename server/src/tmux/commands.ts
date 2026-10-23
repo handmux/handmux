@@ -4,7 +4,7 @@ import { parseTmuxRows, tmuxFormat } from './format.js';
 import { TmuxPaneOutputCapture } from './paneOutputCapture.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 
-export interface TmuxSession { id: string; name: string }
+export interface TmuxSession { id: string; name: string; projectOwned?: boolean }
 export interface TmuxWindow {
   id: string;
   name: string;
@@ -111,8 +111,8 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
 
 export async function listSessions(): Promise<TmuxSession[]> {
   try {
-    const out = await runTmux(['list-sessions', '-F', tmuxFormat(['session_id', 'session_name'])]);
-    return parseTmuxRows(out, 2, 'session').map(([id, name]) => ({ id, name }));
+    const out = await runTmux(['list-sessions', '-F', tmuxFormat(['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE'])]);
+    return parseTmuxRows(out, 3, 'session').map(([id, name, role]) => ({ id, name, ...(role ? { projectOwned: true } : {}) }));
   } catch (error) {
     // tmux exits non-zero with "no server running" or "no sessions" when nothing is up yet.
     const msg = error instanceof Error ? error.message : '';

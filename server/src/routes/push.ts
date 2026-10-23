@@ -78,7 +78,7 @@ export function pushRoutes({ push, notifications, deviceAuth = false }: PushRout
     const boundSessions = strings(isRecord(body) ? body.boundSessions : undefined);
     if (!sub) return res.status(400).json({ error: 'bad subscription' });
     try {
-      const pushKey = push.addSubscription(sub, boundSessions, preferredPushKey, res.locals.deviceAuth?.deviceId);
+      const pushKey = push.addSubscription(sub, boundSessions, preferredPushKey, res.locals.deviceAuth?.deviceId, strings(isRecord(body) ? body.boundProjects : undefined));
       if (!pushKey) return res.status(400).json({ error: 'bad subscription' });
       const delivery = await push.sendToOne(sub, { title: '通知已开启 ✅', body: '会话「需要你」或「已完成」时提醒你', tag: 'handmux-welcome' }, { topic: 'handmux', urgency: 'high' });
       // `deliver` deliberately contains failures so an automatic pane push can never break the polling
@@ -118,7 +118,7 @@ export function pushRoutes({ push, notifications, deviceAuth = false }: PushRout
     const requestBody: unknown = req.body;
     const endpoint = isRecord(requestBody) ? requestBody.endpoint : undefined;
     const boundSessions = strings(isRecord(requestBody) ? requestBody.boundSessions : undefined);
-    if (typeof endpoint === 'string') push.updateBound(endpoint, boundSessions, res.locals.deviceAuth?.deviceId);
+    if (typeof endpoint === 'string') push.updateBound(endpoint, boundSessions, res.locals.deviceAuth?.deviceId, strings(isRecord(requestBody) ? requestBody.boundProjects : undefined));
     return res.json({ ok: true });
   });
 

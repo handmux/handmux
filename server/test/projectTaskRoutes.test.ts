@@ -1,3 +1,4 @@
+import {createProjectAgentLaunchService} from '../src/projectTask/agentLaunch.js';
 import express from 'express';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -179,4 +180,30 @@ describe('Project Task API', () => {
     expect(response.body).toMatchObject({ code: publicCode, requestId: expect.any(String) });
     await auth(request(app).get('/api/sessions')).expect(200);
   });
+});
+
+it('authenticates launch/read, rejects browser commands and returns only navigation target',async()=>{
+ const home=tmpHome('hm-role-launch-api-');const runtime=await createProjectTaskRuntime({home});
+ try{
+  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
+  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex'});
+  let observed:any={kind:'missing'};let creates=0;
+  const service=createProjectAgentLaunchService({runtime,lock:{withLock:async(_o,fn)=>fn()},launchFor:()=>({apiVersion:1,prepare:async()=>({executable:'/fixed',args:[]})}),currentRun:()=>null,
+   carrier:{read:async()=>observed,create:async intent=>{creates++;return observed={kind:'owned' as const,target:{epoch:'secret-epoch',runnerPid:777,sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}}}}});
+  const app=express();app.use('/api',createApiRouter({token:'good',projectTask:runtime,projectAgentLaunch:service,
+   events:{getStates:async(allowed:string[])=>allowed.includes(observed.target?.sessionName)?{'%1':{kind:'working',agent:'codex',session:observed.target.sessionName,window:'@1',windowName:'private'}}:{}} as never}));
+  const url=`/api/projects/${project.id}/agents/${role.id}`;
+  await request(app).get(url+'/runtime').expect(401);await request(app).post(url+'/start').send({expectedVersion:1,requestId:'a'}).expect(401);
+  for(const field of ['command','args','cwd','payload'])await auth(request(app).post(url+'/start')).send({expectedVersion:1,requestId:'a',[field]:'bad'}).expect(400);
+  await auth(request(app).post(url+'/start')).send({expectedVersion:2,requestId:'stale'}).expect(409);
+  const started=(await auth(request(app).post(url+'/start')).send({expectedVersion:1,requestId:'a'}).expect(200)).body;
+  expect(started.target).toEqual({sessionId:'$1',sessionName:expect.any(String),windowId:'@1',paneId:'%1'});
+  expect(JSON.stringify(started)).not.toMatch(/runnerPid|ownerToken|secret-epoch|instructions|executable/);
+  expect((await auth(request(app).get(url+'/runtime')).expect(200)).body.target).toEqual(started.target);
+  await auth(request(app).post(url+'/start')).send({expectedVersion:1,requestId:'b'}).expect(200);expect(creates).toBe(1);
+  await auth(request(app).get('/api/states?sessions=')).expect(200,{});
+  const inbox=(await auth(request(app).get(`/api/states?sessions=&projects=${project.id}`)).expect(200)).body;
+  expect(inbox['%1'].projectAgent).toEqual({projectId:project.id,roleId:role.id,projectName:'Project',roleName:'Builder'});
+
+ }finally{await runtime.close()}
 });

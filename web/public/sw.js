@@ -101,8 +101,10 @@ self.addEventListener('notificationclick', (event) => {
   // client: url would be '/', and navigating an app sitting at '/#/s/…' to '/' is a same-document
   // navigation that pushes a spurious history entry above the app (Back then needs an extra press —
   // reads as "a nested page opened"). Just focus it. openWindow still needs a concrete url below.
-  const hasTarget = !!(d.inboxId || d.url || d.session);
-  const url = d.inboxId
+  const role=d.projectAgent;
+  const hasRole=role && typeof role.projectId==='string' && typeof role.roleId==='string';
+  const hasTarget = !!(hasRole || d.inboxId || d.url || d.session);
+  const url = hasRole ? `/#/project/${e(role.projectId)}/agent/${e(role.roleId)}${d.terminalNotificationId ? `?notification=${e(d.terminalNotificationId)}` : ''}` : d.inboxId
     ? `/#/inbox/${e(d.inboxId)}`
     : d.url
       ? d.url
@@ -116,6 +118,7 @@ self.addEventListener('notificationclick', (event) => {
       await open.focus();
       if (!hasTarget) return; // no deep-link → focus alone, never push a history entry
 
+      if(hasRole){open.postMessage({type:'navigate-project-agent',projectId:role.projectId,roleId:role.roleId,...(d.terminalNotificationId?{terminalNotificationId:d.terminalNotificationId}:{})});return;}
       if (d.inboxId) { open.postMessage({ type: 'navigate-inbox', id: d.inboxId }); return; }
 
       // A session deep-link opens IN PLACE via postMessage (the app switches sessions and writes the hash

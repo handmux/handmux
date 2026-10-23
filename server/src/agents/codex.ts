@@ -212,6 +212,7 @@ export const codex = {
     },
   },
   capabilities: {
+    cliLaunch: { apiVersion: 1 as const },
     inbox: { apiVersion: 1 as const },
     conversation: { apiVersion: 1 as const },
     conversationActivation: { apiVersion: 1 as const },

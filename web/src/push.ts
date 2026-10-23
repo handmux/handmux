@@ -1,7 +1,7 @@
 // Client side of Web Push (minimal slice): request permission, subscribe through the service
 // worker, hand the subscription to the server. The actual notification delivery is server →
 // FCM/APNs → SW (see public/sw.js); this module only manages the subscription lifecycle.
-import { getBoundSessions } from './storage.js';
+import { getBoundSessions, getBoundProjects } from './storage.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
 import { t } from './i18n';
 import { observeServerResponse } from './serverVersion.js';
@@ -241,8 +241,9 @@ export async function enableNotifications() {
   const subscribeBody: {
     subscription: PushSubscription;
     boundSessions: string[];
+    boundProjects: string[];
     pushKey?: string;
-  } = { subscription: sub, boundSessions: getBoundSessions() };
+  } = { subscription: sub, boundSessions: getBoundSessions(), boundProjects: getBoundProjects() };
   const previousPushKey = storedPushKey();
   if (previousPushKey) subscribeBody.pushKey = previousPushKey;
   const r = await fetchWithTimeout(
@@ -299,7 +300,7 @@ export async function disableNotifications() {
   })();
 }
 
-// Re-report this device's bound-session set after the user binds/unbinds a session, so server-side
+// Re-report this device's terminal and project preferences after bind/unbind or foreground, so server-side
 // push targeting stays in sync. No-op if notifications aren't enabled / not subscribed.
 export async function reportBound() {
   if (!notifyEnabled() || !pushSupported()) return;
@@ -310,7 +311,7 @@ export async function reportBound() {
     await fetchWithTimeout('/api/push/bound', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ endpoint: sub.endpoint, boundSessions: getBoundSessions() }),
+      body: JSON.stringify({ endpoint: sub.endpoint, boundSessions: getBoundSessions(), boundProjects: getBoundProjects() }),
     }, 'push.reportTimeout');
   } catch { /* best effort */ }
 }

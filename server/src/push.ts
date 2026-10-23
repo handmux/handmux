@@ -2,10 +2,11 @@
 // browser/OS push services (Android=FCM, iOS=APNs); the server only talks to those services, never
 // to the phone directly, so device reachability/queueing is their problem (see TTL/topic below).
 //
-// Subscriptions are stored as records: { subscription, boundSessions }. The subscription field is
+// Subscriptions are stored as records: { subscription, boundSessions, boundProjects }. The subscription field is
 // the raw PushSubscription the browser hands us ({endpoint, keys:{p256dh, auth}}); boundSessions is
 // the list of session names this device cares about (used by sendToSession for targeted delivery). A
-// dead subscription (404/410 from the push service) is pruned on the next send.
+// boundProjects stores independent stable project IDs. Both are device preferences, never authorization.
+// A dead subscription (404/410 from the push service) is pruned on the next send.
 import webpush from 'web-push';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +47,7 @@ const VALID_PUSH_KEY = /^[A-Za-z0-9_-]{16,128}$/;
 interface StoredSubscription {
   subscription: PushSubscription;
   boundSessions: string[];
+  boundProjects?: string[];
   pushKey?: string;
   authDeviceId?: string;
 }
@@ -106,6 +108,7 @@ function parseStoredSubscription(value: unknown): StoredSubscription | null {
   const record: StoredSubscription = {
     subscription,
     boundSessions: wrapped && isRecord(value) ? strings(value.boundSessions) : [],
+    boundProjects: wrapped && isRecord(value) ? strings(value.boundProjects) : [],
   };
   if (wrapped && isRecord(value) && typeof value.pushKey === 'string' && VALID_PUSH_KEY.test(value.pushKey)) {
     record.pushKey = value.pushKey;
@@ -143,7 +146,7 @@ export function isConfigured(): boolean { ensureInit(); return configured; }
 export function publicKey(): string | null { ensureInit(); return process.env.VAPID_PUBLIC || null; }
 export function count(): number { return subs.filter(allowed).length; }
 
-export function addSubscription(sub: unknown, boundSessions: unknown = [], preferredPushKey: unknown = null, authDeviceId?: string): string | false {
+export function addSubscription(sub: unknown, boundSessions: unknown = [], preferredPushKey: unknown = null, authDeviceId?: string, boundProjects: unknown = []): string | false {
   const parsed = parsePushSubscription(sub);
   if (!parsed) return false;
   if (deviceAuthorization && (!authDeviceId || !deviceAuthorization(authDeviceId))) return false;
@@ -159,14 +162,14 @@ export function addSubscription(sub: unknown, boundSessions: unknown = [], prefe
   // different endpoint; replace the old endpoint that owns this stable key instead of creating a new
   // script-push target. Also collapse any legacy duplicate for the new endpoint.
   subs = subs.filter((s) => s.subscription.endpoint !== parsed.endpoint && s.pushKey !== pushKey);
-  subs.push({ subscription: parsed, boundSessions: sessions, pushKey, ...(authDeviceId ? { authDeviceId } : {}) });
+  subs.push({ subscription: parsed, boundSessions: sessions, boundProjects: strings(boundProjects), pushKey, ...(authDeviceId ? { authDeviceId } : {}) });
   persist();
   return pushKey;
 }
 
-export function updateBound(endpoint: unknown, boundSessions: unknown = [], authDeviceId?: string): void {
+export function updateBound(endpoint: unknown, boundSessions: unknown = [], authDeviceId?: string, boundProjects: unknown = []): void {
   const rec = subs.find((s) => s.subscription.endpoint === endpoint && s.authDeviceId === authDeviceId && allowed(s));
-  if (rec) { rec.boundSessions = strings(boundSessions); persist(); }
+  if (rec) { rec.boundSessions = strings(boundSessions); rec.boundProjects = strings(boundProjects); persist(); }
 }
 
 export function removeSubscription(endpoint: unknown, authDeviceId?: string): string | null {
@@ -256,6 +259,9 @@ async function deliver(records: readonly StoredSubscription[], payload: PushPayl
 export const sendToAll = (payload: PushPayload, opts: PushOptions = {}): Promise<PushDeliverySummary> => deliver(subs, payload, opts);
 export const sendToSession = (session: string, payload: PushPayload, opts: PushOptions = {}): Promise<PushDeliverySummary> =>
   deliver(subs.filter((s) => s.boundSessions.includes(session)), payload, opts);
+
+export const sendToProject = (projectId: string, payload: PushPayload, opts: PushOptions = {}): Promise<PushDeliverySummary> =>
+  deliver(subs.filter((s) => s.boundProjects?.includes(projectId)), payload, opts);
 
 export const sendToDevices = (keys: readonly string[], payload: PushPayload, opts: PushOptions = {}): Promise<PushDeliverySummary> =>
   deliver(subs.filter((s) => typeof s.pushKey === 'string' && keys.includes(s.pushKey)), payload, opts);

@@ -1,3 +1,6 @@
+import type {Project,ProjectAgentRole} from './projectTask/contracts.js';
+import {getProject, getProjectAgent} from './projectTask/api.js';
+import {useProjectAgentRuntime} from './projectTask/useProjectAgentRuntime.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
@@ -252,6 +255,7 @@ interface WorkspaceTarget {
 
 interface OpenSessionOptions {
   isCancelled?: () => boolean;
+  privateTarget?: boolean;
 }
 
 interface DocLinkPrompt { path: string; anchor?: string; x: number; y: number }
@@ -340,6 +344,9 @@ export default function App() {
   // The first Project root slice is read-only: it organizes real Project/Task records without
   // starting Agent runtime. Keep the root choice persistent so returning users land where they left off.
   const projectTaskBeta = true;
+  const projectAgent = useProjectAgentRuntime();
+  const projectSelectionRef = useRef(projectAgent.selection);
+  projectSelectionRef.current = projectAgent.selection;
   const [rootView, setRootViewState] = useState<RootView>(getRootView);
   const [drawerView, setDrawerView] = useState<RootView>(getRootView);
   const openDrawer = (): void => {
@@ -587,6 +594,7 @@ export default function App() {
   const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
 
   const onAuthFail = useCallback((error?: unknown) => {
+    ++sessionSelectionRef.current;++windowSwitchRef.current;
     setNeedToken(true);
     setAuthPrompt((current) => authPromptAfterFailure(current, error));
   }, []);
@@ -781,6 +789,7 @@ export default function App() {
       setLogoutBusy(false);
       setLogoutConfirm(false);
     }
+    ++sessionSelectionRef.current;++windowSwitchRef.current;
     clearToken();
     clearRecoveryOperation();
     setSettingsOpen(false);
@@ -871,7 +880,7 @@ export default function App() {
   // entries first), the first Back only surfaces a hint — a second within the window actually exits. The
   // hook toggles the hint (show on arm, hide when the window lapses), so its visibility IS the arm window —
   // the moment it hides, the guard is re-armed and the next Back re-prompts (no separate display timer).
-  useExitConfirm(!!current, setExitHint);
+  useExitConfirm(!!current || !!projectAgent.selection, setExitHint);
 
   const sendKey = useCallback((name: string) => {
     const paneId = current?.paneId;
@@ -897,7 +906,7 @@ export default function App() {
   const openSession = useCallback(async (
     session: HostSession,
     target: WorkspaceTarget | null = null,
-    { isCancelled = () => false }: OpenSessionOptions = {},
+    { isCancelled = () => false, privateTarget = false }: OpenSessionOptions = {},
   ): Promise<boolean> => {
     const switchEpoch = ++windowSwitchRef.current;
     if (isCancelled()) return false;
@@ -906,7 +915,7 @@ export default function App() {
       || candidate.session.name === session.name);
     const windows = row?.windows.map(hostWindow) || [];
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return false;
-    if (!windows.length) return false;
+    if (!windows.length || (privateTarget && !windows.some(w => w.id === target?.window))) return false;
     const selectedWindow = (target?.window && windows.find((w) => w.id === target.window))
       || windows.find((w) => w.id === pickId(windows, getLastWindow(session.id)))
       || windows[0];
@@ -924,7 +933,7 @@ export default function App() {
       panes = await getPanes(selectedWindow.id, { fresh: true });
       if (isCancelled() || switchEpoch !== windowSwitchRef.current) return false;
     }
-    if (!panes.length) return false;
+    if (!panes.length || (privateTarget && !panes.some(p => p.id === target?.pane))) return false;
     const paneId = (target?.pane && panes.some((p) => p.id === target.pane))
       ? target.pane
       : pickId(panes, getLastPane(selectedWindow.id));
@@ -937,10 +946,33 @@ export default function App() {
     }
     setControlsRevision((revision) => revision + 1);
     setCurrent({ session, windows: hydratedWindows, window: hydratedWindow, panes, paneId });
-    remember({ sessionId: session.id, windowId: selectedWindow.id, paneId });
-    writeSessionHash(session.name);
+    if (!privateTarget) {
+      remember({ sessionId: session.id, windowId: selectedWindow.id, paneId });
+      writeSessionHash(session.name);
+    }
     return true;
   }, []);
+
+  const roleTarget = projectAgent.runtime?.target;
+  const roleSelectionKey = projectAgent.selection ? `${projectAgent.selection.projectId}:${projectAgent.selection.roleId}` : null;
+  const roleOpenedRef = useRef<string | null>(null);
+  const [roleOpenRetry, setRoleOpenRetry] = useState(0);
+  useEffect(()=>{roleOpenedRef.current=null},[roleSelectionKey]);
+  useEffect(() => {
+    if (!roleSelectionKey) { roleOpenedRef.current = null; return; }
+    setRootViewState('session'); setRootView('session'); setBooting(false);
+    if (!roleTarget) return;
+    const key = `${roleSelectionKey}:${projectAgent.runtime?.operationId}:${roleTarget.paneId}`;
+    if (roleOpenedRef.current === key) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const retry = () => { if(!cancelled) timer=setTimeout(()=>setRoleOpenRetry(value=>value+1),2000); };
+    void openSession({id:roleTarget.sessionId,name:roleTarget.sessionName},
+      {window:roleTarget.windowId,pane:roleTarget.paneId}, {privateTarget: true, isCancelled: () => cancelled || !projectSelectionRef.current})
+      .then(opened => { if(opened && !cancelled) {roleOpenedRef.current=key;setLensSelection({paneId:roleTarget.paneId,value:'chat'});localStorage.setItem('tw_lens_'+roleTarget.paneId,'chat');} else retry(); })
+      .catch(error => { if(!handledAuth(error)) retry(); });
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [roleSelectionKey, projectAgent.runtime?.operationId, roleTarget?.sessionId, roleTarget?.sessionName, roleTarget?.windowId, roleTarget?.paneId, roleOpenRetry, openSession]);
 
   // A phone can keep its React tree alive while the host or tmux restarts. tmux then recreates every
   // session/window/pane id, so retrying the old pane forever can never recover. A precise 404 from the
@@ -949,6 +981,7 @@ export default function App() {
   // if the user navigates elsewhere while discovery is in flight.
   const recoverCurrentTopology = useCallback((error: unknown): void => {
     if (handledAuth(error)) return;
+    if (projectSelectionRef.current) { void projectAgent.refresh(); return; }
     if (!(error instanceof ApiError) || error.status !== 404 || topologyRecoveryRef.current) return;
     const expected = currentRef.current;
     if (!expected) return;
@@ -980,7 +1013,7 @@ export default function App() {
       if (topologyRecoveryRef.current === recovery) topologyRecoveryRef.current = null;
     });
     topologyRecoveryRef.current = recovery;
-  }, [handledAuth, openSession]);
+  }, [handledAuth, openSession, projectAgent.refresh]);
 
   const applyRecoveryMapping = useCallback((mapping: unknown) => {
     if (!mapping) return;
@@ -1569,12 +1602,40 @@ export default function App() {
     } catch (error) { handledAuth(error); }
   }, [handledAuth]);
 
+  const enterProjectAgent = useCallback((project:Project,role:ProjectAgentRole) => {
+    ++sessionSelectionRef.current;
+    if(projectSelectionRef.current?.projectId!==project.id || projectSelectionRef.current.roleId!==role.id){
+      ++windowSwitchRef.current;
+      projectSelectionRef.current={projectId:project.id,roleId:role.id};
+      setCurrent(null);
+    } else void projectAgent.refresh();
+    projectAgent.select(project,role);
+    setBooting(false);setRootViewState('session');setRootView('session');setDrawerOpen(false);
+    history.replaceState(history.state,'','#');
+  },[projectAgent.select,projectAgent.refresh]);
+  const openProjectAgentTarget = useCallback(async (target:{projectId:string;roleId:string;terminalNotificationId?:string}) => {
+    const epoch=++sessionSelectionRef.current;
+    try {
+      const [project,role]=await Promise.all([getProject(target.projectId),getProjectAgent(target.projectId,target.roleId)]);
+      if(epoch!==sessionSelectionRef.current)return false;
+      enterProjectAgent(project,role);
+      if(target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);
+      return true;
+    }catch(error){handledAuth(error);return false;}
+  },[enterProjectAgent,markCanonicalTerminalRead,handledAuth]);
+
   // Tap an inbox row → mark it seen and deep-link to that pane (cross-session safe). Mirrors the
   // notification-tap resolver: resolve the live session by name, then openSession with the target.
   const openInboxRow = useCallback(async (
     row: ReturnType<typeof inboxRows>[number],
   ): Promise<boolean> => {
     const selectionEpoch = ++sessionSelectionRef.current;
+    if (row.projectAgent) {
+      setInboxOpen(false);
+      const opened=await openProjectAgentTarget({...row.projectAgent,...(row.terminalNotificationId?{terminalNotificationId:row.terminalNotificationId}:{})});
+      if(opened && !row.terminalNotificationId)setSeen(markInboxSeen(row.pane,row.ts));
+      return opened;
+    }
     setInboxOpen(false);
     setCompletedChatEntry(null);
     if (row.terminalNotificationId) {
@@ -1582,6 +1643,7 @@ export default function App() {
     } else setSeen(markInboxSeen(row.pane, row.ts));
     try {
       const session = (await getSessions()).find((s) => s.name === row.session);
+      if (session?.projectOwned)return false;
       if (!session) { window.alert(t('app.sessionGone', { name: row.session })); return false; }
       // Resolve the window outline once, then use the same selector as Drawer taps. The selector fetches
       // a fresh pane snapshot and commits Session + Window + requested Pane together.
@@ -1589,6 +1651,7 @@ export default function App() {
       const targetWindow = windows.find((candidate) => candidate.id === row.window);
       if (!targetWindow) return false;
       if (selectionEpoch !== sessionSelectionRef.current) return false;
+      projectSelectionRef.current=null;projectAgent.clear();
       setDrawerOpen(false);
       const opened = await selectCachedSession({ session, windows, window: targetWindow, paneId: row.pane });
       if (opened && row.view === 'done') {
@@ -1604,7 +1667,7 @@ export default function App() {
       handledAuth(e);
       return false;
     }
-  }, [getWindows, selectCachedSession, handledAuth, markCanonicalTerminalRead]);
+  }, [getWindows, selectCachedSession, handledAuth, markCanonicalTerminalRead, openProjectAgentTarget, projectAgent.clear]);
 
   // Take over an orphan (claude running outside tmux): the server spawns `claude --resume` in the chosen
   // target (new session, or a new window of an existing session) and — if kill — SIGTERMs the original,
@@ -1740,7 +1803,7 @@ export default function App() {
     if (pending && current
       && pending.windowId === current.window.id
       && pending.initialPaneId === current.paneId) return;
-    if (current) remember({
+    if (current && !projectSelectionRef.current) remember({
       sessionId: current.session.id,
       windowId: current.window.id,
       paneId: current.paneId,
@@ -2150,19 +2213,28 @@ export default function App() {
     return () => { cancelled = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps -- launch-time intake, run once
 
+  useEffect(()=>{
+    if(needToken)return;
+    const sync=()=>{if(document.visibilityState==='visible')void reportBound()};
+    void reportBound();document.addEventListener('visibilitychange',sync);
+    return()=>document.removeEventListener('visibilitychange',sync);
+  },[needToken]);
+
   // A notification tap deep-links here. Two delivery paths converge on one resolver:
   //  • SW WindowClient.navigate() changes our hash → 'hashchange' (live app), or reloads → boot effect.
   //  • SW postMessage({type:'navigate'}) — fallback for engines without navigate().
   // openSession's own writeSessionHash uses replaceState (no hashchange), so this can't self-loop.
   useEffect(() => {
-    if (needToken || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (needToken) return;
     const go = async ({ session, window, pane }: { session?: string | null; window?: string | null; pane?: string | null }) => {
       if (!session) return;
+      const epoch=++sessionSelectionRef.current;
       try {
         const sessions = await getSessions();
         const s = sessions.find((x) => x.name === session);
-        if (s) {
-          const opened = await openSession(s, { window: window ?? null, pane: pane ?? null });
+        if (s && !s.projectOwned && epoch===sessionSelectionRef.current) {
+          ++windowSwitchRef.current;projectSelectionRef.current=null;projectAgent.clear();
+          const opened = await openSession(s, { window: window ?? null, pane: pane ?? null },{isCancelled:()=>epoch!==sessionSelectionRef.current});
           if (opened) {
             setRootView('session');
             setRootViewState('session');
@@ -2174,7 +2246,8 @@ export default function App() {
     const onMsg = (event: MessageEvent<unknown>) => {
       const data = recordOf(event.data);
       if (!data) return;
-      if (data.type === 'navigate') void go({
+      if(data.type==='navigate-project-agent' && typeof data.projectId==='string' && typeof data.roleId==='string')void openProjectAgentTarget({projectId:data.projectId,roleId:data.roleId,...(typeof data.terminalNotificationId==='string'?{terminalNotificationId:data.terminalNotificationId}:{})});
+      else if (data.type === 'navigate') void go({
         session: typeof data.session === 'string' ? data.session : null,
         window: typeof data.window === 'string' ? data.window : null,
         pane: typeof data.pane === 'string' ? data.pane : null,
@@ -2183,14 +2256,15 @@ export default function App() {
         setNotifInboxOpen(true); setPendingNotifDetail(data.id);
       }
     };
-    const onHash = () => { const r = readRoute(); if (r.session && (r.window || r.pane)) go(r); };
-    navigator.serviceWorker.addEventListener('message', onMsg);
+    const onHash = () => {const r=readRoute();if(r.projectId && r.roleId)void openProjectAgentTarget({projectId:r.projectId,roleId:r.roleId,...(r.terminalNotificationId?{terminalNotificationId:r.terminalNotificationId}:{})});else if(r.session && (r.window || r.pane))void go(r);};
+    onHash();
+    navigator.serviceWorker?.addEventListener('message', onMsg);
     window.addEventListener('hashchange', onHash);
     return () => {
-      navigator.serviceWorker.removeEventListener('message', onMsg);
+      navigator.serviceWorker?.removeEventListener('message', onMsg);
       window.removeEventListener('hashchange', onHash);
     };
-  }, [needToken, openSession, handledAuth]);
+  }, [needToken, openSession, handledAuth, openProjectAgentTarget, projectAgent.clear]);
 
   // Cold-launch deep-link: a notification tap opened `/#/inbox/<id>`. Open the page+detail, mark read, then
   // clean the hash (replaceState) so the back-button/exit-guard state machines aren't left on an inbox URL.
@@ -2432,8 +2506,9 @@ export default function App() {
     && (current?.panes.length === 0 || (chatAgent !== null && conversationEnabled));
   // Probe sessionless Codex ownership even while a remembered managed conversation remains visible.
   // Only an explicit activation descriptor proves that the current process is safe to replace.
+  const projectAgentConnecting = !!projectAgent.selection && !!roleTarget && current?.paneId === roleTarget.paneId && !chatAgent;
   const chatLens = lens === 'chat'
-    && (conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
+    && (projectAgentConnecting || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
       || composerRetainedForSurface || composerSurfaceTransitionPending);
   const conversationActivation = useAgentConversationActivation(
     chatLens && currentAgentDescriptor?.capabilities.conversationActivation === true
@@ -2538,6 +2613,7 @@ export default function App() {
     if (
       lens !== 'chat'
       || conversationEnabled
+      || projectAgentConnecting
       || recoveryLookupUncertain
       || composerRetainedForSurface
       || composerSurfaceTransitionPending
@@ -2546,7 +2622,7 @@ export default function App() {
     setLens('terminal');
     localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
   }, [composerRetainedForSurface, composerSurfaceTransitionPending, conversationEnabled,
-    current?.paneId, lens, recoveryLookupUncertain, setLens]);
+    current?.paneId, lens, recoveryLookupUncertain, projectAgentConnecting, setLens]);
   const conversationAgents = (agentDiscovery?.descriptors ?? [])
     .filter((descriptor) => descriptor.capabilities.conversation)
     .map((descriptor) => ({
@@ -3039,13 +3115,16 @@ export default function App() {
   // otherwise the first. openSession itself restores that session's remembered window/pane.
   useEffect(() => {
     if (needToken) return;
+    const explicitRoute=readRoute();
+    if(explicitRoute.projectId || (explicitRoute.session && (explicitRoute.window || explicitRoute.pane))){setBooting(false);return;}
+    if (projectSelectionRef.current) { setBooting(false); return; }
     const names = getBoundSessions();
     if (!names.length) { setBooting(false); return; } // nothing pinned → land on the empty state
     let cancelled = false;
     (async () => {
       try {
         const sessions = await getSessions();
-        if (cancelled || !sessions.length) return;
+        if (cancelled || projectSelectionRef.current || !sessions.length) return;
         // Only auto-open a session that's BOTH pinned on this device and currently alive.
         const alive = sessions.filter((s) => names.includes(s.name));
         if (!alive.length) return;
@@ -3058,7 +3137,7 @@ export default function App() {
         }
         if (!session) session = alive[0];
         if (!cancelled && session) {
-          const opened = await openSession(session, target, { isCancelled: () => cancelled });
+          const opened = await openSession(session, target, { isCancelled: () => cancelled || !!projectSelectionRef.current });
           if (!cancelled && route.session && opened) {
             setRootView('session');
             setRootViewState('session');
@@ -3083,7 +3162,13 @@ export default function App() {
   const paneInFlight = currentPaneKind === 'working' || currentPaneKind === 'compacting'
     || currentPaneKind === 'permission';
   usePollingLoop({
-    fetch: () => getStates(bound),
+    fetch: () => {
+      let projects: string[]=[];
+      try { const saved:unknown=JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
+        if(Array.isArray(saved)) projects=saved.filter((id):id is string=>typeof id==='string'); } catch { /* device storage unavailable */ }
+      if(projectAgent.selection && !projects.includes(projectAgent.selection.projectId))projects.push(projectAgent.selection.projectId);
+      return getStates(bound,projects);
+    },
     apply: (s) => {
       const next = s || {};
       setStates(next);
@@ -3095,7 +3180,7 @@ export default function App() {
     burstIntervalMs: 800,
     burstCount: 4,
     enabled: !needToken,
-    deps: [bound],
+    deps: [bound, projectAgent.selection],
   });
 
   // Pane identity belongs to Runtime's /panes projection, not the Inbox compatibility roster. Refresh only
@@ -3295,7 +3380,12 @@ export default function App() {
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
         style={inset ? { transform: `translateY(-${inset}px)` } : undefined}>
-      {rootView === 'session' && <header className="topbar">
+      {rootView === 'session' && projectAgent.selection && <header className="topbar project-agent-topbar">
+        <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer} aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
+        <button type="button" className="session-name project-agent-title" onClick={openDrawer}><span>{projectAgent.role?.name || t('common.loading')}</span><small>{projectAgent.project?.name}</small></button>
+        {inboxControl}
+      </header>}
+      {rootView === 'session' && !projectAgent.selection && <header className="topbar">
         <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer}
           aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
         <button type="button" className="session-name" {...sessionNameLongPress}
@@ -3403,7 +3493,9 @@ export default function App() {
         reloadRequired={serverReloadRequired}
         revealRevision={drawerRevealRevision}
         boundRevealRevision={drawerBoundRevealRevision}
+        onSelectProjectAgent={enterProjectAgent}
         onSelectSession={(selection) => {
+          projectAgent.clear();
           chooseRootView('session');
           // Let the drawer paint the selected row once before its close transition starts.
           window.setTimeout(() => setDrawerOpen(false), 140);
@@ -3718,9 +3810,17 @@ export default function App() {
           onSwitchSession={() => setDrawerView('session')}
           onOpenUsage={() => setUsageOpen(true)}
           onOpenSettings={openSettings} />
+      ) : projectAgent.selection && (!current || !roleTarget || current.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
+        <div className="chat-view"><div className="agent-conversation-state project-agent-empty" role="status">
+          <p>{projectAgent.error || (projectAgent.loading ? t('common.loading') : projectAgent.starting || projectAgent.runtime?.status === 'starting' ? t('project.agent.starting') : projectAgent.runtime?.error === 'launch-unsupported' ? t('project.agent.unsupported') : projectAgent.runtime?.status === 'unavailable' || projectAgent.runtime?.error === 'identity-mismatch' ? t('project.agent.runtimeUnavailable') : t('project.agent.newConversation'))}</p>
+          {projectAgent.runtime?.canStart && <button type="button" className="fontbtn" disabled={projectAgent.starting || projectAgent.loading} onClick={() => void projectAgent.start()}>{t('project.agent.start')}</button>}
+          {roleTarget && current?.paneId === roleTarget.paneId && <button type="button" className="fontbtn" onClick={() => setLens('terminal')}>{t('chat.activation.terminal')}</button>}
+          {!projectAgent.starting && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
+        </div></div>
       ) : current ? (
         <>
-          <WindowBar
+          {projectAgent.selection && projectAgent.error && <div className="workspace-load-error" role="alert"><span>{projectAgent.error}</span><button type="button" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button></div>}
+          {projectAgent.selection ? <div className="project-agent-lens"><LensSwitch value={lens} onChange={value => {setLens(value);localStorage.setItem('tw_lens_' + current.paneId,value);}} /></div> : <WindowBar
             windows={current.windows}
             windowAgents={windowAgents}
             paneAgents={paneAgents}
@@ -3743,7 +3843,7 @@ export default function App() {
             lens={lens}
             chatLensEnabled={chatLensAvailable || chatLens}
             onLensChange={(v) => { setLens(v); localStorage.setItem('tw_lens_' + current.paneId, v); }}
-          />
+          />}
           {/* The host replaces the primary Surface and its matching controls as one keyed bundle. */}
           <div className={`pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}>
             <PaneSurfaceHost
@@ -3792,7 +3892,8 @@ export default function App() {
               ) : (
                 <div className="chat-view">
                   <div className="agent-conversation-state">
-                    <LensBoot hint={t('common.loading')} />
+                    <LensBoot hint={t(projectAgent.selection ? 'project.agent.connecting' : 'common.loading')} />
+                    {projectAgent.selection && <button type="button" className="fontbtn" onClick={() => setLens('terminal')}>{t('chat.activation.terminal')}</button>}
                   </div>
                 </div>
               )

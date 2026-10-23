@@ -55,16 +55,16 @@ describe('Project Task schema', () => {
     first.requireDatabase().prepare("INSERT INTO auth_meta(key,value) VALUES('existing-auth-setting','keep')").run();
     await first.close();
     const file=path.join(home,'.handmux','handmux.sqlite'); const old=new DatabaseSync(file);
-    old.exec('DROP TABLE project_agent_roles; PRAGMA user_version = 5'); old.close();
+    old.exec('DROP TABLE project_agent_launches; DROP TABLE project_agent_roles; PRAGMA user_version = 5'); old.close();
     const second=await createProjectTaskRuntime({home});
     try {
-      expect(second.status()).toMatchObject({status:'ready',schemaVersion:6});
+      expect(second.status()).toMatchObject({status:'ready',schemaVersion:PROJECT_TASK_SCHEMA_VERSION});
       expect(await second.requireStore().getProject(project.id)).toEqual(project);
       expect(await second.requireStore().getTask(task.id)).toEqual(task);
       expect(await second.requireStore().listTaskEvents(task.id)).toEqual(events);
       expect(second.requireDatabase().prepare("SELECT value FROM auth_meta WHERE key='existing-auth-setting'").get()).toMatchObject({value:'keep'});
       expect(await second.requireStore().listProjectAgents(project.id)).toEqual([]);
-      expect(fs.readdirSync(path.join(home,'.handmux','backups','project-task')).some(name=>name.startsWith('pre-v6-'))).toBe(true);
+      expect(fs.readdirSync(path.join(home,'.handmux','backups','project-task')).some(name=>name.startsWith(`pre-v${PROJECT_TASK_SCHEMA_VERSION}-`))).toBe(true);
     } finally {await second.close();}
   });
 

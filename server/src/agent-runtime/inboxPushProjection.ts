@@ -3,7 +3,9 @@ import type { InboxService } from './inbox.js';
 import type { InboxUserNotificationEvent } from './inboxTypes.js';
 import type { AgentRunRegistry } from './run.js';
 
+export interface ProjectPushLocation { projectId:string; roleId:string; projectName:string; roleName:string }
 interface InboxPushTarget {
+  sendToProject?(projectId:string,payload:Record<string,unknown>,options:Record<string,unknown>):Promise<unknown>;
   sendToSession(
     session: string,
     payload: Record<string, unknown>,
@@ -16,6 +18,7 @@ export interface InboxPushProjectionOptions {
   runs: AgentRunRegistry;
   panes: Pick<ReadonlyPaneSource, 'list'>;
   push: InboxPushTarget;
+  projectLocation?(pane:LivePane):Promise<ProjectPushLocation | null | undefined>;
 }
 
 const LABELS = {
@@ -41,9 +44,10 @@ export class InboxPushProjection {
   readonly #runs: AgentRunRegistry;
   readonly #panes: Pick<ReadonlyPaneSource, 'list'>;
   readonly #push: InboxPushTarget;
+  readonly #projectLocation: InboxPushProjectionOptions['projectLocation'];
   #unsubscribe: (() => void) | undefined;
 
-  constructor({ inbox, runs, panes, push }: InboxPushProjectionOptions) {
+  constructor({ inbox, runs, panes, push, projectLocation }: InboxPushProjectionOptions) {
     if (!inbox || !runs || !panes || !push || typeof push.sendToSession !== 'function') {
       throw new TypeError('Inbox push projection requires Core, run, pane, and push dependencies');
     }
@@ -51,6 +55,7 @@ export class InboxPushProjection {
     this.#runs = runs;
     this.#panes = panes;
     this.#push = push;
+    this.#projectLocation = projectLocation;
   }
 
   start(): () => void {
@@ -70,14 +75,17 @@ export class InboxPushProjection {
     if (!lease) return;
     const pane = paneFor(event, await this.#panes.list());
     if (!pane || this.#runs.resolve(event.run) !== lease) return;
+    const projectAgent=await this.#projectLocation?.(pane);
+    if(projectAgent===null || this.#runs.resolve(event.run)!==lease)return;
+    if(projectAgent && !this.#push.sendToProject)return;
     const label = LABELS[event.state];
-    await this.#push.sendToSession(pane.sessionName, {
-      title: `${label} · ${pane.sessionName}`,
+    const send=projectAgent ? this.#push.sendToProject!.bind(this.#push,projectAgent.projectId) : this.#push.sendToSession.bind(this.#push,pane.sessionName);
+    await send({
+      title: `${label} · ${projectAgent ? `${projectAgent.projectName} · ${projectAgent.roleName}` : pane.sessionName}`,
       body: body(event),
       tag: `pane-${event.run.paneId}`,
       data: {
-        session: pane.sessionName,
-        window: pane.windowId,
+        ...(projectAgent ? {projectAgent} : {session:pane.sessionName,window:pane.windowId}),
         pane: event.run.paneId,
         agentId: event.run.agentId,
         runId: event.run.runId,

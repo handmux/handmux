@@ -1984,3 +1984,15 @@ describe('per-pane process evidence', () => {
     expect(lease.signal.aborted).toBe(true);
   });
 });
+
+it('publishes cliLaunch only when the canonical declaration and valid binding intersect',()=>{
+ const declared=adapter('launch-agent',{cliLaunch:{apiVersion:1}});
+ const unavailable=adapter('unsupported-agent');
+ const invalid=adapter('invalid-launch',{cliLaunch:{apiVersion:1}});
+ const prepare=async()=>({executable:'/runner',args:[]});
+ const runtime=new AgentRuntime({adapters:[declared,unavailable,invalid],panes:new TestPanes([]),process:{inspectForeground:async()=>null},stateDirectory:directory(),authToken:AUTH_TOKEN,
+  adapterFactories:{'launch-agent':()=>({cliLaunch:{apiVersion:1,prepare}}),'unsupported-agent':()=>({cliLaunch:{apiVersion:1,prepare}}),'invalid-launch':()=>({cliLaunch:{apiVersion:1} as never})}});
+ runtimes.push(runtime);
+ expect(runtime.capabilities().map(value=>[value.id,value.capabilities.cliLaunch])).toEqual([['launch-agent',true],['unsupported-agent',false],['invalid-launch',false]]);
+ expect(runtime.cliLaunchFor('launch-agent')).toBeTruthy();expect(runtime.cliLaunchFor('unsupported-agent')).toBeNull();expect(runtime.cliLaunchFor('missing')).toBeNull();
+});

@@ -215,3 +215,15 @@ describe('push device key + scoped sends', () => {
     expect(sent.sort()).toEqual(['A', 'B']);
   });
 });
+
+it('delivers project notifications only to bound authorized devices and persists separate scopes',async()=>{
+ const active=new Set(['a','b','c']);push.setDeviceAuthorization(id=>active.has(id));
+ push.addSubscription({endpoint:'A'},[],null,'a',['project-1']);
+ push.addSubscription({endpoint:'B'},['hm-a-private'],null,'b',['project-2']);
+ push.addSubscription({endpoint:'C'},[],null,'c',['project-1']);
+ active.delete('c');await push.sendToProject('project-1',{title:'Builder'});expect(sent).toEqual(['A']);
+ sent.length=0;push.updateBound('A',[],'b',[]);await push.sendToProject('project-1',{});expect(sent).toEqual(['A']);
+ sent.length=0;push.updateBound('A',[],'a',[]);await push.sendToProject('project-1',{});expect(sent).toEqual([]);
+ vi.resetModules();const reload=await import('../src/push.js');reload.setDeviceAuthorization(id=>active.has(id));
+ await reload.sendToProject('project-2',{});expect(sent).toEqual(['B']);
+});

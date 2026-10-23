@@ -1,3 +1,4 @@
+import type {ProjectAgentLaunchService} from '../projectTask/agentLaunch.js';
 // Capabilities / agents / inbox routes: what optional integrations are configured (/config), the update
 // hint (/version), one-tap hook install, the ASR signed-URL handoff, the inbox roster (/states), agent
 // usage (/usage), and orphan-session scan + takeover. Mounted under /api by createApiRouter.
@@ -38,6 +39,7 @@ interface ClaudeEvents {
 interface SystemRouteOptions {
   commands: TakeoverCommands & LivePaneCommands;
   claudeEvents: ClaudeEvents;
+  projectAgentLaunch?: ProjectAgentLaunchService | null;
   agentRuntime?: Pick<AgentRuntime, 'activeRuns' | 'inbox' | 'deprecatedSubscriptionUsage'> | null;
   asrEnv: NodeJS.ProcessEnv;
   shortcuts: unknown;
@@ -77,7 +79,7 @@ const requestFillerFilter = (value: unknown): FillerFilterLevel | null => {
 };
 
 export function systemRoutes({
-  commands, claudeEvents, agentRuntime, asrEnv, shortcuts, home, stateFile, previewDomain,
+  commands, claudeEvents, agentRuntime, projectAgentLaunch, asrEnv, shortcuts, home, stateFile, previewDomain,
   agentIntegrationContext, shortcutState,
 }: SystemRouteOptions): Router {
   const r = express.Router();
@@ -273,8 +275,18 @@ export function systemRoutes({
   // isolation). Omitted → null → all (back-compat); present-but-empty → [] → nothing.
   r.get('/states', async (req: Request, res: Response, next: NextFunction) => {
     const q = req.query.sessions;
-    const allowed = q === undefined ? null : String(q).split(',').map((s) => s.trim()).filter(Boolean);
+    let allowed = q === undefined ? null : String(q).split(',').map((s) => s.trim()).filter(Boolean);
     try {
+      const projects = typeof req.query.projects === 'string' ? req.query.projects.split(',').filter(Boolean) : [];
+      const roles = projectAgentLaunch && projects.length ? await projectAgentLaunch.roster(projects) : [];
+      if(allowed) allowed = [...new Set([...allowed,...roles.map(role=>role.sessionName)])];
+      const annotate = (states: unknown) => {
+        if(!isRecord(states)) return states;
+        return Object.fromEntries(Object.entries(states).map(([pane,state])=>{
+          const role=roles.find(role=>role.paneId===pane);
+          return [pane,role && isRecord(state) ? {...state,projectAgent:role.projectAgent} : state];
+        }));
+      };
       const snapshot = agentRuntime?.inbox.read();
       const runs = agentRuntime?.activeRuns() ?? [];
       // revision is scoped to this serviceEpoch. Persisted availability from an older Server process is
@@ -292,9 +304,9 @@ export function systemRoutes({
             ...(pane.tty ? { tty: pane.tty } : {}),
           })) : [];
         } catch { /* Core state remains authoritative; location degrades to unknown. */ }
-        return res.json(projectLegacyInboxStates({ snapshot, runs, panes, allowedSessions: allowed }));
+        return res.json(annotate(projectLegacyInboxStates({ snapshot, runs, panes, allowedSessions: allowed })));
       }
-      return res.json(await claudeEvents.getStates(allowed));
+      return res.json(annotate(await claudeEvents.getStates(allowed)));
     } catch (e) { return next(e); }
   });
 

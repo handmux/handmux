@@ -1,3 +1,5 @@
+import {reportBound} from '../push.js';
+import {useLongPress} from '../hooks/useLongPress.js';
 // The drawer lists only the sessions this device has bound (stored locally) — not every live
 // tmux session. Binding/validation happens in the BindSession modal; here we just show the
 // pinned names, let the user open or unbind one, and open the bind modal. Below that, a collapsible
@@ -146,6 +148,7 @@ interface DrawerProps {
   currentPanes?: readonly TmuxPane[];
   bound: string[];
   onSelectSession: (selection: DrawerSelection) => void;
+  onSelectProjectAgent?: (project: Project, role: ProjectAgentRole) => void;
   onUnbind: (name: string) => void;
   onBind: () => void;
   onClose: () => void;
@@ -195,7 +198,7 @@ export default function Drawer({
   open, onOpen = () => {}, currentSessionName, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
   recoveryPlan = null, recoveryOperation = null, onOpenRecovery = () => {},
-  projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
+  onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
 }: DrawerProps) {
@@ -205,6 +208,9 @@ export default function Drawer({
     } catch { return []; }
   });
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
+  const [ownedSessionNames, setOwnedSessionNames] = useState<Set<string>>(() => new Set());
+  const [agentMenu, setAgentMenu] = useState<{projectId: string; role: ProjectAgentRole} | null>(null);
+  useBackButton(!!agentMenu, () => setAgentMenu(null));
   const [agentTarget, setAgentTarget] = useState<{projectId: string; role: ProjectAgentRole | null} | null>(null);
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const projectActionBusyRef = useRef(false);
@@ -240,7 +246,7 @@ export default function Drawer({
   const projectAgents = useProjectAgents(orderedProjects.map(project => project.id), open && rootView === 'project');
   const agentProject = agentTarget ? projectById.get(agentTarget.projectId) : undefined;
   useEffect(() => {
-    try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); } catch { /* device preference unavailable */ }
+    try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); void reportBound(); } catch { /* device preference unavailable */ }
   }, [boundProjectIds]);
   const bindProject = (project: Project): void => {
     setBoundProjectIds(ids => ids.includes(project.id) ? ids : [...ids, project.id]);
@@ -706,8 +712,9 @@ export default function Drawer({
         if (sessionsStale) {
           const sessions = await getSessions();
           if (!alive) return;
+          setOwnedSessionNames(new Set(sessions.filter(session=>session.projectOwned).map(session=>session.name)));
           ids = Object.fromEntries(sessions.flatMap((session) => (
-            names.includes(session.name) ? [[session.name, session.id] as const] : []
+            !session.projectOwned && names.includes(session.name) ? [[session.name, session.id] as const] : []
           )));
         }
         const targets = expanded.filter((name) => {
@@ -942,12 +949,10 @@ export default function Drawer({
                       {projectAgents.states[project.id]?.loading && <div className="session-window-row" role="status">{t('common.loading')}</div>}
                       {projectAgents.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{projectAgents.states[project.id]?.error}</span>
                         <button type="button" tabIndex={expandedProjects[project.id] === false ? -1 : 0} onClick={() => void projectAgents.refresh(project.id)}>{t('common.retry')}</button></div>}
-                      {projectAgents.states[project.id]?.roles.map(role => <button type="button" key={role.id} data-project-agent-id={role.id}
-                        className="session-window-row" tabIndex={expandedProjects[project.id] === false ? -1 : 0}
-                        onClick={() => setAgentTarget({projectId: project.id, role})}>
-                        <AgentMark agent={role.agentId}/><span className="session-window-label">{role.name}</span>
-                        <span className="session-window-actions"><small>{t('project.agent.notRunning')}</small></span>
-                      </button>)}
+                      {projectAgents.states[project.id]?.roles.map(role => <ProjectAgentRow key={role.id} role={role}
+                        hidden={expandedProjects[project.id] === false}
+                        onSelect={() => onSelectProjectAgent(project, role)}
+                        onLongPress={() => setAgentMenu({projectId: project.id, role})} />)}
                       {projectAgents.states[project.id]?.loaded && !projectAgents.states[project.id]?.loading && !projectAgents.states[project.id]?.error && !projectAgents.states[project.id]?.roles.length
                         && <div className="session-window-row"><span className="session-window-label">{t('project.agent.empty')}</span></div>}
                     </div>
@@ -969,7 +974,7 @@ export default function Drawer({
           </div>}
           {bound.length === 0 && <div className="drawer-empty">{t('drawer.empty')}</div>}
           {sessionsReady && <div className="session-sections" role="tree" aria-label={t('drawer.sessionWindowTitle')}>
-          {bound.map((name) => (
+          {bound.filter(name => !ownedSessionNames.has(name)).map((name) => (
             <section key={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
               <SectionHeader name={name} expanded={expandedSessions.has(name)} current={name === currentSessionName}
                 onToggle={() => toggleSession(name)} icon={<><CommandIcon />{sessionInboxViews[name] && <span
@@ -1194,6 +1199,8 @@ export default function Drawer({
         onClick={open ? onClose : undefined}
         aria-hidden="true"
       />
+      <ActionSheet open={!!agentMenu} title={agentMenu?.role.name || ''} onClose={() => setAgentMenu(null)}
+        actions={agentMenu ? [{key:'edit-agent',icon:<PencilIcon />,label:t('project.agent.edit'),onClick:()=>{setAgentTarget(agentMenu);setAgentMenu(null);}}] : []} />
       {renameTarget && <RenameModal key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
         validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
         onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
@@ -1241,4 +1248,11 @@ export default function Drawer({
       />
     </>
   );
+}
+
+function ProjectAgentRow({role,hidden,onSelect,onLongPress}:{role:ProjectAgentRole;hidden:boolean;onSelect:()=>void;onLongPress:()=>void}) {
+  const press=useLongPress<HTMLButtonElement>(onLongPress,{onClick:onSelect});
+  return <button type="button" data-project-agent-id={role.id} className="session-window-row" tabIndex={hidden?-1:0} {...press}>
+    <AgentMark agent={role.agentId}/><span className="session-window-label">{role.name}</span>
+  </button>;
 }

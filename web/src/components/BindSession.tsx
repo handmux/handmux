@@ -13,6 +13,7 @@ import { ChevronRightIcon, CommandIcon, PlusIcon, XIcon } from './icons.jsx';
 const NEW_NAME_RE = /^[A-Za-z0-9-]{1,16}$/;
 
 interface HostSession {
+  projectOwned?: boolean;
   id?: string;
   name: string;
 }
@@ -41,6 +42,7 @@ const parseSessions = (value: unknown): HostSession[] => {
     }
     return {
       name: session.name,
+      ...(session.projectOwned === true ? {projectOwned:true} : {}),
       ...(typeof session.id === 'string' ? { id: session.id } : {}),
     };
   });
@@ -95,7 +97,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
 
   if (!open) return null;
 
-  const avail = sessions.filter((s) => !bound.includes(s.name)); // 已绑定的不再展示
+  const avail = sessions.filter((s) => !s.projectOwned && !bound.includes(s.name)); // 已绑定的不再展示
 
   const bindExisting = async (sessionName: string): Promise<void> => {
     if (busy) return;

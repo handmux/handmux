@@ -119,4 +119,14 @@ describe('service worker', () => {
     });
     expect(self.clients.openWindow).toHaveBeenCalledWith('/#/s/S/w/%401/p/%252');
   });
+  it('routes project notifications by stable role identity in warm and cold clients',async()=>{
+    const data={projectAgent:{projectId:'p 1',roleId:'r/2',projectName:'Project',roleName:'Builder'},terminalNotificationId:'event/1'};
+    const client={focus:vi.fn(async()=>{}),postMessage:vi.fn(),navigate:vi.fn()};
+    await clickNotification(data,{clients:{matchAll:async()=>[client]}});
+    expect(client.postMessage).toHaveBeenCalledWith({type:'navigate-project-agent',projectId:'p 1',roleId:'r/2',terminalNotificationId:'event/1'});
+    expect(client.navigate).not.toHaveBeenCalled();
+    const openWindow=vi.fn(async()=>{});await clickNotification(data,{clients:{matchAll:async()=>[],openWindow}});
+    expect(openWindow).toHaveBeenCalledWith('/#/project/p%201/agent/r%2F2?notification=event%2F1');
+  });
+
 });

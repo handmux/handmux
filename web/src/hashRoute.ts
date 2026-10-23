@@ -1,9 +1,11 @@
 // Session deep-link via the URL hash: `host/#<session-name>`. tmux session names are unique,
 // so the name is a safe, readable routing key. Pure (window.location/history only) so it
-// unit-tests on its own. We read the hash on load and write it on session change; we don't
-// listen for live hashchange (YAGNI).
+// unit-tests on its own. App resolves launch and notification hash changes through the same entry.
 
 export interface AppRoute {
+  projectId?: string;
+  roleId?: string;
+  terminalNotificationId?: string;
   session: string | null;
   window: string | null;
   pane: string | null;
@@ -41,6 +43,8 @@ const dec = (value: string): string => {
 
 export function readRoute(): AppRoute {
   const raw = location.hash.replace(/^#/, '');
+  const roleM=raw.match(/^\/project\/([^/]+)\/agent\/([^/?]+)(?:\?notification=(.*))?$/);
+  if(roleM)return {session:null,window:null,pane:null,inbox:false,inboxId:null,projectId:dec(roleM[1]!),roleId:dec(roleM[2]!),...(roleM[3]?{terminalNotificationId:dec(roleM[3])}:{})};
   const inboxM = raw.match(/^\/inbox(?:\/(.*))?$/);
   if (inboxM) return { session: null, window: null, pane: null, inbox: true, inboxId: inboxM[1] ? dec(inboxM[1]) : null };
   const m = raw.match(/^\/s\/([^/]*)\/w\/([^/]*)\/p\/(.*)$/);

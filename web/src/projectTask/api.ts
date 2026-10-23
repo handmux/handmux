@@ -115,3 +115,17 @@ export const createProjectAgent = async (projectId: string, input: ProjectAgentD
 export const updateProjectAgent = async (projectId: string, id: string, input: ProjectAgentDraft & {expectedVersion: number}): Promise<ProjectAgentRole> => (
   projectAgent(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(id)}`, json('PATCH', input)))
 );
+
+function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRuntimeState {
+  const row=record(value);
+  if(!['stopped','starting','running','unavailable','interrupted'].includes(String(row.status))
+    || typeof row.canStart!=='boolean' || typeof row.agentId!=='string' || !Number.isSafeInteger(row.roleVersion)
+    || !['new','existing'].includes(String(row.continuity))) throw new Error('Invalid Agent runtime response');
+  if(row.target!==undefined){const target=record(row.target);
+    if(typeof target.sessionName!=='string'
+      || !/^\$\d+$/.test(String(target.sessionId)) || !/^@\d+$/.test(String(target.windowId)) || !/^%\d+$/.test(String(target.paneId)))throw new Error('Invalid Agent runtime target');
+  }
+  return row as unknown as import('./contracts.js').ProjectAgentRuntimeState;
+}
+export const getProjectAgentRuntime=async(projectId:string,roleId:string)=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`));
+export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));

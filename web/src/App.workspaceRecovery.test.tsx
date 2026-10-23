@@ -7,6 +7,7 @@ import type { WindowBarProps, WorkspaceWindow } from './components/WindowBar.jsx
 import type { WorkspaceRecoveryPlan, WorkspacePlanSession } from './workspaceRecovery.js';
 import type { AgentConversationController } from './hooks/useAgentConversation.js';
 import { parseConversationControls } from './agentConversationControlsApi.js';
+import type { Project, ProjectAgentRole } from './projectTask/contracts.js';
 
 type MockWindowBarProps = Omit<WindowBarProps,
   'onSelectWindow' | 'onManageWindow' | 'onManagePane' | 'onPaneMapOpenChange'> & {
@@ -21,6 +22,20 @@ type MockTerminalProps = TerminalProps & {
   onInputFocusChange: (focused: boolean) => void;
 };
 
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn()}));
+vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi}));
+const roleEntry = vi.hoisted(()=>({
+ drawer:null as ComponentProps<typeof import('./components/Drawer.js').default> | null,
+ inbox:null as ComponentProps<typeof import('./components/Inbox.js').default> | null,
+}));
+vi.mock('./components/Drawer.jsx',async(importOriginal)=>{
+ const original=await importOriginal<typeof import('./components/Drawer.js')>();
+ return {...original,default:(props:ComponentProps<typeof original.default>)=>{roleEntry.drawer=props;return <original.default {...props}/>}};
+});
+vi.mock('./components/Inbox.jsx',async(importOriginal)=>{
+ const original=await importOriginal<typeof import('./components/Inbox.js')>();
+ return {...original,default:(props:ComponentProps<typeof original.default>)=>{roleEntry.inbox=props;return <original.default {...props}/>}};
+});
 const api = vi.hoisted(() => ({
   getSessions: vi.fn(),
   getSessionTopology: vi.fn(),
@@ -330,6 +345,8 @@ async function triggerLogout() {
 }
 
 beforeEach(() => {
+  roleEntry.drawer=null;roleEntry.inbox=null;
+  Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
   applyAuthStatus({ mode: 'trusted-device', authenticated: true, currentDeviceId: null, tokenEnabled: true, serverTime: Date.now() });
   controlRequestProbe.holdConsumption = false;
   controlRequestProbe.model = null;
@@ -2428,4 +2445,102 @@ describe.each(['claude', 'codebuddy', 'codex'])('App %s chat composer focus acro
     await flush();
   });
 
+});
+
+describe('App project Agent shared entry',()=>{
+ it.each([false,true])('restores a role into Conversation with delayed provider=%s despite slow topology and repeated runtime reads',async(delayedProvider)=>{
+  const project:Project={id:'project-1',name:'Product',description:'',rootPath:'/work',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
+  const role:ProjectAgentRole={id:'role-1',projectId:project.id,name:'Builder',agentId:'codex',version:1,responsibilities:'Build',createdAt:'now',updatedAt:'now'};
+  const session={id:'$71',name:'hm-a-private'};const pane={id:'%73',active:true,width:80,height:24,command:'codex',cwd:'/work',agent:'codex'};
+  const win={id:'@71',name:'private',active:true,panes:1,paneList:[pane]};const run={agentId:'codex',paneId:pane.id,runId:'role-run',sessionId:'role-session'};
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:role.id}));
+  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);
+  projectRoleApi.getProjectAgentRuntime.mockImplementation(async()=>({status:'running',canStart:false,operationId:'operation-1',agentId:'codex',roleVersion:1,continuity:'existing',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id},run}));
+  api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:delayedProvider?[]:[run],health:[]});
+  if(delayedProvider)api.getPanes.mockResolvedValue([{...pane,command:'node',agent:null}]);
+  conversationApi.discoverAgentConversation.mockResolvedValue({session:{agentId:'codex',sessionId:'role-session'},run,viewId:'role-view',historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}});
+  conversationApi.readAgentConversationPage.mockResolvedValue({status:'ok',page:{sessionId:'role-session',viewId:'role-view',historyVersion:'1',hasMore:false,items:[{id:'role-answer',kind:'message',role:'assistant',content:[{type:'text',text:'Saved role answer'}]}]}});
+  const slow=deferred<Array<{session:typeof session;windows:typeof win[]}>>();api.getSessionTopology.mockReturnValue(slow.promise);
+  const view=await renderApp();await flush(4_000);expect(projectRoleApi.getProjectAgentRuntime.mock.calls.length).toBeGreaterThan(1);
+  await act(async()=>slow.resolve([{session,windows:[{...win,paneList:[]}]}]));await flush();await flush();
+  if(delayedProvider){
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(screen.getByText('正在连接；如需登录或确认，请切换终端。')).toBeTruthy();
+    api.getPanes.mockResolvedValue([pane]);api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[run],health:[]});await flush(5_000);await flush();
+  }
+  expect(screen.getByText('Saved role answer')).toBeTruthy();expect(windowBar.props).toBeNull();
+  expect(view.container.querySelector('.project-agent-topbar')?.textContent).toContain('Builder');expect(view.container.querySelector('.project-agent-topbar')?.textContent).toContain('Product');
+  expect(view.container.querySelector('.project-agent-topbar')?.textContent).not.toContain('hm-a-');expect(location.hash).not.toContain('hm-a-');
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(api.getSessionTopology).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button',{name:'切换到终端视图'}));await flush();expect(terminalProps().pane).toBe('%73');
+  await flush(4_000);expect(screen.getByTestId('terminal-pane')).toBeTruthy();expect(api.getSessionTopology).toHaveBeenCalledTimes(1);
+  expect(api.getStates).toHaveBeenCalledWith([],['project-1']);
+  await act(async()=>{roleEntry.drawer!.onSelectProjectAgent!(project,role)});await flush();
+  expect(screen.getByTestId('terminal-pane')).toBeTruthy();expect(terminalProps().pane).toBe('%73');
+  await act(async()=>{roleEntry.inbox!.onSelectRow({pane:pane.id,session:session.name,window:win.id,windowName:win.name,view:'needs',msg:'Review',ts:1,agent:'codex',projectAgent:{projectId:project.id,roleId:role.id,projectName:project.name,roleName:role.name}})});await flush();
+  expect(screen.getByTestId('terminal-pane')).toBeTruthy();expect(terminalProps().pane).toBe('%73');
+  expect(api.getSessionTopology).toHaveBeenCalledTimes(1);
+  const otherRole={...role,id:'role-empty',agentId:'pi',name:'Planner'};
+  const activeRuntime=await projectRoleApi.getProjectAgentRuntime();
+  projectRoleApi.getProjectAgent.mockImplementation(async(_p,id)=>id===role.id?role:otherRole);
+  projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_p,id)=>id===role.id?activeRuntime:{status:'unavailable',canStart:false,agentId:'pi',roleVersion:1,continuity:'new',error:'launch-unsupported'});
+  await act(async()=>{roleEntry.drawer!.onSelectProjectAgent!(project,otherRole)});await flush();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  await act(async()=>{roleEntry.drawer!.onSelectProjectAgent!(project,role)});await flush();await flush();
+  expect(screen.getByText('Saved role answer')).toBeTruthy();
+  expect(api.getSessionTopology).toHaveBeenCalledTimes(2);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+});
+
+it.each([true,false])('keeps an owned failed launch reachable with new-launch support=%s',async(supported)=>{
+ const project={id:'p-failed',name:'Product'};const role={id:'r-failed',projectId:project.id,name:'Builder',agentId:'codex',version:1};
+ const session={id:'$81',name:'hm-a-failed'};const pane={id:'%83',active:true,width:80,height:24,command:'node',cwd:'/work',agent:null};
+ const win={id:'@81',name:'private',active:true,panes:1};
+ localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:role.id}));
+ projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);
+ projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:supported?'interrupted':'unavailable',canStart:supported,...(!supported?{error:'launch-unsupported'}:{}),operationId:'failed-operation',agentId:'codex',roleVersion:1,continuity:'existing',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}});
+ api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
+ await renderApp();await flush();expect(!!screen.queryByRole('button',{name:'启动新对话'})).toBe(supported);
+ fireEvent.click(screen.getByRole('button',{name:'留在终端'}));await flush();expect(terminalProps().pane).toBe('%83');
+ expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(windowBar.props).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'切换到对话视图'}));await flush();expect(!!screen.queryByRole('button',{name:'启动新对话'})).toBe(supported);
+});
+
+it.each(['warm','cold','cold-new'])('opens the explicit %s project notification ahead of a remembered role and preserves same-role lens',async(mode)=>{
+ const project={id:'push-project',name:'Product'};const role={id:'push-role',projectId:project.id,name:'Builder',agentId:'codex',version:1};
+ const owned={id:'$91',name:'hm-a-push',projectOwned:true};const ordinary={id:'$92',name:'ordinary'};
+ const pane={id:'%91',active:true,width:80,height:24,command:'node',cwd:'/work',agent:null};const win={id:'@91',name:'private',active:true,panes:1,paneList:[pane]};
+ const ordinaryPane={...pane,id:'%92'};const ordinaryWin={...win,id:'@92',paneList:[ordinaryPane]};
+ if(mode!=='cold-new')localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:'previous-project',roleId:'previous-role'}));
+ projectRoleApi.getProject.mockImplementation(async id=>id===project.id?project:{id:'previous-project',name:'Previous'});
+ projectRoleApi.getProjectAgent.mockImplementation(async(_p,id)=>id===role.id?role:{...role,id:'previous-role',name:'Previous role'});
+ projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_p,id)=>id===role.id?{status:'starting',canStart:false,operationId:'push-op',agentId:'codex',roleVersion:1,continuity:'existing',target:{sessionId:owned.id,sessionName:owned.name,windowId:win.id,paneId:pane.id}}:{status:'stopped',canStart:true,agentId:'codex',roleVersion:1,continuity:'new'});
+ api.getSessions.mockResolvedValue([owned,ordinary]);api.getWindows.mockImplementation(async id=>id===owned.id?[win]:[ordinaryWin]);api.getPanes.mockImplementation(async id=>id===win.id?[pane]:[ordinaryPane]);
+ const sw=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{value:sw,configurable:true});
+ const notification={type:'navigate-project-agent',projectId:project.id,roleId:role.id,terminalNotificationId:'notification-push'};
+ if(mode!=='warm')history.replaceState(history.state,'','#/project/push-project/agent/push-role?notification=notification-push');
+ let view=await renderApp();
+ if(mode==='warm')await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:notification}))});
+ await flush();await flush();
+ expect(view.container.querySelector('.project-agent-topbar')?.textContent).toContain('Builder');expect(windowBar.props).toBeNull();
+ expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual({projectId:project.id,roleId:role.id});
+ expect(location.hash.replace(/^#/, '')).toBe('');
+ if(mode!=='warm'){
+  view.unmount();view=await renderApp();await flush();await flush();
+  expect(view.container.querySelector('.project-agent-topbar')?.textContent).toContain('Builder');
+ }
+ fireEvent.click(screen.getByRole('button',{name:'切换到终端视图'}));await flush();expect(terminalProps().pane).toBe('%91');
+ await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:notification}))});await flush();
+ expect(terminalProps().pane).toBe('%91');expect(screen.getByTestId('terminal-pane')).toBeTruthy();
+ expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledWith(['notification-push']);
+ expect(location.hash).not.toContain('hm-a');expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ // A stale or private terminal notification must not discard the role context.
+ for(const session of ['gone','hm-a-push']){await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session,window:'@91',pane:'%91'}}))});await flush();expect(view.container.querySelector('.project-agent-topbar')).toBeTruthy();}
+ await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:'ordinary',window:'@92',pane:'%92'}}))});await flush();
+ expect(view.container.querySelector('.project-agent-topbar')).toBeNull();expect(terminalProps().pane).toBe('%92');
+ const late=deferred<typeof project>();projectRoleApi.getProject.mockReturnValueOnce(late.promise);
+ await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:notification}))});
+ await triggerLogout();await flush();await act(async()=>late.resolve(project));await flush();
+ expect(localStorage.getItem('handmux.project-agent-selection')).toBeNull();
+ expect(screen.getByRole('button',{name:'登录'})).toBeTruthy();
 });

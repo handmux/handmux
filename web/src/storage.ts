@@ -861,3 +861,10 @@ export function addGitDir(windowId: string | null | undefined, dir: string): str
   writeMapEntry(GIT_DIRS_KEY, windowId, next);
   return next;
 }
+
+// Device subscription preferences; these IDs never grant server authorization.
+export function getBoundProjects(): string[] {
+  try {const value:unknown=JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
+    return Array.isArray(value) ? [...new Set(value.filter((id):id is string=>typeof id==='string' && id.length>0))] : [];
+  } catch {return [];}
+}

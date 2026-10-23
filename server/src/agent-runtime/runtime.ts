@@ -1,3 +1,5 @@
+import { validCliLaunch } from './cliLaunch.js';
+import type { AgentCliLaunchAdapterV1 } from './cliLaunch.js';
 import { ScheduledMessagesService, FileScheduledStore, ScheduledError } from './scheduledMessages.js';
 import type { ScheduledTarget } from './scheduledMessages.js';
 import crypto from 'node:crypto';
@@ -116,6 +118,7 @@ export interface AgentRuntimeCapabilityContext extends AgentAdapterContext {
 }
 
 export interface AgentRuntimeAdapterBinding {
+  cliLaunch?: AgentCliLaunchAdapterV1;
   inbox?: true;
   conversation?: AgentConversationAdapterV1;
   conversationActivity?: AgentConversationActivityReader;
@@ -151,6 +154,7 @@ export interface AgentCapabilityDescriptor {
   label: string;
   iconId?: string;
   capabilities: {
+    cliLaunch: boolean;
     inbox: boolean;
     conversation: boolean;
     conversationActivation: boolean;
@@ -759,6 +763,12 @@ export class AgentRuntime {
     return this.bridge.hostFor(adapterId);
   }
 
+  cliLaunchFor(agentId: string): AgentCliLaunchAdapterV1 | null {
+    const adapter = this.adapters.find(value => value.id === agentId);
+    const binding = this.#bindings.get(agentId)?.cliLaunch;
+    return adapter?.capabilities.cliLaunch?.apiVersion === 1 && validCliLaunch(binding) ? binding : null;
+  }
+
   capabilities(): AgentCapabilityDescriptor[] {
     return this.adapters.map((adapter) => {
       const binding = this.#bindings.get(adapter.id);
@@ -767,6 +777,7 @@ export class AgentRuntime {
         label: adapter.label,
         ...(adapter.presentation?.iconId === undefined ? {} : { iconId: adapter.presentation.iconId }),
         capabilities: {
+          cliLaunch: this.cliLaunchFor(adapter.id) !== null,
           inbox: adapter.capabilities.inbox?.apiVersion === 1 && binding?.inbox === true,
           conversation: adapter.capabilities.conversation?.apiVersion === 1
             && validConversationAdapter(binding?.conversation),

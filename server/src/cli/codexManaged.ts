@@ -35,6 +35,7 @@ interface WaitForSocketOptions {
 }
 
 interface RunManagedCodexOptions {
+  appServerArgs?: readonly string[];
   home?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -107,6 +108,7 @@ function finish(child: ManagedChild): Promise<{ code: number | null; signal: Nod
 // One App Server belongs to one tmux pane. The TUI and Handmux connect to that pane-owned Unix socket,
 // so thread identity, messages, approvals, settings, interrupts and inbox state share one runtime.
 export async function runManagedCodexProcess(args: readonly string[] = [], {
+  appServerArgs = [],
   home = os.homedir(),
   cwd = process.cwd(),
   env = process.env,
@@ -133,7 +135,7 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   const appServer = spawn(shared ? process.execPath : 'codex', shared ? [
     fileURLToPath(new URL('./codexRelayChild.js', import.meta.url)),
     '--socket', socketPath, '--upstream', daemonSocket, '--thread', resumeId!,
-  ] : ['app-server', '--listen', `unix://${socketPath}`], {
+  ] : ['app-server', '--listen', `unix://${socketPath}`, ...appServerArgs], {
     env: managedEnv,
     stdio: ['ignore', 'ignore', 'ignore'],
   });

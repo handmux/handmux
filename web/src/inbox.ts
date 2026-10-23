@@ -9,7 +9,10 @@ import { t } from './i18n';
 // error) is a terminal result with the same canonical unread lifecycle as done, but a distinct red state.
 export type InboxView = 'working' | 'done' | 'needs' | 'error';
 
+export interface ProjectAgentInboxIdentity {projectId: string; roleId: string; projectName: string; roleName: string}
+
 export interface PaneInboxState {
+  projectAgent?: ProjectAgentInboxIdentity;
   kind?: string | null;
   session?: string | null;
   window?: string | null;
@@ -22,6 +25,7 @@ export interface PaneInboxState {
 }
 
 export interface InboxRow {
+  projectAgent?: ProjectAgentInboxIdentity;
   pane: string;
   session: string;
   window: string;
@@ -72,6 +76,7 @@ export function inboxRows(
       || (st.terminalUnread === undefined && !(ts > Math.max(readTs || 0, seen[pane] || 0))))) continue;
     rows.push({
       pane,
+      ...(st.projectAgent ? {projectAgent: st.projectAgent} : {}),
       session: st.session || '',
       window: st.window || '',
       windowName: st.windowName || '',
@@ -85,11 +90,14 @@ export function inboxRows(
         ? {} : { terminalNotificationId: st.terminalNotificationId }),
     });
   }
-  rows.sort((a, b) => (
-    a.session < b.session ? -1
-      : a.session > b.session ? 1
-        : (VIEW_RANK[b.view] - VIEW_RANK[a.view]) || (b.ts - a.ts)
-  ));
+  const groupOrder=(row:InboxRow):string=>row.projectAgent
+    ? `${row.projectAgent.projectName}\0project:${row.projectAgent.projectId}` : `${row.session}\0session:${row.session}`;
+  rows.sort((a,b)=>{
+    const first=groupOrder(a),second=groupOrder(b);
+    return first<second ? -1 : first>second ? 1
+      : (VIEW_RANK[b.view]-VIEW_RANK[a.view]) || (b.ts-a.ts)
+        || (a.projectAgent?.roleName || '').localeCompare(b.projectAgent?.roleName || '');
+  });
   return rows;
 }
 
