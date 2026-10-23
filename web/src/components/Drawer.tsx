@@ -1183,6 +1183,10 @@ export default function Drawer({
           {key:'unbind',icon:<XIcon />,label:t('project.unbind'),disabled:projectDeleteBusy,onClick:()=>unbindProject(menuProject.id)},
           {key:'delete',icon:<XIcon />,label:t('project.delete'),danger:true,confirm:true,confirmLabel:t('project.deleteConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject)},
         ] : []}>
+        {menuProject && <div className="settings-hint sheet-meta">
+          <div>{menuProject.rootPath}</div>
+          <div>{t('project.memberCountsUnavailable')}</div>
+        </div>}
         {projectDeleteError?.id === menuProject?.id && <div className="bind-error" role="alert">{projectDeleteError?.message}</div>}
       </ActionSheet>
       <ActionSheet

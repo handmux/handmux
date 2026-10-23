@@ -569,6 +569,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .settings-note { font-size: 13px; color: #9aa0a6; flex: 1 1 auto; min-width: 0; }
 /* Persistent one-liner under the toggle spelling out which two events push (需要你 / 已完成). */
 .settings-hint { font-size: 12px; color: #7c8088; line-height: 1.5; margin-top: 8px; }
+.sheet-meta { min-width: 0; margin: 0 0 10px; white-space: normal; overflow-wrap: anywhere; }
 .settings-suboption { margin-top: 12px; }
 .settings-btns--compact { gap: 6px; }
 .settings-btns--compact .fontbtn { min-width: 46px; }

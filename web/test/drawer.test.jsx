@@ -886,7 +886,7 @@ describe('shared project deletion',()=>{
  it('keeps local unbind separate and confirms deletion before removing catalog and own binding',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});await projectMenu();
   expect(actionButton('从本机移除')).toBeTruthy();await clickAction('删除项目');expect(archiveProject).not.toHaveBeenCalled();
-  expect(container.querySelector('.sheet-action.armed').textContent).toContain('所有端');expect(container.querySelector('.sheet-action.armed').textContent).toContain('保留代码');
+  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目及相关Agent配置吗？此操作不会删除项目文件和代码。');
   await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
   archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('删除项目');
@@ -912,5 +912,22 @@ describe('shared project deletion',()=>{
   expect(projectNames()).toEqual(['demo','Other']);expect(container.querySelector('[role="alert"]').textContent).toContain(failure.message);
   expect(actionButton('删除项目').disabled).toBe(false);await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
   expect(archiveProject).toHaveBeenLastCalledWith('p1',conflict?2:1);expect(projectNames()).toEqual(['Other']);
+ });
+});
+
+describe('project menu summary',()=>{
+ it('shows the complete directory and unavailable counts above actions without guessing live-pane associations',async()=>{
+  const path='/repo/'+ 'unbroken-directory'.repeat(30);listProjects.mockResolvedValue([{...project,rootPath:path}]);
+  await render({rootView:'project',currentPanes:[{id:'%1'},{id:'%2'},{id:'%3'}]});await projectMenu();
+  const summary=container.querySelector('.sheet-meta');expect(summary).not.toBeNull();
+  expect(summary.children[0].textContent).toBe(path);expect(summary.children[1].textContent).toBe('Agent — · 终端 —');
+  expect(summary.querySelector('button,svg')).toBeNull();
+  expect(summary.compareDocumentPosition(container.querySelector('.sheet-action')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await clickAction('删除项目');expect(summary.children[0].textContent).toBe(path);
+  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目及相关Agent配置吗？此操作不会删除项目文件和代码。');expect(archiveProject).not.toHaveBeenCalled();
+ });
+ it('leaves the terminal menu presentation without project metadata',async()=>{
+  await render();await waitForSessions();await act(async()=>container.querySelector('.session-section-menu').click());
+  expect(container.querySelector('.sheet-meta')).toBeNull();expect(container.querySelector('.sheet-actions').textContent).toContain('解绑');
  });
 });

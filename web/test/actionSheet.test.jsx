@@ -33,6 +33,12 @@ describe('ActionSheet', () => {
     expect(container.querySelector('.sheet-cancel')).not.toBeNull();
   });
 
+  it('supports shared plain metadata with full path wrapping and unchanged action ordering',()=>{
+    render({open:true,title:'项目管理',onClose:vi.fn(),children:<div className="settings-hint sheet-meta">/repo/path</div>,actions:[{key:'rename',label:'重命名'}]});
+    const meta=container.querySelector('.sheet-meta');expect(meta.textContent).toBe('/repo/path');
+    expect(meta.nextElementSibling.classList.contains('sheet-action')).toBe(true);
+    expect(styles).toMatch(/\.sheet-meta\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s);
+  });
   it('renders a quiet subtitle under the fixed management title', () => {
     render({ open: true, title: '窗口管理', subtitle: 'work · 160×48', onClose: vi.fn(), actions: [] });
     expect(container.querySelector('.settings-title').textContent).toBe('窗口管理');
