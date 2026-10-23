@@ -1,3 +1,4 @@
+import { createProjectAgentStore, type ProjectAgentStore } from './agentRoles.js';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import type { DatabaseSync, StatementResultingChanges } from 'node:sqlite';
@@ -67,7 +68,7 @@ export interface ProjectTaskStoreOptions {
   onSuccessfulWrite?: () => void | Promise<void>;
 }
 
-export interface ProjectTaskStore {
+export interface ProjectTaskStore extends ProjectAgentStore {
   listProjects(options?: { archived?: boolean }): Promise<Project[]>;
   getProject(id: string): Promise<Project>;
   createProject(input: { name?: unknown; rootPath?: unknown; description?: unknown }): Promise<Project>;
@@ -315,7 +316,9 @@ export function createProjectTaskStore(
     return expectedVersion;
   };
 
+  const agents = createProjectAgentStore(db, { requireProject, randomUUID, now, notifyWrite });
   return {
+    ...agents,
     async listProjects({ archived = false } = {}): Promise<Project[]> {
       const rows = db.prepare(`
         SELECT id, name, description, root_path, repository_root, default_agent, execution_mode,
@@ -393,16 +396,21 @@ export function createProjectTaskStore(
     async archiveProject(id, input): Promise<Project> {
       const expectedVersion = requireExpectedVersion(input.expectedVersion);
       const timestamp = now().toISOString();
-      const result = db.prepare(`
-        UPDATE projects
-        SET archived_at = ?, version = version + 1, updated_at = ?
-        WHERE id = ? AND version = ? AND archived_at IS NULL
-      `).run(timestamp, timestamp, id, expectedVersion) as StatementResultingChanges;
-      if (result.changes === 0) {
+      transaction(() => {
         const current = requireProject(id);
-        if (current.archivedAt) return current;
-        throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project changed; refresh before archiving');
-      }
+        if (current.archivedAt) return;
+        if (current.version !== expectedVersion) {
+          throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project changed; refresh before archiving');
+        }
+        db.prepare('DELETE FROM project_agent_roles WHERE project_id = ?').run(id);
+        const result = db.prepare(`
+          UPDATE projects SET archived_at = ?, version = version + 1, updated_at = ?
+          WHERE id = ? AND version = ? AND archived_at IS NULL
+        `).run(timestamp, timestamp, id, expectedVersion);
+        if (result.changes !== 1) {
+          throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project could not be archived; refresh and try again');
+        }
+      });
       notifyWrite();
       return requireProject(id);
     },

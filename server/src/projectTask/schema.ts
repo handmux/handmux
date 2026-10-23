@@ -23,6 +23,17 @@ export interface Project {
   updatedAt: string;
 }
 
+export interface ProjectAgentRole {
+  id: string;
+  projectId: string;
+  name: string;
+  agentId: string;
+  responsibilities: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TaskReference {
   kind: 'url' | 'path';
   value: string;
@@ -62,6 +73,8 @@ export interface TaskEvent {
 }
 
 export type ProjectTaskErrorCode =
+  | 'PROJECT_AGENT_VALIDATION'
+  | 'PROJECT_AGENT_NOT_FOUND'
   | 'PROJECT_VALIDATION'
   | 'TASK_VALIDATION'
   | 'PROJECT_NOT_FOUND'
@@ -134,7 +147,7 @@ export function requireTrimmedString(
   value: unknown,
   field: string,
   maximum: number,
-  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION',
+  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' | 'PROJECT_AGENT_VALIDATION',
 ): string {
   if (typeof value !== 'string') {
     throw new ProjectTaskError(code, 400, `${field} must be a string`);
@@ -148,7 +161,7 @@ export function requireTrimmedString(
 
 export function requireExpectedVersion(
   value: unknown,
-  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' = 'PROJECT_VALIDATION',
+  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' | 'PROJECT_AGENT_VALIDATION' = 'PROJECT_VALIDATION',
 ): number {
   if (!Number.isSafeInteger(value) || (value as number) < 1) {
     throw new ProjectTaskError(code, 400, 'expectedVersion must be a positive integer');

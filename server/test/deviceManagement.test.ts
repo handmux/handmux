@@ -5,6 +5,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DeviceAuthService, pairingCookieName, sessionCookieName } from '../src/deviceAuth/service.js';
 import { createDeviceAuthRouter } from '../src/deviceAuth/http.js';
+import { PROJECT_TASK_SCHEMA_VERSION } from '../src/projectTask/schema.js';
 import { migrateProjectDatabase } from '../src/projectTask/migrations.js';
 import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
 import { tmpHome } from './tmphome.js';
@@ -69,7 +70,7 @@ describe('phase two shared device management', () => {
     `); v2.close();
     runtime = await createProjectTaskRuntime({ home });
     service = new DeviceAuthService({ db: runtime.requireDatabase() });
-    expect(runtime.status().schemaVersion).toBe(8);
+    expect(runtime.status().schemaVersion).toBe(PROJECT_TASK_SCHEMA_VERSION);
     expect(service.list()[0]).toEqual(oldDevice); expect(runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get()).toEqual(oldSession);
     expect(service.authenticateSecret(p.secret!, origin)?.deviceId).toBe(oldDevice.id);
     service.close(); await runtime.close();

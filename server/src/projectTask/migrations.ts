@@ -154,8 +154,8 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
         ON tasks(project_id, status, archived_at, updated_at DESC);
       `);
     }
-    // Keep the known additive Project Agents worktree schema compatible without
-    // enabling its feature APIs. Column-specific master writes preserve this data.
+    // Keep these additive Project Agents migrations compatible across worktrees.
+    // Column-specific writes preserve data owned by other feature APIs.
     if (current < 5) db.exec("ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''");
     if (current < 6) db.exec(`
       CREATE TABLE project_agent_roles (

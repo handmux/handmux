@@ -1,6 +1,8 @@
 // web/test/gitPanel.test.jsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { waitFor } from '@testing-library/react';
+import { useExitConfirm } from '../src/hooks/useExitConfirm.js';
 import { createRoot } from 'react-dom/client';
 
 vi.mock('../src/api.js', () => ({
@@ -34,9 +36,12 @@ vi.mock('../src/storage.js', () => ({
 
 import GitPanel, { basename } from '../src/components/GitPanel.jsx';
 
-let container, root;
-beforeEach(() => { store = []; container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); });
+let container, root, initialHistoryState;
+beforeEach(() => { initialHistoryState = history.state; store = []; container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
+afterEach(async () => {
+  act(() => root.unmount()); container.remove(); vi.clearAllMocks();
+  await waitFor(() => expect(history.state).toEqual(initialHistoryState));
+});
 
 const render = (props) => act(async () => root.render(<GitPanel onClose={vi.fn()} windowId="w1" {...props} />));
 const settle = async () => { await act(async () => {}); await act(async () => {}); await act(async () => {}); };
@@ -206,6 +211,36 @@ describe('GitPanel', () => {
     expect(onClose).not.toHaveBeenCalled();            // home-back must NOT close yet
     await back();                                      // → close panel (return to main page)
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes an open branch menu and custom owner cleanup before rapid reopen', async () => {
+    const onHint=vi.fn(); const onClose=vi.fn();
+    function Guard(){useExitConfirm(true,onHint);return null;}
+    await act(async()=>root.render(<Guard/>)); const guardEntry=history.state;
+    store=['/home/u/proj'];
+    await act(async()=>root.render(<><Guard/><GitPanel key="old" open onClose={()=>{}} windowId="w1"/></>));
+    await settle();act(()=>q('.git-branch-trigger').click());await settle();expect(q('.git-dd-menu')).not.toBeNull();
+    await act(async()=>root.render(<Guard/>));
+    await act(async()=>root.render(<><Guard/><GitPanel key="new" open onClose={onClose} windowId="w1"/></>));
+    await settle();act(()=>q('.git-row').click());await settle();expect(q('.git-diff')).not.toBeNull();
+    // Let asynchronous cleanup finish; no synthetic pop or mocked history is used.
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));});
+    await back();expect(q('.git-diff')).toBeNull();expect(q('.git-branch-trigger')).not.toBeNull();expect(onClose).not.toHaveBeenCalled();
+    await back();expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async()=>root.render(<Guard/>));await waitFor(()=>expect(history.state).toEqual(guardEntry));
+    expect(onHint).not.toHaveBeenCalled();await back();expect(onHint).toHaveBeenCalledWith(true);
+    history.replaceState(initialHistoryState,'');
+  });
+
+  it('does not commit a delayed custom history push after its owner unmounts', async () => {
+    const base=history.state; store=['/home/u/proj'];
+    await render({open:true});await settle();act(()=>q('.git-branch-trigger').click());await settle();
+    await act(async()=>root.render(null));
+    await render({open:true});
+    await act(async()=>root.render(null));
+    await waitFor(()=>expect(history.state).toEqual(base));
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});
+    expect(history.state).toEqual(base);
   });
 
   it('提交 starts at 20 and pulls the next page when scrolled to the bottom', async () => {

@@ -16,13 +16,17 @@ vi.mock('../src/api.js', () => ({
 
 import DirPicker from '../src/components/DirPicker.jsx';
 
-let container, root;
+let container, root, initialHistoryState;
 beforeEach(() => {
+  initialHistoryState = history.state;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); });
+afterEach(async () => {
+  act(() => root.unmount()); container.remove(); vi.clearAllMocks();
+  await vi.waitFor(() => expect(history.state).toEqual(initialHistoryState));
+});
 
 const render = (props) => act(async () => root.render(<DirPicker onPick={vi.fn()} onClose={vi.fn()} {...props} />));
 const settle = async () => { await act(async () => {}); await act(async () => {}); };
@@ -78,8 +82,11 @@ describe('DirPicker', () => {
   it('re-arms its Back level instead of closing during a busy mutation', async () => {
     const onClose = vi.fn();
     await render({ open: true, seedCwd: null, busy: true, onClose });
+    const entry = history.state;
+    const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
     act(() => window.history.back());
-    await vi.waitFor(() => expect(window.history.state?.overlayId).toBeTruthy());
+    await act(async () => { await popped; });
+    await vi.waitFor(() => expect(window.history.state).toEqual(entry));
     expect(onClose).not.toHaveBeenCalled();
     expect(container.querySelector('.dirpick-card')).not.toBeNull();
   });

@@ -112,7 +112,7 @@ import { useAsrAvailable } from './voice/useAsrAvailable.js';
 import { usePageScrollLock } from './hooks/usePageScrollLock.js';
 import { useLongPress } from './hooks/useLongPress.js';
 import { useBrowserBackStack } from './hooks/useBrowserBackStack.js';
-import { useBackButton, useHistoryLayer, unwindHistory } from './hooks/useBackButton.js';
+import { useBackButton, useHistoryLayer } from './hooks/useBackButton.js';
 import { useExitConfirm } from './hooks/useExitConfirm.js';
 import { readRoute, writeSessionHash } from './hashRoute.js';
 import { hasShareFlag, takeSharedFile, clearShareFlag } from './shareIntake.js';
@@ -517,7 +517,7 @@ export default function App() {
   // level change (row tap drills, on-screen ‹, hardware Back) flows through history push/back → the one handler.
   const notifDepthRef = useRef(0);
   const notifDetailRef = useRef<string | null>(null); notifDetailRef.current = notifDetailId;
-  const pushNotifHist = () => { window.history.pushState({ overlay: true }, ''); notifDepthRef.current += 1; };
+  const pushNotifHist = () => { notificationHistory.push(() => window.history.pushState({ overlay: true }, '')); notifDepthRef.current += 1; };
   const openNotifDetail = (id: string) => {
     pushNotifHist();                 // drill entry (a click handler — safe to pushState here)
     setNotifDetailId(id);
@@ -836,7 +836,7 @@ export default function App() {
   });
   // This page owns a multi-level history stack. Register it in the shared layer order so it can sit
   // above Settings and consume Back/Escape before the parent.
-  useHistoryLayer(notifInboxOpen, () => {
+  const notificationHistory = useHistoryLayer(notifInboxOpen, () => {
     notifDepthRef.current = Math.max(0, notifDepthRef.current - 1);
     if (notifDetailRef.current) { setNotifDetailId(null); return; }
     setNotifInboxOpen(false);
@@ -848,7 +848,7 @@ export default function App() {
     if (!notifInboxOpen) return undefined;
     pushNotifHist();                          // base entry for the open list
     return () => {
-      if (notifDepthRef.current > 0) { unwindHistory(notifDepthRef.current); notifDepthRef.current = 0; }
+      if (notifDepthRef.current > 0) { notificationHistory.unwind(notifDepthRef.current); notifDepthRef.current = 0; }
     };
   }, [notifInboxOpen]); // eslint-disable-line react-hooks/exhaustive-deps -- refs/handlers are stable-by-ref
   // Deep-link (SW postMessage / cold boot) targets a specific message: once the list is open (base entry

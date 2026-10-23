@@ -1,5 +1,5 @@
 import { requestJson } from '../apiRequest.js';
-import type { Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
+import type { ProjectAgentDraft, ProjectAgentRole, Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Project response');
@@ -88,4 +88,30 @@ export const cancelTask = async (id: string, expectedVersion: number): Promise<T
 
 export const archiveTask = async (id: string, expectedVersion: number): Promise<Task> => (
   task(await requestJson(`/api/tasks/${encodeURIComponent(id)}/archive`, json('POST', { expectedVersion })))
+);
+
+function projectAgent(value: unknown): ProjectAgentRole {
+  const row = record(value);
+  if (typeof row.id !== 'string' || typeof row.projectId !== 'string' || typeof row.name !== 'string'
+    || typeof row.agentId !== 'string' || typeof row.responsibilities !== 'string'
+    || !Number.isSafeInteger(row.version) || (row.version as number) < 1
+    || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string') {
+    throw new Error('Invalid Project Agent response');
+  }
+  return row as unknown as ProjectAgentRole;
+}
+const projectAgentsUrl = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/agents`;
+export async function listProjectAgents(projectId: string): Promise<ProjectAgentRole[]> {
+  const value = await requestJson(projectAgentsUrl(projectId));
+  if (!Array.isArray(value)) throw new Error('Invalid Project Agent list');
+  return value.map(projectAgent);
+}
+export const getProjectAgent = async (projectId: string, id: string): Promise<ProjectAgentRole> => (
+  projectAgent(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(id)}`))
+);
+export const createProjectAgent = async (projectId: string, input: ProjectAgentDraft): Promise<ProjectAgentRole> => (
+  projectAgent(await requestJson(projectAgentsUrl(projectId), json('POST', input)))
+);
+export const updateProjectAgent = async (projectId: string, id: string, input: ProjectAgentDraft & {expectedVersion: number}): Promise<ProjectAgentRole> => (
+  projectAgent(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(id)}`, json('PATCH', input)))
 );

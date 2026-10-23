@@ -17,6 +17,43 @@ function appWith(projectTask: Awaited<ReturnType<typeof createProjectTaskRuntime
 }
 
 describe('Project Task API', () => {
+  it('persists project Agent roles through authenticated API and runtime reopen', async () => {
+    const home = tmpHome('hm-role-api-'); const root = path.join(home, 'repo'); await fsp.mkdir(root);
+    let runtime = await createProjectTaskRuntime({home});
+    try {
+      let app = appWith(runtime);
+      const project = (await auth(request(app).post('/api/projects')).send({name:'Product',rootPath:root}).expect(201)).body;
+      const url = `/api/projects/${project.id}/agents`;
+      await request(app).get(url).expect(401);
+      await request(app).post(url).send({name:'Dev',agentId:'codex'}).expect(401);
+      const created = (await auth(request(app).post(url)).send({name:' 研发 ',agentId:'codex',responsibilities:'Build\nreview'}).expect(201)).body;
+      expect(created).toMatchObject({projectId:project.id,name:'研发',agentId:'codex',responsibilities:'Build\nreview',version:1});
+      expect(created.id).not.toBe('codex');
+      await request(app).get(`${url}/${created.id}`).expect(401);
+      await request(app).patch(`${url}/${created.id}`).send({name:'Unauthorized',expectedVersion:1}).expect(401);
+      await auth(request(app).post(url)).send({name:'Runtime override',agentId:'pi',cwd:'/tmp'}).expect(400);
+      await auth(request(app).get(url)).expect(200,[created]);
+      await auth(request(app).get(`${url}/${created.id}`)).expect(200,created);
+      const edited = (await auth(request(app).patch(`${url}/${created.id}`)).send({name:'评审',agentId:'pi',responsibilities:'',expectedVersion:1}).expect(200)).body;
+      expect(edited).toMatchObject({id:created.id,name:'评审',agentId:'pi',responsibilities:'',version:2});
+      await auth(request(app).patch(`${url}/${created.id}`)).send({name:'stale',expectedVersion:1}).expect(409);
+      for (const input of [{name:'',agentId:'codex'}, {name:'x'.repeat(121),agentId:'codex'}, {name:'x',agentId:'unknown'}, {name:'x',agentId:'claude',responsibilities:42}]) {
+        await auth(request(app).post(url)).send(input).expect(400);
+      }
+      await auth(request(app).post(url)).send({name:'Other',agentId:'claude'}).expect(201);
+      await auth(request(app).get(`/api/projects/missing/agents/${created.id}`)).expect(404);
+      await auth(request(app).patch(`/api/projects/missing/agents/${created.id}`)).send({name:'wrong',expectedVersion:2}).expect(404);
+      await runtime.close(); runtime = await createProjectTaskRuntime({home}); app = appWith(runtime);
+      await auth(request(app).get(`${url}/${created.id}`)).expect(200,edited);
+      expect((await auth(request(app).get(url))).body).toHaveLength(2);
+      await auth(request(app).post(`/api/projects/${project.id}/archive`)).send({expectedVersion:1}).expect(200);
+      await auth(request(app).get(url)).expect(404);
+      await auth(request(app).get(`${url}/${created.id}`)).expect(404);
+      await auth(request(app).post(url)).send({name:'late',agentId:'codex'}).expect(404);
+      await auth(request(app).patch(`${url}/${created.id}`)).send({name:'late',expectedVersion:2}).expect(404);
+    } finally { await runtime.close(); }
+  });
+
   it('optionally resolves canonical duplicates without modifying the project', async () => {
     const home=tmpHome('hm-project-duplicate-'); const root=path.join(home,'repo'); const alias=path.join(home,'alias');
     await fsp.mkdir(root); await fsp.symlink(root,alias); const runtime=await createProjectTaskRuntime({home});

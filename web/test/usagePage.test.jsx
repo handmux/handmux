@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
+import { waitFor } from '@testing-library/react';
 import { createRoot } from 'react-dom/client';
 import fs from 'node:fs';
 
@@ -27,15 +28,19 @@ import {
 import { AgentCatalogProvider } from '../src/agentCatalog.js';
 import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 
-let container, root;
+let container, root, initialHistoryState;
 beforeEach(() => {
+  initialHistoryState = history.state;
   vi.clearAllMocks();
   localStorage.removeItem('tw_agent_usage_enabled_v1');
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(async () => {
+  act(() => root.unmount()); container.remove(); vi.restoreAllMocks();
+  await waitFor(() => expect(history.state).toEqual(initialHistoryState));
+});
 
 const render = ({ catalogDescriptors = [], catalogLoaded = false, keyboardInset = 0, ...props } = {}) => act(async () => root.render(
   <OverlayProvider host={container} keyboardInset={keyboardInset}>
@@ -317,7 +322,7 @@ describe('UsagePage', () => {
 
   it('uses browser Back to close only the nested usage menu', async () => {
     const onClose = vi.fn();
-    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const back = vi.spyOn(window.history, 'back');
     try {
       getAgentUsage.mockResolvedValue({ agents: [] });
       await render({ onClose }); await settle();
@@ -326,8 +331,8 @@ describe('UsagePage', () => {
       expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
       expect(container.querySelector('[role="menu"]')).not.toBeNull();
 
-      await act(async () => window.dispatchEvent(new PopStateEvent('popstate')));
-      await settle();
+      act(() => window.history.back());
+      await waitFor(() => expect(container.querySelector('[role="menu"]')).toBeNull());
       expect(container.querySelector('.settings-card.usage-card')).not.toBeNull();
       expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
       expect(container.querySelector('[role="menu"]')).toBeNull();
@@ -339,9 +344,7 @@ describe('UsagePage', () => {
 
   it('routes Escape through Back and closes only the nested usage menu', async () => {
     const onClose = vi.fn();
-    const back = vi.spyOn(window.history, 'back')
-      .mockImplementationOnce(() => window.dispatchEvent(new PopStateEvent('popstate')))
-      .mockImplementation(() => {});
+    const back = vi.spyOn(window.history, 'back');
     try {
       getAgentUsage.mockResolvedValue({ agents: [] });
       await render({ onClose }); await settle();
@@ -353,7 +356,7 @@ describe('UsagePage', () => {
       await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Escape', bubbles: true, cancelable: true,
       })));
-      await settle();
+      await waitFor(() => expect(container.querySelector('[role="menu"]')).toBeNull());
       expect(back).toHaveBeenCalled();
       expect(container.querySelector('.settings-card.usage-card')).not.toBeNull();
       expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
@@ -846,7 +849,7 @@ describe('UsagePage', () => {
     getAgentUsage.mockResolvedValue({ agents: [] });
     getApiAccounts.mockResolvedValue([account]);
     deleteApiAccount.mockResolvedValue(undefined);
-    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const back = vi.spyOn(window.history, 'back');
     try {
       await render(); await settle();
       await act(async () => [...container.querySelectorAll('[role="tab"]')][1]
@@ -865,8 +868,8 @@ describe('UsagePage', () => {
       expect(container.querySelector('[role="menu"]')).toBeNull();
       expect(container.querySelector('.api-account-form')).not.toBeNull();
       expect(document.activeElement).toBe(container.querySelector('.api-account-form input:not([type="password"])'));
-      await act(async () => window.dispatchEvent(new PopStateEvent('popstate')));
-      await settle();
+      act(() => window.history.back());
+      await waitFor(() => expect(container.querySelector('.api-account-form')).toBeNull());
       expect(container.querySelector('.api-account-form')).toBeNull();
       expect(container.querySelector('.settings-card.usage-card')).not.toBeNull();
       expect(document.activeElement).toBe(trigger);

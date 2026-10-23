@@ -11,7 +11,7 @@ import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import ErrorBoundary from './ErrorBoundary.js';
 import { CheckIcon, ClockIcon, ChevronDownIcon, FolderIcon, MonitorIcon, PencilIcon, RedoIcon, SmartphoneIcon, UndoIcon, XIcon } from './icons.jsx';
 import { t as tr } from '../i18n';
-import { useHistoryLayer, unwindHistory } from '../hooks/useBackButton.js';
+import { useHistoryLayer } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { HOME_TAB } from '../hooks/useDocTabs.js';
 import type { DocTab } from '../hooks/useDocTabs.js';
@@ -130,8 +130,8 @@ export default function FileManager({
   const prevActiveRef = useRef(active); // last active tab — to spot a home→doc transition (a preview opening)
   const depthRef = useRef(0);           // # of our live history entries (base + recorded actions)
   const histRef = useRef<FileHistoryEntry[]>([]); // nav dir move | doc preview opened
-  const pushHist = (): void => { window.history.pushState({ fileOverlay: true }, ''); depthRef.current += 1; };
-  useHistoryLayer(open, () => {
+  const pushHist = (): void => { historyLayer.push(() => window.history.pushState({ fileOverlay: true }, '')); depthRef.current += 1; };
+  const historyLayer = useHistoryLayer(open, () => {
     depthRef.current = Math.max(0, depthRef.current - 1);
     const entry = histRef.current.pop();
     if (entry?.type === 'doc') {
@@ -175,7 +175,7 @@ export default function FileManager({
     depthRef.current = 0;
     pushHist(); // base entry for the open sheet
     return () => {
-      if (depthRef.current > 0) { unwindHistory(depthRef.current); depthRef.current = 0; }
+      if (depthRef.current > 0) { historyLayer.unwind(depthRef.current); depthRef.current = 0; }
     };
   }, [open]);
   // Snap to the active pane's LIVE cwd (re-fetched each press, so a mid-session `cd` is honored).

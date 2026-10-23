@@ -1,0 +1,108 @@
+import {useEffect, useRef, useState} from 'react';
+import {getAgentCatalog} from '../api.js';
+import type {AgentCatalogDescriptor} from '../agentCatalog.js';
+import {createProjectAgent, getProjectAgent, updateProjectAgent} from '../projectTask/api.js';
+import type {Project, ProjectAgentRole} from '../projectTask/contracts.js';
+import {useBackButton} from '../hooks/useBackButton.js';
+import {t} from '../i18n';
+import Dropdown from './Dropdown.js';
+import {XIcon} from './icons.jsx';
+
+interface Props {
+  project: Project;
+  role: ProjectAgentRole | null;
+  onClose: () => void;
+  onSaved: (role: ProjectAgentRole) => void;
+}
+const message = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+export default function ProjectAgentSheet({project, role, onClose, onSaved}: Props) {
+  const [name, setName] = useState(role?.name ?? '');
+  const [agentId, setAgentId] = useState(role?.agentId ?? '');
+  const [responsibilities, setResponsibilities] = useState(role?.responsibilities ?? '');
+  const version = useRef(role?.version ?? 0);
+  const [catalog, setCatalog] = useState<AgentCatalogDescriptor[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const restoringHistory = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // The parent keys the Sheet by project/role identity. Late requests cannot write into another draft.
+  useEffect(() => {
+    let current = true;
+    setCatalogLoading(true); setCatalogError('');
+    void getAgentCatalog().then(rows => { if (current) { setCatalog(rows); if (!rows.length) setCatalogError(t('project.agent.noTypes')); } })
+      .catch(cause => { if (current) setCatalogError(message(cause)); })
+      .finally(() => { if (current) setCatalogLoading(false); });
+    return () => { current = false; };
+  }, [retry]);
+  const close = () => { if (!busyRef.current) onClose(); };
+  useBackButton(true, () => {
+    if (restoringHistory.current) { restoringHistory.current = false; return; }
+    if (busyRef.current) { restoringHistory.current = true; window.history.forward(); return; }
+    onClose();
+  });
+  const unavailable = !!agentId && !catalog.some(row => row.id === agentId);
+  const valid = !!name.trim() && name.trim().length <= 120 && !!agentId
+    && (catalog.some(row => row.id === agentId) || agentId === role?.agentId);
+  const submit = async () => {
+    if (busyRef.current || !valid) return;
+    busyRef.current = true; setBusy(true); setError('');
+    try {
+      const draft = {name: name.trim(), agentId, responsibilities};
+      const saved = role ? await updateProjectAgent(project.id, role.id, {...draft, expectedVersion: version.current})
+        : await createProjectAgent(project.id, draft);
+      if (alive.current) onSaved(saved);
+    } catch (cause) {
+      if (!alive.current) return;
+      if (role && cause && typeof cause === 'object' && 'status' in cause && cause.status === 409) {
+        try {
+          const latest = await getProjectAgent(project.id, role.id);
+          if (alive.current) { version.current = latest.version; setError(t('project.agent.conflict')); }
+        } catch (refreshError) {
+          // Keep the stale version: retry must refresh successfully before any overwrite can occur.
+          if (alive.current) setError(`${t('project.agent.conflictRefresh')} ${message(refreshError)}`);
+        }
+      } else setError(message(cause));
+    } finally {
+      busyRef.current = false;
+      if (alive.current) setBusy(false);
+    }
+  };
+  const options = [
+    {value:'', label:t('project.agent.chooseType')},
+    ...catalog.map(row => ({value:row.id, label:row.label})),
+    ...(unavailable ? [{value:agentId, label:`${agentId} · ${t('project.agent.unavailableType')}`}] : []),
+  ];
+  return <>
+    <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
+    <div className="settings-card bind-session-sheet" role="dialog" aria-label={t(role ? 'project.agent.edit' : 'project.agent.add')} aria-modal="true" aria-busy={busy || undefined}>
+      <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
+      <div className="settings-head"><span className="settings-title">{t(role ? 'project.agent.edit' : 'project.agent.add')}</span>
+        <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon/></button>
+      </div>
+      <div className="bind-sheet-body bind-sheet-page bind-sheet-form-body">
+        <div className="opt"><label className="settings-label" htmlFor="project-agent-name">{t('project.name')}</label>
+          <input id="project-agent-name" className="bind-input" maxLength={120} value={name} disabled={busy} onChange={event=>setName(event.target.value)}/></div>
+        <div className="opt"><div className="settings-label">{t('project.agent.type')}</div>
+          {catalogLoading ? <div className="settings-hint" role="status">{t('common.loading')}</div> : <>
+            {catalogError && <div className="workspace-load-error" role="alert"><span>{catalogError}</span><button type="button" disabled={busy} onClick={()=>setRetry(value=>value+1)}>{t('common.retry')}</button></div>}
+            {(!catalogError || role) && <Dropdown disabled={busy} value={agentId} options={options} onChange={setAgentId} ariaLabel={t('project.agent.type')}/>}
+            {unavailable && <div className="settings-hint">{t('project.agent.unavailableHint')}</div>}
+          </>}
+        </div>
+        <div className="opt"><label className="settings-label" htmlFor="project-agent-responsibilities">{t('project.agent.responsibilities')}</label>
+          <textarea id="project-agent-responsibilities" className="bind-input" rows={3} value={responsibilities} disabled={busy} onChange={event=>setResponsibilities(event.target.value)}/></div>
+        <div className="settings-hint sheet-meta"><div>{t('project.directory')}</div><div>{project.rootPath}</div></div>
+        {error && <div className="bind-error" role="alert">{error}</div>}
+        <div className="settings-btns bind-actions">
+          <button type="button" className="fontbtn" disabled={busy} onClick={close}>{t('common.cancel')}</button>
+          <button type="button" className="fontbtn bind-confirm" disabled={busy || !valid || catalogLoading || (!!catalogError && !role)} onClick={()=>void submit()}>{busy ? t('project.agent.saving') : t('common.save')}</button>
+        </div>
+      </div>
+    </div>
+  </>;
+}

@@ -1,6 +1,7 @@
 // web/test/useBackButton.test.jsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, useEffect } from 'react';
+import { act, StrictMode, useEffect } from 'react';
+import { waitFor } from '@testing-library/react';
 import { createRoot } from 'react-dom/client';
 import { useBackButton, useHistoryLayer, unwindHistory } from '../src/hooks/useBackButton.js';
 
@@ -8,7 +9,14 @@ function Harness({ active, onClose }) { useBackButton(active, onClose); return n
 
 let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); });
+afterEach(async () => {
+  act(() => root.unmount()); container.remove(); vi.restoreAllMocks();
+  // Restore real traversal to finish any cleanup back() deliberately stubbed by this test.
+  await act(async () => {
+    history.back();
+    await new Promise(resolve => setTimeout(resolve, 30));
+  });
+});
 const render = (props) => act(() => root.render(<Harness {...props} />));
 
 describe('useBackButton', () => {
@@ -103,6 +111,59 @@ describe('useBackButton', () => {
     act(() => root.render(<Nested child />));
     act(() => root.render(<Nested child={false} />));
     expect(parentClose).not.toHaveBeenCalled();
+  });
+
+  it.each(['rapid reopen', 'StrictMode replay'])('keeps a hook open after %s while its previous cleanup pop arrives', async mode => {
+    const onClose = vi.fn();
+    history.replaceState({ page: 'reactivate-base' }, '');
+    if (mode === 'StrictMode replay') act(() => root.render(<StrictMode><Harness active onClose={onClose} /></StrictMode>));
+    else {
+      render({ active: true, onClose });
+      render({ active: false, onClose });
+      render({ active: true, onClose });
+    }
+    const entry = history.state;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(history.state).toEqual(entry);
+    await act(async () => { history.back(); await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a rapidly reactivated child above its parent without consuming the next user Back', async () => {
+    const parentClose = vi.fn(); const childClose = vi.fn();
+    const Nested = ({ child }) => {
+      useBackButton(true, parentClose);
+      useBackButton(child, childClose);
+      return null;
+    };
+    act(() => root.render(<Nested child={false} />));
+    const parentEntry = history.state;
+    act(() => root.render(<Nested child />));
+    const childEntry = history.state;
+    act(() => root.render(<Nested child={false} />));
+    act(() => root.render(<Nested child />));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(childClose).not.toHaveBeenCalled(); expect(parentClose).not.toHaveBeenCalled();
+    expect(history.state).toEqual(childEntry);
+    await act(async () => { history.back(); await new Promise(resolve => setTimeout(resolve, 50)); });
+    expect(childClose).toHaveBeenCalledTimes(1); expect(parentClose).not.toHaveBeenCalled();
+    act(() => root.render(<Nested child={false} />));
+    await waitFor(() => expect(history.state).toEqual(parentEntry));
+  });
+
+  it('reclaims three simultaneously unmounted nested entries even when no overlay remains', async () => {
+    const baseState = { page: 'nested-unmount-base' };
+    history.replaceState(baseState, '');
+    const Nested = () => {
+      useBackButton(true, () => {});
+      useBackButton(true, () => {});
+      useBackButton(true, () => {});
+      return null;
+    };
+    act(() => root.render(<Nested />));
+    act(() => root.render(null));
+    await waitFor(() => expect(history.state).toEqual(baseState));
   });
 
   it('lets a custom multi-level history owner sit above a normal parent layer', () => {

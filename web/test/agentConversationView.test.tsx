@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { StrictMode, useState } from 'react';
 import AgentConversationView, {
@@ -63,7 +63,17 @@ const conversationLongPressSource = readFileSync(
   'utf8',
 );
 
-afterEach(() => {
+// Unmount while fake timers still own jsdom's traversal callbacks. Switching timer backends
+// first would discard a queued history.back() and leak that overlay into the next test.
+function restoreRealTimers() {
+  cleanup();
+  act(() => vi.advanceTimersByTime(100));
+  vi.useRealTimers();
+}
+
+let initialHistoryState: unknown;
+beforeEach(() => { initialHistoryState = history.state; });
+afterEach(async () => {
   cleanup();
   document.querySelector('[data-conversation-font-test-styles]')?.remove();
   voice.state = 'idle';
@@ -73,6 +83,7 @@ afterEach(() => {
   voice.start.mockClear();
   voice.stop.mockClear();
   vi.restoreAllMocks();
+  await waitFor(() => expect(history.state).toEqual(initialHistoryState));
 });
 
 function controller(overrides: Partial<AgentConversationController> = {}): AgentConversationController {
@@ -370,7 +381,7 @@ describe('generic Agent Conversation UI', () => {
       act(() => vi.advanceTimersByTime(500));
       expect(container.querySelector('.chat-copy-callout')).toBeNull();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -412,7 +423,7 @@ describe('generic Agent Conversation UI', () => {
       Object.defineProperty(navigator, 'clipboard', {
         value: originalClipboard, configurable: true,
       });
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -447,7 +458,7 @@ describe('generic Agent Conversation UI', () => {
       Object.defineProperty(navigator, 'clipboard', {
         value: originalClipboard, configurable: true,
       });
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -478,7 +489,7 @@ describe('generic Agent Conversation UI', () => {
       act(() => vi.advanceTimersByTime(500));
       expect(container.querySelector('.chat-copy-callout')).toBeNull();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -555,7 +566,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.getSelection()?.toString()).toBe('');
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -603,7 +614,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -649,7 +660,7 @@ describe('generic Agent Conversation UI', () => {
       });
       expect((handle as HTMLElement).releasePointerCapture).toHaveBeenCalledWith(5);
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -723,7 +734,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.activeElement).toBe(composer);
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -765,7 +776,7 @@ describe('generic Agent Conversation UI', () => {
       });
       expect(document.getSelection()?.toString()).toBe('alpha beta\n');
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -808,7 +819,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalRects) Object.defineProperty(Range.prototype, 'getClientRects', originalRects);
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -855,7 +866,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalRects) Object.defineProperty(Range.prototype, 'getClientRects', originalRects);
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -894,7 +905,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalRects) Object.defineProperty(Range.prototype, 'getClientRects', originalRects);
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -933,7 +944,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
       expect(document.getSelection()?.toString()).toBe('');
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1012,7 +1023,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1083,7 +1094,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1150,7 +1161,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1207,7 +1218,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1282,7 +1293,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1312,7 +1323,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
       expect(document.getSelection()?.toString()).toBe('');
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1340,7 +1351,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
       expect(document.getSelection()?.toString()).toBe('');
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1405,7 +1416,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.getSelection()?.toString()).toBe('alpha');
       expect(document.querySelector('.chat-copy-callout')).toBeTruthy();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   },
   );
@@ -1487,7 +1498,7 @@ describe('generic Agent Conversation UI', () => {
       } finally {
         if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
         else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-        vi.useRealTimers();
+        restoreRealTimers();
       }
     },
   );
@@ -1522,7 +1533,7 @@ describe('generic Agent Conversation UI', () => {
       const laterScroll = fireTouch(view, 'touchmove', [touchPoint(821, 20, 80)]);
       expect(laterScroll.defaultPrevented).toBe(false);
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1558,7 +1569,7 @@ describe('generic Agent Conversation UI', () => {
         expect(laterMove.defaultPrevented).toBe(false);
         expect(document.getSelection()?.toString()).toBe('alpha');
       } finally {
-        vi.useRealTimers();
+        restoreRealTimers();
       }
     },
   );
@@ -1632,7 +1643,7 @@ describe('generic Agent Conversation UI', () => {
       } finally {
         if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
         else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-        vi.useRealTimers();
+        restoreRealTimers();
       }
     },
   );
@@ -1685,7 +1696,7 @@ describe('generic Agent Conversation UI', () => {
         const laterScroll = fireTouch(view, 'touchmove', [touchPoint(881, 20, 80)]);
         expect(laterScroll.defaultPrevented).toBe(false);
       } finally {
-        vi.useRealTimers();
+        restoreRealTimers();
       }
     },
   );
@@ -1762,7 +1773,7 @@ describe('generic Agent Conversation UI', () => {
         Object.defineProperty(navigator, 'clipboard', {
           value: originalClipboard, configurable: true,
         });
-        vi.useRealTimers();
+        restoreRealTimers();
       }
     },
   );
@@ -1842,7 +1853,7 @@ describe('generic Agent Conversation UI', () => {
         Object.defineProperty(navigator, 'clipboard', {
           value: originalClipboard, configurable: true,
         });
-        vi.useRealTimers();
+        restoreRealTimers();
       }
     },
   );
@@ -1918,7 +1929,7 @@ describe('generic Agent Conversation UI', () => {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
       outside.remove();
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -1976,7 +1987,7 @@ describe('generic Agent Conversation UI', () => {
     } finally {
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2080,7 +2091,7 @@ describe('generic Agent Conversation UI', () => {
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
       if (originalRects) Object.defineProperty(Range.prototype, 'getClientRects', originalRects);
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2106,7 +2117,7 @@ describe('generic Agent Conversation UI', () => {
       expect(onDocLinkTap).not.toHaveBeenCalled();
       expect(document.querySelector('.chat-copy-callout')).toBeTruthy();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2147,7 +2158,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
       expect(onDocLinkTap).not.toHaveBeenCalled();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2191,7 +2202,7 @@ describe('generic Agent Conversation UI', () => {
       expect(document.querySelector('.chat-copy-callout')).toBeNull();
       expect(screen.queryByRole('dialog')).toBeNull();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2244,7 +2255,7 @@ describe('generic Agent Conversation UI', () => {
       expect(container.querySelector('.chat-copy-callout')).toBeNull();
       expect(container.querySelector('.chat-view')?.classList.contains('chat-copy-active')).toBe(false);
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2258,7 +2269,7 @@ describe('generic Agent Conversation UI', () => {
       act(() => vi.advanceTimersByTime(480));
       expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2407,7 +2418,7 @@ describe('generic Agent Conversation UI', () => {
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -2494,7 +2505,7 @@ describe('generic Agent Conversation UI', () => {
       else Reflect.deleteProperty(Range.prototype, 'getClientRects');
       if (originalCaret) Object.defineProperty(document, 'caretPositionFromPoint', originalCaret);
       else Reflect.deleteProperty(document, 'caretPositionFromPoint');
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 
@@ -3030,7 +3041,7 @@ describe('generic Agent Conversation UI', () => {
     expect(container.querySelector<HTMLElement>('.chat-tool-body')?.dataset.conversationCopyId)
       .toContain(':output');
 
-    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    act(() => window.history.back());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(container.querySelector('.chat-scroll')).toBeTruthy();
   });
@@ -3835,7 +3846,7 @@ describe('generic Agent Conversation UI', () => {
       await act(async () => { vi.advanceTimersByTime(1); });
       expect(screen.queryByRole('alert')).toBeNull();
     } finally {
-      vi.useRealTimers();
+      restoreRealTimers();
     }
   });
 

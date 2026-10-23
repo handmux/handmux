@@ -171,7 +171,7 @@ vi.mock('./hooks/usePreviews.js', () => ({
 vi.mock('./useClaudeHooks.js', () => ({ useClaudeHooks: () => ({ status: 'installed', enable: vi.fn() }) }));
 vi.mock('./hooks/useBackButton.js', () => ({
   useBackButton: (active: boolean, onClose: () => void) => { if (active) backButtons.active.push(onClose); },
-  useHistoryLayer: () => {},
+  useHistoryLayer: () => ({ push: (commit: () => void) => commit(), unwind: () => {} }),
   unwindHistory: () => {},
 }));
 vi.mock('./hooks/useExitConfirm.js', () => ({ useExitConfirm: () => {} }));

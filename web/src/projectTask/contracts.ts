@@ -56,3 +56,16 @@ export interface TaskDraftInput {
   references: TaskReference[];
   priority: TaskPriority;
 }
+
+export interface ProjectAgentDraft {
+  name: string;
+  agentId: string;
+  responsibilities: string;
+}
+export interface ProjectAgentRole extends ProjectAgentDraft {
+  id: string;
+  projectId: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}

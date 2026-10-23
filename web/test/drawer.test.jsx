@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { FolderIcon, CommandIcon } from '../src/components/icons.jsx';
 import { createRoot } from 'react-dom/client';
 
-vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn(), renameProject: vi.fn(), archiveProject: vi.fn(), getProject: vi.fn() }));
+vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn(), renameProject: vi.fn(), archiveProject: vi.fn(), getProject: vi.fn(), listProjectAgents: vi.fn(async()=>[]), createProjectAgent: vi.fn(), updateProjectAgent: vi.fn(), getProjectAgent: vi.fn() }));
 vi.mock('../src/components/DirPicker.jsx', () => ({ default: ({open, onPick, busy, hint}) => open ? <div role="dialog"><span>{hint}</span><button disabled={busy} onClick={() => onPick('/repo/demo/')}>Pick demo</button></div> : null }));
 vi.mock('../src/api.js', () => ({
   getSessions: vi.fn(async () => [
@@ -16,10 +16,11 @@ vi.mock('../src/api.js', () => ({
     { session: { id: '$1', name: 'main' }, windows: [] },
     { session: { id: '$2', name: 'server' }, windows: [] },
   ]),
+  getAgentCatalog: vi.fn(async () => [{id:'pi',label:'Pi',capabilities:{inbox:false,conversation:false,interaction:false,subscriptionUsage:false}}]),
   getPanes: vi.fn(async () => []),
 }));
 
-import { listProjects, createProject, renameProject, archiveProject, getProject } from '../src/projectTask/api.js';
+import { listProjects, createProject, renameProject, archiveProject, getProject, listProjectAgents, createProjectAgent } from '../src/projectTask/api.js';
 import Drawer from '../src/components/Drawer.jsx';
 import { createTerminalTouchController } from '../src/terminalTouchController.js';
 import { useBackButton } from '../src/hooks/useBackButton.js';
@@ -36,6 +37,7 @@ beforeEach(() => {
   localStorage.removeItem('handmux.drawer.expanded-sessions');
   localStorage.removeItem('handmux.drawer.expanded-projects');
   listProjects.mockReset().mockResolvedValue([]); createProject.mockReset(); renameProject.mockReset(); archiveProject.mockReset(); getProject.mockReset();
+  listProjectAgents.mockReset().mockResolvedValue([]); createProjectAgent.mockReset();
   localStorage.removeItem('handmux.drawer.project-order');
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1','p2']));
   getSessions.mockReset();
@@ -52,10 +54,15 @@ beforeEach(() => {
   getPanes.mockResolvedValue([]);
 });
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
   container.remove();
   vi.restoreAllMocks();
+  // Restore real traversal to finish cleanup calls deliberately stubbed by this test.
+  await act(async () => {
+    history.back();
+    await new Promise(resolve => setTimeout(resolve, 30));
+  });
 });
 
 const base = {
@@ -686,7 +693,7 @@ describe('Drawer projects', () => {
   await act(async()=>header.click()); expect(header.getAttribute('aria-expanded')).toBe('false');
   await act(async()=>root.unmount()); root=createRoot(container); await render({rootView:'project'});
   expect(container.querySelector('.session-section-header').getAttribute('aria-expanded')).toBe('false');
-  expect(container.querySelector('.session-section-new')).toBeNull();
+  expect(container.querySelector('.session-section-new')).not.toBeNull();
  });
  it('opens a three-field form and directory choice alone never creates',async()=>{
   await render({rootView:'project'});await act(async()=>container.querySelector('.drawer-bind').click());
@@ -917,6 +924,7 @@ describe('shared project deletion',()=>{
 
 describe('project menu summary',()=>{
  it('shows the complete directory and unavailable counts above actions without guessing live-pane associations',async()=>{
+  listProjectAgents.mockImplementation(()=>new Promise(()=>{}));
   const path='/repo/'+ 'unbroken-directory'.repeat(30);listProjects.mockResolvedValue([{...project,rootPath:path}]);
   await render({rootView:'project',currentPanes:[{id:'%1'},{id:'%2'},{id:'%3'}]});await projectMenu();
   const summary=container.querySelector('.sheet-meta');expect(summary).not.toBeNull();
@@ -929,5 +937,35 @@ describe('project menu summary',()=>{
  it('leaves the terminal menu presentation without project metadata',async()=>{
   await render();await waitForSessions();await act(async()=>container.querySelector('.session-section-menu').click());
   expect(container.querySelector('.sheet-meta')).toBeNull();expect(container.querySelector('.sheet-actions').textContent).toContain('解绑');
+ });
+});
+
+
+describe('project persistent Agent rows',()=>{
+ const role={id:'role-1',projectId:'p1',name:'研发',agentId:'pi',responsibilities:'Ship',version:1,createdAt:'now',updatedAt:'now'};
+ it('renders roles under their own project and real nonzero count without navigating main',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);listProjectAgents.mockImplementation(async id=>id==='p1'?[role]:[]);
+  const onSelectSession=vi.fn();await render({rootView:'project',onSelectSession});
+  const section=container.querySelector('[data-project-id="p1"]');const row=section.querySelector('[data-project-agent-id]');expect(row?.textContent).toContain('研发');expect(row.textContent).toContain('未运行');
+  expect(container.querySelector('[data-project-id="p2"] [data-project-agent-id]')).toBeNull();
+  await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent 1 · 终端 —');
+  await act(async()=>container.querySelector('.sheet-cancel').click());await new Promise(r=>setTimeout(r,20));
+  await act(async()=>row.click());expect(container.querySelector('[role="dialog"]').getAttribute('aria-label')).toBe('Agent 配置');expect(container.querySelector('#project-agent-name').value).toBe('研发');expect(onSelectSession).not.toHaveBeenCalled();
+ });
+ it('uses the terminal plus button style, preserves collapse and creates then reveals the saved role',async()=>{
+  listProjects.mockResolvedValue([project]);localStorage.setItem('handmux.drawer.expanded-projects',JSON.stringify({p1:false}));createProjectAgent.mockResolvedValue(role);
+  await render({rootView:'project'});const section=container.querySelector('[data-project-id="p1"]');const plus=section.querySelector('.session-section-new');expect(plus).not.toBeNull();
+  await act(async()=>plus.click());expect(section.querySelector('.session-section-title').getAttribute('aria-expanded')).toBe('false');
+  fireEvent.change(container.querySelector('#project-agent-name'),{target:{value:'研发'}});await act(async()=>container.querySelector('[aria-label="Agent 类型"]').click());
+  await act(async()=>container.querySelector('[role="option"][aria-selected="false"]:last-child').click());
+  await act(async()=>container.querySelector('.bind-confirm').click());expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(section.querySelector('.session-section-title').getAttribute('aria-expanded')).toBe('true');expect(section.querySelector('[data-project-agent-id]').textContent).toContain('研发');
+  await act(async()=>section.querySelector('.session-section-title').click());expect(section.querySelector('[data-project-agent-id]').tabIndex).toBe(-1);
+ });
+ it('retains roles with actionable refresh error and shows unavailable count on failure',async()=>{
+  listProjects.mockResolvedValue([project]);listProjectAgents.mockResolvedValue([role]);await render({rootView:'project'});
+  listProjectAgents.mockRejectedValue(new Error('Roles offline; retry'));await render({rootView:'session'});await render({rootView:'project'});
+  expect(container.querySelector('[data-project-agent-id]').textContent).toContain('研发');expect(container.textContent).toContain('Roles offline');
+  await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent — · 终端 —');
  });
 });

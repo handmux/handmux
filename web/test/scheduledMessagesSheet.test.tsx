@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor, cleanup, within, act } from '@testing-library/react';
-import { afterEach, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import ScheduledMessagesSheet from '../src/components/ScheduledMessagesSheet.js';
 import { scheduledRequest } from '../src/scheduledMessagesApi.js';
@@ -20,7 +20,13 @@ async function openNew() {
   await screen.findByText('scheduled.empty');
   fireEvent.click(screen.getByRole('button', { name: 'scheduled.add' }));
 }
-afterEach(async () => { cleanup(); await new Promise((resolve) => setTimeout(resolve, 20)); vi.clearAllMocks(); vi.restoreAllMocks(); });
+let initialHistoryState: unknown;
+beforeEach(() => { initialHistoryState = history.state; });
+afterEach(async () => {
+  cleanup();
+  try { await waitFor(() => expect(history.state).toEqual(initialHistoryState)); }
+  finally { vi.clearAllMocks(); vi.restoreAllMocks(); }
+});
 it('uses the existing drawer and grouped rows; new once is server now plus an hour across midnight despite client clock skew', async () => {
   mockApi(); vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2000-01-01T00:00:00Z'));
   const { container } = render(<ScheduledMessagesSheet scope={{ tmuxSession: 'work', paneId: '%1' }} run={run} onClose={() => {}} />);
@@ -296,7 +302,7 @@ it('offers server-clock cutoff presets inline and blocks custom cutoffs beyond 3
   fireEvent.click(screen.getByRole('option', { name: 'scheduled.daily' }));
   expect(screen.queryByRole('button', { name: 'scheduled.weekly' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /scheduled.cutoff/ }));
-  expect(window.history.state.depth).toBe(depth + 1);
+  await waitFor(() => expect(window.history.state.depth).toBe(depth + 1));
   const cutoff = screen.getByLabelText('scheduled.cutoff') as HTMLInputElement;
   expect(cutoff.value).toBe(''); expect(cutoff.min).toBe('2026-10-20T23:30'); expect(cutoff.max).toBe('2027-10-20T23:30');
   for (const [days, local] of [[7, '2026-10-27T23:30'], [30, '2026-11-19T23:30'], [90, '2027-01-18T23:30']] as const) {

@@ -7,7 +7,7 @@ import { ProjectTaskError, projectStorageError } from './schema.js';
 
 function bodyRecord(
   value: unknown,
-  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' = 'PROJECT_VALIDATION',
+  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' | 'PROJECT_AGENT_VALIDATION' = 'PROJECT_VALIDATION',
 ): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new ProjectTaskError(code, 400, 'Request body must be a JSON object');
@@ -18,7 +18,7 @@ function bodyRecord(
 function onlyFields(
   body: Record<string, unknown>,
   allowed: readonly string[],
-  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' = 'PROJECT_VALIDATION',
+  code: 'PROJECT_VALIDATION' | 'TASK_VALIDATION' | 'PROJECT_AGENT_VALIDATION' = 'PROJECT_VALIDATION',
 ): void {
   const unexpected = Object.keys(body).find((key) => !allowed.includes(key));
   if (unexpected) {
@@ -95,6 +95,29 @@ export function projectTaskRoutes({ runtime }: { runtime: ProjectTaskRuntime }):
       res.json(await runtime.requireStore().archiveProject(req.params.id ?? '', {
         expectedVersion: body.expectedVersion,
       }));
+    } catch (error) { forward(error, next); }
+  });
+
+  router.get('/projects/:projectId/agents', async (req, res, next) => {
+    try { res.json(await runtime.requireStore().listProjectAgents(req.params.projectId)); }
+    catch (error) { forward(error, next); }
+  });
+  router.post('/projects/:projectId/agents', async (req, res, next) => {
+    try {
+      const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
+      onlyFields(body, ['name', 'agentId', 'responsibilities'], 'PROJECT_AGENT_VALIDATION');
+      res.status(201).json(await runtime.requireStore().createProjectAgent(req.params.projectId, body));
+    } catch (error) { forward(error, next); }
+  });
+  router.get('/projects/:projectId/agents/:id', async (req, res, next) => {
+    try { res.json(await runtime.requireStore().getProjectAgent(req.params.projectId, req.params.id)); }
+    catch (error) { forward(error, next); }
+  });
+  router.patch('/projects/:projectId/agents/:id', async (req, res, next) => {
+    try {
+      const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
+      onlyFields(body, ['name', 'agentId', 'responsibilities', 'expectedVersion'], 'PROJECT_AGENT_VALIDATION');
+      res.json(await runtime.requireStore().updateProjectAgent(req.params.projectId, req.params.id, body));
     } catch (error) { forward(error, next); }
   });
 

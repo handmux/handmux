@@ -51,6 +51,7 @@ const project: Project = {
 };
 
 let tasks: Task[];
+let initialHistoryState: unknown;
 
 function taskFrom(input: TaskDraftInput, status: 'draft' | 'ready'): Task {
   return {
@@ -67,6 +68,7 @@ function root(inset = 0): JSX.Element {
 }
 
 beforeEach(() => {
+  initialHistoryState = window.history.state;
   localStorage.clear();
   localStorage.setItem('tw_lang', 'zh');
   tasks = [];
@@ -94,9 +96,15 @@ beforeEach(() => {
   api.getTask.mockImplementation(async () => tasks[0]);
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  vi.clearAllMocks();
+  try {
+    // Unmount can traverse several owned entries asynchronously. Finish that traversal before
+    // the next test mounts a layer whose history push would otherwise be queued behind it.
+    await waitFor(() => expect(window.history.state).toEqual(initialHistoryState));
+  } finally {
+    vi.clearAllMocks();
+  }
 });
 
 describe('Project Task root', () => {
@@ -168,7 +176,7 @@ describe('Project Task root', () => {
     expect(api.updateTask).toHaveBeenCalledWith('task-1', expect.objectContaining({
       objective: '解释真实失败原因', acceptanceCriteria: ['无效令牌给出下一步', '重试成功'],
     }), 1);
-    expect(screen.getAllByText('解释真实失败原因')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByText('解释真实失败原因')).toHaveLength(2));
     expect(tasks[0]).toMatchObject({ id: 'task-1', status: 'ready' });
   });
 
@@ -659,14 +667,24 @@ describe('Project Task root', () => {
     render(root());
     fireEvent.click(await screen.findByRole('button', { name: '新建任务' }));
     fireEvent.change(screen.getByLabelText('想完成什么？'), { target: { value: '不要丢' } });
+    const editorEntry = window.history.state;
+    expect(editorEntry?.overlayId).toBeTruthy();
 
-    act(() => window.history.back());
+    await act(async () => {
+      const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+      window.history.back();
+      await popped;
+    });
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-    await waitFor(() => expect(window.history.state?.overlayId).toBeTruthy());
+    await waitFor(() => expect(window.history.state).toEqual(editorEntry));
     expect(screen.getByLabelText('想完成什么？')).toBeTruthy();
 
     confirm.mockReturnValue(true);
-    act(() => window.history.back());
+    await act(async () => {
+      const popped = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
+      window.history.back();
+      await popped;
+    });
     await waitFor(() => expect(screen.queryByLabelText('想完成什么？')).toBeNull());
   });
 

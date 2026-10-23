@@ -6,7 +6,7 @@ import { parseDiff } from '../gitDiff.js';
 import DirPicker from './DirPicker.jsx';
 import { ChevronDownIcon, GitIcon } from './icons.jsx';
 import { t } from '../i18n';
-import { useBackButton, useHistoryLayer, unwindHistory } from '../hooks/useBackButton.js';
+import { useBackButton, useHistoryLayer } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import {
   parseGitBranches,
@@ -133,11 +133,11 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
   const stackRef = useRef(stack); stackRef.current = stack;
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
   const depthRef = useRef(0);   // # of our live history entries (base + drills)
-  const pushHist = (): void => { window.history.pushState({ gitOverlay: true }, ''); depthRef.current += 1; };
+  const pushHist = (): void => { historyLayer.push(() => window.history.pushState({ gitOverlay: true }, '')); depthRef.current += 1; };
   const pushDrill = (frame: DrillFrame): void => { pushHist(); setStack((current) => [...current, frame]); };
   const openPicker = (): void => { setPickOpen(true); };
   useBackButton(open && branchMenuOpen, () => setBranchMenuOpen(false));
-  useHistoryLayer(open, () => {
+  const historyLayer = useHistoryLayer(open, () => {
     depthRef.current = Math.max(0, depthRef.current - 1);
     if (stackRef.current.length) { setStack((s) => s.slice(0, -1)); return; }
     onCloseRef.current?.();
@@ -147,7 +147,7 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
     pushHist();                       // base entry for the open panel
     return () => {
       // Closed by a button (not Back): drop whatever entries we still own so history stays balanced.
-      if (depthRef.current > 0) { unwindHistory(depthRef.current); depthRef.current = 0; }
+      if (depthRef.current > 0) { historyLayer.unwind(depthRef.current); depthRef.current = 0; }
     };
   }, [open]);
 

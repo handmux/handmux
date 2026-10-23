@@ -5,7 +5,9 @@
 // one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listProjects, createProject, renameProject, archiveProject, getProject } from '../projectTask/api.js';
-import type { Project } from '../projectTask/contracts.js';
+import { useProjectAgents } from '../projectTask/useProjectAgents.js';
+import ProjectAgentSheet from './ProjectAgentSheet.js';
+import type { Project, ProjectAgentRole } from '../projectTask/contracts.js';
 import AddProjectSheet from './AddProjectSheet.js';
 import type { ProjectDraft } from './AddProjectSheet.js';
 import type { ReactNode } from 'react';
@@ -203,6 +205,7 @@ export default function Drawer({
     } catch { return []; }
   });
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
+  const [agentTarget, setAgentTarget] = useState<{projectId: string; role: ProjectAgentRole | null} | null>(null);
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const projectActionBusyRef = useRef(false);
   const [projectDeleteBusy, setProjectDeleteBusy] = useState(false);
@@ -234,6 +237,8 @@ export default function Drawer({
   }, [expandedProjects]);
   const projectById = new Map(projects.filter(project => !project.archivedAt).map(project => [project.id, project]));
   const orderedProjects = boundProjectIds.flatMap(id => projectById.has(id) ? [projectById.get(id)!] : []);
+  const projectAgents = useProjectAgents(orderedProjects.map(project => project.id), open && rootView === 'project');
+  const agentProject = agentTarget ? projectById.get(agentTarget.projectId) : undefined;
   useEffect(() => {
     try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); } catch { /* device preference unavailable */ }
   }, [boundProjectIds]);
@@ -277,6 +282,7 @@ export default function Drawer({
     projectActionBusyRef.current = true; setProjectDeleteBusy(true); setProjectDeleteError(null);
     try {
       await archiveProject(project.id, project.version);
+      projectAgents.removeProject(project.id);
       recordProjectMutation(project.id, null);
       unbindProject(project.id);
     } catch (error) {
@@ -926,11 +932,25 @@ export default function Drawer({
                 {orderedProjects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
                   <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
+                    <button type="button" className="session-section-new" aria-label={`${project.name} ${t('project.agent.add')}`} title={t('project.agent.add')}
+                      onClick={event => { event.stopPropagation(); setAgentTarget({projectId: project.id, role: null}); }}><PlusIcon /></button>
                     <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
                       onClick={event => { event.stopPropagation(); setProjectDeleteError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
                   </SectionHeader>
                   <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
-                    <div className="session-window-list"><div className="session-window-row"><span className="session-window-label">{t('project.noEntries')}</span></div></div>
+                    <div className="session-window-list">
+                      {projectAgents.states[project.id]?.loading && <div className="session-window-row" role="status">{t('common.loading')}</div>}
+                      {projectAgents.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{projectAgents.states[project.id]?.error}</span>
+                        <button type="button" tabIndex={expandedProjects[project.id] === false ? -1 : 0} onClick={() => void projectAgents.refresh(project.id)}>{t('common.retry')}</button></div>}
+                      {projectAgents.states[project.id]?.roles.map(role => <button type="button" key={role.id} data-project-agent-id={role.id}
+                        className="session-window-row" tabIndex={expandedProjects[project.id] === false ? -1 : 0}
+                        onClick={() => setAgentTarget({projectId: project.id, role})}>
+                        <AgentMark agent={role.agentId}/><span className="session-window-label">{role.name}</span>
+                        <span className="session-window-actions"><small>{t('project.agent.notRunning')}</small></span>
+                      </button>)}
+                      {projectAgents.states[project.id]?.loaded && !projectAgents.states[project.id]?.loading && !projectAgents.states[project.id]?.error && !projectAgents.states[project.id]?.roles.length
+                        && <div className="session-window-row"><span className="session-window-label">{t('project.agent.empty')}</span></div>}
+                    </div>
                   </div>
                 </section>)}
               </div>}
@@ -1114,6 +1134,11 @@ export default function Drawer({
           </button>
         </div>
       </div>
+      {agentTarget && agentProject && <ProjectAgentSheet key={`${agentProject.id}:${agentTarget.role?.id ?? 'new'}`} project={agentProject} role={agentTarget.role}
+        onClose={() => setAgentTarget(null)} onSaved={role => {
+          projectAgents.record(role); setExpandedProjects(rows => ({...rows, [role.projectId]: true}));
+          setRevealedProject(role.projectId); setAgentTarget(null);
+        }}/>}
       <AddProjectSheet open={addingProject} projects={projects} boundIds={boundProjectIds} loading={catalogLoading} catalogError={projectError} onRetry={() => setProjectRetry(value => value + 1)} onBind={bindProject} onSubmit={addProject} onClose={() => { if (!creatingProjectRef.current) setAddingProject(false); }} />
       {paneMenuWindow && paneMenuPosition && paneMenuSessionName && <OverlayPortal>
         <div
@@ -1185,7 +1210,7 @@ export default function Drawer({
         ] : []}>
         {menuProject && <div className="settings-hint sheet-meta">
           <div>{menuProject.rootPath}</div>
-          <div>{t('project.memberCountsUnavailable')}</div>
+          <div>{t('project.memberCounts', {count: projectAgents.states[menuProject.id]?.loaded && !projectAgents.states[menuProject.id]?.loading && !projectAgents.states[menuProject.id]?.error ? projectAgents.states[menuProject.id]!.roles.length : '—'})}</div>
         </div>}
         {projectDeleteError?.id === menuProject?.id && <div className="bind-error" role="alert">{projectDeleteError?.message}</div>}
       </ActionSheet>

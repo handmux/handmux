@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { unwindHistory, useHistoryLayer } from './useBackButton.js';
+import { useHistoryLayer } from './useBackButton.js';
 
 interface BrowserBackStackProps {
   open: boolean;
@@ -18,19 +18,14 @@ export function useBrowserBackStack({
 }: BrowserBackStackProps): void {
   const depthRef = useRef(0);
   const previousHistoryActiveRef = useRef(historyActive);
-  const suppressNextPopRef = useRef(false);
   const switchTabRef = useRef(switchTab);
   const setOpenRef = useRef(setOpen);
   switchTabRef.current = switchTab;
   setOpenRef.current = setOpen;
 
-  useHistoryLayer(open, () => {
+  const historyLayer = useHistoryLayer(open, () => {
     const previousDepth = depthRef.current;
     depthRef.current = Math.max(0, previousDepth - 1);
-    if (suppressNextPopRef.current) {
-      suppressNextPopRef.current = false;
-      return;
-    }
     if (previousDepth > 1) {
       void switchTabRef.current?.('history');
     } else {
@@ -43,13 +38,12 @@ export function useBrowserBackStack({
       previousHistoryActiveRef.current = historyActive;
       return undefined;
     }
-    window.history.pushState({ overlay: true }, '');
+    historyLayer.push(() => window.history.pushState({ overlay: true }, ''));
     depthRef.current = 1;
     previousHistoryActiveRef.current = historyActive;
     return () => {
-      if (depthRef.current > 0) unwindHistory(depthRef.current);
+      if (depthRef.current > 0) historyLayer.unwind(depthRef.current);
       depthRef.current = 0;
-      suppressNextPopRef.current = false;
     };
   }, [open]); // callbacks and current level are read through refs
 
@@ -61,11 +55,11 @@ export function useBrowserBackStack({
     const previous = previousHistoryActiveRef.current;
     previousHistoryActiveRef.current = historyActive;
     if (previous && !historyActive) {
-      window.history.pushState({ overlay: true }, '');
+      historyLayer.push(() => window.history.pushState({ overlay: true }, ''));
       depthRef.current += 1;
     } else if (!previous && historyActive && depthRef.current > 1) {
-      suppressNextPopRef.current = true;
-      window.history.back();
+      depthRef.current -= 1;
+      historyLayer.unwind(1);
     }
   }, [historyActive, open]);
 }

@@ -13,12 +13,13 @@ export interface DropdownOption {
 
 export interface DropdownProps {
   value: string;
+  disabled?: boolean;
   options: readonly DropdownOption[];
   onChange?: (value: string) => void;
   ariaLabel: string;
 }
 
-export default function Dropdown({ value, options, onChange, ariaLabel }: DropdownProps) {
+export default function Dropdown({ value, options, onChange, ariaLabel, disabled = false }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const selected = options.find((o) => o.value === value) || options[0];
@@ -39,6 +40,7 @@ export default function Dropdown({ value, options, onChange, ariaLabel }: Dropdo
       <button
         type="button"
         className="field dd-trigger"
+        disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
@@ -54,6 +56,7 @@ export default function Dropdown({ value, options, onChange, ariaLabel }: Dropdo
               type="button"
               key={o.value || '__none__'}
               role="option"
+              disabled={disabled}
               aria-selected={o.value === value}
               className={`dd-option${o.value === value ? ' is-selected' : ''}`}
               onClick={() => { onChange?.(o.value); setOpen(false); }}

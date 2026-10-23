@@ -1174,6 +1174,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .session-window-inbox-dot.error { background:var(--red); }
 .session-window-inbox-dot.working { background:var(--blue); animation:tw-blink 1s ease-in-out infinite; }
 .session-window-actions { flex:none; min-width:0; margin-left:auto; display:inline-flex; align-items:center; gap:0; }
+.session-window-actions small { color:rgba(235,235,245,.48); font-size:12px; }
 .session-window-pane-trigger { position:relative; flex:none; min-width:32px; height:38px; min-height:38px; margin-left:0; margin-right:6px; padding:0 6px; display:inline-flex; align-items:center; justify-content:flex-end; gap:4px; border:0; border-radius:10px; background:transparent; color:rgba(235,235,245,.78); font:inherit; font-weight:500; line-height:21px; touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition:background .15s ease, color .15s ease; }
 .session-window-pane-inbox-dot { position:absolute; top:3px; right:3px; width:7px; height:7px; border:1px solid rgba(235,235,245,.76); border-radius:50%; background:rgba(235,235,245,.42); pointer-events:none; }
 .session-window-pane-inbox-dot.needs { background:#e0a020; }

@@ -46,6 +46,28 @@ describe('Project Task schema', () => {
     }
   });
 
+  it('upgrades schema 5 without replacing project, task, event or authentication data', async () => {
+    const home=tmpHome('hm-schema6-'); const root=path.join(home,'repo'); await fsp.mkdir(root);
+    const first=await createProjectTaskRuntime({home}); const store=first.requireStore();
+    const project=await store.createProject({name:'Existing',rootPath:root,description:'Keep'});
+    const task=await store.createTask({projectId:project.id,title:'Existing task',status:'draft'});
+    const events=await store.listTaskEvents(task.id);
+    first.requireDatabase().prepare("INSERT INTO auth_meta(key,value) VALUES('existing-auth-setting','keep')").run();
+    await first.close();
+    const file=path.join(home,'.handmux','handmux.sqlite'); const old=new DatabaseSync(file);
+    old.exec('DROP TABLE project_agent_roles; PRAGMA user_version = 5'); old.close();
+    const second=await createProjectTaskRuntime({home});
+    try {
+      expect(second.status()).toMatchObject({status:'ready',schemaVersion:6});
+      expect(await second.requireStore().getProject(project.id)).toEqual(project);
+      expect(await second.requireStore().getTask(task.id)).toEqual(task);
+      expect(await second.requireStore().listTaskEvents(task.id)).toEqual(events);
+      expect(second.requireDatabase().prepare("SELECT value FROM auth_meta WHERE key='existing-auth-setting'").get()).toMatchObject({value:'keep'});
+      expect(await second.requireStore().listProjectAgents(project.id)).toEqual([]);
+      expect(fs.readdirSync(path.join(home,'.handmux','backups','project-task')).some(name=>name.startsWith('pre-v6-'))).toBe(true);
+    } finally {await second.close();}
+  });
+
   it('refuses a database from a newer schema without changing it', () => {
     const db = new DatabaseSync(':memory:');
     try {
@@ -59,6 +81,80 @@ describe('Project Task schema', () => {
 });
 
 describe('Project Task runtime and Project store', () => {
+  it('archives role configuration atomically while retaining files, tasks and other projects', async () => {
+    const home=tmpHome('hm-role-archive-'); const root=path.join(home,'repo'); const otherRoot=path.join(home,'other');
+    await fsp.mkdir(root); await fsp.mkdir(otherRoot); await fsp.writeFile(path.join(root,'code.txt'),'keep');
+    const runtime=await createProjectTaskRuntime({home});
+    try {
+      const store=runtime.requireStore(); const db=runtime.requireDatabase();
+      const project=await store.createProject({name:'One',rootPath:root}); const other=await store.createProject({name:'Two',rootPath:otherRoot});
+      const role=await store.createProjectAgent(project.id,{name:'Dev',agentId:'codex'});
+      const otherRole=await store.createProjectAgent(other.id,{name:'Review',agentId:'claude'});
+      const task=await store.createTask({projectId:project.id,title:'Keep task',status:'draft'});
+      await expect(store.getProjectAgent(other.id,role.id)).rejects.toMatchObject({status:404});
+      await expect(store.updateProjectAgent(other.id,role.id,{name:'wrong',expectedVersion:1})).rejects.toMatchObject({status:404});
+      for (const expectedVersion of [null,0,1.5,'1']) {
+        await expect(store.updateProjectAgent(project.id,role.id,{name:'wrong',expectedVersion})).rejects.toMatchObject({status:400});
+      }
+      await expect(store.archiveProject(project.id,{expectedVersion:2})).rejects.toMatchObject({status:409});
+      expect(await store.listProjectAgents(project.id)).toEqual([role]);
+      db.exec("CREATE TRIGGER block_archive BEFORE UPDATE OF archived_at ON projects BEGIN SELECT RAISE(ABORT, 'blocked archive'); END");
+      await expect(store.archiveProject(project.id,{expectedVersion:1})).rejects.toThrow('blocked archive');
+      expect((await store.getProject(project.id)).archivedAt).toBeNull(); expect(await store.listProjectAgents(project.id)).toEqual([role]);
+      db.exec('DROP TRIGGER block_archive');
+      const archived=await store.archiveProject(project.id,{expectedVersion:1});
+      expect(await store.archiveProject(project.id,{expectedVersion:1})).toEqual(archived);
+      expect(db.prepare('SELECT id FROM project_agent_roles WHERE project_id = ?').all(project.id)).toEqual([]);
+      expect(await store.listProjectAgents(other.id)).toEqual([otherRole]);
+      expect(await store.getTask(task.id)).toEqual(task); expect(await fsp.readFile(path.join(root,'code.txt'),'utf8')).toBe('keep');
+    } finally {await runtime.close();}
+  });
+
+  it('rolls back role deletion when the conditional project archive update is skipped', async () => {
+    const home=tmpHome('hm-archive-skipped-'); const root=path.join(home,'repo'); await fsp.mkdir(root);
+    const runtime=await createProjectTaskRuntime({home});
+    try {
+      const store=runtime.requireStore(); const db=runtime.requireDatabase();
+      const project=await store.createProject({name:'One',rootPath:root});
+      const role=await store.createProjectAgent(project.id,{name:'Dev',agentId:'codex'});
+      db.exec("CREATE TRIGGER skip_archive BEFORE UPDATE OF archived_at ON projects BEGIN SELECT RAISE(IGNORE); END");
+      await expect(store.archiveProject(project.id,{expectedVersion:1})).rejects.toMatchObject({status:409});
+      expect(await store.getProject(project.id)).toEqual(project);
+      expect(await store.listProjectAgents(project.id)).toEqual([role]);
+      db.exec('DROP TRIGGER skip_archive');
+      expect(await store.archiveProject(project.id,{expectedVersion:1})).toMatchObject({version:2,archivedAt:expect.any(String)});
+      expect(db.prepare('SELECT id FROM project_agent_roles WHERE project_id = ?').all(project.id)).toEqual([]);
+    } finally {await runtime.close();}
+  });
+
+  it('rejects a skipped conditional role update instead of reporting success', async () => {
+    const home=tmpHome('hm-role-write-'); const root=path.join(home,'repo'); await fsp.mkdir(root);
+    const runtime=await createProjectTaskRuntime({home});
+    try {
+      const store=runtime.requireStore(); const project=await store.createProject({name:'One',rootPath:root});
+      const role=await store.createProjectAgent(project.id,{name:'Dev',agentId:'codex'});
+      runtime.requireDatabase().exec("CREATE TRIGGER skip_role BEFORE UPDATE ON project_agent_roles BEGIN SELECT RAISE(IGNORE); END");
+      await expect(store.updateProjectAgent(project.id,role.id,{name:'Changed',expectedVersion:1})).rejects.toMatchObject({status:409});
+      expect(await store.getProjectAgent(project.id,role.id)).toEqual(role);
+    } finally {await runtime.close();}
+  });
+
+  it('rejects malformed role fields and permits retaining a no-longer-registered provider identity', async () => {
+    const home=tmpHome('hm-role-validation-'); const root=path.join(home,'repo'); await fsp.mkdir(root);
+    const runtime=await createProjectTaskRuntime({home});
+    try {
+      const store=runtime.requireStore(); const project=await store.createProject({name:'One',rootPath:root});
+      const role=await store.createProjectAgent(project.id,{name:'研发',agentId:'codex',responsibilities:'Plain\ntext'});
+      for (const input of [{name:null},{name:42},{name:' '},{name:'x'.repeat(121)},{agentId:null},{agentId:'unknown'},{responsibilities:null},{responsibilities:{}},{expectedVersion:undefined}]) {
+        await expect(store.updateProjectAgent(project.id,role.id,{expectedVersion:1,...input})).rejects.toMatchObject({status:400});
+      }
+      expect(await store.getProjectAgent(project.id,role.id)).toEqual(role);
+      runtime.requireDatabase().prepare('UPDATE project_agent_roles SET agent_id = ? WHERE id = ?').run('removed-provider',role.id);
+      const edited=await store.updateProjectAgent(project.id,role.id,{name:'Review',agentId:'removed-provider',expectedVersion:1});
+      expect(edited).toMatchObject({name:'Review',agentId:'removed-provider',responsibilities:'Plain\ntext',version:2});
+    } finally {await runtime.close();}
+  });
+
   it('persists a realpath Project across runtime restart', async () => {
     const home = tmpHome('hm-project-restart-');
     const root = path.join(home, 'repo');

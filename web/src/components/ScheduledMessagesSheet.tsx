@@ -6,7 +6,7 @@ import type { ScheduledException, ScheduledRule, ScheduledTask, ScheduledScope }
 import { scheduledDisplayLocal, scheduledLocalInput, scheduledOnceDefault, scheduledRuleComplete, scheduledSummary, scheduledRelativeTime, scheduledRuleSummary, scheduledTaskTimeHint } from '../scheduledMessagesPresentation.js';
 import { useScheduledMessagesSnapshot } from '../hooks/useScheduledMessagesSnapshot.js';
 import type { ScheduledMessagesSnapshotController } from '../hooks/useScheduledMessagesSnapshot.js';
-import { useHistoryLayer, unwindHistory } from '../hooks/useBackButton.js';
+import { useHistoryLayer } from '../hooks/useBackButton.js';
 import { ClockIcon, XIcon, MoreHorizontalIcon, ChevronRightIcon, PlusIcon } from './icons.jsx';
 import ActionSheet from './ActionSheet.js';
 import Dropdown from './Dropdown.js';
@@ -201,11 +201,12 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
     queueMicrotask(() => {
       const count = pendingHistoryDrop.current;
       pendingHistoryDrop.current = 0;
-      unwindHistory(count);
+      historyLayer.unwind(count);
     });
   };
   const pushLevel = () => {
-    window.history.pushState({ scheduledMessages: true, depth: historyDepth.current + 1 }, '');
+    const depth = historyDepth.current + 1;
+    historyLayer.push(() => window.history.pushState({ scheduledMessages: true, depth }, ''));
     historyDepth.current++;
   };
   const dropLevel = () => {
@@ -238,7 +239,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   };
   const back = () => page === 'editor' ? leave(() => popPage()) : popPage();
   const close = () => leave(onClose);
-  useHistoryLayer(true, () => {
+  const historyLayer = useHistoryLayer(true, () => {
     historyDepth.current = Math.max(0, historyDepth.current - 1);
     if (picker) { setPicker(null); return; }
     if (confirm) { setConfirm(null); return; }
