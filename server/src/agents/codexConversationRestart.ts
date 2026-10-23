@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { AgentRunLease, AgentRunRef } from '../agent-runtime/run.js';
 import type {
   ForegroundProcessIdentity,
@@ -169,6 +170,19 @@ function isCodexTui(identity: ForegroundProcessIdentity, socketPath: string): bo
 
 function isCodexAppServer(identity: ForegroundProcessIdentity, socketPath: string): boolean {
   const tokens = commandTokens(identity);
+  if (/^node(?:\.exe)?$/i.test(executableName(identity))) {
+    const script = tokens[1];
+    const ownScript = fileURLToPath(new URL(`../cli/codexRelayChild${path.extname(fileURLToPath(import.meta.url))}`, import.meta.url));
+    const socket = tokens.indexOf('--socket');
+    const thread = tokens.indexOf('--thread');
+    try {
+      return !!script && fs.realpathSync(script) === fs.realpathSync(ownScript)
+        && socket >= 0 && tokens[socket + 1] === socketPath
+        && thread >= 0 && isSessionUuid(tokens[thread + 1])
+        && !!identity.startedAt && !!identity.tty && !!identity.executable && !!identity.commandLine
+        && Number.isSafeInteger(identity.ppid);
+    } catch { return false; }
+  }
   const listenIndex = tokens.indexOf('--listen');
   return CODEX_EXE_RE.test(executableName(identity))
     && tokens.includes('app-server')
@@ -459,10 +473,10 @@ export function createCodexConversationRestartController({
     const pane = await paneAndEpochMatch(receipt);
     if (!pane) throw new RestartFault('The original pane was replaced during restart', 'unavailable');
     const ownership = await app.discover(pane.paneId);
-    if (ownership?.managed === true && ownership.threadId !== receipt.sessionId) {
+    if (ownership?.managed === true && ownership.threadId && ownership.threadId !== receipt.sessionId) {
       throw new RestartFault('A different Codex session appeared in the original pane', 'unavailable');
     }
-    if (ownership?.managed !== true) return false;
+    if (ownership?.managed !== true || ownership.threadId !== receipt.sessionId) return false;
     const current = await managedTui(pane, socketPath(pane.paneId));
     if (!current || sameGeneration(receipt.process.tui, current.tui)
       || sameGeneration(receipt.process.wrapper, current.wrapper)
@@ -482,7 +496,7 @@ export function createCodexConversationRestartController({
       const [ownership, foreground, group, serverStatus] = await Promise.all([
         app.discover(pane.paneId), freshForeground(pane), freshGroup(pane), oldAppServerStatus(receipt),
       ]);
-      if (ownership?.managed === true && ownership.threadId !== receipt.sessionId) {
+      if (ownership?.managed === true && ownership.threadId && ownership.threadId !== receipt.sessionId) {
         throw new RestartFault('A different Codex session appeared in the original pane', 'unavailable');
       }
       const originalPresent = group.some((identity) => (

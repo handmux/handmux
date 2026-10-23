@@ -18,6 +18,33 @@ function child({ exits = false }: { exits?: boolean } = {}): ManagedChild {
 }
 
 describe('managed Codex launcher', () => {
+  it('resumes a verified daemon root through a pane-owned relay, never a second writer', async () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    const id = '12345678-1234-1234-1234-123456789abc';
+    await runManagedCodex(['resume', id], {
+      home: '/home/me', env: { TMUX_PANE: '%7', CODEX_HOME: '/native/home' },
+      mkdir: () => {}, unlink: () => {}, waitOptions: { exists: () => true },
+      sharedRoot: async (socket, thread) => {
+        expect(socket).toBe('/native/home/app-server-control/app-server-control.sock');
+        expect(thread).toBe(id); return 'loaded';
+      },
+      spawn: (command, args) => { calls.push({ command, args }); return calls.length === 1 ? child() : child({ exits: true }); },
+    });
+    expect(calls[0]?.command).toBe(process.execPath);
+    expect(calls[0]?.args).toEqual([expect.stringMatching(/codexRelayChild\.js$/),
+      '--socket', '/home/me/.handmux/codex-app/7.sock', '--upstream', '/native/home/app-server-control/app-server-control.sock', '--thread', id]);
+    expect(calls[1]?.args).toContain(id);
+    expect(calls.some((call) => call.args.includes('app-server'))).toBe(false);
+  });
+  it('does not spawn a private writer when shared ownership is unknown', async () => {
+    let spawns = 0;
+    await expect(runManagedCodex(['resume', '12345678-1234-1234-1234-123456789abc'], {
+      env: { TMUX_PANE: '%7' }, home: '/home/me', mkdir: () => {}, unlink: () => {},
+      sharedRoot: async () => { throw new Error('daemon unavailable'); },
+      spawn: () => { spawns++; return child(); },
+    })).rejects.toThrow(/daemon unavailable/);
+    expect(spawns).toBe(0);
+  });
   it('uses a private deterministic socket per tmux pane', () => {
     expect(codexAppSocketPath('%42', '/home/me')).toBe('/home/me/.handmux/codex-app/42.sock');
     expect(() => codexAppSocketPath('42', '/home/me')).toThrow(/tmux pane/);

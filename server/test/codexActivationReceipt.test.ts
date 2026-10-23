@@ -30,6 +30,23 @@ function writeState(file: string, state: unknown): void {
 }
 
 describe('Codex activation recovery receipts', () => {
+  it('durably captures an unknown session and atomically binds only the fresh recovered ID', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-capture-'));
+    const file = path.join(directory, 'receipts.json');
+    const store = new CodexActivationReceiptStore(file);
+    const { sessionId: _id, command: _command, ...identity } = input();
+    const capture = store.capture(identity);
+    expect(store.latestForPane('%1')).toBeNull();
+    expect(capture).not.toHaveProperty('sessionId');
+    const reopened = new CodexActivationReceiptStore(file);
+    expect(reopened.captureForPane('%1')).toEqual(capture);
+    const bound = reopened.bindCaptured(capture.operationId, SESSION_ID);
+    expect(bound).toMatchObject({ operationId: capture.operationId, sessionId: SESSION_ID,
+      command: `handmux codex resume ${SESSION_ID}`, phase: 'interrupted' });
+    expect(reopened.captureForPane('%1')).toBeNull();
+    expect(() => reopened.bindCaptured(capture.operationId, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')).toThrow();
+    expect(new CodexActivationReceiptStore(file).latestForPane('%1')).toEqual(bound);
+  });
   it('persists before interruption and reloads the same idempotent receipt after restart', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-receipt-'));
     const file = path.join(directory, 'receipts.json');

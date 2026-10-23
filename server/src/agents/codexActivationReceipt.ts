@@ -32,10 +32,19 @@ export type CodexActivationReceiptInput = Omit<
   CodexActivationReceipt,
   'operationId' | 'agentId' | 'phase' | 'createdAt' | 'updatedAt'
 >;
+export type CodexActivationCaptureInput = Omit<CodexActivationReceiptInput, 'sessionId' | 'command'>;
+export interface CodexActivationCaptureReceipt extends CodexActivationCaptureInput {
+  operationId: string;
+  agentId: typeof CODEX_AGENT_ID;
+  phase: 'capturing';
+  createdAt: number;
+  updatedAt: number;
+}
 
 interface PersistedReceipts {
   version: 1;
   receipts: CodexActivationReceipt[];
+  captures?: CodexActivationCaptureReceipt[];
 }
 
 const MAX_RECEIPTS = 128;
@@ -72,10 +81,19 @@ function validReceipt(value: unknown): value is CodexActivationReceipt {
 function parseState(value: unknown): PersistedReceipts {
   if (value === null) return { version: 1, receipts: [] };
   if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.receipts)
-    || value.receipts.length > MAX_RECEIPTS || !value.receipts.every(validReceipt)) {
+    || value.receipts.length > MAX_RECEIPTS || !value.receipts.every(validReceipt)
+    || (value.captures !== undefined && (!Array.isArray(value.captures)
+      || value.captures.length > MAX_RECEIPTS || !value.captures.every(validCapture)))) {
     throw new Error('Invalid Codex activation recovery state');
   }
-  return { version: 1, receipts: structuredClone(value.receipts) };
+  return { version: 1, receipts: structuredClone(value.receipts),
+    captures: structuredClone((value.captures ?? []) as CodexActivationCaptureReceipt[]) };
+}
+
+function validCapture(value: unknown): value is CodexActivationCaptureReceipt {
+  if (!isRecord(value) || value.phase !== 'capturing' || 'sessionId' in value || 'command' in value) return false;
+  const sessionId = '00000000-0000-0000-0000-000000000000';
+  return validReceipt({ ...value, phase: 'prepared', sessionId, command: `handmux codex resume ${sessionId}` });
 }
 
 function operationId(input: CodexActivationReceiptInput): string {
@@ -140,6 +158,48 @@ export class CodexActivationReceiptStore {
     )) ?? null);
   }
 
+  captureForPane(paneId: string): CodexActivationCaptureReceipt | null {
+    this.#assertAvailable();
+    return structuredClone([...(this.#state.captures ?? [])].reverse().find((receipt) => receipt.pane.paneId === paneId) ?? null);
+  }
+
+  clearCapture(id: string): boolean {
+    this.#assertAvailable();
+    const captures = (this.#state.captures ?? []).filter((receipt) => receipt.operationId !== id);
+    if (captures.length === (this.#state.captures ?? []).length) return false;
+    const next = { ...this.#state, captures };
+    this.#flush(next); this.#state = next;
+    return true;
+  }
+
+  capture(input: CodexActivationCaptureInput): CodexActivationCaptureReceipt {
+    this.#assertAvailable();
+    const id = crypto.createHash('sha256').update(JSON.stringify({ agentId: CODEX_AGENT_ID, capture: input })).digest('hex');
+    const existing = this.#state.captures?.find((receipt) => receipt.operationId === id);
+    if (existing) return structuredClone(existing);
+    const now = Math.trunc(this.#now());
+    const receipt: CodexActivationCaptureReceipt = { ...structuredClone(input), operationId: id,
+      agentId: CODEX_AGENT_ID, phase: 'capturing', createdAt: now, updatedAt: now };
+    if (!validCapture(receipt)) throw new Error('Invalid Codex activation capture receipt');
+    const next = { ...this.#state, captures: [...(this.#state.captures ?? []), receipt].slice(-MAX_RECEIPTS) };
+    this.#flush(next); this.#state = next;
+    return structuredClone(receipt);
+  }
+
+  bindCaptured(id: string, sessionId: string): CodexActivationReceipt {
+    this.#assertAvailable();
+    const capture = this.#state.captures?.find((receipt) => receipt.operationId === id);
+    if (!capture || !isSessionUuid(sessionId)) throw new Error('Codex activation capture receipt changed');
+    const receipt: CodexActivationReceipt = { ...capture, sessionId, command: `handmux codex resume ${sessionId}`,
+      phase: 'interrupted', updatedAt: Math.trunc(this.#now()) };
+    if (!validReceipt(receipt)) throw new Error('Invalid captured Codex recovery identity');
+    const next: PersistedReceipts = { ...this.#state,
+      captures: this.#state.captures!.filter((candidate) => candidate.operationId !== id),
+      receipts: [...this.#state.receipts, receipt].slice(-MAX_RECEIPTS) };
+    this.#flush(next); this.#state = next;
+    return structuredClone(receipt);
+  }
+
   prepare(input: CodexActivationReceiptInput): CodexActivationReceipt {
     this.#assertAvailable();
     const id = operationId(input);
@@ -156,6 +216,7 @@ export class CodexActivationReceiptStore {
     };
     if (!validReceipt(receipt)) throw new Error('Invalid Codex activation recovery receipt');
     const next: PersistedReceipts = {
+      ...this.#state,
       version: 1,
       receipts: [...this.#state.receipts, receipt].slice(-MAX_RECEIPTS),
     };
@@ -179,6 +240,7 @@ export class CodexActivationReceiptStore {
     if (receipt.phase === phase) return structuredClone(receipt);
     const updated = { ...receipt, phase, updatedAt: Math.trunc(this.#now()) };
     const next: PersistedReceipts = {
+      ...this.#state,
       version: 1,
       receipts: this.#state.receipts.map((candidate, candidateIndex) => (
         candidateIndex === index ? updated : candidate
@@ -200,7 +262,7 @@ export class CodexActivationReceiptStore {
       && (process === undefined || sameProcess(receipt.process, process))
     ));
     if (receipts.length === this.#state.receipts.length) return false;
-    const next: PersistedReceipts = { version: 1, receipts };
+    const next: PersistedReceipts = { ...this.#state, version: 1, receipts };
     this.#flush(next);
     this.#state = next;
     return true;

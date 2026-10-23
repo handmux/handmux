@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn as spawnChild } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { isSessionUuid } from '../agents/scanUtils.js';
+import { probeSharedCodexRoot } from './codexPaneRelay.js';
 
 const PANE_RE = /^%\d+$/;
 
@@ -39,6 +42,7 @@ interface RunManagedCodexOptions {
   mkdir?: (directory: string) => unknown;
   unlink?: (file: string) => unknown;
   waitOptions?: WaitForSocketOptions;
+  sharedRoot?: (socketPath: string, threadId: string) => Promise<'loaded' | 'absent'>;
 }
 
 function hasExplicitCwd(args: readonly string[]): boolean {
@@ -103,14 +107,26 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   mkdir = (dir: string) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }),
   unlink = (file: string) => { try { fs.unlinkSync(file); } catch (error) { if (errorCode(error) !== 'ENOENT') throw error; } },
   waitOptions,
+  sharedRoot = async (socket, id) => {
+    try { fs.lstatSync(socket); }
+    catch (error) { if (errorCode(error) === 'ENOENT') return 'absent'; throw error; }
+    return probeSharedCodexRoot(socket, id);
+  },
 }: RunManagedCodexOptions = {}): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   const pane = env.TMUX_PANE;
   const socketPath = codexAppSocketPath(pane, home);
+  const resumeIndex = args.indexOf('resume');
+  const resumeId = resumeIndex >= 0 ? args[resumeIndex + 1] : undefined;
+  const daemonSocket = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'app-server-control', 'app-server-control.sock');
+  const shared = isSessionUuid(resumeId) && await sharedRoot(daemonSocket, resumeId! as string) === 'loaded';
   mkdir(path.dirname(socketPath));
   unlink(socketPath);
 
   const managedEnv = { ...env, HANDMUX_CODEX_MANAGED: '1' };
-  const appServer = spawn('codex', ['app-server', '--listen', `unix://${socketPath}`], {
+  const appServer = spawn(shared ? process.execPath : 'codex', shared ? [
+    fileURLToPath(new URL('./codexRelayChild.js', import.meta.url)),
+    '--socket', socketPath, '--upstream', daemonSocket, '--thread', resumeId!,
+  ] : ['app-server', '--listen', `unix://${socketPath}`], {
     env: managedEnv,
     stdio: ['ignore', 'ignore', 'ignore'],
   });

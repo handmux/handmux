@@ -6,10 +6,12 @@ import { ConversationActivationError } from '../agent-runtime/conversationActiva
 import { serializePaneInput } from '../paneInput.js';
 import { codex } from './codex.js';
 import { sameCodexOpenSession } from './codexOpenSession.js';
+import { codexExitNoticeSessionId } from './codexExitNotice.js';
 import type { CodexOpenSession } from './codexOpenSession.js';
 import type {
   CodexActivationReceipt,
   CodexActivationReceiptStore,
+  CodexActivationCaptureReceipt,
 } from './codexActivationReceipt.js';
 
 export interface CodexActivationOutputCapture {
@@ -56,7 +58,7 @@ export function createCodexConversationActivationController({
   receipts?: Pick<
     CodexActivationReceiptStore,
     'prepare' | 'transition' | 'clearManaged' | 'latestForPane' | 'get'
-  >;
+  > & Partial<Pick<CodexActivationReceiptStore, 'capture' | 'bindCaptured' | 'captureForPane' | 'clearCapture'>>;
   wait?: (ms: number) => Promise<void>;
 }): AgentConversationActivationControllerV1 {
   if (!app || typeof app.discover !== 'function' || !panes || !process || !commands
@@ -66,10 +68,13 @@ export function createCodexConversationActivationController({
     throw new TypeError('Codex Conversation activation requires pane control');
   }
   const pane = async (paneId: string) => (await panes.list()).find((item) => item.paneId === paneId) ?? null;
+  const foreground = (current: LivePane): Promise<ForegroundProcessIdentity | null> => (
+    process.inspectForegroundFresh ? process.inspectForegroundFresh(current) : process.inspectForeground(current)
+  );
   const codexIdentity = async (paneId: string): Promise<ForegroundProcessIdentity | null> => {
     const current = await pane(paneId);
     if (!current) return null;
-    const identity = await process.inspectForeground(current);
+    const identity = await foreground(current);
     if (!identity) return null;
     return await codex.process.verify(current, { inspectForeground: async () => identity })
       ? identity : null;
@@ -92,7 +97,7 @@ export function createCodexConversationActivationController({
   const shellIdentity = async (paneId: string): Promise<ForegroundProcessIdentity | null> => {
     const current = await pane(paneId);
     if (!current) return null;
-    const identity = await process.inspectForeground(current);
+    const identity = await foreground(current);
     if (!identity) return null;
     const executable = identity.executable?.split('/').pop()?.toLowerCase();
     return executable && SHELLS.has(executable) ? identity : null;
@@ -103,7 +108,7 @@ export function createCodexConversationActivationController({
   } | null> => {
     const current = await pane(paneId);
     if (!current) return null;
-    const identity = await process.inspectForeground(current);
+    const identity = await foreground(current);
     if (!identity) return { kind: 'unknown', identity: null };
     // During Codex shutdown, tmux/ps can briefly expose the old pane command without an executable.
     // Only this bounded post-interrupt wait treats that incomplete snapshot as transient.
@@ -249,9 +254,8 @@ export function createCodexConversationActivationController({
       }
       if (ownership?.managed !== false
         && !(ownership?.managed === null && processIdentity.commandLine)) return { state: 'pending' };
-      if (!await commands.inspectOpenSession(processIdentity.pid)) {
-        return { state: 'unavailable', reason: 'session_unidentified' };
-      }
+      // The user's confirmed operation can obtain the exact ID from this TUI's fresh exit notice.
+      // A default shared-daemon TUI holds no rollout FD; absence is not ineligibility.
       return { effect: 'replace-process-preserve-session' };
     },
     async activate(run, signal, progress) {
@@ -275,7 +279,7 @@ export function createCodexConversationActivationController({
         }
         const lockedSession = await commands.inspectOpenSession(original.pid);
         throwIfAborted(signal);
-        if (!lockedSession) {
+        if (!lockedSession && (!receipts?.capture || !receipts.bindCaptured || !receipts.captureForPane)) {
           throw new Error('Codex current session could not be identified safely; continue in the terminal');
         }
         const tmuxEpoch = receipts ? await commands.paneEpoch?.(paneId) : null;
@@ -283,13 +287,13 @@ export function createCodexConversationActivationController({
           || !original.executable)) {
           throw new Error('The pane identity is incomplete; continue in the terminal');
         }
-        const sessionId = lockedSession.sessionId;
-        const resume = codex.sessions.managedResumeCmd?.(sessionId);
-        if (!resume) throw new Error('Managed Conversation activation is unavailable');
-        const recovery = { kind: 'codex_resume' as const, sessionId, command: resume };
+        let sessionId = lockedSession?.sessionId;
+        let resume = sessionId ? codex.sessions.managedResumeCmd?.(sessionId) : undefined;
+        let recovery = sessionId && resume ? { kind: 'codex_resume' as const, sessionId, command: resume } : null;
         let durable: CodexActivationReceipt | null = null;
+        let capture: CodexActivationCaptureReceipt | null = null;
         if (receipts && tmuxEpoch && original.startedAt !== undefined && original.tty && original.executable) {
-          durable = receipts.prepare({
+          const identity = {
             pane: {
               paneId,
               sessionName: originalPane.sessionName,
@@ -302,12 +306,21 @@ export function createCodexConversationActivationController({
               tty: original.tty,
               executable: original.executable,
             },
-            sessionId,
-            command: resume,
-          });
+          };
+          const previous = receipts.captureForPane?.(paneId);
+          if (previous && sameProcess(previous.process, original)) {
+            throw new Error('An unfinished exit capture exists; continue in the terminal');
+          }
+          if (sessionId && resume) durable = receipts.prepare({ ...identity, sessionId, command: resume });
+          else {
+            capture = receipts.capture!(identity);
+          }
         }
-        progress.recovery(recovery);
-        const outputCapture = await commands.openOutputCapture(paneId);
+        if (recovery) progress.recovery(recovery);
+        let outputCapture: CodexActivationOutputCapture;
+        try { outputCapture = await commands.openOutputCapture(paneId); }
+        catch (error) { if (capture) receipts?.clearCapture?.(capture.operationId); throw error; }
+        let interruptAttempted = false;
         const abortCapture = (): void => outputCapture.close();
         signal.addEventListener('abort', abortCapture, { once: true });
         try {
@@ -316,7 +329,7 @@ export function createCodexConversationActivationController({
           // its lease, so subsequent checks bind recovery to the shell that replaced it.
           let exited = false;
           let shell: ForegroundProcessIdentity | null = null;
-          for (let press = 0; press < 2 && !exited; press += 1) {
+          for (let press = 0; press < 3 && !exited; press += 1) {
             throwIfAborted(signal);
             const beforePane = await pane(paneId);
             if (!beforePane || !samePane(originalPane, beforePane)) {
@@ -332,13 +345,16 @@ export function createCodexConversationActivationController({
             if (!beforePress || !sameProcess(original, beforePress)) {
               throw new Error('The Agent process changed before Conversation activation');
             }
-            const stillOpen = await commands.inspectOpenSession(original.pid);
-            if (!stillOpen || !sameCodexOpenSession(lockedSession, stillOpen)) {
-              throw new Error('The Codex session changed before Conversation activation');
+            if (lockedSession) {
+              const stillOpen = await commands.inspectOpenSession(original.pid);
+              if (!stillOpen || !sameCodexOpenSession(lockedSession, stillOpen)) {
+                throw new Error('The Codex session changed before Conversation activation');
+              }
             }
             throwIfAborted(signal);
             // This exact control-mode connection sends C-c and arms collection synchronously at that
             // command's %end. Output rendered before the interrupt can never satisfy freshness.
+            interruptAttempted = true;
             await outputCapture.sendKey('C-c');
             if (durable) {
               durable = receipts?.transition(
@@ -372,11 +388,38 @@ export function createCodexConversationActivationController({
             if (!originalStillVerified) break;
           }
           if (!exited || !shell) throw new Error('Codex did not exit; close any open panel in the terminal and try again');
+          if (!sessionId) {
+            for (let attempt = 0; attempt < 20; attempt += 1) {
+              throwIfAborted(signal);
+              const currentPane = await pane(paneId);
+              const currentShell = await shellIdentity(paneId);
+              if (!currentPane || !samePane(originalPane, currentPane) || !currentShell || !sameProcess(shell, currentShell)
+                || await commands.paneEpoch?.(paneId) !== tmuxEpoch) {
+                throw new Error('The pane changed during native exit capture');
+              }
+              const frames = outputCapture.outputFrames?.();
+              const bytes = frames === undefined ? outputCapture.output() : null;
+              const candidate = codexExitNoticeSessionId(frames === undefined ? (bytes ? [bytes] : null) : frames);
+              if (candidate) { sessionId = candidate; break; }
+              await wait(100);
+            }
+            if (!sessionId || !capture) throw new Error('Codex did not expose a unique native exit session; continue in the terminal');
+            // No command or session becomes public before the exact captured identity is durable.
+            durable = receipts!.bindCaptured!(capture.operationId, sessionId);
+            resume = durable.command;
+            recovery = receiptRecovery(durable);
+            progress.recovery(recovery);
+          }
+          if (!resume || !recovery) throw new Error('Managed Conversation activation is unavailable');
           try {
             throwIfAborted(signal);
-            const beforeResume = await shellIdentity(paneId);
-            if (!beforeResume || !sameProcess(shell, beforeResume)) {
-              throw new Error('The pane shell changed before Conversation activation');
+            const [beforePane, beforeEpoch, beforeResume] = await Promise.all([
+              pane(paneId), tmuxEpoch ? commands.paneEpoch?.(paneId) : Promise.resolve(null), shellIdentity(paneId),
+            ]);
+            if (!beforePane || !samePane(originalPane, beforePane)
+              || (tmuxEpoch && beforeEpoch !== tmuxEpoch)
+              || !beforeResume || !sameProcess(shell, beforeResume)) {
+              throw new Error('The pane or shell changed before Conversation activation');
             }
             throwIfAborted(signal);
             if (durable) {
@@ -399,6 +442,7 @@ export function createCodexConversationActivationController({
         } finally {
           signal.removeEventListener('abort', abortCapture);
           outputCapture.close();
+          if (capture && !interruptAttempted) receipts?.clearCapture?.(capture.operationId);
         }
       });
     },

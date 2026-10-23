@@ -38,7 +38,7 @@ const openSession = (cwd = '/repo') => ({
 });
 
 describe('Conversation activation', () => {
-  it('distinguishes managed connection preparation from a native session with no recoverable identity', async () => {
+  it('distinguishes managed preparation from a native process eligible for fresh exit capture', async () => {
     let managed: boolean | null = true;
     let commandLine = '/usr/bin/codex --remote unix:///tmp/pane.sock';
     const controller = createCodexConversationActivationController({
@@ -55,7 +55,7 @@ describe('Conversation activation', () => {
     await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });
     managed = false;
     commandLine = '/usr/bin/codex';
-    await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'unavailable', reason: 'session_unidentified' });
+    await expect(controller.describe(lease().value)).resolves.toEqual({ effect: 'replace-process-preserve-session' });
     managed = null;
     commandLine = '';
     await expect(controller.describe(lease().value)).resolves.toEqual({ state: 'pending' });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AgentConversationRestartService,
@@ -239,8 +240,9 @@ function makeHarness(options: {
     ...(options.runRef ? { ref: options.runRef } : {}) });
   let runResolved = true;
   const resolveRun = vi.fn((ref) => ref.runId === run.value.ref.runId && runResolved ? run.value : null);
+  const discover = vi.fn(async () => ({ managed, threadId }));
   const controller = createCodexConversationRestartController({
-    app: { discover: vi.fn(async () => ({ managed, threadId })) },
+    app: { discover },
     panes: {
       list: listPanes,
       subscribe: vi.fn(() => () => {}),
@@ -269,7 +271,7 @@ function makeHarness(options: {
   });
   const service = new AgentConversationRestartService({ codex: controller }, { timeoutMs: 2_000 });
   return {
-    controller, service, run, receipts, pauseSessionDelivery, released, terminate, runPaneCommand,
+    controller, service, run, receipts, pauseSessionDelivery, released, terminate, runPaneCommand, discover,
     receiptFile, inspectForegroundFresh, inspectForegroundGroupFresh, inspectProcessGenerationFresh,
     listPanes, paneEpoch, resolveRun, events,
     group: () => structuredClone(currentGroup),
@@ -289,6 +291,28 @@ function makeHarness(options: {
 }
 
 describe('Codex conversation restart', () => {
+  it.each(['shell-gap', 'ready-gap'])('waits for an unknown relay thread during %s instead of declaring another session', async (gap) => {
+    const h = makeHarness();
+    let uncertain = false;
+    h.discover.mockImplementation(async () => {
+      const inGap = gap === 'shell-gap' ? h.terminate.mock.calls.length > 0 && h.runPaneCommand.mock.calls.length === 0
+        : h.runPaneCommand.mock.calls.length > 0;
+      if (inGap && !uncertain) { uncertain = true; return { managed: true, threadId: null }; }
+      return { managed: h.appManaged(), threadId: h.appThread() };
+    });
+    await expect(h.service.restart(h.run.value)).resolves.toMatchObject({ phase: 'ready' });
+    expect(uncertain).toBe(true);
+  });
+  it('owns only the pane relay process and never treats the shared daemon as its server', async () => {
+    const relay = appServer({ executable: process.execPath, commandLine: `${process.execPath} ${fileURLToPath(new URL('../src/cli/codexRelayChild.ts', import.meta.url))} --socket ${SOCKET} --upstream /home/test/.codex/app-server-control/app-server-control.sock --thread ${SESSION_ID}` });
+    const daemon = appServer({ pid: 999, ppid: 1, startedAt: 1,
+      commandLine: '/usr/local/bin/codex app-server --listen unix:///home/test/.codex/app-server-control/app-server-control.sock' });
+    const h = makeHarness({ processGroup: [tui(), wrapper(), relay, daemon] });
+    await expect(h.service.restart(h.run.value)).resolves.toMatchObject({ phase: 'ready' });
+    expect(h.receipts.list()[0]?.process.appServer?.pid).toBe(relay.pid);
+    expect(h.terminate).toHaveBeenCalledWith(10, 'SIGTERM');
+    expect(h.terminate).not.toHaveBeenCalledWith(999, expect.anything());
+  });
   const manuallyRecovered = (legacy = false) => {
     const currentTui = tui({ pid: 40, ppid: 50, startedAt: 400 });
     const options = {
