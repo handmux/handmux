@@ -154,6 +154,29 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
         ON tasks(project_id, status, archived_at, updated_at DESC);
       `);
     }
+    // Keep the known additive Project Agents worktree schema compatible without
+    // enabling its feature APIs. Column-specific master writes preserve this data.
+    if (current < 5) db.exec("ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+    if (current < 6) db.exec(`
+      CREATE TABLE project_agent_roles (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+        name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 120),
+        agent_id TEXT NOT NULL CHECK(length(trim(agent_id)) > 0),
+        responsibilities TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX project_agent_roles_project ON project_agent_roles(project_id, created_at, id);
+    `);
+    if (current < 7) db.exec(`
+      CREATE TABLE project_agent_launches (
+        role_id TEXT PRIMARY KEY REFERENCES project_agent_roles(id) ON DELETE CASCADE,
+        operation_id TEXT NOT NULL UNIQUE,
+        record_json TEXT NOT NULL CHECK(json_valid(record_json))
+      ) STRICT;
+    `);
     db.exec(`PRAGMA user_version = ${PROJECT_TASK_SCHEMA_VERSION}`);
     db.exec('COMMIT');
     if (rebuildTasks) db.exec('PRAGMA foreign_keys = ON');

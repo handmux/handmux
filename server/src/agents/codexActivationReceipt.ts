@@ -26,6 +26,8 @@ export interface CodexActivationReceipt {
   phase: CodexActivationPhase;
   createdAt: number;
   updatedAt: number;
+  replacingEmpty?: true;
+  replacedSessionId?: string;
 }
 
 export type CodexActivationReceiptInput = Omit<
@@ -72,6 +74,10 @@ function validReceipt(value: unknown): value is CodexActivationReceipt {
     && typeof process.executable === 'string' && process.executable.length > 0 && process.executable.length <= 8_192
     && typeof value.sessionId === 'string' && isSessionUuid(value.sessionId)
     && value.command === `handmux codex resume ${value.sessionId}`
+    && (value.replacingEmpty === undefined || (value.replacingEmpty === true
+      && value.phase === 'resuming' && value.replacedSessionId === undefined))
+    && (value.replacedSessionId === undefined || (typeof value.replacedSessionId === 'string'
+      && isSessionUuid(value.replacedSessionId) && value.replacedSessionId !== value.sessionId))
     && (value.phase === 'prepared' || value.phase === 'interrupted' || value.phase === 'resuming')
     && typeof value.createdAt === 'number' && Number.isSafeInteger(value.createdAt) && value.createdAt > 0
     && typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt)
@@ -161,6 +167,34 @@ export class CodexActivationReceiptStore {
   captureForPane(paneId: string): CodexActivationCaptureReceipt | null {
     this.#assertAvailable();
     return structuredClone([...(this.#state.captures ?? [])].reverse().find((receipt) => receipt.pane.paneId === paneId) ?? null);
+  }
+
+  startEmptyReplacement(id: string): CodexActivationReceipt {
+    this.#assertAvailable();
+    const previous = this.#state.receipts.find((receipt) => receipt.operationId === id);
+    if (!previous || previous.phase !== 'interrupted' || previous.replacingEmpty || previous.replacedSessionId) {
+      throw new Error('Codex empty replacement receipt changed');
+    }
+    const receipt: CodexActivationReceipt = { ...previous, phase: 'resuming', replacingEmpty: true,
+      updatedAt: Math.trunc(this.#now()) };
+    if (!validReceipt(receipt)) throw new Error('Invalid Codex empty replacement intent');
+    const next = { ...this.#state, receipts: this.#state.receipts.map((item) => item === previous ? receipt : item) };
+    this.#flush(next); this.#state = next;
+    return structuredClone(receipt);
+  }
+
+  bindEmptyReplacement(id: string, sessionId: string): CodexActivationReceipt {
+    this.#assertAvailable();
+    const previous = this.#state.receipts.find((receipt) => receipt.operationId === id);
+    if (!previous?.replacingEmpty || previous.phase !== 'resuming' || !isSessionUuid(sessionId)
+      || previous.sessionId === sessionId) throw new Error('Codex empty replacement receipt changed');
+    const { replacingEmpty: _intent, ...bound } = previous;
+    const receipt: CodexActivationReceipt = { ...bound, sessionId, replacedSessionId: previous.sessionId,
+      command: `handmux codex resume ${sessionId}`, updatedAt: Math.trunc(this.#now()) };
+    if (!validReceipt(receipt)) throw new Error('Invalid Codex empty replacement identity');
+    const next = { ...this.#state, receipts: this.#state.receipts.map((item) => item === previous ? receipt : item) };
+    this.#flush(next); this.#state = next;
+    return structuredClone(receipt);
   }
 
   clearCapture(id: string): boolean {

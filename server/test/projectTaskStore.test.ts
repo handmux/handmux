@@ -37,7 +37,10 @@ describe('Project Task schema', () => {
       const tables = db.prepare(`
         SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name
       `).all() as Array<{ name: string }>;
-      expect(tables.map((row) => row.name)).toEqual(['auth_devices', 'auth_meta', 'auth_sessions', 'projects', 'task_events', 'tasks']);
+      expect(tables.map((row) => row.name)).toEqual([
+        'auth_devices', 'auth_meta', 'auth_sessions', 'project_agent_launches',
+        'project_agent_roles', 'projects', 'task_events', 'tasks',
+      ]);
     } finally {
       db.close();
     }

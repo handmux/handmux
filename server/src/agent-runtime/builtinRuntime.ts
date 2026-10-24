@@ -330,6 +330,7 @@ export function createBuiltinAgentRuntime({
         ? createCodexConversationActivationController({
           app: codexApp,
           panes: context.panes, process: context.process, commands: codexActivationCommands,
+          ...(home === undefined ? {} : { home }),
           ...(codexActivationReceipts === undefined ? {} : { receipts: codexActivationReceipts }),
         }) : undefined;
       const conversationRestart = codexRestartCommands && codexRestartReceipts

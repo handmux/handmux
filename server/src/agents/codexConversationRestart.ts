@@ -15,7 +15,7 @@ import {
   type ConversationRestartReceipt,
 } from '../agent-runtime/conversationRestart.js';
 import { serializePaneInput } from '../paneInput.js';
-import { codexAppSocketPath } from '../cli/codexManaged.js';
+import { codexAppSocketPath, codexUsesPaneSocket } from '../cli/codexManaged.js';
 import { isSessionUuid, normTty } from './scanUtils.js';
 import { CodexRestartReceiptStore } from './codexRestartReceipt.js';
 import type {
@@ -161,10 +161,8 @@ function isHandmuxCodexWrapper(identity: ForegroundProcessIdentity): boolean {
 }
 
 function isCodexTui(identity: ForegroundProcessIdentity, socketPath: string): boolean {
-  const tokens = commandTokens(identity);
   return CODEX_EXE_RE.test(executableName(identity))
-    && tokens.includes('--remote')
-    && tokens.includes(`unix://${socketPath}`)
+    && codexUsesPaneSocket(identity.commandLine, socketPath)
     && !!identity.startedAt && !!identity.tty && !!identity.executable && !!identity.commandLine;
 }
 
@@ -206,8 +204,7 @@ function isNpmCodexShim(
   if (!/[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/i.test(entrypoint)) return false;
   const args = tokens.slice(2);
   if (role === 'tui') {
-    const remote = args.indexOf('--remote');
-    return remote >= 0 && args[remote + 1] === `unix://${socketPath}` && !args.includes('app-server');
+    return codexUsesPaneSocket(identity.commandLine, socketPath) && !args.includes('app-server');
   }
   const listen = args.indexOf('--listen');
   return args[0] === 'app-server' && listen >= 0 && args[listen + 1] === `unix://${socketPath}`;

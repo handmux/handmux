@@ -67,6 +67,13 @@ export function codexAppSocketPath(pane: unknown, home: string = os.homedir()): 
   return path.join(home, '.handmux', 'codex-app', `${pane.slice(1)}.sock`);
 }
 
+export function codexUsesPaneSocket(commandLine: string | undefined, socketPath: string): boolean {
+  const tokens = commandLine?.trim().split(/\s+/).filter(Boolean) ?? [];
+  const remotes = tokens.flatMap((token, index) => token === '--remote' || token.startsWith('--remote=') ? [index] : []);
+  return remotes.length === 1 && tokens[remotes[0]!] === '--remote'
+    && tokens[remotes[0]! + 1] === `unix://${socketPath}`;
+}
+
 function waitForSocket(socketPath: string, child: ManagedChild, {
   exists = fs.existsSync,
   wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

@@ -7,6 +7,8 @@ import { serializePaneInput } from '../paneInput.js';
 import { codex } from './codex.js';
 import { sameCodexOpenSession } from './codexOpenSession.js';
 import { codexExitNoticeSessionId } from './codexExitNotice.js';
+import { isSessionUuid } from './scanUtils.js';
+import { codexAppSocketPath, codexUsesPaneSocket } from '../cli/codexManaged.js';
 import type { CodexOpenSession } from './codexOpenSession.js';
 import type {
   CodexActivationReceipt,
@@ -25,6 +27,7 @@ export interface CodexActivationCommands {
   openOutputCapture(pane: string): Promise<CodexActivationOutputCapture>;
   paneEpoch?(pane: string): Promise<string | null>;
   inspectOpenSession(pid: number): Promise<CodexOpenSession | null>;
+  inspectEmptySession?(sessionId: string): Promise<{ cwd: string } | null>;
   runPaneCommand(pane: string, command: string): Promise<unknown>;
 }
 
@@ -49,6 +52,7 @@ export function createCodexConversationActivationController({
   process,
   commands,
   receipts,
+  home,
   wait = pause,
 }: {
   app: CodexActivationApp;
@@ -58,8 +62,10 @@ export function createCodexConversationActivationController({
   receipts?: Pick<
     CodexActivationReceiptStore,
     'prepare' | 'transition' | 'clearManaged' | 'latestForPane' | 'get'
-  > & Partial<Pick<CodexActivationReceiptStore, 'capture' | 'bindCaptured' | 'captureForPane' | 'clearCapture'>>;
+  > & Partial<Pick<CodexActivationReceiptStore, 'capture' | 'bindCaptured' | 'captureForPane' | 'clearCapture'
+    | 'startEmptyReplacement' | 'bindEmptyReplacement'>>;
   wait?: (ms: number) => Promise<void>;
+  home?: string;
 }): AgentConversationActivationControllerV1 {
   if (!app || typeof app.discover !== 'function' || !panes || !process || !commands
     || typeof commands.openOutputCapture !== 'function'
@@ -78,6 +84,22 @@ export function createCodexConversationActivationController({
     if (!identity) return null;
     return await codex.process.verify(current, { inspectForeground: async () => identity })
       ? identity : null;
+  };
+  const managedCodexIdentity = async (paneId: string): Promise<ForegroundProcessIdentity | null> => {
+    const current = await pane(paneId);
+    if (!current) return null;
+    // The host fresh group is already restricted to this TTY's live foreground group.
+    // Its oldest owner may be the App Server sibling; select the actual pane TUI instead.
+    // When group evidence exists, empty/ambiguous evidence must never fall back to that owner.
+    const group = process.inspectForegroundGroupFresh
+      ? await process.inspectForegroundGroupFresh(current) : [await foreground(current)];
+    const matches = await Promise.all(group.map(async (identity) => {
+      if (!identity || identity.startedAt === undefined || identity.tty !== current.tty || !identity.executable
+        || !codexUsesPaneSocket(identity.commandLine, codexAppSocketPath(paneId, home))) return null;
+      return await codex.process.verify(current, { inspectForeground: async () => identity }) ? identity : null;
+    }));
+    const candidates = matches.filter((identity): identity is ForegroundProcessIdentity => identity !== null);
+    return candidates.length === 1 ? candidates[0]! : null;
   };
   const nativeCodexTakeoverIdentity = async (
     paneId: string,
@@ -148,6 +170,9 @@ export function createCodexConversationActivationController({
     const receipt = expectedOperationId
       ? receipts?.get(expectedOperationId) : receipts?.latestForPane(paneId);
     if (!receipt || receipt.pane.paneId !== paneId) return null;
+    // A new TUI may be starting, but its UUID is not known yet. Never replay the launch,
+    // or publish the old empty UUID as the expected identity of that new conversation.
+    if (receipt.replacingEmpty) return null;
     const ownership = await app.discover(paneId);
     if (ownership?.managed === true && ownership.threadId === receipt.sessionId) {
       receipts?.clearManaged(paneId, receipt.sessionId);
@@ -316,7 +341,6 @@ export function createCodexConversationActivationController({
             capture = receipts.capture!(identity);
           }
         }
-        if (recovery) progress.recovery(recovery);
         let outputCapture: CodexActivationOutputCapture;
         try { outputCapture = await commands.openOutputCapture(paneId); }
         catch (error) { if (capture) receipts?.clearCapture?.(capture.operationId); throw error; }
@@ -408,10 +432,11 @@ export function createCodexConversationActivationController({
             durable = receipts!.bindCaptured!(capture.operationId, sessionId);
             resume = durable.command;
             recovery = receiptRecovery(durable);
-            progress.recovery(recovery);
           }
           if (!resume || !recovery) throw new Error('Managed Conversation activation is unavailable');
           try {
+            const empty = commands.inspectEmptySession && durable && receipts?.startEmptyReplacement
+              && receipts.bindEmptyReplacement ? await commands.inspectEmptySession(sessionId!) : null;
             throwIfAborted(signal);
             const [beforePane, beforeEpoch, beforeResume] = await Promise.all([
               pane(paneId), tmuxEpoch ? commands.paneEpoch?.(paneId) : Promise.resolve(null), shellIdentity(paneId),
@@ -422,6 +447,45 @@ export function createCodexConversationActivationController({
               throw new Error('The pane or shell changed before Conversation activation');
             }
             throwIfAborted(signal);
+            if (empty) {
+              durable = receipts!.startEmptyReplacement!(durable!.operationId);
+              const quotedCwd = `'${empty.cwd.replace(/'/g, `'"'"'`)}'`;
+              await commands.runPaneCommand(paneId, `handmux codex --cd ${quotedCwd}`);
+              for (let attempt = 0; attempt < 40; attempt += 1) {
+                throwIfAborted(signal);
+                const currentPane = await pane(paneId);
+                if (!currentPane || !samePane(originalPane, currentPane)
+                  || await commands.paneEpoch?.(paneId) !== tmuxEpoch) {
+                  throw new Error('The pane changed while the new Conversation started');
+                }
+                const [ownership, current] = await Promise.all([app.discover(paneId), managedCodexIdentity(paneId)])
+                  .catch(() => [null, null] as const);
+                throwIfAborted(signal);
+                if (ownership?.managed === true && isSessionUuid(ownership.threadId)
+                  && ownership.threadId !== sessionId && current
+                  && current.startedAt !== undefined && current.tty === original.tty && !!current.executable
+                  && !sameProcess(original, current)
+                  && codexUsesPaneSocket(current.commandLine, codexAppSocketPath(paneId, home))) {
+                  const [finalPane, finalEpoch, finalIdentity] = await Promise.all([
+                    pane(paneId), commands.paneEpoch?.(paneId), managedCodexIdentity(paneId),
+                  ]);
+                  throwIfAborted(signal);
+                  if (!finalPane || !samePane(originalPane, finalPane) || finalEpoch !== tmuxEpoch
+                    || !finalIdentity || !sameProcess(current, finalIdentity)
+                    || finalIdentity.commandLine !== current.commandLine
+                    || !codexUsesPaneSocket(finalIdentity.commandLine, codexAppSocketPath(paneId, home))) {
+                    throw new Error('The pane changed before the new Conversation identity was bound');
+                  }
+                  durable = receipts!.bindEmptyReplacement!(durable!.operationId, ownership.threadId!);
+                  recovery = receiptRecovery(durable);
+                  progress.recovery(recovery);
+                  return { recovery };
+                }
+                await wait(100);
+              }
+              throw new Error('The new managed Conversation is not ready; continue in the terminal');
+            }
+            progress.recovery(recovery);
             if (durable) {
               durable = receipts?.transition(
                 durable.operationId,

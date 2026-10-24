@@ -10,7 +10,7 @@ import {
   renameSession, renameWindow, sessionWindowCount, killWindow, swapWindows, wheelSeq,
   splitPane, windowPaneCount, killPane, runPaneCommand, listAllPanes,
 } from '../src/tmux/commands.js';
-import { codexExitOutputSessionId } from '../src/agents/codex.js';
+import { codexExitNoticeSessionId } from '../src/agents/codexExitNotice.js';
 
 const execFile = promisify(_execFile);
 const SES = `twtest_${process.pid}`;
@@ -79,7 +79,7 @@ describe('tmux commands (integration)', () => {
           let sessionId = null;
           for (let attempt = 0; attempt < 50 && !sessionId; attempt += 1) {
             await new Promise((resolve) => setTimeout(resolve, 50));
-            sessionId = codexExitOutputSessionId(output.output()?.toString('utf8'));
+            sessionId = codexExitNoticeSessionId(output.outputFrames());
           }
           expect(sessionId, output.output()?.toString('utf8') || 'no fresh output').toBe(id);
         } finally {

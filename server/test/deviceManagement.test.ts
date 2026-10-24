@@ -59,10 +59,16 @@ describe('phase two shared device management', () => {
     const p = service.createPairing(null, origin, 'Safari'); const c = service.claim(p.pairing.code, 'cli'); const oldDevice = service.authorize(c.id, 'cli', { name: 'First phase phone', expire: '30d' });
     const oldSession = runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get(); service.close(); await runtime.close();
     const v2 = new DatabaseSync(path.join(home, '.handmux', 'handmux.sqlite'));
-    v2.exec('ALTER TABLE auth_devices DROP COLUMN version; PRAGMA user_version = 2'); v2.close();
+    v2.exec(`
+      DROP TABLE project_agent_launches;
+      DROP TABLE project_agent_roles;
+      ALTER TABLE projects DROP COLUMN description;
+      ALTER TABLE auth_devices DROP COLUMN version;
+      PRAGMA user_version = 2;
+    `); v2.close();
     runtime = await createProjectTaskRuntime({ home });
     service = new DeviceAuthService({ db: runtime.requireDatabase() });
-    expect(runtime.status().schemaVersion).toBe(4);
+    expect(runtime.status().schemaVersion).toBe(7);
     expect(service.list()[0]).toEqual(oldDevice); expect(runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get()).toEqual(oldSession);
     expect(service.authenticateSecret(p.secret!, origin)?.deviceId).toBe(oldDevice.id);
     service.close(); await runtime.close();

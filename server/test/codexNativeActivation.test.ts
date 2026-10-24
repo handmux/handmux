@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { CodexActivationReceiptStore } from '../src/agents/codexActivationReceipt.js';
 import { createCodexConversationActivationController } from '../src/agents/codexConversationActivation.js';
+import { AgentConversationActivationService } from '../src/agent-runtime/conversationActivation.js';
 const ID = '12345678-1234-1234-1234-123456789abc';
 function fixture(output = `To reconnect, run:\r\n  codex resume ${ID}\r\n`) {
   const original = { pid: 10, startedAt: 100, tty: 'ttys001', executable: '/usr/bin/codex', commandLine: '/usr/bin/codex' };
@@ -21,6 +22,7 @@ function fixture(output = `To reconnect, run:\r\n  codex resume ${ID}\r\n`) {
     expect(receipts.captureForPane('%1')).toBeNull();
   });
   const dependencies = {
+    home: '/home/test',
     app: { discover: async () => ({ managed: false as const }) },
     panes: { list: async () => [{ paneId: '%1', currentCommand: 'codex', sessionName: 's', windowId: location.windowId, windowName: 'w', tty: 'ttys001' }], subscribe: () => () => {} },
     process: { inspectForeground: async () => identity },
@@ -34,6 +36,133 @@ function fixture(output = `To reconnect, run:\r\n  codex resume ${ID}\r\n`) {
     receipts, sendKey, runPaneCommand, abort, location, setIdentity: (next: typeof original) => { identity = next; } };
 }
 describe('native exit-output activation fallback', () => {
+  it('starts a proven-empty root as a new managed conversation and publishes only the new persisted UUID', async () => {
+    const f = fixture();
+    const next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    let launched = false;
+    const command = vi.fn(async (_pane: string, text: string) => {
+      expect(text).toBe("handmux codex --cd '/work/with spaces'");
+      expect(f.receipts.latestForPane('%1')).toMatchObject({ replacingEmpty: true, sessionId: ID });
+      launched = true;
+      f.setIdentity({ pid: 30, startedAt: 300, tty: 'ttys001', executable: '/usr/bin/codex', commandLine: 'codex --remote unix:///home/test/.handmux/codex-app/1.sock' });
+    });
+    const controller = createCodexConversationActivationController({ ...f.dependencies,
+      app: { discover: async () => launched ? { managed: true, threadId: next } : { managed: false } },
+      commands: { ...f.dependencies.commands, inspectEmptySession: async () => ({ cwd: '/work/with spaces' }), runPaneCommand: command },
+    });
+    const progress = { recovery: vi.fn(() => {
+      expect(f.receipts.latestForPane('%1')).toMatchObject({ sessionId: next, replacedSessionId: ID });
+    }) };
+    await expect(controller.activate(f.run, f.abort.signal, progress)).resolves.toEqual({ recovery: {
+      kind: 'codex_resume', sessionId: next, command: `handmux codex resume ${next}`,
+    } });
+    expect(progress.recovery).toHaveBeenCalledOnce();
+    expect(progress.recovery).toHaveBeenCalledWith(expect.objectContaining({ sessionId: next }));
+    expect(command).toHaveBeenCalledOnce();
+  });
+  it('preserves the exact old recovery and never repeats an unresolved new launch after a failure', async () => {
+    const f = fixture();
+    const command = vi.fn(async () => { throw new Error('launch failed'); });
+    const controller = createCodexConversationActivationController({ ...f.dependencies,
+      commands: { ...f.dependencies.commands, inspectEmptySession: async () => ({ cwd: '/work' }), runPaneCommand: command },
+    });
+    await expect(controller.activate(f.run, f.abort.signal, { recovery: vi.fn() })).rejects.toMatchObject({ recovery: { sessionId: ID } });
+    expect(f.receipts.latestForPane('%1')).toMatchObject({ replacingEmpty: true, sessionId: ID });
+    expect(await controller.recovery?.('%1')).toBeNull();
+    await expect(controller.recover?.('%1', f.receipts.latestForPane('%1')!.operationId, f.abort.signal, { recovery: vi.fn() })).rejects.toThrow();
+    expect(command).toHaveBeenCalledOnce();
+  });
+  it('returns the new exact target through the unchanged immutable Core recovery contract', async () => {
+    const f = fixture(); const next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    let launched = false;
+    const controller = createCodexConversationActivationController({ ...f.dependencies,
+      app: { discover: async () => launched ? { managed: true, threadId: next } : { managed: false } },
+      commands: { ...f.dependencies.commands, inspectEmptySession: async () => ({ cwd: '/work' }),
+        runPaneCommand: async () => {
+          launched = true;
+          f.setIdentity({ pid: 30, startedAt: 300, tty: 'ttys001', executable: '/usr/bin/codex', commandLine: 'codex --remote unix:///home/test/.handmux/codex-app/1.sock' });
+        } },
+    });
+    await expect(new AgentConversationActivationService({ codex: controller }).activate(f.run)).resolves.toEqual({
+      recovery: { kind: 'codex_resume', sessionId: next, command: `handmux codex resume ${next}` },
+    });
+  });
+  it.each(['uniqueTui', 'emptyGroup', 'unknownGroup', 'twoTuis', 'groupGenerationChanged'])('uses authoritative %s fresh-group evidence when the older App Server is the generic anchor', async (evidence) => {
+    const f = fixture(); const next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    let launched = false;
+    const server = { pid: 29, startedAt: 290, tty: 'ttys001', executable: '/usr/bin/codex',
+      commandLine: 'codex app-server --listen unix:///home/test/.handmux/codex-app/1.sock' };
+    const tui = { pid: 30, startedAt: 300, tty: 'ttys001', executable: '/usr/bin/codex',
+      commandLine: 'codex --remote unix:///home/test/.handmux/codex-app/1.sock' };
+    let reads = 0;
+    const freshGroup = vi.fn(async () => {
+      reads += 1;
+      if (evidence === 'emptyGroup') return [];
+      if (evidence === 'unknownGroup') throw new Error('fresh group unavailable');
+      if (evidence === 'twoTuis') return [server, tui, { ...tui, pid: 31, startedAt: 301 }];
+      if (evidence === 'groupGenerationChanged' && reads > 1) return [server, { ...tui, pid: 31, startedAt: 301 }];
+      return launched ? [server, tui] : [f.run.process];
+    });
+    const controller = createCodexConversationActivationController({ ...f.dependencies,
+      app: { discover: async () => launched ? { managed: true, threadId: next } : { managed: false } },
+      process: { ...f.dependencies.process, inspectForegroundGroupFresh: freshGroup },
+      commands: { ...f.dependencies.commands, inspectEmptySession: async () => ({ cwd: '/work' }),
+        runPaneCommand: async () => { launched = true; f.setIdentity(server); } },
+    });
+    const operation = new AgentConversationActivationService({ codex: controller }).activate(f.run);
+    if (evidence === 'uniqueTui') {
+      await expect(operation).resolves.toMatchObject({ recovery: { sessionId: next } });
+      expect(freshGroup).toHaveBeenCalledTimes(2);
+      expect(f.receipts.latestForPane('%1')).toMatchObject({ sessionId: next, replacedSessionId: ID });
+    } else {
+      await expect(operation).rejects.toMatchObject({ recovery: { sessionId: ID } });
+      expect(f.receipts.latestForPane('%1')).toMatchObject({ sessionId: ID, replacingEmpty: true });
+    }
+  });
+  it.each(['timeout', 'cancel', 'persist', 'paneChanged', 'wrongEndpoint', 'remoteDecoy', 'duplicateRemote',
+    'missingStart', 'missingTTY', 'wrongTTY', 'generationChanged'])('keeps the old accurate recovery after new launch %s without publishing guessed readiness', async (failure) => {
+    const f = fixture(); const next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    let launched = false;
+    let postLaunchEpochReads = 0;
+    const command = vi.fn(async () => {
+      launched = true;
+      if (failure === 'cancel') f.abort.abort(new Error('cancelled'));
+      if (failure === 'paneChanged') f.location.windowId = '@2';
+      const args = failure === 'wrongEndpoint' ? '--remote unix:///other-pane.sock'
+        : failure === 'remoteDecoy' ? '--remote unix:///other-pane.sock --config unix:///home/test/.handmux/codex-app/1.sock'
+          : failure === 'duplicateRemote' ? '--remote unix:///home/test/.handmux/codex-app/1.sock --remote unix:///other-pane.sock'
+            : '--remote unix:///home/test/.handmux/codex-app/1.sock';
+      const identity = { pid: 30, startedAt: 300, tty: 'ttys001', executable: '/usr/bin/codex', commandLine: `codex ${args}` };
+      if (failure === 'missingStart') delete (identity as Partial<typeof identity>).startedAt;
+      if (failure === 'missingTTY') delete (identity as Partial<typeof identity>).tty;
+      if (failure === 'wrongTTY') identity.tty = 'ttys999';
+      f.setIdentity(identity);
+    });
+    if (failure === 'persist') vi.spyOn(f.receipts, 'bindEmptyReplacement').mockImplementation(() => { throw new Error('disk unavailable'); });
+    const controller = createCodexConversationActivationController({ ...f.dependencies,
+      app: { discover: async () => launched && failure !== 'timeout' ? { managed: true, threadId: next } : { managed: false } },
+      commands: { ...f.dependencies.commands, inspectEmptySession: async () => ({ cwd: '/work' }), runPaneCommand: command,
+        paneEpoch: async () => {
+          if (launched && ++postLaunchEpochReads >= 2 && failure === 'generationChanged') {
+            f.setIdentity({ pid: 31, startedAt: 301, tty: 'ttys001', executable: '/usr/bin/codex', commandLine: 'codex --remote unix:///other.sock' });
+          }
+          return f.location.epoch;
+        } },
+    });
+    const progress = { recovery: vi.fn() };
+    await expect(controller.activate(f.run, f.abort.signal, progress)).rejects.toMatchObject({ recovery: { sessionId: ID } });
+    expect(progress.recovery).not.toHaveBeenCalled();
+    expect(f.receipts.latestForPane('%1')).toMatchObject({ replacingEmpty: true, sessionId: ID });
+    expect(command).toHaveBeenCalledOnce();
+  });
+  it.each(['unknown', 'content'])('resumes the original UUID when empty proof returns %s', async () => {
+    const f = fixture();
+    const controller = createCodexConversationActivationController({ ...f.dependencies,
+      commands: { ...f.dependencies.commands, inspectEmptySession: async () => null },
+    });
+    await expect(controller.activate(f.run, f.abort.signal, { recovery: vi.fn() })).resolves.toMatchObject({ recovery: { sessionId: ID } });
+    expect(f.runPaneCommand).toHaveBeenCalledWith('%1', `handmux codex resume ${ID}`);
+  });
   it('offers confirmed takeover without requiring an in-process rollout FD', async () => {
     const f = fixture();
     await expect(f.controller.describe(f.run)).resolves.toEqual({ effect: 'replace-process-preserve-session' });

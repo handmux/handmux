@@ -11,7 +11,7 @@ import { resolveVersionedComms } from '../src/agents/claude.js';
 import { resolveCodexComms } from '../src/agents/codex.js';
 import {
   resolveCodexRollout, resolveCodexSession, rolloutSessionId, codexUserSnippet,
-  codexExitSessionId, codexExitOutputSessionId, codexExitOutputFramesSessionId, codexSessionCwd,
+  codexSessionCwd,
 } from '../src/agents/codex.js';
 import { parseAgentProcs } from '../src/agents/scanUtils.js';
 import { scanOrphans, takeoverOrphan } from '../src/orphans.js';
@@ -58,105 +58,6 @@ describe('codex rollout parsing', () => {
     expect(rolloutSessionId('rollout-2026-01-22T10-30-00-abcdef01-2345-6789-abcd-ef0123456789.jsonl'))
       .toBe('abcdef01-2345-6789-abcd-ef0123456789');
     expect(rolloutSessionId('notarollout.jsonl')).toBe(null);
-  });
-  it('reads the exact current UUID only from Codex exit output', () => {
-    const id = 'abcdef01-2345-6789-abcd-ef0123456789';
-    expect(codexExitSessionId(`old codex resume deadbeef\nTo continue this session, run codex resume ${id}\n$`)).toBe(id);
-    expect(codexExitSessionId('To continue this session, run codex resume abcdef01-2345-6789-\nabcd-ef0123456789')).toBeNull();
-    expect(codexExitSessionId(
-      'To continue this session, run codex resume, then select 排查财务共享平台内存溢出 (01a03833-5b63-7d50-b090-5a97df670638)',
-    )).toBe('01a03833-5b63-7d50-b090-5a97df670638');
-    expect(codexExitSessionId(
-      'To continue this session, run codex resume, then select 排查财务共享平\n台内存溢出 (01a03833-5b63-7d50-b090-5a97df670638)',
-    )).toBeNull();
-    expect(codexExitSessionId(`user said codex resume ${id}`)).toBeNull();
-    expect(codexExitSessionId(
-      `codex resume, then select 排查财务共享平台内存溢出 (${id})`,
-    )).toBeNull();
-    expect(codexExitSessionId(
-      `To continue this session, run codex resume, then select 排查财务共享平台内存溢出\n$\nunrelated ${id}`,
-    )).toBeNull();
-  });
-  it('takes the final picker UUID instead of a UUID embedded in the session title', () => {
-    const titleId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const sessionId = '01a03833-5b63-7d50-b090-5a97df670638';
-    expect(codexExitSessionId(
-      `To continue this session, run codex resume, then select 调查 (${titleId}) `
-      + `To continue this session, run codex resume ${titleId} (${sessionId})`,
-    )).toBe(sessionId);
-  });
-  it('reads the strict exit notice regardless of the optional Codex 0.151 exit prelude', () => {
-    const id = '01a03833-5b63-7d50-b090-5a97df670638';
-    expect(codexExitOutputSessionId(
-      `\x1b[27;1H\x1b[J\x1b[?25hToken usage: total=16,441 input=16,436 output=5\r\n`
-      + `To continue this session, run \x1b[36m`
-      + `codex resume, then select title (aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa) (${id})`
-      + '\x1b[39m\r\n',
-    )).toBe(id);
-    expect(codexExitOutputSessionId(
-      '• You have 3 usage limit resets available. Run /usage to use one.\r\n'
-      + '⚠ Heads up, you have less than 10% of your weekly limit left. '
-      + 'Run /status for a breakdown.\r\n'
-      + 'To continue this session, run \x1b[36mcodex resume, then select DataAgent '
-      + `(01a03c7e-cc85-7721-808e-11b508c38378)\x1b[39m\r\n`,
-    )).toBe('01a03c7e-cc85-7721-808e-11b508c38378');
-  });
-  it('preserves tmux frame boundaries when TUI shutdown omits a line break before the exit notice', () => {
-    const id = '01a03c7e-cc85-7721-808e-11b508c38378';
-    const frames = [
-      Buffer.from('\x1b[2K\x1b[1GShutting down...'),
-      Buffer.from('\x1b[2K\x1b[1G'),
-      Buffer.from('\x1b[?25h'),
-      Buffer.from('To continue this session, run \x1b[36mcodex res'),
-      Buffer.from(`ume, then select DataAgent (${id})\x1b[39m\r\n`),
-      Buffer.from('$ '),
-    ];
-    expect(codexExitOutputSessionId(Buffer.concat(frames))).toBeNull();
-    expect(codexExitOutputFramesSessionId(frames)).toBe(id);
-  });
-  it('never treats visible text inside a frame as an exit boundary and rejects conflicting frame notices', () => {
-    const first = '01a03c7e-cc85-7721-808e-11b508c38378';
-    const second = '12345678-1234-1234-1234-123456789abc';
-    expect(codexExitOutputFramesSessionId([
-      Buffer.from('status: To continue this session, run codex res'),
-      Buffer.from(`ume ${first}\r\n`),
-    ])).toBeNull();
-    expect(codexExitOutputFramesSessionId([
-      Buffer.from(`To continue this session, run codex resume ${first}\r\n`),
-      Buffer.from(`To continue this session, run codex resume ${second}\r\n`),
-    ])).toBeNull();
-  });
-  it('rejects a frame-boundary line whose terminator falls beyond the parsing budget', () => {
-    const id = '01a03c7e-cc85-7721-808e-11b508c38378';
-    const start = 'To continue this session, run codex resume, then select ';
-    const end = ` (${id})`;
-    const notice = `${start}${'x'.repeat(8_192 - Buffer.byteLength(start) - Buffer.byteLength(end))}${end}`;
-    expect(Buffer.byteLength(notice)).toBe(8_192);
-    expect(codexExitOutputFramesSessionId([Buffer.from(`${notice}trailing\r\n`)])).toBeNull();
-  });
-  it('rejects non-resume ids and output with multiple different strict notices', () => {
-    const id = '01a03833-5b63-7d50-b090-5a97df670638';
-    expect(codexExitOutputSessionId(`Session ID: ${id}\r\n`)).toBeNull();
-    expect(codexExitOutputSessionId(
-      `To continue this session, run codex resume, then select fake (${id})\r\n`
-      + `shell output (aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa)\r\n`,
-    )).toBe(id);
-    expect(codexExitOutputSessionId(
-      `To continue this session, run codex resume ${id}\r\n`
-      + 'To continue this session, run codex resume aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\r\n',
-    )).toBeNull();
-  });
-  it('never crosses a hard logical-line boundary to complete a UUID', () => {
-    const id = '01a03833-5b63-7d50-b090-5a97df670638';
-    for (let split = 1; split < id.length; split += 1) {
-      const wrapped = `${id.slice(0, split)}\n${id.slice(split)}`;
-      expect(codexExitSessionId(
-        `To continue this session, run codex resume ${wrapped}`,
-      )).toBeNull();
-      expect(codexExitSessionId(
-        `To continue this session, run codex resume, then select 排查财务共享平台内存溢出 (${wrapped})`,
-      )).toBeNull();
-    }
   });
   it('picks the last real user turn, skipping synthetic environment/instructions', () => {
     const tail = [

@@ -30,6 +30,23 @@ function writeState(file: string, state: unknown): void {
 }
 
 describe('Codex activation recovery receipts', () => {
+  it('durably records a one-shot empty replacement intent, then binds the actual new UUID', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-empty-receipt-')), 'receipts.json');
+    const store = new CodexActivationReceiptStore(file);
+    const receipt = store.prepare(input());
+    store.transition(receipt.operationId, 'prepared', 'interrupted');
+    store.startEmptyReplacement(receipt.operationId);
+    const reopened = new CodexActivationReceiptStore(file);
+    expect(reopened.get(receipt.operationId)).toMatchObject({ sessionId: SESSION_ID, replacingEmpty: true, phase: 'resuming' });
+    expect(() => reopened.startEmptyReplacement(receipt.operationId)).toThrow();
+    const next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const rebound = reopened.bindEmptyReplacement(receipt.operationId, next);
+    expect(rebound).toMatchObject({ operationId: receipt.operationId, sessionId: next,
+      replacedSessionId: SESSION_ID, command: `handmux codex resume ${next}`, phase: 'resuming' });
+    expect(rebound).not.toHaveProperty('replacingEmpty');
+    expect(new CodexActivationReceiptStore(file).get(receipt.operationId)).toEqual(rebound);
+    expect(() => reopened.bindEmptyReplacement(receipt.operationId, SESSION_ID)).toThrow();
+  });
   it('durably captures an unknown session and atomically binds only the fresh recovered ID', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-capture-'));
     const file = path.join(directory, 'receipts.json');

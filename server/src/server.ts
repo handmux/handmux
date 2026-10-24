@@ -62,6 +62,7 @@ import { createProjectTaskRuntime } from './projectTask/runtime.js';
 import { clearCodexConversationThroughTui } from './agents/codexTerminalControl.js';
 import { sessionsDir as codexSessionsDir } from './agents/codex.js';
 import { inspectCodexOpenRootSession } from './agents/codexOpenSession.js';
+import { inspectSharedCodexEmptyRoot } from './cli/codexPaneRelay.js';
 import { CodexActivationReceiptStore } from './agents/codexActivationReceipt.js';
 import { CodexRestartReceiptStore } from './agents/codexRestartReceipt.js';
 import { ApiAccountService, apiAccountsPath } from './apiAccounts.js';
@@ -275,6 +276,11 @@ const agentRuntime = createBuiltinAgentRuntime({
       return environment.status === 'present' ? environment.tmuxServerId : null;
     },
     inspectOpenSession: (pid) => inspectCodexOpenRootSession(pid, codexSessionsDir(agentHome)),
+    inspectEmptySession: (id) => {
+      const codexHome = process.env.CODEX_HOME || path.join(agentHome, '.codex');
+      return inspectSharedCodexEmptyRoot(path.join(codexHome, 'app-server-control', 'app-server-control.sock'),
+        id, path.join(codexHome, 'sessions'));
+    },
     runPaneCommand: (pane, command) => commands.runPaneCommand(pane, command),
   },
   codexRestartCommands: {

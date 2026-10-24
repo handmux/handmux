@@ -3,6 +3,8 @@ import http from 'node:http';
 import net from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { isSessionUuid } from '../agents/scanUtils.js';
+import { inspectEmptyCodexRoot } from '../agents/codexEmptyRoot.js';
+import type { CodexEmptyRoot } from '../agents/codexEmptyRoot.js';
 
 type Json = Record<string, any>;
 const OBSERVER_THREAD_METHODS = new Set([
@@ -38,8 +40,9 @@ async function opened(ws: WebSocket): Promise<void> {
 }
 
 // A read-only probe of the exact live root. Unknown transport/storage errors never mean "use a new writer".
-export async function probeSharedCodexRoot(socketPath: string, id: string): Promise<'loaded' | 'absent'> {
-  if (!isSessionUuid(id)) throw new Error('Invalid Codex root identity');
+async function withSharedCodex<T>(socketPath: string, inspect: (
+  rpc: (method: string, params: Json) => Promise<Json>, initialized: Json,
+) => Promise<T>): Promise<T> {
   const ws = connect(socketPath);
   ws.on('error', () => {});
   let seq = 0;
@@ -47,8 +50,8 @@ export async function probeSharedCodexRoot(socketPath: string, id: string): Prom
     const requestId = ++seq;
     const timer = setTimeout(() => { ws.off('message', listener); reject(new Error('Shared Codex query timed out')); }, 5000);
     const listener = (raw: WebSocket.RawData): void => {
-      let value: Json; try { value = JSON.parse(raw.toString()); } catch { return; }
-      if (value.id !== requestId) return;
+      let value: Json | null; try { value = record(JSON.parse(raw.toString())); } catch { return; }
+      if (!value || value.id !== requestId) return;
       clearTimeout(timer); ws.off('message', listener);
       value.error ? reject(new Error(String(value.error.message))) : resolve(value.result);
     };
@@ -56,8 +59,23 @@ export async function probeSharedCodexRoot(socketPath: string, id: string): Prom
   });
   try {
     await opened(ws);
-    await rpc('initialize', { clientInfo: { name: 'handmux-root-probe', version: '1' }, capabilities: { experimentalApi: true } });
+    const initialized = await rpc('initialize', { clientInfo: { name: 'handmux-root-probe', version: '1' }, capabilities: { experimentalApi: true } });
     ws.send(JSON.stringify({ method: 'initialized', params: {} }));
+    return await inspect(rpc, initialized);
+  } finally { ws.terminate(); }
+}
+
+export async function inspectSharedCodexEmptyRoot(socketPath: string, id: string, sessionsRoot: string): Promise<CodexEmptyRoot | null> {
+  try {
+    return await withSharedCodex(socketPath, (rpc, initialized) => inspectEmptyCodexRoot({
+      rpc, sessionId: id, sessionsRoot, userAgent: String(initialized.userAgent ?? ''),
+    }));
+  } catch { return null; }
+}
+
+export async function probeSharedCodexRoot(socketPath: string, id: string): Promise<'loaded' | 'absent'> {
+  if (!isSessionUuid(id)) throw new Error('Invalid Codex root identity');
+  return await withSharedCodex(socketPath, async (rpc) => {
     let cursor: string | null = null;
     const seen = new Set<string>();
     for (let page = 0; page < 100; page += 1) {
@@ -75,7 +93,7 @@ export async function probeSharedCodexRoot(socketPath: string, id: string): Prom
       cursor = result.nextCursor; seen.add(cursor);
     }
     throw new Error('Shared Codex root lookup was incomplete');
-  } finally { ws.terminate(); }
+  });
 }
 
 export interface CodexPaneRelayOptions { socketPath: string; upstreamPath: string; threadId: string }
