@@ -1,10 +1,10 @@
 import {stat} from 'node:fs/promises';
 import {AgentLaunchNotCreatedError} from './cliLaunch.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
+import { parseTmuxRows, tmuxFormat } from '../tmux/format.js';
 import type { ProjectAgentCarrier, CarrierObservation } from '../projectTask/agentLaunch.js';
 import type { ProjectAgentLaunchIntent } from '../projectTask/agentLaunchStore.js';
 import type { PreparedAgentLaunch } from './cliLaunch.js';
-const SEP='\t';
 export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):ProjectAgentCarrier {
  async function read(intent:ProjectAgentLaunchIntent):Promise<CarrierObservation>{
   try {
@@ -12,7 +12,7 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):Proje
    const epoch=(await run(['display-message','-p','#{pid}:#{start_time}'])).trim();
    if(!/^\d+:\d+$/.test(epoch))return {kind:'unknown'};
    if(intent.target && intent.target.epoch!==epoch)return {kind:'mismatch'};
-   const sessions=(await run(['list-sessions','-F','#{session_id}\t#{session_name}'])).trim().split('\n').map(line=>line.split(SEP));
+   const sessions=parseTmuxRows(await run(['list-sessions','-F',tmuxFormat(['session_id','session_name'])]),2,'owned session');
    const rows=sessions.filter(row=>row[1]===intent.sessionName);
    if(!rows.length)return {kind:'missing'};
    if(rows.length!==1 || !/^\$\d+$/.test(rows[0]![0]!))return {kind:'mismatch'};
@@ -21,7 +21,7 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):Proje
     const env=(await run(['show-environment','-t',sessionId,key!])).trim();
     if(env!==`${key}=${value}`)return {kind:'mismatch'};
    }
-   const panes=(await run(['list-panes','-s','-t',sessionId,'-F','#{window_id}\t#{pane_id}\t#{pane_dead}\t#{pane_pid}'])).trim().split('\n').map(line=>line.split(SEP));
+   const panes=parseTmuxRows(await run(['list-panes','-s','-t',sessionId,'-F',tmuxFormat(['window_id','pane_id','pane_dead','pane_pid'])]),4,'owned pane');
    if(panes.length!==1)return {kind:'mismatch'};
    const [windowId,paneId,dead,pid]=panes[0]!;
    if(!windowId || !/^@\d+$/.test(windowId) || !paneId || !/^%\d+$/.test(paneId) || !pid || !/^\d+$/.test(pid))return {kind:'unknown'};

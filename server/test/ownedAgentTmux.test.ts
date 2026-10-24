@@ -5,9 +5,9 @@ import type {ProjectAgentLaunchIntent} from '../src/projectTask/agentLaunchStore
 const intent:ProjectAgentLaunchIntent={roleId:'role',operationId:'operation',ownerToken:'secret',requestId:'request',agentId:'any',roleVersion:1,cwd:'/tmp',instructions:'untrusted "\n\u0000',sessionName:'carrier',phase:'dispatched'};
 function fake(){let token='secret',epoch='12:100',pid='20';const run=vi.fn(async(args:string[])=>{
  if(args[0]==='display-message')return epoch;
- if(args[0]==='list-sessions')return '$1\tcarrier\n';
+ if(args[0]==='list-sessions')return '\\$1|carrier\n';
  if(args[0]==='show-environment'){const key=args[3]!;return `${key}=${key.endsWith('OWNER')?token:key.endsWith('ROLE')?'role':'operation'}\n`}
- if(args[0]==='list-panes')return `@1\t%1\t0\t${pid}\n`;return '';
+ if(args[0]==='list-panes')return `@1|\\%1|0|${pid}\n`;return '';
 });return {run,setToken:(v:string)=>token=v,setEpoch:(v:string)=>epoch=v,setPid:(v:string)=>pid=v,carrier:createOwnedAgentTmux(run)}}
 it('atomically tags creation and uses direct structured argv without send-keys or shell text',async()=>{
  const f=fake();const args=['/fixed/runner.js','encoded-payload'];const observed=await f.carrier.create(intent,{executable:'/node',args});
