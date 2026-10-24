@@ -1,6 +1,8 @@
 import type {Project,ProjectAgentRole} from './projectTask/contracts.js';
 import {getProject, getProjectAgent} from './projectTask/api.js';
 import {useProjectAgentRuntime} from './projectTask/useProjectAgentRuntime.js';
+import {useProjectAgents} from './projectTask/useProjectAgents.js';
+import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
@@ -67,7 +69,6 @@ import type { TerminalHandle } from './components/Terminal.jsx';
 import type { TerminalOutputLink } from './terminalXterm.js';
 import BottomDock from './components/BottomDock.jsx';
 import type { BottomDockHandle } from './components/BottomDock.jsx';
-import LensSwitch from './components/LensSwitch.jsx';
 import type { WorkspaceLens } from './components/LensSwitch.jsx';
 import AgentConversationView from './components/AgentConversationView.jsx';
 import LensBoot from './components/LensBoot.jsx';
@@ -345,6 +346,29 @@ export default function App() {
   // starting Agent runtime. Keep the root choice persistent so returning users land where they left off.
   const projectTaskBeta = true;
   const projectAgent = useProjectAgentRuntime();
+  const projectRoles = useProjectAgents(projectAgent.selection ? [projectAgent.selection.projectId] : [], !needToken && !drawerOpen);
+  const projectRoleState = projectAgent.selection ? projectRoles.states[projectAgent.selection.projectId] : undefined;
+  const projectTabRoles = useMemo(() => {
+    const roles = new Map((projectRoleState?.roles ?? []).map(role => [role.id, role]));
+    const selected = projectAgent.role;
+    if (selected && selected.projectId === projectAgent.selection?.projectId && selected.id === projectAgent.selection?.roleId
+      && selected.version >= (roles.get(selected.id)?.version ?? 0)) roles.set(selected.id, selected);
+    return [...roles.values()];
+  }, [projectRoleState?.roles, projectAgent.role, projectAgent.selection]);
+  const projectWindows = projectTabRoles.map(role => ({id: role.id, name: role.name, panes: 0}));
+  if (projectAgent.selection && !projectWindows.some(tab => tab.id === projectAgent.selection?.roleId)) {
+    projectWindows.push({id: projectAgent.selection.roleId, name: t('common.loading'), panes: 0});
+  }
+  const [projectRoleMenu, setProjectRoleMenu] = useState<ProjectAgentRole | null>(null);
+  const [projectRoleSheet, setProjectRoleSheet] = useState<{project: Project; role: ProjectAgentRole | null} | null>(null);
+  useBackButton(!!projectRoleMenu, () => setProjectRoleMenu(null));
+  useEffect(() => {
+    setProjectRoleMenu(null); setProjectRoleSheet(null);
+  }, [projectAgent.selection?.projectId, projectAgent.selection?.roleId]);
+  const recordProjectRole = (role: ProjectAgentRole): void => {
+    projectRoles.record(role);
+    if (projectAgent.selection?.projectId === role.projectId && projectAgent.selection.roleId === role.id) void projectAgent.refresh();
+  };
   const projectSelectionRef = useRef(projectAgent.selection);
   projectSelectionRef.current = projectAgent.selection;
   const [rootView, setRootViewState] = useState<RootView>(getRootView);
@@ -969,7 +993,13 @@ export default function App() {
     const retry = () => { if(!cancelled) timer=setTimeout(()=>setRoleOpenRetry(value=>value+1),2000); };
     void openSession({id:roleTarget.sessionId,name:roleTarget.sessionName},
       {window:roleTarget.windowId,pane:roleTarget.paneId}, {privateTarget: true, isCancelled: () => cancelled || !projectSelectionRef.current})
-      .then(opened => { if(opened && !cancelled) {roleOpenedRef.current=key;setLensSelection({paneId:roleTarget.paneId,value:'chat'});localStorage.setItem('tw_lens_'+roleTarget.paneId,'chat');} else retry(); })
+      .then(opened => { if(opened && !cancelled) {
+        roleOpenedRef.current=key;
+        const saved = localStorage.getItem('tw_lens_' + roleTarget.paneId);
+        const value = saved === 'terminal' ? 'terminal' : 'chat';
+        setLensSelection({paneId:roleTarget.paneId,value});
+        if (saved !== 'terminal' && saved !== 'chat') localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
+      } else retry(); })
       .catch(error => { if(!handledAuth(error)) retry(); });
     return () => { cancelled = true; clearTimeout(timer); };
   }, [roleSelectionKey, projectAgent.runtime?.operationId, roleTarget?.sessionId, roleTarget?.sessionName, roleTarget?.windowId, roleTarget?.paneId, roleOpenRetry, openSession]);
@@ -1610,9 +1640,10 @@ export default function App() {
       setCurrent(null);
     } else void projectAgent.refresh();
     projectAgent.select(project,role);
+    void projectRoles.refresh(project.id);
     setBooting(false);setRootViewState('session');setRootView('session');setDrawerOpen(false);
     history.replaceState(history.state,'','#');
-  },[projectAgent.select,projectAgent.refresh]);
+  },[projectAgent.select,projectAgent.refresh,projectRoles.refresh]);
   const openProjectAgentTarget = useCallback(async (target:{projectId:string;roleId:string;terminalNotificationId?:string}) => {
     const epoch=++sessionSelectionRef.current;
     try {
@@ -3380,9 +3411,10 @@ export default function App() {
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
         style={inset ? { transform: `translateY(-${inset}px)` } : undefined}>
-      {rootView === 'session' && projectAgent.selection && <header className="topbar project-agent-topbar">
+      {rootView === 'session' && projectAgent.selection && <header className="topbar">
         <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer} aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
-        <button type="button" className="session-name project-agent-title" onClick={openDrawer}><span>{projectAgent.role?.name || t('common.loading')}</span><small>{projectAgent.project?.name}</small></button>
+        <button type="button" className="session-name" onClick={openDrawer}
+          aria-expanded={drawerOpen} aria-controls="session-drawer">{projectAgent.project?.name || t('common.loading')}</button>
         {inboxControl}
       </header>}
       {rootView === 'session' && !projectAgent.selection && <header className="topbar">
@@ -3494,6 +3526,7 @@ export default function App() {
         revealRevision={drawerRevealRevision}
         boundRevealRevision={drawerBoundRevealRevision}
         onSelectProjectAgent={enterProjectAgent}
+        onProjectAgentSaved={recordProjectRole}
         onSelectSession={(selection) => {
           projectAgent.clear();
           chooseRootView('session');
@@ -3596,6 +3629,15 @@ export default function App() {
         onClose={() => setTakeoverTarget(null)}
         inset={inset}
       />
+      {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
+        project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
+        onSaved={role => { recordProjectRole(role); setProjectRoleSheet(null); }} />}
+      <ActionSheet open={!!projectRoleMenu} title={projectRoleMenu?.name || ''} onClose={() => setProjectRoleMenu(null)}
+        actions={projectRoleMenu ? [{key:'edit-agent', icon:<PencilIcon />, label:t('project.agent.edit'),
+          disabled: !projectAgent.project, onClick:() => {
+            if (projectAgent.project) setProjectRoleSheet({project:projectAgent.project,role:projectRoleMenu});
+            setProjectRoleMenu(null);
+          }}] : []} />
       <ActionSheet
         open={!!manageWindow}
         title={t('app.manageWindow')}
@@ -3803,6 +3845,37 @@ export default function App() {
         onClose={() => setBasePrompt(null)}
         inset={inset}
       />
+      {rootView === 'session' && projectAgent.selection && <>
+        <WindowBar windows={projectWindows}
+          windowAgents={Object.fromEntries(projectTabRoles.map(role => [role.id, role.agentId]))}
+          currentWindowId={projectAgent.selection.roleId} panes={[]} currentPaneId={roleTarget?.paneId ?? ''}
+          onSelectWindow={tab => {
+            const role = projectTabRoles.find(row => row.id === tab.id);
+            if (projectAgent.project && role) enterProjectAgent(projectAgent.project, role);
+          }}
+          onSelectPane={selectPane}
+          onNewWindow={() => {
+            if (!projectAgent.project) return;
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+            setProjectRoleSheet({project:projectAgent.project,role:null});
+          }}
+          newWindowLabel={t('project.agent.add')} newWindowDisabled={!projectAgent.project}
+          onManageWindow={tab => {
+            const role = projectTabRoles.find(row => row.id === tab.id);
+            if (role) {
+              if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+              setProjectRoleMenu(role);
+            }
+          }}
+          lens={lens} chatLensEnabled={!!roleTarget && current?.paneId === roleTarget.paneId && (projectAgentConnecting || chatLensAvailable || chatLens)}
+          onLensChange={value => {
+            if (!roleTarget || current?.paneId !== roleTarget.paneId) return;
+            setLens(value); localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
+          }} />
+        {projectRoleState?.error && <div className="workspace-load-error" role="alert">
+          <span>{projectRoleState.error}</span><button type="button" onClick={() => void projectRoles.refresh(projectAgent.selection!.projectId)}>{t('common.retry')}</button>
+        </div>}
+      </>}
       {rootView === 'project' ? (
         <ProjectRoot drawerOpen={drawerOpen} inbox={projectInboxControl} inset={inset}
           onOpenDrawer={openDrawer} onCloseDrawer={() => setDrawerOpen(false)}
@@ -3820,7 +3893,7 @@ export default function App() {
       ) : current ? (
         <>
           {projectAgent.selection && projectAgent.error && <div className="workspace-load-error" role="alert"><span>{projectAgent.error}</span><button type="button" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button></div>}
-          {projectAgent.selection ? <div className="project-agent-lens"><LensSwitch value={lens} onChange={value => {setLens(value);localStorage.setItem('tw_lens_' + current.paneId,value);}} /></div> : <WindowBar
+          {!projectAgent.selection && <WindowBar
             windows={current.windows}
             windowAgents={windowAgents}
             paneAgents={paneAgents}

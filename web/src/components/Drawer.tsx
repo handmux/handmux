@@ -149,6 +149,7 @@ interface DrawerProps {
   bound: string[];
   onSelectSession: (selection: DrawerSelection) => void;
   onSelectProjectAgent?: (project: Project, role: ProjectAgentRole) => void;
+  onProjectAgentSaved?: (role: ProjectAgentRole) => void;
   onUnbind: (name: string) => void;
   onBind: () => void;
   onClose: () => void;
@@ -201,6 +202,7 @@ export default function Drawer({
   onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
+  onProjectAgentSaved,
 }: DrawerProps) {
   const [boundProjectIds, setBoundProjectIds] = useState<string[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
@@ -1141,7 +1143,7 @@ export default function Drawer({
       </div>
       {agentTarget && agentProject && <ProjectAgentSheet key={`${agentProject.id}:${agentTarget.role?.id ?? 'new'}`} project={agentProject} role={agentTarget.role}
         onClose={() => setAgentTarget(null)} onSaved={role => {
-          projectAgents.record(role); setExpandedProjects(rows => ({...rows, [role.projectId]: true}));
+          projectAgents.record(role); onProjectAgentSaved?.(role); setExpandedProjects(rows => ({...rows, [role.projectId]: true}));
           setRevealedProject(role.projectId); setAgentTarget(null);
         }}/>}
       <AddProjectSheet open={addingProject} projects={projects} boundIds={boundProjectIds} loading={catalogLoading} catalogError={projectError} onRetry={() => setProjectRetry(value => value + 1)} onBind={bindProject} onSubmit={addProject} onClose={() => { if (!creatingProjectRef.current) setAddingProject(false); }} />

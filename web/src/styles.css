@@ -5094,9 +5094,4 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-tool-questions p { margin: 8px 0; white-space: pre-wrap; }
 .chat-tool-questions ul { margin: 0; padding-left: 20px; }
 
-.project-agent-topbar { height: 52px; min-height: 52px; flex-shrink: 0; }
-.project-agent-title { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; text-align: left; }
-.project-agent-title small { font-size: 11px; font-weight: normal; opacity: .6; }
-.project-agent-title span, .project-agent-title small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-agent-lens { display: flex; justify-content: flex-end; padding: 4px 12px; flex-shrink: 0; }
 .project-agent-empty { gap: 12px; padding: 24px; }

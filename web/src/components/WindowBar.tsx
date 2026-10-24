@@ -48,6 +48,8 @@ export interface WindowBarProps {
   onSelectWindow: (window: WorkspaceWindow) => void;
   onSelectPane: (paneId: string) => void;
   onNewWindow: () => void;
+  newWindowLabel?: string;
+  newWindowDisabled?: boolean;
   onManageWindow: (window: WorkspaceWindow) => void;
   onManagePane?: (paneId: string) => void;
   onBeforePaneMapOpen?: (windowId: string) => void | Promise<void>;
@@ -382,6 +384,7 @@ export default function WindowBar({
   windows, windowAgents = {}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
   onManagePane, onBeforePaneMapOpen, paneSheetOpen = false, openMapFor = null, onMapOpened, onPaneMapOpenChange, trackWindowId,
   lens = 'terminal', onLensChange = () => {}, chatLensEnabled = false,
+  newWindowLabel = t('windowbar.newWindow'), newWindowDisabled = false,
 }: WindowBarProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [closeMapRequest, setCloseMapRequest] = useState(0);
@@ -452,7 +455,7 @@ export default function WindowBar({
             />
           );
         })}
-        <button className="win-tab win-new" onClick={onNewWindow} aria-label={t('windowbar.newWindow')} title={t('windowbar.newWindow')}>＋</button>
+        <button className="win-tab win-new" onClick={onNewWindow} disabled={newWindowDisabled} aria-label={newWindowLabel} title={newWindowLabel}>＋</button>
       </div>
       {/* The 对话 lens is experimental (Settings opt-in): no switch until it's enabled. */}
       {chatLensEnabled && <LensSwitch value={lens} onChange={onLensChange} />}
