@@ -10,6 +10,7 @@ import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from '
 export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean} | {kind: 'missing'} | {kind: 'unknown'} | {kind: 'mismatch'};
 export interface ProjectAgentCarrier {
  read(intent: ProjectAgentLaunchIntent): Promise<CarrierObservation>;
+ destroy(intent: ProjectAgentLaunchIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
  create(intent: ProjectAgentLaunchIntent, launch: PreparedAgentLaunch, beforeCreate?: () => Promise<void>): Promise<CarrierObservation>;
 }
 export interface ProjectAgentRuntimeState {
@@ -99,6 +100,41 @@ export function createProjectAgentLaunchService(options: {
    }
    const supported=!!options.launchFor(role.agentId);
    return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
+  },
+  async remove(projectId:string,roleId:string,input:Record<string,unknown>):Promise<void>{
+   const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
+   return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
+    const check=async()=>{
+     assertRequestAuthority();const {role}=await config(projectId,roleId);assertRequestAuthority();
+     if(role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before deleting');
+    };
+    await check();assertRequestAuthority();
+    const intent=store().get(roleId);
+    if(intent){
+     const checkRun=()=>{
+      const paneId=intent.target?.paneId;if(!paneId)return;
+      const lease=options.currentRun(paneId);
+      if(lease && (lease.signal.aborted || lease.ref.agentId!==intent.agentId || !lease.process
+       || (intent.process && (lease.process.pid!==intent.process.pid || lease.process.startedAt!==intent.process.startedAt || lease.process.tty!==intent.process.tty))))
+       throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent process identity changed; refresh before deleting');
+     };
+     let observed=await options.carrier.read(intent);assertRequestAuthority();
+     if(observed.kind==='owned'){
+      intent.target=observed.target;checkRun();
+      // Freeze even a recovered create response before any destruction. Preserve it on unknown stop.
+      const pinned={...intent,target:observed.target};
+      store().put(pinned,intent.operationId);
+      observed=await options.carrier.destroy(pinned,async()=>{await check();assertRequestAuthority();checkRun();});assertRequestAuthority();
+     }
+     if(observed.kind==='mismatch')throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent terminal identity changed; refresh its status before deleting');
+     if(observed.kind!=='missing' || (!intent.target && intent.phase==='dispatched')){
+      // A never-observed dispatched create can still be in flight outside this server after a crash.
+      throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Agent stop could not be confirmed; configuration is kept. Retry reading its status');
+     }
+    }
+    await check();assertRequestAuthority();
+    await options.runtime.requireStore().deleteProjectAgent(projectId,roleId,expectedVersion);
+   }));
   },
   async start(projectId:string,roleId:string,input:Record<string,unknown>):Promise<ProjectAgentRuntimeState>{
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');

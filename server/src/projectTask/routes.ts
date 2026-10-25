@@ -119,6 +119,15 @@ export function projectTaskRoutes({ runtime, agentLaunch }: { runtime: ProjectTa
     try { res.json(await runtime.requireStore().getProjectAgent(req.params.projectId, req.params.id)); }
     catch (error) { forward(error, next); }
   });
+  router.delete('/projects/:projectId/agents/:id', async (req, res, next) => {
+    try {
+      const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
+      onlyFields(body, ['expectedVersion'], 'PROJECT_AGENT_VALIDATION');
+      if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable; retry after restarting handmux');
+      await agentLaunch.remove(req.params.projectId, req.params.id, body);
+      res.json({deleted: true});
+    } catch (error) { forward(error, next); }
+  });
   router.patch('/projects/:projectId/agents/:id', async (req, res, next) => {
     try {
       const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');

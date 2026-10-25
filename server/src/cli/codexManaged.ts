@@ -36,6 +36,7 @@ interface WaitForSocketOptions {
 
 interface RunManagedCodexOptions {
   appServerArgs?: readonly string[];
+  signal?: AbortSignal;
   home?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -109,6 +110,7 @@ function finish(child: ManagedChild): Promise<{ code: number | null; signal: Nod
 // so thread identity, messages, approvals, settings, interrupts and inbox state share one runtime.
 export async function runManagedCodexProcess(args: readonly string[] = [], {
   appServerArgs = [],
+  signal,
   home = os.homedir(),
   cwd = process.cwd(),
   env = process.env,
@@ -122,12 +124,14 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
     return probeSharedCodexRoot(socket, id);
   },
 }: RunManagedCodexOptions = {}): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  signal?.throwIfAborted();
   const pane = env.TMUX_PANE;
   const socketPath = codexAppSocketPath(pane, home);
   const resumeIndex = args.indexOf('resume');
   const resumeId = resumeIndex >= 0 ? args[resumeIndex + 1] : undefined;
   const daemonSocket = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'app-server-control', 'app-server-control.sock');
   const shared = isSessionUuid(resumeId) && await sharedRoot(daemonSocket, resumeId! as string) === 'loaded';
+  signal?.throwIfAborted();
   mkdir(path.dirname(socketPath));
   unlink(socketPath);
 
@@ -140,18 +144,38 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
     stdio: ['ignore', 'ignore', 'ignore'],
   });
   let tui: ManagedChild | null = null;
+  // The optional signal belongs to this invocation, never to a shared upstream daemon.
+  const appExited = signal ? finish(appServer).catch(() => ({code: null, signal: null})) : null;
+  let tuiExited: Promise<{code:number|null;signal:NodeJS.Signals|null}> | null = null;
+  let force: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    if (tui && tui.exitCode == null && tui.signalCode == null) tui.kill('SIGTERM');
+    if (appServer.exitCode == null && appServer.signalCode == null) appServer.kill('SIGTERM');
+    if (signal && !force) force = setTimeout(() => {
+      if (tui && tui.exitCode == null && tui.signalCode == null) tui.kill('SIGKILL');
+      if (appServer.exitCode == null && appServer.signalCode == null) appServer.kill('SIGKILL');
+    }, 1000);
+  };
+  signal?.addEventListener('abort', stop, {once: true});
   try {
+    signal?.throwIfAborted();
     await waitForSocket(socketPath, appServer, waitOptions);
+    signal?.throwIfAborted();
     tui = spawn('codex', [
       '--remote', `unix://${socketPath}`, ...managedCodexArgs(args, cwd),
     ], {
       env: managedEnv,
       stdio: 'inherit',
     });
-    return await finish(tui);
+    tuiExited = finish(tui);
+    return await tuiExited;
   } finally {
-    if (tui && tui.exitCode == null && tui.signalCode == null) tui.kill('SIGTERM');
-    if (appServer.exitCode == null && appServer.signalCode == null) appServer.kill('SIGTERM');
+    signal?.removeEventListener('abort', stop);
+    stop();
+    if (signal && appExited) {
+      try { await Promise.all([appExited, tuiExited?.catch(() => undefined)]); }
+      finally { clearTimeout(force); }
+    }
     unlink(socketPath);
   }
 }

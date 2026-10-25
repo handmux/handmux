@@ -7,7 +7,7 @@ it('preserves configured instructions, encodes control characters, and prepares 
  const read=vi.fn(async()=> 'Baseline');const run=vi.fn(async()=>({code:0,signal:null}));const binding=createCodexCliLaunch();
  const prepared=await binding.prepare(input,new AbortController().signal);
  await runProjectCodex(input.instructions,{cwd:input.cwd,readInstructions:read,run});
- expect(read).toHaveBeenCalledWith(input.cwd,expect.any(AbortSignal));expect(run).toHaveBeenCalledWith([],{cwd:input.cwd,appServerArgs:['-c',`developer_instructions=${tomlInstructionString('Baseline\n\n'+input.instructions)}`]});
+ expect(read).toHaveBeenCalledWith(input.cwd,expect.any(AbortSignal));expect(run).toHaveBeenCalledWith([],{cwd:input.cwd,signal:expect.any(AbortSignal),appServerArgs:['-c',`developer_instructions=${tomlInstructionString('Baseline\n\n'+input.instructions)}`]});
  expect(prepared.executable).toBe(process.execPath);
  expect(prepared.args[0]).toMatch(/codexProjectRunner\.js$/);
  const merged=Buffer.from(prepared.args[1]!,'base64').toString();expect(merged).toBe(input.instructions);

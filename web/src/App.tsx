@@ -1,7 +1,7 @@
 import type {Project,ProjectAgentRole} from './projectTask/contracts.js';
-import {getProject, getProjectAgent} from './projectTask/api.js';
+import {getProject, getProjectAgent, deleteProjectAgent} from './projectTask/api.js';
 import {useProjectAgentRuntime} from './projectTask/useProjectAgentRuntime.js';
-import {useProjectAgents} from './projectTask/useProjectAgents.js';
+import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
@@ -351,19 +351,39 @@ export default function App() {
   const projectTabRoles = useMemo(() => {
     const roles = new Map((projectRoleState?.roles ?? []).map(role => [role.id, role]));
     const selected = projectAgent.role;
-    if (selected && selected.projectId === projectAgent.selection?.projectId && selected.id === projectAgent.selection?.roleId
+    if (selected && !projectAgent.isRemoved(selected.projectId,selected.id) && selected.projectId === projectAgent.selection?.projectId && selected.id === projectAgent.selection?.roleId
       && selected.version >= (roles.get(selected.id)?.version ?? 0)) roles.set(selected.id, selected);
-    return [...roles.values()];
-  }, [projectRoleState?.roles, projectAgent.role, projectAgent.selection]);
+    return orderedProjectAgents(projectAgent.selection?.projectId ?? '', [...roles.values()]);
+  }, [projectRoleState?.roles, projectAgent.role, projectAgent.selection, projectAgent.isRemoved]);
   const projectWindows = projectTabRoles.map(role => ({id: role.id, name: role.name, panes: 0}));
-  if (projectAgent.selection && !projectWindows.some(tab => tab.id === projectAgent.selection?.roleId)) {
+  if (projectAgent.selection?.roleId && !projectAgent.isRemoved(projectAgent.selection.projectId,projectAgent.selection.roleId) && !projectWindows.some(tab => tab.id === projectAgent.selection?.roleId)) {
     projectWindows.push({id: projectAgent.selection.roleId, name: t('common.loading'), panes: 0});
   }
-  const [projectRoleMenu, setProjectRoleMenu] = useState<ProjectAgentRole | null>(null);
+  const [projectRoleMenu, setProjectRoleMenu] = useState<{project:Project;role:ProjectAgentRole;roles:ProjectAgentRole[]} | null>(null);
+  const projectDeleteBusyRef = useRef(false);
+  const [projectDeleteBusy,setProjectDeleteBusy] = useState(false);
+  const [projectDeleteError,setProjectDeleteError] = useState<{projectId:string;roleId:string;message:string}|null>(null);
+  const projectMenuRoles = projectRoleMenu ? orderedProjectAgents(projectRoleMenu.project.id,projectRoleMenu.roles) : [];
+  const openProjectRoleMenu = (project:Project,role:ProjectAgentRole,roles:ProjectAgentRole[]):void => {
+    if(projectDeleteBusyRef.current)return;
+    if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
+    setProjectDeleteError(null);setProjectRoleMenu({project,role,roles});
+  };
   const [projectRoleSheet, setProjectRoleSheet] = useState<{project: Project; role: ProjectAgentRole | null} | null>(null);
-  useBackButton(!!projectRoleMenu, () => setProjectRoleMenu(null));
+  const restoringProjectRoleHistory=useRef(false);
+  useBackButton(!!projectRoleMenu, () => {
+    if(restoringProjectRoleHistory.current){restoringProjectRoleHistory.current=false;return;}
+    if(projectDeleteBusyRef.current){restoringProjectRoleHistory.current=true;window.history.forward();return;}
+    setProjectRoleMenu(null);setProjectDeleteError(null);
+  });
+  const moveProjectRole=(direction:'left'|'right'):void=>{
+    if(!projectRoleMenu || projectDeleteBusyRef.current)return;
+    const {project,role}=projectRoleMenu;
+    setProjectDeleteError(projectRoles.move(project.id,projectMenuRoles,role.id,direction)?null:{projectId:project.id,roleId:role.id,message:t('project.agent.orderFailed')});
+  };
   useEffect(() => {
-    setProjectRoleMenu(null); setProjectRoleSheet(null);
+    if(!projectDeleteBusyRef.current)setProjectRoleMenu(null);
+    setProjectRoleSheet(null);
   }, [projectAgent.selection?.projectId, projectAgent.selection?.roleId]);
   const recordProjectRole = (role: ProjectAgentRole): void => {
     projectRoles.record(role);
@@ -978,10 +998,13 @@ export default function App() {
   }, []);
 
   const roleTarget = projectAgent.runtime?.target;
-  const roleSelectionKey = projectAgent.selection ? `${projectAgent.selection.projectId}:${projectAgent.selection.roleId}` : null;
+  const roleSelectionKey = projectAgent.selection?.roleId ? `${projectAgent.selection.projectId}:${projectAgent.selection.roleId}` : null;
   const roleOpenedRef = useRef<string | null>(null);
   const [roleOpenRetry, setRoleOpenRetry] = useState(0);
-  useEffect(()=>{roleOpenedRef.current=null},[roleSelectionKey]);
+  useEffect(()=>{
+    roleOpenedRef.current=null;
+    if(projectAgent.selection){++windowSwitchRef.current;setCurrent(null);}
+  },[projectAgent.selection?.projectId,projectAgent.selection?.roleId]);
   useEffect(() => {
     if (!roleSelectionKey) { roleOpenedRef.current = null; return; }
     setRootViewState('session'); setRootView('session'); setBooting(false);
@@ -1633,6 +1656,7 @@ export default function App() {
   }, [handledAuth]);
 
   const enterProjectAgent = useCallback((project:Project,role:ProjectAgentRole) => {
+    if(projectAgent.isRemoved(project.id,role.id))return;
     ++sessionSelectionRef.current;
     if(projectSelectionRef.current?.projectId!==project.id || projectSelectionRef.current.roleId!==role.id){
       ++windowSwitchRef.current;
@@ -1643,17 +1667,50 @@ export default function App() {
     void projectRoles.refresh(project.id);
     setBooting(false);setRootViewState('session');setRootView('session');setDrawerOpen(false);
     history.replaceState(history.state,'','#');
-  },[projectAgent.select,projectAgent.refresh,projectRoles.refresh]);
+  },[projectAgent.select,projectAgent.refresh,projectAgent.isRemoved,projectRoles.refresh]);
+  const deleteManagedProjectRole = async ():Promise<void> => {
+    const target=projectRoleMenu;if(!target || projectDeleteBusyRef.current)return;
+    projectDeleteBusyRef.current=true;setProjectDeleteBusy(true);setProjectDeleteError(null);
+    const release=projectAgent.hold(target.project.id,target.role.id);
+    try {
+      try {await deleteProjectAgent(target.project.id,target.role.id,target.role.version);}
+      catch(error){if(!(error instanceof ApiError && error.code==='PROJECT_AGENT_NOT_FOUND'))throw error;}
+      const remaining=orderedProjectAgents(target.project.id,target.roles.filter(role=>role.id!==target.role.id && !projectAgent.isRemoved(target.project.id,role.id)));
+      if(projectSelectionRef.current?.projectId===target.project.id && projectSelectionRef.current.roleId===target.role.id){
+        const index=orderedProjectAgents(target.project.id,target.roles).findIndex(role=>role.id===target.role.id);
+        const next=remaining[Math.min(Math.max(index,0),remaining.length-1)];
+        if(next)enterProjectAgent(target.project,next);
+        else {
+          ++sessionSelectionRef.current;++windowSwitchRef.current;
+          projectSelectionRef.current={projectId:target.project.id,roleId:null};
+          setCurrent(null);projectAgent.selectProject(target.project);
+          history.replaceState(history.state,'','#');
+        }
+      }
+      projectRoles.remove(target.project.id,target.role.id);
+      void projectRoles.refresh(target.project.id);
+      setProjectRoleMenu(current=>current?.role.id===target.role.id && current.project.id===target.project.id?null:current);
+    }catch(error){
+      if(!handledAuth(error)){
+        setProjectDeleteError({projectId:target.project.id,roleId:target.role.id,message:t(error instanceof ApiError && error.code==='VERSION_CONFLICT'?'project.agent.deleteConflict':error instanceof ApiError && error.code==='PROJECT_AGENT_IDENTITY_MISMATCH'?'project.agent.deleteIdentity':'project.agent.deleteUnconfirmed')});
+        void getProjectAgent(target.project.id,target.role.id).then(role=>{
+          projectRoles.record(role);
+          setProjectRoleMenu(current=>current?.role.id===target.role.id && current.project.id===target.project.id?{...current,role,roles:current.roles.map(row=>row.id===role.id?role:row)}:current);
+        }).catch(()=>{/* retain retryable target */});
+      }
+    }finally{release();projectDeleteBusyRef.current=false;setProjectDeleteBusy(false);}
+  };
   const openProjectAgentTarget = useCallback(async (target:{projectId:string;roleId:string;terminalNotificationId?:string}) => {
+    if(projectAgent.isRemoved(target.projectId,target.roleId))return false;
     const epoch=++sessionSelectionRef.current;
     try {
       const [project,role]=await Promise.all([getProject(target.projectId),getProjectAgent(target.projectId,target.roleId)]);
-      if(epoch!==sessionSelectionRef.current)return false;
+      if(epoch!==sessionSelectionRef.current || projectAgent.isRemoved(target.projectId,target.roleId))return false;
       enterProjectAgent(project,role);
       if(target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);
       return true;
     }catch(error){handledAuth(error);return false;}
-  },[enterProjectAgent,markCanonicalTerminalRead,handledAuth]);
+  },[enterProjectAgent,markCanonicalTerminalRead,handledAuth,projectAgent.isRemoved]);
 
   // Tap an inbox row → mark it seen and deep-link to that pane (cross-session safe). Mirrors the
   // notification-tap resolver: resolve the live session by name, then openSession with the target.
@@ -3527,6 +3584,7 @@ export default function App() {
         boundRevealRevision={drawerBoundRevealRevision}
         onSelectProjectAgent={enterProjectAgent}
         onProjectAgentSaved={recordProjectRole}
+        onManageProjectAgent={openProjectRoleMenu}
         onSelectSession={(selection) => {
           projectAgent.clear();
           chooseRootView('session');
@@ -3632,12 +3690,22 @@ export default function App() {
       {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
         project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
         onSaved={role => { recordProjectRole(role); setProjectRoleSheet(null); }} />}
-      <ActionSheet open={!!projectRoleMenu} title={projectRoleMenu?.name || ''} onClose={() => setProjectRoleMenu(null)}
-        actions={projectRoleMenu ? [{key:'edit-agent', icon:<PencilIcon />, label:t('project.agent.edit'),
-          disabled: !projectAgent.project, onClick:() => {
-            if (projectAgent.project) setProjectRoleSheet({project:projectAgent.project,role:projectRoleMenu});
-            setProjectRoleMenu(null);
-          }}] : []} />
+      <ActionSheet key={projectRoleMenu ? `${projectRoleMenu.project.id}:${projectRoleMenu.role.id}` : 'no-project-role'}
+        open={!!projectRoleMenu} title={projectRoleMenu?.role.name || ''} onClose={() => {if(!projectDeleteBusyRef.current){setProjectRoleMenu(null);setProjectDeleteError(null);}}}
+        actions={projectRoleMenu ? [
+          ...(projectMenuRoles.length>1 ? [[
+            {key:'move-left',icon:<ArrowUpIcon />,label:t('app.moveLeft'),disabled:projectDeleteBusy || !moveTarget(projectMenuRoles,projectRoleMenu.role.id,'left'),
+              onClick:()=>moveProjectRole('left')},
+            {key:'move-right',icon:<span className="drawer-order-icon-down"><ArrowUpIcon /></span>,label:t('app.moveRight'),disabled:projectDeleteBusy || !moveTarget(projectMenuRoles,projectRoleMenu.role.id,'right'),
+              onClick:()=>moveProjectRole('right')},
+          ]] : []),
+          {key:'edit-agent',icon:<PencilIcon />,label:t('project.agent.edit'),disabled:projectDeleteBusy,
+            onClick:()=>{setProjectRoleSheet({project:projectRoleMenu.project,role:projectRoleMenu.role});setProjectRoleMenu(null);}},
+          {key:'delete-agent',icon:<XIcon />,label:t(projectDeleteBusy?'project.agent.deleting':'project.agent.delete'),danger:true,confirm:true,
+            confirmLabel:t('project.agent.deleteConfirm'),disabled:projectDeleteBusy,onClick:deleteManagedProjectRole},
+        ] : []}>
+        {projectDeleteError && projectDeleteError.projectId===projectRoleMenu?.project.id && projectDeleteError.roleId===projectRoleMenu.role.id && <p className="sheet-error" role="alert">{projectDeleteError.message}</p>}
+      </ActionSheet>
       <ActionSheet
         open={!!manageWindow}
         title={t('app.manageWindow')}
@@ -3847,8 +3915,9 @@ export default function App() {
       />
       {rootView === 'session' && projectAgent.selection && <>
         <WindowBar windows={projectWindows}
+          trackWindowId={projectRoleMenu?.project.id===projectAgent.selection.projectId ? projectRoleMenu.role.id : null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role => [role.id, role.agentId]))}
-          currentWindowId={projectAgent.selection.roleId} panes={[]} currentPaneId={roleTarget?.paneId ?? ''}
+          currentWindowId={projectAgent.selection.roleId ?? ''} panes={[]} currentPaneId={roleTarget?.paneId ?? ''}
           onSelectWindow={tab => {
             const role = projectTabRoles.find(row => row.id === tab.id);
             if (projectAgent.project && role) enterProjectAgent(projectAgent.project, role);
@@ -3864,7 +3933,7 @@ export default function App() {
             const role = projectTabRoles.find(row => row.id === tab.id);
             if (role) {
               if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-              setProjectRoleMenu(role);
+              if(projectAgent.project)openProjectRoleMenu(projectAgent.project,role,projectTabRoles);
             }
           }}
           lens={lens} chatLensEnabled={!!roleTarget && current?.paneId === roleTarget.paneId && (projectAgentConnecting || chatLensAvailable || chatLens)}
@@ -3885,10 +3954,10 @@ export default function App() {
           onOpenSettings={openSettings} />
       ) : projectAgent.selection && (!current || !roleTarget || current.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
         <div className="chat-view"><div className="agent-conversation-state project-agent-empty" role="status">
-          <p>{projectAgent.error || (projectAgent.loading ? t('common.loading') : projectAgent.starting || projectAgent.runtime?.status === 'starting' ? t('project.agent.starting') : projectAgent.runtime?.error === 'launch-unsupported' ? t('project.agent.unsupported') : projectAgent.runtime?.status === 'unavailable' || projectAgent.runtime?.error === 'identity-mismatch' ? t('project.agent.runtimeUnavailable') : t('project.agent.newConversation'))}</p>
+          <p>{projectAgent.error || (projectAgent.loading ? t('common.loading') : !projectAgent.selection.roleId ? t('project.agent.empty') : projectAgent.starting || projectAgent.runtime?.status === 'starting' ? t('project.agent.starting') : projectAgent.runtime?.error === 'launch-unsupported' ? t('project.agent.unsupported') : projectAgent.runtime?.status === 'unavailable' || projectAgent.runtime?.error === 'identity-mismatch' ? t('project.agent.runtimeUnavailable') : t('project.agent.newConversation'))}</p>
           {projectAgent.runtime?.canStart && <button type="button" className="fontbtn" disabled={projectAgent.starting || projectAgent.loading} onClick={() => void projectAgent.start()}>{t('project.agent.start')}</button>}
           {roleTarget && current?.paneId === roleTarget.paneId && <button type="button" className="fontbtn" onClick={() => setLens('terminal')}>{t('chat.activation.terminal')}</button>}
-          {!projectAgent.starting && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
+          {(projectAgent.selection.roleId || projectAgent.error) && !projectAgent.starting && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
         </div></div>
       ) : current ? (
         <>

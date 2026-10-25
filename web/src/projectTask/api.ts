@@ -129,3 +129,5 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
 }
 export const getProjectAgentRuntime=async(projectId:string,roleId:string)=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`));
 export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
+
+export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number):Promise<void>=>{await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{...json('DELETE',{expectedVersion}),timeoutMs:15000});};

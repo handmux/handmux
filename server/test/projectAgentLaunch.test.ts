@@ -8,7 +8,7 @@ async function fixture() {
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex',responsibilities:'Keep "quotes"\n职责'});
  let observed:any={kind:'missing'};
- const carrier={read:vi.fn(async()=>observed),create:vi.fn(async(intent:any)=>{observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
+ const carrier={destroy:vi.fn(async()=>({kind:'unknown' as const})),read:vi.fn(async()=>observed),create:vi.fn(async(intent:any)=>{observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
  const prepare=vi.fn(async()=>({executable:'/fixed/runner',args:['arg']}));
  const deps={runtime,carrier,lock:{withLock:async(_owner:any,fn:any)=>fn()},launchFor:()=>({apiVersion:1 as const,prepare}),currentRun:()=>null};
  return {runtime,project,role,carrier,prepare,deps,setObserved:(value:any)=>{observed=value},service:createProjectAgentLaunchService(deps)};

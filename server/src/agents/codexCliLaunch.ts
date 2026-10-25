@@ -65,5 +65,5 @@ export async function runProjectCodex(instructions:string,{
 }:{readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal}={}) {
  const baseline=await readInstructions(cwd,signal);signal.throwIfAborted();
  const combined=baseline ? `${baseline}\n\n${instructions}` : instructions;
- return run([],{cwd,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
+ return run([],{cwd,signal,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
 }

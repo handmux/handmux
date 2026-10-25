@@ -189,7 +189,7 @@ it('authenticates launch/read, rejects browser commands and returns only navigat
   const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex'});
   let observed:any={kind:'missing'};let creates=0;
   const service=createProjectAgentLaunchService({runtime,lock:{withLock:async(_o,fn)=>fn()},launchFor:()=>({apiVersion:1,prepare:async()=>({executable:'/fixed',args:[]})}),currentRun:()=>null,
-   carrier:{read:async()=>observed,create:async intent=>{creates++;return observed={kind:'owned' as const,target:{epoch:'secret-epoch',runnerPid:777,sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}}}}});
+   carrier:{destroy:async()=>({kind:'unknown' as const}),read:async()=>observed,create:async intent=>{creates++;return observed={kind:'owned' as const,target:{epoch:'secret-epoch',runnerPid:777,sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}}}}});
   const app=express();app.use('/api',createApiRouter({token:'good',projectTask:runtime,projectAgentLaunch:service,
    events:{getStates:async(allowed:string[])=>allowed.includes(observed.target?.sessionName)?{'%1':{kind:'working',agent:'codex',session:observed.target.sessionName,window:'@1',windowName:'private'}}:{}} as never}));
   const url=`/api/projects/${project.id}/agents/${role.id}`;

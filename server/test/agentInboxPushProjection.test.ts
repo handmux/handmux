@@ -105,7 +105,7 @@ it('keeps ordinary terminal push delivery when an old role pane ID is reused in 
   const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'pi'});
   let observed:any={kind:'missing'};
   const launch=createProjectAgentLaunchService({runtime,lock:{withLock:async(_owner,fn)=>fn()},launchFor:()=>({apiVersion:1,prepare:async()=>({executable:'/fixed',args:[]})}),currentRun:()=>null,
-   carrier:{read:async()=>observed,create:async intent=>observed={kind:'owned' as const,target:{epoch:'old',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}}}});
+   carrier:{destroy:async()=>({kind:'unknown' as const}),read:async()=>observed,create:async intent=>observed={kind:'owned' as const,target:{epoch:'old',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}}}});
   const old=await launch.start(project.id,role.id,{expectedVersion:1,requestId:'first'});observed={kind:'mismatch'};
   const h=await setup(pane=>launch.notificationLocation(pane.paneId,pane.sessionName));
   const event={run:h.lease.ref,state:'done' as const,eventId:'done',acceptedAt:1};

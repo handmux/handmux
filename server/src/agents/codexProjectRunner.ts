@@ -7,10 +7,14 @@ const encoded=process.argv[2];
 if(!process.env.TMUX_PANE || !process.env.HANDMUX_PROJECT_OWNER || !encoded || process.argv.length!==3){
  process.exitCode=1;
 }else{
+ const controller=new AbortController();
+ const stop=()=>controller.abort();
+ for(const signal of ['SIGHUP','SIGTERM','SIGINT'] as const)process.on(signal,stop);
  try{
   const instructions=Buffer.from(encoded,'base64').toString('utf8');
   await retainOwnedAgentPane(process.env,runTmux);
-  const result=await runProjectCodex(instructions);
+  const result=await runProjectCodex(instructions,{signal:controller.signal});
   process.exitCode=result.code??1;
- }catch{console.error('Agent could not start. Check the native installation and sign-in, then retry from the project.');process.exitCode=1}
+ }catch{if(!controller.signal.aborted)console.error('Agent could not start. Check the native installation and sign-in, then retry from the project.');process.exitCode=1}
+ finally{for(const signal of ['SIGHUP','SIGTERM','SIGINT'] as const)process.off(signal,stop);}
 }

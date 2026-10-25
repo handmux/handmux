@@ -7,6 +7,7 @@ export interface ProjectAgentStore {
   listProjectAgents(projectId: string): Promise<ProjectAgentRole[]>;
   getProjectAgent(projectId: string, id: string): Promise<ProjectAgentRole>;
   createProjectAgent(projectId: string, input: Record<string, unknown>): Promise<ProjectAgentRole>;
+  deleteProjectAgent(projectId: string, id: string, expectedVersion: number): Promise<void>;
   updateProjectAgent(projectId: string, id: string, input: Record<string, unknown>): Promise<ProjectAgentRole>;
 }
 
@@ -54,6 +55,13 @@ export function createProjectAgentStore(db: DatabaseSync, options: {
       db.prepare(`INSERT INTO project_agent_roles (id, project_id, name, agent_id, responsibilities, version, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 1, ?, ?)`).run(id, projectId, draft.name, draft.agentId, draft.responsibilities, timestamp, timestamp);
       options.notifyWrite(); return get(projectId, id);
+    },
+    async deleteProjectAgent(projectId, id, expectedVersion) {
+      const current = get(projectId, id);
+      if (current.version !== expectedVersion) throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Agent role changed; refresh before deleting');
+      const result = db.prepare('DELETE FROM project_agent_roles WHERE project_id = ? AND id = ? AND version = ?').run(projectId, id, expectedVersion);
+      if (result.changes !== 1) throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Agent role changed; refresh before deleting');
+      options.notifyWrite();
     },
     async updateProjectAgent(projectId, id, input) {
       const current = get(projectId, id);

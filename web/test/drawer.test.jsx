@@ -948,14 +948,14 @@ describe('project persistent Agent rows',()=>{
  const role={id:'role-1',projectId:'p1',name:'研发',agentId:'pi',responsibilities:'Ship',version:1,createdAt:'now',updatedAt:'now'};
  it('renders roles under their own project and real nonzero count without navigating main',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);listProjectAgents.mockImplementation(async id=>id==='p1'?[role]:[]);
-  const onSelectSession=vi.fn();const onSelectProjectAgent=vi.fn();await render({rootView:'project',onSelectSession,onSelectProjectAgent});
+  const onSelectSession=vi.fn();const onSelectProjectAgent=vi.fn();const onManageProjectAgent=vi.fn();await render({rootView:'project',onSelectSession,onSelectProjectAgent,onManageProjectAgent});
   const section=container.querySelector('[data-project-id="p1"]');const row=section.querySelector('[data-project-agent-id]');expect(row?.textContent).toContain('研发');expect(row.textContent).not.toContain('未运行');
   expect(container.querySelector('[data-project-id="p2"] [data-project-agent-id]')).toBeNull();
   await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent 1 · 终端 —');
   await act(async()=>container.querySelector('.sheet-cancel').click());await new Promise(r=>setTimeout(r,20));
   await act(async()=>row.click());expect(onSelectProjectAgent).toHaveBeenCalledWith(project,role);expect(container.querySelector('[role="dialog"]')).toBeNull();
-  await act(async()=>{fireEvent.pointerDown(row,{clientX:10,clientY:10});await new Promise(resolve=>setTimeout(resolve,520));fireEvent.pointerUp(row);});
-  await act(async()=>Array.from(container.querySelectorAll('.sheet-action')).find(button=>button.textContent==='Agent 配置').click());expect(container.querySelector('[role="dialog"]').getAttribute('aria-label')).toBe('Agent 配置');expect(container.querySelector('#project-agent-name').value).toBe('研发');expect(onSelectSession).not.toHaveBeenCalled();
+  await act(async()=>row.querySelector('.session-window-menu').click());
+  expect(onManageProjectAgent).toHaveBeenCalledWith(project,role,[role]);expect(onSelectProjectAgent).toHaveBeenCalledTimes(1);expect(onSelectSession).not.toHaveBeenCalled();
  });
  it('uses the terminal plus button style, preserves collapse and creates then reveals the saved role',async()=>{
   listProjects.mockResolvedValue([project]);localStorage.setItem('handmux.drawer.expanded-projects',JSON.stringify({p1:false}));createProjectAgent.mockResolvedValue(role);
