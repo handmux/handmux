@@ -1130,6 +1130,8 @@ export default {
   'settings.voice_not_supported': 'Not supported',
   'settings.voice_setup_hint': 'Run handmux setup in your terminal, then open Voice input to configure it.',
   'settings.project_task_beta': 'Project Tasks Beta',
+  'project.restoreFailed': 'Could not open the project. Please retry.',
+  'project.noBoundProjects': 'No bound project is available. Add a project in the drawer.',
   'project.root.projects': 'Projects',
   'project.root.sessions': 'Sessions',
   'project.root.title': 'Projects & Tasks',

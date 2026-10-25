@@ -1127,6 +1127,8 @@ export default {
   'settings.voice_not_supported': '不支持',
   'settings.voice_setup_hint': '请在终端执行 handmux setup，然后进入“语音输入”完成设置。',
   'settings.project_task_beta': '项目任务 Beta',
+  'project.restoreFailed': '暂时无法打开项目，请重试。',
+  'project.noBoundProjects': '暂无可打开的已绑定项目。请在抽屉中添加项目。',
   'project.root.projects': '项目',
   'project.root.sessions': '会话',
   'project.root.title': '项目与任务',

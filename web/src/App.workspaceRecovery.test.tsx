@@ -425,12 +425,13 @@ describe('App Project root navigation', () => {
     expect(view.container.querySelector('.app')?.getAttribute('data-desktop-input')).toBe('true');
   });
 
-  it('restores the project root and keeps the session topbar out of it', async () => {
+  it('restores the empty project perspective in the shared shell', async () => {
     localStorage.setItem('hm_project_task_beta', '1');
     localStorage.setItem('hm_root_view', 'project');
     const view = await renderApp();
-    expect(view.container.querySelector('.project-root')).toBeTruthy();
-    expect(view.container.querySelector('.topbar')).toBeNull();
+    expect(view.container.querySelector('.project-root')).toBeNull();
+    expect(view.container.querySelector('.project-agent-empty')).toBeTruthy();
+    expect(view.container.querySelector('.topbar .session-name')?.textContent).toBe('项目');
   });
 });
 
@@ -1546,27 +1547,28 @@ describe('App window switching', () => {
 });
 
 describe('App workspace recovery', () => {
-  it('switches only drawer contents without changing or remounting the main terminal or history', async () => {
+  it('switches the drawer and main perspective and restores the terminal without adding history', async () => {
     localStorage.setItem('tw_bound', JSON.stringify(['current']));
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
     api.getWindows.mockResolvedValue([{ id: '@7', name: 'main', active: true, panes: 1 }]);
     api.getPanes.mockResolvedValue([{ id: '%7', active: true, width: 80, height: 24, command: 'bash', cwd: '/' }]);
     const {container} = await renderApp();
-    const terminalNode = screen.getByTestId('terminal-pane'); const pane = terminalProps().pane;
+    const pane = terminalProps().pane;
     fireEvent.click(requiredElement(container, '.hamburger')); await flush();
     const historyLength = history.length; const state = history.state; const hash = location.hash;
     const push = vi.spyOn(history, 'pushState'); const replace = vi.spyOn(history, 'replaceState');
     const buttons = container.querySelectorAll('.project-root-switch button');
     fireEvent.click(buttons[0]!); await flush();
     expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('terminal-pane')).toBe(terminalNode); expect(terminalProps().pane).toBe(pane);
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(container.querySelector('.project-agent-empty')).toBeTruthy();
     expect(container.querySelector('.project-root')).toBeNull();
     expect(requiredElement(container, '#session-drawer').classList.contains('open')).toBe(true);
     fireEvent.click(buttons[1]!); await flush();
-    expect(screen.getByTestId('terminal-pane')).toBe(terminalNode); expect(terminalProps().pane).toBe(pane);
+    expect(screen.getByTestId('terminal-pane')).toBeTruthy(); expect(terminalProps().pane).toBe(pane);
     expect(requiredElement(container, '#session-drawer').classList.contains('open')).toBe(true);
     expect(history.length).toBe(historyLength); expect(history.state).toEqual(state); expect(location.hash).toBe(hash);
-    expect(push).not.toHaveBeenCalled(); expect(replace).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled(); expect(replace).toHaveBeenCalled();
   });
 
   it('opens the session drawer from either the hamburger or the session title', async () => {
@@ -2455,6 +2457,7 @@ describe('App project Agent shared entry',()=>{
   const session={id:'$71',name:'hm-a-private'};const pane={id:'%73',active:true,width:80,height:24,command:'codex',cwd:'/work',agent:'codex'};
   const win={id:'@71',name:'private',active:true,panes:1,paneList:[pane]};const run={agentId:'codex',paneId:pane.id,runId:'role-run',sessionId:'role-session'};
   localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:role.id}));
+ localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
   projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);projectRoleApi.listProjectAgents.mockResolvedValue([role]);
   projectRoleApi.getProjectAgentRuntime.mockImplementation(async()=>({status:'running',canStart:false,operationId:'operation-1',agentId:'codex',roleVersion:1,continuity:'existing',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id},run}));
   api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
@@ -2498,6 +2501,7 @@ it.each([true,false])('keeps an owned failed launch reachable with new-launch su
  const session={id:'$81',name:'hm-a-failed'};const pane={id:'%83',active:true,width:80,height:24,command:'node',cwd:'/work',agent:null};
  const win={id:'@81',name:'private',active:true,panes:1};
  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:role.id}));
+ localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);projectRoleApi.listProjectAgents.mockResolvedValue([role]);
  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:supported?'interrupted':'unavailable',canStart:supported,...(!supported?{error:'launch-unsupported'}:{}),operationId:'failed-operation',agentId:'codex',roleVersion:1,continuity:'existing',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}});
  api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
@@ -2527,6 +2531,9 @@ it.each(['warm','cold','cold-new'])('opens the explicit %s project notification 
  expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual({projectId:project.id,roleId:role.id});
  expect(location.hash.replace(/^#/, '')).toBe('');
  if(mode!=='warm'){
+  // A later default restore uses this device's binding; an explicit notification itself does not bind.
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
   view.unmount();view=await renderApp();await flush();await flush();
   expect(windowBarProps().windows).toContainEqual({id:role.id,name:role.name,panes:0});
  }
@@ -2542,6 +2549,6 @@ it.each(['warm','cold','cold-new'])('opens the explicit %s project notification 
  const late=deferred<typeof project>();projectRoleApi.getProject.mockReturnValueOnce(late.promise);
  await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:notification}))});
  await triggerLogout();await flush();await act(async()=>late.resolve(project));await flush();
- expect(localStorage.getItem('handmux.project-agent-selection')).toBeNull();
+ expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual({projectId:project.id,roleId:role.id});
  expect(screen.getByRole('button',{name:'登录'})).toBeTruthy();
 });

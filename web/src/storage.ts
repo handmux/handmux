@@ -24,6 +24,7 @@ interface ValidatedWorkspaceRestoreMapping {
 
 interface RememberedLocation {
   sessionId?: string | null;
+  sessionName?: string | null;
   windowId?: string | null;
   paneId?: string | null;
 }
@@ -41,6 +42,7 @@ const BROWSER_ACCESS_KEY = 'hm_browser_access1';
 const FONT_KEY = 'tw_font';
 const CONVERSATION_FONT_SIZE_KEY = 'tw_conversation_font_size';
 const BOUND_KEY = 'tw_bound';               // string[] of session NAMES the user has bound (client-only)
+const LAST_SESSION_NAME_KEY = 'tw_last_session_name';
 const LAST_SESSION_KEY = 'tw_last_session'; // sessionId of the last-opened session (boot fallback)
 const WIN_BY_SESSION_KEY = 'tw_win';        // { [sessionId]: windowId }  — last window per session
 const PANE_BY_WINDOW_KEY = 'tw_pane';       // { [windowId]: paneId }     — last pane per window
@@ -207,6 +209,7 @@ export function removeRestoredSessionBindings(results: unknown): string[] {
 export function renameBoundSession(oldName: string, newName: string): string[] {
   const list = getBoundSessions().map((n) => (n === oldName ? newName : n));
   localStorage.setItem(BOUND_KEY, JSON.stringify(list));
+  if(getLastSessionName()===oldName)localStorage.setItem(LAST_SESSION_NAME_KEY,newName);
   // Recent-command history and ideas are both keyed by session NAME — carry each whole sub-tree across.
   recentStore.renameSession(oldName, newName);
   ideasStore.renameSession(oldName, newName);
@@ -479,6 +482,7 @@ export const setPreviewDir = (windowId: string | null | undefined, path: string 
 };
 
 export const getLastSession = () => localStorage.getItem(LAST_SESSION_KEY);
+export const getLastSessionName = () => localStorage.getItem(LAST_SESSION_NAME_KEY);
 export const getLastWindow = (sessionId: string): string | null => {
   const value = readMap(WIN_BY_SESSION_KEY)[sessionId];
   return typeof value === 'string' ? value : null;
@@ -491,8 +495,9 @@ export const getLastPane = (windowId: string): string | null => {
 // Persist wherever we just landed: the last session, that session's last window, and that
 // window's last pane. Each piece is optional so callers can record just what changed (e.g. a
 // pane switch passes only { windowId, paneId }).
-export function remember({ sessionId, windowId, paneId }: RememberedLocation = {}): void {
+export function remember({ sessionId, sessionName, windowId, paneId }: RememberedLocation = {}): void {
   if (sessionId) localStorage.setItem(LAST_SESSION_KEY, sessionId);
+  if (sessionName) localStorage.setItem(LAST_SESSION_NAME_KEY, sessionName);
   if (sessionId && windowId) writeMapEntry(WIN_BY_SESSION_KEY, sessionId, windowId);
   if (windowId && paneId) writeMapEntry(PANE_BY_WINDOW_KEY, windowId, paneId);
 }
