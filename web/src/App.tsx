@@ -2444,9 +2444,19 @@ export default function App() {
       const r=readRoute();
       if(r.projectId && r.roleId)void openProjectAgentTarget({projectId:r.projectId,roleId:r.roleId,...(r.terminalNotificationId?{terminalNotificationId:r.terminalNotificationId}:{})});
       else if(r.session && (r.window!==null || r.pane!==null))go(r);
-      // Cold legacy hashes are handled by initial restore below. A later legacy hashchange uses
-      // the same binding-aware resolver; structured routes and SW messages stay explicit targets.
-      else if(r.session && event)void restorePerspective('session',true,r.session);
+      // Cold legacy hashes are handled by initial restore below. Overlay/exit-guard traversal can
+      // reveal an older App-written hash: it closes a history layer, not a new workspace selection.
+      else if(r.session && event){
+        const state=history.state;
+        if(state?.exitRoot || state?.exitGuard || state?.overlay || state?.fileOverlay || state?.gitOverlay){
+          const session=perspectiveRef.current==='session'?currentRef.current?.session:null;
+          if(session && !session.projectOwned)writeSessionHash(session.name);
+          else history.replaceState(history.state,'','#');
+          return;
+        }
+        // A new legacy hash still uses bound restoration; structured/SW targets stay explicit.
+        void restorePerspective('session',true,r.session);
+      }
     };
     onHash();
     navigator.serviceWorker?.addEventListener('message', onMsg);
