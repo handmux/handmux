@@ -142,6 +142,8 @@ interface DrawerProps {
   open: boolean;
   onOpen?: () => void;
   currentSessionName?: string | null;
+  currentProjectId?: string | null;
+  currentProjectRoleId?: string | null;
   currentWindowId?: string | null;
   currentPaneId?: string | null;
   currentPanes?: readonly TmuxPane[];
@@ -202,7 +204,7 @@ export default function Drawer({
   onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
-  onProjectAgentSaved, onManageProjectAgent,
+  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,
 }: DrawerProps) {
   const [boundProjectIds, setBoundProjectIds] = useState<string[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
@@ -938,6 +940,7 @@ export default function Drawer({
               {projectsReady && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
                 {orderedProjects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
                   <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
+                    current={rootView==='project' && project.id===currentProjectId}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
                     <button type="button" className="session-section-new" aria-label={`${project.name} ${t('project.agent.add')}`} title={t('project.agent.add')}
                       onClick={event => { event.stopPropagation(); setAgentTarget({projectId: project.id, role: null}); }}><PlusIcon /></button>
@@ -950,6 +953,7 @@ export default function Drawer({
                       {projectAgents.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{projectAgents.states[project.id]?.error}</span>
                         <button type="button" tabIndex={expandedProjects[project.id] === false ? -1 : 0} onClick={() => void projectAgents.refresh(project.id)}>{t('common.retry')}</button></div>}
                       {projectAgents.states[project.id]?.roles.map(role => <ProjectAgentRow key={role.id} role={role}
+                        current={rootView==='project' && project.id===currentProjectId && role.projectId===currentProjectId && role.id===currentProjectRoleId}
                         hidden={expandedProjects[project.id] === false}
                         onSelect={() => onSelectProjectAgent(project, role)}
                         onManage={() => onManageProjectAgent?.(project, role, projectAgents.states[project.id]?.roles ?? [role])} />)}
@@ -1248,8 +1252,8 @@ export default function Drawer({
   );
 }
 
-function ProjectAgentRow({role,hidden,onSelect,onManage}:{role:ProjectAgentRole;hidden:boolean;onSelect:()=>void;onManage:()=>void}) {
-  return <div data-project-agent-id={role.id} className="session-window-row" role="button" tabIndex={hidden?-1:0}
+function ProjectAgentRow({role,hidden,current,onSelect,onManage}:{role:ProjectAgentRole;hidden:boolean;current:boolean;onSelect:()=>void;onManage:()=>void}) {
+  return <div data-project-agent-id={role.id} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
     onClick={onSelect} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter'||event.key===' ')){event.preventDefault();onSelect();}}}>
     <AgentMark agent={role.agentId}/><span className="session-window-label">{role.name}</span>
     <div className="session-window-actions"><button type="button" className="session-window-menu" tabIndex={hidden?-1:0}

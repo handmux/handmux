@@ -3,6 +3,7 @@ import {getProject, getProjectAgent, deleteProjectAgent, listProjectAgents} from
 import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTask/useProjectAgentRuntime.js';
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
+import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
@@ -3641,6 +3642,8 @@ export default function App() {
         open={drawerOpen}
         onOpen={openDrawer}
         currentSessionName={current?.session?.name ?? null}
+        currentProjectId={projectAgent.selection?.projectId ?? null}
+        currentProjectRoleId={projectAgent.selection?.roleId ?? null}
         currentWindowId={current?.window?.id ?? null}
         currentPaneId={current?.paneId ?? null}
         {...(current ? { currentPanes: current.panes } : {})}
@@ -4016,12 +4019,15 @@ export default function App() {
           <p>{sessionLoading || booting ? t('common.loading') : navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
         </div></div>
       ) : projectAgent.selection && (!current || !roleTarget || current.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
-        <div className="chat-view"><div className="agent-conversation-state project-agent-empty" role="status">
-          <p>{projectAgent.error || (projectAgent.loading ? t('common.loading') : !projectAgent.selection.roleId ? t('project.agent.empty') : projectAgent.starting || projectAgent.runtime?.status === 'starting' ? t('project.agent.starting') : projectAgent.runtime?.error === 'launch-unsupported' ? t('project.agent.unsupported') : projectAgent.runtime?.status === 'unavailable' || projectAgent.runtime?.error === 'identity-mismatch' ? t('project.agent.runtimeUnavailable') : t('project.agent.newConversation'))}</p>
-          {projectAgent.runtime?.canStart && <button type="button" className="fontbtn" disabled={projectAgent.starting || projectAgent.loading} onClick={() => void projectAgent.start()}>{t('project.agent.start')}</button>}
-          {roleTarget && current?.paneId === roleTarget.paneId && <button type="button" className="fontbtn" onClick={() => setLens('terminal')}>{t('chat.activation.terminal')}</button>}
-          {(projectAgent.selection.roleId || projectAgent.error) && !projectAgent.starting && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
-        </div></div>
+        <div className="chat-view">
+          {!projectAgent.selection.roleId ? <div className="agent-conversation-state project-agent-empty" role="status">
+            <p>{projectAgent.error || t('project.agent.empty')}</p>
+            {projectAgent.error && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
+          </div> : <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
+            starting={projectAgent.starting} error={projectAgent.error}
+            onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
+            onTerminal={roleTarget && current?.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />}
+        </div>
       ) : current ? (
         <>
           {projectAgent.selection && projectAgent.error && <div className="workspace-load-error" role="alert"><span>{projectAgent.error}</span><button type="button" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button></div>}
@@ -4094,11 +4100,17 @@ export default function App() {
                     setLens('terminal');
                     localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
                   }} />
+              ) : projectAgent.selection ? (
+                <div className="chat-view">
+                  <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
+                    starting={projectAgent.starting} connecting error={projectAgent.error}
+                    onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
+                    onTerminal={roleTarget && current.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />
+                </div>
               ) : (
                 <div className="chat-view">
                   <div className="agent-conversation-state">
-                    <LensBoot hint={t(projectAgent.selection ? 'project.agent.connecting' : 'common.loading')} />
-                    {projectAgent.selection && <button type="button" className="fontbtn" onClick={() => setLens('terminal')}>{t('chat.activation.terminal')}</button>}
+                    <LensBoot hint={t('common.loading')} />
                   </div>
                 </div>
               )

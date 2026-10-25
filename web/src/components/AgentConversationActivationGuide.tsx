@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AgentRunRef } from '../agentCatalog.js';
 import type { AgentConversationActivationController } from '../hooks/useAgentConversationActivation.js';
 import { t } from '../i18n';
-import { BotIcon } from './icons.jsx';
+import AgentStartupGuide from './AgentStartupGuide.js';
 import RecoveryCommand from './RecoveryCommand.js';
 
 const TERMINAL_HINT_MS = 30_000;
@@ -73,34 +73,24 @@ export default function AgentConversationActivationGuide({
             : t('chat.managedGuide.hint');
 
   return (
-    <div className="codex-managed-guide" aria-live="polite">
-      <div className={`codex-managed-guide-icon ${starting || connecting ? 'starting' : ''}`} aria-hidden="true">
-        <BotIcon />
-      </div>
-      <h2>{title}</h2>
-      <p>{hint}</p>
-      {(controller.error === 'activation_failed' || controller.error === 'discovery_timeout')
-        && controller.recovery && (
+    <AgentStartupGuide title={title} hint={hint} busy={starting || connecting}
+      details={(controller.error === 'activation_failed' || controller.error === 'discovery_timeout')
+        && controller.recovery ? (
         <div className="codex-managed-guide-recovery">
           <span>{t('chat.managedGuide.recoveryHint')}</span>
           <RecoveryCommand command={controller.recovery.command} />
         </div>
-      )}
-      {!starting && !connecting && !timedOut && !paneGone && (
-        <button type="button" className="codex-managed-guide-primary"
-          disabled={controller.status === 'loading'}
-          onClick={() => {
-            if (controller.descriptor) setConfirming(true);
-            else controller.retry();
-          }}>
-          {controller.status === 'loading'
-            ? t('chat.managedGuide.submitting')
-            : !controller.descriptor ? t('common.retry') : t('chat.managedGuide.start')}
-        </button>
-      )}
-      <button type="button" className="codex-managed-guide-secondary" onClick={onTerminal}>
-        {t('chat.session.openTerminal')}
-      </button>
+      ) : null}
+      primaryAction={!starting && !connecting && !timedOut && !paneGone ? {
+        disabled: controller.status === 'loading',
+        onClick: () => {
+          if (controller.descriptor) setConfirming(true);
+          else controller.retry();
+        },
+        label: controller.status === 'loading' ? t('chat.managedGuide.submitting')
+          : !controller.descriptor ? t('common.retry') : t('chat.managedGuide.start'),
+      } : null}
+      secondaryAction={{label:t('chat.session.openTerminal'),onClick:onTerminal}}>
       {confirming && (
         <div className="settings-confirm-backdrop" onClick={() => setConfirming(false)}>
           <div className="settings-confirm" role="alertdialog" aria-modal="true"
@@ -117,6 +107,6 @@ export default function AgentConversationActivationGuide({
           </div>
         </div>
       )}
-    </div>
+    </AgentStartupGuide>
   );
 }
