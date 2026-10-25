@@ -36,6 +36,7 @@ import type { ConnectionTelemetryState } from '../connectionTelemetry.js';
 import { streamPaintDelay } from '../streamPaintCadence.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import type { TerminalCursor } from '../terminalViewport.js';
+import type { TerminalDisplayFrame } from '../terminalSeed.js';
 import { copyText } from '../clipboard.js';
 
 type TerminalTransportFallback = 'network' | 'unavailable';
@@ -52,6 +53,10 @@ interface TerminalSeedState {
 
 export interface TerminalProps {
   pane: string;
+  readEnabled?: boolean;
+  displayIdentity?: string | undefined;
+  displaySeed?: TerminalDisplayFrame | undefined;
+  onDisplaySnapshot?: (frame: TerminalDisplayFrame) => void;
   stream?: boolean;
   snapshotIntervalMs?: number;
   inset?: number;
@@ -109,6 +114,10 @@ const STREAM_HISTORY_SUSPEND_MS = 10000;
 // All of this lives in fit() below.
 const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   pane,
+  readEnabled = true,
+  displayIdentity,
+  displaySeed,
+  onDisplaySnapshot,
   stream = false,
   snapshotIntervalMs = 1000,
   inset = 0,
@@ -123,6 +132,9 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   onInputData,
   onInputKeys,
 }, ref) {
+  const readableRef = useRef(readEnabled); readableRef.current = readEnabled;
+  const seedRef = useRef(displaySeed); seedRef.current = displaySeed;
+  const snapshotRef = useRef(onDisplaySnapshot); snapshotRef.current = onDisplaySnapshot;
   const elRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const forwardPageKeyRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
@@ -208,7 +220,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   // bottom-half-first and fills upward (the grid is bottom-anchored, see .terminal .xterm flex-end).
   // Keep the terminal hidden (opacity:0 — geometry preserved so fit can still measure) until the first
   // seed+fit settles, then reveal the complete frame in one go. false ⇔ still seeding/fitting.
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(!!displaySeed);
   // Mobile overlay scrollbars reserve no layout space. Only when the rendered grid is actually wider than
   // its host do we add the exact scrollbar-height class; a fitting grid keeps zero gutter.
   const [xOverflow, setXOverflow] = useState(false);
@@ -312,6 +324,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
 
   useEffect(() => {
     let disposed = false;
+    const emitSnapshot = snapshotRef.current; // fixed owner: a late frame never uses another role callback
+    const mayRead = () => readEnabled && readableRef.current && !disposed;
     // Fit-height is pane-local and is armed only by a frame obtained after the user's request.
     let fitScreenPending = false;
     let fitScreenVerifying = false;
@@ -327,12 +341,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     const { term, forwardPageKey, dispose: disposeXterm } = openXterm({
       host: liveHost,
       desktop,
-      autoFocusInput,
+      autoFocusInput: autoFocusInput && readEnabled,
       fontSize: fontRef.current ?? 14,
       scrollback: MAX_LINES + 100,
       pane,
-      onInputData: (targetPane, data) => onInputDataRef.current?.(targetPane, data),
-      onInputKeys: (targetPane, keys) => onInputKeysRef.current?.(targetPane, keys),
+      onInputData: (targetPane, data) => { if (mayRead()) onInputDataRef.current?.(targetPane, data); },
+      onInputKeys: (targetPane, keys) => { if (mayRead()) onInputKeysRef.current?.(targetPane, keys); },
       onInputFocusChange: (focused) => {
         if (!disposed) onInputFocusChangeRef.current?.(focused);
       },
@@ -350,7 +364,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           wakeRef.current?.();
         }
       },
-      getDocLinkHandler: () => onDocLinkTapRef.current,
+      getDocLinkHandler: () => mayRead() ? onDocLinkTapRef.current : undefined,
     });
     termRef.current = term;
     forwardPageKeyRef.current = forwardPageKey;
@@ -358,7 +372,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     let busy = false;
     let wakeAgain = false; // a wake() landed mid-poll — re-poll right after the in-flight one finishes
     let streamClient: TerminalStreamController | null = null;
-    let streamMode = stream;
+    let streamMode = stream && readEnabled;
     let streamFallbackTimer: ReturnType<typeof setTimeout> | null = null;
     let streamBackgroundTimer: ReturnType<typeof setTimeout> | null = null;
     let streamHistoryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -431,7 +445,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     setStreamStatus(stream ? 'connecting' : 'off');
     setTransportFallback(null);
     setTransportOpen(false);
-    setReady(false); // hide until the first seed+fit settles (see `ready` state above)
+    setReady(!!seedRef.current); // a restored frame stays visible during background verification; hide until the first seed+fit settles (see `ready` state above)
     let revealed = false;
     const reveal = () => {
       if (disposed || revealed) return;
@@ -921,6 +935,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       host: terminalHost,
       desktop,
       pane,
+      canWrite: mayRead,
       fontRef,
       selection,
       selectionActiveRef: selActiveRef,
@@ -1041,6 +1056,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         if (paintFinished) return;
         paintFinished = true;
         streamPaintBusy = false;
+        if (!aborted && mayRead()) emitSnapshot?.({ ansi: frame.ansi, width: frame.paneCols, height: frame.paneRows, alt: frame.alt, serialized: true });
         if (!disposed && streamMode && resync) streamClient?.resync();
         if (!reschedule || disposed || !streamMode || historyMode || selActiveRef.current
           || !streamLayoutSettled) return;
@@ -1224,7 +1240,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       keepPosition: boolean,
       preserveLatestPosition = false,
     ): Promise<boolean> => {
-      if (busy || disposed) return false;
+      if (busy || !mayRead()) return false;
       busy = true;
       const fitVersion = fitRequestVersion;
       const startedInStreamMode = streamMode;
@@ -1351,6 +1367,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         // Backstop: if that fit's RAF chain ever early-returns before settling (grid not yet
         // measurable), reveal anyway so a switched pane can't get stuck hidden. Idempotent with fit's.
         if (firstSeed) setTimeout(reveal, 400);
+        if (mayRead() && hist.width && hist.height) emitSnapshot?.({ ansi: hist.ansi, width: hist.width, height: hist.height, alt: hist.alt });
         return true;
       } catch (e) {
         telemetry.sample({ ok: false, rttMs: Date.now() - requestStartedAt });
@@ -1371,7 +1388,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     // One poll attempt, with the same guards the old liveTick had. A guard hit is a "skip" — it
     // neither succeeds nor fails the connection, so the next delay falls back to the idle-adaptive cadence.
     const pollOnce = async () => {
-      if (busy || disposed) return;
+      if (busy || !mayRead()) return;
       if (selActiveRef.current) return; // a selection is showing — repainting would wipe it
       // Browsing history (scrolled past the live zone) → hold still. EXCEPT alt-screen: a full-screen app is
       // live, so keep polling even when scrolled up (repaint(keepPosition) preserves the internal offset).
@@ -1396,6 +1413,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       timer = setTimeout(() => tick(myEpoch), delay);
     }
     const startLoop = () => {
+      if (!mayRead()) return;
       epoch += 1;
       if (timer) { clearTimeout(timer); timer = null; }
       tick(epoch);
@@ -1497,6 +1515,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         streamClient.resync();
         return;
       }
+      if (!mayRead()) return;
       streamClient = openTerminalStream({
         pane,
         onSeed: applyStreamSeed,
@@ -1520,6 +1539,18 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         setStreamStatus('off');
       });
     };
+    const seed = seedRef.current;
+    if (seed) {
+      paneRows = seed.height;
+      term.resize(seed.width, Math.max(1, seed.height));
+      const content = seed.serialized ? seed.ansi : prepareSeed(seed.ansi);
+      if (!seed.serialized) lastSeed = { seed: content, contentRows: content.split('\n').length, alt: seed.alt };
+      altScreenRef.current = seed.alt; setAltScreen(seed.alt);
+      term.write('\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + content, () => {
+        if (disposed) return;
+        seeded = true; term.scrollToBottom(); scheduleFit(); reveal();
+      });
+    }
     if (streamMode) connectStream().catch(() => fallbackToPolling('unavailable'));
     else startLoop();
     const resumeStream = () => {
@@ -1708,7 +1739,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       termRef.current = null;
       forwardPageKeyRef.current = null;
     };
-  }, [pane, desktop, stream]);
+  }, [pane, desktop, stream, readEnabled, displayIdentity]);
 
   const resume = () => {
     stopFlingRef.current?.();
@@ -1727,6 +1758,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   // any pager/editor regardless of mouse mode (arrows would move the cursor instead) — so it covers the
   // apps the wheel gesture can't (no mouse reporting) and gives precise paging in the ones it can.
   const pageScroll = async (dir: 'up' | 'down'): Promise<void> => {
+    if (!readableRef.current) return;
     // Mirror the drag's nested-scroll fall-off: when the keyboard-shrunk grid leaves an internal window
     // (baseY > 0), page OUR window over the captured app screen first; only forward PageUp/PageDown to the
     // app once we're at the internal top/bottom. Keyboard down (baseY 0) → forward straight to the app.

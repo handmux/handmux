@@ -14,6 +14,7 @@ export interface DesktopTerminalHandle {
 
 export interface DesktopTerminalInputOptions {
   enabled: boolean;
+  canInput?: (pane: string) => boolean;
   currentPane?: string | null;
   terminalRef: RefObject<DesktopTerminalHandle | null>;
   onAuthFail?: () => void;
@@ -33,12 +34,14 @@ export interface TerminalInputDispatch {
 
 export function useTerminalInput({
   enabled,
+  canInput,
   currentPane,
   terminalRef,
   onAuthFail,
   send = sendInput,
   sendKeys = sendKeyBatch,
 }: DesktopTerminalInputOptions): TerminalInputDispatch {
+  const canInputRef = useRef(canInput); canInputRef.current = canInput;
   const queueRef = useRef<TerminalInputQueue | null>(null);
   const currentPaneRef = useRef(currentPane);
   const onAuthFailRef = useRef(onAuthFail);
@@ -49,8 +52,8 @@ export function useTerminalInput({
     if (!enabled) return undefined;
     let disposed = false;
     const queue = createTerminalInputQueue({
-      send,
-      sendKeys,
+      send: (pane, hex) => canInputRef.current?.(pane) === false ? Promise.reject(new Error('Agent is reconnecting')) : send(pane, hex),
+      sendKeys: (pane, keys) => canInputRef.current?.(pane) === false ? Promise.reject(new Error('Agent is reconnecting')) : sendKeys(pane, keys),
       onDelivered: (pane) => {
         if (!disposed && pane === currentPaneRef.current) terminalRef.current?.wake?.();
       },
@@ -72,10 +75,10 @@ export function useTerminalInput({
   }, [enabled, send, sendKeys, terminalRef]);
 
   const enqueueInput = useCallback<EnqueueDesktopTerminalInput>((pane, data) => {
-    queueRef.current?.enqueue(pane, data);
+    if (pane && canInputRef.current?.(pane) !== false) queueRef.current?.enqueue(pane, data);
   }, []);
   const enqueueKeys = useCallback((pane: string | null | undefined, keys: readonly string[]) => {
-    queueRef.current?.enqueueKeys(pane, keys);
+    if (pane && canInputRef.current?.(pane) !== false) queueRef.current?.enqueueKeys(pane, keys);
   }, []);
   return useMemo(() => ({ enqueueInput, enqueueKeys }), [enqueueInput, enqueueKeys]);
 }

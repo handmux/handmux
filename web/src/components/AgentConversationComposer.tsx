@@ -59,6 +59,7 @@ export interface AgentConversationComposerProps {
   desktop?: boolean;
   conversation: AgentConversationController;
   deliveryPaused?: boolean;
+  attachmentAccess?: { key: string; allowed: boolean };
   onSendStart?: () => void;
   cwd?: string | null;
   shortcuts?: ServerShortcuts | null;
@@ -86,6 +87,7 @@ function AgentConversationComposer({
   desktop = false,
   conversation,
   deliveryPaused = false,
+  attachmentAccess,
   onSendStart,
   cwd = null,
   shortcuts = null,
@@ -120,6 +122,14 @@ function AgentConversationComposer({
   const [layout, setLayout] = useState(() => loadShortcutLayout('chat'));
   const ref = useRef<HTMLTextAreaElement>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
+  // A native picker may return after navigation or a temporary permission revoke/regrant.
+  // Each boundary gets a new token; a queued batch retains the token that opened its picker.
+  const uploadAccessRef = useRef({ key, scope: attachmentAccess?.key, allowed: attachmentAccess?.allowed !== false });
+  if (uploadAccessRef.current.key !== key || uploadAccessRef.current.scope !== attachmentAccess?.key
+    || uploadAccessRef.current.allowed !== (attachmentAccess?.allowed !== false)) {
+    uploadAccessRef.current = { key, scope: attachmentAccess?.key, allowed: attachmentAccess?.allowed !== false };
+  }
+  const uploadPickerRef = useRef<typeof uploadAccessRef.current | null>(null);
   const tapRef = useRef({ x: 0, y: 0, moved: false, finishVoice: false });
   // iOS can dismiss the soft keyboard without blurring the textarea. Focus alone therefore cannot decide
   // whether a control tap should preserve the composer: keeping that stale focus through a sheet close can
@@ -387,12 +397,15 @@ function AgentConversationComposer({
         </div>
       </div>
       <input ref={uploadRef} className="browse-file-input" type="file" multiple accept={UPLOAD_ACCEPT}
-        disabled={draftLocked}
+        disabled={draftLocked || !uploadAccessRef.current.allowed}
         onChange={(event) => {
-          if (draftLockedRef.current) return;
           const files = Array.from(event.target.files || []);
           event.target.value = '';
-          void uploadFiles(files);
+          const owner = uploadPickerRef.current;
+          uploadPickerRef.current = null;
+          const isCurrent = () => mountedRef.current && uploadAccessRef.current === owner && owner?.allowed === true;
+          if (draftLockedRef.current || !isCurrent()) return;
+          void uploadFiles(files, isCurrent);
         }} />
       {(voice.error || error) && <div className="cc-notice" role="alert">{voice.error || error}</div>}
       {queueContent}
@@ -426,8 +439,12 @@ function AgentConversationComposer({
         <div className="cc-actions">
           <div className="cc-actions-left">
             <button type="button" className="cc-attach" aria-label={t('dock.attach')}
-              disabled={draftLocked}
-              onClick={() => uploadRef.current?.click()}><PlusIcon /></button>
+              disabled={draftLocked || !uploadAccessRef.current.allowed}
+              onClick={() => {
+                if (draftLockedRef.current || !uploadAccessRef.current.allowed) return;
+                uploadPickerRef.current = uploadAccessRef.current;
+                uploadRef.current?.click();
+              }}><PlusIcon /></button>
             {sessionControl}
           </div>
           <div className="cc-actions-right">

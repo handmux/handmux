@@ -1,10 +1,13 @@
+import {clearProjectAgentDisplay,projectDisplayAssociation,projectDisplayRevision,subscribeProjectDisplayRevision,subscribeProjectDisplayInvalidation,readProjectAgentDisplay,saveProjectAgentDisplay} from './projectTask/projectAgentDisplay.js';
+import type {ProjectAgentDisplay} from './projectTask/projectAgentDisplay.js';
+import type {TerminalDisplayFrame} from './terminalSeed.js';
 import type {Project,ProjectAgentRole} from './projectTask/contracts.js';
 import {getProject, getProjectAgent, deleteProjectAgent, listProjectAgents} from './projectTask/api.js';
 import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTask/useProjectAgentRuntime.js';
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { t } from './i18n';
 import {
   getToken, getLastSession, getLastSessionName, getLastWindow, getLastPane, remember, clearToken,
@@ -173,6 +176,12 @@ import {
   setTerminalTransport,
   terminalStreamEnabled,
 } from './terminalTransport.js';
+
+function ProjectAgentContentSkeleton() {
+  return <div className="browse-skeleton" role="status" aria-label={t('common.loading')}>
+    {[0, 1, 2, 3].map(row => <div className="browse-skeleton-row" key={row}><span /><span /></div>)}
+  </div>;
+}
 
 interface HostSession {
   projectOwned?: boolean;
@@ -463,6 +472,8 @@ export default function App() {
   const currentRef = useRef<CurrentWorkspace | null>(null); currentRef.current = current;
   const windowSwitchRef = useRef(0); // only the newest async pane lookup may finish a window switch
   const sessionSelectionRef = useRef(0);
+  const [navigationRevision, setNavigationRevision] = useState(0);
+  const displayCacheRevision = useSyncExternalStore(subscribeProjectDisplayRevision, projectDisplayRevision);
   const prefetchedPanesRef = useRef(new Map<string, HostPane[]>());
   // WindowBar switches and the topology poll can start together. Share the same pane request so the
   // switch has one authoritative result instead of racing two fetches for the same window.
@@ -483,6 +494,7 @@ export default function App() {
   },[projectAgent.clear]);
   const beginNavigation=useCallback((view?:RootView,reset=false):number=>{
     const epoch=++sessionSelectionRef.current;++windowSwitchRef.current;
+    setNavigationRevision(epoch);
     pendingWindowPaneRef.current=null;setNavigationError(null);roleOpeningErrorEpochRef.current=null;setBooting(false);
     if(view)activatePerspective(view,reset);
     return epoch;
@@ -510,6 +522,33 @@ export default function App() {
   // in flight when the state changes costs a whole extra period, which on a slow mobile fetch reads as
   // "the status took ten seconds to appear".
   const [agentDiscovery, setAgentDiscovery] = useState<AgentDiscoverySnapshot | null>(null);
+  const [projectDiscoveryHealthy, setProjectDiscoveryHealthy] = useState(false);
+  const [projectTopologyHealthy, setProjectTopologyHealthy] = useState(true);
+  const [projectReadIssues, setProjectReadIssues] = useState<Record<'discovery' | 'topology', {owner: string; message: string} | null>>({discovery:null,topology:null});
+  const projectReadOwnerKey = projectAgent.selection?.roleId
+    ? JSON.stringify([projectAgent.selection.projectId,projectAgent.selection.roleId,sessionSelectionRef.current]) : null;
+  const discoveryReadSequence = useRef(0);
+  const projectSnapshot = !needToken && projectAgent.selection?.roleId
+    ? readProjectAgentDisplay(projectAgent.selection.projectId, projectAgent.selection.roleId) : null;
+  const liveProjectTarget = projectAgent.runtime?.target;
+  const liveProjectRun = projectAgent.runtime?.run;
+  // Runtime owns the carrier independently of whether a provider session/run is ready.
+  // Only a fresh target and real opened topology can authorize terminal access.
+  const projectCarrierReady = !needToken && (!projectAgent.selection || (projectAgent.verified && !projectAgent.error
+    && projectTopologyHealthy && !!current && !!liveProjectTarget
+    && (['running', 'starting', 'interrupted'].includes(projectAgent.runtime?.status ?? '')
+      || projectAgent.runtime?.error === 'launch-unsupported')
+    && current.session.id === liveProjectTarget.sessionId && current.session.name === liveProjectTarget.sessionName
+    && current.window.id === liveProjectTarget.windowId && current.paneId === liveProjectTarget.paneId));
+  const projectLiveReady = projectCarrierReady && (!projectAgent.selection || (projectDiscoveryHealthy && !!liveProjectRun
+    && ['running', 'starting'].includes(projectAgent.runtime?.status ?? '')
+    && agentDiscovery?.runs.some(run => run.agentId === liveProjectRun.agentId && run.runId === liveProjectRun.runId
+      && run.paneId === liveProjectRun.paneId && run.sessionId === liveProjectRun.sessionId) === true));
+  const displayWorkspace: CurrentWorkspace | null = projectAgent.selection
+    ? (current && liveProjectTarget?.paneId === current.paneId ? current : projectSnapshot?.workspace ?? null) : current;
+  const displayPaneId = displayWorkspace?.paneId ?? null;
+  const projectAccessRef = useRef({ ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId, association: projectDisplayAssociation(projectAgent.runtime) });
+  projectAccessRef.current = { ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId, association: projectDisplayAssociation(projectAgent.runtime) };
   const currentPaneId = current?.paneId ?? null;
   const [lensSelection, setLensSelection] = useState<{
     paneId: string | null;
@@ -517,12 +556,12 @@ export default function App() {
   }>({ paneId: null, value: 'terminal' });
   // Resolve a pane's saved lens during render. Waiting for an effect would commit the previous pane's
   // lens once, briefly mounting the wrong Terminal/Conversation consumer and issuing avoidable requests.
-  const lens: WorkspaceLens = lensSelection.paneId === currentPaneId
+  const lens: WorkspaceLens = lensSelection.paneId === displayPaneId
     ? lensSelection.value
-    : localStorage.getItem('tw_lens_' + currentPaneId) === 'chat' ? 'chat' : 'terminal';
+    : projectSnapshot?.lens ?? (localStorage.getItem('tw_lens_' + currentPaneId) === 'chat' ? 'chat' : 'terminal');
   const setLens = useCallback((value: WorkspaceLens): void => {
-    setLensSelection({ paneId: currentPaneId, value });
-  }, [currentPaneId]);
+    setLensSelection({ paneId: displayPaneId, value });
+  }, [displayPaneId]);
   const isAgentConversationEnabled = useCallback((agentId: string): boolean => (
     conversationEnabledByAgent[agentId] ?? getAgentConversationEnabled(agentId)
   ), [conversationEnabledByAgent]);
@@ -649,6 +688,8 @@ export default function App() {
   const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
 
   const onAuthFail = useCallback((error?: unknown) => {
+    clearProjectAgentDisplay(); projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
+    projectAgent.clear();currentRef.current=null;setCurrent(null);
     ++sessionSelectionRef.current;++windowSwitchRef.current;
     setNeedToken(true);
     setAuthPrompt((current) => authPromptAfterFailure(current, error));
@@ -684,7 +725,11 @@ export default function App() {
     enqueueInput: enqueueTerminalInput,
     enqueueKeys: enqueueTerminalKeys,
   } = useTerminalInput({
-    enabled: true,
+    enabled: projectCarrierReady,
+    canInput: pane => {
+      const live = projectAccessRef.current;
+      return live.terminalReady && (!live.selection || live.paneId === pane);
+    },
     currentPane: current?.paneId ?? null,
     terminalRef: termRef,
     onAuthFail,
@@ -692,6 +737,28 @@ export default function App() {
   // Shared catch prelude: bounce to the token prompt on an auth failure, and report whether it WAS one so
   // each handler keeps its own non-auth control flow (swallow / return / rethrow). See authGuard.js.
   const handledAuth = useCallback((error: unknown) => authHandled(error, onAuthFail), [onAuthFail]);
+  const fetchDiscoverySnapshot = useCallback(async () => {
+    const epoch = sessionSelectionRef.current, selected = projectSelectionRef.current;
+    const owner = selected?.roleId ? JSON.stringify([selected.projectId, selected.roleId, epoch]) : null;
+    const sequence = ++discoveryReadSequence.current;
+    try { return {snapshot: await getAgentDiscovery(), error: null, owner, epoch, sequence}; }
+    catch (error: unknown) { return {snapshot: null, error, owner, epoch, sequence}; }
+  }, []);
+  const applyDiscoverySnapshot = useCallback((result: Awaited<ReturnType<typeof fetchDiscoverySnapshot>>): void => {
+    if (result.epoch !== sessionSelectionRef.current || result.sequence !== discoveryReadSequence.current) return;
+    if (result.snapshot) {
+      setAgentDiscovery(result.snapshot); setProjectDiscoveryHealthy(true);
+      setProjectReadIssues(issues => issues.discovery?.owner === result.owner ? {...issues, discovery:null} : issues);
+    } else {
+      if (handledAuth(result.error)) return;
+      setProjectDiscoveryHealthy(false);
+      if (result.owner) setProjectReadIssues(issues => ({...issues, discovery:{owner:result.owner!,
+        message:result.error instanceof Error ? result.error.message : t('project.agent.runtimeReadFailed')}}));
+    }
+  }, [fetchDiscoverySnapshot, handledAuth]);
+  const retryProjectDiscovery = useCallback(() => {
+    void fetchDiscoverySnapshot().then(applyDiscoverySnapshot);
+  }, [fetchDiscoverySnapshot, applyDiscoverySnapshot]);
   const clearRecoveryOperation = useCallback(() => {
     recoveryGenerationRef.current += 1;
     recoveryContextRef.current = null;
@@ -845,6 +912,8 @@ export default function App() {
       setLogoutConfirm(false);
     }
     ++sessionSelectionRef.current;++windowSwitchRef.current;
+    clearProjectAgentDisplay(); projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
+    projectAgent.clear();currentRef.current=null;setCurrent(null);
     clearToken();
     clearRecoveryOperation();
     setSettingsOpen(false);
@@ -1036,7 +1105,10 @@ export default function App() {
     void openSession({id:roleTarget.sessionId,name:roleTarget.sessionName},
       {window:roleTarget.windowId,pane:roleTarget.paneId}, {privateTarget: true, isCancelled: () => cancelled || navigationEpoch!==sessionSelectionRef.current || perspectiveRef.current!=='project' || !projectSelectionRef.current})
       .then(opened => { if(opened && !cancelled && navigationEpoch===sessionSelectionRef.current) {
-        roleOpenedRef.current=key;
+        roleOpenedRef.current=key;setProjectTopologyHealthy(true);
+        const selected = projectSelectionRef.current;
+        const owner = selected?.roleId ? JSON.stringify([selected.projectId,selected.roleId,navigationEpoch]) : null;
+        setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
         if(roleOpeningErrorEpochRef.current===navigationEpoch){
           setNavigationError(null);roleOpeningErrorEpochRef.current=null;
         }
@@ -1062,7 +1134,16 @@ export default function App() {
   // if the user navigates elsewhere while discovery is in flight.
   const recoverCurrentTopology = useCallback((error: unknown): void => {
     if (handledAuth(error)) return;
-    if (perspectiveRef.current==='project') { void projectAgent.refresh(); return; }
+    if (perspectiveRef.current==='project') {
+      setProjectTopologyHealthy(false);
+      const selected = projectSelectionRef.current;
+      if (selected?.roleId) {
+        const owner = JSON.stringify([selected.projectId,selected.roleId,sessionSelectionRef.current]);
+        setProjectReadIssues(issues => ({...issues, topology:{owner,
+          message:error instanceof Error ? error.message : t('project.agent.runtimeReadFailed')}}));
+      }
+      void projectAgent.refresh(); return;
+    }
     if (!(error instanceof ApiError) || error.status !== 404 || topologyRecoveryRef.current) return;
     const expected = currentRef.current;
     if (!expected) return;
@@ -1763,6 +1844,10 @@ export default function App() {
       if(view==='project'){
         const last=getLastProjectAgentSelection();
         const boundIds=getBoundProjects();
+        if(last?.roleId && boundIds.includes(last.projectId) && readProjectAgentDisplay(last.projectId,last.roleId)){
+          projectSelectionRef.current={projectId:last.projectId,roleId:last.roleId};
+          projectAgent.restoreDisplay(last.projectId,last.roleId);setBooting(false);
+        }
         const ids=last && boundIds.includes(last.projectId)?[last.projectId,...boundIds.filter(id=>id!==last.projectId)]:boundIds;
         for(const id of ids){
           let project:Project;let roles:ProjectAgentRole[];
@@ -1772,7 +1857,7 @@ export default function App() {
             roles=await listProjectAgents(id);
           }catch(error){
             if(cancelled())return;
-            if(error instanceof ApiError && error.code==='PROJECT_NOT_FOUND')continue;
+            if(error instanceof ApiError && error.code==='PROJECT_NOT_FOUND'){clearProjectAgentDisplay(id);if(projectSelectionRef.current?.projectId===id){projectAgent.clear();projectSelectionRef.current=null;}continue;}
             throw error;
           }
           if(cancelled())return;
@@ -1810,7 +1895,7 @@ export default function App() {
     }catch(error){
       if(!cancelled()){handledAuth(error);setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
     }finally{if(!cancelled())setSessionLoading(false);}
-  },[beginNavigation,enterProjectAgent,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject]);
+  },[beginNavigation,enterProjectAgent,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.restoreDisplay,projectAgent.clear]);
 
   // Tap an inbox row → mark it seen and deep-link to that pane (cross-session safe). Mirrors the
   // notification-tap resolver: resolve the live session by name, then openSession with the target.
@@ -2522,15 +2607,15 @@ export default function App() {
       && candidate.paneId === paneId && candidate.sessionId === sessionId) ?? null;
   }, []);
   const conversationRecovery = useConversationActivationRecovery(
-    currentPaneId,
-    lens === 'chat' && isAgentConversationEnabled('codex'),
+    projectLiveReady ? currentPaneId : null,
+    projectLiveReady && lens === 'chat' && isAgentConversationEnabled('codex'),
     discoverRecoveredRun,
     onAuthFail,
   );
-  const authoritativePaneSession = agentDiscovery?.runs.find((candidate) => (
+  const authoritativePaneSession = (projectLiveReady ? agentDiscovery : null)?.runs.find((candidate) => (
     candidate.paneId === currentPaneId && !!candidate.sessionId
   )) ?? null;
-  const authoritativePaneRun = authoritativePaneSession ?? agentDiscovery?.runs.find((candidate) => (
+  const authoritativePaneRun = authoritativePaneSession ?? (projectLiveReady ? agentDiscovery : null)?.runs.find((candidate) => (
     candidate.paneId === currentPaneId
   )) ?? null;
   const chatAgentByPaneRef = useRef(new Map<string, string>());
@@ -2540,7 +2625,7 @@ export default function App() {
       ?? localStorage.getItem(`tw_chat_agent_${currentPaneId}`) : null;
   const restartPaneAgent = currentAgent ?? authoritativePaneSession?.agentId ?? rememberedRestartAgent;
   const verifiedRestartAgent = currentAgent ?? authoritativePaneSession?.agentId ?? null;
-  const restartLookupEnabled = lens === 'chat' && (verifiedRestartAgent
+  const restartLookupEnabled = projectLiveReady && lens === 'chat' && (verifiedRestartAgent
     ? agentDiscovery?.descriptors.some((descriptor) => descriptor.id === verifiedRestartAgent
       && descriptor.capabilities.conversationRestart === true) === true
     : agentDiscovery?.descriptors.some((descriptor) => (
@@ -2550,16 +2635,16 @@ export default function App() {
     authoritativePaneSession?.agentId === restartPaneAgent ? authoritativePaneSession : null,
     restartLookupEnabled,
     onAuthFail,
-    currentPaneId,
+    projectLiveReady ? currentPaneId : null,
     verifiedRestartAgent,
   );
-  const conversationRestartInProgress = conversationRestart.status === 'restarting';
+  const conversationRestartInProgress = projectLiveReady && conversationRestart.status === 'restarting';
   useEffect(() => {
     if (conversationRestart.error) {
       setRestartToast(`${t('chat.restart.notStarted')} ${conversationRestart.error}`);
     }
   }, [conversationRestart.error]);
-  const durableRestartRecovery = conversationRestart.status !== 'restarting'
+  const durableRestartRecovery = projectLiveReady && conversationRestart.status !== 'restarting'
     ? conversationRestartRecoveryForPane(conversationRestart.receipt, authoritativePaneRun) : null;
   const previousChatAgent = current?.paneId ? chatAgentByPaneRef.current.get(current.paneId) : null;
   const retainSelectedConversation = lens === 'chat' && !!current?.paneId && !!previousChatAgent
@@ -2567,7 +2652,7 @@ export default function App() {
   // A receipt only bridges the shell gap where Runtime has no verified current run. Any discovered run,
   // including a native sessionless Codex, wins without mutating the durable recovery record. An already
   // selected, verified conversation likewise keeps its history when discovery temporarily loses the run.
-  const durableActivationRecovery = retainSelectedConversation ? null : conversationRecoveryForSessionlessPane(
+  const durableActivationRecovery = !projectLiveReady || retainSelectedConversation ? null : conversationRecoveryForSessionlessPane(
     conversationRecovery.receipt,
     authoritativePaneRun,
   );
@@ -2601,7 +2686,7 @@ export default function App() {
   }
   const persistedChatAgent = current?.paneId
     ? localStorage.getItem(`tw_chat_agent_${current.paneId}`) : null;
-  const chatAgent = current?.paneId
+  const chatAgent = projectSnapshot && !projectLiveReady ? projectSnapshot.run.agentId : current?.paneId
     ? currentAgent ?? authoritativePaneSession?.agentId
       ?? durableRestartRecovery?.agentId
       ?? conversationActivationDisplayTarget?.agentId
@@ -2677,15 +2762,15 @@ export default function App() {
   // Run leases are process-local and revoked authoritatively. Keeping the previous lease across a missing
   // discovery snapshot creates an infinite stale-run loop after exit/restart; the selected chat lens stays
   // mounted without it and reconnects as soon as Runtime publishes the replacement.
-  const currentAgentRun = canonicalCurrentAgent && !currentAgent ? null : discoveredAgentRun;
+  const currentAgentRun = !projectLiveReady ? null : canonicalCurrentAgent && !currentAgent ? null : discoveredAgentRun;
   const activationPending = activationTargetMatches(
     conversationActivationTarget, currentPaneId, chatAgent,
   );
   // Keep the confirmed source lease stable while Runtime moves through raw process → shell → managed
   // process. A replacement sessionless run is not ready yet and must not abort/restart activation.
-  const activationRun = activationRunFor(
+  const activationRun = projectLiveReady ? activationRunFor(
     conversationActivationDisplayTarget, currentPaneId, currentAgentRun,
-  );
+  ) : null;
   const currentAgentDescriptor = agentDiscovery?.descriptors.find((descriptor) => (
     descriptor.id === chatAgent
   )) ?? null;
@@ -2710,7 +2795,7 @@ export default function App() {
   // Only an explicit activation descriptor proves that the current process is safe to replace.
   const projectAgentConnecting = !!projectAgent.selection && !!roleTarget && current?.paneId === roleTarget.paneId && !chatAgent;
   const chatLens = lens === 'chat'
-    && (projectAgentConnecting || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
+    && (projectSnapshot?.conversationSaved || projectAgentConnecting || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
       || composerRetainedForSurface || composerSurfaceTransitionPending);
   const conversationActivation = useAgentConversationActivation(
     chatLens && currentAgentDescriptor?.capabilities.conversationActivation === true
@@ -2772,7 +2857,10 @@ export default function App() {
     ? currentAgentRun : null;
   // Descriptor availability gates live operations, not the last verified history. Empty discovery during
   // restart must leave the identity intact so useAgentConversation can retain its projection and reconnect.
-  const normalizedConversationIdentity = currentConversationIdentity;
+  const cachedConversationIdentity = projectSnapshot?.conversationSaved && projectSnapshot.run.sessionId
+    ? { agentId: projectSnapshot.run.agentId, paneId: projectSnapshot.run.paneId, sessionId: projectSnapshot.run.sessionId } : null;
+  const normalizedConversationIdentity = projectAgent.selection && !projectLiveReady
+    ? cachedConversationIdentity : currentConversationIdentity ?? cachedConversationIdentity;
   // Keep the composer mounted while a selected conversation is temporarily
   // unresolved (for example during the first content fetch). Replacing it with
   // null would destroy the focused textarea and dismiss the soft keyboard.
@@ -2800,7 +2888,7 @@ export default function App() {
     ? lastComposerIdentityRef.current.identity : null;
   const retainedComposerIdentityAcrossSurface = !heldByGuide && composerSurfaceTransitionPending
     ? lastComposerIdentityRef.current?.identity ?? null : null;
-  const composerIdentity = normalizedConversationIdentity ?? (chatLens
+  const composerIdentity = projectAgent.selection ? normalizedConversationIdentity : normalizedConversationIdentity ?? (chatLens
     ? (recoveryLookupUncertain ? rememberedConversationIdentity : null)
       ?? retainedComposerIdentityAcrossSurface ?? retainedComposerIdentity
     : null);
@@ -2816,6 +2904,7 @@ export default function App() {
       lens !== 'chat'
       || conversationEnabled
       || projectAgentConnecting
+      || projectSnapshot?.conversationSaved
       || recoveryLookupUncertain
       || composerRetainedForSurface
       || composerSurfaceTransitionPending
@@ -2847,7 +2936,14 @@ export default function App() {
     onAuthFail,
     refreshAgentRun,
     chatLens ? normalizedConversationIdentity : null,
-    !!current,
+    !!displayWorkspace,
+    projectAgent.selection && normalizedConversationIdentity ? {
+      key: projectSnapshot?.association ?? projectDisplayAssociation(projectAgent.runtime) ?? roleSelectionKey ?? '',
+      identity: normalizedConversationIdentity,
+      items: projectSnapshot?.items ?? [],
+      available: projectSnapshot?.conversationSaved === true,
+      readOnly: !projectLiveReady,
+    } : undefined,
   );
   const agentInteraction = useAgentInteraction(
     chatLens && normalizedConversationRun ? normalizedConversationRun : null,
@@ -2860,7 +2956,7 @@ export default function App() {
       ? currentAgentRun : null,
     onAuthFail,
   );
-  const conversationControlCapabilities = currentAgentDescriptor?.capabilities;
+  const conversationControlCapabilities = projectLiveReady ? currentAgentDescriptor?.capabilities : undefined;
   const conversationSendable = canSendConversation(genericConversation.descriptor?.capabilities);
   const conversationControlsEnabled = !!conversationControlCapabilities && [
     conversationControlCapabilities.conversationGoal,
@@ -2900,6 +2996,41 @@ export default function App() {
       conversationSubmissionProjection.timeline,
     ),
   }), [canonicalConversationItems, conversationSubmissionProjection.timeline, genericConversation]);
+  const displayAssociation = projectDisplayAssociation(projectAgent.runtime);
+  // Clearing another role rotates storage guards; clearing this entry revokes it until
+  // a new explicit navigation. A revision notification alone cannot reauthorize that scope.
+  const displayEntryOwner = useMemo(() => ({projectId:projectAgent.selection?.projectId,
+    roleId:projectAgent.selection?.roleId, valid:true}), [roleSelectionKey, needToken, navigationRevision]);
+  useEffect(() => subscribeProjectDisplayInvalidation((projectId, roleId) => {
+    if (!projectId || (projectId === displayEntryOwner.projectId && (!roleId || roleId === displayEntryOwner.roleId))) {
+      displayEntryOwner.valid = false;
+    }
+  }), [displayEntryOwner]);
+  const displayOwner = useMemo(() => ({ epoch: sessionSelectionRef.current, revision: displayCacheRevision }),
+    [roleSelectionKey, displayAssociation, needToken, navigationRevision, displayCacheRevision]);
+  const saveDisplay = useCallback((frame?: TerminalDisplayFrame): void => {
+    const selected = projectAgent.selection, runtime = projectAgent.runtime;
+    if (!selected?.roleId || !runtime?.target || !runtime.run || !runtime.operationId || !displayAssociation
+      || !current || !projectLiveReady || needToken || displayOwner.epoch !== sessionSelectionRef.current
+      || !displayEntryOwner.valid || displayOwner.revision !== projectDisplayRevision()
+      || projectSelectionRef.current?.projectId !== selected.projectId || projectSelectionRef.current.roleId !== selected.roleId
+      || !projectAccessRef.current.ready || projectAccessRef.current.association !== displayAssociation) return;
+    const old = readProjectAgentDisplay(selected.projectId, selected.roleId);
+    const previous = old?.association === displayAssociation ? old : null;
+    const canonical = chatLens && genericConversation.canonicalReady === true && normalizedConversationIdentity?.agentId === runtime.run.agentId
+      && normalizedConversationIdentity.sessionId === runtime.run.sessionId && normalizedConversationIdentity.paneId === runtime.run.paneId;
+    const value: ProjectAgentDisplay = {
+      projectId: selected.projectId, roleId: selected.roleId, savedAt: Date.now(), association: displayAssociation,
+      target: runtime.target, run: runtime.run, operationId: runtime.operationId, lens, workspace: current,
+      items: canonical ? canonicalConversationItems : previous?.items ?? [],
+      conversationSaved: canonical || previous?.conversationSaved === true,
+      ...(frame ?? previous?.terminal ? { terminal: frame ?? previous!.terminal } : {}),
+    };
+    if (!value.conversationSaved && !value.terminal) return;
+    saveProjectAgentDisplay(value, displayOwner.revision);
+  }, [projectAgent.selection, projectAgent.runtime, displayAssociation, displayOwner, displayEntryOwner, current, projectLiveReady,
+    needToken, chatLens, genericConversation.canonicalReady, normalizedConversationIdentity, canonicalConversationItems, lens]);
+  useEffect(() => { saveDisplay(); }, [saveDisplay]);
   const conversationControlRequestSequence = useRef(0);
   const [conversationControlRequest, setConversationControlRequest] = useState({
     identity: '', goal: 0, goalEdit: 0, model: 0,
@@ -2980,7 +3111,7 @@ export default function App() {
       ? `conversation\0${normalizedConversationIdentity.agentId}\0${normalizedConversationIdentity.sessionId}`
       : activationRun && currentAgentDescriptor?.capabilities.conversationActivation === true
         ? `conversation-activation\0${activationRun.runId}` : 'chat-unavailable';
-  const paneSurfaceOwnerKey = `${currentPaneId ?? 'none'}\0${paneSurfaceIdentity}`;
+  const paneSurfaceOwnerKey = `${displayPaneId ?? 'none'}\0${paneSurfaceIdentity}`;
   // Conversation controls own the focused textarea. Keep one controls fragment mounted while a chat
   // window changes so its async pane/Agent hydration can update props without replacing the Composer DOM;
   // the Composer refreshes its draft and identity when the session changes. Terminal controls still reset
@@ -3394,6 +3525,10 @@ export default function App() {
         (fresh.windowGeometryRevisions.get(window.id) ?? 0)
           === (windowGeometryRevisionRef.current.get(window.id) ?? 0)
       )) ? fresh.windows : null;
+      setProjectTopologyHealthy(true);
+      const selected = projectSelectionRef.current;
+      const owner = selected?.roleId ? JSON.stringify([selected.projectId,selected.roleId,fresh.navigationEpoch]) : null;
+      setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
       refreshPanes(fresh.windowId, fresh.panes);
       if (windows) refreshWindows(fresh.sessionId, windows);
       // The open steppers are separate from the topology snapshot. Follow accepted external
@@ -3418,9 +3553,9 @@ export default function App() {
   });
 
   usePollingLoop({
-    fetch: getAgentDiscovery,
-    apply: setAgentDiscovery,
-    onError: handledAuth,
+    fetch: fetchDiscoverySnapshot,
+    apply: applyDiscoverySnapshot,
+    deps: [projectReadOwnerKey],
     intervalMs: 5_000,
     burstKey: activityTick,
     burstIntervalMs: 800,
@@ -4003,9 +4138,9 @@ export default function App() {
               if(projectAgent.project)openProjectRoleMenu(projectAgent.project,role,projectTabRoles);
             }
           }}
-          lens={lens} chatLensEnabled={!!roleTarget && current?.paneId === roleTarget.paneId && (projectAgentConnecting || chatLensAvailable || chatLens)}
+          lens={lens} chatLensEnabled={!!roleTarget && displayWorkspace?.paneId === roleTarget.paneId && (projectAgentConnecting || chatLensAvailable || chatLens)}
           onLensChange={value => {
-            if (!roleTarget || current?.paneId !== roleTarget.paneId) return;
+            if (!roleTarget || displayWorkspace?.paneId !== roleTarget.paneId) return;
             setLens(value); localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
           }} />
         {projectRoleState?.error && <div className="workspace-load-error" role="alert">
@@ -4018,28 +4153,39 @@ export default function App() {
         <div className="chat-view"><div className="agent-conversation-state project-agent-empty" role="status">
           <p>{sessionLoading || booting ? t('common.loading') : navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
         </div></div>
-      ) : projectAgent.selection && (!current || !roleTarget || current.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
+      ) : projectAgent.selection && !projectSnapshot && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
         <div className="chat-view">
           {!projectAgent.selection.roleId ? <div className="agent-conversation-state project-agent-empty" role="status">
             <p>{projectAgent.error || t('project.agent.empty')}</p>
             {projectAgent.error && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
-          </div> : <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
+          </div> : !projectAgent.error && !projectAgent.starting && (projectAgent.loading || !projectAgent.runtime || projectAgent.runtime.status==='running') ? <ProjectAgentContentSkeleton /> : <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
             starting={projectAgent.starting} error={projectAgent.error}
             onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
-            onTerminal={roleTarget && current?.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />}
+            onTerminal={roleTarget && displayWorkspace?.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />}
         </div>
-      ) : current ? (
+      ) : displayWorkspace ? (
         <>
           {projectAgent.selection && projectAgent.error && <div className="workspace-load-error" role="alert"><span>{projectAgent.error}</span><button type="button" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button></div>}
+          {projectAgent.selection && (['discovery','topology'] as const).map(source => {
+            const issue = projectReadIssues[source];
+            return issue?.owner === projectReadOwnerKey ? <div className="workspace-load-error" role="alert" key={source}>
+              <span>{issue.message}</span><button type="button" onClick={() => {
+                const selected = projectSelectionRef.current;
+                if (issue.owner !== JSON.stringify([selected?.projectId,selected?.roleId,sessionSelectionRef.current])) return;
+                if (source === 'discovery') retryProjectDiscovery();
+                else { roleOpenedRef.current=null;setRoleOpenRetry(value=>value+1); }
+              }}>{t('common.retry')}</button>
+            </div> : null;
+          })}
           {!projectAgent.selection && <WindowBar
-            windows={current.windows}
+            windows={displayWorkspace.windows}
             windowAgents={windowAgents}
             paneAgents={paneAgents}
             paneInboxViews={paneInbox}
             currentAgent={currentAgent}
-            currentWindowId={current.window.id}
-            panes={current.panes}
-            currentPaneId={current.paneId}
+            currentWindowId={displayWorkspace.window.id}
+            panes={displayWorkspace.panes}
+            currentPaneId={displayWorkspace.paneId}
             onSelectWindow={selectWindow}
             onSelectPane={selectPane}
             onNewWindow={openNewWindowForCurrentSession}
@@ -4053,14 +4199,14 @@ export default function App() {
             trackWindowId={manageWindow?.id ?? null}
             lens={lens}
             chatLensEnabled={chatLensAvailable || chatLens}
-            onLensChange={(v) => { setLens(v); localStorage.setItem('tw_lens_' + current.paneId, v); }}
+            onLensChange={(v) => { setLens(v); localStorage.setItem('tw_lens_' + displayWorkspace.paneId, v); }}
           />}
           {/* The host replaces the primary Surface and its matching controls as one keyed bundle. */}
           <div className={`pane-surface-page ${chatLens ? 'conversation-page' : 'terminal-page'}`}>
             <PaneSurfaceHost
               ownerKey={paneSurfaceOwnerKey}
               controlsKey={paneSurfaceControlsKey}
-              primary={current.paneId && (
+              primary={displayWorkspace.paneId && (
             chatLens ? (
               durableConversationRecovery || conversationRestartInProgress ? (
                 <ConversationRecoveryGuide operation={restartRecoveryGuideVisible ? 'restart' : 'activation'}
@@ -4068,28 +4214,29 @@ export default function App() {
                   onTerminal={() => {
                     clearConversationActivation();
                     setLens('terminal');
-                    localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
+                    localStorage.setItem(`tw_lens_${displayWorkspace.paneId}`, 'terminal');
                   }} />
               ) : normalizedConversationIdentity ? (
                 <AgentConversationView
                   key={`conversation-view\0${normalizedConversationIdentity.agentId}\0${normalizedConversationIdentity.sessionId}`}
                   conversation={projectedConversation}
+                  displayOnly={!projectLiveReady}
                   onAuthFail={onAuthFail}
-                  onOpenTool={dismissChatKeyboard}
+                  {...(projectLiveReady ? {onOpenTool: dismissChatKeyboard} : {})}
                   working={conversationActivity === 'working'}
                   activity={conversationActivity}
-                  onDocLinkTap={onDocLinkTap}
+                  {...(projectLiveReady ? {onDocLinkTap} : {})}
                   completedEntryRequest={completedEntryRequest}
                   onCompletedEntryConsumed={consumeCompletedChatEntry}
-                  followLatestRequest={chatFollowLatest.paneId === current.paneId
+                  followLatestRequest={chatFollowLatest.paneId === displayWorkspace.paneId
                     ? chatFollowLatest.request : 0}
                   conversationFontSize={conversationFontSize}
-                  {...(scheduledClock?.key === JSON.stringify([current.session.name, current.paneId, normalizedConversationIdentity.agentId, normalizedConversationIdentity.sessionId]) && scheduledClock.now !== undefined ? { scheduledServerNow: scheduledClock.now } : {})}
-                  onScheduleRecovery={recovery => agentComposerRef.current?.openScheduledRecovery({
+                  {...(scheduledClock?.key === JSON.stringify([displayWorkspace.session.name, displayWorkspace.paneId, normalizedConversationIdentity.agentId, normalizedConversationIdentity.sessionId]) && scheduledClock.now !== undefined ? { scheduledServerNow: scheduledClock.now } : {})}
+                  {...(projectLiveReady ? {onScheduleRecovery: (recovery: import('./agentConversationTypes.js').ConversationRecovery) => agentComposerRef.current?.openScheduledRecovery({
                     agentId: normalizedConversationIdentity.agentId, sessionId: normalizedConversationIdentity.sessionId,
-                    tmuxSession: current.session.name, paneId: current.paneId, recovery,
-                  })}
-                  onAddToComposer={(text) => agentComposerRef.current?.fill(text)} />
+                    tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId, recovery,
+                  })} : {})}
+                  {...(projectLiveReady ? {onAddToComposer: (text: string) => agentComposerRef.current?.fill(text)} : {})} />
               ) : activationRun
                 && currentAgentDescriptor?.capabilities.conversationActivation === true ? (
                 <AgentConversationActivationGuide run={activationRun}
@@ -4098,14 +4245,14 @@ export default function App() {
                   onTerminal={() => {
                     clearConversationActivation();
                     setLens('terminal');
-                    localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
+                    localStorage.setItem(`tw_lens_${displayWorkspace.paneId}`, 'terminal');
                   }} />
               ) : projectAgent.selection ? (
                 <div className="chat-view">
-                  <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
+                  {!projectAgent.error && !projectAgent.starting ? <ProjectAgentContentSkeleton /> : <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
                     starting={projectAgent.starting} connecting error={projectAgent.error}
                     onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
-                    onTerminal={roleTarget && current.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />
+                    onTerminal={roleTarget && displayWorkspace.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />}
                 </div>
               ) : (
                 <div className="chat-view">
@@ -4117,15 +4264,21 @@ export default function App() {
             ) : (
               <Terminal
                 ref={termRef}
-                key={current.paneId}
-                pane={current.paneId}
+                key={displayWorkspace.paneId}
+                pane={displayWorkspace.paneId}
+                readEnabled={projectCarrierReady}
+                displayIdentity={projectAgent.selection
+                  ? JSON.stringify([roleSelectionKey, displayAssociation ?? projectSnapshot?.association ?? roleTarget,
+                    displayOwner.epoch, displayOwner.revision]) : undefined}
+                displaySeed={projectSnapshot?.terminal}
+                onDisplaySnapshot={saveDisplay}
                 stream={terminalStream}
                 snapshotIntervalMs={snapshotInterval}
                 desktop={desktopInput}
                 autoFocusInput={!terminalOverlayOpen}
                 inset={inset}
                 onAuthFail={onAuthFail}
-                onDocLinkTap={onDocLinkTap}
+                {...(projectCarrierReady ? {onDocLinkTap} : {})}
                 onInputFocusChange={setTerminalFocused}
                 onInputData={enqueueTerminalInput}
                 onInputKeys={enqueueTerminalKeys}
@@ -4143,14 +4296,13 @@ export default function App() {
               <AgentInteractionLayer controller={agentInteraction} waiting={currentKind === 'permission'}
                 onOpenTerminal={() => {
                 setLens('terminal');
-                localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
+                localStorage.setItem(`tw_lens_${displayWorkspace.paneId}`, 'terminal');
               }} />
               <AgentConversationComposer
                 ref={agentComposerRef}
                 scheduledRun={currentAgentRun}
                 onScheduledClock={setScheduledClock}
-                tmuxSession={current.session.name}
-                paneId={current.paneId}
+                {...(projectLiveReady ? {tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId} : {})}
                 agentId={composerIdentity.agentId}
                 sessionId={composerIdentity.sessionId}
                 desktop={desktopInput}
@@ -4159,14 +4311,15 @@ export default function App() {
                   || genericConversation.items.some((item) => item.provisional)}
                 activity={conversationActivity}
                 conversation={projectedConversation}
-                deliveryPaused={restartDeliveryPaused}
-                onSendStart={() => requestChatFollowLatest(current.paneId)}
+                deliveryPaused={!projectLiveReady || restartDeliveryPaused}
+                attachmentAccess={{key: `${roleSelectionKey ?? 'session'}\0${sessionSelectionRef.current}\0${displayAssociation ?? ''}`, allowed: projectLiveReady}}
+                onSendStart={() => requestChatFollowLatest(displayWorkspace.paneId)}
                 cwd={currentPaneCwd}
                 shortcuts={serverShortcuts}
                 micAvailable={!!micAvailable}
                 voiceMode={serverConfig?.asrMode ?? 'streaming'}
                 onAuthFail={onAuthFail}
-                onSlashCommand={handleConversationSlash}
+                {...(projectLiveReady ? {onSlashCommand: handleConversationSlash} : {})}
                 headerContent={<>
                   {(conversationControlCapabilities?.conversationGoal
                     || conversationControlCapabilities?.conversationPlan)
@@ -4192,7 +4345,7 @@ export default function App() {
                     showContext={conversationControlCapabilities.conversationContext === true}
                     restartController={conversationRestart}
                     restartEnabled={conversationControlCapabilities.conversationRestart === true} /> : undefined}
-                sessionControl={currentAgentDescriptor?.capabilities.sessionControl === true
+                sessionControl={projectLiveReady && currentAgentDescriptor?.capabilities.sessionControl === true
                   ? <AgentModelControl control={agentSessionControl} busy={currentKind === 'working'
                     || currentKind === 'permission' || currentKind === 'compacting'
                     || genericConversation.items.some((item) => item.provisional)}
@@ -4203,16 +4356,16 @@ export default function App() {
                 keyboardInset={inset}
               />
             </>) : null
-          ) : (
+          ) : projectCarrierReady ? (
             <BottomDock
               ref={dockRef}
-              pane={current.paneId}
+              pane={displayWorkspace.paneId}
               onAuthFail={onAuthFail}
               onKey={sendKey}
               onText={sendLiveText}
               cwd={currentPaneCwd}
               agent={currentAgent ?? null}
-              windowId={current.window?.id}
+              windowId={displayWorkspace.window?.id}
               recent={recent}
               favorites={favorites.map((text): ShortcutItem => ({ kind: 'cmd', text, source: 'local' }))}
               onSent={onCommandSent}
@@ -4227,7 +4380,7 @@ export default function App() {
               onLeaveTerminal={() => termRef.current?.blurInput?.()}
               onReturnToTerminal={() => { focusTerminal(); }}
             />
-            )} />
+            ) : null} />
           </div>
         </>
       ) : sessionLoading ? (

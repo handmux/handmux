@@ -30,6 +30,7 @@ export interface TerminalTouchControllerOptions {
   host: HTMLElement;
   desktop: boolean;
   pane: string;
+  canWrite?: () => boolean;
   fontRef: MutableRefObject<number | null>;
   selection: Pick<TerminalSelectionController, 'start' | 'extend' | 'refresh' | 'clear'>;
   selectionActiveRef: MutableRefObject<boolean>;
@@ -53,6 +54,7 @@ export function createTerminalTouchController({
   host,
   desktop,
   pane,
+  canWrite = () => true,
   fontRef,
   selection,
   selectionActiveRef,
@@ -155,6 +157,7 @@ export function createTerminalTouchController({
   };
 
   const flushWheel = async (): Promise<void> => {
+    if (!canWrite()) { wheelPending = 0; return; }
     if (wheelBusy || wheelPending === 0) return;
     wheelBusy = true;
     const direction = notchDir(wheelPending);

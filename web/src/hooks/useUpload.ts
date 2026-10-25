@@ -18,7 +18,7 @@ export interface UseUploadOptions {
 
 export interface UploadController {
   upload: UploadNote | null;
-  uploadFiles: (files: File[]) => Promise<void>;
+  uploadFiles: (files: File[], isCurrent?: () => boolean) => Promise<void>;
 }
 
 interface FailedUpload {
@@ -52,7 +52,8 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
   // ~/.handmux/uploads (server creates it; kept out of the project tree so nothing gets committed).
   // Progress shows per-file with an (n/total) counter; a partial failure leaves a red note that
   // self-clears. Succeeded paths (absolute) get pasted into the box via onPaths.
-  const uploadFiles = async (files: File[]): Promise<void> => {
+  const uploadFiles = async (files: File[], isCurrent: () => boolean = () => true): Promise<void> => {
+    if (!isCurrent()) return;
     const { allowed: list, rejected } = splitUploadable(files);
     if (!list.length) {
       if (rejected.length) {
@@ -75,12 +76,13 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
     startUpload(ac, t('dock.upload.progress', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }));
     try {
       for (let i = 0; i < total; i++) {
-        if (ac.signal.aborted) break;
+        if (ac.signal.aborted || !isCurrent()) break;
         const f = list[i];
         if (!f) continue;
         const tag = total > 1 ? t('common.batchProgress', { done: i + 1, total }) : '';
         updateUpload({ label: t('dock.upload.progress', { name: f.name, tag }), phase: 'sending', pct: 0 });
         try {
+          if (!isCurrent()) break;
           const response: unknown = await uploadFile(
             cwd || '',
             f,
@@ -88,6 +90,7 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
             true,
             { signal: ac.signal },
           );
+          if (!isCurrent()) break;
           const path = responsePath(response);
           if (path) paths.push(path);
         } catch (error: unknown) {
@@ -103,6 +106,7 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
     } finally {
       finishUpload();
     }
+    if (!isCurrent()) return;
     if (paths.length) onPaths(paths);
     if (failed.length || rejected.length) {
       // Each failure carries its own reason (which file, and why); rejected types keep their one-line note.

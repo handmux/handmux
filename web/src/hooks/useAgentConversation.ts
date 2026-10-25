@@ -56,6 +56,7 @@ export interface AgentConversationController {
   error: string | null;
   descriptor: ConversationDescriptor | null;
   canonicalReady?: boolean;
+  displayReady?: boolean;
   items: AgentConversationViewItem[];
   canonicalItems?: AgentConversationViewItem[];
   hasMore: boolean;
@@ -312,10 +313,24 @@ export function useAgentConversation(
   refreshRun?: RefreshAgentRun,
   identity?: AgentConversationIdentity | null,
   pageActive = true,
+  display?: { key: string; identity: AgentConversationIdentity; items: AgentConversationViewItem[]; readOnly: boolean; available?: boolean },
 ): AgentConversationController {
   const activeIdentity = identity ?? (run?.sessionId ? {
     agentId: run.agentId, paneId: run.paneId, sessionId: run.sessionId,
   } : null);
+  const displayMatches = !!display && display.available !== false && activeIdentity?.agentId === display.identity.agentId
+    && activeIdentity?.paneId === display.identity.paneId && activeIdentity?.sessionId === display.identity.sessionId;
+  const displayRef = useRef({ display, run });
+  displayRef.current = { display, run };
+  const assertDisplayAccess = (): void => {
+    const live = displayRef.current;
+    if (!display && !live.display) return;
+    if (live.display?.key !== display?.key || live.display?.readOnly || !run || !live.run
+      || live.run.runId !== run.runId || live.run.paneId !== run.paneId || live.run.sessionId !== run.sessionId) {
+      throw new Error('Agent is reconnecting; try again shortly');
+    }
+  };
+  const connectionDisplayKeyRef = useRef<string | undefined>(undefined);
   const activeOperationKey = activeIdentity
     ? sessionOperationKey(activeIdentity.agentId, activeIdentity.sessionId) : null;
   const activeIdentityKey = activeIdentity
@@ -458,7 +473,9 @@ export function useAgentConversation(
     const runKey = run?.sessionId
       ? `${run.agentId}\0${run.paneId}\0${run.runId}\0${run.sessionId}` : null;
     const identityKey = activeIdentityKey;
-    const sameIdentity = identityKey !== null && connectionIdentityKeyRef.current === identityKey;
+    const sameIdentity = identityKey !== null && connectionIdentityKeyRef.current === identityKey
+      && connectionDisplayKeyRef.current === display?.key;
+    connectionDisplayKeyRef.current = display?.key;
     const foregroundReconnect = runKey !== null && connectionRunKeyRef.current === runKey
       && foregroundEpochRef.current !== foregroundEpoch;
     const runTransition = connectionRunKeyRef.current !== runKey;
@@ -762,19 +779,21 @@ export function useAgentConversation(
       projectionFrameRef.current = null;
       pendingDeltas.length = 0;
     };
-  }, [activeIdentityKey,
+  }, [activeIdentityKey, display?.key,
     foregroundEpoch, recoverRun, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
 
   // React renders the new pane before the passive connection effect clears the previous pane's state.
   // Scope every render-time value to the identity that produced it so the new surface can never receive
   // one frame of the old conversation or its capabilities.
-  const stateMatchesIdentity = connectionIdentityKeyRef.current === activeIdentityKey;
-  const activeDescriptor = stateMatchesIdentity ? descriptor : null;
+  const stateMatchesIdentity = connectionIdentityKeyRef.current === activeIdentityKey
+    && connectionDisplayKeyRef.current === display?.key;
+  const activeDescriptor = stateMatchesIdentity && !display?.readOnly ? descriptor : null;
 
   const send = useCallback(async (
     text: string,
     options: { queueHint?: boolean; forceNewRequest?: boolean } = {},
   ): Promise<void> => {
+    assertDisplayAccess();
     const value = text.trim();
     if (!value) return;
     if (!pageActive || submissionPageRef.current !== submissionPage) return;
@@ -823,12 +842,14 @@ export function useAgentConversation(
       };
       let receipt;
       try {
+        assertDisplayAccess();
         receipt = await sendAgentConversationMessage(run, request);
       } catch (cause) {
         if (!staleRun(cause)) throw cause;
         const fresh = await recoverRun(run);
         if (submissionPageRef.current !== submissionPage) return;
         if (!fresh) throw cause;
+        assertDisplayAccess();
         receipt = await sendAgentConversationMessage(fresh, request);
       }
       if (submissionPageRef.current !== submissionPage) return;
@@ -1154,6 +1175,7 @@ export function useAgentConversation(
   }, [activeIdentity, pageActive, submissionPage, rememberSubmissionReceipts]);
 
   const retryOutgoing = useCallback(async (clientRequestId: string): Promise<boolean> => {
+    assertDisplayAccess();
     if (submissionPageRef.current !== submissionPage || !pageActive) return false;
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
     if (!attempt || attempt.status !== 'unknown' || !run?.sessionId) return false;
@@ -1165,12 +1187,14 @@ export function useAgentConversation(
       };
       let receipt;
       try {
+        assertDisplayAccess();
         receipt = await sendAgentConversationMessage(run, request);
       } catch (cause) {
         if (!staleRun(cause)) throw cause;
         const fresh = await recoverRun(run);
         if (submissionPageRef.current !== submissionPage) return false;
         if (!fresh) throw cause;
+        assertDisplayAccess();
         receipt = await sendAgentConversationMessage(fresh, request);
       }
       if (submissionPageRef.current !== submissionPage) return false;
@@ -1241,6 +1265,7 @@ export function useAgentConversation(
   }, [observeSubmissionSnapshot, outgoing, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts]);
 
   const resendOutgoing = useCallback(async (clientRequestId: string): Promise<void> => {
+    assertDisplayAccess();
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
     if (!attempt || attempt.status !== 'unknown') return;
     await send(attempt.text, { queueHint: true, forceNewRequest: true });
@@ -1277,6 +1302,7 @@ export function useAgentConversation(
   }, [activeIdentity?.agentId, activeIdentity?.sessionId, projection, submissionReceipts]);
 
   const interrupt = useCallback(async (): Promise<void> => {
+    assertDisplayAccess();
     if (activeDescriptor?.capabilities.interrupt !== true) return;
     if (!run?.sessionId) throw new Error('Agent is reconnecting; try again shortly');
     const operationKey = sessionOperationKey(run.agentId, run.sessionId);
@@ -1286,11 +1312,13 @@ export function useAgentConversation(
     try {
       let receipt;
       try {
+        assertDisplayAccess();
         receipt = await interruptAgentConversation(run);
       } catch (cause) {
         if (!staleRun(cause)) throw cause;
         const fresh = await recoverRun(run);
         if (!fresh) throw cause;
+        assertDisplayAccess();
         receipt = await interruptAgentConversation(fresh);
       }
       if (receipt.status !== 'accepted') throw new Error(receipt.reason || 'Agent did not confirm the interrupt');
@@ -1304,6 +1332,7 @@ export function useAgentConversation(
   }, [activeDescriptor, recoverRun, run]);
 
   const loadOlder = useCallback(async (): Promise<void> => {
+    assertDisplayAccess();
     if (!stateMatchesIdentity) return;
     if (!run?.sessionId || !page?.hasMore || !page.previousCursor || loadingOlder) return;
     const generation = generationRef.current;
@@ -1383,6 +1412,7 @@ export function useAgentConversation(
   const loadLatest = useCallback((
     options: { force?: boolean } = {},
   ): Promise<void> => {
+    if (displayRef.current.display?.readOnly) return Promise.resolve();
     const invocationGeneration = generationRef.current;
     const start = (forced: boolean): Promise<void> => {
       if (generationRef.current !== invocationGeneration) {
@@ -1474,6 +1504,7 @@ export function useAgentConversation(
   const downloadResource = useCallback(async (
     resource: { resourceId: string; name?: string; mediaType?: string },
   ): Promise<void> => {
+    assertDisplayAccess();
     if (!run?.sessionId) throw new Error('This Agent resource has no session owner');
     try {
       await downloadAgentConversationResource(run.agentId, run.sessionId, resource);
@@ -1481,9 +1512,10 @@ export function useAgentConversation(
       if (cause instanceof UnauthorizedError) authRef.current?.();
       throw cause;
     }
-  }, [run]);
+  }, [run, display?.key]);
 
-  const items: AgentConversationViewItem[] = (stateMatchesIdentity ? projection.slots : []).flatMap((slot) => (
+  const useDisplay = displayMatches && !(stateMatchesIdentity && canonicalReady);
+  const items: AgentConversationViewItem[] = useDisplay ? display.items : (stateMatchesIdentity ? projection.slots : []).flatMap((slot) => (
     slot.item ? [{
       key: slot.key,
       item: slot.item,
@@ -1504,9 +1536,10 @@ export function useAgentConversation(
     error: stateMatchesIdentity ? error : null,
     descriptor: activeDescriptor,
     canonicalReady: stateMatchesIdentity && canonicalReady,
+    displayReady: displayMatches,
     items: projectedItems,
     canonicalItems: items,
-    hasMore: stateMatchesIdentity ? page?.hasMore ?? false : false,
+    hasMore: stateMatchesIdentity && !display?.readOnly ? page?.hasMore ?? false : false,
     atLatest: stateMatchesIdentity ? atLatest : true,
     loadingOlder: stateMatchesIdentity && loadingOlder,
     sending: stateMatchesIdentity

@@ -1,3 +1,4 @@
+import {clearProjectAgentDisplay} from '../projectTask/projectAgentDisplay.js';
 import {reportBound} from '../push.js';
 // The drawer lists only the sessions this device has bound (stored locally) — not every live
 // tmux session. Binding/validation happens in the BindSession modal; here we just show the
@@ -282,6 +283,7 @@ export default function Drawer({
     finally { projectActionBusyRef.current = false; }
   };
   const unbindProject = (id: string): void => {
+    clearProjectAgentDisplay(id);
     setBoundProjectIds(ids => ids.filter(projectId => projectId !== id));
     setMenuProjectId(current => current === id ? null : current);
   };

@@ -126,6 +126,7 @@ export default function AgentConversationView({
   onScheduleRecovery,
   scheduledServerNow,
   conversationFontSize = 15,
+  displayOnly = false,
 }: {
   conversation: AgentConversationController;
   working?: boolean;
@@ -140,6 +141,7 @@ export default function AgentConversationView({
   onScheduleRecovery?: (recovery: ConversationRecovery) => void;
   scheduledServerNow?: number;
   conversationFontSize?: number;
+  displayOnly?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
@@ -460,7 +462,7 @@ export default function AgentConversationView({
     event.preventDefault();
     event.stopPropagation();
     const link = outputLinkFromAnchor(anchor);
-    if (!link || !onDocLinkTap) return;
+    if (displayOnly || !link || !onDocLinkTap) return;
     onDocLinkTap(link, event.clientX ?? 0, event.clientY ?? 0);
   };
 
@@ -479,16 +481,17 @@ export default function AgentConversationView({
 
   const canonicalReady = conversation.canonicalReady
     ?? (conversation.status !== 'loading' && conversation.status !== 'reconnecting');
-  const loading = !canonicalReady && conversation.status !== 'error';
-  const empty = conversation.status === 'ready' && visibleMessageCount === 0
+  const readable = canonicalReady || conversation.displayReady === true;
+  const loading = !readable && conversation.status !== 'error';
+  const empty = (conversation.status === 'ready' || conversation.displayReady) && visibleMessageCount === 0
     && !timelineWorking && !liveCompacting;
-  const reconnecting = conversation.status === 'reconnecting';
+  const reconnecting = conversation.status === 'reconnecting' && !(conversation.displayReady && !conversation.error);
   const unavailable = conversation.status === 'error';
   const connectionNotice = unavailable
     ? t('agentConversation.unavailable') : t('agentConversation.reconnecting');
   const reconnectingEmpty = canonicalReady && reconnecting && visibleMessageCount === 0;
   const reloadRequired = conversation.descriptor?.implementation?.reloadRequired === true;
-  const hasTimeline = canonicalReady && (visibleMessageCount > 0 || timelineWorking
+  const hasTimeline = readable && (visibleMessageCount > 0 || timelineWorking
     || liveCompacting || conversation.hasMore
     || conversation.loadingOlder || !!pageError || reloadRequired) && !locatingCompletedEntry;
   return (
@@ -609,7 +612,7 @@ export default function AgentConversationView({
                   <ConversationGoalCard goal={goalMessage.goal} event={goalMessage.event ?? null}
                     onOpen={(goal) => { onOpenTool?.(); setGoalSheet(goal); }} />
                 )}
-                downloadResource={conversation.downloadResource}
+                {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
                 onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />
               {timestamped.has(index) && <MessageTime message={message} />}
               {outgoing && (
