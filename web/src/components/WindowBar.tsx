@@ -396,19 +396,20 @@ export default function WindowBar({
   useLayoutEffect(() => {
     const strip = scrollRef.current;
     const previousWindowId = previousWindowIdRef.current;
-    previousWindowIdRef.current = currentWindowId;
     if (!strip) return;
 
     // Management/reorder tracking has priority over selection reveal. Both effects used to run
     // independently, which let the later current-tab reveal undo the tab position requested by
     // the management sheet.
     const targetId = trackWindowId || (
-      previousWindowId && previousWindowId !== currentWindowId ? currentWindowId : null
+      previousWindowId !== currentWindowId ? currentWindowId : null
     );
     if (!targetId) return;
     const tab = Array.from(strip.querySelectorAll<HTMLElement>('[data-win]'))
       .find((node) => node.dataset.win === targetId);
-    tab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: trackWindowId ? 'auto' : 'smooth' });
+    if (!tab) return;
+    previousWindowIdRef.current = currentWindowId;
+    tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: trackWindowId || previousWindowId === null ? 'auto' : 'smooth' });
   }, [currentWindowId, trackWindowId, windows]);
 
   return (

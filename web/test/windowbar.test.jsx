@@ -267,16 +267,35 @@ describe('WindowBar', () => {
     }
   });
 
-  it('does not auto-scroll when no window is being tracked', () => {
+  it('reveals the initial window once without hijacking later manual scrolling', () => {
     const orig = Element.prototype.scrollIntoView;
     const spy = vi.fn();
     Element.prototype.scrollIntoView = spy;
     try {
       render({ ...base }); // trackWindowId undefined
+      expect(spy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+      expect(spy.mock.contexts[0]).toBe(container.querySelector('[data-win="@1"]'));
+      spy.mockClear();
+      render({ ...base, windows: [...windows] });
       expect(spy).not.toHaveBeenCalled();
+      render({ ...base, currentWindowId: '@2' });
+      expect(spy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
     } finally {
       Element.prototype.scrollIntoView = orig;
     }
+  });
+
+  it('reveals the initial window when its tab arrives after selection restoration', () => {
+    const orig = Element.prototype.scrollIntoView;
+    const spy = vi.fn();
+    Element.prototype.scrollIntoView = spy;
+    try {
+      render({ ...base, windows: [] });
+      expect(spy).not.toHaveBeenCalled();
+      render({ ...base });
+      expect(spy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', behavior: 'auto' });
+      expect(spy.mock.contexts[0]).toBe(container.querySelector('[data-win="@1"]'));
+    } finally { Element.prototype.scrollIntoView = orig; }
   });
 
   const geomPanes = [
