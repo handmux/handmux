@@ -139,6 +139,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const termRef = useRef<XTerm | null>(null);
   const liveHostRef = useRef<HTMLDivElement | null>(null);
   const hasFrameRef = useRef(false);
+  const presentedFrameRef = useRef(false);
+  const pendingDisplaySeedRef = useRef<TerminalDisplayFrame | null>(null);
   const transportCleanupRef = useRef<(() => void) | null>(null);
   const desktopSelectionRef = useRef<((active: boolean) => void) | null>(null);
   const forwardPageKeyRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
@@ -224,7 +226,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   // bottom-half-first and fills upward (the grid is bottom-anchored, see .terminal .xterm flex-end).
   // Keep the terminal hidden (opacity:0 — geometry preserved so fit can still measure) until the first
   // seed+fit settles, then reveal the complete frame in one go. false ⇔ still seeding/fitting.
-  const [ready, setReady] = useState(!!displaySeed);
+  const [ready, setReady] = useState(false);
   // Mobile overlay scrollbars reserve no layout space. Only when the rendered grid is actually wider than
   // its host do we add the exact scrollbar-height class; a fitting grid keeps zero gutter.
   const [xOverflow, setXOverflow] = useState(false);
@@ -337,6 +339,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     terminalHost.replaceChildren(liveHost);
     liveHostRef.current = liveHost;
     hasFrameRef.current = false;
+    presentedFrameRef.current = false;
+    pendingDisplaySeedRef.current = null;
     setReady(false);
     altScreenRef.current = false;
     mouseAwareRef.current = false;
@@ -473,14 +477,20 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     setStreamStatus(stream ? 'connecting' : 'off');
     setTransportFallback(null);
     setTransportOpen(false);
-    setReady(hasFrameRef.current || !!seedRef.current); // keep the existing frame visible during revalidation
-    let revealed = false;
+    setReady(presentedFrameRef.current); // queued source geometry is not a locally fitted frame
+    let revealed = presentedFrameRef.current;
     const reveal = () => {
       if (disposed || revealed) return;
       revealed = true;
       hasFrameRef.current = true;
       // One more frame so xterm paints the settled grid before we flip opacity — no stale 1-frame flash.
-      requestAnimationFrame(() => { if (!disposed) setReady(true); });
+      requestAnimationFrame(() => {
+        if (disposed) return;
+        presentedFrameRef.current = true;
+        pendingDisplaySeedRef.current = null;
+        setReady(true);
+        if (streamMode && streamMirrorReady) scheduleStreamRender({ immediate: true });
+      });
     };
     let connState = initialConnection;
     const setConn = (s: TerminalConnectionState): void => {
@@ -713,7 +723,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (contentRows + pad === seedRows) return Promise.resolve(); // pad already fits the grid → nothing to do
       const framed = pad ? ('\n'.repeat(pad) + seed) : seed;
       seedRows = framed.split('\n').length;
-      return new Promise<void>((resolve) => term.write('\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + framed, () => {
+      return new Promise<void>((resolve) => term.write('\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + framed, () => {
         if (!disposed) {
           term.scrollToBottom();
           try { refreshDocDecorations(term); } catch { /* cosmetic */ } // content shifted → rescan underlines
@@ -725,6 +735,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (generation !== fitGeneration) return Promise.resolve();
       if (streamMode) {
         streamLayoutSettled = true;
+        if (pendingDisplaySeedRef.current) return reframeForRows();
         if (streamMirrorReady) scheduleStreamRender({ immediate: !revealed });
         return Promise.resolve();
       }
@@ -855,7 +866,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           else settleFrame(generation).then(() => {
             if (!disposed && generation === fitGeneration) {
               placeCursor();
-              if (!streamMode) reveal();
+              if (!streamMode || pendingDisplaySeedRef.current) reveal();
             }
           });
         });
@@ -866,7 +877,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       settleFrame(generation).then(() => {
         if (!disposed && generation === fitGeneration) {
           placeCursor();
-          if (!streamMode) reveal();
+          if (!streamMode || pendingDisplaySeedRef.current) reveal();
         }
       });
     };
@@ -1347,7 +1358,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         // cur.row up from the bottom of this, so padding shifts the cursor to the grid bottom correctly.
         seedRows = framed ? framed.split('\n').length : 0;
         await new Promise<void>((resolve) => {
-          term.write('\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + framed, resolve);
+          term.write('\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + framed, resolve);
         });
         if (disposed || fitVersion !== fitRequestVersion) return false;
         if (historyMode && typeof hist.historyLines === 'number'
@@ -1568,18 +1579,28 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         setStreamStatus('off');
       });
     };
-    const seed = seedRef.current;
-    if (seed && !hasFrameRef.current) {
-      hasFrameRef.current = true;
+    // A fresh cached frame uses the same local fit gate as a network seed. Keep the
+    // queued seed across transport-owner changes so an interrupted first fit can finish
+    // without replaying it or exposing the source pane's rows for an intermediate paint.
+    const seed = pendingDisplaySeedRef.current ?? (!hasFrameRef.current ? seedRef.current : undefined);
+    if (seed) {
       paneRows = seed.height;
-      term.resize(seed.width, Math.max(1, seed.height));
       const content = seed.serialized ? seed.ansi : prepareSeed(seed.ansi);
       if (!seed.serialized) lastSeed = { seed: content, contentRows: content.split('\n').length, alt: seed.alt };
       altScreenRef.current = seed.alt; setAltScreen(seed.alt);
-      term.write('\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + content, () => {
-        if (disposed) return;
-        seeded = true; term.scrollToBottom(); scheduleFit(); reveal();
-      });
+      if (!hasFrameRef.current) {
+        hasFrameRef.current = true;
+        pendingDisplaySeedRef.current = seed;
+        term.resize(seed.width, Math.max(1, seed.height));
+        term.write('\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + content, () => {
+          if (disposed) return;
+          seeded = true;
+          term.scrollToBottom();
+          scheduleFit();
+        });
+      } else {
+        scheduleFit();
+      }
     }
     if (streamMode) connectStream().catch(() => fallbackToPolling('unavailable'));
     else startLoop();

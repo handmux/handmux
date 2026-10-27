@@ -538,6 +538,7 @@ export default function App() {
     && ['running', 'starting'].includes(projectAgent.runtime?.status ?? '')
     && agentDiscovery?.runs.some(run => run.agentId === liveProjectRun.agentId && run.runId === liveProjectRun.runId
       && run.paneId === liveProjectRun.paneId && run.sessionId === liveProjectRun.sessionId) === true));
+  const pendingProjectLensRef = useRef<WorkspaceLens>('chat');
   const [lensSelection, setLensSelection] = useState<{
     paneId: string | null;
     value: WorkspaceLens;
@@ -574,9 +575,18 @@ export default function App() {
   const currentPaneId = current?.paneId ?? null;
   // Resolve a pane's saved lens during render. Waiting for an effect would commit the previous pane's
   // lens once, briefly mounting the wrong Terminal/Conversation consumer and issuing avoidable requests.
-  const lens: WorkspaceLens = lensSelection.paneId === displayPaneId
-    ? lensSelection.value
-    : projectSnapshot?.lens ?? (localStorage.getItem('tw_lens_' + currentPaneId) === 'chat' ? 'chat' : 'terminal');
+  const projectLensPaneId = liveProjectTarget?.paneId ?? retainedProjectTerminal?.workspace.paneId
+    ?? projectSnapshot?.target.paneId ?? null;
+  const savedProjectLens = projectLensPaneId ? localStorage.getItem('tw_lens_' + projectLensPaneId) : null;
+  const projectLens: WorkspaceLens = projectLensPaneId
+    ? lensSelection.paneId === projectLensPaneId ? lensSelection.value
+      : savedProjectLens === 'terminal' || savedProjectLens === 'chat' ? savedProjectLens
+        : projectSnapshot?.target.paneId === projectLensPaneId ? projectSnapshot.lens : 'chat'
+    : pendingProjectLensRef.current;
+  const lens: WorkspaceLens = projectAgent.selection ? projectLens
+    : lensSelection.paneId === displayPaneId ? lensSelection.value
+      : localStorage.getItem('tw_lens_' + currentPaneId) === 'chat' ? 'chat' : 'terminal';
+  if (projectAgent.selection && projectLensPaneId) pendingProjectLensRef.current = projectLens;
   if (projectCarrierReady && projectTerminalNavigationKey && current && lens === 'terminal') {
     projectTerminalRef.current = { owner: projectTerminalNavigationKey, workspace: current,
       operationId: projectAgent.runtime?.operationId };
@@ -1137,8 +1147,12 @@ export default function App() {
           setNavigationError(null);roleOpeningErrorEpochRef.current=null;
         }
         const saved = localStorage.getItem('tw_lens_' + roleTarget.paneId);
-        const value = saved === 'terminal' ? 'terminal' : 'chat';
-        setLensSelection({paneId:roleTarget.paneId,value});
+        const cached = projectAgent.selection?.roleId
+          ? readProjectAgentDisplay(projectAgent.selection.projectId, projectAgent.selection.roleId) : null;
+        const value = saved === 'terminal' || saved === 'chat' ? saved
+          : cached?.target.paneId === roleTarget.paneId ? cached.lens : 'chat';
+        setLensSelection(previous => previous.paneId === roleTarget.paneId
+          ? previous : {paneId:roleTarget.paneId,value});
         if (saved !== 'terminal' && saved !== 'chat') localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
       } else retry(); })
       .catch(error => {
@@ -1798,12 +1812,17 @@ export default function App() {
 
   const enterProjectAgent = useCallback((project:Project,role:ProjectAgentRole,options?:{keepDrawerOpen?:boolean}) => {
     if(projectAgent.isRemoved(project.id,role.id))return;
-    beginNavigation('project');setSessionLoading(false);setRoleOpenRetry(value=>value+1);
-    if(projectSelectionRef.current?.projectId!==project.id || projectSelectionRef.current.roleId!==role.id){
+    const sameRole = perspectiveRef.current === 'project'
+      && projectSelectionRef.current?.projectId === project.id && projectSelectionRef.current.roleId === role.id;
+    if (!sameRole) {
+      beginNavigation('project');setSessionLoading(false);setRoleOpenRetry(value=>value+1);
       ++windowSwitchRef.current;
       projectSelectionRef.current={projectId:project.id,roleId:role.id};
       currentRef.current=null;setCurrent(null);
-    } else void projectAgent.refresh();
+    } else {
+      void projectAgent.refresh();
+      if (roleOpeningErrorEpochRef.current === sessionSelectionRef.current) setRoleOpenRetry(value=>value+1);
+    }
     projectAgent.select(project,role);
     void projectRoles.refresh(project.id);
     setBooting(false);if(!options?.keepDrawerOpen)setDrawerOpen(false);
@@ -3136,7 +3155,7 @@ export default function App() {
       : activationRun && currentAgentDescriptor?.capabilities.conversationActivation === true
         ? `conversation-activation\0${activationRun.runId}` : 'chat-unavailable';
   const projectTerminalSurfaceKey = projectAgent.selection && !chatLens
-    ? JSON.stringify([projectTerminalNavigationKey, projectAgent.runtime?.operationId ?? retainedProjectTerminal?.operationId,
+    ? JSON.stringify([projectTerminalNavigationKey, projectAgent.runtime?.operationId ?? retainedProjectTerminal?.operationId ?? projectSnapshot?.operationId,
       displayWorkspace?.session.id, displayWorkspace?.session.name, displayWorkspace?.window.id, displayPaneId]) : null;
   const paneSurfaceOwnerKey = projectTerminalSurfaceKey ?? `${displayPaneId ?? 'none'}\0${paneSurfaceIdentity}`;
   // Conversation controls own the focused textarea. Keep one controls fragment mounted while a chat
@@ -3684,6 +3703,39 @@ export default function App() {
     />
   );
   const managedWindowList = manageWindow?.manageSessionWindows ?? current?.windows ?? [];
+
+  // Project terminal controls outlive loading/primary replacement. They carry the selected
+  // target's access token, never the previous role's pane while the new target is unresolved.
+  const dockPaneId = projectAgent.selection
+    ? liveProjectTarget?.paneId ?? displayWorkspace?.paneId ?? '' : displayWorkspace?.paneId ?? '';
+  const dockWindowId = projectAgent.selection
+    ? liveProjectTarget?.windowId ?? displayWorkspace?.window.id : displayWorkspace?.window.id;
+  const terminalDock = (
+    <BottomDock
+      ref={dockRef}
+      access={{ key: projectTerminalSurfaceKey ?? dockPaneId, allowed: projectCarrierReady }}
+      pane={dockPaneId}
+      onAuthFail={onAuthFail}
+      onKey={sendKey}
+      onText={sendLiveText}
+      cwd={projectCarrierReady ? currentPaneCwd : null}
+      agent={projectCarrierReady ? currentAgent ?? null : null}
+      windowId={dockWindowId ?? null}
+      recent={projectAgent.selection ? (projectCarrierReady && current ? getRecent(current.session.name, current.window.id) : []) : recent}
+      favorites={favorites.map((text): ShortcutItem => ({ kind: 'cmd', text, source: 'local' }))}
+      onSent={onCommandSent}
+      onToggleFav={(item) => toggleFavorite(item.text)}
+      onRemoveRecent={removeRecentCmd}
+      inset={inset}
+      shortcuts={serverShortcuts}
+      micAvailable={!!micAvailable}
+      voiceMode={serverConfig?.asrMode ?? 'streaming'}
+      desktopUnified={desktopInput}
+      terminalFocused={terminalFocused}
+      onLeaveTerminal={() => termRef.current?.blurInput?.()}
+      onReturnToTerminal={() => { focusTerminal(); }}
+    />
+  );
 
   return (
     // When the soft keyboard opens, slide the WHOLE app up by the keyboard height so it moves
@@ -4302,7 +4354,7 @@ export default function App() {
                 stream={terminalStream}
                 snapshotIntervalMs={snapshotInterval}
                 desktop={desktopInput}
-                autoFocusInput={!terminalOverlayOpen}
+                autoFocusInput={!terminalOverlayOpen && !(projectAgent.selection && dockRef.current?.composerFocused())}
                 inset={inset}
                 onAuthFail={onAuthFail}
                 {...(projectCarrierReady ? {onDocLinkTap} : {})}
@@ -4383,31 +4435,8 @@ export default function App() {
                 keyboardInset={inset}
               />
             </>) : null
-          ) : projectCarrierReady || retainedProjectTerminal ? (
-            <BottomDock
-              ref={dockRef}
-              access={{ key: projectTerminalSurfaceKey ?? displayWorkspace.paneId, allowed: projectCarrierReady }}
-              pane={displayWorkspace.paneId}
-              onAuthFail={onAuthFail}
-              onKey={sendKey}
-              onText={sendLiveText}
-              cwd={currentPaneCwd}
-              agent={currentAgent ?? null}
-              windowId={displayWorkspace.window?.id}
-              recent={recent}
-              favorites={favorites.map((text): ShortcutItem => ({ kind: 'cmd', text, source: 'local' }))}
-              onSent={onCommandSent}
-              onToggleFav={(item) => toggleFavorite(item.text)}
-              onRemoveRecent={removeRecentCmd}
-              inset={inset}
-              shortcuts={serverShortcuts}
-              micAvailable={!!micAvailable}
-              voiceMode={serverConfig?.asrMode ?? 'streaming'}
-              desktopUnified={desktopInput}
-              terminalFocused={terminalFocused}
-              onLeaveTerminal={() => termRef.current?.blurInput?.()}
-              onReturnToTerminal={() => { focusTerminal(); }}
-            />
+          ) : !projectAgent.selection && projectCarrierReady ? (
+            terminalDock
             ) : null} />
           </div>
         </>
@@ -4425,6 +4454,7 @@ export default function App() {
       ) : (
         <div className="loading">{t('app.selectSessionHint')}</div>
       )}
+      {rootView === 'project' && projectAgent.selection?.roleId && lens === 'terminal' && terminalDock}
       </div>
     </OverlayProvider>
     </AgentCatalogProvider>

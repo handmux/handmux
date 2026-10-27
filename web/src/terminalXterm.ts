@@ -85,6 +85,11 @@ function primeCursorRenderer(term: XTerm, host: HTMLElement): void {
     helper.setAttribute('aria-hidden', 'true');
   }
   const previousFocus = document.activeElement;
+  // The existing editor owns the keyboard across a real pane switch. Normal terminal
+  // paint initializes the cursor too; priming must not borrow/restore that input's focus.
+  if (previousFocus instanceof HTMLElement && previousFocus.isConnected && !host.contains(previousFocus)
+    && (previousFocus instanceof HTMLInputElement || previousFocus instanceof HTMLTextAreaElement
+      || previousFocus.isContentEditable)) return;
   term.focus();
   term.blur();
   if (previousFocus instanceof HTMLElement && previousFocus !== document.body) {

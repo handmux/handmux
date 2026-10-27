@@ -233,14 +233,14 @@ function BottomDock({
   // `cmdEditOpen` is the ⚙ editor sheet; reload BOTH lists whenever it closes (or the window changes) so
   // add/delete/reorder flow straight into the bar.
   const [cmdFavs, setCmdFavs] = useState<ShortcutItem[]>(() => loadFavs('command'));
-  const [winFavs, setWinFavs] = useState<ShortcutItem[]>(
-    () => (windowId ? loadFavs(cmdScope(windowId)) : []),
-  );
+  const [winFavs, setWinFavs] = useState(() => ({
+    windowId, items: windowId ? loadFavs(cmdScope(windowId)) : [],
+  }));
   const [commandLayout, setCommandLayout] = useState(() => loadShortcutLayout('command'));
   const [cmdEditOpen, setCmdEditOpen] = useState(false);
   const refreshCommandShortcuts = () => {
     setCmdFavs(loadFavs('command'));
-    setWinFavs(windowId ? loadFavs(cmdScope(windowId)) : []);
+    setWinFavs({ windowId, items: windowId ? loadFavs(cmdScope(windowId)) : [] });
     setCommandLayout(loadShortcutLayout('command'));
   };
   useEffect(() => {
@@ -254,13 +254,20 @@ function BottomDock({
     mergeShortcuts(serverShortcuts.command, cmdFavs, 'command'), commandLayout,
   );
   const visibleGlobalCommandIds = new Set(commandShortcuts.map(shortcutIdentity));
-  const windowShortcuts: ShortcutItem[] = mergeShortcuts([], winFavs, 'command')
+  const windowShortcuts: ShortcutItem[] = mergeShortcuts([], winFavs.windowId === windowId ? winFavs.items : [], 'command')
     .filter((item) => !visibleGlobalCommandIds.has(shortcutIdentity(item)));
   // The two terminal pages are an explicit user choice. Agent discovery can lag, disappear during a
   // re-identification, or recover after reconnecting; it must never take the user's keyboard page away.
   // A pane with no saved choice starts on the command page, which is valid for every pane type.
   const [modeOverride, setModeOverride] = useState<Record<string, DockMode>>({}); // pane → 'command' | 'agent'
-  const mode = desktopUnified ? 'agent' : modeOverride[pane] || getDockMode(pane) || 'command';
+  const [inputOwner, setInputOwner] = useState<DockMode | null>(null);
+  const lastModeRef = useRef<DockMode>(getDockMode(pane) || 'command');
+  // A loading target has no saved page yet. A focused input also owns its page until
+  // the user leaves it; applying another pane's preference must not hide/blur that input.
+  // Neither path overwrites the target pane's explicit saved preference.
+  const mode = desktopUnified ? 'agent' : !pane || inputOwner
+    ? lastModeRef.current : modeOverride[pane] || getDockMode(pane) || 'command';
+  lastModeRef.current = mode;
   // Remember the keyboard-DOWN viewport height. Some mobile browsers resize window.innerHeight together
   // with visualViewport.height, so comparing their current values reads zero even while the keyboard is up.
   // The baseline only grows in one orientation; a real width/orientation change starts a fresh baseline.
@@ -291,8 +298,9 @@ function BottomDock({
     const kbUp = physicalKeyboardUp()
       || document.activeElement === cmdRef.current
       || document.activeElement === ref.current;
+    lastModeRef.current = next;
     setModeOverride((m) => ({ ...m, [pane]: next }));
-    setDockMode(pane, next);
+    if (pane) setDockMode(pane, next);
     // preventScroll: the field is already lifted above the keyboard by translateY(-inset), so DON'T let
     // iOS scroll the page to reveal it — that programmatic scroll-to-focus is the transient "jumps taller
     // then settles" on switch (and what shoved the debug bar off-screen), and its timing race is why the
@@ -826,6 +834,7 @@ function BottomDock({
   // keyboard still drives it (so IMEs work): while an IME composes we hold, then flush the committed
   // word on compositionend. Agent mode keeps the box as a normal composer.
   const composingRef = useRef(false);
+  const compositionOwnerRef = useRef<typeof accessOwner | null>(null);
   const streamInput = (el: HTMLInputElement): void => {
     const text = el.value;
     el.value = ''; // keep the capture field empty — the terminal is the display
@@ -845,10 +854,17 @@ function BottomDock({
     if (composingRef.current) return; // mid-IME — wait for the commit
     streamInput(event.currentTarget);
   };
-  const onCompositionStart = () => { if (mode === 'command') composingRef.current = true; };
+  const onCompositionStart = () => {
+    if (mode !== 'command') return;
+    composingRef.current = true;
+    compositionOwnerRef.current = accessOwner;
+  };
   const onCompositionEnd = (event: CompositionEvent<HTMLInputElement>): void => {
     if (mode !== 'command') return;
     composingRef.current = false;
+    const owner = compositionOwnerRef.current;
+    compositionOwnerRef.current = null;
+    if (!isAccessCurrent(owner)) { event.currentTarget.value = ''; return; }
     streamInput(event.currentTarget); // the committed IME word (e.g. a Chinese character) goes to the pane now
   };
   // Command-mode Enter/Backspace are terminal keys (the text already streamed): Return runs the line,
@@ -1121,8 +1137,8 @@ function BottomDock({
                 onKeyDown={onInputKeyDown}
                 onCompositionStart={onCompositionStart}
                 onCompositionEnd={onCompositionEnd}
-                onFocus={() => setKeyboardUp(true)}
-                onBlur={() => setKeyboardUp(false)}
+                onFocus={() => { setInputOwner('command'); setKeyboardUp(true); }}
+                onBlur={() => { setInputOwner(null); setKeyboardUp(false); }}
                 enterKeyHint="send"
                 aria-label={t('dock.command.placeholder')}
                 autoCapitalize="off"
@@ -1267,8 +1283,8 @@ function BottomDock({
                     autoGrow(e.target);
                   }}
                   onKeyDown={onComposerKeyDown}
-                  onFocus={() => setKeyboardUp(true)}
-                  onBlur={() => setKeyboardUp(false)}
+                  onFocus={() => { setInputOwner('agent'); setKeyboardUp(true); }}
+                  onBlur={() => { setInputOwner(null); setKeyboardUp(false); }}
                   placeholder={desktopUnified
                     ? t(keyboardUp ? 'dock.input.exitDraft' : 'dock.input.enterDraft')
                     : t('dock.input.placeholder')}
