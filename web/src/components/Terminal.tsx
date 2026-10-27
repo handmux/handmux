@@ -137,6 +137,10 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const snapshotRef = useRef(onDisplaySnapshot); snapshotRef.current = onDisplaySnapshot;
   const elRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  const liveHostRef = useRef<HTMLDivElement | null>(null);
+  const hasFrameRef = useRef(false);
+  const transportCleanupRef = useRef<(() => void) | null>(null);
+  const desktopSelectionRef = useRef<((active: boolean) => void) | null>(null);
   const forwardPageKeyRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
   const insetRef = useRef(0); // keyboard overlap (px) — fit() subtracts it so the grid == visible height
   const userScrolledRef = useRef(false); // manual vertical scroll → disarms alt-screen cursor-follow
@@ -322,6 +326,54 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     (stream ? settleLayoutFitRef.current : fitRef.current)?.();
   }, [stream, xOverflow, yOverflow]);
 
+  // Input DOM belongs to the actual pane, not to a read lease or cache write owner.
+  // Revalidation may replace transport below without priming/blurring xterm's input again.
+  useEffect(() => {
+    let disposed = false;
+    const terminalHost = elRef.current;
+    if (!terminalHost) return undefined;
+    const liveHost = document.createElement('div');
+    liveHost.className = 'terminal__live';
+    terminalHost.replaceChildren(liveHost);
+    liveHostRef.current = liveHost;
+    hasFrameRef.current = false;
+    setReady(false);
+    altScreenRef.current = false;
+    mouseAwareRef.current = false;
+    setAltScreen(false);
+    const { term, forwardPageKey, dispose } = openXterm({
+      host: liveHost,
+      desktop,
+      autoFocusInput: autoFocusInput && readableRef.current,
+      fontSize: fontRef.current ?? 14,
+      scrollback: MAX_LINES + 100,
+      pane,
+      onInputData: (targetPane, data) => {
+        if (!disposed && readableRef.current) onInputDataRef.current?.(targetPane, data);
+      },
+      onInputKeys: (targetPane, keys) => {
+        if (!disposed && readableRef.current) onInputKeysRef.current?.(targetPane, keys);
+      },
+      onInputFocusChange: (focused) => {
+        if (!disposed) onInputFocusChangeRef.current?.(focused);
+      },
+      onRequestDraft: () => onRequestDraftRef.current?.(),
+      onDesktopSelection: (active) => desktopSelectionRef.current?.(active),
+      getDocLinkHandler: () => !disposed && readableRef.current ? onDocLinkTapRef.current : undefined,
+    });
+    termRef.current = term;
+    forwardPageKeyRef.current = forwardPageKey;
+    return () => {
+      disposed = true;
+      transportCleanupRef.current?.();
+      transportCleanupRef.current = null;
+      dispose();
+      termRef.current = null;
+      liveHostRef.current = null;
+      forwardPageKeyRef.current = null;
+    };
+  }, [pane, desktop]);
+
   useEffect(() => {
     let disposed = false;
     const emitSnapshot = snapshotRef.current; // fixed owner: a late frame never uses another role callback
@@ -334,40 +386,22 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     let streamSeedFitVersion = 0;
     let hadDesktopSelection = false;
     const terminalHost = elRef.current;
-    if (!terminalHost) return undefined;
-    const liveHost = document.createElement('div');
-    liveHost.className = 'terminal__live';
-    terminalHost.replaceChildren(liveHost);
-    const { term, forwardPageKey, dispose: disposeXterm } = openXterm({
-      host: liveHost,
-      desktop,
-      autoFocusInput: autoFocusInput && readEnabled,
-      fontSize: fontRef.current ?? 14,
-      scrollback: MAX_LINES + 100,
-      pane,
-      onInputData: (targetPane, data) => { if (mayRead()) onInputDataRef.current?.(targetPane, data); },
-      onInputKeys: (targetPane, keys) => { if (mayRead()) onInputKeysRef.current?.(targetPane, keys); },
-      onInputFocusChange: (focused) => {
-        if (!disposed) onInputFocusChangeRef.current?.(focused);
-      },
-      onRequestDraft: () => onRequestDraftRef.current?.(),
-      onDesktopSelection: (active) => {
-        if (disposed) return;
-        if (active) {
-          hadDesktopSelection = true;
-          selActiveRef.current = true;
-          setSelUI(null);
-          setSelInfo('');
-        } else if (hadDesktopSelection) {
-          hadDesktopSelection = false;
-          selActiveRef.current = false;
-          wakeRef.current?.();
-        }
-      },
-      getDocLinkHandler: () => mayRead() ? onDocLinkTapRef.current : undefined,
-    });
-    termRef.current = term;
-    forwardPageKeyRef.current = forwardPageKey;
+    const liveHost = liveHostRef.current;
+    const term = termRef.current;
+    if (!terminalHost || !liveHost || !term) return undefined;
+    desktopSelectionRef.current = (active) => {
+      if (disposed) return;
+      if (active) {
+        hadDesktopSelection = true;
+        selActiveRef.current = true;
+        setSelUI(null);
+        setSelInfo('');
+      } else if (hadDesktopSelection) {
+        hadDesktopSelection = false;
+        selActiveRef.current = false;
+        wakeRef.current?.();
+      }
+    };
     let timer: ReturnType<typeof setTimeout> | null = null;
     let busy = false;
     let wakeAgain = false; // a wake() landed mid-poll — re-poll right after the in-flight one finishes
@@ -393,7 +427,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     let layoutSettleRaf: number | null = null;
     let scheduleStreamRender: (options?: { immediate?: boolean }) => void = () => {};
     let historyMode = false;
-    let seeded = false;
+    let seeded = hasFrameRef.current;
     let streamRecoveryInProgress = false;
     let streamHasBeenLive = false;
     let maybeRecoverStream: () => void = () => {};
@@ -407,14 +441,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         }
       },
     });
-    // Fresh slate per pane: don't carry the previous pane's alt/mouse state (else switching from a
-    // full-screen pane to a normal one flashes the pager buttons until the first poll corrects it).
-    // Also reset selection state: selActiveRef survives the effect re-run and its poll gate
-    // (if (selActiveRef.current) return) would freeze the new pane's screen if a selection
-    // was active when the user switched panes.
-    altScreenRef.current = false;
-    mouseAwareRef.current = false;
-    setAltScreen(false);
+    // Transport subscriptions are replaced on authority/owner changes. The existing grid and
+    // input remain mounted; only selection-controller state belongs to this subscription.
     selActiveRef.current = false;
     setSelUI(null);
     setSelInfo('');
@@ -445,11 +473,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     setStreamStatus(stream ? 'connecting' : 'off');
     setTransportFallback(null);
     setTransportOpen(false);
-    setReady(!!seedRef.current); // a restored frame stays visible during background verification; hide until the first seed+fit settles (see `ready` state above)
+    setReady(hasFrameRef.current || !!seedRef.current); // keep the existing frame visible during revalidation
     let revealed = false;
     const reveal = () => {
       if (disposed || revealed) return;
       revealed = true;
+      hasFrameRef.current = true;
       // One more frame so xterm paints the settled grid before we flip opacity — no stale 1-frame flash.
       requestAnimationFrame(() => { if (!disposed) setReady(true); });
     };
@@ -1540,7 +1569,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       });
     };
     const seed = seedRef.current;
-    if (seed) {
+    if (seed && !hasFrameRef.current) {
+      hasFrameRef.current = true;
       paneRows = seed.height;
       term.resize(seed.width, Math.max(1, seed.height));
       const content = seed.serialized ? seed.ansi : prepareSeed(seed.ansi);
@@ -1694,7 +1724,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     const liveViewport = liveHost.querySelector('.xterm-viewport');
     liveViewport?.addEventListener('scroll', handleBufferScroll);
 
-    return () => {
+    const cleanup = () => {
+      if (disposed) return;
       disposed = true;
       fitRef.current = null;
       settleLayoutFitRef.current = null;
@@ -1735,10 +1766,10 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       disposeLocate();
       disposeHistoryBoundary();
       locateRef.current = null;
-      disposeXterm();
-      termRef.current = null;
-      forwardPageKeyRef.current = null;
+      desktopSelectionRef.current = null;
     };
+    transportCleanupRef.current = cleanup;
+    return cleanup;
   }, [pane, desktop, stream, readEnabled, displayIdentity]);
 
   const resume = () => {

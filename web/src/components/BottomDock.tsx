@@ -39,6 +39,7 @@ type GhostTarget = 'send' | 'mic';
 
 export interface BottomDockProps {
   pane: string;
+  access?: { key: string; allowed: boolean };
   onAuthFail?: () => void;
   onKey: (key: string) => void;
   onText: (text: string) => void;
@@ -72,6 +73,7 @@ interface FilePickerSession {
   owner: OverlayOwner | null;
   focusRestored: boolean;
   phase: 'open' | 'uploading';
+  access: { pane: string; key: string | undefined; allowed: boolean };
 }
 
 interface DockGesture {
@@ -181,11 +183,29 @@ function HoldButton({ className, onTap, onHold, children, ...rest }: HoldButtonP
 }
 
 function BottomDock({
-  pane, onAuthFail, onKey, onText, cwd = null, agent = null, windowId = null,
+  pane, access, onAuthFail, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
   recent = [], onSent, onRemoveRecent, inset = 0, shortcuts = null, micAvailable = false,
   voiceMode = 'streaming',
   desktopUnified = false, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
 }: BottomDockProps, fwdRef: ForwardedRef<BottomDockHandle>) {
+  // Preserve the input DOM while live authority is rechecked. Each revoke/regrant or
+  // carrier change invalidates callbacks, native picker returns and queued upload files.
+  const accessRef = useRef({ pane, key: access?.key, allowed: access?.allowed !== false });
+  if (accessRef.current.pane !== pane || accessRef.current.key !== access?.key
+    || accessRef.current.allowed !== (access?.allowed !== false)) {
+    accessRef.current = { pane, key: access?.key, allowed: access?.allowed !== false };
+  }
+  const accessOwner = accessRef.current;
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const isAccessCurrent = (owner: typeof accessOwner | null): boolean =>
+    mountedRef.current && owner === accessRef.current && owner?.allowed === true;
+  const onKey = (key: string): void => { if (isAccessCurrent(accessOwner)) onKeyProp(key); };
+  const onText = (text: string): void => { if (isAccessCurrent(accessOwner)) onTextProp(text); };
+  const uploadPickerRef = useRef<typeof accessOwner | null>(null);
   // The composer restores its unsent draft across an app exit/kill: seeded from storage, mirrored on
   // every change (send/fill set '' → the stored draft clears with it). The mount-time autoGrow +
   // pager ResizeObserver below already size a restored multi-line draft correctly.
@@ -597,9 +617,10 @@ function BottomDock({
     if (!session) return;
     filePickerPendingRef.current = false;
     if (finalize) filePickerSessionRef.current = null;
-    if (!desktopUnified || !session.owner || session.focusRestored) return;
+    if (!isAccessCurrent(session.access) || !desktopUnified || !session.owner || session.focusRestored) return;
     session.focusRestored = true;
     queueMicrotask(() => {
+      if (!isAccessCurrent(session.access)) return;
       if (session.owner === 'terminal') onReturnToTerminal?.();
       else ref.current?.focus({ preventScroll: true });
     });
@@ -707,6 +728,7 @@ function BottomDock({
   // 点按切换:起录(锚定当前光标)或停止。
   const toggleMic = () => {
     if (recording) { voice.stop(); return; }
+    if (!isAccessCurrent(accessOwner)) return;
     const el = ref.current;
     const sel = el ? el.selectionStart : value.length;
     anchorRef.current = { head: value.slice(0, sel), tail: value.slice(sel) };
@@ -774,16 +796,18 @@ function BottomDock({
   // for tmux's text→Enter pacing, so leaving the editor active let rapid taps launch the same request
   // several times before the first one returned.
   const submitDraft = async (enter: boolean): Promise<void> => {
-    if (!pane || (!enter && !value) || submitInFlightRef.current) return;
+    if (!isAccessCurrent(accessOwner) || !pane || (!enter && !value) || submitInFlightRef.current) return;
     const text = value;
     submitInFlightRef.current = true;
     setSubmitting(true);
     stopVoiceForSubmit();
     try {
       await sendText(pane, text, enter);
+      if (!isAccessCurrent(accessOwner)) return;
       onSent?.(text); // record the sent command (App pushes it into the session's recent list)
       setValue('');
       requestAnimationFrame(() => {
+        if (!isAccessCurrent(accessOwner)) return;
         autoGrow(ref.current); // shrink back to one line once cleared
         if (enter && desktopUnified) ref.current?.focus({ preventScroll: true });
       });
@@ -875,8 +899,8 @@ function BottomDock({
 
   // Tap a fav → send it (type + Enter, reusing the send path). Long-press (double-tap for now) → fill.
   const sendFav = async (text: string): Promise<void> => {
-    if (!pane) return;
-    try { await sendText(pane, text, true); onSent?.(text); }
+    if (!isAccessCurrent(accessOwner) || !pane) return;
+    try { await sendText(pane, text, true); if (isAccessCurrent(accessOwner)) onSent?.(text); }
     catch (err) { if (err instanceof UnauthorizedError) onAuthFail?.(); }
   };
   const fillFav = (text: string): void => pick(text);
@@ -933,7 +957,7 @@ function BottomDock({
     paths: string[],
     { focusComposer = true }: { focusComposer?: boolean } = {},
   ): void => {
-    if (!paths.length) return;
+    if (!isAccessCurrent(accessOwner) || !paths.length) return;
     const firstPath = paths[0];
     if (firstPath === undefined) return;
     let text: string;
@@ -947,6 +971,7 @@ function BottomDock({
     }
     setValue((v) => (v && !/\s$/.test(v) ? `${v} ${text}` : v + text));
     requestAnimationFrame(() => {
+      if (!isAccessCurrent(accessOwner)) return;
       if (focusComposer) ref.current?.focus();
       autoGrow(ref.current);
     });
@@ -1147,12 +1172,14 @@ function BottomDock({
               <div className="quick-bar">
                 <div className="quick-fixed">
                   <button type="button" className="quick-fix" aria-label={t('dock.attach')}
-                    disabled={!!upload && !upload.error}
+                    disabled={!accessOwner.allowed || (!!upload && !upload.error)}
                     onClick={() => {
+                      if (!isAccessCurrent(accessOwner)) return;
+                      uploadPickerRef.current = accessOwner;
                       leaveTerminalForControl();
                       filePickerPendingRef.current = desktopUnified;
                       filePickerSessionRef.current = desktopUnified
-                        ? { owner: overlayOwnerRef.current, focusRestored: false, phase: 'open' }
+                        ? { owner: overlayOwnerRef.current, focusRestored: false, phase: 'open', access: accessOwner }
                         : null;
                       overlayOwnerRef.current = null;
                       uploadRef.current?.click();
@@ -1177,8 +1204,12 @@ function BottomDock({
               {/* 离屏(非 display:none)以便程序化 .click() 在 iOS Safari 可靠唤起原生选择器,见 .browse-file-input。 */}
               <input ref={uploadRef} className="browse-file-input" type="file" multiple
                 accept={UPLOAD_ACCEPT}
+                disabled={!accessOwner.allowed}
                 onChange={async (e) => {
                   const session = filePickerSessionRef.current;
+                  const owner = uploadPickerRef.current;
+                  uploadPickerRef.current = null;
+                  const isCurrent = () => isAccessCurrent(owner);
                   // FileList is live: clearing the picker also empties references already read from
                   // `input.files` in real browsers. Snapshot it before clearing so the upload keeps
                   // the user's selection while still allowing the same file to be picked again.
@@ -1186,6 +1217,10 @@ function BottomDock({
                   e.target.value = '';
                   filePickerPendingRef.current = false;
                   overlayOwnerRef.current = null;
+                  if (!isCurrent()) {
+                    filePickerSessionRef.current = null;
+                    return;
+                  }
                   if (session?.phase === 'open') {
                     session.phase = 'uploading';
                     // A window-focus fallback may have restored the owner before the browser emitted
@@ -1198,8 +1233,8 @@ function BottomDock({
                       session.focusRestored = false;
                     }
                   }
-                  await uploadFiles(files);
-                  if (filePickerSessionRef.current === session) restoreFilePickerOwner(true);
+                  await uploadFiles(files, isCurrent);
+                  if (isCurrent() && filePickerSessionRef.current === session) restoreFilePickerOwner(true);
                 }} />
               {/* flex 行:textarea(占满)· 麦克风 · 发送,全是 flex 兄弟、不重叠文字框,所以选词/移光标碰不到
                   按键。录音时整条变绿 + 呼吸。＋上传与▤常用已上移到快捷栏。 */}
@@ -1252,10 +1287,10 @@ function BottomDock({
                 )}
                 {micAvailable && <MicButton active={capturing} recognizing={recognizing}
                   waveform level={voice.level}
-                  disabled={voice.state === 'requesting'} onToggle={toggleMic} />}
+                  disabled={(!accessOwner.allowed && !recording) || voice.state === 'requesting'} onToggle={toggleMic} />}
                 {/* 发送 ↑ 常驻:点 = 发送组合文本（空框发送裸 Enter）,长按 = 填入。 */}
                 <button type="button" className={`input-send${value ? '' : ' is-empty'}`} aria-label={t('dock.send')} title={t('dock.send.hint')}
-                  disabled={submitting}
+                  disabled={!accessOwner.allowed || submitting}
                   onPointerDown={sendDown} onPointerMove={sendMove} onPointerUp={sendUp} onPointerCancel={sendCancel} onPointerLeave={sendCancel}>
                   <ArrowUpIcon />
                 </button>
