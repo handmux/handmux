@@ -53,6 +53,7 @@ interface TerminalSeedState {
 export interface TerminalProps {
   pane: string;
   readEnabled?: boolean;
+  writeEnabled?: boolean;
   stream?: boolean;
   snapshotIntervalMs?: number;
   inset?: number;
@@ -111,6 +112,7 @@ const STREAM_HISTORY_SUSPEND_MS = 10000;
 const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   pane,
   readEnabled = true,
+  writeEnabled = true,
   stream = false,
   snapshotIntervalMs = 1000,
   inset = 0,
@@ -126,6 +128,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   onInputKeys,
 }, ref) {
   const readableRef = useRef(readEnabled); readableRef.current = readEnabled;
+  const writableRef = useRef(readEnabled && writeEnabled); writableRef.current = readEnabled && writeEnabled;
   const elRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const liveHostRef = useRef<HTMLDivElement | null>(null);
@@ -337,15 +340,15 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     const { term, forwardPageKey, dispose } = openXterm({
       host: liveHost,
       desktop,
-      autoFocusInput: autoFocusInput && readableRef.current,
+      autoFocusInput: autoFocusInput && writableRef.current,
       fontSize: fontRef.current ?? 14,
       scrollback: MAX_LINES + 100,
       pane,
       onInputData: (targetPane, data) => {
-        if (!disposed && readableRef.current) onInputDataRef.current?.(targetPane, data);
+        if (!disposed && writableRef.current) onInputDataRef.current?.(targetPane, data);
       },
       onInputKeys: (targetPane, keys) => {
-        if (!disposed && readableRef.current) onInputKeysRef.current?.(targetPane, keys);
+        if (!disposed && writableRef.current) onInputKeysRef.current?.(targetPane, keys);
       },
       onInputFocusChange: (focused) => {
         if (!disposed) onInputFocusChangeRef.current?.(focused);
@@ -961,7 +964,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       host: terminalHost,
       desktop,
       pane,
-      canWrite: mayRead,
+      canWrite: () => mayRead() && writableRef.current,
       fontRef,
       selection,
       selectionActiveRef: selActiveRef,
@@ -1783,6 +1786,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       userScrolledRef.current = true;                   // manual paging disarms cursor-follow
       return;
     }
+    if (!writableRef.current) return;
     try { await sendKeys(pane, [dir === 'up' ? 'PageUp' : 'PageDown']); wakeRef.current?.(); }
     catch { /* transient (offline/timeout) — the button can just be tapped again */ }
   };

@@ -120,7 +120,8 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
   const row=record(value);
   if(!['stopped','starting','running','unavailable','interrupted'].includes(String(row.status))
     || typeof row.canStart!=='boolean' || typeof row.agentId!=='string' || !Number.isSafeInteger(row.roleVersion)
-    || !['new','existing'].includes(String(row.continuity))) throw new Error('Invalid Agent runtime response');
+    || !['new','existing'].includes(String(row.continuity))
+    || (row.carrierDead!==undefined && typeof row.carrierDead!=='boolean')) throw new Error('Invalid Agent runtime response');
   if(row.target!==undefined){const target=record(row.target);
     if(typeof target.sessionName!=='string'
       || !/^\$\d+$/.test(String(target.sessionId)) || !/^@\d+$/.test(String(target.windowId)) || !/^%\d+$/.test(String(target.paneId)))throw new Error('Invalid Agent runtime target');

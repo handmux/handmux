@@ -550,6 +550,9 @@ export default function App() {
       || projectAgent.runtime?.error === 'launch-unsupported')
     && current.session.id === liveProjectTarget.sessionId && current.session.name === liveProjectTarget.sessionName
     && current.window.id === liveProjectTarget.windowId && current.paneId === liveProjectTarget.paneId));
+  // An owned dead carrier still supplies real output, but cannot accept terminal input.
+  const projectCarrierEnded = !!projectAgent.selection && projectCarrierReady && projectAgent.runtime?.carrierDead === true;
+  const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded;
   const projectLiveReady = projectCarrierReady && !currentPaneIdentityPending && (!projectAgent.selection || (projectDiscoveryHealthy && !!liveProjectRun
     && ['running', 'starting'].includes(projectAgent.runtime?.status ?? '')
     && agentDiscovery?.runs.some(run => run.agentId === liveProjectRun.agentId && run.runId === liveProjectRun.runId
@@ -559,6 +562,8 @@ export default function App() {
     projectAgent.runtime?.operationId, liveProjectRun?.agentId, liveProjectRun?.runId, liveProjectRun?.sessionId,
     liveProjectTarget?.sessionId, liveProjectTarget?.sessionName, liveProjectTarget?.windowId, liveProjectTarget?.paneId,
   ]);
+  const projectEndedOwnerRef = useRef<string | null>(null);
+  projectEndedOwnerRef.current = projectCarrierEnded ? projectConversationAccessKey : null;
   const pendingProjectLensRef = useRef<WorkspaceLens>('chat');
   const [lensSelection, setLensSelection] = useState<{
     paneId: string | null;
@@ -591,8 +596,8 @@ export default function App() {
   const displayWorkspace: CurrentWorkspace | null = projectAgent.selection
     ? (current && liveProjectTarget?.paneId === current.paneId ? current : retainedProjectTerminal?.workspace ?? null) : current;
   const displayPaneId = displayWorkspace?.paneId ?? null;
-  const projectAccessRef = useRef({ ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId });
-  projectAccessRef.current = { ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId };
+  const projectAccessRef = useRef({ ready: projectLiveReady, terminalReady: projectCarrierWritable, selection: projectAgent.selection, paneId: current?.paneId });
+  projectAccessRef.current = { ready: projectLiveReady, terminalReady: projectCarrierWritable, selection: projectAgent.selection, paneId: current?.paneId };
   const currentPaneId = current?.paneId ?? null;
   // Resolve a pane's saved lens during render. Waiting for an effect would commit the previous pane's
   // lens once, briefly mounting the wrong Terminal/Conversation consumer and issuing avoidable requests.
@@ -779,7 +784,7 @@ export default function App() {
     enqueueInput: enqueueTerminalInput,
     enqueueKeys: enqueueTerminalKeys,
   } = useTerminalInput({
-    enabled: projectCarrierReady,
+    enabled: projectCarrierWritable,
     canInput: pane => {
       const live = projectAccessRef.current;
       return live.terminalReady && (!live.selection || live.paneId === pane);
@@ -3700,7 +3705,7 @@ export default function App() {
   const terminalDock = (
     <BottomDock
       ref={dockRef}
-      access={{ key: projectTerminalSurfaceKey ?? dockPaneId, allowed: projectCarrierReady }}
+      access={{ key: projectTerminalSurfaceKey ?? dockPaneId, allowed: projectCarrierWritable }}
       pane={dockPaneId}
       onAuthFail={onAuthFail}
       onKey={sendKey}
@@ -4333,6 +4338,7 @@ export default function App() {
                 key={displayWorkspace.paneId}
                 pane={displayWorkspace.paneId}
                 readEnabled={projectCarrierReady}
+                writeEnabled={projectCarrierWritable}
                 stream={terminalStream}
                 snapshotIntervalMs={snapshotInterval}
                 desktop={desktopInput}
@@ -4436,6 +4442,17 @@ export default function App() {
       ) : (
         <div className="loading">{t('app.selectSessionHint')}</div>
       )}
+      {rootView === 'project' && projectCarrierEnded && lens === 'terminal' && <div className="workspace-load-error" role="status">
+        <span>{t('project.agent.ended')}</span><button type="button" onClick={() => {
+          const selected = projectSelectionRef.current, workspace = currentRef.current;
+          if (perspectiveRef.current !== 'project' || projectEndedOwnerRef.current !== projectConversationAccessKey
+            || projectTerminalNavigationKey !== JSON.stringify([selected?.projectId, selected?.roleId, sessionSelectionRef.current])
+            || !liveProjectTarget || workspace?.session.id !== liveProjectTarget.sessionId
+            || workspace.session.name !== liveProjectTarget.sessionName || workspace.window.id !== liveProjectTarget.windowId
+            || workspace.paneId !== liveProjectTarget.paneId) return;
+          setLens('chat'); localStorage.setItem('tw_lens_' + liveProjectTarget.paneId, 'chat');
+        }}>{t('project.agent.goToStart')}</button>
+      </div>}
       {rootView === 'project' && projectAgent.selection?.roleId && lens === 'terminal' && terminalDock}
       </div>
     </OverlayProvider>

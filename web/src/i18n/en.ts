@@ -1619,6 +1619,8 @@ export default {
   'project.agent.checking': 'Checking running status',
   'project.agent.notReadyTitle': 'Conversation is not ready',
   'project.agent.starting': 'Starting…',
+  'project.agent.ended': 'Agent has ended',
+  'project.agent.goToStart': 'Go to start',
   'project.agent.unsupported': 'This Agent type cannot be launched from a project yet.',
   'project.agent.runtimeUnavailable': 'The current runtime cannot be confirmed. Retry reading its state.',
   'project.agent.newConversation': 'Start a new conversation in the project directory.',

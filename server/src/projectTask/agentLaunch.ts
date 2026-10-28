@@ -17,6 +17,7 @@ export interface ProjectAgentRuntimeState {
  status: 'stopped' | 'starting' | 'running' | 'unavailable' | 'interrupted';
  canStart: boolean; operationId?: string; agentId: string; roleVersion: number;
  target?: OwnedAgentTarget; run?: AgentRunRef; continuity: 'new' | 'existing';
+ carrierDead?: boolean;
  error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }
 export function createProjectAgentLaunchService(options: {
@@ -42,7 +43,7 @@ export function createProjectAgentLaunchService(options: {
   if(observed.kind==='mismatch')return {...base,status:'interrupted',error:'identity-mismatch'};
   if(observed.kind==='unknown')return {...base,status:'unavailable',error:'launch-unknown'};
   if(observed.kind==='missing')return {...base,status:intent.target || intent.phase==='prepared'?'interrupted':'unavailable',canStart:!!intent.target || intent.phase==='prepared',...(intent.target || intent.phase==='prepared'?{}:{error:'launch-unknown' as const})};
-  if(observed.dead)return {...base,status:'interrupted',canStart:true,target:observed.target};
+  if(observed.dead)return {...base,status:'interrupted',canStart:true,target:observed.target,carrierDead:true};
   const target=observed.target;const lease=options.currentRun(target.paneId);
   if(lease && (lease.signal.aborted || lease.ref.agentId!==intent.agentId || !lease.process
     || (intent.process && (lease.process.pid!==intent.process.pid || lease.process.startedAt!==intent.process.startedAt || lease.process.tty!==intent.process.tty)))) {

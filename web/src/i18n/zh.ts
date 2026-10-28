@@ -1616,6 +1616,8 @@ export default {
   'project.agent.checking': '正在确认运行状态',
   'project.agent.notReadyTitle': '对话尚未就绪',
   'project.agent.starting': '正在启动…',
+  'project.agent.ended': 'Agent 已结束',
+  'project.agent.goToStart': '前往启动',
   'project.agent.unsupported': '此 Agent 类型暂不支持从项目启动。',
   'project.agent.runtimeUnavailable': '暂时无法确认运行状态，请重试读取。',
   'project.agent.newConversation': '启动后将在项目目录创建新对话。',
