@@ -18,19 +18,22 @@ export default function ProjectAgentStartupGuide({
   runtime, loading, starting, connecting = false, error, onStart, onRetry, onTerminal,
 }: ProjectAgentStartupGuideProps) {
   const unsupported = runtime?.error === 'launch-unsupported';
-  const launching = starting || (!error && runtime?.status === 'starting');
-  const checking = !error && !launching && (loading || connecting || !runtime
-    || (runtime.status === 'running' && !onTerminal));
-  const canStart = !launching && !checking && !error && !unsupported && runtime?.canStart === true;
-  const canRetry = !launching && !checking && !canStart && (!unsupported || !!error);
-  const title = launching ? t('project.agent.starting')
-    : checking ? t(connecting ? 'chat.managedGuide.connectingTitle' : 'project.agent.checking')
-      : canStart ? t('project.agent.guideTitle') : t('project.agent.notReadyTitle');
+  const launching = starting;
+  const checking = !error && !unsupported && !launching && (loading || connecting || !runtime
+    || runtime.status === 'starting' || (runtime.status === 'running' && !onTerminal));
+  // Carrier/Conversation discovery is not a startup decision. Keep the existing
+  // shell quiet until its real surface can own first-frame loading.
+  if (checking) return null;
+  // An explicit launch still reports progress without replacing the page with
+  // the large startup guide used for actionable stopped/error states.
+  if (launching) return <div className="workspace-load-error" role="status">{t('project.agent.starting')}</div>;
+  const canStart = !error && !unsupported && runtime?.canStart === true;
+  const canRetry = !canStart && (!unsupported || !!error);
+  const title = canStart ? t('project.agent.guideTitle') : t('project.agent.notReadyTitle');
   const hint = error || (unsupported ? t('project.agent.unsupported')
-    : launching || checking ? t('project.agent.connecting')
-      : canStart ? t('project.agent.newConversation') : t('project.agent.runtimeUnavailable'));
+    : canStart ? t('project.agent.newConversation') : t('project.agent.runtimeUnavailable'));
 
-  return <AgentStartupGuide title={title} hint={hint} busy={launching || checking}
+  return <AgentStartupGuide title={title} hint={hint}
     primaryAction={canStart ? {label:t('project.agent.start'),onClick:onStart}
       : canRetry ? {label:t('common.retry'),onClick:onRetry} : null}
     secondaryAction={onTerminal ? {label:t('chat.activation.terminal'),onClick:onTerminal} : null} />;
