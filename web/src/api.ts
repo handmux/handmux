@@ -229,6 +229,7 @@ export interface TmuxWindow {
 
 export interface TmuxPane {
   id: string;
+  agentIdentityPending?: boolean;
   index?: number;
   active?: boolean;
   command?: string | null;
@@ -289,6 +290,7 @@ function parsePanes(value: unknown): TmuxPane[] {
       ...(typeof pane.active === 'boolean' ? { active: pane.active } : {}),
       ...(typeof pane.command === 'string' || pane.command === null ? { command: pane.command } : {}),
       ...(typeof pane.agent === 'string' || pane.agent === null ? { agent: pane.agent } : {}),
+      ...(pane.agentIdentityPending === true ? { agentIdentityPending: true } : {}),
       ...(left !== undefined ? { left } : {}),
       ...(top !== undefined ? { top } : {}),
       ...(width !== undefined ? { width } : {}),
@@ -347,21 +349,25 @@ export const getWindowsForSessions = async (sessions: string[]): Promise<Record<
   )).map((row) => [row.session, parseWindows(row.windows)]));
 };
 const panesInFlight = new Map<string, Promise<TmuxPane[]>>();
-export interface PaneRequestOptions { fresh?: boolean }
+export interface PaneRequestOptions { fresh?: boolean; identity?: boolean }
 export const getPanes = (window: string, options: PaneRequestOptions = {}): Promise<TmuxPane[]> => {
   // A read that follows a pane mutation must not reuse a poll that started
   // before the mutation completed. Drop only the map entry; the older request
   // may finish harmlessly while this call obtains the fresh snapshot.
-  if (options.fresh) panesInFlight.delete(window);
-  const existing = options.fresh ? undefined : panesInFlight.get(window);
+  const key = `${window}\0${options.identity === false ? 'structure' : 'identity'}`;
+  if (options.fresh) {
+    panesInFlight.delete(`${window}\0structure`);
+    panesInFlight.delete(`${window}\0identity`);
+  }
+  const existing = options.fresh ? undefined : panesInFlight.get(key);
   if (existing) return existing;
   let request: Promise<TmuxPane[]>;
-  request = req(`/api/panes?window=${encodeURIComponent(window)}`, { timeoutMs: 8_000 })
+  request = req(`/api/panes?window=${encodeURIComponent(window)}${options.identity === false ? '&identity=0' : ''}`, { timeoutMs: 8_000 })
     .then(parsePanes)
     .finally(() => {
-      if (panesInFlight.get(window) === request) panesInFlight.delete(window);
+      if (panesInFlight.get(key) === request) panesInFlight.delete(key);
     });
-  panesInFlight.set(window, request);
+  panesInFlight.set(key, request);
   return request;
 };
 export const getHistory = (

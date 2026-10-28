@@ -1,12 +1,3 @@
-/** Last painted terminal content; carries no live pane or transport authority. */
-export interface TerminalDisplayFrame {
-  ansi: string;
-  width: number;
-  height: number;
-  alt: boolean;
-  serialized?: boolean;
-}
-
 // `tmux capture-pane -p` separates lines with a bare LF (`\n`). xterm.js is configured
 // with convertEol:false, so a bare LF moves the cursor DOWN without returning to column 0,
 // producing a "staircase" where each line marches right. Normalize to CRLF.

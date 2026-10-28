@@ -36,7 +36,6 @@ import type { ConnectionTelemetryState } from '../connectionTelemetry.js';
 import { streamPaintDelay } from '../streamPaintCadence.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import type { TerminalCursor } from '../terminalViewport.js';
-import type { TerminalDisplayFrame } from '../terminalSeed.js';
 import { copyText } from '../clipboard.js';
 
 type TerminalTransportFallback = 'network' | 'unavailable';
@@ -54,9 +53,6 @@ interface TerminalSeedState {
 export interface TerminalProps {
   pane: string;
   readEnabled?: boolean;
-  displayIdentity?: string | undefined;
-  displaySeed?: TerminalDisplayFrame | undefined;
-  onDisplaySnapshot?: (frame: TerminalDisplayFrame) => void;
   stream?: boolean;
   snapshotIntervalMs?: number;
   inset?: number;
@@ -115,9 +111,6 @@ const STREAM_HISTORY_SUSPEND_MS = 10000;
 const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   pane,
   readEnabled = true,
-  displayIdentity,
-  displaySeed,
-  onDisplaySnapshot,
   stream = false,
   snapshotIntervalMs = 1000,
   inset = 0,
@@ -133,14 +126,11 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   onInputKeys,
 }, ref) {
   const readableRef = useRef(readEnabled); readableRef.current = readEnabled;
-  const seedRef = useRef(displaySeed); seedRef.current = displaySeed;
-  const snapshotRef = useRef(onDisplaySnapshot); snapshotRef.current = onDisplaySnapshot;
   const elRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const liveHostRef = useRef<HTMLDivElement | null>(null);
   const hasFrameRef = useRef(false);
   const presentedFrameRef = useRef(false);
-  const pendingDisplaySeedRef = useRef<TerminalDisplayFrame | null>(null);
   const transportCleanupRef = useRef<(() => void) | null>(null);
   const desktopSelectionRef = useRef<((active: boolean) => void) | null>(null);
   const forwardPageKeyRef = useRef<((event: KeyboardEvent) => boolean) | null>(null);
@@ -340,7 +330,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     liveHostRef.current = liveHost;
     hasFrameRef.current = false;
     presentedFrameRef.current = false;
-    pendingDisplaySeedRef.current = null;
     setReady(false);
     altScreenRef.current = false;
     mouseAwareRef.current = false;
@@ -380,7 +369,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
 
   useEffect(() => {
     let disposed = false;
-    const emitSnapshot = snapshotRef.current; // fixed owner: a late frame never uses another role callback
     const mayRead = () => readEnabled && readableRef.current && !disposed;
     // Fit-height is pane-local and is armed only by a frame obtained after the user's request.
     let fitScreenPending = false;
@@ -477,7 +465,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     setStreamStatus(stream ? 'connecting' : 'off');
     setTransportFallback(null);
     setTransportOpen(false);
-    setReady(presentedFrameRef.current); // queued source geometry is not a locally fitted frame
+    setReady(presentedFrameRef.current); // retain only this mounted pane's already fitted live frame
     let revealed = presentedFrameRef.current;
     const reveal = () => {
       if (disposed || revealed) return;
@@ -487,7 +475,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       requestAnimationFrame(() => {
         if (disposed) return;
         presentedFrameRef.current = true;
-        pendingDisplaySeedRef.current = null;
         setReady(true);
         if (streamMode && streamMirrorReady) scheduleStreamRender({ immediate: true });
       });
@@ -735,7 +722,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (generation !== fitGeneration) return Promise.resolve();
       if (streamMode) {
         streamLayoutSettled = true;
-        if (pendingDisplaySeedRef.current) return reframeForRows();
         if (streamMirrorReady) scheduleStreamRender({ immediate: !revealed });
         return Promise.resolve();
       }
@@ -866,7 +852,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           else settleFrame(generation).then(() => {
             if (!disposed && generation === fitGeneration) {
               placeCursor();
-              if (!streamMode || pendingDisplaySeedRef.current) reveal();
+              if (!streamMode) reveal();
             }
           });
         });
@@ -877,7 +863,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       settleFrame(generation).then(() => {
         if (!disposed && generation === fitGeneration) {
           placeCursor();
-          if (!streamMode || pendingDisplaySeedRef.current) reveal();
+          if (!streamMode) reveal();
         }
       });
     };
@@ -1096,7 +1082,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         if (paintFinished) return;
         paintFinished = true;
         streamPaintBusy = false;
-        if (!aborted && mayRead()) emitSnapshot?.({ ansi: frame.ansi, width: frame.paneCols, height: frame.paneRows, alt: frame.alt, serialized: true });
         if (!disposed && streamMode && resync) streamClient?.resync();
         if (!reschedule || disposed || !streamMode || historyMode || selActiveRef.current
           || !streamLayoutSettled) return;
@@ -1407,7 +1392,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         // Backstop: if that fit's RAF chain ever early-returns before settling (grid not yet
         // measurable), reveal anyway so a switched pane can't get stuck hidden. Idempotent with fit's.
         if (firstSeed) setTimeout(reveal, 400);
-        if (mayRead() && hist.width && hist.height) emitSnapshot?.({ ansi: hist.ansi, width: hist.width, height: hist.height, alt: hist.alt });
         return true;
       } catch (e) {
         telemetry.sample({ ok: false, rttMs: Date.now() - requestStartedAt });
@@ -1579,29 +1563,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         setStreamStatus('off');
       });
     };
-    // A fresh cached frame uses the same local fit gate as a network seed. Keep the
-    // queued seed across transport-owner changes so an interrupted first fit can finish
-    // without replaying it or exposing the source pane's rows for an intermediate paint.
-    const seed = pendingDisplaySeedRef.current ?? (!hasFrameRef.current ? seedRef.current : undefined);
-    if (seed) {
-      paneRows = seed.height;
-      const content = seed.serialized ? seed.ansi : prepareSeed(seed.ansi);
-      if (!seed.serialized) lastSeed = { seed: content, contentRows: content.split('\n').length, alt: seed.alt };
-      altScreenRef.current = seed.alt; setAltScreen(seed.alt);
-      if (!hasFrameRef.current) {
-        hasFrameRef.current = true;
-        pendingDisplaySeedRef.current = seed;
-        term.resize(seed.width, Math.max(1, seed.height));
-        term.write('\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H' + content, () => {
-          if (disposed) return;
-          seeded = true;
-          term.scrollToBottom();
-          scheduleFit();
-        });
-      } else {
-        scheduleFit();
-      }
-    }
     if (streamMode) connectStream().catch(() => fallbackToPolling('unavailable'));
     else startLoop();
     const resumeStream = () => {
@@ -1791,7 +1752,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     };
     transportCleanupRef.current = cleanup;
     return cleanup;
-  }, [pane, desktop, stream, readEnabled, displayIdentity]);
+  }, [pane, desktop, stream, readEnabled]);
 
   const resume = () => {
     stopFlingRef.current?.();

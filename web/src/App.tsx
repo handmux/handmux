@@ -1,13 +1,10 @@
-import {clearProjectAgentDisplay,projectDisplayAssociation,projectDisplayRevision,subscribeProjectDisplayRevision,subscribeProjectDisplayInvalidation,readProjectAgentDisplay,saveProjectAgentDisplay} from './projectTask/projectAgentDisplay.js';
-import type {ProjectAgentDisplay} from './projectTask/projectAgentDisplay.js';
-import type {TerminalDisplayFrame} from './terminalSeed.js';
 import type {Project,ProjectAgentRole} from './projectTask/contracts.js';
 import {getProject, getProjectAgent, deleteProjectAgent, listProjectAgents} from './projectTask/api.js';
 import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTask/useProjectAgentRuntime.js';
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
-import { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
   getToken, getLastSession, getLastSessionName, getLastWindow, getLastPane, remember, clearToken,
@@ -198,6 +195,7 @@ interface HostWindow extends WorkspaceWindow {
 
 interface HostPane extends WorkspacePane {
   id: string;
+  agentIdentityPending?: boolean;
   cwd?: string | null;
 }
 
@@ -321,6 +319,22 @@ const pickId = <T extends { id: string }>(items: readonly T[], prefer?: string |
   if (!first) throw new Error('Cannot pick from an empty item list');
   return first.id;
 };
+
+function pickSelectionPane(panes: readonly HostPane[], rememberedPaneId: string | null, requestedPaneId?: string | null): string {
+  return requestedPaneId && panes.some(pane => pane.id === requestedPaneId)
+    ? requestedPaneId : pickId(panes, rememberedPaneId);
+}
+
+// Explicit terminal switches can publish fresh structure before optional identity probes.
+// The identity preflight and commit use the same explicit → remembered → first selection.
+async function getSelectionPanes(windowId: string, rememberedPaneId: string | null, hintedPaneId: string, requestedPaneId?: string | null): Promise<HostPane[]> {
+  const structural = !!hintedPaneId && localStorage.getItem(`tw_lens_${hintedPaneId}`) !== 'chat';
+  const panes = await getPanes(windowId, { fresh: true, identity: !structural });
+  if (structural && panes.length && localStorage.getItem(`tw_lens_${pickSelectionPane(panes, rememberedPaneId, requestedPaneId)}`) === 'chat') {
+    return getPanes(windowId, { fresh: true });
+  }
+  return panes;
+}
 
 export default function App() {
   const detectedDesktopInput = useMemo(() => desktopInputEnvironment(), []);
@@ -467,7 +481,9 @@ export default function App() {
   const windowSwitchRef = useRef(0); // only the newest async pane lookup may finish a window switch
   const sessionSelectionRef = useRef(0);
   const [navigationRevision, setNavigationRevision] = useState(0);
-  const displayCacheRevision = useSyncExternalStore(subscribeProjectDisplayRevision, projectDisplayRevision);
+  useEffect(() => {
+    try { localStorage.removeItem('handmux.project-agent-display.v1'); } catch { /* device storage unavailable */ }
+  }, []);
   const prefetchedPanesRef = useRef(new Map<string, HostPane[]>());
   // WindowBar switches and the topology poll can start together. Share the same pane request so the
   // switch has one authoritative result instead of racing two fetches for the same window.
@@ -476,6 +492,7 @@ export default function App() {
   // is in flight. The ref is cleared when the lookup confirms or replaces that pane.
   const pendingWindowPaneRef = useRef<{ windowId: string; initialPaneId: string; rememberedPaneId: string | null; request: Promise<HostPane[]> } | null>(null);
   const topologyPollKeyRef = useRef<string | null>(null);
+  const [topologyRefreshRevision, setTopologyRefreshRevision] = useState(0);
   const windowGeometryRevisionRef = useRef(new Map<string, number>());
   const topologyRecoveryRef = useRef<Promise<void> | null>(null);
   const [booting, setBooting] = useState(true);
@@ -522,10 +539,9 @@ export default function App() {
   const projectReadOwnerKey = projectAgent.selection?.roleId
     ? JSON.stringify([projectAgent.selection.projectId,projectAgent.selection.roleId,sessionSelectionRef.current]) : null;
   const discoveryReadSequence = useRef(0);
-  const projectSnapshot = !needToken && projectAgent.selection?.roleId
-    ? readProjectAgentDisplay(projectAgent.selection.projectId, projectAgent.selection.roleId) : null;
   const liveProjectTarget = projectAgent.runtime?.target;
   const liveProjectRun = projectAgent.runtime?.run;
+  const currentPaneIdentityPending = current?.panes.find(pane => pane.id === current.paneId)?.agentIdentityPending === true;
   // Runtime owns the carrier independently of whether a provider session/run is ready.
   // Only a fresh target and real opened topology can authorize terminal access.
   const projectCarrierReady = !needToken && (!projectAgent.selection || (projectAgent.verified && !projectAgent.error
@@ -534,10 +550,15 @@ export default function App() {
       || projectAgent.runtime?.error === 'launch-unsupported')
     && current.session.id === liveProjectTarget.sessionId && current.session.name === liveProjectTarget.sessionName
     && current.window.id === liveProjectTarget.windowId && current.paneId === liveProjectTarget.paneId));
-  const projectLiveReady = projectCarrierReady && (!projectAgent.selection || (projectDiscoveryHealthy && !!liveProjectRun
+  const projectLiveReady = projectCarrierReady && !currentPaneIdentityPending && (!projectAgent.selection || (projectDiscoveryHealthy && !!liveProjectRun
     && ['running', 'starting'].includes(projectAgent.runtime?.status ?? '')
     && agentDiscovery?.runs.some(run => run.agentId === liveProjectRun.agentId && run.runId === liveProjectRun.runId
       && run.paneId === liveProjectRun.paneId && run.sessionId === liveProjectRun.sessionId) === true));
+  const projectConversationAccessKey = JSON.stringify([
+    projectAgent.selection?.projectId, projectAgent.selection?.roleId, navigationRevision,
+    projectAgent.runtime?.operationId, liveProjectRun?.agentId, liveProjectRun?.runId, liveProjectRun?.sessionId,
+    liveProjectTarget?.sessionId, liveProjectTarget?.sessionName, liveProjectTarget?.windowId, liveProjectTarget?.paneId,
+  ]);
   const pendingProjectLensRef = useRef<WorkspaceLens>('chat');
   const [lensSelection, setLensSelection] = useState<{
     paneId: string | null;
@@ -565,23 +586,22 @@ export default function App() {
   const terminalDisplay = projectTerminalRef.current;
   const retainedProjectTerminal = terminalDisplay && (lensSelection.paneId === terminalDisplay.workspace.paneId
     ? lensSelection.value === 'terminal'
-    : (projectSnapshot?.lens ?? localStorage.getItem('tw_lens_' + terminalDisplay.workspace.paneId)) !== 'chat')
+    : localStorage.getItem('tw_lens_' + terminalDisplay.workspace.paneId) !== 'chat')
     ? terminalDisplay : null;
   const displayWorkspace: CurrentWorkspace | null = projectAgent.selection
-    ? (current && liveProjectTarget?.paneId === current.paneId ? current : retainedProjectTerminal?.workspace ?? projectSnapshot?.workspace ?? null) : current;
+    ? (current && liveProjectTarget?.paneId === current.paneId ? current : retainedProjectTerminal?.workspace ?? null) : current;
   const displayPaneId = displayWorkspace?.paneId ?? null;
-  const projectAccessRef = useRef({ ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId, association: projectDisplayAssociation(projectAgent.runtime) });
-  projectAccessRef.current = { ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId, association: projectDisplayAssociation(projectAgent.runtime) };
+  const projectAccessRef = useRef({ ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId });
+  projectAccessRef.current = { ready: projectLiveReady, terminalReady: projectCarrierReady, selection: projectAgent.selection, paneId: current?.paneId };
   const currentPaneId = current?.paneId ?? null;
   // Resolve a pane's saved lens during render. Waiting for an effect would commit the previous pane's
   // lens once, briefly mounting the wrong Terminal/Conversation consumer and issuing avoidable requests.
-  const projectLensPaneId = liveProjectTarget?.paneId ?? retainedProjectTerminal?.workspace.paneId
-    ?? projectSnapshot?.target.paneId ?? null;
+  const projectLensPaneId = liveProjectTarget?.paneId ?? retainedProjectTerminal?.workspace.paneId ?? null;
   const savedProjectLens = projectLensPaneId ? localStorage.getItem('tw_lens_' + projectLensPaneId) : null;
   const projectLens: WorkspaceLens = projectLensPaneId
     ? lensSelection.paneId === projectLensPaneId ? lensSelection.value
       : savedProjectLens === 'terminal' || savedProjectLens === 'chat' ? savedProjectLens
-        : projectSnapshot?.target.paneId === projectLensPaneId ? projectSnapshot.lens : 'chat'
+        : 'chat'
     : pendingProjectLensRef.current;
   const lens: WorkspaceLens = projectAgent.selection ? projectLens
     : lensSelection.paneId === displayPaneId ? lensSelection.value
@@ -722,7 +742,7 @@ export default function App() {
   const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
 
   const onAuthFail = useCallback((error?: unknown) => {
-    clearProjectAgentDisplay(); projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
+    projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     ++sessionSelectionRef.current;++windowSwitchRef.current;
     setNeedToken(true);
@@ -946,7 +966,7 @@ export default function App() {
       setLogoutConfirm(false);
     }
     ++sessionSelectionRef.current;++windowSwitchRef.current;
-    clearProjectAgentDisplay(); projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
+    projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     clearToken();
     clearRecoveryOperation();
@@ -1068,9 +1088,20 @@ export default function App() {
   ): Promise<boolean> => {
     if (isCancelled() || (!privateTarget && session.projectOwned)) return false;
     const switchEpoch = ++windowSwitchRef.current;
-    const topology = await getSessionTopology();
-    const row = topology.find((candidate) => candidate.session.id === session.id
+    let topology = await getSessionTopology([session.id]);
+    let row = topology.find((candidate) => candidate.session.id === session.id
       || candidate.session.name === session.name);
+    if (isCancelled() || switchEpoch !== windowSwitchRef.current) return false;
+    // A restarted session can keep its name while receiving a new tmux ID. The
+    // scoped response has its roster row but not its windows: resolve it once.
+    // Private carriers never accept a replacement under the same name.
+    if (row && row.session.id !== session.id) {
+      if (privateTarget || row.session.projectOwned) return false;
+      session = row.session;
+      topology = await getSessionTopology([session.id]);
+      row = topology.find(candidate => candidate.session.id === session.id);
+    }
+    if (privateTarget && row && row.session.name !== session.name) return false;
     if (!privateTarget && row?.session.projectOwned) return false;
     const windows = row?.windows.map(hostWindow) || [];
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return false;
@@ -1147,10 +1178,7 @@ export default function App() {
           setNavigationError(null);roleOpeningErrorEpochRef.current=null;
         }
         const saved = localStorage.getItem('tw_lens_' + roleTarget.paneId);
-        const cached = projectAgent.selection?.roleId
-          ? readProjectAgentDisplay(projectAgent.selection.projectId, projectAgent.selection.roleId) : null;
-        const value = saved === 'terminal' || saved === 'chat' ? saved
-          : cached?.target.paneId === roleTarget.paneId ? cached.lens : 'chat';
+        const value = saved === 'terminal' || saved === 'chat' ? saved : 'chat';
         setLensSelection(previous => previous.paneId === roleTarget.paneId
           ? previous : {paneId:roleTarget.paneId,value});
         if (saved !== 'terminal' && saved !== 'chat') localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
@@ -1402,7 +1430,7 @@ export default function App() {
       || structuralPanes?.[0]?.id
       || rememberedPaneId
       || '';
-    const paneRequest = getPanes(window.id, { fresh: true });
+    const paneRequest = getSelectionPanes(window.id, rememberedPaneId, initialPaneId);
     paneRequestsRef.current.set(window.id, paneRequest);
     pendingWindowPaneRef.current = { windowId: window.id, initialPaneId, rememberedPaneId, request: paneRequest };
     try {
@@ -1411,7 +1439,7 @@ export default function App() {
       // An empty response means the target no longer has a usable pane. Keep the previous complete
       // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
       if (!panes.length) return null;
-      const paneId = pickId(panes, rememberedPaneId);
+      const paneId = pickSelectionPane(panes, rememberedPaneId);
       if (pendingWindowPaneRef.current?.windowId === window.id
         && pendingWindowPaneRef.current.request === paneRequest) pendingWindowPaneRef.current = null;
       // If the topology poll starts after this request settles, let it consume the same result instead
@@ -1423,6 +1451,8 @@ export default function App() {
       // not discard a valid explicit click merely because the local window list is one poll behind.
       if (!latest || latest.session.id !== currentSession.session.id) return null;
       prefetchedPanesRef.current.set(window.id, panes);
+      // Wake identity enrichment even when this is a reselect of the current window.
+      if (panes.some(pane => pane.agentIdentityPending)) setTopologyRefreshRevision(revision => revision + 1);
       setControlsRevision((revision) => revision + 1);
       setCurrent((c) => {
         if (!c || c.session.id !== currentSession.session.id) return c;
@@ -1629,7 +1659,8 @@ export default function App() {
       const switchEpoch = ++windowSwitchRef.current;
       const rememberedPaneId = getLastPane(selectedWindow.id);
       const preferredPaneId = selection.paneId || rememberedPaneId;
-      const paneRequest = getPanes(selectedWindow.id, { fresh: true });
+      const paneRequest = getSelectionPanes(selectedWindow.id, rememberedPaneId,
+        preferredPaneId || selectedWindow.activePaneId || selectedWindow.paneList?.[0]?.id || '', selection.paneId);
       paneRequestsRef.current.set(selectedWindow.id, paneRequest);
       pendingWindowPaneRef.current = {
         windowId: selectedWindow.id,
@@ -1644,8 +1675,7 @@ export default function App() {
         // An empty response means the target no longer has a usable pane. Keep the previous complete
         // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
         if (!panes.length) return false;
-        const paneId = selection.paneId && panes.some((pane) => pane.id === selection.paneId)
-          ? selection.paneId : pickId(panes, rememberedPaneId);
+        const paneId = pickSelectionPane(panes, rememberedPaneId, selection.paneId);
         const hydratedWindow = {
           ...selectedWindow,
           panes: panes.length,
@@ -1655,6 +1685,8 @@ export default function App() {
         // The request is authoritative for the next topology poll, so consume it instead of issuing a
         // duplicate lookup after the current Window id changes.
         prefetchedPanesRef.current.set(selectedWindow.id, panes);
+        // Wake identity enrichment even when this is a reselect of the current window.
+        if (panes.some(pane => pane.agentIdentityPending)) setTopologyRefreshRevision(revision => revision + 1);
         setControlsRevision((revision) => revision + 1);
         setCurrent((current) => {
           // A different Session is the intended result of a drawer selection. Only discard this
@@ -1887,20 +1919,16 @@ export default function App() {
       if(view==='project'){
         const last=getLastProjectAgentSelection();
         const boundIds=getBoundProjects();
-        if(last?.roleId && boundIds.includes(last.projectId) && readProjectAgentDisplay(last.projectId,last.roleId)){
-          projectSelectionRef.current={projectId:last.projectId,roleId:last.roleId};
-          projectAgent.restoreDisplay(last.projectId,last.roleId);setBooting(false);
-        }
         const ids=last && boundIds.includes(last.projectId)?[last.projectId,...boundIds.filter(id=>id!==last.projectId)]:boundIds;
         for(const id of ids){
           let project:Project;let roles:ProjectAgentRole[];
           try {
-            project=await getProject(id);if(cancelled())return;
+            [project,roles]=await Promise.all([getProject(id),listProjectAgents(id)]);
+            if(cancelled())return;
             if(project.archivedAt)continue;
-            roles=await listProjectAgents(id);
           }catch(error){
             if(cancelled())return;
-            if(error instanceof ApiError && error.code==='PROJECT_NOT_FOUND'){clearProjectAgentDisplay(id);if(projectSelectionRef.current?.projectId===id){projectAgent.clear();projectSelectionRef.current=null;}continue;}
+            if(error instanceof ApiError && error.code==='PROJECT_NOT_FOUND'){if(projectSelectionRef.current?.projectId===id){projectAgent.clear();projectSelectionRef.current=null;}continue;}
             throw error;
           }
           if(cancelled())return;
@@ -1938,7 +1966,7 @@ export default function App() {
     }catch(error){
       if(!cancelled()){handledAuth(error);setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
     }finally{if(!cancelled())setSessionLoading(false);}
-  },[beginNavigation,enterProjectAgent,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.restoreDisplay,projectAgent.clear]);
+  },[beginNavigation,enterProjectAgent,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.clear]);
 
   // Tap an inbox row → mark it seen and deep-link to that pane (cross-session safe). Mirrors the
   // notification-tap resolver: resolve the live session by name, then openSession with the target.
@@ -2729,7 +2757,7 @@ export default function App() {
   }
   const persistedChatAgent = current?.paneId
     ? localStorage.getItem(`tw_chat_agent_${current.paneId}`) : null;
-  const chatAgent = projectSnapshot && !projectLiveReady ? projectSnapshot.run.agentId : current?.paneId
+  const chatAgent = current?.paneId
     ? currentAgent ?? authoritativePaneSession?.agentId
       ?? durableRestartRecovery?.agentId
       ?? conversationActivationDisplayTarget?.agentId
@@ -2838,7 +2866,7 @@ export default function App() {
   // Only an explicit activation descriptor proves that the current process is safe to replace.
   const projectAgentConnecting = !!projectAgent.selection && !!roleTarget && current?.paneId === roleTarget.paneId && !chatAgent;
   const chatLens = lens === 'chat'
-    && (projectSnapshot?.conversationSaved || projectAgentConnecting || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
+    && (currentPaneIdentityPending || projectAgentConnecting || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
       || composerRetainedForSurface || composerSurfaceTransitionPending);
   const conversationActivation = useAgentConversationActivation(
     chatLens && currentAgentDescriptor?.capabilities.conversationActivation === true
@@ -2900,10 +2928,7 @@ export default function App() {
     ? currentAgentRun : null;
   // Descriptor availability gates live operations, not the last verified history. Empty discovery during
   // restart must leave the identity intact so useAgentConversation can retain its projection and reconnect.
-  const cachedConversationIdentity = projectSnapshot?.conversationSaved && projectSnapshot.run.sessionId
-    ? { agentId: projectSnapshot.run.agentId, paneId: projectSnapshot.run.paneId, sessionId: projectSnapshot.run.sessionId } : null;
-  const normalizedConversationIdentity = projectAgent.selection && !projectLiveReady
-    ? cachedConversationIdentity : currentConversationIdentity ?? cachedConversationIdentity;
+  const normalizedConversationIdentity = currentConversationIdentity;
   // Keep the composer mounted while a selected conversation is temporarily
   // unresolved (for example during the first content fetch). Replacing it with
   // null would destroy the focused textarea and dismiss the soft keyboard.
@@ -2947,7 +2972,7 @@ export default function App() {
       lens !== 'chat'
       || conversationEnabled
       || projectAgentConnecting
-      || projectSnapshot?.conversationSaved
+      || currentPaneIdentityPending
       || recoveryLookupUncertain
       || composerRetainedForSurface
       || composerSurfaceTransitionPending
@@ -2956,7 +2981,7 @@ export default function App() {
     setLens('terminal');
     localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
   }, [composerRetainedForSurface, composerSurfaceTransitionPending, conversationEnabled,
-    current?.paneId, lens, recoveryLookupUncertain, projectAgentConnecting, setLens]);
+    current?.paneId, lens, recoveryLookupUncertain, projectAgentConnecting, currentPaneIdentityPending, setLens]);
   const conversationAgents = (agentDiscovery?.descriptors ?? [])
     .filter((descriptor) => descriptor.capabilities.conversation)
     .map((descriptor) => ({
@@ -2980,13 +3005,7 @@ export default function App() {
     refreshAgentRun,
     chatLens ? normalizedConversationIdentity : null,
     !!displayWorkspace,
-    projectAgent.selection && normalizedConversationIdentity ? {
-      key: projectSnapshot?.association ?? projectDisplayAssociation(projectAgent.runtime) ?? roleSelectionKey ?? '',
-      identity: normalizedConversationIdentity,
-      items: projectSnapshot?.items ?? [],
-      available: projectSnapshot?.conversationSaved === true,
-      readOnly: !projectLiveReady,
-    } : undefined,
+    projectAgent.selection ? {key: projectConversationAccessKey, allowed: projectLiveReady} : undefined,
   );
   const agentInteraction = useAgentInteraction(
     chatLens && normalizedConversationRun ? normalizedConversationRun : null,
@@ -3039,41 +3058,6 @@ export default function App() {
       conversationSubmissionProjection.timeline,
     ),
   }), [canonicalConversationItems, conversationSubmissionProjection.timeline, genericConversation]);
-  const displayAssociation = projectDisplayAssociation(projectAgent.runtime);
-  // Clearing another role rotates storage guards; clearing this entry revokes it until
-  // a new explicit navigation. A revision notification alone cannot reauthorize that scope.
-  const displayEntryOwner = useMemo(() => ({projectId:projectAgent.selection?.projectId,
-    roleId:projectAgent.selection?.roleId, valid:true}), [roleSelectionKey, needToken, navigationRevision]);
-  useEffect(() => subscribeProjectDisplayInvalidation((projectId, roleId) => {
-    if (!projectId || (projectId === displayEntryOwner.projectId && (!roleId || roleId === displayEntryOwner.roleId))) {
-      displayEntryOwner.valid = false;
-    }
-  }), [displayEntryOwner]);
-  const displayOwner = useMemo(() => ({ epoch: sessionSelectionRef.current, revision: displayCacheRevision }),
-    [roleSelectionKey, displayAssociation, needToken, navigationRevision, displayCacheRevision]);
-  const saveDisplay = useCallback((frame?: TerminalDisplayFrame): void => {
-    const selected = projectAgent.selection, runtime = projectAgent.runtime;
-    if (!selected?.roleId || !runtime?.target || !runtime.run || !runtime.operationId || !displayAssociation
-      || !current || !projectLiveReady || needToken || displayOwner.epoch !== sessionSelectionRef.current
-      || !displayEntryOwner.valid || displayOwner.revision !== projectDisplayRevision()
-      || projectSelectionRef.current?.projectId !== selected.projectId || projectSelectionRef.current.roleId !== selected.roleId
-      || !projectAccessRef.current.ready || projectAccessRef.current.association !== displayAssociation) return;
-    const old = readProjectAgentDisplay(selected.projectId, selected.roleId);
-    const previous = old?.association === displayAssociation ? old : null;
-    const canonical = chatLens && genericConversation.canonicalReady === true && normalizedConversationIdentity?.agentId === runtime.run.agentId
-      && normalizedConversationIdentity.sessionId === runtime.run.sessionId && normalizedConversationIdentity.paneId === runtime.run.paneId;
-    const value: ProjectAgentDisplay = {
-      projectId: selected.projectId, roleId: selected.roleId, savedAt: Date.now(), association: displayAssociation,
-      target: runtime.target, run: runtime.run, operationId: runtime.operationId, lens, workspace: current,
-      items: canonical ? canonicalConversationItems : previous?.items ?? [],
-      conversationSaved: canonical || previous?.conversationSaved === true,
-      ...(frame ?? previous?.terminal ? { terminal: frame ?? previous!.terminal } : {}),
-    };
-    if (!value.conversationSaved && !value.terminal) return;
-    saveProjectAgentDisplay(value, displayOwner.revision);
-  }, [projectAgent.selection, projectAgent.runtime, displayAssociation, displayOwner, displayEntryOwner, current, projectLiveReady,
-    needToken, chatLens, genericConversation.canonicalReady, normalizedConversationIdentity, canonicalConversationItems, lens]);
-  useEffect(() => { saveDisplay(); }, [saveDisplay]);
   const conversationControlRequestSequence = useRef(0);
   const [conversationControlRequest, setConversationControlRequest] = useState({
     identity: '', goal: 0, goalEdit: 0, model: 0,
@@ -3155,7 +3139,7 @@ export default function App() {
       : activationRun && currentAgentDescriptor?.capabilities.conversationActivation === true
         ? `conversation-activation\0${activationRun.runId}` : 'chat-unavailable';
   const projectTerminalSurfaceKey = projectAgent.selection && !chatLens
-    ? JSON.stringify([projectTerminalNavigationKey, projectAgent.runtime?.operationId ?? retainedProjectTerminal?.operationId ?? projectSnapshot?.operationId,
+    ? JSON.stringify([projectTerminalNavigationKey, projectAgent.runtime?.operationId ?? retainedProjectTerminal?.operationId,
       displayWorkspace?.session.id, displayWorkspace?.session.name, displayWorkspace?.window.id, displayPaneId]) : null;
   const paneSurfaceOwnerKey = projectTerminalSurfaceKey ?? `${displayPaneId ?? 'none'}\0${paneSurfaceIdentity}`;
   // Conversation controls own the focused textarea. Keep one controls fragment mounted while a chat
@@ -3553,7 +3537,10 @@ export default function App() {
       try {
         panes = pending ? await pending : (prefetched || await getPanes(windowId));
         if(navigationEpoch!==sessionSelectionRef.current)return null;
-        const pollKey = `${sessionId}\0${windowId}`;
+        // Structural switches must get identity on this first tick, not five seconds later.
+        if(panes.some(pane=>pane.agentIdentityPending)) panes=await getPanes(windowId);
+        if(navigationEpoch!==sessionSelectionRef.current)return null;
+        const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
         const firstPoll = topologyPollKeyRef.current !== pollKey;
         if (firstPoll) topologyPollKeyRef.current = pollKey;
         windows = firstPoll ? null : await getWindows(sessionId);
@@ -3595,7 +3582,7 @@ export default function App() {
     onError: recoverCurrentTopology,
     intervalMs: 5_000,
     enabled: !needToken && !!current?.window?.id,
-    deps: [current?.window?.id, current?.session?.id],
+    deps: [current?.window?.id, current?.session?.id, topologyRefreshRevision],
   });
 
   usePollingLoop({
@@ -4232,7 +4219,7 @@ export default function App() {
         <div className="chat-view"><div className="agent-conversation-state project-agent-empty" role="status">
           <p>{sessionLoading || booting ? t('common.loading') : navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
         </div></div>
-      ) : projectAgent.selection && !projectSnapshot && !(retainedProjectTerminal && lens === 'terminal') && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
+      ) : projectAgent.selection && !(retainedProjectTerminal && lens === 'terminal') && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
         <div className="chat-view">
           {!projectAgent.selection.roleId ? <div className="agent-conversation-state project-agent-empty" role="status">
             <p>{projectAgent.error || t('project.agent.empty')}</p>
@@ -4346,11 +4333,6 @@ export default function App() {
                 key={displayWorkspace.paneId}
                 pane={displayWorkspace.paneId}
                 readEnabled={projectCarrierReady}
-                displayIdentity={projectAgent.selection
-                  ? JSON.stringify([roleSelectionKey, displayAssociation ?? projectSnapshot?.association ?? roleTarget,
-                    displayOwner.epoch, displayOwner.revision]) : undefined}
-                displaySeed={projectSnapshot?.terminal}
-                onDisplaySnapshot={saveDisplay}
                 stream={terminalStream}
                 snapshotIntervalMs={snapshotInterval}
                 desktop={desktopInput}
@@ -4391,7 +4373,7 @@ export default function App() {
                 activity={conversationActivity}
                 conversation={projectedConversation}
                 deliveryPaused={!projectLiveReady || restartDeliveryPaused}
-                attachmentAccess={{key: `${roleSelectionKey ?? 'session'}\0${sessionSelectionRef.current}\0${displayAssociation ?? ''}`, allowed: projectLiveReady}}
+                attachmentAccess={{key: projectConversationAccessKey, allowed: projectLiveReady}}
                 onSendStart={() => requestChatFollowLatest(displayWorkspace.paneId)}
                 cwd={currentPaneCwd}
                 shortcuts={serverShortcuts}

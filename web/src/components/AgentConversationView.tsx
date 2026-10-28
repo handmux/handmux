@@ -481,17 +481,16 @@ export default function AgentConversationView({
 
   const canonicalReady = conversation.canonicalReady
     ?? (conversation.status !== 'loading' && conversation.status !== 'reconnecting');
-  const readable = canonicalReady || conversation.displayReady === true;
-  const loading = !readable && conversation.status !== 'error';
-  const empty = (conversation.status === 'ready' || conversation.displayReady) && visibleMessageCount === 0
+  const loading = !canonicalReady && conversation.status !== 'error';
+  const empty = conversation.status === 'ready' && visibleMessageCount === 0
     && !timelineWorking && !liveCompacting;
-  const reconnecting = conversation.status === 'reconnecting' && !(conversation.displayReady && !conversation.error);
+  const reconnecting = conversation.status === 'reconnecting';
   const unavailable = conversation.status === 'error';
   const connectionNotice = unavailable
     ? t('agentConversation.unavailable') : t('agentConversation.reconnecting');
   const reconnectingEmpty = canonicalReady && reconnecting && visibleMessageCount === 0;
   const reloadRequired = conversation.descriptor?.implementation?.reloadRequired === true;
-  const hasTimeline = readable && (visibleMessageCount > 0 || timelineWorking
+  const hasTimeline = canonicalReady && (visibleMessageCount > 0 || timelineWorking
     || liveCompacting || conversation.hasMore
     || conversation.loadingOlder || !!pageError || reloadRequired) && !locatingCompletedEntry;
   return (

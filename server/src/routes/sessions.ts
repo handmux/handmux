@@ -236,6 +236,11 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity }: Sess
     if (!isWindowId(req.query.window)) return res.status(400).json({ error: 'bad window id' });
     try {
       const panes = await commands.listPanes(req.query.window);
+      // Terminal navigation needs fresh topology before optional Agent identity.
+      // Pending is explicit: an unqueried identity is neither a shell nor legacy data.
+      if (req.query.identity === '0') {
+        return res.json(panes.map(({ tty: _tty, ...pane }) => ({ ...pane, agentIdentityPending: true })));
+      }
       let agents: Record<string, string | null> = {};
       try {
         const value = await agentIdentity?.identifyPanes?.(panes.map((pane) => ({

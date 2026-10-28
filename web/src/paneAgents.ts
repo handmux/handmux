@@ -1,6 +1,7 @@
 export interface PaneAgentItem {
   id: string;
   agent?: string | null;
+  agentIdentityPending?: boolean;
 }
 
 type PaneStates = Record<string, { agent?: string | null; window?: string | null } | undefined>;
@@ -29,8 +30,10 @@ export function mergePaneAgents<T extends PaneAgentItem>(
 ): T[] {
   const before = new Map((previous ?? []).map((pane) => [pane.id, pane]));
   return next.map((pane) => {
-    if (Object.hasOwn(pane, 'agent')) return pane;
+    if (Object.hasOwn(pane, 'agent') || pane.agentIdentityPending) return pane;
     const kept = before.get(pane.id);
+    // An inconclusive follow-up probe must not turn an unqueried identity into legacy data.
+    if (kept?.agentIdentityPending) return { ...pane, agentIdentityPending: true };
     return kept && Object.hasOwn(kept, 'agent') ? { ...pane, agent: kept.agent } : pane;
   });
 }
@@ -48,6 +51,7 @@ export function currentPaneAgent(
   const pane = current.panes?.find((candidate) => candidate.id === paneId);
   // New /panes responses always carry `agent: string | null` from Runtime identity. Only an older Server
   // that omits the field may fall back to the compatibility /states identity.
+  if (pane?.agentIdentityPending) return null;
   if (pane && Object.hasOwn(pane, 'agent')) return pane.agent || null;
   return states[paneId]?.agent || null;
 }
@@ -58,7 +62,7 @@ export function hasCanonicalCurrentPaneAgent(
   const paneId = current?.paneId;
   if (!paneId) return false;
   const pane = current.panes?.find((candidate) => candidate.id === paneId);
-  return !!pane && Object.hasOwn(pane, 'agent');
+  return !!pane && !pane.agentIdentityPending && Object.hasOwn(pane, 'agent');
 }
 
 export function clearPaneConversationIdentities<V>(cache: Map<string, V>, paneId: string): void {
@@ -90,6 +94,10 @@ export function navigationAgentMaps(
   let hasCanonicalWindowIdentity = false;
   let canonicalWindowAgent: string | null = null;
   for (const pane of current?.panes || []) {
+    if (pane.agentIdentityPending) {
+      delete paneAgents[pane.id];
+      continue;
+    }
     if (!Object.hasOwn(pane, 'agent')) continue;
     hasCanonicalWindowIdentity = true;
     paneAgents[pane.id] = pane.agent || null;
