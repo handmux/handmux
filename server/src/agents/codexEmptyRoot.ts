@@ -39,13 +39,16 @@ function onlyInitialMetadata(file: string, root: string, id: string, cwd: string
   } catch { return false; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
-function idleRoot(value: unknown, id: string): value is Json {
+export function isCodexRootThread(value: unknown, id: string, cwd?: string): value is Json {
   const thread = record(value);
   return !!thread && thread.id === id && thread.sessionId === id && thread.parentThreadId == null
-    && thread.forkedFromId == null && thread.threadSource === 'user' && thread.ephemeral === false
-    && thread.canAcceptDirectInput === true && thread.status?.type === 'idle'
-    && thread.historyMode === 'paginated' && typeof thread.path === 'string'
-    && typeof thread.cwd === 'string' && path.isAbsolute(thread.cwd) && !/[\x00-\x1f]/.test(thread.cwd);
+    && thread.threadSource === 'user' && thread.ephemeral === false
+    && typeof thread.cwd === 'string' && path.isAbsolute(thread.cwd) && !/[\x00-\x1f]/.test(thread.cwd)
+    && (cwd === undefined || path.resolve(thread.cwd) === path.resolve(cwd));
+}
+function idleRoot(value: unknown, id: string): value is Json {
+  return isCodexRootThread(value, id) && value.forkedFromId == null && value.canAcceptDirectInput === true && value.status?.type === 'idle'
+    && value.historyMode === 'paginated' && typeof value.path === 'string';
 }
 
 // 0.164 loaded paginated read(true) persists the recorder before querying turns. Its

@@ -230,6 +230,7 @@ const codebuddyStateFile = process.env.CODEBUDDY_STATE_FILE || codebuddyStatePat
 const codebuddyEvents = createCodebuddyEvents({ stateFile: codebuddyStateFile });
 const agentProcess = createLocalAgentProcessContext();
 const agentRuntime = createBuiltinAgentRuntime({
+  onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
   home: agentHome,
   panes: agentPanes,
   process: agentProcess,

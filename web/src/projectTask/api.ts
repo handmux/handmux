@@ -121,7 +121,8 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
   if(!['stopped','starting','running','unavailable','interrupted'].includes(String(row.status))
     || typeof row.canStart!=='boolean' || typeof row.agentId!=='string' || !Number.isSafeInteger(row.roleVersion)
     || !['new','existing'].includes(String(row.continuity))
-    || (row.carrierDead!==undefined && typeof row.carrierDead!=='boolean')) throw new Error('Invalid Agent runtime response');
+    || (row.carrierDead!==undefined && typeof row.carrierDead!=='boolean')
+    || (row.canResume!==undefined && typeof row.canResume!=='boolean')) throw new Error('Invalid Agent runtime response');
   if(row.target!==undefined){const target=record(row.target);
     if(typeof target.sessionName!=='string'
       || !/^\$\d+$/.test(String(target.sessionId)) || !/^@\d+$/.test(String(target.windowId)) || !/^%\d+$/.test(String(target.paneId)))throw new Error('Invalid Agent runtime target');
@@ -129,6 +130,6 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
   return row as unknown as import('./contracts.js').ProjectAgentRuntimeState;
 }
 export const getProjectAgentRuntime=async(projectId:string,roleId:string)=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`));
-export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
+export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string;mode?:'new'|'resume';expectedOperationId?:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
 
 export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number):Promise<void>=>{await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{...json('DELETE',{expectedVersion}),timeoutMs:15000});};

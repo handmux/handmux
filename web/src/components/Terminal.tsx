@@ -23,6 +23,7 @@ import type {
 } from '../terminalStreamMirror.js';
 import type { TerminalReadyMessage, TerminalSeedMessage } from '../terminalStreamProtocol.js';
 import TerminalOverlays from './TerminalOverlays.jsx';
+import type {TerminalOverlaysProps} from './TerminalOverlays.jsx';
 import { openXterm } from '../terminalXterm.js';
 import type { TerminalDocLinkHandler } from '../terminalXterm.js';
 import { createTerminalSelectionController } from '../terminalSelectionController.js';
@@ -54,6 +55,7 @@ export interface TerminalProps {
   pane: string;
   readEnabled?: boolean;
   writeEnabled?: boolean;
+  statusAction?: TerminalOverlaysProps['statusAction'];
   stream?: boolean;
   snapshotIntervalMs?: number;
   inset?: number;
@@ -113,6 +115,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   pane,
   readEnabled = true,
   writeEnabled = true,
+  statusAction,
   stream = false,
   snapshotIntervalMs = 1000,
   inset = 0,
@@ -1834,6 +1837,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         </div>
       )}
       <TerminalOverlays
+        {...(statusAction ? {statusAction} : {})}
         ready={ready}
         connectionInfo={connectionInfo}
         configuredTransport={stream ? 'live' : 'snapshot'}

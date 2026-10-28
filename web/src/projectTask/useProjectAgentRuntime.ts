@@ -72,11 +72,14 @@ export function useProjectAgentRuntime() {
   return()=>{cancelled=true;clearTimeout(timer)};
  },[selection,refresh]);
  useEffect(()=>()=>{generation.current++;request.current++},[]);
- const start=useCallback(async()=>{
-  const selected=current.current;if(!selected?.roleId || !role || role.id!==selected.roleId || role.projectId!==selected.projectId || !verified || error || held.current || busy.current || !runtime?.canStart)return;
+ const start=useCallback(async(mode:'new'|'resume'='new')=>{
+  const selected=current.current;if(!selected?.roleId || !role || role.id!==selected.roleId || role.projectId!==selected.projectId || !verified || error || held.current || busy.current
+   || (mode==='resume' ? !runtime?.canResume || !runtime.operationId : !runtime?.canStart))return;
   const epoch=generation.current;const seq=++request.current;busy.current=true;setStarting(true);setError(null);
   try{
-   const state=await startProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,requestId:globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`});
+   const state=await startProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,
+    ...(mode==='resume' && runtime?.operationId?{mode,expectedOperationId:runtime.operationId}:{}),
+    requestId:globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`});
    if(epoch===generation.current && seq===request.current)setRuntime(state);
   }catch{if(epoch===generation.current && seq===request.current){setError(t('project.agent.startUnconfirmed'));setRuntime(previous=>previous?{...previous,status:'unavailable',canStart:false}:null)}}
   finally{if(epoch===generation.current){busy.current=false;setStarting(false)}}

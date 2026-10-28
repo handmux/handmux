@@ -918,6 +918,8 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .term-banner--hist { background: #e0a800; color: #1a1400; } /* history mode */
 .term-banner--err  { background: #d32f2f; color: #fff; }    /* disconnected */
 .term-banner--sel  { background: var(--blue); color: #fff; } /* selection mode: rows/chars selected */
+.term-banner--action { pointer-events: auto; border: 0; border-radius: 0; cursor: pointer; min-height: 44px; }
+.term-banner--action span { text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }
 /* iOS-style selection handles: a thin stem the height of one cell, capped with a ball at the outer end. */
 .sel-handle {
   position: absolute; z-index: 8; width: 2px; height: var(--h); background: var(--blue);

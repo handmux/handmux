@@ -621,6 +621,17 @@ export default function App() {
   const setLens = useCallback((value: WorkspaceLens): void => {
     setLensSelection({ paneId: displayPaneId, value });
   }, [displayPaneId]);
+  const projectStoppedAction = projectCarrierEnded ? {
+    label: t('project.agent.stopped'), actionLabel: t('project.agent.goToStart'), onAction: () => {
+      const selected = projectSelectionRef.current, workspace = currentRef.current;
+      if (perspectiveRef.current !== 'project' || projectEndedOwnerRef.current !== projectConversationAccessKey
+        || projectTerminalNavigationKey !== JSON.stringify([selected?.projectId, selected?.roleId, sessionSelectionRef.current])
+        || !liveProjectTarget || workspace?.session.id !== liveProjectTarget.sessionId
+        || workspace.session.name !== liveProjectTarget.sessionName || workspace.window.id !== liveProjectTarget.windowId
+        || workspace.paneId !== liveProjectTarget.paneId) return;
+      setLens('chat'); localStorage.setItem('tw_lens_' + liveProjectTarget.paneId, 'chat');
+    },
+  } : undefined;
   const isAgentConversationEnabled = useCallback((agentId: string): boolean => (
     conversationEnabledByAgent[agentId] ?? getAgentConversationEnabled(agentId)
   ), [conversationEnabledByAgent]);
@@ -4224,7 +4235,7 @@ export default function App() {
         <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
           <p>{navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
         </div>}</div>
-      ) : projectAgent.selection && !(retainedProjectTerminal && lens === 'terminal') && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
+      ) : projectAgent.selection && !(retainedProjectTerminal && lens === 'terminal') && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.canResume || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
         <div className="chat-view">
           {!projectAgent.selection.roleId ? <div className="agent-conversation-state project-agent-empty" role="status">
             <p>{projectAgent.error || t('project.agent.empty')}</p>
@@ -4232,6 +4243,7 @@ export default function App() {
           </div> : <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
             starting={projectAgent.starting} error={projectAgent.error}
             onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
+            onResume={() => void projectAgent.start('resume')}
             onTerminal={roleTarget && displayWorkspace?.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />}
         </div>
       ) : displayWorkspace ? (
@@ -4323,6 +4335,7 @@ export default function App() {
                   <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
                     starting={projectAgent.starting} connecting error={projectAgent.error}
                     onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
+                    onResume={() => void projectAgent.start('resume')}
                     onTerminal={roleTarget && displayWorkspace.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />
                 </div>
               ) : (
@@ -4339,6 +4352,7 @@ export default function App() {
                 pane={displayWorkspace.paneId}
                 readEnabled={projectCarrierReady}
                 writeEnabled={projectCarrierWritable}
+                {...(projectStoppedAction ? {statusAction:projectStoppedAction} : {})}
                 stream={terminalStream}
                 snapshotIntervalMs={snapshotInterval}
                 desktop={desktopInput}
@@ -4442,17 +4456,6 @@ export default function App() {
       ) : (
         <div className="loading">{t('app.selectSessionHint')}</div>
       )}
-      {rootView === 'project' && projectCarrierEnded && lens === 'terminal' && <div className="workspace-load-error" role="status">
-        <span>{t('project.agent.ended')}</span><button type="button" onClick={() => {
-          const selected = projectSelectionRef.current, workspace = currentRef.current;
-          if (perspectiveRef.current !== 'project' || projectEndedOwnerRef.current !== projectConversationAccessKey
-            || projectTerminalNavigationKey !== JSON.stringify([selected?.projectId, selected?.roleId, sessionSelectionRef.current])
-            || !liveProjectTarget || workspace?.session.id !== liveProjectTarget.sessionId
-            || workspace.session.name !== liveProjectTarget.sessionName || workspace.window.id !== liveProjectTarget.windowId
-            || workspace.paneId !== liveProjectTarget.paneId) return;
-          setLens('chat'); localStorage.setItem('tw_lens_' + liveProjectTarget.paneId, 'chat');
-        }}>{t('project.agent.goToStart')}</button>
-      </div>}
       {rootView === 'project' && projectAgent.selection?.roleId && lens === 'terminal' && terminalDock}
       </div>
     </OverlayProvider>

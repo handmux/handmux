@@ -193,6 +193,8 @@ export interface AgentRuntimeOptions {
   conversationStartupBlockReason?: string;
   /** Loaded before Runtime construction so pending restarts fence queue dispatch from the first send. */
   conversationRestartReceipts?: CodexRestartReceiptStore;
+  /** Lifecycle persistence only; implementations must recheck this signal immediately before writing. */
+  onSessionAssociated?: (lease: AgentRunLease, signal: AbortSignal) => Promise<void>;
 }
 
 const NOOP_LOGGER: AdapterLogger = Object.freeze({
@@ -378,6 +380,7 @@ export class AgentRuntime {
   readonly #panes: ReadonlyPaneSource;
   readonly #process: ProcessContext;
   readonly #logger: AdapterLogger;
+  readonly #onSessionAssociated: AgentRuntimeOptions['onSessionAssociated'];
   readonly #adapterOptions: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly #activationTimeoutMs: number;
   readonly #verifyTimeoutMs: number;
@@ -418,6 +421,7 @@ export class AgentRuntime {
     newBridgeAuthToken = () => crypto.randomBytes(32).toString('base64url'),
     conversationStartupBlockReason,
     conversationRestartReceipts,
+    onSessionAssociated,
   }: AgentRuntimeOptions) {
     if (!path.isAbsolute(stateDirectory) || !path.isAbsolute(socketPath) || !panes || !process
       || !Number.isSafeInteger(activationTimeoutMs) || activationTimeoutMs <= 0) {
@@ -430,6 +434,7 @@ export class AgentRuntime {
     this.#panes = panes;
     this.#process = process;
     this.#logger = logger;
+    this.#onSessionAssociated = onSessionAssociated;
     this.#adapterOptions = adapterOptions;
     this.#activationTimeoutMs = activationTimeoutMs;
     this.#verifyTimeoutMs = Math.max(1, verifyTimeoutMs ?? 1_000);
@@ -1197,6 +1202,7 @@ export class AgentRuntime {
         const ref = await raw.associateSession(lease, sessionId);
         const tracked = this.#tracked.get(ref.runId);
         if (tracked && tracked.lease === lease) tracked.candidate.sessionId = sessionId;
+        await this.#sessionAssociated(lease);
         return ref;
       },
       replaceSession: async (lease: AgentRunLease, sessionId: string) => {
@@ -1218,18 +1224,35 @@ export class AgentRuntime {
     });
   }
 
-  #track(
+  async #track(
     adapter: AgentAdapter,
     lease: AgentRunLease,
     candidate: AgentAttachmentCandidate,
-  ): AgentRunLease {
+  ): Promise<AgentRunLease> {
     const tracked: TrackedRun = { adapter, lease, candidate: cloneCandidate(candidate) };
     this.#tracked.set(lease.ref.runId, tracked);
     const remove = (): void => {
       if (this.#tracked.get(lease.ref.runId) === tracked) this.#tracked.delete(lease.ref.runId);
     };
     if (lease.signal.aborted) remove(); else lease.signal.addEventListener('abort', remove, { once: true });
+    await this.#sessionAssociated(lease);
     return lease;
+  }
+
+  async #sessionAssociated(lease: AgentRunLease): Promise<void> {
+    if (!this.#onSessionAssociated || !lease.ref.sessionId || !this.runs.isLive(lease)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.#onSessionAssociated(lease, controller.signal),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => {
+          controller.abort(); reject(new Error('Session association persistence timed out'));
+        }, 2_000); }),
+      ]);
+    } catch {
+      try { this.#logger.warn('Agent session recovery metadata could not be saved'); } catch { /* isolate diagnostics */ }
+    } finally { clearTimeout(timer); controller.abort(); }
   }
 
   async #authorize(

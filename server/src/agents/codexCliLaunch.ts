@@ -3,17 +3,21 @@ import {StringDecoder} from 'node:string_decoder';
 import {spawn as spawnChild} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import type {AgentCliLaunchAdapterV1} from '../agent-runtime/cliLaunch.js';
+import {isSessionUuid} from './scanUtils.js';
+import {isCodexRootThread} from './codexEmptyRoot.js';
 
 /** TOML basic string, not shell quoting. JSON escapes overlap TOML; DEL needs an explicit escape. */
 export function tomlInstructionString(value:string):string {return JSON.stringify(value).replace(/\x7f/g,'\\u007f')}
 
 /** Read effective native config in the project cwd without mutating it or creating a thread/turn. */
 export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
- spawn=spawnChild,timeoutMs=8_000,
-}:{spawn?:typeof spawnChild;timeoutMs?:number}={}):Promise<string|null>{
+ spawn=spawnChild,timeoutMs=8_000,sessionId,
+}:{spawn?:typeof spawnChild;timeoutMs?:number;sessionId?:string}={}):Promise<string|null>{
  return new Promise((resolve,reject)=>{
   if(signal.aborted){reject(new Error('Launch cancelled'));return}
+  if(sessionId!==undefined && !isSessionUuid(sessionId)){reject(new Error('Invalid native session'));return}
   let settled=false;let buffer='';const decoder=new StringDecoder('utf8');let child:ReturnType<typeof spawnChild>;
+  let baseline:string|null=null;
   const finish=(error:Error|null,value:string|null=null)=>{
    if(settled)return;settled=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);
    // The short-lived probe owns no TUI. Only kill the process this call created.
@@ -44,7 +48,13 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
      const result=message.result as {config?:{developer_instructions?:unknown}}|undefined;
      const config=result?.config;const instructions=config?.developer_instructions;
      if(message.error || !config || typeof config!=='object' || Array.isArray(config) || (instructions!==undefined && instructions!==null && typeof instructions!=='string')){finish(new Error('Native configuration unavailable'));return}
-     finish(null,typeof instructions==='string'?instructions:null);
+     baseline=typeof instructions==='string'?instructions:null;
+     if(sessionId)send({id:3,method:'thread/read',params:{threadId:sessionId,includeTurns:false}});
+     else finish(null,baseline);
+    }else if(message.id===3 && sessionId){
+     const result=message.result as {thread?:unknown}|undefined;
+     if(message.error || !isCodexRootThread(result?.thread,sessionId,cwd)){finish(new Error('Native conversation cannot be restored'));return}
+     finish(null,baseline);
     }
    }
   });
@@ -52,18 +62,25 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
  });
 }
 export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
- return {apiVersion:1,async prepare({instructions},signal){
+ const prepare=(instructions:string,signal:AbortSignal,sessionId?:string)=>{
   signal.throwIfAborted();
-  return {executable:process.execPath,args:[fileURLToPath(new URL('./codexProjectRunner.js',import.meta.url)),Buffer.from(instructions).toString('base64')]};
+  if(sessionId!==undefined && !isSessionUuid(sessionId))throw new Error('Invalid native session');
+  return {executable:process.execPath,args:[fileURLToPath(new URL('./codexProjectRunner.js',import.meta.url)),Buffer.from(instructions).toString('base64'),...(sessionId?[sessionId]:[])]};
+ };
+ return {apiVersion:1,async prepare({instructions},signal){
+  return prepare(instructions,signal);
+ },async prepareResume({instructions,sessionId},signal){
+  return prepare(instructions,signal,sessionId);
  }};
 }
 
 // This runs inside the owned carrier: native config probe and final children inherit exactly the same
 // tmux environment and project cwd, including the user's existing PATH / HOME / CODEX_HOME.
 export async function runProjectCodex(instructions:string,{
- readInstructions=readCodexDeveloperInstructions,run=runManagedCodexProcess,cwd=process.cwd(),signal=new AbortController().signal,
-}:{readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal}={}) {
- const baseline=await readInstructions(cwd,signal);signal.throwIfAborted();
+ readInstructions=readCodexDeveloperInstructions,run=runManagedCodexProcess,cwd=process.cwd(),signal=new AbortController().signal,sessionId,
+}:{readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal;sessionId?:string}={}) {
+ if(sessionId!==undefined && !isSessionUuid(sessionId))throw new Error('Invalid native session');
+ const baseline=sessionId ? await readInstructions(cwd,signal,{sessionId}) : await readInstructions(cwd,signal);signal.throwIfAborted();
  const combined=baseline ? `${baseline}\n\n${instructions}` : instructions;
- return run([],{cwd,signal,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
+ return run(sessionId?['resume',sessionId]:[],{cwd,signal,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
 }

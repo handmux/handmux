@@ -76,6 +76,7 @@ export interface ProjectAgentRuntimeState {
   continuity: 'new' | 'existing';
   target?: {sessionId: string; sessionName: string; windowId: string; paneId: string};
   carrierDead?: boolean;
+  canResume?: boolean;
   run?: {agentId: string; paneId: string; runId: string; sessionId?: string};
   error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }

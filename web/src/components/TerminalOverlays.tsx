@@ -45,6 +45,7 @@ interface SelectionTerminal {
 }
 
 export interface TerminalOverlaysProps {
+  statusAction?: {label: string; actionLabel: string; onAction: () => void};
   ready: boolean;
   connectionInfo: ConnectionTelemetryState | null;
   configuredTransport: TerminalTransport;
@@ -71,6 +72,7 @@ export interface TerminalOverlaysProps {
 }
 
 export default function TerminalOverlays({
+  statusAction,
   ready,
   connectionInfo,
   configuredTransport,
@@ -152,7 +154,7 @@ export default function TerminalOverlays({
   return (
     <>
       {!ready && <LensBoot hint={t('boot.loading')} />}
-      {ready && connected && !scrollInfo && !selInfo && connectionInfo && (
+      {ready && connected && !scrollInfo && !selInfo && !statusAction && connectionInfo && (
         <div className={`terminal-connection is-${connectionInfo.quality}`}>
           <button type="button"
             className={`terminal-connection__tag terminal-connection__summary is-${connectionInfo.mode}`}
@@ -203,14 +205,22 @@ export default function TerminalOverlays({
           )}
         </div>
       )}
-      {!connected && (
+      {!connected && (statusAction ? <button type="button"
+        className="term-banner term-banner--err term-banner--action" onClick={statusAction.onAction}>
+        {inputFailure === 'pane-missing' ? t('terminal.paneMissing') : t('terminal.disconnected')}
+        {' · '}<span>{statusAction.actionLabel}</span>
+      </button> : (
         <div className="term-banner term-banner--err">
           ⚠ {inputFailure === 'pane-missing' ? t('terminal.paneMissing') : t('terminal.disconnected')}
         </div>
-      )}
+      ))}
       {dbgVisible && <div className="dbg">{dbg}</div>}
-      {connected && scrollInfo && !selInfo && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
-      {selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
+      {ready && connected && !selInfo && statusAction && <button type="button"
+        className="term-banner term-banner--hist term-banner--action" onClick={statusAction.onAction}>
+        {statusAction.label}{' · '}<span>{statusAction.actionLabel}</span>
+      </button>}
+      {connected && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
+      {selInfo && (connected || !statusAction) && <div className="term-banner term-banner--sel">{selInfo}</div>}
       {scrollInfo && <button className="new-output" onClick={onResume}>↓ 回到底部</button>}
       {altScreen && (
         <div

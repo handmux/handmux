@@ -18,6 +18,7 @@ export interface ProjectAgentRuntimeState {
  canStart: boolean; operationId?: string; agentId: string; roleVersion: number;
  target?: OwnedAgentTarget; run?: AgentRunRef; continuity: 'new' | 'existing';
  carrierDead?: boolean;
+ canResume?: boolean;
  error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }
 export function createProjectAgentLaunchService(options: {
@@ -28,6 +29,36 @@ export function createProjectAgentLaunchService(options: {
 }) {
  const store=()=>createProjectAgentLaunchStore(options.runtime.requireDatabase(),()=>options.runtime.successfulWrite());
  const pending=new Map<string,Promise<unknown>>();
+ // Within this service process, failed metadata writes block the old persisted recovery authority.
+ const failedRevocations=new Set<string>();
+ const sameProcess=(a:AgentRunLease['process'],b:AgentRunLease['process'])=>!!a && !!b
+  && a.pid===b.pid && a.startedAt===b.startedAt && a.tty===b.tty;
+ const sessionForResume=(intent:ProjectAgentLaunchIntent)=>failedRevocations.has(intent.operationId) ? undefined : intent.nativeSession;
+ const acceptsSession=(intent:ProjectAgentLaunchIntent,ref:AgentRunRef)=>
+  (!intent.expectedSession || (ref.agentId===intent.expectedSession.agentId && ref.sessionId===intent.expectedSession.sessionId))
+  && !(intent.excludedSession?.agentId===ref.agentId && intent.excludedSession.sessionId===ref.sessionId);
+ // Call only with a fresh owned live target while holding role serial + workspace lock. This
+ // synchronous handoff also covers associations whose callback timed out behind POST start.
+ function persistSession(intent:ProjectAgentLaunchIntent,target:OwnedAgentTarget,lease:AgentRunLease,signal?:AbortSignal):boolean {
+  const ref={...lease.ref},process=lease.process && {...lease.process};
+  const current=()=>!signal?.aborted && !lease.signal.aborted && options.currentRun(target.paneId)===lease
+   && ref.paneId===target.paneId && lease.ref.runId===ref.runId && lease.ref.agentId===ref.agentId
+   && lease.ref.sessionId===ref.sessionId && sameProcess(lease.process,process);
+  if(!ref.sessionId || !process || !current())return false;
+  const latest=store().get(intent.roleId);
+  if(!latest || latest.operationId!==intent.operationId || latest.agentId!==ref.agentId
+   || (latest.process && !sameProcess(latest.process,process)) || !acceptsSession(latest,ref))return false;
+  if(latest.nativeSession?.operationId===intent.operationId && latest.nativeSession.runId===ref.runId
+   && latest.nativeSession.sessionId===ref.sessionId)return true;
+  const {expectedSession:_,excludedSession:__,...confirmed}=latest;
+  const next={...confirmed,phase:'observed' as const,target,process,
+   nativeSession:{agentId:ref.agentId,sessionId:ref.sessionId,runId:ref.runId,operationId:intent.operationId,cwd:intent.cwd,instructions:intent.instructions}};
+  // No await between the final cancellation/current-generation check and synchronous SQLite CAS.
+  if(!current())return false;
+  try{store().put(next,intent.operationId);failedRevocations.delete(intent.operationId)}
+  catch(error){failedRevocations.add(intent.operationId);throw error}
+  return true;
+ }
  async function serial<T>(id: string, fn:()=>Promise<T>): Promise<T> {
   const before=pending.get(id);const promise=(async()=>{await before?.catch(()=>{});return fn()})();pending.set(id,promise);
   try{return await promise}finally{if(pending.get(id)===promise)pending.delete(id)}
@@ -52,19 +83,62 @@ export function createProjectAgentLaunchService(options: {
   // Startup may briefly expose a read-only config probe. Only a Runtime-associated native session
   // proves the final Agent process; the owned runner identity still protects the carrier meanwhile.
   const running=lease?.ref.sessionId ? lease : null;
-  if(persist && (!intent.target || (running?.process && !intent.process))) {
-   const next={...intent,phase:'observed' as const,target,...(running?.process?{process:{...running.process}}:{})};
+  if(running && !acceptsSession(intent,running.ref))
+   return {...base,status:'interrupted',error:'identity-mismatch'};
+  if(persist && running) {
+   if(!persistSession(intent,target,running))return {...base,status:'interrupted',error:'identity-mismatch'};
+  } else if(persist && !intent.target) {
+   const latest=store().get(intent.roleId);
+   if(!latest || latest.operationId!==intent.operationId)throw new Error('Project Agent launch changed');
+   const next={...latest,phase:'observed' as const,target};
    store().put(next,intent.operationId);
   }
   return {...base,target,status:running?'running':'starting',...(running?{run:{...running.ref}}:{})};
  }
- function nextLaunchEligibility(state:ProjectAgentRuntimeState,role:{agentId:string;version:number}):ProjectAgentRuntimeState {
+ function nextLaunchEligibility(state:ProjectAgentRuntimeState,role:{agentId:string;version:number},intent:ProjectAgentLaunchIntent):ProjectAgentRuntimeState {
   if(!state.canStart)return state;
   const supported=!!options.launchFor(role.agentId);
+  const session=sessionForResume(intent);
+  const canResume=!!session && typeof options.launchFor(session.agentId)?.prepareResume==='function';
   return {...state,agentId:role.agentId,roleVersion:role.version,canStart:supported,
+   canResume,
    ...(!supported?{status:'unavailable' as const,error:'launch-unsupported' as const}:{})};
  }
  return {
+  async rememberSession(lease:AgentRunLease,signal:AbortSignal):Promise<void>{
+   const ref={...lease.ref},process=lease.process && {...lease.process};
+   const current=()=>!signal.aborted && !lease.signal.aborted && options.currentRun(ref.paneId)===lease
+    && lease.ref.runId===ref.runId && lease.ref.agentId===ref.agentId && lease.ref.sessionId===ref.sessionId
+    && sameProcess(lease.process,process);
+   if(!ref.sessionId || !process || !current())return;
+   const intents=store().list().filter(intent=>intent.agentId===ref.agentId
+    && (intent.target?.paneId===ref.paneId || (!intent.target && intent.phase==='dispatched')));
+   // A newer authoritative association must not leave the previous native session eligible if
+   // later ownership reads time out. This only revokes metadata; it never grants recovery authority.
+   for(const intent of intents){
+    const saved=intent.nativeSession;
+    // A rejected first resume association cannot destroy its retry source. Likewise the old ID
+    // cannot prove a requested new conversation succeeded. Both guards clear only on capture.
+    if(!acceptsSession(intent,ref))continue;
+    if(intent.target?.paneId===ref.paneId && saved
+      && (saved.agentId!==ref.agentId || saved.sessionId!==ref.sessionId
+       || (saved.operationId===intent.operationId && !!intent.process && !sameProcess(intent.process,process))) && current()){
+     try{store().revokeNativeSession(intent.roleId,intent.operationId,saved)}
+     catch(error){failedRevocations.add(intent.operationId);throw error}
+    }
+   }
+   for(const captured of intents)await serial(captured.roleId,()=>options.lock.withLock({operationId:`project-agent-${captured.roleId}`},async()=>{
+    if(!current())return;
+    const intent=store().get(captured.roleId);
+    if(!intent || intent.operationId!==captured.operationId || intent.agentId!==ref.agentId)return;
+    const {project}=await config(captured.projectId,captured.roleId);
+    if(!current() || project.rootPath!==intent.cwd)return;
+    const observed=await options.carrier.read(intent);
+    if(!current() || observed.kind!=='owned' || observed.dead || observed.target.paneId!==ref.paneId
+      || (intent.process && !sameProcess(intent.process,process)))return;
+    persistSession(intent,observed.target,lease,signal);
+   }));
+  },
   // undefined = ordinary terminal; null = known role whose current ownership cannot authorize delivery.
   async notificationLocation(paneId:string,sessionName:string) {
    // Pane IDs can be reused by unrelated sessions after a tmux restart. Locate the exact carrier
@@ -97,7 +171,7 @@ export function createProjectAgentLaunchService(options: {
    const {role}=await config(projectId,roleId);const intent=store().get(roleId);
    if(intent){
     if(pending.has(roleId) && intent.phase==='prepared')return {status:'starting',canStart:false,operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'new'};
-    return nextLaunchEligibility(await reconcile(intent,false),role);
+    return nextLaunchEligibility(await reconcile(intent,false),role,intent);
    }
    const supported=!!options.launchFor(role.agentId);
    return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
@@ -123,7 +197,9 @@ export function createProjectAgentLaunchService(options: {
      if(observed.kind==='owned'){
       intent.target=observed.target;checkRun();
       // Freeze even a recovered create response before any destruction. Preserve it on unknown stop.
-      const pinned={...intent,target:observed.target};
+      const latest=store().get(roleId);
+      if(!latest || latest.operationId!==intent.operationId)throw new Error('Project Agent launch changed');
+      const pinned={...latest,target:observed.target};
       store().put(pinned,intent.operationId);
       observed=await options.carrier.destroy(pinned,async()=>{await check();assertRequestAuthority();checkRun();});assertRequestAuthority();
      }
@@ -140,18 +216,42 @@ export function createProjectAgentLaunchService(options: {
   async start(projectId:string,roleId:string,input:Record<string,unknown>):Promise<ProjectAgentRuntimeState>{
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
    const requestId=requireTrimmedString(input.requestId,'requestId',128,'PROJECT_AGENT_VALIDATION');
+   const mode=input.mode??'new';
+   if(mode!=='new' && mode!=='resume')throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',400,'Invalid launch mode');
+   const expectedOperationId=mode==='resume'
+    ? requireTrimmedString(input.expectedOperationId,'expectedOperationId',128,'PROJECT_AGENT_VALIDATION') : undefined;
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
     assertRequestAuthority();const {role,project}=await config(projectId,roleId);assertRequestAuthority();
     let previous=store().get(roleId);
-    if(previous){const state=nextLaunchEligibility(await reconcile(previous,true),role);assertRequestAuthority();if(!state.canStart || previous.requestId===requestId)return state;previous=store().get(roleId)}
+    if(previous){
+     const state=nextLaunchEligibility(await reconcile(previous,true),role,previous);assertRequestAuthority();
+     if(previous.requestId===requestId){
+      if((previous.mode??'new')!==mode)throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'Launch request mode changed');
+      return state;
+     }
+     if(!state.canStart && !state.canResume)return state;
+     if(mode==='resume' && previous.operationId!==expectedOperationId)
+      throw new ProjectTaskError('VERSION_CONFLICT',409,'Conversation changed; refresh before restoring');
+     if(mode==='resume' ? !state.canResume : !state.canStart)return state;
+     previous=store().get(roleId);
+    }
     if(role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before starting');
-    const launch=options.launchFor(role.agentId);
+    const recovery=mode==='resume' && previous ? sessionForResume(previous) : undefined;
+    if(mode==='resume' && !recovery)throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'No verified conversation is available to restore');
+    const launch=options.launchFor(recovery?.agentId??role.agentId);
     if(!launch)return {status:'unavailable',canStart:false,agentId:role.agentId,roleVersion:role.version,continuity:'new',error:'launch-unsupported'};
-    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,operationId,requestId,ownerToken:randomUUID(),agentId:role.agentId,roleVersion:role.version,cwd:project.rootPath,instructions:`${role.name}\n\n${role.responsibilities}`,sessionName:`hm-a-${operationId}`,phase:'prepared'};
+    if(recovery && (recovery.cwd!==project.rootPath || !launch.prepareResume))
+     throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'The prior conversation cannot be restored in this project');
+    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??`${role.name}\n\n${role.responsibilities}`,sessionName:`hm-a-${operationId}`,phase:'prepared',
+     ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
+     ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),
+     ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
     store().put(intent,previous?.operationId??null);
     let prepared:PreparedAgentLaunch;
-    try{prepared=await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},new AbortController().signal)}catch{
-     return {status:'unavailable',canStart:true,operationId,agentId:role.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'};
+    try{prepared=recovery
+     ? await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},new AbortController().signal)
+     : await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},new AbortController().signal)}catch{
+     return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
     }
     assertRequestAuthority();const fresh=await config(projectId,roleId);assertRequestAuthority();
     if(fresh.role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before starting');
@@ -163,11 +263,12 @@ export function createProjectAgentLaunchService(options: {
      assertRequestAuthority();
      if(error instanceof ProjectTaskError){intent.phase='prepared';if(store().get(roleId)?.operationId===operationId)store().put(intent,operationId);throw error;}
      if(error instanceof AgentLaunchNotCreatedError){intent.phase='prepared';store().put(intent,operationId);
-      return {status:'unavailable',canStart:true,operationId,agentId:role.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'};
+      return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
      }
      // Unknown outcome must be reconciled; never blindly replay create.
     }
-    const state=await reconcile(intent,true);return {...state,continuity:'new'};
+    const latest=store().get(roleId)??intent;
+    const state=nextLaunchEligibility(await reconcile(latest,true),role,latest);return {...state,continuity:'new'};
    }));
   },
  };
