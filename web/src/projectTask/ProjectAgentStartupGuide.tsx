@@ -31,10 +31,13 @@ export default function ProjectAgentStartupGuide({
   const launching = starting;
   const checking = !error && !unsupported && !launching && (loading || connecting || !runtime
     || runtime.status === 'starting' || (runtime.status === 'running' && !onTerminal));
-  // Keep healthy discovery silent, then reuse this guide for a pending carrier. Compare the owner
-  // during render so a prior role/operation's timeout cannot flash into the new owner's first frame.
+  // Use the existing lightweight progress row while discovery is pending. Compare the owner during
+  // render so a prior role/operation's timeout cannot flash into the new owner's first frame.
   if (checking && !(elapsedWait?.ownerKey === ownerKey && elapsedWait.deadline === deadline)
-    && Date.now() < deadline) return null;
+    && Date.now() < deadline) return <div className="workspace-load-error" role="status">
+      <span>{t('chat.managedGuide.connectingTitle')}</span>
+      {onTerminal && <button type="button" onClick={onTerminal}>{t('chat.session.openTerminal')}</button>}
+    </div>;
   // An explicit launch still reports progress without replacing the page with
   // the large startup guide used for actionable stopped/error states.
   if (launching) return <div className="workspace-load-error" role="status">{t('project.agent.starting')}</div>;
