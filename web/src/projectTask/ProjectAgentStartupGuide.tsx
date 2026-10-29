@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import AgentStartupGuide from '../components/AgentStartupGuide.js';
 import { t } from '../i18n';
 import type { ProjectAgentRuntimeState } from './contracts.js';
 
 interface ProjectAgentStartupGuideProps {
+  ownerKey: string;
+  deadline: number;
   runtime: ProjectAgentRuntimeState | null;
   loading: boolean;
   starting: boolean;
@@ -16,25 +19,32 @@ interface ProjectAgentStartupGuideProps {
 
 // Project launch state is already authoritative; no live run or activation controller is fabricated.
 export default function ProjectAgentStartupGuide({
-  runtime, loading, starting, connecting = false, error, onStart, onResume, onRetry, onTerminal,
+  ownerKey, deadline, runtime, loading, starting, connecting = false, error, onStart, onResume, onRetry, onTerminal,
 }: ProjectAgentStartupGuideProps) {
+  const [elapsedWait, setElapsedWait] = useState<{ownerKey: string; deadline: number} | null>(null);
+  useEffect(() => {
+    // App retains the deadline when this guide moves between its two existing mounting locations.
+    const timer = window.setTimeout(() => setElapsedWait({ownerKey, deadline}), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [ownerKey, deadline]);
   const unsupported = runtime?.error === 'launch-unsupported';
   const launching = starting;
   const checking = !error && !unsupported && !launching && (loading || connecting || !runtime
     || runtime.status === 'starting' || (runtime.status === 'running' && !onTerminal));
-  // Carrier/Conversation discovery is not a startup decision. Keep the existing
-  // shell quiet until its real surface can own first-frame loading.
-  if (checking) return null;
+  // Keep healthy discovery silent, then reuse this guide for a pending carrier. Compare the owner
+  // during render so a prior role/operation's timeout cannot flash into the new owner's first frame.
+  if (checking && !(elapsedWait?.ownerKey === ownerKey && elapsedWait.deadline === deadline)
+    && Date.now() < deadline) return null;
   // An explicit launch still reports progress without replacing the page with
   // the large startup guide used for actionable stopped/error states.
   if (launching) return <div className="workspace-load-error" role="status">{t('project.agent.starting')}</div>;
-  const canStart = !error && !unsupported && runtime?.canStart === true;
-  const canResume = !error && runtime?.canResume === true && !!onResume;
-  const stopped = runtime?.carrierDead || runtime?.canResume
-    || (runtime?.status === 'interrupted' && !runtime.error && runtime.canStart);
+  const canStart = !checking && !error && !unsupported && runtime?.canStart === true;
+  const canResume = !checking && !error && runtime?.canResume === true && !!onResume;
+  const stopped = !checking && (runtime?.carrierDead || runtime?.canResume
+    || (runtime?.status === 'interrupted' && !runtime.error && runtime.canStart));
   const canRetry = !canStart && !canResume && (!unsupported || !!error);
   const title = stopped ? t('project.agent.stopped') : canStart ? t('project.agent.guideTitle') : t('project.agent.notReadyTitle');
-  const hint = error || (canResume ? t(canStart ? 'project.agent.resumeHint' : 'project.agent.resumeOnlyHint')
+  const hint = error || (checking ? t('project.agent.connecting') : canResume ? t(canStart ? 'project.agent.resumeHint' : 'project.agent.resumeOnlyHint')
     : unsupported ? t('project.agent.unsupported') : canStart ? t('project.agent.newConversation') : t('project.agent.runtimeUnavailable'));
 
   return <AgentStartupGuide title={title} hint={hint}

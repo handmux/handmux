@@ -205,22 +205,18 @@ export default function TerminalOverlays({
           )}
         </div>
       )}
-      {!connected && (statusAction ? <button type="button"
-        className="term-banner term-banner--err term-banner--action" onClick={statusAction.onAction}>
-        {inputFailure === 'pane-missing' ? t('terminal.paneMissing') : t('terminal.disconnected')}
-        {' · '}<span>{statusAction.actionLabel}</span>
-      </button> : (
+      {!connected && !statusAction && !selInfo && (
         <div className="term-banner term-banner--err">
           ⚠ {inputFailure === 'pane-missing' ? t('terminal.paneMissing') : t('terminal.disconnected')}
         </div>
-      ))}
+      )}
       {dbgVisible && <div className="dbg">{dbg}</div>}
-      {ready && connected && !selInfo && statusAction && <button type="button"
+      {!selInfo && statusAction && <button type="button"
         className="term-banner term-banner--hist term-banner--action" onClick={statusAction.onAction}>
-        {statusAction.label}{' · '}<span>{statusAction.actionLabel}</span>
+        {statusAction.label}{' · '}{statusAction.actionLabel}
       </button>}
       {connected && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
-      {selInfo && (connected || !statusAction) && <div className="term-banner term-banner--sel">{selInfo}</div>}
+      {selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
       {scrollInfo && <button className="new-output" onClick={onResume}>↓ 回到底部</button>}
       {altScreen && (
         <div

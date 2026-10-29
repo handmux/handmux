@@ -562,6 +562,21 @@ export default function App() {
     projectAgent.runtime?.operationId, liveProjectRun?.agentId, liveProjectRun?.runId, liveProjectRun?.sessionId,
     liveProjectTarget?.sessionId, liveProjectTarget?.sessionName, liveProjectTarget?.windowId, liveProjectTarget?.paneId,
   ]);
+  // Discovery UI follows the selected role/operation/carrier, not polling or live run generations.
+  const projectPendingOwnerKey = JSON.stringify([
+    projectAgent.selection?.projectId, projectAgent.selection?.roleId, navigationRevision,
+    projectAgent.runtime?.operationId, liveProjectTarget?.sessionId, liveProjectTarget?.sessionName,
+    liveProjectTarget?.windowId, liveProjectTarget?.paneId,
+  ]);
+  // The two existing startup-guide locations share one current navigation deadline. Moving into
+  // PaneSurfaceHost after topology resolves must not restart an already elapsed discovery wait.
+  const projectPendingWaitRef = useRef<{ownerKey: string; deadline: number} | null>(null);
+  if (!needToken && rootView === 'project' && projectAgent.selection?.roleId) {
+    if (projectPendingWaitRef.current?.ownerKey !== projectPendingOwnerKey) {
+      projectPendingWaitRef.current = {ownerKey: projectPendingOwnerKey, deadline: Date.now() + 15_000};
+    }
+  } else projectPendingWaitRef.current = null;
+  const projectPendingDeadline = projectPendingWaitRef.current?.deadline ?? 0;
   const projectEndedOwnerRef = useRef<string | null>(null);
   projectEndedOwnerRef.current = projectCarrierEnded ? projectConversationAccessKey : null;
   const pendingProjectLensRef = useRef<WorkspaceLens>('chat');
@@ -2878,12 +2893,24 @@ export default function App() {
   const composerSurfaceTransitionPending = lens === 'chat'
     && lastComposerIdentityRef.current !== null
     && (current?.panes.length === 0 || (chatAgent !== null && conversationEnabled));
-  // Probe sessionless Codex ownership even while a remembered managed conversation remains visible.
-  // Only an explicit activation descriptor proves that the current process is safe to replace.
-  const projectAgentConnecting = !!projectAgent.selection && !!roleTarget && current?.paneId === roleTarget.paneId && !chatAgent;
+  const projectConversationAgent = projectAgent.runtime?.agentId ?? projectAgent.role?.agentId;
+  const projectConversationDescriptor = agentDiscovery?.descriptors.find(descriptor => descriptor.id === projectConversationAgent);
+  const projectConversationEnabled = !!projectConversationAgent && isAgentConversationEnabled(projectConversationAgent);
+  // Navigation availability is independent of session readiness and grants no read/write/activation
+  // authority. A stopped carrier keeps its role startup entry even when Conversation is disabled.
+  const projectStartupAvailable = !!projectAgent.selection && (projectAgent.runtime?.carrierDead === true
+    || projectAgent.runtime?.canStart === true || projectAgent.runtime?.canResume === true
+    || projectAgent.runtime?.error === 'launch-unsupported');
+  const projectChatAllowed = projectStartupAvailable || (projectConversationEnabled
+    && (projectConversationDescriptor?.capabilities.conversation === true
+      || (!projectConversationDescriptor && lens === 'chat')));
+  const projectChatLensEnabled = !!projectAgent.selection && projectChatAllowed && !!roleTarget
+    && displayWorkspace?.session.id === roleTarget.sessionId && displayWorkspace.session.name === roleTarget.sessionName
+    && displayWorkspace.window.id === roleTarget.windowId && displayWorkspace.paneId === roleTarget.paneId;
   const chatLens = lens === 'chat'
-    && (currentPaneIdentityPending || projectAgentConnecting || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
-      || composerRetainedForSurface || composerSurfaceTransitionPending);
+    && (projectAgent.selection ? projectChatAllowed
+      : (currentPaneIdentityPending || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
+        || composerRetainedForSurface || composerSurfaceTransitionPending));
   const conversationActivation = useAgentConversationActivation(
     chatLens && currentAgentDescriptor?.capabilities.conversationActivation === true
       ? activationRun : null,
@@ -2986,18 +3013,15 @@ export default function App() {
   useEffect(() => {
     if (
       lens !== 'chat'
-      || conversationEnabled
-      || projectAgentConnecting
-      || currentPaneIdentityPending
-      || recoveryLookupUncertain
-      || composerRetainedForSurface
-      || composerSurfaceTransitionPending
+      || (projectAgent.selection ? projectChatAllowed
+        : (conversationEnabled || currentPaneIdentityPending || recoveryLookupUncertain
+          || composerRetainedForSurface || composerSurfaceTransitionPending))
       || !current?.paneId
     ) return;
     setLens('terminal');
     localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
   }, [composerRetainedForSurface, composerSurfaceTransitionPending, conversationEnabled,
-    current?.paneId, lens, recoveryLookupUncertain, projectAgentConnecting, currentPaneIdentityPending, setLens]);
+    current?.paneId, lens, recoveryLookupUncertain, projectAgent.selection, projectChatAllowed, currentPaneIdentityPending, setLens]);
   const conversationAgents = (agentDiscovery?.descriptors ?? [])
     .filter((descriptor) => descriptor.capabilities.conversation)
     .map((descriptor) => ({
@@ -3010,11 +3034,12 @@ export default function App() {
   const toggleAgentConversation = useCallback((agentId: string, enabled: boolean): void => {
     setAgentConversationEnabled(agentId, enabled);
     setConversationEnabledByAgent((currentValue) => ({ ...currentValue, [agentId]: enabled }));
-    if (!enabled && agentId === chatAgent && current?.paneId) {
+    if (!enabled && agentId === chatAgent && current?.paneId
+      && !projectStartupAvailable) {
       setLens('terminal');
       localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
     }
-  }, [chatAgent, current?.paneId, setLens]);
+  }, [chatAgent, current?.paneId, projectStartupAvailable, setLens]);
   const genericConversation = useAgentConversation(
     chatLens && normalizedConversationRun ? normalizedConversationRun : null,
     onAuthFail,
@@ -4220,7 +4245,7 @@ export default function App() {
               if(projectAgent.project)openProjectRoleMenu(projectAgent.project,role,projectTabRoles);
             }
           }}
-          lens={lens} chatLensEnabled={!!roleTarget && displayWorkspace?.paneId === roleTarget.paneId && (projectAgentConnecting || chatLensAvailable || chatLens)}
+          lens={lens} chatLensEnabled={projectChatLensEnabled}
           onLensChange={value => {
             if (!roleTarget || displayWorkspace?.paneId !== roleTarget.paneId) return;
             setLens(value); localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
@@ -4240,7 +4265,7 @@ export default function App() {
           {!projectAgent.selection.roleId ? <div className="agent-conversation-state project-agent-empty" role="status">
             <p>{projectAgent.error || t('project.agent.empty')}</p>
             {projectAgent.error && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
-          </div> : <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
+          </div> : <ProjectAgentStartupGuide ownerKey={projectPendingOwnerKey} deadline={projectPendingDeadline} runtime={projectAgent.runtime} loading={projectAgent.loading}
             starting={projectAgent.starting} error={projectAgent.error}
             onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
             onResume={() => void projectAgent.start('resume')}
@@ -4332,7 +4357,7 @@ export default function App() {
                   }} />
               ) : projectAgent.selection ? (
                 <div className="chat-view">
-                  <ProjectAgentStartupGuide runtime={projectAgent.runtime} loading={projectAgent.loading}
+                  <ProjectAgentStartupGuide ownerKey={projectPendingOwnerKey} deadline={projectPendingDeadline} runtime={projectAgent.runtime} loading={projectAgent.loading}
                     starting={projectAgent.starting} connecting error={projectAgent.error}
                     onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
                     onResume={() => void projectAgent.start('resume')}
