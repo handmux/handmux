@@ -40,13 +40,12 @@ export default function ProjectAgentStartupGuide({
   const launching = starting;
   const checking = !error && !unsupported && !launching && (loading || connecting || !runtime
     || runtime.status === 'starting' || (runtime.status === 'running' && !onTerminal));
-  // Use the existing lightweight progress row while discovery is pending. Compare the owner during
-  // render so a prior role/operation's timeout cannot flash into the new owner's first frame.
+  // Compare the owner during render so a prior role/operation's timeout cannot flash into the
+  // new owner's first frame. Pending discovery uses the existing shared startup presentation.
   if (checking && !(elapsedWait?.ownerKey === ownerKey && elapsedWait.deadline === deadline)
-    && Date.now() < deadline) return <div className="workspace-load-error" role="status">
-      <span>{t('chat.managedGuide.connectingTitle')}</span>
-      {onTerminal && <button type="button" onClick={onTerminal}>{t('chat.session.openTerminal')}</button>}
-    </div>;
+    && Date.now() < deadline) return <AgentStartupGuide busy title={t('chat.managedGuide.connectingTitle')}
+      hint={t('chat.managedGuide.connectingHint')}
+      secondaryAction={onTerminal ? {label:t('chat.session.openTerminal'),onClick:onTerminal} : null} />;
   if (launching) return <AgentStartupGuide busy title={t('project.agent.starting')}
     hint={error || t('chat.managedGuide.connectingHint')}
     primaryAction={error ? {label:t('common.retry'),onClick:onRetry} : null}
