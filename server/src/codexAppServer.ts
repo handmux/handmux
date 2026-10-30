@@ -1020,6 +1020,8 @@ class CodexAppConnection {
   readonly interactionListeners: Set<InteractionSubscription>;
   readonly threadState: Map<string, ThreadState>;
   readonly ensuringThreads: Map<string, Promise<ThreadState>>;
+  readonly pendingResumes: Map<string, number>;
+  readonly pendingResumeRequests: Map<string | number, string>;
   readonly pendingGoalMutations: Map<string, PendingGoalMutation[]>;
   readonly goalWriteTails: Map<string, Promise<void>>;
   readonly goalReadTails: Map<string, Promise<void>>;
@@ -1063,6 +1065,8 @@ class CodexAppConnection {
     this.interactionListeners = new Set();
     this.threadState = new Map();
     this.ensuringThreads = new Map();
+    this.pendingResumes = new Map();
+    this.pendingResumeRequests = new Map();
     this.pendingGoalMutations = new Map();
     this.goalWriteTails = new Map();
     this.goalReadTails = new Map();
@@ -1132,6 +1136,7 @@ class CodexAppConnection {
     const message = rpcMessageOf(value);
     if (!message) return;
     if (message.id != null && (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'))) {
+      this.finishPendingResume(message.id);
       const waiter = this.pending.get(message.id);
       if (!waiter) return;
       this.pending.delete(message.id);
@@ -2632,17 +2637,40 @@ class CodexAppConnection {
   }
 
   rpc(method: string, params: UnknownRecord = {}): Promise<RpcResult> {
+    const resumeThreadId = method === 'thread/resume' && typeof params.threadId === 'string'
+      ? params.threadId : null;
+    if (resumeThreadId !== null && this.pendingResumes.has(resumeThreadId)) {
+      return Promise.reject(new Error('Codex App Server thread/resume is still pending'));
+    }
     const id = this.nextId++;
     return new Promise<RpcResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        // A local timeout does not cancel native resume. Keep its ID until the response or close;
+        // a late response can release that ID but has no waiter left to resume business side effects.
         reject(new Error(`Codex App Server timed out: ${method}`));
       }, this.timeoutMs);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
+      if (resumeThreadId !== null) {
+        this.pendingResumes.set(resumeThreadId, id);
+        this.pendingResumeRequests.set(id, resumeThreadId);
+      }
       try { this.write({ jsonrpc: '2.0', id, method, params }); }
-      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
+      catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        this.finishPendingResume(id);
+        reject(error);
+      }
     });
+  }
+
+  private finishPendingResume(id: string | number): void {
+    const threadId = this.pendingResumeRequests.get(id);
+    if (threadId === undefined) return;
+    this.pendingResumeRequests.delete(id);
+    if (this.pendingResumes.get(threadId) === id) this.pendingResumes.delete(threadId);
   }
 
   notify(method: string, params: UnknownRecord = {}): void {
@@ -2968,6 +2996,8 @@ class CodexAppConnection {
       waiter.reject(asError(error));
     }
     this.pending.clear();
+    this.pendingResumes.clear();
+    this.pendingResumeRequests.clear();
     this.closeStreamListeners();
     this.onClose(this);
   }
@@ -2981,6 +3011,8 @@ class CodexAppConnection {
       waiter.reject(new Error('Codex App Server connection closed'));
     }
     this.pending.clear();
+    this.pendingResumes.clear();
+    this.pendingResumeRequests.clear();
     this.closeStreamListeners();
   }
 }
