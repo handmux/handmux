@@ -27,10 +27,12 @@ export function useProjectAgentRuntime() {
  const removed=useRef(new Set<string>());
  const isRemoved=useCallback((projectId:string,roleId:string)=>removed.current.has(`${projectId}:${roleId}`),[]);
  const current=useRef(selection);const generation=useRef(0);const request=useRef(0);const busy=useRef(false);
- const change=useCallback((next:Selection|null,p:Project|null=null,r:ProjectAgentRole|null=null,remember=true)=>{
+ const change=useCallback((next:Selection|null,p:Project|null=null,r:ProjectAgentRole|null=null,remember=true,initial:ProjectAgentRuntimeState|null=null)=>{
   generation.current++;request.current++;held.current=null;busy.current=false;current.current=next;
-  setVerified(false);
-  setSelection(next);setProject(p);setRole(r);setRuntime(null);setError(null);setLaunchStartedAt(null);setLoading(!!next);
+  setVerified(initial!==null);
+  setSelection(next);setProject(p);setRole(r);setRuntime(initial);
+  setError(initial?.status==='unavailable' && initial.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);
+  setLaunchStartedAt(null);setLoading(!!next && !initial);
   if(remember)persistSelection(next);
  },[]);
  const refresh=useCallback(async()=>{
@@ -112,12 +114,12 @@ export function useProjectAgentRuntime() {
    return()=>{if(held.current===token)held.current=null;};
   },[]),
   selectProject:useCallback((p:Project)=>change({projectId:p.id,roleId:null},p),[change]),
-  select:useCallback((p:Project,r:ProjectAgentRole)=>{
+  select:useCallback((p:Project,r:ProjectAgentRole,initial?:ProjectAgentRuntimeState)=>{
    if(isRemoved(p.id,r.id))return;
    const next={projectId:p.id,roleId:r.id};
    // App resolves bookmarks/deep links before activating. Same-role entry preserves its runtime and lens.
    if(current.current?.projectId===next.projectId && current.current.roleId===next.roleId){persistSelection(next);return;}
-   change(next,p,r);
+   change(next,p,r,true,initial??null);
   },[change,isRemoved]),
   clear:useCallback(()=>change(null,null,null,false),[change])};
 }

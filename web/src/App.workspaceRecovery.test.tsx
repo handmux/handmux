@@ -7,7 +7,7 @@ import type { WindowBarProps, WorkspaceWindow } from './components/WindowBar.jsx
 import type { WorkspaceRecoveryPlan, WorkspacePlanSession } from './workspaceRecovery.js';
 import type { AgentConversationController } from './hooks/useAgentConversation.js';
 import { parseConversationControls } from './agentConversationControlsApi.js';
-import type { Project, ProjectAgentRole } from './projectTask/contracts.js';
+import type { Project, ProjectAgentRole,ProjectAgentRuntimeState } from './projectTask/contracts.js';
 
 type MockWindowBarProps = Omit<WindowBarProps,
   'onSelectWindow' | 'onManageWindow' | 'onManagePane' | 'onPaneMapOpenChange'> & {
@@ -24,6 +24,13 @@ type MockTerminalProps = TerminalProps & {
 
 const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi}));
+const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
+vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
+ const original=await importOriginal<typeof import('./projectTask/ProjectAgentStartupGuide.js')>();
+ return {...original,default:(props:ComponentProps<typeof original.default>)=>{
+  projectGuideProbe.render(props);return <original.default {...props}/>;
+ }};
+});
 const roleEntry = vi.hoisted(()=>({
  drawer:null as ComponentProps<typeof import('./components/Drawer.js').default> | null,
  inbox:null as ComponentProps<typeof import('./components/Inbox.js').default> | null,
@@ -346,7 +353,7 @@ async function triggerLogout() {
 }
 
 beforeEach(() => {
-  roleEntry.drawer=null;roleEntry.inbox=null;
+  roleEntry.drawer=null;roleEntry.inbox=null;projectGuideProbe.render.mockClear();
   Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
   projectRoleApi.listProjectAgents.mockResolvedValue([]);
   applyAuthStatus({ mode: 'trusted-device', authenticated: true, currentDeviceId: null, tokenEnabled: true, serverTime: Date.now() });
@@ -2601,7 +2608,7 @@ describe('App project Agent shared entry',()=>{
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
 
- it.each([false,true])('restores a role into Conversation with delayed provider=%s despite slow topology and repeated runtime reads',async(delayedProvider)=>{
+ it.each([false,true])('restores a role into Conversation with delayed provider=%s after atomic topology preparation',async(delayedProvider)=>{
   const project:Project={id:'project-1',name:'Product',description:'',rootPath:'/work',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
   const role:ProjectAgentRole={id:'role-1',projectId:project.id,name:'Builder',agentId:'codex',version:1,responsibilities:'Build',createdAt:'now',updatedAt:'now'};
   const session={id:'$71',name:'hm-a-private'};const pane={id:'%73',active:true,width:80,height:24,command:'codex',cwd:'/work',agent:'codex'};
@@ -2616,13 +2623,14 @@ describe('App project Agent shared entry',()=>{
   conversationApi.discoverAgentConversation.mockResolvedValue({session:{agentId:'codex',sessionId:'role-session'},run,viewId:'role-view',historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}});
   conversationApi.readAgentConversationPage.mockResolvedValue({status:'ok',page:{sessionId:'role-session',viewId:'role-view',historyVersion:'1',hasMore:false,items:[{id:'role-answer',kind:'message',role:'assistant',content:[{type:'text',text:'Saved role answer'}]}]}});
   const slow=deferred<Array<{session:typeof session;windows:typeof win[]}>>();api.getSessionTopology.mockReturnValue(slow.promise);
-  const view=await renderApp();await flush(4_000);expect(projectRoleApi.getProjectAgentRuntime.mock.calls.length).toBeGreaterThan(1);
+  const view=await renderApp();await flush(4_000);expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledTimes(1);
   await act(async()=>slow.resolve([{session,windows:[{...win,paneList:[]}]}]));await flush();await flush();
   if(delayedProvider){
     expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(screen.getByText('正在确认当前会话，连接后会自动进入对话。')).toBeTruthy();
     api.getPanes.mockResolvedValue([pane]);api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[run],health:[]});await flush(5_000);await flush();
   }
   expect(screen.getByText('Saved role answer')).toBeTruthy();expect(windowBarProps().currentWindowId).toBe(role.id);
+  expect(projectRoleApi.getProjectAgentRuntime.mock.calls.length).toBeGreaterThan(1);
   expect(view.container.querySelector('.session-name')?.textContent).toBe('Product');expect(windowBarProps().windows).toContainEqual({id:role.id,name:role.name,panes:0});
   expect(view.container.querySelector('.topbar')?.textContent).not.toContain('hm-a-');expect(location.hash).not.toContain('hm-a-');
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(api.getSessionTopology).toHaveBeenCalledTimes(1);
@@ -2707,6 +2715,7 @@ it.each(['warm','cold','cold-new'])('opens the explicit %s project notification 
  expect(view.container.querySelector('.session-name')?.textContent).toBe('Product');expect(windowBarProps().currentWindowId).toBe(role.id);
  expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual({projectId:project.id,roleId:role.id});
  expect(location.hash.replace(/^#/, '')).toBe('');
+ expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects')||'[]')).toEqual([]);
  if(mode!=='warm'){
   // A later default restore uses this device's binding; an explicit notification itself does not bind.
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
@@ -2730,4 +2739,258 @@ it.each(['warm','cold','cold-new'])('opens the explicit %s project notification 
  await triggerLogout();await flush();await act(async()=>late.resolve(project));await flush();
  expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual({projectId:project.id,roleId:role.id});
  expect(screen.getByRole('button',{name:'登录'})).toBeTruthy();
+});
+
+
+describe('project role Window prepare and atomic publication',()=>{
+ it.each(['tab','pane'])('keeps the prepared ordinary openSession owner through publication after newer %s',async(action)=>{
+  const a={id:'$401',name:'ordinary-A'},b={id:'$402',name:'ordinary-B'},pane={id:'%401',active:true,width:80,agent:null};
+  const wa={id:'@401',name:'A',panes:1,active:true,paneList:[pane]},wb={...wa,id:'@402',name:'B',paneList:[{...pane,id:'%402'}]};
+  const topology=deferred();localStorage.setItem('tw_bound',JSON.stringify([a.name,b.name]));
+  api.getSessions.mockResolvedValue([a,b]);api.getWindows.mockImplementation(async id=>id===a.id?[wa]:[wb]);
+  api.getPanes.mockResolvedValue([pane]);
+  api.getSessionTopology.mockImplementation(ids=>ids.includes(b.id)?topology.promise:Promise.resolve([{session:a,windows:[wa]}]));
+  const sw=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{value:sw,configurable:true});
+  await renderApp();const surface=screen.getByTestId('terminal-pane');
+  await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:b.name,window:wb.id,pane:'%402'}}))});await flush();
+  let newer:Promise<unknown>|undefined;
+  await act(async()=>{
+   topology.resolve([{session:b,windows:[wb]}]);
+   queueMicrotask(()=>{
+    if(action==='tab')newer=windowBarProps().onSelectWindow(wa);
+    else windowBarProps().onSelectPane(pane.id);
+   });
+   await topology.promise;await Promise.resolve();await newer;
+  });await flush();
+  expect(windowBarProps().currentWindowId).toBe(wa.id);expect(screen.getByTestId('terminal-pane')).toBe(surface);
+  expect(location.hash).not.toBe('#ordinary-B');
+ });
+ async function coldPreparation(){
+  const project={id:'cold-bound',name:'Cold'},role={id:'cold-role',projectId:project.id,name:'B',agentId:'codex',version:1};
+  const session={id:'$501',name:'hm-a-cold',projectOwned:true},pane={id:'%501',active:true,width:80,agent:'codex'};
+  const win={id:'@501',name:'private',panes:1,active:true,paneList:[pane]};
+  const run={agentId:'codex',paneId:pane.id,runId:'cold-run',sessionId:'cold-native'};
+  const state={status:'running',canStart:false,agentId:'codex',operationId:'cold-operation',roleVersion:1,continuity:'existing',
+   target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id},run};
+  const snapshot={descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[run],health:[]};
+  const runtime=deferred(),topology=deferred(),discovery=deferred();
+  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:role.id}));
+  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  projectRoleApi.getProjectAgentRuntime.mockReturnValue(runtime.promise);api.getSessions.mockResolvedValue([session]);
+  api.getSessionTopology.mockReturnValue(topology.promise);api.getAgentDiscovery.mockResolvedValue(snapshot);
+  api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);
+  const view=await renderApp();return{view,project,role,session,win,state,snapshot,runtime,topology,discovery};
+ }
+ it.each(['drawer','restore'].flatMap(origin=>['runtime','discovery'].flatMap(stage=>[false,true].map(rebind=>({origin,stage,rebind})))))
+ ('revokes bound $origin preparation in $stage after unbind, rebind=$rebind',async({origin,stage,rebind})=>{
+  const f=origin==='restore'?await coldPreparation():await setup('terminal','chat');
+  if(origin==='drawer')act(()=>{(f as Awaited<ReturnType<typeof setup>>).select('drawer')});await flush();
+  const runtime=f.runtime;const state='state' in f?f.state:f.runtimeB;
+  const topology=f.topology;const session='session' in f?f.session:f.sessionB,win='win' in f?f.win:f.winB;
+  const discovery=deferred();
+  if(stage==='discovery'){
+   api.getAgentDiscovery.mockReturnValueOnce(discovery.promise);
+   await act(async()=>runtime.resolve(state as ProjectAgentRuntimeState));await flush();
+   await act(async()=>topology.resolve([{session,windows:[win]}]));await flush();
+  }
+  const previous=JSON.parse(localStorage.getItem('handmux.project-agent-selection')!);
+  await act(async()=>{
+   localStorage.setItem('handmux.drawer.bound-projects','[]');
+   roleEntry.drawer!.onUnbindProject?.(f.project.id);
+   if(rebind)localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id]));
+  });
+  await act(async()=>{
+   runtime.resolve(state as ProjectAgentRuntimeState);topology.resolve([{session,windows:[win]}]);
+   discovery.resolve({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[state.run],health:[]});
+  });await flush();
+  expect(roleEntry.drawer!.currentProjectRoleId).not.toBe('roleB' in f?f.roleB.id:f.role.id);
+  expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual(previous);
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it.each(['runtime','topology','discovery'])('ends failed cold $0 preparation with the existing restore error/empty state and retry',async(stage)=>{
+  const f=await coldPreparation();
+  if(stage==='discovery')api.getAgentDiscovery.mockRejectedValueOnce(new Error('cold discovery unavailable'));
+  await act(async()=>{
+   if(stage==='runtime')f.runtime.reject(new Error('cold runtime unavailable'));
+   else{f.runtime.resolve(f.state);if(stage==='topology')f.topology.reject(new Error('cold topology unavailable'));}
+  });await flush();
+  expect(screen.getByText('暂时无法打开项目，请重试。')).toBeTruthy();
+  const error=screen.getByText('cold '+stage+' unavailable');expect(error.parentElement!.querySelector('button')).toBeTruthy();
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue(f.state);api.getAgentDiscovery.mockResolvedValue(f.snapshot);
+  api.getSessionTopology.mockResolvedValue([{session:f.session,windows:[f.win]}]);
+  fireEvent.click(error.parentElement!.querySelector('button')!);await flush();await flush();
+  expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.role.id);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+
+ it.each(['tab','pane'].flatMap(action=>['runtime','discovery'].map(stage=>({action,stage}))))
+ ('cancels pending project notification when ordinary $action is reselected during $stage preparation',async({action,stage})=>{
+  const session={id:'$301',name:'ordinary-A'},pane={id:'%301',active:true,width:80,height:24,agent:null};
+  const win={id:'@301',name:'ordinary-A',panes:1,active:true,paneList:[pane]};
+  const project={id:'cancel-project',name:'Project B'},role={id:'cancel-role',projectId:project.id,name:'B',agentId:'codex',version:1};
+  const owned={id:'$302',name:'hm-a-cancel-B',projectOwned:true},ownedPane={...pane,id:'%302',agent:'codex'};
+  const ownedWin={...win,id:'@302',name:'private-B',paneList:[ownedPane]};
+  const run={agentId:'codex',paneId:ownedPane.id,runId:'cancel-run-B',sessionId:'cancel-session-B'};
+  const state={status:'running',canStart:false,agentId:'codex',operationId:'cancel-operation',roleVersion:1,continuity:'existing',
+   target:{sessionId:owned.id,sessionName:owned.name,windowId:ownedWin.id,paneId:ownedPane.id},run};
+  const runtime=deferred(),topology=deferred(),discovery=deferred();
+  localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+  api.getSessions.mockResolvedValue([session,owned]);api.getWindows.mockImplementation(async id=>id===session.id?[win]:[ownedWin]);
+  api.getPanes.mockImplementation(async id=>id===win.id?[pane]:[ownedPane]);
+  api.getSessionTopology.mockImplementation(async ids=>ids.includes(owned.id)?topology.promise:[{session,windows:[win]}]);
+  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);
+  projectRoleApi.getProjectAgentRuntime.mockReturnValue(runtime.promise);projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  const sw=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{value:sw,configurable:true});
+  const view=await renderApp(),surface=screen.getByTestId('terminal-pane');projectGuideProbe.render.mockClear();
+  api.getAgentDiscovery.mockReturnValueOnce(discovery.promise);
+  await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-agent',projectId:project.id,roleId:role.id,terminalNotificationId:'cancel-notification'}}))});await flush();
+  expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledWith(project.id,role.id);
+  if(stage==='discovery'){
+   await act(async()=>{runtime.resolve(state)});await flush();
+   expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id]);
+   await act(async()=>{topology.resolve([{session:owned,windows:[ownedWin]}])});await flush();
+  }
+  if(action==='tab')await act(async()=>{await windowBarProps().onSelectWindow(win)});
+  else await act(async()=>{windowBarProps().onSelectPane(pane.id)});
+  await act(async()=>{
+   runtime.resolve(state);topology.resolve([{session:owned,windows:[ownedWin]}]);
+   discovery.resolve({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[run],health:[]});
+  });await flush();await flush();
+  expect(roleEntry.drawer!.currentProjectRoleId).toBeNull();expect(windowBarProps().currentWindowId).toBe(win.id);
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(terminalProps().pane).toBe(pane.id);
+  expect(view.container.querySelector('.session-name')?.textContent).toBe(session.name);
+  expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();expect(projectGuideProbe.render).not.toHaveBeenCalled();
+ });
+
+ async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal'){
+  const project={id:'atomic-project',name:'Atomic project'};
+  const roleA={id:'atomic-A',projectId:project.id,name:'A',agentId:'codex',version:1};
+  const roleB={...roleA,id:'atomic-B',name:'B'};
+  const sessionA={id:'$101',name:'hm-a-atomic-A',projectOwned:true},sessionB={id:'$102',name:'hm-a-atomic-B',projectOwned:true};
+  const paneA={id:'%101',active:true,width:80,height:24,command:'node',agent:'codex' as string|null,cwd:'/work'},paneB={...paneA,id:'%102'};
+  const winA={id:'@101',name:'private-A',panes:1,active:true,paneList:[paneA]},winB={...winA,id:'@102',name:'private-B',paneList:[paneB]};
+  const runA={agentId:'codex',runId:'atomic-run-A',paneId:paneA.id,sessionId:'atomic-session-A'},runB={...runA,runId:'atomic-run-B',paneId:paneB.id,sessionId:'atomic-session-B'};
+  const state=(target:typeof sessionA,win:typeof winA,run:typeof runA)=>({status:'running' as const,canStart:false,agentId:'codex',operationId:run.runId,roleVersion:1,continuity:'existing' as const,
+   target:{sessionId:target.id,sessionName:target.name,windowId:win.id,paneId:run.paneId},run});
+  const runtimeA=state(sessionA,winA,runA),runtimeB=state(sessionB,winB,runB);
+  const runtime=deferred<ProjectAgentRuntimeState>(),topology=deferred();
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:roleA.id}));
+  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('tw_lens_'+paneA.id,lensA);localStorage.setItem('tw_lens_'+paneB.id,lensB);
+  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockImplementation(async(_p,id)=>id===roleA.id?roleA:roleB);
+  projectRoleApi.listProjectAgents.mockResolvedValue([roleA,roleB]);
+  projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_p,id)=>id===roleA.id?runtimeA:runtime.promise);
+  api.getSessions.mockResolvedValue([sessionA,sessionB]);api.getWindows.mockImplementation(async id=>id===sessionA.id?[winA]:[winB]);
+  api.getPanes.mockImplementation(async id=>id===winA.id?[paneA]:[paneB]);
+  api.getSessionTopology.mockImplementation(async(ids:string[])=>ids.includes(sessionB.id)?topology.promise:[{session:sessionA,windows:[winA]}]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[runA,runB],health:[]});
+  conversationApi.discoverAgentConversation.mockImplementation(async(run)=>({session:{agentId:run.agentId,sessionId:run.sessionId},run,
+   viewId:run.sessionId,historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}}));
+  conversationApi.readAgentConversationPage.mockImplementation(async(target)=>({status:'ok',page:{sessionId:target.sessionId,viewId:target.sessionId,historyVersion:'1',hasMore:false,
+   items:[{id:target.sessionId,kind:'message',role:'assistant',content:[{type:'text',text:target.sessionId===runA.sessionId?'Answer A':'Answer B'}]}]}}));
+  const sw=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{value:sw,configurable:true});
+  const view=await renderApp();await flush();projectGuideProbe.render.mockClear();
+  const select=(entry:string)=>{
+   if(entry==='tab')windowBarProps().onSelectWindow({id:roleB.id,name:roleB.name,panes:0});
+   else if(entry==='drawer')roleEntry.drawer!.onSelectProjectAgent!(project as Project,roleB as ProjectAgentRole);
+   else sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-agent',projectId:project.id,roleId:roleB.id}}));
+  };
+  return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeB,topology,select};
+ }
+ it.each(['tab','drawer','notification'].flatMap(entry=>['chat','terminal'].flatMap(a=>['chat','terminal'].map(b=>({entry,a:a as 'chat'|'terminal',b:b as 'chat'|'terminal'})))))
+ ('keeps A owned while preparing B then publishes directly for $entry $a → $b',async({entry,a,b})=>{
+  const f=await setup(a,b);const original=a==='chat'?requiredElement(f.view.container,'.cc-text'):screen.getByTestId('terminal-pane');
+  act(()=>f.select(entry));await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
+  expect(a==='chat'?requiredElement(f.view.container,'.cc-text'):screen.getByTestId('terminal-pane')).toBe(original);
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();
+  await act(async()=>{f.runtime.resolve(f.runtimeB)});await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();
+  await act(async()=>{f.topology.resolve([{session:f.sessionB,windows:[f.winB]}])});await flush();await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleB.id);
+  if(b==='chat'){
+   expect(screen.getByText('Answer B')).toBeTruthy();expect(screen.queryByText('Answer A')).toBeNull();
+   expect(conversation.controller!.descriptor?.session.sessionId).toBe('atomic-session-B');
+  }else expect(terminalProps()).toMatchObject({pane:f.paneB.id,readEnabled:true,writeEnabled:true});
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it.each(['pending','shell','different-Agent'] as const)('mounts B display-only with a %s pane hint and grants writes only after enrichment',async(hint)=>{
+  const f=await setup('chat','chat'),enrichment=deferred();
+  const pendingPane={...f.winB.paneList[0]!,agent:hint==='different-Agent'?'pi':null,agentIdentityPending:hint==='pending'};
+  const win={...f.winB,paneList:[pendingPane]};
+  api.getPanes.mockReturnValue(enrichment.promise);
+  act(()=>f.select('tab'));await act(async()=>{f.runtime.resolve(f.runtimeB);f.topology.resolve([{session:f.sessionB,windows:[win]}])});await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleB.id);expect(requiredElement(f.view.container,'.cc-text')).toBeTruthy();
+  expect(conversation.controller!.descriptor).toBeNull();expect(requiredElement<HTMLButtonElement>(f.view.container,'.cc-attach').disabled).toBe(true);
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(screen.queryByText('Answer A')).toBeNull();
+  await act(async()=>enrichment.resolve([f.winB.paneList[0]]));await flush(hint==='pending'?0:5_000);
+  expect(screen.getByText('Answer B')).toBeTruthy();expect(requiredElement<HTMLButtonElement>(f.view.container,'.cc-attach').disabled).toBe(false);
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();
+ });
+ it.each(['deferred','failed'] as const)('uses Conversation own loading/error for B native discovery %s without a Guide',async(mode)=>{
+  const f=await setup('chat','chat'),native=deferred();
+  if(mode==='deferred')conversationApi.discoverAgentConversation.mockReturnValueOnce(native.promise);
+  else conversationApi.discoverAgentConversation.mockRejectedValueOnce(new Error('native discovery unavailable'));
+  act(()=>f.select('tab'));await act(async()=>{f.runtime.resolve(f.runtimeB);f.topology.resolve([{session:f.sessionB,windows:[f.winB]}])});await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleB.id);
+  expect(requiredElement(f.view.container,'.cc-text')).toBeTruthy();expect(screen.queryByText('Answer A')).toBeNull();
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();
+ });
+ it.each(['runtime','topology','discovery'] as const)('keeps A owned and offers read-only retry if B prepare %s fails',async(stage)=>{
+  const f=await setup('terminal','chat'),surface=screen.getByTestId('terminal-pane');
+  const snapshot=await api.getAgentDiscovery();
+  if(stage==='discovery')api.getAgentDiscovery.mockRejectedValue(new Error('discovery unavailable'));
+  act(()=>f.select('drawer'));await flush();
+  await act(async()=>{
+   if(stage==='runtime')f.runtime.reject(new Error('runtime unavailable'));
+   else{f.runtime.resolve(f.runtimeB);if(stage==='topology')f.topology.reject(new Error('topology unavailable'));}
+  });await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleA.id);expect(screen.getByTestId('terminal-pane')).toBe(surface);
+  expect(terminalProps().pane).toBe(f.paneA.id);expect(projectGuideProbe.render).not.toHaveBeenCalled();
+  const errors=screen.getAllByText(stage+' unavailable');const retry=errors[0]!.parentElement!.querySelector('button')!;
+  expect(retry).toBeTruthy();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue(f.runtimeB);api.getAgentDiscovery.mockResolvedValue(snapshot);
+  api.getSessionTopology.mockResolvedValue([{session:f.sessionB,windows:[f.winB]}]);
+  fireEvent.click(retry);await flush();await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleB.id);expect(screen.getByText('Answer B')).toBeTruthy();
+ });
+ it.each(['stopped','unknown'] as const)('keeps the real lifecycle entry for a %s B without auto-start',async(status)=>{
+  const f=await setup('terminal','chat');
+  const {target:_target,run:_run,...lifecycle}=f.runtimeB;
+  act(()=>f.select('drawer'));await act(async()=>f.runtime.resolve({...lifecycle,status:status==='unknown'?'unavailable':'stopped',
+   canStart:status==='stopped',...(status==='unknown'?{error:'launch-unknown' as const}:{})}));await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleB.id);expect(projectGuideProbe.render).toHaveBeenCalled();
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(screen.queryByText('Answer A')).toBeNull();
+  if(status==='stopped'){
+   const start=deferred();projectRoleApi.startProjectAgent.mockReturnValue(start.promise);
+   fireEvent.click(screen.getByRole('button',{name:'新建会话'}));await flush();
+   expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(1);
+   expect(f.view.container.querySelector('.codex-managed-guide-icon.starting')).toBeTruthy();
+  }else expect(screen.queryByRole('button',{name:'新建会话'})).toBeNull();
+ });
+ it.each(['session','other-role','removed'] as const)('rejects late B preparation after a newer %s intent',async(boundary)=>{
+  const f=await setup('terminal','terminal');act(()=>f.select('tab'));await flush();
+  if(boundary==='session')await act(async()=>{roleEntry.drawer!.onSwitchSession!()});
+  else if(boundary==='removed'){
+   const {removeProjectAgentRecord}=await import('./projectTask/useProjectAgents.js');
+   act(()=>removeProjectAgentRecord(f.project.id,f.roleB.id));
+  }else{
+   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id,'other-project']));
+   projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_p,id)=>id===f.roleB.id?f.runtime.promise:{status:'stopped',canStart:true,agentId:'codex'});
+   await act(async()=>{roleEntry.drawer!.onSelectProjectAgent!({...f.project,id:'other-project'} as Project,{...f.roleA,id:'other-role',projectId:'other-project'} as ProjectAgentRole)});await flush();
+  }
+  await act(async()=>{f.runtime.resolve(f.runtimeB);f.topology.resolve([{session:f.sessionB,windows:[f.winB]}])});await flush();
+  expect(roleEntry.drawer!.currentProjectRoleId).not.toBe(f.roleB.id);
+  expect(screen.queryByText('Answer B')).toBeNull();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it.each(['chat','terminal'] as const)('cancels slow B by reselecting mounted A without remount in %s',async(lens)=>{
+  const f=await setup(lens,lens);const original=lens==='chat'?requiredElement(f.view.container,'.cc-text'):screen.getByTestId('terminal-pane');
+  act(()=>f.select('tab'));await flush();
+  await act(async()=>{roleEntry.drawer!.onSelectProjectAgent!(f.project as Project,f.roleA as ProjectAgentRole)});
+  await act(async()=>{f.runtime.resolve(f.runtimeB);f.topology.resolve([{session:f.sessionB,windows:[f.winB]}])});await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
+  expect(lens==='chat'?requiredElement(f.view.container,'.cc-text'):screen.getByTestId('terminal-pane')).toBe(original);
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
 });

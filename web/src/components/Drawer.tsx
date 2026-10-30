@@ -153,6 +153,7 @@ interface DrawerProps {
   onManageProjectAgent?: (project: Project, role: ProjectAgentRole, roles: ProjectAgentRole[]) => void;
   onProjectAgentSaved?: (role: ProjectAgentRole) => void;
   onUnbind: (name: string) => void;
+  onUnbindProject?: (projectId:string) => void;
   onBind: () => void;
   onClose: () => void;
   orphans?: DrawerOrphan[];
@@ -201,7 +202,7 @@ export default function Drawer({
   open, onOpen = () => {}, currentSessionName, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
   recoveryPlan = null, recoveryOperation = null, onOpenRecovery = () => {},
-  onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
+  onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
   onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,
@@ -282,6 +283,7 @@ export default function Drawer({
     finally { projectActionBusyRef.current = false; }
   };
   const unbindProject = (id: string): void => {
+    onUnbindProject(id);
     setBoundProjectIds(ids => ids.filter(projectId => projectId !== id));
     setMenuProjectId(current => current === id ? null : current);
   };

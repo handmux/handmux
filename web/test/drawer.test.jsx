@@ -770,6 +770,14 @@ async function renameTo(name) {
  await act(async()=>container.querySelector('.bind-confirm').click());
 }
 describe('project row menu',()=>{
+ it('notifies the pending-navigation owner on local project unbind without selecting or stopping the open role',async()=>{
+  const onUnbindProject=vi.fn(),onSelectProjectAgent=vi.fn();listProjects.mockResolvedValue([project,secondProject]);
+  await render({rootView:'project',onUnbindProject,onSelectProjectAgent,currentProjectId:'p1'});
+  await projectMenu();await clickAction('从本机移除');
+  expect(onUnbindProject).toHaveBeenCalledTimes(1);expect(onUnbindProject).toHaveBeenCalledWith('p1');expect(onSelectProjectAgent).not.toHaveBeenCalled();
+  expect(archiveProject).not.toHaveBeenCalled();expect(projectNames()).toEqual(['Other']);
+ });
+
  it('uses the same overflow button without expanding and persists paired ordering across reload',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
   const header=container.querySelector('[data-project-id="p1"] .session-section-header');const expanded=header.getAttribute('aria-expanded');

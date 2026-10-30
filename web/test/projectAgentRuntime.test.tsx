@@ -61,3 +61,14 @@ it.each([false,true])('persists a resolved cold role without resetting its runti
  const next=renderHook(()=>useProjectAgentRuntime());act(()=>next.result.current.select(project as any,role as any));await waitFor(()=>expect(next.result.current.runtime).not.toBeNull());
  expect(next.result.current.selection).toEqual({projectId:'p',roleId:'r'});expect(api.startProjectAgent).not.toHaveBeenCalled();
 });
+
+it('publishes prepared runtime and verified ownership with selection before the next read completes',async()=>{
+ const next=deferred();vi.mocked(api.getProjectAgentRuntime).mockReturnValue(next.promise);
+ const initial={...stopped,status:'running',canStart:false,operationId:'prepared',target:{sessionId:'$1',sessionName:'owned',windowId:'@1',paneId:'%1'},run:{agentId:'codex',paneId:'%1',runId:'prepared-run',sessionId:'native'}};
+ const {result}=renderHook(()=>useProjectAgentRuntime());
+ act(()=>result.current.select(project as any,role as any,initial as any));
+ expect(result.current.selection).toEqual({projectId:project.id,roleId:role.id});
+ expect(result.current.runtime).toBe(initial);expect(result.current.verified).toBe(true);expect(result.current.loading).toBe(false);
+ expect(api.startProjectAgent).not.toHaveBeenCalled();
+ await act(async()=>next.resolve(initial));expect(result.current.runtime).toBe(initial);
+});
