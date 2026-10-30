@@ -2,7 +2,7 @@ import { ScheduledMessagesService, MemoryScheduledStore } from '../src/agent-run
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { ConversationContractError } from '../src/agent-runtime/conversation.js';
@@ -274,6 +274,39 @@ describe('Agent app facade routes', () => {
     } as unknown as typeof h.value;
     await request(app(supported)).post('/agents/conversation-activation').send({ run: h.lease.ref })
       .expect(202, { accepted: true, recovery });
+  });
+
+  it('reads restart availability for a current generic lease without starting an operation', async () => {
+    const h = runtime();
+    const available = vi.fn(async () => true);
+    const restart = vi.fn();
+    const recovery = vi.fn();
+    const recover = vi.fn();
+    const supported = { ...h.value, conversationRestart: { available, restart, recovery, recover } } as unknown as typeof h.value;
+    const route = agentRoutes({ runtime: supported }).stack.find((layer) => (
+      layer.route?.path === '/agents/conversation-restart-availability'
+    ));
+    expect(route).toBeDefined();
+    const read = async (query: Record<string, string>) => {
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
+      const next = vi.fn();
+      await route!.route!.stack[0]!.handle({ query } as unknown as Request, res as unknown as Response, next);
+      expect(next).not.toHaveBeenCalled();
+      return res;
+    };
+    const ready = await read(h.lease.ref);
+    expect(ready.json).toHaveBeenCalledWith({ canRestart: true });
+    expect(available).toHaveBeenCalledWith(h.lease);
+    expect((await read({ ...h.lease.ref, runId: 'stale' })).status).toHaveBeenCalledWith(409);
+    expect((await read({ paneId: '%1' })).status).toHaveBeenCalledWith(400);
+    available.mockImplementationOnce(async () => {
+      h.value.runs.resolve = vi.fn(() => null);
+      return true;
+    });
+    expect((await read(h.lease.ref)).json).toHaveBeenCalledWith({ canRestart: false });
+    expect(restart).not.toHaveBeenCalled();
+    expect(recovery).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
   });
 
   it('routes any current run to the restart capability and leaves support decisions to the service', async () => {

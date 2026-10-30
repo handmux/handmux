@@ -63,6 +63,38 @@ function makeDeps(): {
 }
 
 describe('usePushToTalk', () => {
+  it('pins the final text callback to the recording start across rerenders', async () => {
+    const first = vi.fn(); const second = vi.fn(); const { ws, deps } = makeDeps();
+    const view = renderHook(({ onText }) => usePushToTalk({ onText, deps }), { initialProps: { onText: first } });
+    await act(async () => { await view.result.current.start(); }); view.rerender({ onText: second });
+    act(() => ws.onmessage?.({ data: JSON.stringify({ data: { status: 2,
+      result: { sn: 1, ws: [{ cw: [{ w: 'owned final' }] }] } } }) }));
+    expect(first).toHaveBeenCalledWith('owned final'); expect(second).not.toHaveBeenCalled();
+  });
+  it('ignores a sentence recognition that resolves after unmount', async () => {
+    const onText = vi.fn(); const { deps, fireChunk } = makeDeps(); let resolve!: (text: string) => void;
+    deps.recognizeSentence = () => new Promise<string>((yes) => { resolve = yes; });
+    const view = renderHook(() => usePushToTalk({ onText, mode: 'sentence', deps }));
+    await act(async () => { await view.result.current.start(); }); act(() => fireChunk('QUJD'));
+    let stopping!: Promise<void>;
+    await act(async () => { stopping = view.result.current.stop(); await Promise.resolve(); }); view.unmount();
+    await act(async () => { resolve('too late'); await stopping; }); expect(onText).not.toHaveBeenCalled();
+  });
+
+  it('does not open a late signed streaming session after unmount', async () => {
+    const onText = vi.fn(); const { deps } = makeDeps();
+    let resolve!: (value: { url: string; appId: string }) => void;
+    deps.signAsr = () => new Promise((yes) => { resolve = yes; });
+    const socket = vi.fn(function LateSocket() { return activeWs; });
+    deps.WebSocketCtor = socket as unknown as VoiceSocketConstructor;
+    const view = renderHook(() => usePushToTalk({ onText, deps }));
+    let starting!: Promise<void>;
+    await act(async () => { starting = view.result.current.start(); await Promise.resolve(); });
+    view.unmount();
+    await act(async () => { resolve({ url: 'wss://x/v2/iat', appId: 'APP1' }); await starting; });
+    expect(socket).not.toHaveBeenCalled(); expect(onText).not.toHaveBeenCalled();
+  });
+
   it('start → opens ws, first chunk is a status-0 frame with app_id + business', async () => {
     const onText = vi.fn();
     const { ws, fireChunk, deps } = makeDeps();

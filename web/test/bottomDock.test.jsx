@@ -103,6 +103,22 @@ const typeInto = (node, text) => act(() => {
 });
 
 describe('BottomDock', () => {
+  it.each(['switch', 'roundtrip', 'permission'])('rejects voice partial/final from the previous access owner after %s', (boundary) => {
+    const props = { pane: '%voice-A', access: { key: 'voice-A', allowed: true } };
+    render(props); tap(container.querySelector('.input-mic')); const final = voice.onText;
+    voice.state = 'recording';
+    render(boundary === 'permission' ? { ...props, access: { key: 'voice-A', allowed: false } }
+      : { pane: '%voice-B', access: { key: 'voice-B', allowed: true } });
+    if (boundary !== 'switch') render(props);
+    const input = container.querySelector('.input-text'); typeInto(input, 'current draft');
+    voice.partial = 'late partial';
+    render(boundary === 'switch' ? { pane: '%voice-B', access: { key: 'voice-B', allowed: true } } : props);
+    expect(input.value).toBe('current draft');
+    act(() => { final('old final'); voice.onText('late final'); });
+    expect(container.querySelector('.input-text')).toBe(input); expect(input.value).toBe('current draft');
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
   it('shows an actionable voice error above the composer', () => {
     voice.error = '请允许麦克风权限';
     render({ pane: '%1' });

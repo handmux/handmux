@@ -148,7 +148,7 @@ interface DrawerProps {
   currentPaneId?: string | null;
   currentPanes?: readonly TmuxPane[];
   bound: string[];
-  onSelectSession: (selection: DrawerSelection) => void;
+  onSelectSession: (selection: DrawerSelection) => void | Promise<boolean>;
   onSelectProjectAgent?: (project: Project, role: ProjectAgentRole) => void;
   onManageProjectAgent?: (project: Project, role: ProjectAgentRole, roles: ProjectAgentRole[]) => void;
   onProjectAgentSaved?: (role: ProjectAgentRole) => void;
@@ -366,6 +366,16 @@ export default function Drawer({
   const expandedSessions = new Set(bound.filter((name) => expandedPreferences[name] !== false));
   const [pendingWindow, setPendingWindow] = useState<{ sessionName: string; windowId: string } | null>(null);
   const [menuSession, setMenuSession] = useState<string | null>(null);
+  useBackButton(!!menuSession, () => setMenuSession(null));
+  useEffect(() => { if(!open || rootView!=='session')setMenuSession(null); }, [open,rootView]);
+  const pendingSelectionRef = useRef<object | null>(null);
+  const selectDrawerWindow = (selection: DrawerSelection): void => {
+    const owner={};pendingSelectionRef.current=owner;
+    setPendingWindow({sessionName:selection.session.name,windowId:selection.window.id});
+    void Promise.resolve(onSelectSession(selection)).finally(()=>{
+      if(pendingSelectionRef.current===owner){pendingSelectionRef.current=null;setPendingWindow(null);}
+    });
+  };
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerScrollRef = useRef<HTMLDivElement>(null);
   const drawerScrollContentRef = useRef<HTMLDivElement>(null);
@@ -614,10 +624,10 @@ export default function Drawer({
   }, [expandedPreferences]);
 
   useEffect(() => {
-    if (!pendingWindow) return undefined;
-    const timer = window.setTimeout(() => setPendingWindow(null), 420);
-    return () => window.clearTimeout(timer);
-  }, [pendingWindow]);
+    if(pendingWindow && !bound.includes(pendingWindow.sessionName)){
+      pendingSelectionRef.current=null;setPendingWindow(null);
+    }
+  }, [bound,pendingWindow]);
 
   useEffect(() => {
     if (!currentWindowId || !currentPanes?.length) return;
@@ -1025,15 +1035,15 @@ export default function Drawer({
                           data-session-name={name}
                           data-window-id={window.id}
                           role="button"
-                          aria-current={windowIsCurrent || windowIsPending ? 'page' : undefined}
+                          aria-current={windowIsCurrent ? 'page' : undefined}
+                          aria-busy={windowIsPending || undefined}
                           tabIndex={expandedSessions.has(name) ? 0 : -1}
-                          className={`session-window-row ${windowIsCurrent || windowIsPending ? 'is-current' : ''}`}
+                          className={`session-window-row ${windowIsCurrent ? 'is-current' : ''}`}
                           onClick={() => {
                             const sessionId = topologyCache.current.ids[name];
                             const windows = sessionWindows[name] || [];
                             if (!sessionId) return;
-                            setPendingWindow({ sessionName: name, windowId: window.id });
-                            onSelectSession({ session: { id: sessionId, name }, windows, window,
+                            selectDrawerWindow({ session: { id: sessionId, name }, windows, window,
                               ...(paneTargetId ? { paneId: paneTargetId } : {}),
                               ...(panes.length ? { panes } : {}) });
                           }}
@@ -1043,8 +1053,7 @@ export default function Drawer({
                               const sessionId = topologyCache.current.ids[name];
                               const windows = sessionWindows[name] || [];
                               if (!sessionId) return;
-                              setPendingWindow({ sessionName: name, windowId: window.id });
-                              onSelectSession({ session: { id: sessionId, name }, windows, window,
+                              selectDrawerWindow({ session: { id: sessionId, name }, windows, window,
                                 ...(paneTargetId ? { paneId: paneTargetId } : {}),
                                 ...(panes.length ? { panes } : {}) });
                             }

@@ -64,6 +64,24 @@ function parseReceiptResponse(value: unknown): ConversationRestartReceipt | null
   return receipt;
 }
 
+export async function getConversationRestartAvailability(
+  run: AgentRunRef,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const query = new URLSearchParams({
+    agentId: run.agentId, paneId: run.paneId, runId: run.runId,
+    ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+  });
+  const response = record(await requestJson(
+    `/api/agents/conversation-restart-availability?${query}`,
+    { timeoutMs: 8_000, ...(signal ? { signal } : {}) },
+  ));
+  if (typeof response?.canRestart !== 'boolean') {
+    throw new Error('Conversation restart returned invalid availability');
+  }
+  return response.canRestart;
+}
+
 export async function restartConversation(
   run: AgentRunRef,
   signal?: AbortSignal,

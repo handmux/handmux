@@ -1,6 +1,7 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getConversationRestartAvailability,
   getConversationRestartRecovery,
   recoverConversationRestart,
   restartConversation,
@@ -11,6 +12,7 @@ import { useConversationRestart } from './useConversationRestart.js';
 
 vi.mock('../agentConversationRestartApi.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../agentConversationRestartApi.js')>()),
+  getConversationRestartAvailability: vi.fn(),
   getConversationRestartRecovery: vi.fn(),
   recoverConversationRestart: vi.fn(),
   restartConversation: vi.fn(),
@@ -28,12 +30,100 @@ const receipt = {
 };
 const readyReceipt = { ...receipt, phase: 'ready' as const, canResume: false };
 
+beforeEach(() => {
+  vi.mocked(getConversationRestartAvailability).mockResolvedValue(true);
+});
+
 afterEach(() => {
+  cleanup();
   vi.useRealTimers();
   vi.resetAllMocks();
 });
 
 describe('useConversationRestart', () => {
+  it('keeps durable recovery when this live carrier cannot restart', async () => {
+    vi.mocked(getConversationRestartAvailability).mockResolvedValue(false);
+    vi.mocked(getConversationRestartRecovery).mockResolvedValue(receipt);
+    const { result } = renderHook(() => useConversationRestart(run, true));
+    await waitFor(() => expect(result.current.receipt).toEqual(receipt));
+    expect(result.current.canRestart).toBe(false);
+    await act(async () => { await result.current.restart(); });
+    expect(restartConversation).not.toHaveBeenCalled();
+    expect(result.current.receipt).toEqual(receipt);
+  });
+
+  it('rejects late availability from an old run and never carries true across a new run', async () => {
+    let resolveOld!: (value: boolean) => void;
+    vi.mocked(getConversationRestartAvailability)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(false)
+      .mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(getConversationRestartRecovery).mockResolvedValue(null);
+    const { result, rerender } = renderHook(({ active }) => useConversationRestart(active, true), {
+      initialProps: { active: run },
+    });
+    rerender({ active: { ...run, runId: 'new-run' } });
+    await act(async () => { resolveOld(true); });
+    expect(result.current.canRestart).toBe(false);
+    rerender({ active: { ...run, runId: 'third-run' } });
+    expect(result.current.canRestart).toBe(false);
+    await act(async () => { await result.current.restart(); });
+    expect(restartConversation).not.toHaveBeenCalled();
+  });
+
+  it('cancels the availability request and retry when disabled or unmounted', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getConversationRestartAvailability).mockResolvedValue(false);
+    vi.mocked(getConversationRestartRecovery).mockResolvedValue(null);
+    const { result, rerender, unmount } = renderHook(({ enabled }) => useConversationRestart(run, enabled), {
+      initialProps: { enabled: true },
+    });
+    await act(async () => { await Promise.resolve(); });
+    const firstSignal = vi.mocked(getConversationRestartAvailability).mock.calls[0]![1]!;
+    rerender({ enabled: false });
+    expect(firstSignal.aborted).toBe(true);
+    expect(result.current.canRestart).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(getConversationRestartAvailability).toHaveBeenCalledTimes(1);
+    rerender({ enabled: true });
+    await act(async () => { await Promise.resolve(); });
+    const secondSignal = vi.mocked(getConversationRestartAvailability).mock.calls[1]![1]!;
+    unmount();
+    expect(secondSignal.aborted).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(getConversationRestartAvailability).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks temporarily unavailable carriers and clears a prior true synchronously on run change', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getConversationRestartAvailability).mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true).mockImplementationOnce(() => new Promise(() => {}));
+    vi.mocked(getConversationRestartRecovery).mockResolvedValue(null);
+    const { result, rerender } = renderHook(({ active }) => useConversationRestart(active, true), {
+      initialProps: { active: run },
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.canRestart).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.canRestart).toBe(true);
+    rerender({ active: { ...run, runId: 'replacement' } });
+    expect(result.current.canRestart).toBe(false);
+    await act(async () => { await result.current.restart(); });
+    expect(restartConversation).not.toHaveBeenCalled();
+  });
+
+  it('retries failed read-only availability without sending a restart', async () => {
+    vi.useFakeTimers();
+    vi.mocked(getConversationRestartAvailability).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(true);
+    vi.mocked(getConversationRestartRecovery).mockResolvedValue(null);
+    const { result } = renderHook(() => useConversationRestart(run, true));
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.canRestart).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.canRestart).toBe(true);
+    expect(restartConversation).not.toHaveBeenCalled();
+  });
+
   it('allows a different supported Agent through the same restart hook', async () => {
     const piRun: AgentRunRef = { ...run, agentId: 'pi', sessionId: 'session-1' };
     const piReceipt = { ...receipt, agentId: 'pi',

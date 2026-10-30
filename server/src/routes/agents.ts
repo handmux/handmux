@@ -203,6 +203,20 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
     return true;
   };
 
+  router.get('/agents/conversation-restart-availability', async (req, res, next) => {
+    try {
+      const ref = run(req.query);
+      if (!ref || !text(ref.sessionId, 1024)) {
+        return res.status(400).json({ error: 'invalid agent run' });
+      }
+      const lease = runtime.runs.resolve(ref);
+      if (!lease) return res.status(409).json({ error: 'stale agent run', code: 'stale_run' });
+      const canRestart = await runtime.conversationRestart?.available(lease) === true;
+      // A late read cannot authorize a replacement run. Recovery remains a separate pane-only query.
+      return res.json({ canRestart: canRestart && runtime.runs.resolve(ref) === lease });
+    } catch (error) { return next(error); }
+  });
+
   router.post('/agents/conversation-restart', async (req, res, next) => {
     try {
       if (!runtime.conversationRestart) {

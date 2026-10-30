@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  getConversationRestartAvailability,
   getConversationRestartRecovery,
   parseConversationRestartReceipt,
   recoverConversationRestart,
@@ -17,6 +18,7 @@ export type ConversationRestartRecoveryView = Omit<ConversationRestartReceipt, '
 };
 
 export interface ConversationRestartController {
+  canRestart: boolean;
   status: 'idle' | 'loading' | 'ready' | 'restarting' | 'recovering' | 'error' | 'unknown';
   receipt: ConversationRestartRecoveryView | null;
   error: string | null;
@@ -79,6 +81,38 @@ export function useConversationRestart(
   authRef.current = onAuthFail;
   enabledRef.current = enabled;
   paneInputRef.current = enabled ? activePaneId : null;
+
+  const availabilityKey = enabled && run?.sessionId && run.paneId === activePaneId
+    && run.agentId === expectedAgentId
+    ? `${run.agentId}\0${run.paneId}\0${run.runId}\0${run.sessionId}` : null;
+  const [availability, setAvailability] = useState<{ key: string; value: boolean } | null>(null);
+  const canRestart = availabilityKey !== null && availability?.key === availabilityKey
+    && availability.value === true;
+  const canRestartRef = useRef(canRestart);
+  canRestartRef.current = canRestart;
+
+  useEffect(() => {
+    setAvailability(null);
+    if (!availabilityKey || !run) return undefined;
+    const controller = new AbortController();
+    let retryTimer: number | undefined;
+    let failures = 0;
+    const lookup = async (): Promise<void> => {
+      try {
+        const value = await getConversationRestartAvailability(run, controller.signal);
+        if (controller.signal.aborted) return;
+        setAvailability({ key: availabilityKey, value });
+        if (!value) retryTimer = window.setTimeout(() => { void lookup(); }, backoffDelay(++failures, { jitter: 0 }));
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        if (cause instanceof UnauthorizedError) { authRef.current?.(); return; }
+        // Retry only the read. A failed preflight never starts an operation or clears a receipt.
+        retryTimer = window.setTimeout(() => { void lookup(); }, backoffDelay(++failures, { jitter: 0 }));
+      }
+    };
+    void lookup();
+    return () => { controller.abort(); window.clearTimeout(retryTimer); };
+  }, [availabilityKey, retryKey]);
 
   useEffect(() => {
     // Runtime revokes the old run while a confirmed restart is replacing the process. Keep that
@@ -197,7 +231,7 @@ export function useConversationRestart(
   const restart = useCallback(async (): Promise<void> => {
     const activeRun = runRef.current;
     const activePane = paneKey.current;
-    if (!enabledRef.current || !activeRun || activeRun.agentId !== expectedAgentIdRef.current
+    if (!canRestartRef.current || !enabledRef.current || !activeRun || activeRun.agentId !== expectedAgentIdRef.current
       || !activeRun.sessionId || !activePane || activeRun.paneId !== activePane
       || activePane !== paneInputRef.current || operationBusyRef.current) return;
     const requestGeneration = generation.current;
@@ -322,6 +356,7 @@ export function useConversationRestart(
   }, []);
 
   return {
+    canRestart,
     status: enabled && activePaneId && paneKey.current !== activePaneId ? 'loading' : status,
     receipt: enabled && activePaneId && paneKey.current === activePaneId ? receipt : null,
     error: enabled && activePaneId && paneKey.current === activePaneId ? error : null,

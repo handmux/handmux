@@ -687,14 +687,16 @@ function BottomDock({
     return () => vv.removeEventListener('resize', reconcile);
   }, []);
 
-  const anchorRef = useRef({ head: '', tail: '' }); // 起录时的光标两侧文本
+  const anchorRef = useRef<{ head: string; tail: string; owner: typeof accessOwner } | null>(null); // 起录时的光标两侧文本
   const caretRef = useRef<number | null>(null);                    // 程序化改 value 后要落的光标位置
   const suppressVoiceRef = useRef(false);           // 录音中点发送/填入 → 抑制后续 partial/定稿回写
 
   // 定稿:把整段识别文字插在起录锚点处。录音中已发送过(suppress)则丢弃这次定稿,不再回写。
   const commitVoice = (text: string): void => {
+    const anchor = anchorRef.current;
+    if (!anchor || anchor.owner !== accessOwner || !isAccessCurrent(accessOwner)) return;
     if (suppressVoiceRef.current) { suppressVoiceRef.current = false; return; }
-    const { head, tail } = anchorRef.current;
+    const { head, tail } = anchor;
     setValue(head + text + tail);
     caretRef.current = head.length + text.length;
   };
@@ -708,10 +710,12 @@ function BottomDock({
   useEffect(() => {
     if (voice.state !== 'recording' && voice.state !== 'finalizing') return;
     if (suppressVoiceRef.current) return;
-    const { head, tail } = anchorRef.current;
+    const anchor = anchorRef.current;
+    if (!anchor || !isAccessCurrent(anchor.owner)) return;
+    const { head, tail } = anchor;
     setValue(head + voice.partial + tail);
     caretRef.current = head.length + voice.partial.length;
-  }, [voice.partial, voice.state]);
+  }, [accessOwner, voice.partial, voice.state]);
 
   // 程序化更新 value 后,把光标落到 caretRef、并把高度撑开。
   useLayoutEffect(() => {
@@ -739,7 +743,8 @@ function BottomDock({
     if (!isAccessCurrent(accessOwner)) return;
     const el = ref.current;
     const sel = el ? el.selectionStart : value.length;
-    anchorRef.current = { head: value.slice(0, sel), tail: value.slice(sel) };
+    anchorRef.current = { head: value.slice(0, sel), tail: value.slice(sel), owner: accessOwner };
+    suppressVoiceRef.current = false;
     voice.start();
   };
 

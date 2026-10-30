@@ -33,7 +33,7 @@ describe('Agent Conversation controls UI', () => {
     const command = vi.fn(async () => {});
     render(<AgentConversationContextControl sessionId="session-1" controller={controller({
       command, snapshot: { context: { activity: 'idle' }, commands: ['compact', 'clear'] },
-    })} restartEnabled restartController={{ status: 'ready', receipt: null, error: null,
+    })} restartEnabled restartController={{ status: 'ready', canRestart: true, receipt: null, error: null,
       restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() }} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
     const buttons = screen.getByRole('button', { name: '重启会话' }).closest('.cc-context-restart-row')!.querySelectorAll('button');
@@ -113,7 +113,7 @@ describe('Agent Conversation controls UI', () => {
   it('renders the same session action for a Restart-only Agent without Context binding', () => {
     render(<AgentConversationActionControls controller={controller({ snapshot: null })}
       sessionId="session-1" showPermission={false} showContext={false}
-      restartEnabled restartController={{ status: 'ready', receipt: null, error: null,
+      restartEnabled restartController={{ status: 'ready', canRestart: true, receipt: null, error: null,
         restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() }} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
     expect(screen.getByRole('button', { name: '重启会话' })).toBeTruthy();
@@ -142,7 +142,7 @@ describe('Agent Conversation controls UI', () => {
 
   it('shows restart under Session ID as a right-aligned Operation and confirms above the context popover', () => {
     const restart = vi.fn(async () => {});
-    const restartController = { status: 'unknown', receipt: null, restart, recover: vi.fn(), retry: vi.fn() };
+    const restartController = { status: 'unknown', canRestart: true, receipt: null, restart, recover: vi.fn(), retry: vi.fn() };
     render(createElement(AgentConversationContextControl, {
       controller: controller({ snapshot: { context: { activity: 'unknown' } } }),
       sessionId: 'session-1', restartController, restartEnabled: true,
@@ -171,6 +171,36 @@ describe('Agent Conversation controls UI', () => {
     expect(dialog).toBeTruthy();
   });
 
+  it('closes an old restart confirmation when the current run loses availability', () => {
+    const props = {
+      controller: controller({ snapshot: { context: { activity: 'idle' } } }),
+      sessionId: 'session-1', restartEnabled: true,
+      restartController: { status: 'ready', canRestart: true, receipt: null, error: null,
+        restart: vi.fn(), recover: vi.fn(), retry: vi.fn() },
+    };
+    const { rerender } = render(createElement(AgentConversationContextControl, props as never));
+    fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
+    fireEvent.click(screen.getByRole('button', { name: '重启会话' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    rerender(createElement(AgentConversationContextControl, { ...props,
+      restartController: { ...props.restartController, canRestart: false } } as never));
+    rerender(createElement(AgentConversationContextControl, props as never));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it.each([false, undefined])('hides unsupported or unknown restart availability (%s) without hiding other controls', (canRestart) => {
+    render(createElement(AgentConversationContextControl, {
+      controller: controller({ snapshot: { context: { activity: 'idle' }, commands: ['compact'] } }),
+      sessionId: 'session-1', restartEnabled: true,
+      restartController: { status: 'ready', canRestart, receipt: null, error: null,
+        restart: vi.fn(), recover: vi.fn(), retry: vi.fn() },
+    } as never));
+    fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
+    expect(screen.queryByRole('button', { name: '重启会话' })).toBeNull();
+    expect(screen.getByRole('button', { name: '压缩会话' })).toBeTruthy();
+    expect(screen.getByText('会话 ID')).toBeTruthy();
+  });
+
   it('does not show the restart action when the Codex restart capability is absent', () => {
     render(<AgentConversationContextControl controller={controller({
       snapshot: { context: { activity: 'idle' } },
@@ -183,7 +213,7 @@ describe('Agent Conversation controls UI', () => {
     render(createElement(AgentConversationContextControl, {
       controller: controller({ snapshot: { context: { activity: 'idle' } } }),
       sessionId: 'session-1', restartEnabled: true,
-      restartController: { status: 'error', receipt: null,
+      restartController: { status: 'error', canRestart: true, receipt: null,
         error: 'The managed Codex process could not be verified',
         restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() },
     } as never));

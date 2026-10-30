@@ -72,6 +72,8 @@ export class ConversationRestartError extends Error {
 export interface AgentConversationRestartControllerV1 {
   apiVersion: 1;
   validRecovery(value: ConversationRestartRecovery): boolean;
+  // Read-only eligibility for this run. Missing or unknown support must fail closed.
+  available?(run: AgentRunLease): Promise<boolean>;
   restart(run: AgentRunLease, signal: AbortSignal): Promise<ConversationRestartReceipt>;
   recovery(paneId: string): Promise<ConversationRestartReceipt | null>;
   recover(paneId: string, operationId: string, signal: AbortSignal): Promise<ConversationRestartReceipt>;
@@ -105,6 +107,15 @@ export class AgentConversationRestartService {
     }
     this.#controllers = available;
     this.#timeoutMs = timeoutMs;
+  }
+
+  async available(run: AgentRunLease): Promise<boolean> {
+    const controller = this.#controllers.get(run.ref.agentId);
+    if (!run.ref.sessionId || run.signal.aborted || !controller?.available) return false;
+    try {
+      const available = await controller.available(run);
+      return !run.signal.aborted && available === true;
+    } catch { return false; }
   }
 
   restart(run: AgentRunLease): Promise<ConversationRestartReceipt> {

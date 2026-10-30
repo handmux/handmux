@@ -974,3 +974,25 @@ describe('project persistent Agent rows',()=>{
   await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent — · 终端 —');
  });
 });
+
+
+describe('Session menu and pending navigation ownership',()=>{
+ it('consumes Back at its own menu layer and then leaves the parent Drawer open',async()=>{
+  const parent=vi.fn();await render({onParentClose:parent},ParentHistoryDrawer);await waitForSessions();
+  await act(async()=>container.querySelector('.session-section-menu').click());
+  expect(document.querySelector('.settings-backdrop')).toBeTruthy();
+  await act(async()=>{history.back();await new Promise(resolve=>setTimeout(resolve,30))});
+  expect(document.querySelector('.settings-backdrop')).toBeNull();expect(parent).not.toHaveBeenCalled();
+ });
+ it('keeps only the committed window current while another request is pending',async()=>{
+  getSessionTopology.mockResolvedValue([{session:{id:'$1',name:'main'},windows:[
+   {id:'@1',name:'one',panes:1,active:true},{id:'@2',name:'two',panes:1}]}]);
+  let finish;const pending=new Promise(resolve=>{finish=resolve});
+  await render({bound:['main'],currentSessionName:'main',currentWindowId:'@1',onSelectSession:()=>pending});
+  const rows=container.querySelectorAll('.session-window-row');expect(rows).toHaveLength(2);
+  await act(async()=>rows[1].click());
+  expect(container.querySelectorAll('.session-window-row[aria-current="page"]')).toHaveLength(1);
+  expect(rows[1].getAttribute('aria-busy')).toBe('true');
+  await act(async()=>{finish(false);await pending});expect(rows[1].hasAttribute('aria-busy')).toBe(false);
+ });
+});

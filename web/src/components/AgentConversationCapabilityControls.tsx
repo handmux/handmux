@@ -615,6 +615,7 @@ export function AgentConversationContextControl({
   restartController?: ConversationRestartController;
   restartEnabled?: boolean;
 }) {
+  const canRestart = restartEnabled && restartController?.canRestart === true;
   const commands = controller.snapshot?.slotErrors?.commands ? [] : controller.snapshot?.commands ?? [];
   const context = controller.snapshot?.context ?? (restartEnabled || commands.length ? {
     activity: 'unknown' as const,
@@ -633,6 +634,7 @@ export function AgentConversationContextControl({
   const [worktree, setWorktree] = useState<string | null>(null);
   useBackButton(open, () => setOpen(false));
   useBackButton(confirmRestart, () => setConfirmRestart(false));
+  useEffect(() => { if (!canRestart) setConfirmRestart(false); }, [canRestart]);
   useBackButton(confirmClear, () => setConfirmClear(false));
   useEffect(() => {
     if (!commandToast) return undefined;
@@ -711,10 +713,10 @@ export function AgentConversationContextControl({
               : context.access === 'workspace-write' ? 'Workspace' : 'Full'}`)}</strong></div>}
           <ContextCopyRow label={t('chat.status.sessionId')} value={sessionId}
             copied={copied === 'session'} onCopy={() => copy(sessionId, 'session')} />
-          {((restartEnabled && restartController) || commands.length > 0) && (
+          {((canRestart && restartController) || commands.length > 0) && (
             <div className="cc-context-restart-row">
               <span>{t('chat.restart.operations')}</span>
-              {restartEnabled && restartController && <button type="button"
+              {canRestart && restartController && <button type="button"
                 disabled={actionBusy}
                 aria-busy={['restarting', 'recovering', 'waiting'].includes(restartController.status)}
                 onClick={() => setConfirmRestart(true)}>
@@ -751,7 +753,7 @@ export function AgentConversationContextControl({
     </OverlayPortal>}
     {commandToast && <OverlayPortal><div className="doc-toast" role="alert"
       onClick={() => setCommandToast(null)}>{commandToast}</div></OverlayPortal>}
-    {confirmRestart && restartController && (
+    {confirmRestart && canRestart && restartController && (
       <OverlayPortal>
         <div className="settings-confirm-backdrop cc-context-restart-confirm-backdrop"
           data-conversation-overlay onClick={() => setConfirmRestart(false)}>

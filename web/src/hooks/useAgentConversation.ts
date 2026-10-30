@@ -312,22 +312,26 @@ export function useAgentConversation(
   refreshRun?: RefreshAgentRun,
   identity?: AgentConversationIdentity | null,
   pageActive = true,
-  access?: { key: string; allowed: boolean },
+  access?: { key: string; allowed: boolean; displayKey?: string },
 ): AgentConversationController {
+  // Display continuity never substitutes for the exact write/submission owner.
+  const displayAccessKey = access?.displayKey ?? access?.key;
   const activeIdentity = identity ?? (run?.sessionId ? {
     agentId: run.agentId, paneId: run.paneId, sessionId: run.sessionId,
   } : null);
-  const accessRef = useRef({ access, run });
-  accessRef.current = { access, run };
+  const accessOwner = useMemo(() => ({}), [access?.key,access?.allowed,
+    run?.agentId,run?.paneId,run?.runId,run?.sessionId]);
+  const accessRef = useRef({ access, run, owner:accessOwner });
+  accessRef.current = { access, run, owner:accessOwner };
   const assertAccess = useCallback((): void => {
     const live = accessRef.current;
     if (!access && !live.access) return;
-    if (live.access?.key !== access?.key || !live.access?.allowed || !run || !live.run
+    if (live.owner !== accessOwner || live.access?.key !== access?.key || !live.access?.allowed || !run || !live.run
       || live.run.agentId !== run.agentId || live.run.runId !== run.runId
       || live.run.paneId !== run.paneId || live.run.sessionId !== run.sessionId) {
       throw new Error('Agent is reconnecting; try again shortly');
     }
-  }, [access?.key, access?.allowed, run]);
+  }, [access?.key, access?.allowed, run,accessOwner]);
   const connectionAccessKeyRef = useRef<string | undefined>(undefined);
   const activeOperationKey = activeIdentity
     ? sessionOperationKey(activeIdentity.agentId, activeIdentity.sessionId) : null;
@@ -472,8 +476,8 @@ export function useAgentConversation(
       ? `${run.agentId}\0${run.paneId}\0${run.runId}\0${run.sessionId}` : null;
     const identityKey = activeIdentityKey;
     const sameIdentity = identityKey !== null && connectionIdentityKeyRef.current === identityKey
-      && connectionAccessKeyRef.current === access?.key;
-    connectionAccessKeyRef.current = access?.key;
+      && connectionAccessKeyRef.current === displayAccessKey;
+    connectionAccessKeyRef.current = displayAccessKey;
     const foregroundReconnect = runKey !== null && connectionRunKeyRef.current === runKey
       && foregroundEpochRef.current !== foregroundEpoch;
     const runTransition = connectionRunKeyRef.current !== runKey;
@@ -777,14 +781,14 @@ export function useAgentConversation(
       projectionFrameRef.current = null;
       pendingDeltas.length = 0;
     };
-  }, [activeIdentityKey, access?.key,
+  }, [activeIdentityKey, displayAccessKey,
     foregroundEpoch, recoverRun, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
 
   // React renders the new pane before the passive connection effect clears the previous pane's state.
   // Scope every render-time value to the identity that produced it so the new surface can never receive
   // one frame of the old conversation or its capabilities.
   const stateMatchesIdentity = connectionIdentityKeyRef.current === activeIdentityKey
-    && connectionAccessKeyRef.current === access?.key;
+    && connectionAccessKeyRef.current === displayAccessKey;
   const activeDescriptor = stateMatchesIdentity && access?.allowed !== false ? descriptor : null;
 
   const send = useCallback(async (

@@ -35,6 +35,20 @@ describe('shared conversation restart routing', () => {
     recover: vi.fn(async () => receipt(agentId)),
   });
 
+  it('reads per-run availability without dispatching restart or recovery', async () => {
+    const pi = { ...controller('pi'), available: vi.fn(async () => true) };
+    const service = new AgentConversationRestartService({ pi });
+    const run = lease({ ref: { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' } });
+    await expect(service.available(run.value)).resolves.toBe(true);
+    await expect(service.available(lease().value)).resolves.toBe(false);
+    await expect(new AgentConversationRestartService({ pi: controller('pi') }).available(run.value)).resolves.toBe(false);
+    expect(pi.restart).not.toHaveBeenCalled();
+    expect(pi.recovery).not.toHaveBeenCalled();
+    expect(pi.recover).not.toHaveBeenCalled();
+    pi.available.mockRejectedValueOnce(new Error('private provider error'));
+    await expect(service.available(run.value)).resolves.toBe(false);
+  });
+
   it('routes a supported non-Codex run and its shell-gap recovery by receipt identity', async () => {
     const pi = controller('pi');
     const codex = controller('codex');
@@ -291,6 +305,31 @@ function makeHarness(options: {
 }
 
 describe('Codex conversation restart', () => {
+  it('offers existing managed wrappers but declines fixed project runners without side effects', async () => {
+    const supported = makeHarness();
+    await expect(supported.service.available(supported.run.value)).resolves.toBe(true);
+    const project = makeHarness({ processGroup: [tui(), wrapper({
+      commandLine: 'node /handmux/dist/agents/codexProjectRunner.js cm9sZQ==',
+    }), appServer()] });
+    await expect(project.service.available(project.run.value)).resolves.toBe(false);
+    for (const h of [supported, project]) {
+      expect(h.terminate).not.toHaveBeenCalled();
+      expect(h.runPaneCommand).not.toHaveBeenCalled();
+      expect(h.pauseSessionDelivery).not.toHaveBeenCalled();
+      expect(fs.existsSync(h.receiptFile)).toBe(false);
+    }
+  });
+
+  it('does not publish availability after its lease was revoked during inspection', async () => {
+    const h = makeHarness();
+    h.inspectForegroundGroupFresh.mockImplementationOnce(async () => {
+      h.revokeRun();
+      return h.group();
+    });
+    await expect(h.service.available(h.run.value)).resolves.toBe(false);
+    expect(h.terminate).not.toHaveBeenCalled();
+  });
+
   it.each(['shell-gap', 'ready-gap'])('waits for an unknown relay thread during %s instead of declaring another session', async (gap) => {
     const h = makeHarness();
     let uncertain = false;

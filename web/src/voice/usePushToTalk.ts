@@ -117,7 +117,7 @@ export function usePushToTalk({
   const errorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopRef = useRef<(() => Promise<void>) | null>(null);
   const onTextRef = useRef(onText);
-  onTextRef.current = onText; // always call the latest onText
+  const generationRef = useRef(0); // invalidate callbacks and async continuations when resources close
 
   const clearError = useCallback((): void => {
     if (errorTimer.current !== null) clearTimeout(errorTimer.current);
@@ -134,6 +134,7 @@ export function usePushToTalk({
   }, []);
 
   const cleanup = useCallback((): void => {
+    generationRef.current += 1;
     if (capTimer.current !== null) clearTimeout(capTimer.current);
     if (finalizeTimer.current !== null) clearTimeout(finalizeTimer.current);
     capTimer.current = null;
@@ -184,6 +185,8 @@ export function usePushToTalk({
 
   const stop = useCallback(async (): Promise<void> => {
     if (stateRef.current !== 'recording') return;
+    const generation = generationRef.current;
+    const isCurrent = () => generationRef.current === generation;
     setPhase('finalizing');
     if (capTimer.current !== null) clearTimeout(capTimer.current);
     capTimer.current = null;
@@ -191,11 +194,13 @@ export function usePushToTalk({
       const recorder = recRef.current;
       recRef.current = null;
       const tail = recorder ? await recorder.stop() : null;
+      if (!isCurrent()) return;
       if (activeModeRef.current === 'sentence') {
         if (tail) sentenceAudioRef.current.push(tail);
         const audio = mergeAudio(sentenceAudioRef.current);
         if (audio.byteLength === 0) throw new Error('audio is empty');
         const text = await recognizeSentence(audio, activeFillerFilterRef.current);
+        if (!isCurrent()) return;
         if (text.trim() === '') throw new SpeechNotRecognizedError();
         onTextRef.current?.(text);
         setPartial('');
@@ -213,6 +218,7 @@ export function usePushToTalk({
       }
       else finish();
     } catch (cause) {
+      if (!isCurrent()) return;
       showError(voiceErrorText(cause));
       setPhase('error'); cleanup();
     }
@@ -223,6 +229,9 @@ export function usePushToTalk({
     // Start only from a settled state. 'error' is settled (and recoverable) — gating on 'idle' alone
     // would strand the mic forever after any failure (denied permission, sign error, ws drop).
     if (stateRef.current !== 'idle' && stateRef.current !== 'error') return;
+    const generation = ++generationRef.current;
+    const isCurrent = () => generationRef.current === generation;
+    onTextRef.current = onText; // the recording retains the callback (and editing owner) from its start
     setPhase('requesting'); setPartial(''); partialRef.current = ''; clearError();
     setLevel(0); activeModeRef.current = mode;
     activeFillerFilterRef.current = readFillerFilter();
@@ -235,23 +244,26 @@ export function usePushToTalk({
       recRef.current = rec;
       const recorderStarted = rec.start(
         mode === 'sentence'
-          ? (base64) => { sentenceAudioRef.current.push(base64); }
-          : sendAudio,
-        setLevel,
+          ? (base64) => { if (isCurrent()) sentenceAudioRef.current.push(base64); }
+          : (base64) => { if (isCurrent()) sendAudio(base64); },
+        (level) => { if (isCurrent()) setLevel(level); },
       );
       if (mode === 'sentence') {
         await recorderStarted;
+        if (!isCurrent()) { void rec.stop().catch(() => {}); return; }
         setPhase('recording');
         capTimer.current = setTimeout(() => { stopRef.current?.(); }, MAX_MS);
         return;
       }
       const [session] = await Promise.all([createSession(activeFillerFilterRef.current), recorderStarted]);
+      if (!isCurrent()) { void rec.stop().catch(() => {}); return; }
       const driver = createAsrDriver(session);
       driverRef.current = driver;
       const ws = new WebSocketCtor(session.url);
       wsRef.current = ws;
-      ws.onopen = flush;
+      ws.onopen = () => { if (isCurrent()) flush(); };
       ws.onmessage = (event) => {
+        if (!isCurrent()) return;
         const message = parseSocketData(event.data);
         const result = driver.consume(message);
         partialRef.current = result.text;
@@ -262,20 +274,21 @@ export function usePushToTalk({
         }
         else if (result.final) finish();
       };
-      ws.onerror = () => { showError(t('mic.error.network')); setPhase('error'); cleanup(); };
+      ws.onerror = () => { if (!isCurrent()) return; showError(t('mic.error.network')); setPhase('error'); cleanup(); };
       // An unexpected close mid-session must not strand us in recording/finalizing — salvage + reset.
       // (Our own cleanup() also closes the ws, but finish() is idempotent once idle, so that's a no-op.)
       ws.onclose = () => {
-        if (stateRef.current === 'recording' || stateRef.current === 'finalizing') finish();
+        if (isCurrent() && (stateRef.current === 'recording' || stateRef.current === 'finalizing')) finish();
       };
       setPhase('recording');
       flush();
       capTimer.current = setTimeout(() => { stopRef.current?.(); }, MAX_MS);
     } catch (cause) {
+      if (!isCurrent()) return;
       showError(voiceErrorText(cause));
       setPhase('error'); cleanup();
     }
-  }, [mode, createSession, WebSocketCtor, makeRecorder, sendAudio, cleanup, setPhase, finish, flush,
+  }, [onText, mode, createSession, WebSocketCtor, makeRecorder, sendAudio, cleanup, setPhase, finish, flush,
     clearError, showError, readFillerFilter]);
 
   useEffect(() => () => {

@@ -19,6 +19,21 @@ const run: AgentRunRef = { agentId: 'codex', paneId: '%8', runId: 'run-8', sessi
 afterEach(() => vi.clearAllMocks());
 
 describe('conversation restart API', () => {
+  it('reads a strict boolean availability for the exact current run', async () => {
+    const api = await import('./agentConversationRestartApi.js');
+    vi.mocked(requestJson).mockResolvedValue({ canRestart: false });
+    await expect(api.getConversationRestartAvailability(run)).resolves.toBe(false);
+    expect(requestJson).toHaveBeenCalledWith(
+      expect.stringContaining('/api/agents/conversation-restart-availability?'),
+      expect.objectContaining({ timeoutMs: 8_000 }),
+    );
+    const url = vi.mocked(requestJson).mock.calls[0]![0];
+    const query = new URL(url, 'http://test').searchParams;
+    expect(Object.fromEntries(query)).toEqual(run);
+    vi.mocked(requestJson).mockResolvedValue({ canRestart: 'true' });
+    await expect(api.getConversationRestartAvailability(run)).rejects.toThrow();
+  });
+
   it('posts the confirmed run and parses the server receipt', async () => {
     const api = await import('./agentConversationRestartApi.js').catch(() => null);
     expect(api).not.toBeNull();

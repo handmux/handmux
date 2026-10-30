@@ -12,7 +12,7 @@ describe('built-in browser App composition', () => {
     expect(source).toContain("import PaneSurfaceHost from './components/PaneSurfaceHost.jsx'");
     expect(source).toContain('const paneSurfaceOwnerKey =');
     expect(source).toContain('<PaneSurfaceHost');
-    expect(source).toContain('primary={current.paneId && (');
+    expect(source).toContain('primary={displayWorkspace.paneId && (');
     expect(source).toContain('controls={chatLens ? (');
     expect(source).toContain('key={`conversation-view\\0');
     expect(surfaceHost).toContain('key={`controls\\0${controlsKey}`}');
@@ -22,7 +22,9 @@ describe('built-in browser App composition', () => {
     const controlsKeyBlock = source.match(
       /const paneSurfaceControlsKey =([\s\S]*?)const completedEntryRequest =/,
     )?.[1] ?? '';
-    const chatControlsKey = controlsKeyBlock.split(': `${currentPaneId ??')[0];
+    const chatControlsKey = controlsKeyBlock.match(/\bchatLens\s*\?\s*([^:]+)\s*:/)?.[1] ?? '';
+    expect(chatControlsKey.trim()).toBe("'conversation-controls'");
+    expect(controlsKeyBlock).toContain('projectTerminalSurfaceKey ??');
     expect(controlsKeyBlock).toContain('chatLens');
     expect(controlsKeyBlock).toContain('conversation-controls');
     expect(chatControlsKey).not.toContain('controlsRevision');
@@ -30,7 +32,7 @@ describe('built-in browser App composition', () => {
   });
 
   it('keeps the selected chat lens mounted through transient capability failures', () => {
-    expect(source).toMatch(/const chatLens = lens === 'chat'\s*&& \(projectAgentConnecting \|\| conversationEnabled \|\| recoveryLookupUncertain/);
+    expect(source).toMatch(/const chatLens = lens === 'chat'\s*&& \(projectAgent\.selection \? projectChatAllowed\s*: \(currentPaneIdentityPending \|\| conversationEnabled \|\| recoveryLookupUncertain/);
     expect(source).not.toMatch(/const chatLens\s*=\s*chatLensAvailable\s*&&/);
     expect(source).toContain('currentAgentDescriptor?.capabilities.conversation === true');
     expect(source).toContain('normalizedConversationIdentity');
@@ -52,7 +54,7 @@ describe('built-in browser App composition', () => {
     expect(source).not.toContain('codexChatReady');
     expect(source).not.toContain('codexChatLoading');
     expect(source).not.toContain('onInteractiveSlash');
-    expect(source).toContain('lensSelection.paneId === currentPaneId');
+    expect(source).toContain('lensSelection.paneId === displayPaneId');
     expect(source).not.toContain('useLayoutEffect');
   });
 
@@ -72,7 +74,7 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('conversationAgents={conversationAgents}');
     expect(source).toContain('onConversationAgentEnabled={toggleAgentConversation}');
     expect(source).not.toMatch(/claudeChatLensEnabled|codexChatLensEnabled/);
-    expect(source).toContain("if (!enabled && agentId === chatAgent && current?.paneId)");
+    expect(source).toMatch(/if \(!enabled && agentId === chatAgent && current\?\.paneId\s*&& !projectStartupAvailable\)/);
   });
 
   it('loads, persists, and passes one conversation font size through Settings to the message view', () => {

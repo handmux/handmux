@@ -571,6 +571,16 @@ export function createCodexConversationRestartController({
         finalizeReady(receipt);
       }
     },
+    async available(run): Promise<boolean> {
+      if (run.ref.agentId !== 'codex' || !isSessionUuid(run.ref.sessionId)
+        || !stableRun(run, resolveRun)) return false;
+      try {
+        // Keep carrier recognition at the same provider boundary as the destructive operation.
+        // Project fixed runners have no return shell and are intentionally not accepted here.
+        recordInput(run, await inspectEvidence(run));
+        return stableRun(run, resolveRun);
+      } catch { return false; }
+    },
     async restart(run, signal): Promise<ConversationRestartReceipt> {
       if (run.ref.agentId !== 'codex') throw new ConversationRestartError(
         'Conversation restart is not supported for this Agent', 'unsupported',

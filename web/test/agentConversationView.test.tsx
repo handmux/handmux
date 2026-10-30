@@ -3935,6 +3935,8 @@ describe('generic Agent Conversation UI', () => {
       micAvailable: true, voiceMode: 'sentence' as const, conversation,
     };
     const view = render(<AgentConversationComposer {...props} />);
+    const mic = screen.getByRole('button', { name: '语音输入' });
+    fireEvent.pointerDown(mic); fireEvent.pointerUp(mic);
     voice.state = 'recording';
     voice.partial = '识别中';
     view.rerender(<AgentConversationComposer {...props} />);

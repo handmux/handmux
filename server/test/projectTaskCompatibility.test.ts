@@ -114,7 +114,7 @@ describe('known worktree Project database compatibility', () => {
     } finally { await runtime.close(); }
   });
 
-  it('opens existing schema 8 and preserves worktree data across master writes and reopen', async () => {
+  it('opens existing schema 8, preserves launch configuration during ordinary writes and removes it on archive', async () => {
     const home = tmpHome('hm-project-existing-v8-');
     const root = path.join(home, 'repo');
     const directory = path.join(home, '.handmux');
@@ -130,9 +130,13 @@ describe('known worktree Project database compatibility', () => {
       ('terminal-closed', 'project', 'request-closed', '{"windowId":"@745","paneId":"%1194","state":"closed"}', 'then');
     `);
     const before = data(old);
+    const role = before.project_agent_roles?.[0];
+    const binding = before.project_agent_launches?.[0];
     old.close();
 
     let afterWrites: Record<string, unknown[]> = {};
+    const newRoot = path.join(home, 'new-repo');
+    let createdId = '';
     const runtime = await createProjectTaskRuntime({ home });
     try {
       expect(runtime.status()).toEqual({ status: 'ready', schemaVersion: 8 });
@@ -141,16 +145,20 @@ describe('known worktree Project database compatibility', () => {
       expect(await store.getProject('project')).toMatchObject({ name: 'Existing project' });
       await store.updateProject('project', { name: 'Renamed on master', expectedVersion: 1 });
       await store.setTaskStatus('task', { status: 'completed', expectedVersion: 1 });
+      const db = runtime.requireDatabase();
+      expect(db.prepare('SELECT description FROM projects WHERE id = ?').get('project'))
+        .toEqual({ description: 'Worktree project description' });
+      expect(db.prepare('SELECT * FROM project_agent_roles WHERE id = ?').get('role')).toEqual(role);
+      expect(db.prepare('SELECT * FROM project_agent_launches WHERE role_id = ?').get('role')).toEqual(binding);
       await store.archiveProject('project', { expectedVersion: 2 });
-      const newRoot = path.join(home, 'new-repo');
       await fsp.mkdir(newRoot);
       const created = await store.createProject({ name: 'Created on master', rootPath: newRoot });
-      const db = runtime.requireDatabase();
+      createdId = created.id;
       expect(db.prepare('SELECT description FROM projects WHERE id = ?').get('project'))
         .toEqual({ description: 'Worktree project description' });
       expect(db.prepare('SELECT description FROM projects WHERE id = ?').get(created.id)).toEqual({ description: '' });
       afterWrites = data(db);
-      for (const table of ['auth_devices', 'auth_sessions', 'auth_meta', 'project_agent_roles', 'project_agent_launches', 'project_terminals']) {
+      for (const table of ['auth_devices', 'auth_sessions', 'auth_meta', 'project_terminals']) {
         expect(afterWrites[table]).toEqual(before[table]);
       }
       expect(db.prepare("SELECT * FROM projects WHERE id = 'project'").get()).toEqual({
@@ -161,6 +169,14 @@ describe('known worktree Project database compatibility', () => {
       expect(db.prepare("SELECT * FROM tasks WHERE id = 'task'").get()).toEqual({
         ...(before.tasks?.[0] as object), status: 'completed', version: 2, updated_at: expect.any(String),
       });
+      expect(db.prepare('SELECT * FROM project_agent_roles WHERE project_id = ?').all('project')).toEqual([]);
+      expect(db.prepare('SELECT * FROM project_agent_launches WHERE role_id = ?').get('role')).toBeUndefined();
+      expect(await store.getProject('project')).toMatchObject({
+        name: 'Renamed on master', rootPath: root, version: 3, archivedAt: expect.any(String),
+      });
+      expect(await store.getTask('task')).toMatchObject({ status: 'completed', version: 2 });
+      expect((await fsp.stat(root)).isDirectory()).toBe(true);
+      expect(await store.getProject(created.id)).toMatchObject({ rootPath: await fsp.realpath(newRoot), archivedAt: null });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       expect(pragmaValue(db, 'user_version')).toBe(8);
     } finally { await runtime.close(); }
@@ -171,6 +187,21 @@ describe('known worktree Project database compatibility', () => {
       expect(await reopened.requireStore().getTask('task')).toMatchObject({ status: 'completed', version: 2 });
       expect(data(reopened.requireDatabase())).toEqual(afterWrites);
       expect(reopened.requireDatabase().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      const db = reopened.requireDatabase();
+      expect(db.prepare('SELECT * FROM project_agent_roles WHERE project_id = ?').all('project')).toEqual([]);
+      expect(db.prepare('SELECT * FROM project_agent_launches WHERE role_id = ?').get('role')).toBeUndefined();
+      expect(db.prepare('SELECT description FROM projects WHERE id = ?').get('project'))
+        .toEqual({ description: 'Worktree project description' });
+      expect(await reopened.requireStore().getProject('project')).toMatchObject({
+        name: 'Renamed on master', rootPath: root, version: 3, archivedAt: expect.any(String),
+      });
+      expect(await reopened.requireStore().getProject(createdId)).toMatchObject({
+        name: 'Created on master', rootPath: await fsp.realpath(newRoot), archivedAt: null,
+      });
+      expect((await fsp.stat(root)).isDirectory()).toBe(true);
+      expect((await fsp.stat(newRoot)).isDirectory()).toBe(true);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(pragmaValue(db, 'user_version')).toBe(8);
       const backupDir = path.join(directory, 'backups', 'project-task');
       expect((await fsp.readdir(backupDir)).filter((file) => file.startsWith('pre-v'))).toEqual([]);
     } finally { await reopened.close(); }

@@ -81,28 +81,33 @@ it('does not turn capability absence into an available default launch',async()=>
 });
 it('uses a fresh Runtime runId after restart only for the same owned process',async()=>{
  const f=await fixture();try{
-  let runId='first';let pid=100;
-  const currentRun=()=>({ref:{agentId:'codex',paneId:'%1',runId,sessionId:'native-session'},signal:new AbortController().signal,process:{pid,startedAt:200,tty:'tty1'}});
+  let currentLease={ref:{agentId:'codex',paneId:'%1',runId:'first',sessionId:'native-session'},signal:new AbortController().signal,process:{pid:100,startedAt:200,tty:'tty1'}};
+  const currentRun=()=>currentLease;
   const deps={...f.deps,currentRun};const service=createProjectAgentLaunchService(deps);
-  await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'a'});runId='second';
+  await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'a'});
+  currentLease={...currentLease,ref:{...currentLease.ref,runId:'second'},signal:new AbortController().signal};
   expect((await createProjectAgentLaunchService(deps).read(f.project.id,f.role.id)).run?.runId).toBe('second');
-  pid=101;expect(await service.read(f.project.id,f.role.id)).toMatchObject({status:'interrupted',canStart:false,error:'identity-mismatch'});
+  currentLease={...currentLease,process:{...currentLease.process,pid:101},signal:new AbortController().signal};
+  expect(await service.read(f.project.id,f.role.id)).toMatchObject({status:'interrupted',canStart:false,error:'identity-mismatch'});
  }finally{await f.runtime.close()}
 });
 it('does not freeze a startup probe lease before the real native session is associated',async()=>{
  const f=await fixture();try{
-  let ref:{agentId:string;paneId:string;runId:string;sessionId?:string}={agentId:'codex',paneId:'%1',runId:'probe'};let pid=100;
-  const service=createProjectAgentLaunchService({...f.deps,currentRun:()=>({ref,signal:new AbortController().signal,process:{pid,startedAt:200,tty:'tty1'}})});
+  let ref:{agentId:string;paneId:string;runId:string;sessionId?:string}={agentId:'codex',paneId:'%1',runId:'probe'};
+  let currentLease={ref,signal:new AbortController().signal,process:{pid:100,startedAt:200,tty:'tty1'}};
+  const service=createProjectAgentLaunchService({...f.deps,currentRun:()=>currentLease});
   const readIntent=()=>JSON.parse(f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches WHERE role_id = ?').get(f.role.id)!.record_json as string);
   expect(await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'a'})).toMatchObject({status:'starting',canStart:false});
   await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'b'});
   expect(readIntent().process).toBeUndefined();
-  pid=101;ref={...ref,runId:'native',sessionId:'native-session'};
+  ref={...ref,runId:'native',sessionId:'native-session'};
+  currentLease={ref,signal:new AbortController().signal,process:{...currentLease.process,pid:101}};
   expect(await service.read(f.project.id,f.role.id)).toMatchObject({status:'running',run:ref});
   expect(readIntent().process).toBeUndefined(); // GET remains read-only.
   expect(await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'c'})).toMatchObject({status:'running',run:ref});
   expect(readIntent().process.pid).toBe(101);expect(f.carrier.create).toHaveBeenCalledTimes(1);
-  pid=102;ref={...ref,runId:'replacement'};
+  ref={...ref,runId:'replacement'};
+  currentLease={ref,signal:new AbortController().signal,process:{...currentLease.process,pid:102}};
   expect(await service.read(f.project.id,f.role.id)).toMatchObject({status:'interrupted',error:'identity-mismatch',canStart:false});
  }finally{await f.runtime.close()}
 });
