@@ -9,6 +9,7 @@ interface ProjectAgentStartupGuideProps {
   runtime: ProjectAgentRuntimeState | null;
   loading: boolean;
   starting: boolean;
+  launchStartedAt?: number | null;
   connecting?: boolean;
   error: string | null;
   onStart: () => void;
@@ -19,14 +20,22 @@ interface ProjectAgentStartupGuideProps {
 
 // Project launch state is already authoritative; no live run or activation controller is fabricated.
 export default function ProjectAgentStartupGuide({
-  ownerKey, deadline, runtime, loading, starting, connecting = false, error, onStart, onResume, onRetry, onTerminal,
+  ownerKey, deadline, runtime, loading, starting, launchStartedAt = null, connecting = false, error, onStart, onResume, onRetry, onTerminal,
 }: ProjectAgentStartupGuideProps) {
   const [elapsedWait, setElapsedWait] = useState<{ownerKey: string; deadline: number} | null>(null);
+  const [hintedLaunch, setHintedLaunch] = useState<number | null>(null);
   useEffect(() => {
     // App retains the deadline when this guide moves between its two existing mounting locations.
     const timer = window.setTimeout(() => setElapsedWait({ownerKey, deadline}), Math.max(0, deadline - Date.now()));
     return () => window.clearTimeout(timer);
   }, [ownerKey, deadline]);
+  useEffect(() => {
+    if (!starting || launchStartedAt === null) return;
+    // The click time belongs to the hook, so operation/target changes and guide remounts cannot
+    // extend an explicit launch's reminder budget.
+    const timer = window.setTimeout(() => setHintedLaunch(launchStartedAt), Math.max(0, launchStartedAt + 30_000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [starting, launchStartedAt]);
   const unsupported = runtime?.error === 'launch-unsupported';
   const launching = starting;
   const checking = !error && !unsupported && !launching && (loading || connecting || !runtime
@@ -38,9 +47,13 @@ export default function ProjectAgentStartupGuide({
       <span>{t('chat.managedGuide.connectingTitle')}</span>
       {onTerminal && <button type="button" onClick={onTerminal}>{t('chat.session.openTerminal')}</button>}
     </div>;
-  // An explicit launch still reports progress without replacing the page with
-  // the large startup guide used for actionable stopped/error states.
-  if (launching) return <div className="workspace-load-error" role="status">{t('project.agent.starting')}</div>;
+  if (launching) return <AgentStartupGuide busy title={t('project.agent.starting')}
+    hint={error || t('chat.managedGuide.connectingHint')}
+    primaryAction={error ? {label:t('common.retry'),onClick:onRetry} : null}
+    secondaryAction={onTerminal ? {label:t('chat.session.openTerminal'),onClick:onTerminal} : null}>
+    {launchStartedAt !== null && (hintedLaunch === launchStartedAt || Date.now() >= launchStartedAt + 30_000)
+      && <p className="codex-managed-guide-note">{t('chat.restart.manualPromptHint')}</p>}
+  </AgentStartupGuide>;
   const canStart = !checking && !error && !unsupported && runtime?.canStart === true;
   const canResume = !checking && !error && runtime?.canResume === true && !!onResume;
   const stopped = !checking && (runtime?.carrierDead || runtime?.canResume

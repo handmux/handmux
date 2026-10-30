@@ -6,6 +6,10 @@ import {ApiError} from '../apiErrors.js';
 import {orderedProjectAgents,subscribeProjectAgents,removeProjectAgentRecord} from './useProjectAgents.js';
 const KEY='handmux.project-agent-selection';
 interface Selection {projectId:string;roleId:string|null}
+function launchSettled(state:ProjectAgentRuntimeState):boolean {
+ return state.carrierDead===true || state.status==='running' || state.status==='stopped' || state.status==='interrupted'
+  || (state.status==='unavailable' && state.error!==undefined && state.error!=='launch-unknown');
+}
 function persistSelection(next:Selection|null):void {
  try{if(next)localStorage.setItem(KEY,JSON.stringify(next));else localStorage.removeItem(KEY)}catch{/* device storage unavailable */}
 }
@@ -17,7 +21,8 @@ export function useProjectAgentRuntime() {
  const [project,setProject]=useState<Project|null>(null);const [role,setRole]=useState<ProjectAgentRole|null>(null);
  const [runtime,setRuntime]=useState<ProjectAgentRuntimeState|null>(null);const [error,setError]=useState<string|null>(null);
  const [verified,setVerified]=useState(false);
- const [loading,setLoading]=useState(false);const [starting,setStarting]=useState(false);
+ const [loading,setLoading]=useState(false);const [launchStartedAt,setLaunchStartedAt]=useState<number|null>(null);
+ const starting=launchStartedAt!==null;
  const held=useRef<symbol|null>(null);
  const removed=useRef(new Set<string>());
  const isRemoved=useCallback((projectId:string,roleId:string)=>removed.current.has(`${projectId}:${roleId}`),[]);
@@ -25,7 +30,7 @@ export function useProjectAgentRuntime() {
  const change=useCallback((next:Selection|null,p:Project|null=null,r:ProjectAgentRole|null=null,remember=true)=>{
   generation.current++;request.current++;held.current=null;busy.current=false;current.current=next;
   setVerified(false);
-  setSelection(next);setProject(p);setRole(r);setRuntime(null);setError(null);setStarting(false);setLoading(!!next);
+  setSelection(next);setProject(p);setRole(r);setRuntime(null);setError(null);setLaunchStartedAt(null);setLoading(!!next);
   if(remember)persistSelection(next);
  },[]);
  const refresh=useCallback(async()=>{
@@ -42,6 +47,7 @@ export function useProjectAgentRuntime() {
      // while display metadata is still loading, under the same request owner.
      if(!active())return;
      setRuntime(state);setError(state.status==='unavailable' && state.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);setVerified(true);
+     if(launchSettled(state))setLaunchStartedAt(null);
     }),
    ]);
    if(!active())return;
@@ -73,17 +79,19 @@ export function useProjectAgentRuntime() {
  },[selection,refresh]);
  useEffect(()=>()=>{generation.current++;request.current++},[]);
  const start=useCallback(async(mode:'new'|'resume'='new')=>{
-  const selected=current.current;if(!selected?.roleId || !role || role.id!==selected.roleId || role.projectId!==selected.projectId || !verified || error || held.current || busy.current
+  const selected=current.current;if(!selected?.roleId || !role || role.id!==selected.roleId || role.projectId!==selected.projectId || !verified || error || held.current || busy.current || starting
    || (mode==='resume' ? !runtime?.canResume || !runtime.operationId : !runtime?.canStart))return;
-  const epoch=generation.current;const seq=++request.current;busy.current=true;setStarting(true);setError(null);
+  const epoch=generation.current;const seq=++request.current;busy.current=true;setLaunchStartedAt(Date.now());setError(null);
   try{
    const state=await startProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,
     ...(mode==='resume' && runtime?.operationId?{mode,expectedOperationId:runtime.operationId}:{}),
     requestId:globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`});
-   if(epoch===generation.current && seq===request.current)setRuntime(state);
+   if(epoch===generation.current && seq===request.current){setRuntime(state);if(launchSettled(state))setLaunchStartedAt(null);}
   }catch{if(epoch===generation.current && seq===request.current){setError(t('project.agent.startUnconfirmed'));setRuntime(previous=>previous?{...previous,status:'unavailable',canStart:false}:null)}}
-  finally{if(epoch===generation.current){busy.current=false;setStarting(false)}}
- },[role,runtime,verified,error]);
+  // POST acknowledgement (or a lost response) does not end the launch. Only an authoritative
+  // settled runtime or leaving the role ends its presentation and its original reminder budget.
+  finally{if(epoch===generation.current)busy.current=false}
+ },[role,runtime,verified,error,starting]);
  useEffect(()=>subscribeProjectAgents(changeEvent=>{
   if(changeEvent.kind!=='removed')return;
   removed.current.add(`${changeEvent.projectId}:${changeEvent.roleId}`);
@@ -97,7 +105,7 @@ export function useProjectAgentRuntime() {
    }).catch(()=>{if(epoch===generation.current)setError(t('project.agent.runtimeReadFailed'));});
   }
  }),[change,project,isRemoved]);
- return {selection,project,role,runtime,verified,error,loading,starting,refresh,start,isRemoved,
+ return {selection,project,role,runtime,verified,error,loading,starting,launchStartedAt,refresh,start,isRemoved,
   hold:useCallback((projectId:string,roleId:string)=>{
    if(current.current?.projectId!==projectId || current.current.roleId!==roleId)return()=>{};
    const token=Symbol();held.current=token;request.current++;

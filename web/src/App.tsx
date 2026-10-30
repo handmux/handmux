@@ -4266,7 +4266,7 @@ export default function App() {
             <p>{projectAgent.error || t('project.agent.empty')}</p>
             {projectAgent.error && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
           </div> : <ProjectAgentStartupGuide ownerKey={projectPendingOwnerKey} deadline={projectPendingDeadline} runtime={projectAgent.runtime} loading={projectAgent.loading}
-            starting={projectAgent.starting} error={projectAgent.error}
+            starting={projectAgent.starting} launchStartedAt={projectAgent.launchStartedAt} error={projectAgent.error}
             onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
             onResume={() => void projectAgent.start('resume')}
             onTerminal={roleTarget && displayWorkspace?.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />}
@@ -4358,7 +4358,7 @@ export default function App() {
               ) : projectAgent.selection ? (
                 <div className="chat-view">
                   <ProjectAgentStartupGuide ownerKey={projectPendingOwnerKey} deadline={projectPendingDeadline} runtime={projectAgent.runtime} loading={projectAgent.loading}
-                    starting={projectAgent.starting} connecting error={projectAgent.error}
+                    starting={projectAgent.starting} launchStartedAt={projectAgent.launchStartedAt} connecting error={projectAgent.error}
                     onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
                     onResume={() => void projectAgent.start('resume')}
                     onTerminal={roleTarget && displayWorkspace.paneId===roleTarget.paneId ? () => setLens('terminal') : undefined} />
