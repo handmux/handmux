@@ -8,7 +8,7 @@ import type {ReactNode} from 'react';
 // the window is already active). Selecting a window picks its remembered pane.
 import { useRef, useLayoutEffect, useState, useEffect } from 'react';
 import { useLongPress } from '../hooks/useLongPress.js';
-import { AgentMark, ChevronDownIcon } from './icons.jsx';
+import { AgentMark, TerminalMark, ChevronDownIcon } from './icons.jsx';
 import { VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
 import { paneLayout, hasGeometry, cellFit, MAP_W, MAP_H, MAP_PAD } from '../paneLayout.js';
@@ -89,7 +89,7 @@ function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: Win
         lp.onPointerDown(event);
       }}>
       <span className="win-title">
-        {icon??(agent && <AgentMark agent={agent} />)}
+        {icon ?? (agent ? <AgentMark agent={agent} /> : <TerminalMark />)}
         <span>{win.name || win.id}</span>
       </span>
       {win.panes > 1 && <span className="win-panes">{win.panes}</span>}
@@ -332,7 +332,7 @@ function PaneTab({
         {...lp}
       >
         <span className="win-title">
-          {agent && <AgentMark agent={agent} />}
+          {agent ? <AgentMark agent={agent} /> : <TerminalMark />}
           <span className="wt-name">{win.name || win.id}</span>
         </span>
         <span className="wt-sep" aria-hidden="true">│</span>

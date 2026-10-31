@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { fireEvent } from '@testing-library/react';
@@ -230,6 +231,36 @@ describe('Drawer (bound sessions)', () => {
     const main = [...container.querySelectorAll('.session-section')].find((r) => r.textContent.includes('main'));
     expect(server.querySelector('.session-inbox-dot.working')?.getAttribute('aria-label')).toBe('进行中');
     expect(main.querySelector('.session-inbox-dot')).toBeNull();
+  });
+
+  it.each(['@1', '@2'])('aligns ordinary session terminal and Agent Window rows (selected=%s)', async currentWindowId => {
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = readFileSync('src/styles.css', 'utf8');
+    document.head.appendChild(stylesheet);
+    try {
+      getSessionTopology.mockResolvedValueOnce([{session: {id:'$1',name:'main'}, windows: [
+        {id:'@1',name:'shell',panes:1}, {id:'@2',name:'Builder',panes:1}, {id:'@3',name:'Unknown',panes:1},
+      ]}]);
+      await render({currentSessionName:'main', currentWindowId, windowAgents:{'@2':'codex','@3':'third-party'}});
+      await waitForSessions();
+      for (const id of ['@1','@2','@3']) {
+        const row = container.querySelector(`[data-window-id="${id}"]`);
+        expect(row.classList.contains('is-current')).toBe(id === currentWindowId);
+        const mark = row.querySelector(':scope > [role="img"]');
+        expect(mark).not.toBeNull();
+        expect(getComputedStyle(mark).width).toBe('20px');
+        expect(getComputedStyle(mark).height).toBe('15px');
+        expect(getComputedStyle(mark).flexShrink).toBe('0');
+        expect(getComputedStyle(mark).alignItems).toBe('center');
+        expect(getComputedStyle(mark).justifyContent).toBe('center');
+        expect(getComputedStyle(mark.querySelector('svg')).width).toBe('100%');
+        expect(mark.querySelector('svg').getAttribute('preserveAspectRatio')).not.toBe('none');
+      }
+      expect(container.querySelector('[data-window-id="@1"] .terminal-mark')).not.toBeNull();
+      expect(container.querySelector('[data-window-id="@2"] .terminal-mark')).toBeNull();
+      expect(container.querySelector('[data-window-id="@2"] .agent-mark').getAttribute('aria-label')).toBe('codex');
+      expect(container.querySelector('[data-window-id="@3"] .agent-mark').getAttribute('data-agent-icon')).toBe('generic');
+    } finally { stylesheet.remove(); }
   });
 
   it('shows the Agent mark and puts non-default pane Inbox activity on the switcher', async () => {

@@ -550,6 +550,11 @@ export function WrenchIcon() {
   );
 }
 
+// Navigation terminal identity shares the mark layout without joining the Agent catalog.
+export function TerminalMark() {
+  return <span className="terminal-mark" role="img" aria-label="terminal"><CommandIcon /></span>;
+}
+
 // Known Agent logos are trusted, bundled assets (src/assets/agent-<id>.svg; replace the file to change the
 // logo). Imported as raw SVG source (?raw) and inlined as a REAL DOM <svg>, not an
 // <img src="data:…svg…">: iOS standalone-PWA WKWebView doesn't reliably render percent-encoded svg+xml

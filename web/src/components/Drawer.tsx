@@ -30,7 +30,7 @@ import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../worksp
 import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
+import { TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
 
 const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
@@ -1075,7 +1075,7 @@ export default function Drawer({
                             role="img"
                             aria-label={VIEW_LABEL[selectedPaneInboxView]}
                           />}
-                          {windowAgents[window.id] && <AgentMark agent={windowAgents[window.id] ?? null} />}
+                          {windowAgents[window.id] ? <AgentMark agent={windowAgents[window.id] ?? null} /> : <TerminalMark />}
                           <span className="session-window-label">{window.name || window.id}</span>
                           <span className="session-window-actions">
                             {window.panes > 1 && <button
@@ -1275,7 +1275,7 @@ export default function Drawer({
 function ProjectItemRow({item,hidden,current,onSelect,onManage}:{item:ProjectItem;hidden:boolean;current:boolean;onSelect:()=>void;onManage:()=>void}) {
   return <div data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
     onClick={onSelect} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter'||event.key===' ')){event.preventDefault();onSelect();}}}>
-    <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<CommandIcon/>}</><span className="session-window-label">{item.name}</span>
+    <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<TerminalMark/>}</><span className="session-window-label">{item.name}</span>
     <div className="session-window-actions"><button type="button" className="session-window-menu" tabIndex={hidden?-1:0}
       aria-label={`${item.name} ${t('common.more')}`} title={t('common.more')}
       onClick={event=>{event.stopPropagation();onManage();}}><MoreHorizontalIcon /></button></div>

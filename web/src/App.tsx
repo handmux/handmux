@@ -117,7 +117,7 @@ import DirPicker from './components/DirPicker.jsx';
 import DocLinkPopover from './components/DocLinkPopover.jsx';
 import IdeaPanel from './components/IdeaPanel.jsx';
 import Changelog from './components/Changelog.jsx';
-import { FolderIcon, CommandIcon, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
+import { FolderIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
 import { useKeyboardInset } from './hooks/useKeyboardInset.js';
 import { useAsrAvailable } from './voice/useAsrAvailable.js';
 import { usePageScrollLock } from './hooks/usePageScrollLock.js';
@@ -4710,7 +4710,7 @@ export default function App() {
         <WindowBar windows={projectWindows}
           trackWindowId={projectRoleMenu&&projectRoleMenu.project.id===selectedProjectId?projectRoleMenu.role.id:projectTerminalMenu&&projectTerminalMenu.project.id===selectedProjectId?projectTerminalMenu.snapshot.terminal.id:null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role=>[role.id,role.agentId]))}
-          windowIcons={Object.fromEntries(projectTabTerminals.map(row=>[row.terminal.id,<CommandIcon/>]))}
+          windowIcons={Object.fromEntries(projectTabTerminals.map(row=>[row.terminal.id,<TerminalMark/>]))}
           currentWindowId={selectedProjectItem.kind==='agent'?selectedProjectItem.roleId:selectedProjectItem.kind==='terminal'?selectedProjectItem.terminalId:''}
           panes={[]} currentPaneId={current?.paneId??''}
           onSelectWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(selectedProject&&item)void selectProjectItem(selectedProject,item);}}

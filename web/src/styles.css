@@ -3201,16 +3201,23 @@ button.cmd-text { background: none; border: none; text-align: left; }
    width, though, makes it dominate the tab. The cap is the middle. Widths are explicit px, never derived
    from the inline SVG's intrinsic size, which iOS WebKit does not resolve reliably. Where space is tight
    (the pane map) the box is pinned square instead. */
-.agent-mark {
+.agent-mark, .terminal-mark {
   height: 15px;
   width: min(calc(15px * var(--agent-aspect, 1)), 20px);
   flex: none; display: inline-block;
 }
-.agent-mark svg { display: block; height: 100%; width: 100%; }
+.agent-mark svg, .terminal-mark svg { display: block; height: 100%; width: 100%; }
 .win-tab .agent-mark { margin: 0; }
-/* Direct terminal glyphs use the same compact size as marks, without resizing nested menu/caret icons. */
-.session-window-row > svg,
-.win-title > svg { width: 15px; height: 15px; flex: none; }
+/* Navigation marks reserve one centered slot; SVG viewBox sizing retains the artwork's aspect. */
+.session-window-row > .agent-mark,
+.session-window-row > .terminal-mark,
+.win-title > .agent-mark,
+.win-title > .terminal-mark {
+  width: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 .inbox-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; flex: none; }
 .inbox-chip.needs { background: #e0a020; color: #111; }
 .inbox-chip.done { background: var(--green); color: #fff; }

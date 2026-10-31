@@ -3,8 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { TerminalMark } from '../src/components/icons.jsx';
 import WindowBar from '../src/components/WindowBar.jsx';
-import { CommandIcon } from '../src/components/icons.jsx';
 
 const styles = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8');
 
@@ -41,39 +41,46 @@ const base = {
 };
 
 describe('WindowBar', () => {
-  it.each(['@1', '@2'])('bounds terminal icons in selected and unselected Window tabs (selected=%s)', currentWindowId => {
+  it.each(['terminal', 'chat'])('uses aligned marks for session and project tabs in %s lens', lens => {
     const stylesheet = document.createElement('style');
     stylesheet.textContent = styles;
     document.head.appendChild(stylesheet);
     try {
-      render({...base, panes: [panes[0]], currentWindowId, windows: [
-        {id: '@1', name: 'debug', panes: 0},
-        {id: '@2', name: 'shell', panes: 0},
-        {id: '@3', name: 'Builder', panes: 0},
-      ], windowIcons: {'@1': <CommandIcon/>, '@2': <CommandIcon/>}, windowAgents: {'@3': 'codex'}});
-      for (const id of ['@1', '@2']) {
-        const tab = container.querySelector(`[data-win="${id}"]`);
-        const icon = tab.querySelector('.win-title > svg');
-        expect(icon).not.toBeNull();
-        expect(tab.querySelector('.agent-mark')).toBeNull();
-        expect(tab.classList.contains('active')).toBe(id === currentWindowId);
-        expect(tab.querySelector('.win-title > span').textContent).toBe(id === '@1' ? 'debug' : 'shell');
-        const style = getComputedStyle(icon);
-        expect(style.width).toBe('15px');
-        expect(style.height).toBe('15px');
-        expect(style.flexGrow).toBe('0');
-        expect(style.flexShrink).toBe('0');
+      for (const currentWindowId of ['@1', '@2']) {
+        for (const paneCount of [1, 2]) {
+          render({...base, lens, chatLensEnabled: true, panes: panes.slice(0, paneCount), currentWindowId,
+            windows: [{id:'@1',name:'shell',panes:2}, {id:'@2',name:'debug',panes:2},
+              {id:'@3',name:'Builder',panes:1}, {id:'@4',name:'Unknown',panes:1}],
+            windowIcons: {'@2': <TerminalMark/>}, windowAgents: {'@3':'codex', '@4':'third-party'}});
+          for (const id of ['@1', '@2', '@3', '@4']) {
+            const tab = container.querySelector(`[data-win="${id}"]`);
+            const mark = tab.querySelector('.win-title > [role="img"]');
+            expect(mark).not.toBeNull();
+            expect(tab.classList.contains('active')).toBe(id === currentWindowId);
+            expect(getComputedStyle(mark).width).toBe('20px');
+            expect(getComputedStyle(mark).height).toBe('15px');
+            expect(getComputedStyle(mark).flexShrink).toBe('0');
+            expect(getComputedStyle(mark).alignItems).toBe('center');
+            expect(getComputedStyle(mark).justifyContent).toBe('center');
+            const svg = mark.querySelector('svg');
+            expect(getComputedStyle(svg).width).toBe('100%');
+            expect(getComputedStyle(svg).height).toBe('100%');
+            expect(svg.hasAttribute('viewBox')).toBe(true);
+            const [, , width, height] = svg.getAttribute('viewBox').split(/\s+/).map(Number);
+            if (id === '@3') expect(width).not.toBe(height);
+            else expect(width).toBe(height);
+            expect(svg.getAttribute('preserveAspectRatio')).not.toBe('none');
+            expect(mark.classList.contains('terminal-mark')).toBe(id === '@1' || id === '@2');
+          }
+          expect(container.querySelector('[data-win="@3"] .agent-mark').getAttribute('aria-label')).toBe('codex');
+          expect(container.querySelector('[data-win="@4"] .agent-mark').getAttribute('data-agent-icon')).toBe('generic');
+        }
       }
-      const agent = container.querySelector('[data-win="@3"] .agent-mark');
-      expect(agent).not.toBeNull();
-      expect(getComputedStyle(agent).height).toBe('15px');
       render({...base});
       const caret = container.querySelector('.wt-caret svg');
       expect(getComputedStyle(caret).width).toBe('14px');
       expect(getComputedStyle(caret).height).toBe('14px');
-    } finally {
-      stylesheet.remove();
-    }
+    } finally { stylesheet.remove(); }
   });
 
   it('uses one title wrapper so plain and expanded tabs keep the same Agent logo spacing', () => {
@@ -83,7 +90,7 @@ describe('WindowBar', () => {
     // A mark wider than it is tall may use the height, but only up to the cap — beyond that it would
     // dominate the tab. The width is explicit px from the mark's own aspect, never the inline SVG's
     // intrinsic size (iOS WebKit does not resolve that reliably).
-    expect(styles).toMatch(/\.agent-mark\s*\{[^}]*height:\s*15px[^}]*min\(calc\(15px \* var\(--agent-aspect, 1\)\), 20px\)/);
+    expect(styles).toMatch(/\.agent-mark, \.terminal-mark\s*\{[^}]*height:\s*15px[^}]*min\(calc\(15px \* var\(--agent-aspect, 1\)\), 20px\)/);
 
     render({
       ...base,
@@ -180,10 +187,11 @@ describe('WindowBar', () => {
     expect(container.querySelector('.wt-trigger .agent-mark')?.getAttribute('aria-label')).toBe('claude');
   });
 
-  it('an active pane with no Agent leaves the selected multi-pane tab logo-less', () => {
+  it('an active pane with no Agent uses a terminal mark despite a stale current Agent', () => {
     // An explicit null is the window's answer, not a missing value to fall back from.
     render({ ...base, currentAgent: 'claude', windowAgents: { '@1': null } });
     expect(container.querySelector('.wt-trigger .agent-mark')).toBeNull();
+    expect(container.querySelector('.wt-trigger .terminal-mark')).not.toBeNull();
   });
 
   it("the active multi-pane tab shows the current pane's own agent logo when it has one", () => {

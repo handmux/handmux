@@ -39,7 +39,7 @@ it.each(['t', null])('bounds the Drawer terminal icon while preserving its name 
   const {container} = render(<Drawer {...props} currentProjectTerminalId={selected}/>);
   await screen.findByText('debug');
   const row = container.querySelector('[data-project-terminal-id="t"]')!;
-  const icon = row.querySelector(':scope > svg')!;
+  const icon = row.querySelector(':scope > .terminal-mark')!;
   expect(icon).not.toBeNull();
   expect(row.querySelector('.agent-mark')).toBeNull();
   expect(row.querySelector('.session-window-label')?.textContent).toBe('debug');
@@ -49,10 +49,18 @@ it.each(['t', null])('bounds the Drawer terminal icon while preserving its name 
   expect(getComputedStyle(menu.querySelector('svg')!).height).toBe('20px');
   expect(row.getAttribute('aria-current')).toBe(selected ? 'page' : null);
   const style = getComputedStyle(icon);
-  expect(style.width).toBe('15px');
+  expect(style.width).toBe('20px');
   expect(style.height).toBe('15px');
   expect(style.flexGrow).toBe('0');
   expect(style.flexShrink).toBe('0');
+  for (const agent of container.querySelectorAll('[data-project-agent-id] > .agent-mark')) {
+   expect(getComputedStyle(agent).width).toBe('20px');
+   expect(getComputedStyle(agent).height).toBe('15px');
+   expect(agent.querySelector('svg')?.getAttribute('preserveAspectRatio')).not.toBe('none');
+  }
+  expect(getComputedStyle(icon.querySelector('svg')!).width).toBe('100%');
+  expect(getComputedStyle(icon.querySelector('svg')!).height).toBe('100%');
+  expect(icon.querySelector('svg')!.getAttribute('preserveAspectRatio')).not.toBe('none');
  } finally {
   stylesheet.remove();
  }
