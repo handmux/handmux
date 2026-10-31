@@ -8,7 +8,8 @@ import type {ReactNode} from 'react';
 // the window is already active). Selecting a window picks its remembered pane.
 import { useRef, useLayoutEffect, useState, useEffect } from 'react';
 import { useLongPress } from '../hooks/useLongPress.js';
-import { AgentMark, TerminalMark, ChevronDownIcon } from './icons.jsx';
+import { NavigationMark, ChevronDownIcon } from './icons.jsx';
+import { navigationPaneAgent } from '../paneAgents.js';
 import { VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
 import { paneLayout, hasGeometry, cellFit, MAP_W, MAP_H, MAP_PAD } from '../paneLayout.js';
@@ -31,6 +32,7 @@ export interface WorkspaceWindow {
 }
 
 export interface WorkspacePane extends PaneLayoutSource {
+  agentIdentityPending?: boolean;
   agent?: string | null;
 }
 
@@ -73,7 +75,7 @@ const paneLabel = (pane: WorkspacePane | undefined, index: number): string => `$
 interface WindowTabProps {
   window: WorkspaceWindow;
   active: boolean;
-  agent?: string | null;
+  agent?: string | null | undefined;
   icon?:ReactNode;
   onSelect: (window: WorkspaceWindow) => void;
   onManage: (window: WorkspaceWindow) => void;
@@ -89,7 +91,7 @@ function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: Win
         lp.onPointerDown(event);
       }}>
       <span className="win-title">
-        {icon ?? (agent ? <AgentMark agent={agent} /> : <TerminalMark />)}
+        {icon ?? <NavigationMark agent={agent} />}
         <span>{win.name || win.id}</span>
       </span>
       {win.panes > 1 && <span className="win-panes">{win.panes}</span>}
@@ -112,7 +114,7 @@ interface PaneMapCellProps {
   cur: boolean;
   releasing: boolean;
   picking: boolean;
-  agent?: string | null;
+  agent?: string | null | undefined;
   inboxView?: InboxView | null;
   onChoose: (paneId: string) => void;
   onManage?: (paneId: string) => void;
@@ -152,7 +154,7 @@ function PaneMapCell({ cell, cur, releasing, picking, agent, inboxView, onChoose
           <>
             <span className="pmc-row">
               <span className="pmc-seq" aria-hidden="true">{seq(cell.seq)}</span>
-              {agent ? <AgentMark agent={agent} /> : <TerminalMark />}
+              <NavigationMark agent={agent} />
               {showDimensions && <span className="pmc-dims" aria-hidden="true">{dimensions}</span>}
             </span>
             <span className="pmc-cmd"><span className="pmc-cmd-label">{cmd}</span>{inboxView && <span className={`pane-map-inbox-dot ${inboxView}`} role="img"
@@ -166,11 +168,12 @@ function PaneMapCell({ cell, cur, releasing, picking, agent, inboxView, onChoose
 
 interface PaneTabProps {
   window: WorkspaceWindow;
+  icon?: ReactNode;
   panes: readonly WorkspacePane[];
   paneAgents?: AgentMap;
   paneInboxViews?: PaneInboxMap;
   currentPaneId: string;
-  agent?: string | null;
+  agent?: string | null | undefined;
   onManage: (window: WorkspaceWindow) => void;
   onManagePane?: (paneId: string) => void;
   onSelectPane: (paneId: string) => void;
@@ -184,6 +187,7 @@ interface PaneTabProps {
 
 function PaneTab({
   window: win,
+  icon,
   panes,
   paneAgents = {},
   paneInboxViews = {},
@@ -332,7 +336,7 @@ function PaneTab({
         {...lp}
       >
         <span className="win-title">
-          {agent ? <AgentMark agent={agent} /> : <TerminalMark />}
+          {icon ?? <NavigationMark agent={agent} />}
           <span className="wt-name">{win.name || win.id}</span>
         </span>
         <span className="wt-sep" aria-hidden="true">│</span>
@@ -352,7 +356,7 @@ function PaneTab({
                     cur={isCur}
                     releasing={isCur && !!picking && picking !== currentPaneId}
                     picking={picking === c.id}
-                    agent={paneAgents[c.id] ?? null}
+                    agent={navigationPaneAgent(panes.find(pane => pane.id === c.id), paneAgents[c.id])}
                     inboxView={paneInboxViews[c.id] ?? null}
                     onChoose={choose}
                     {...(onManagePane ? { onManage: onManagePane } : {})}
@@ -374,7 +378,7 @@ function PaneTab({
               >
                 <span className="dd-option-label">
                   <span className="dd-pane-seq" aria-hidden="true">{seq(i)}</span>
-                  {paneAgents[p.id] ? <AgentMark agent={paneAgents[p.id] ?? null} /> : <TerminalMark />}
+                  <NavigationMark agent={navigationPaneAgent(p, paneAgents[p.id])} />
                   <span className="dd-pane-cmd">{p.command || p.id}{paneInboxViews[p.id] && <span className={`pane-menu-inbox-dot ${paneInboxViews[p.id]}`} role="img"
                     aria-label={VIEW_LABEL[paneInboxViews[p.id] as InboxView]} />}</span>
                 </span>
@@ -428,18 +432,20 @@ export default function WindowBar({
       <div className="windowbar-scroll" ref={scrollRef}>
         {windows.map((w) => {
           const active = w.id === currentWindowId;
+          const mappedAgent = Object.hasOwn(windowAgents, w.id) ? windowAgents[w.id]
+            : active ? currentAgent || undefined : undefined;
+          const agent = active ? navigationPaneAgent(panes.find(pane => pane.id === currentPaneId), mappedAgent) : mappedAgent;
           if (active && panes.length > 1) {
             return (
               <PaneTab
                 key={w.id}
                 window={w}
+                icon={windowIcons[w.id]}
                 panes={panes}
                 paneAgents={paneAgents}
                 paneInboxViews={paneInboxViews}
                 currentPaneId={currentPaneId}
-                agent={Object.hasOwn(windowAgents, w.id)
-                  ? windowAgents[w.id] ?? null
-                  : currentAgent ?? null}
+                agent={agent}
                 onManage={manageWindow}
                 {...(onManagePane ? { onManagePane } : {})}
                 onSelectPane={onSelectPane}
@@ -457,7 +463,7 @@ export default function WindowBar({
               key={w.id}
               window={w}
               active={active}
-              agent={windowAgents[w.id] ?? null}
+              agent={agent}
               onSelect={onSelectWindow}
               onManage={manageWindow}
             />

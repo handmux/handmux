@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act } from 'react';
+import { act, useLayoutEffect } from 'react';
 import { fireEvent } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { FolderIcon, CommandIcon } from '../src/components/icons.jsx';
@@ -241,7 +241,7 @@ describe('Drawer (bound sessions)', () => {
       getSessionTopology.mockResolvedValueOnce([{session: {id:'$1',name:'main'}, windows: [
         {id:'@1',name:'shell',panes:1}, {id:'@2',name:'Builder',panes:1}, {id:'@3',name:'Unknown',panes:1},
       ]}]);
-      await render({currentSessionName:'main', currentWindowId, windowAgents:{'@2':'codex','@3':'third-party'}});
+      await render({currentSessionName:'main', currentWindowId, windowAgents:{'@1':null,'@2':'codex','@3':'third-party'}});
       await waitForSessions();
       for (const id of ['@1','@2','@3']) {
         const row = container.querySelector(`[data-window-id="${id}"]`);
@@ -261,6 +261,39 @@ describe('Drawer (bound sessions)', () => {
       expect(container.querySelector('[data-window-id="@2"] .agent-mark').getAttribute('aria-label')).toBe('codex');
       expect(container.querySelector('[data-window-id="@3"] .agent-mark').getAttribute('data-agent-icon')).toBe('generic');
     } finally { stylesheet.remove(); }
+  });
+
+  it('keeps unknown/pending rows empty and uses local canonical identity over stale window logos', async () => {
+    getSessionTopology.mockResolvedValue([{session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1'}]},
+      {session:{id:'$2',name:'server'},windows:[{id:'@2',name:'other',panes:1,activePaneId:'%2',paneList:[{id:'%2',agentIdentityPending:true}]}]}]);
+    for (const phase of ['missing','pending','agent','shell']) {
+      const pane = {id:'%1',...(phase === 'pending' ? {agentIdentityPending:true,agent:null} : phase === 'agent' ? {agent:'future-agent'} : phase === 'shell' ? {agent:null} : {})};
+      await render({currentSessionName:'main',currentWindowId:'@1',currentPaneId:'%1',currentPanes:[pane],
+        windowAgents:phase === 'missing' ? {} : {'@1':'codex','@2':'codex'}});
+      await waitForSessions();
+      const row = container.querySelector('[data-window-id="@1"]');
+      if (phase === 'missing' || phase === 'pending') expect(row.querySelector('.terminal-mark, .agent-mark')).toBeNull();
+      else if (phase === 'agent') expect(row.querySelector('.agent-mark')?.getAttribute('aria-label')).toBe('future-agent');
+      else expect(row.querySelector('.terminal-mark')).not.toBeNull();
+      expect(container.querySelector('[data-window-id="@2"] .terminal-mark, [data-window-id="@2"] .agent-mark')).toBeNull();
+      expect(row.querySelector('.session-window-label').textContent).toBe('main');
+    }
+  });
+
+  it('publishes a pending topology identity change instead of retaining the old confirmed logo', async () => {
+    const topology = agent => [{session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1',
+      paneList:[{id:'%1',...(agent === undefined ? {agentIdentityPending:true} : {agent})}]}]},
+      {session:{id:'$2',name:'server'},windows:[]}];
+    getSessionTopology.mockResolvedValue(topology('codex'));
+    await render({windowAgents:{'@1':'codex'}});
+    await waitForSessions();
+    expect(container.querySelector('[data-window-id="@1"] .agent-mark')).not.toBeNull();
+    const calls = getSessionTopology.mock.calls.length;
+    getSessionTopology.mockResolvedValue(topology(undefined));
+    await render({windowAgents:{'@1':'codex'},windowOrderVersion:1});
+    await vi.waitFor(() => expect(getSessionTopology.mock.calls.length).toBeGreaterThan(calls));
+    await act(async()=>{});
+    expect(container.querySelector('[data-window-id="@1"] .agent-mark, [data-window-id="@1"] .terminal-mark')).toBeNull();
   });
 
   it('shows the Agent mark and puts non-default pane Inbox activity on the switcher', async () => {
@@ -306,6 +339,93 @@ describe('Drawer (bound sessions)', () => {
     const row = container.querySelector('[data-window-id="@1"]');
     expect(row.querySelector('.session-window-inbox-dot.working')?.getAttribute('aria-label')).toBe('进行中');
     expect(row.querySelector('.session-window-pane-inbox-dot.needs')?.getAttribute('aria-label')).toBe('需要你');
+  });
+
+  it('updates an open picker from canonical Agent to pending before passive cache synchronization', async () => {
+    const initial = [{id:'%1',command:'node',agent:'codex'}, {id:'%2',command:'zsh',agent:null}];
+    getSessionTopology.mockResolvedValueOnce([
+      {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:2,activePaneId:'%1',paneList:initial}]},
+      {session:{id:'$2',name:'server'},windows:[]},
+    ]);
+    const commits = [];
+    function ObservedDrawer({onCommit, ...props}) {
+      useLayoutEffect(() => { onCommit(); });
+      return <Drawer {...props} />;
+    }
+    const props = {currentSessionName:'main',currentWindowId:'@1',currentPaneId:'%1',currentPanes:initial,
+      onCommit:() => { const row = document.querySelector('.drawer-pane-menu .dd-option');
+        if (row) commits.push(row.querySelector('.agent-mark')?.getAttribute('aria-label') ?? (row.querySelector('.terminal-mark') ? 'terminal' : 'empty')); }};
+    await render(props, ObservedDrawer);
+    await waitForSessions();
+    await act(async () => { fireEvent.click(container.querySelector('[data-window-id="@1"] .session-window-pane-trigger')); });
+    expect(document.querySelector('.drawer-pane-menu .agent-mark')?.getAttribute('aria-label')).toBe('codex');
+    for (const hint of [{agentIdentityPending:true}, {agentIdentityPending:true,agent:'codex'}, {}]) {
+      commits.length = 0;
+      await render({...props,currentPanes:[{id:'%1',command:'node',...hint},initial[1]]}, ObservedDrawer);
+      expect(commits[0]).toBe('empty');
+      const label = document.querySelector('.drawer-pane-menu .dd-option-label');
+      expect(label.children).toHaveLength(2); // seq + command, no identity or placeholder node
+      expect(label.querySelector('svg, [role="img"], [aria-label]')).toBeNull();
+      expect(document.querySelector('.drawer-pane-menu .dd-option').getAttribute('aria-selected')).toBe('true');
+    }
+  });
+
+  it.each([true,false])('renders confirmed shell and unknown provider in the picker while preserving selection (current=%s)', async current => {
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = readFileSync('src/styles.css', 'utf8');
+    document.head.appendChild(stylesheet);
+    try {
+      const panes = [{id:'%1',command:'zsh',agent:null}, {id:'%2',command:'custom',agent:'future-agent'}];
+      getSessionTopology.mockResolvedValueOnce([
+        {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:2,activePaneId:'%1',paneList:panes}]},
+        {session:{id:'$2',name:'server'},windows:[]},
+      ]);
+      const onSelectSession = vi.fn();
+      await render({onSelectSession,currentSessionName:current?'main':'server',currentWindowId:current?'@1':'@other',
+        currentPaneId:'%1',currentPanes:current?panes:[],paneInboxViews:{'%2':'needs'}});
+      await waitForSessions();
+      await act(async () => { fireEvent.click(container.querySelector('[data-window-id="@1"] .session-window-pane-trigger')); });
+      const options = document.querySelectorAll('.drawer-pane-menu .dd-option');
+      expect(options).toHaveLength(2);
+      const shell = options[0].querySelector('.terminal-mark');
+      const agent = options[1].querySelector('.agent-mark');
+      expect(shell).not.toBeNull();
+      expect(options[0].querySelector('.agent-mark')).toBeNull();
+      expect(agent?.getAttribute('data-agent-icon')).toBe('generic');
+      expect(agent?.getAttribute('aria-label')).toBe('future-agent');
+      for (const mark of [shell,agent]) {
+        expect(getComputedStyle(mark).width).toBe('20px');
+        expect(getComputedStyle(mark).height).toBe('15px');
+        expect(getComputedStyle(mark.querySelector('svg')).width).toBe('100%');
+        expect(mark.querySelector('svg').getAttribute('preserveAspectRatio')).not.toBe('none');
+      }
+      expect(options[0].getAttribute('aria-selected')).toBe(String(current));
+      expect(options[1].querySelector('.dd-pane-seq').textContent).toBe('②');
+      expect(options[1].querySelector('.pane-menu-inbox-dot.needs')?.getAttribute('aria-label')).toBe('需要你');
+      await act(async () => { fireEvent.click(options[0]); });
+      expect(onSelectSession).toHaveBeenCalledWith(expect.objectContaining({paneId:'%1',panes,panesAreEnriched:true}));
+      expect(document.querySelector('.drawer-pane-menu')).toBeNull();
+    } finally { stylesheet.remove(); }
+  });
+
+  it.each(['click','Enter'])('copies readonly current panes at the %s selection boundary', async action => {
+    const panes = Object.freeze([{id:'%1',command:'zsh',agent:null}]);
+    getSessionTopology.mockResolvedValueOnce([
+      {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1'}]},
+      {session:{id:'$2',name:'server'},windows:[]},
+    ]);
+    const onSelectSession = vi.fn();
+    await render({onSelectSession,currentSessionName:'main',currentWindowId:'@1',currentPaneId:'%1',currentPanes:panes});
+    await waitForSessions();
+    const row = container.querySelector('[data-window-id="@1"]');
+    await act(async () => {
+      if (action === 'click') fireEvent.click(row);
+      else fireEvent.keyDown(row,{key:'Enter'});
+    });
+    const selection = onSelectSession.mock.calls[0][0];
+    expect(selection.panes).toEqual(panes);
+    expect(selection.panes).not.toBe(panes);
+    expect(Object.isFrozen(selection.panes)).toBe(false);
   });
 
   it('hides the single-pane count and opens a switcher for multi-pane Windows', async () => {

@@ -51,7 +51,7 @@ describe('WindowBar', () => {
           render({...base, lens, chatLensEnabled: true, panes: panes.slice(0, paneCount), currentWindowId,
             windows: [{id:'@1',name:'shell',panes:2}, {id:'@2',name:'debug',panes:2},
               {id:'@3',name:'Builder',panes:1}, {id:'@4',name:'Unknown',panes:1}],
-            windowIcons: {'@2': <TerminalMark/>}, windowAgents: {'@3':'codex', '@4':'third-party'}});
+            windowIcons: {'@2': <TerminalMark/>}, windowAgents: {'@1':null, '@3':'codex', '@4':'third-party'}});
           for (const id of ['@1', '@2', '@3', '@4']) {
             const tab = container.querySelector(`[data-win="${id}"]`);
             const mark = tab.querySelector('.win-title > [role="img"]');
@@ -81,6 +81,27 @@ describe('WindowBar', () => {
       expect(getComputedStyle(caret).width).toBe('14px');
       expect(getComputedStyle(caret).height).toBe('14px');
     } finally { stylesheet.remove(); }
+  });
+
+  it.each(['terminal','chat'])('leaves startup identities empty then shows the confirmed identity in %s lens', lens => {
+    for (const count of [1,2]) {
+      for (const phase of ['missing','pending','agent','shell']) {
+        const identity = phase === 'agent' ? 'future-agent' : phase === 'shell' ? null : undefined;
+        const pane = {...panes[0], ...(phase === 'pending' ? {agentIdentityPending:true,agent:null} : phase === 'missing' ? {} : {agent:identity})};
+        render({...base,lens,panes:[pane,...(count === 2 ? [panes[1]] : [])],
+          windowAgents:phase === 'pending' ? {'@1':'codex'} : phase === 'missing' ? {} : {'@1':identity}});
+        const title = container.querySelector('[data-win="@1"] .win-title');
+        if (phase === 'missing' || phase === 'pending') {
+          expect(title.querySelector('svg, [role="img"], [aria-label], [aria-hidden]')).toBeNull();
+          expect(title.children).toHaveLength(1);
+        } else if (phase === 'agent') {
+          expect(title.querySelector('.agent-mark')?.getAttribute('data-agent-icon')).toBe('generic');
+        } else {
+          expect(title.querySelector('.terminal-mark')).not.toBeNull();
+        }
+        expect(title.lastElementChild.textContent).toBe('main');
+      }
+    }
   });
 
   it('uses one title wrapper so plain and expanded tabs keep the same Agent logo spacing', () => {
@@ -177,7 +198,7 @@ describe('WindowBar', () => {
     document.head.appendChild(stylesheet);
     try {
       const onSelectPane = vi.fn();
-      render({...base, onSelectPane, paneAgents:{'%1':'third-party'}, paneInboxViews:{'%2':'needs'}});
+      render({...base, onSelectPane, paneAgents:{'%1':'third-party','%2':null}, paneInboxViews:{'%2':'needs'}});
       fire(container.querySelector('.wt-trigger'), 'click');
       const opts = container.querySelectorAll('.wt-menu [role="option"]');
       expect(opts[0].querySelector('.agent-mark')?.getAttribute('data-agent-icon')).toBe('generic');
@@ -185,7 +206,7 @@ describe('WindowBar', () => {
       expect(opts[1].querySelector('.agent-mark')).toBeNull();
       const terminal = opts[1].querySelector('.terminal-mark');
       expect(terminal).not.toBeNull();
-      expect(terminal.querySelector('svg').getAttribute('viewBox')).toBe('0 2.5 20 15');
+      expect(terminal.querySelector('svg').getAttribute('viewBox')).toBe('1.5 2.25 21 19.5');
       for (const mark of [opts[0].querySelector('.agent-mark'), terminal]) {
         expect(getComputedStyle(mark).width).toBe('20px');
         expect(getComputedStyle(mark).height).toBe('15px');
@@ -379,7 +400,7 @@ describe('WindowBar', () => {
     stylesheet.textContent = styles;
     document.head.appendChild(stylesheet);
     try {
-      render({...base, panes:geomPanes, currentPaneId, paneAgents:{'%2':agent}, paneInboxViews:{'%1':'needs'}});
+      render({...base, panes:geomPanes, currentPaneId, paneAgents:{'%1':null,'%2':agent}, paneInboxViews:{'%1':'needs'}});
       openPaneMenu();
       const cells = paneMapCells();
       const terminal = cells[0].querySelector('.pmc-row .terminal-mark');
@@ -388,7 +409,7 @@ describe('WindowBar', () => {
       expect(branded).not.toBeNull();
       expect(cells[1].querySelector('.terminal-mark')).toBeNull();
       expect(branded.getAttribute('data-agent-icon')).toBe(agent === 'codex' ? 'codex' : 'generic');
-      expect(terminal.querySelector('svg').getAttribute('viewBox')).toBe('0 2.5 20 15');
+      expect(terminal.querySelector('svg').getAttribute('viewBox')).toBe('1.5 2.25 21 19.5');
       for (const mark of [terminal, branded]) {
         expect(getComputedStyle(mark).width).toBe('17px');
         expect(getComputedStyle(mark).height).toBe('13px');
@@ -404,6 +425,19 @@ describe('WindowBar', () => {
       expect(cells[0].querySelector('.pmc-dims').textContent).toBe('40×24');
       expect(cells[0].querySelector('.pane-map-inbox-dot.needs')).not.toBeNull();
     } finally { stylesheet.remove(); }
+  });
+
+  it.each([true,false])('keeps unknown and pending pane identities empty in picker (geometry=%s)', geometry => {
+    render({...base,panes:(geometry ? geomPanes : panes).map((pane,i)=>({...pane,...(i === 1 ? {agentIdentityPending:true,agent:null} : {})})),
+      paneAgents:{'%2':'codex'}});
+    openPaneMenu();
+    const rows = geometry ? paneMapCells() : container.querySelectorAll('.wt-menu [role="option"]');
+    for (const row of rows) {
+      expect(row.querySelector('.terminal-mark, .agent-mark')).toBeNull();
+      const identityRow = row.querySelector(geometry ? '.pmc-row' : '.dd-option-label');
+      expect(identityRow.querySelector('svg, [role="img"], [aria-hidden="true"]:not(.dd-pane-seq):not(.pmc-seq):not(.pmc-dims)')).toBeNull();
+    }
+    expect(rows[0].getAttribute('aria-selected')).toBe('true');
   });
 
   it('opens a proportional pane map: one cell per pane with seq + command', () => {

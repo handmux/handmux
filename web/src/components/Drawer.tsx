@@ -23,6 +23,7 @@ import { relTime, VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
 import WorkspaceRecoveryCard from './WorkspaceRecoveryCard.jsx';
 import { getPanes, getSessions, getSessionTopology } from '../api.js';
+import { mergePaneAgents, navigationPaneAgent } from '../paneAgents.js';
 import { getLastPane } from '../storage.js';
 import type { TmuxPane, TmuxSession, TmuxWindow } from '../api.js';
 import type { MouseEvent } from 'react';
@@ -30,7 +31,7 @@ import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../worksp
 import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
+import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
 
 const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
@@ -777,16 +778,13 @@ export default function Drawer({
               if (sourceWindow && snapshot.panes.length < sourceWindow.panes) continue;
               const previous = current[snapshot.id] || [];
               const previousById = new Map(previous.map((pane) => [pane.id, pane] as const));
-              const merged = snapshot.panes.map((pane) => {
-                const old = previousById.get(pane.id);
-                return old && Object.hasOwn(old, 'agent') && old.agent !== undefined && !Object.hasOwn(pane, 'agent')
-                  ? { ...pane, agent: old.agent } : pane;
-              });
+              const merged = mergePaneAgents(previous, snapshot.panes);
               const shapeChanged = previous.length !== merged.length
                 || previous.some((pane, index) => paneShape(pane) !== paneShape(merged[index]!));
               const agentChanged = merged.some((pane) => {
                 const old = previousById.get(pane.id);
-                return Object.hasOwn(pane, 'agent') && old?.agent !== pane.agent;
+                return old?.agent !== pane.agent || old?.agentIdentityPending !== pane.agentIdentityPending
+                  || Object.hasOwn(old ?? {}, 'agent') !== Object.hasOwn(pane, 'agent');
               });
               if (!shapeChanged && !agentChanged) continue;
               if (next === current) next = { ...current };
@@ -923,6 +921,9 @@ export default function Drawer({
       }
     }
   }
+  const paneMenuPanes = paneMenuWindow && paneMenuSessionName === currentSessionName
+    && paneMenuWindow.id === currentWindowId && currentPanes.length
+    ? currentPanes : paneMenuWindow ? windowPanes[paneMenuWindow.id] || EMPTY_PANES : EMPTY_PANES;
   const menuProject = orderedProjects.find(project => project.id === menuProjectId);
   const menuProjectIndex = menuProject ? orderedProjects.indexOf(menuProject) : -1;
   return (
@@ -1030,7 +1031,7 @@ export default function Drawer({
                     const windowIsCurrent = name === currentSessionName && window.id === currentWindowId;
                     const windowIsPending = pendingWindow?.sessionName === name && pendingWindow.windowId === window.id;
                     const panePickerOpen = openPaneWindow === window.id;
-                    const panes = windowPanes[window.id] || [];
+                    const panes = windowIsCurrent && currentPanes.length ? currentPanes : windowPanes[window.id] || [];
                     const rememberedPaneId = getLastPane(window.id);
                     const paneTargetId = windowIsCurrent ? currentPaneId
                       : (rememberedPaneId && panes.some((pane) => pane.id === rememberedPaneId)
@@ -1056,7 +1057,7 @@ export default function Drawer({
                             if (!sessionId) return;
                             selectDrawerWindow({ session: { id: sessionId, name }, windows, window,
                               ...(paneTargetId ? { paneId: paneTargetId } : {}),
-                              ...(panes.length ? { panes } : {}) });
+                              ...(panes.length ? { panes: [...panes] } : {}) });
                           }}
                           onKeyDown={(event) => {
                             if (event.key === 'Enter' || event.key === ' ') {
@@ -1066,7 +1067,7 @@ export default function Drawer({
                               if (!sessionId) return;
                               selectDrawerWindow({ session: { id: sessionId, name }, windows, window,
                                 ...(paneTargetId ? { paneId: paneTargetId } : {}),
-                                ...(panes.length ? { panes } : {}) });
+                                ...(panes.length ? { panes: [...panes] } : {}) });
                             }
                           }}
                         >
@@ -1075,7 +1076,7 @@ export default function Drawer({
                             role="img"
                             aria-label={VIEW_LABEL[selectedPaneInboxView]}
                           />}
-                          {windowAgents[window.id] ? <AgentMark agent={windowAgents[window.id] ?? null} /> : <TerminalMark />}
+                          <NavigationMark agent={navigationPaneAgent(panes.find(pane => pane.id === paneTargetId), windowAgents[window.id])} />
                           <span className="session-window-label">{window.name || window.id}</span>
                           <span className="session-window-actions">
                             {window.panes > 1 && <button
@@ -1177,7 +1178,7 @@ export default function Drawer({
           aria-label={`${paneMenuWindow.name || paneMenuWindow.id} panes`}
           style={{ top: paneMenuPosition.top, left: paneMenuPosition.left }}
         >
-          {paneLoadingWindow === paneMenuWindow.id && !(windowPanes[paneMenuWindow.id] || []).length && (
+          {paneLoadingWindow === paneMenuWindow.id && !paneMenuPanes.length && (
             <div className="drawer-pane-menu-loading" aria-hidden="true"><i /><i /></div>
           )}
           {paneErrorWindow === paneMenuWindow.id && <div className="drawer-pane-menu-error" role="alert">
@@ -1185,8 +1186,8 @@ export default function Drawer({
             <button type="button" onClick={(event) => { event.stopPropagation(); loadWindowPanes(paneMenuWindow!); }}>{t('common.retry')}</button>
           </div>}
           {paneLoadingWindow !== paneMenuWindow.id && paneErrorWindow !== paneMenuWindow.id
-            && !(windowPanes[paneMenuWindow.id] || []).length && <div className="drawer-pane-menu-empty">{t('drawer.panesEmpty')}</div>}
-          {(windowPanes[paneMenuWindow.id] || []).map((pane, index) => {
+            && !paneMenuPanes.length && <div className="drawer-pane-menu-empty">{t('drawer.panesEmpty')}</div>}
+          {paneMenuPanes.map((pane, index) => {
             const paneIsCurrent = paneMenuSessionName === currentSessionName
               && paneMenuWindow!.id === currentWindowId && pane.id === currentPaneId;
             const paneView = paneInboxViews[pane.id];
@@ -1204,12 +1205,12 @@ export default function Drawer({
                 setPendingWindow({ sessionName: paneMenuSessionName!, windowId: paneMenuWindow!.id });
                 setOpenPaneWindow(null);
                 onSelectSession({ session: { id: sessionId, name: paneMenuSessionName! }, windows, window: paneMenuWindow!, paneId: pane.id,
-                  panes: windowPanes[paneMenuWindow!.id] || [], panesAreEnriched: true });
+                  panes: [...paneMenuPanes], panesAreEnriched: true });
               }}
             >
               <span className="dd-option-label">
                 <span className="dd-pane-seq" aria-hidden="true">{paneSeq(index)}</span>
-                {pane.agent && <AgentMark agent={pane.agent} />}
+                <NavigationMark agent={navigationPaneAgent(pane)} />
                 <span className="dd-pane-cmd">{pane.command || pane.id}{paneView && <span className={`pane-menu-inbox-dot ${paneView}`} role="img" aria-label={VIEW_LABEL[paneView]} />}</span>
               </span>
               {paneIsCurrent && <span className="dd-check" aria-hidden="true">✓</span>}

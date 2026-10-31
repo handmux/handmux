@@ -110,19 +110,21 @@ describe('AgentMark', () => {
 
 
 describe('TerminalMark', () => {
-  it('uses a wide solid window with hollow prompt, distinct from Codex and tool icons', () => {
+  it('uses a lighter outlined window, distinct from Codex and tool icons', () => {
     const {container} = render(<><TerminalMark /><AgentMark agent="codex" /><CommandIcon /></>);
     const terminal = container.querySelector('.terminal-mark')!;
     const svg = terminal.querySelector('svg')!;
-    expect(svg.getAttribute('viewBox')).toBe('0 2.5 20 15');
-    expect(svg.getAttribute('fill')).toBe('currentColor');
+    expect(svg.getAttribute('viewBox')).toBe('1.5 2.25 21 19.5');
+    expect(svg.getAttribute('fill')).toBe('none');
+    expect(svg.getAttribute('stroke')).toBe('currentColor');
+    expect(svg.getAttribute('stroke-width')).toBe('2');
     expect(svg.getAttribute('preserveAspectRatio')).not.toBe('none');
     expect(svg.querySelectorAll('path')).toHaveLength(1);
     const glyph = svg.querySelector('path')!;
-    expect(glyph.getAttribute('fill-rule')).toBe('evenodd');
-    expect(glyph.getAttribute('clip-rule')).toBe('evenodd');
-    // Official Heroicons 20/solid CommandLine: outer window + cut-out >_ in one entity.
-    expect(glyph.getAttribute('d')).toBe('M3.25 3A2.25 2.25 0 0 0 1 5.25v9.5A2.25 2.25 0 0 0 3.25 17h13.5A2.25 2.25 0 0 0 19 14.75v-9.5A2.25 2.25 0 0 0 16.75 3H3.25Zm.943 8.752a.75.75 0 0 1 .055-1.06L6.128 9l-1.88-1.693a.75.75 0 1 1 1.004-1.114l2.5 2.25a.75.75 0 0 1 0 1.114l-2.5 2.25a.75.75 0 0 1-1.06-.055ZM9.75 10.25a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z');
+    expect(glyph.getAttribute('stroke-linecap')).toBe('round');
+    expect(glyph.getAttribute('stroke-linejoin')).toBe('round');
+    // Official outline path keeps the rounded outer window; only viewport and stroke width change.
+    expect(glyph.getAttribute('d')).toBe('m6.75 7.5 3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0 0 21 18V6a2.25 2.25 0 0 0-2.25-2.25H5.25A2.25 2.25 0 0 0 3 6v12a2.25 2.25 0 0 0 2.25 2.25Z');
     const codex = container.querySelector('.agent-mark svg')!;
     expect(glyph.getAttribute('d')).not.toBe(codex.querySelector('path')!.getAttribute('d'));
     expect(codex.querySelector('path')!.getAttribute('fill')).toBe('none');

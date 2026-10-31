@@ -949,6 +949,20 @@ describe('App visible-pane acknowledgement', () => {
   });
 });
 
+describe('App navigation identity projection', () => {
+  it.each([{}, {agentIdentityPending:true}, {agent:null}])('preserves startup identity uncertainty and canonical shell (%j)', async hint => {
+    localStorage.setItem('tw_bound',JSON.stringify(['current']));
+    api.getSessions.mockResolvedValue([{id:'$7',name:'current'}]);
+    api.getWindows.mockResolvedValue([{id:'@1',name:'main',active:true,panes:1,activePaneId:'%1'}]);
+    api.getPanes.mockResolvedValue([{id:'%1',active:true,width:80,...hint}]);
+    if ('agentIdentityPending' in hint) api.getStates.mockResolvedValue({'%1':{window:'@1',agent:'codex'}});
+    await renderApp();
+    expect(windowBarProps().currentWindowId).toBe('@1');
+    if ('agent' in hint) expect(windowBarProps().windowAgents?.['@1']).toBeNull();
+    else expect(windowBarProps().windowAgents?.['@1']).toBeUndefined();
+  });
+});
+
 describe('App management dimensions', () => {
   const session = { id: '$7', name: 'current' };
   const staleWindow = { id: '@1', name: 'work', active: true, panes: 2, width: 80, height: 24 };

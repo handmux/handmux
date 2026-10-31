@@ -558,6 +558,12 @@ export function TerminalMark() {
     style={aspect} dangerouslySetInnerHTML={{ __html: terminalLogo }} />;
 }
 
+// Unknown identity has no mark or reserved space; only explicit null identifies a terminal.
+export function NavigationMark({ agent }: { agent?: string | null | undefined }) {
+  if (agent === null) return <TerminalMark />;
+  return agent ? <AgentMark agent={agent} /> : null;
+}
+
 // Known Agent logos are trusted, bundled assets (src/assets/agent-<id>.svg; replace the file to change the
 // logo). Imported as raw SVG source (?raw) and inlined as a REAL DOM <svg>, not an
 // <img src="data:…svg…">: iOS standalone-PWA WKWebView doesn't reliably render percent-encoded svg+xml

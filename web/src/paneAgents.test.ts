@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { PaneAgentItem } from './paneAgents.js';
 import {
   clearPaneConversationIdentities,
   currentPaneAgent,
@@ -119,13 +120,13 @@ describe('navigation Agent logos', () => {  it('lets canonical current-window pa
     expect(maps.windowAgents['@2']).toBe('claude');
   });
 
-  it('shows no badge for a window whose selected pane runs no Agent', () => {
+  it('keeps canonical shell identity for a window whose selected pane runs no Agent', () => {
     // A window can run Claude in one pane and sit on a shell in another. The badge answers which Agent the
     // user is on, so the shell pane it last opened shows none — the pane map is what shows the rest.
     const maps = navigationAgentMaps({
-      window: { id: '@1' },
+      window: { id: '@2' },
       windows: [{ id: '@1', activePaneId: '%1' }, { id: '@2', activePaneId: '%5' }],
-      panes: [{ id: '%1', agent: 'claude' }],
+      paneId: '%5', panes: [{ id: '%5', agent: null }],
     }, {
       '%1': { window: '@1', agent: 'claude' },
       '%4': { window: '@2', agent: 'claude' },
@@ -206,4 +207,44 @@ describe('merging a fresh /panes response', () => {
     expect(mergePaneAgents([], [{ id: '%1' }])).toEqual([{ id: '%1' }]);
     expect(mergePaneAgents(undefined, [{ id: '%1', agent: 'pi' }])).toEqual([{ id: '%1', agent: 'pi' }]);
   });
+});
+
+
+describe('navigation identity uncertainty', () => {
+  const hints: Omit<PaneAgentItem, 'id'>[] = [{}, {agentIdentityPending:true}, {agent:null, agentIdentityPending:true}];
+  it.each(hints)('never identifies unknown/pending as shell (%j)', hint => {
+    const current = {window:{id:'@1'}, paneId:'%1', windows:[{id:'@1',activePaneId:'%1'}], panes:[{id:'%1',...hint}]};
+    const maps = navigationAgentMaps(current, hint.agentIdentityPending ? {'%1':{window:'@1',agent:'codex'}} : {});
+    expect(maps.paneAgents['%1']).toBeUndefined();
+    expect(maps.windowAgents['@1']).toBeUndefined();
+  });
+
+  it('does not infer shell from a selected pane absent from the roster', () => {
+    const maps = navigationAgentMaps({window:{id:'@1'},windows:[{id:'@2',activePaneId:'%5'}]}, {
+      '%4':{window:'@2',agent:'codex'},
+    });
+    expect(maps.windowAgents['@2']).toBeUndefined();
+  });
+
+  it('keeps the current pane choice authoritative without a refreshed window list', () => {
+    const maps = navigationAgentMaps({window:{id:'@1'},paneId:'%1',panes:[{id:'%1',agentIdentityPending:true}]}, {
+      '%1':{window:'@1',agent:'codex'},
+    });
+    expect(maps.windowAgents['@1']).toBeUndefined();
+  });
+
+  it('moves from unknown through a positive identity to confirmed shell', () => {
+    const workspace = {window:{id:'@1'},paneId:'%1',windows:[{id:'@1',activePaneId:'%1'}]};
+    expect(navigationAgentMaps({...workspace,panes:[{id:'%1'}]}).windowAgents['@1']).toBeUndefined();
+    expect(navigationAgentMaps({...workspace,panes:[{id:'%1',agent:'future-agent'}]}).windowAgents['@1']).toBe('future-agent');
+    expect(navigationAgentMaps({...workspace,panes:[{id:'%1',agent:null}]}, {'%1':{window:'@1',agent:'codex'}}).windowAgents['@1']).toBeNull();
+  });
+});
+
+
+it('uses canonical background window hints for the chosen pane, including pending over stale roster', () => {
+  const windows = [{id:'@2',activePaneId:'%5',paneList:[{id:'%4',agentIdentityPending:true},{id:'%5',agent:null}]}];
+  const states = {'%4':{window:'@2',agent:'codex'},'%5':{window:'@2',agent:'codex'}};
+  expect(navigationAgentMaps({windows},states,()=>'%4').windowAgents['@2']).toBeUndefined();
+  expect(navigationAgentMaps({windows},states).windowAgents['@2']).toBeNull();
 });

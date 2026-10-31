@@ -10,7 +10,7 @@ interface PaneWorkspace {
   window?: { id?: string | null } | null;
   paneId?: string | null;
   panes?: PaneAgentItem[];
-  windows?: readonly { id?: string | null; activePaneId?: string | null }[] | null;
+  windows?: readonly { id?: string | null; activePaneId?: string | null; paneList?: readonly PaneAgentItem[] }[] | null;
 }
 
 export interface PaneAgentPin {
@@ -72,6 +72,16 @@ export function clearPaneConversationIdentities<V>(cache: Map<string, V>, paneId
   }
 }
 
+// Only canonical null confirms a shell; pending blocks even a positive compatibility roster answer.
+export function navigationPaneAgent(
+  pane: PaneAgentItem | undefined,
+  fallback?: string | null,
+): string | null | undefined {
+  if (pane?.agentIdentityPending) return undefined;
+  if (pane && Object.hasOwn(pane, 'agent')) return pane.agent;
+  return fallback;
+}
+
 export function navigationAgentMaps(
   current: PaneWorkspace | null | undefined,
   states: PaneStates = {},
@@ -79,43 +89,62 @@ export function navigationAgentMaps(
   // active pane decides nothing here while we know which pane the user picked.
   chosenPane: (windowId: string) => string | null = () => null,
 ): {
-  windowAgents: Record<string, string | null>;
-  paneAgents: Record<string, string | null>;
+  windowAgents: Record<string, string | null | undefined>;
+  paneAgents: Record<string, string | null | undefined>;
 } {
-  const windowAgents: Record<string, string | null> = {};
-  const paneAgents: Record<string, string | null> = {};
+  const windowAgents: Record<string, string | null | undefined> = {};
+  const paneAgents: Record<string, string | null | undefined> = {};
   for (const [paneId, state] of Object.entries(states)) {
     if (!state?.agent) continue;
     paneAgents[paneId] = state.agent;
     if (state.window) windowAgents[state.window] = state.agent;
   }
 
+  // Cached topology can already identify a background pane; pending must block its stale roster too.
+  for (const win of current?.windows ?? []) {
+    for (const pane of win.paneList ?? []) {
+      if (pane.agentIdentityPending || Object.hasOwn(pane, 'agent')) {
+        paneAgents[pane.id] = navigationPaneAgent(pane);
+      }
+    }
+  }
+
   const windowId = current?.window?.id;
   let hasCanonicalWindowIdentity = false;
   let canonicalWindowAgent: string | null = null;
+  let hasUnknownWindowIdentity = false;
   for (const pane of current?.panes || []) {
     if (pane.agentIdentityPending) {
-      delete paneAgents[pane.id];
+      paneAgents[pane.id] = undefined;
+      hasUnknownWindowIdentity = true;
       continue;
     }
-    if (!Object.hasOwn(pane, 'agent')) continue;
-    hasCanonicalWindowIdentity = true;
-    paneAgents[pane.id] = pane.agent || null;
+    if (!Object.hasOwn(pane, 'agent')) {
+      if (!paneAgents[pane.id]) hasUnknownWindowIdentity = true;
+      continue;
+    }
+    if (pane.agent === undefined || pane.agent === '') hasUnknownWindowIdentity = true;
+    else hasCanonicalWindowIdentity = true;
+    paneAgents[pane.id] = pane.agent;
     if (pane.agent) canonicalWindowAgent = pane.agent;
   }
-  if (windowId && hasCanonicalWindowIdentity) windowAgents[windowId] = canonicalWindowAgent;
+  if (windowId && (hasCanonicalWindowIdentity || hasUnknownWindowIdentity)) {
+    windowAgents[windowId] = canonicalWindowAgent ?? (hasUnknownWindowIdentity ? undefined : null);
+  }
   // A window's badge is the Agent of the pane the user selected — nothing else. Which pane that is comes from
   // this client (the pane it is on, or the one it chose for that window last), never from tmux: the two
   // disagree whenever nothing has selected the pane in tmux, and tmux naming a shell is what hid the logo on a
-  // window the user was looking at Claude in. A selected pane that runs no Agent shows no badge, including a
-  // shell pane of a window that runs one somewhere else — the badge answers what the user is on, and the pane
+  // window the user was looking at Claude in. A confirmed shell pane uses the terminal mark, including a
+  // shell pane of a window that runs an Agent elsewhere — the mark answers what the user is on, and the pane
   // map is what shows the rest. tmux's active pane is used only for a window this client has never opened.
   for (const win of current?.windows ?? []) {
     if (!win?.id) continue;
     const chosen = win.id === windowId ? current?.paneId || null : chosenPane(win.id);
     const paneId = chosen || (typeof win.activePaneId === 'string' ? win.activePaneId : null);
     if (!paneId) continue;
-    windowAgents[win.id] = paneAgents[paneId] ?? null;
+    windowAgents[win.id] = paneAgents[paneId];
   }
+  // The current selection can arrive before its refreshed window outline.
+  if (windowId && current?.paneId) windowAgents[windowId] = paneAgents[current.paneId];
   return { windowAgents, paneAgents };
 }
