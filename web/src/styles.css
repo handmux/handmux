@@ -3208,6 +3208,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .agent-mark svg { display: block; height: 100%; width: 100%; }
 .win-tab .agent-mark { margin: 0; }
+/* Direct terminal glyphs use the same compact size as marks, without resizing nested menu/caret icons. */
+.session-window-row > svg,
+.win-title > svg { width: 15px; height: 15px; flex: none; }
 .inbox-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; flex: none; }
 .inbox-chip.needs { background: #e0a020; color: #111; }
 .inbox-chip.done { background: var(--green); color: #fff; }

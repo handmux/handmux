@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import WindowBar from '../src/components/WindowBar.jsx';
+import { CommandIcon } from '../src/components/icons.jsx';
 
 const styles = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8');
 
@@ -40,6 +41,41 @@ const base = {
 };
 
 describe('WindowBar', () => {
+  it.each(['@1', '@2'])('bounds terminal icons in selected and unselected Window tabs (selected=%s)', currentWindowId => {
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = styles;
+    document.head.appendChild(stylesheet);
+    try {
+      render({...base, panes: [panes[0]], currentWindowId, windows: [
+        {id: '@1', name: 'debug', panes: 0},
+        {id: '@2', name: 'shell', panes: 0},
+        {id: '@3', name: 'Builder', panes: 0},
+      ], windowIcons: {'@1': <CommandIcon/>, '@2': <CommandIcon/>}, windowAgents: {'@3': 'codex'}});
+      for (const id of ['@1', '@2']) {
+        const tab = container.querySelector(`[data-win="${id}"]`);
+        const icon = tab.querySelector('.win-title > svg');
+        expect(icon).not.toBeNull();
+        expect(tab.querySelector('.agent-mark')).toBeNull();
+        expect(tab.classList.contains('active')).toBe(id === currentWindowId);
+        expect(tab.querySelector('.win-title > span').textContent).toBe(id === '@1' ? 'debug' : 'shell');
+        const style = getComputedStyle(icon);
+        expect(style.width).toBe('15px');
+        expect(style.height).toBe('15px');
+        expect(style.flexGrow).toBe('0');
+        expect(style.flexShrink).toBe('0');
+      }
+      const agent = container.querySelector('[data-win="@3"] .agent-mark');
+      expect(agent).not.toBeNull();
+      expect(getComputedStyle(agent).height).toBe('15px');
+      render({...base});
+      const caret = container.querySelector('.wt-caret svg');
+      expect(getComputedStyle(caret).width).toBe('14px');
+      expect(getComputedStyle(caret).height).toBe('14px');
+    } finally {
+      stylesheet.remove();
+    }
+  });
+
   it('uses one title wrapper so plain and expanded tabs keep the same Agent logo spacing', () => {
     expect(styles).toMatch(/\.win-tab\s*\{[^}]*display:\s*inline-flex[^}]*align-items:\s*center/);
     expect(styles).toMatch(/\.win-title\s*\{[^}]*display:\s*inline-flex[^}]*gap:\s*4px/);

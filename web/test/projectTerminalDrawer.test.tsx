@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 const api=vi.hoisted(()=>({listProjects:vi.fn(),listProjectAgents:vi.fn(),listProjectTerminals:vi.fn()}));
@@ -28,4 +29,31 @@ it('keeps the shared skeleton until the first mixed terminal list settles',async
 });
 it('keeps dead and unknown entries and filters only confirmed exits',async()=>{
  api.listProjectTerminals.mockResolvedValue([terminal,{...terminal,terminal:{...terminal.terminal,id:'dead',name:'dead'},runtime:{status:'dead',operationId:'dead'}},{...terminal,terminal:{...terminal.terminal,id:'gone',name:'gone'},runtime:{status:'exited',operationId:'gone'}},{...terminal,terminal:{...terminal.terminal,id:'unknown',name:'unknown'},runtime:{status:'unavailable',operationId:'unknown'}}]);render(<Drawer {...props}/>);await screen.findByText('debug');expect(screen.getByText('dead')).toBeTruthy();expect(screen.getByText('unknown')).toBeTruthy();expect(screen.queryByText('gone')).toBeNull();
+});
+
+it.each(['t', null])('bounds the Drawer terminal icon while preserving its name and menu (selected=%s)', async selected => {
+ const stylesheet = document.createElement('style');
+ stylesheet.textContent = readFileSync('src/styles.css', 'utf8');
+ document.head.appendChild(stylesheet);
+ try {
+  const {container} = render(<Drawer {...props} currentProjectTerminalId={selected}/>);
+  await screen.findByText('debug');
+  const row = container.querySelector('[data-project-terminal-id="t"]')!;
+  const icon = row.querySelector(':scope > svg')!;
+  expect(icon).not.toBeNull();
+  expect(row.querySelector('.agent-mark')).toBeNull();
+  expect(row.querySelector('.session-window-label')?.textContent).toBe('debug');
+  const menu = screen.getByRole('button', {name: 'debug 更多操作'});
+  expect(menu).not.toBeNull();
+  expect(getComputedStyle(menu.querySelector('svg')!).width).toBe('20px');
+  expect(getComputedStyle(menu.querySelector('svg')!).height).toBe('20px');
+  expect(row.getAttribute('aria-current')).toBe(selected ? 'page' : null);
+  const style = getComputedStyle(icon);
+  expect(style.width).toBe('15px');
+  expect(style.height).toBe('15px');
+  expect(style.flexGrow).toBe('0');
+  expect(style.flexShrink).toBe('0');
+ } finally {
+  stylesheet.remove();
+ }
 });
