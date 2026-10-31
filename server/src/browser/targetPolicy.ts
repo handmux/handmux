@@ -122,6 +122,9 @@ export function createBrowserTargetPolicy({
     async check(raw: string): Promise<BrowserTargetDecision> {
       let url: URL;
       try { url = new URL(raw); } catch { return { allowed: false, reason: 'unsupported-protocol' }; }
+      // Hammerhead reports upgrades as ws/wss; authorize their corresponding HTTP(S) origin.
+      if (url.protocol === 'ws:') url.protocol = 'http:';
+      else if (url.protocol === 'wss:') url.protocol = 'https:';
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         return { allowed: false, reason: 'unsupported-protocol' };
       }

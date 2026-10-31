@@ -21,6 +21,84 @@ describe('browser target policy', () => {
     await expect(policy().check(url)).resolves.toMatchObject({ allowed: true });
   });
 
+  it.each([
+    ['http://127.0.0.1:16080/vnc.html', 'ws://127.0.0.1:16080/websockify'],
+    ['https://127.0.0.1:16080/vnc.html', 'wss://127.0.0.1:16080/websockify'],
+    ['http://localhost/vnc.html', 'ws://localhost:80/websockify'],
+    ['https://localhost/vnc.html', 'wss://localhost:443/websockify'],
+  ])('allows the WebSocket transport of an explicitly opened site %s', async (topLevelUrl, websocketUrl) => {
+    const targetPolicy = policy({
+      topLevelUrl,
+      lookup: async () => [
+        { address: '::1', family: 6 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+
+    await expect(targetPolicy.check(websocketUrl)).resolves.toMatchObject({ allowed: true });
+  });
+
+  it.each([
+    'wss://127.0.0.1:16080/websockify',
+    'ws://localhost:16080/websockify',
+    'ws://127.0.0.1:9222/json',
+  ])('does not expand loopback authorization for WebSocket target %s', async (websocketUrl) => {
+    const targetPolicy = policy({
+      topLevelUrl: 'http://127.0.0.1:16080/vnc.html',
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+    });
+
+    await expect(targetPolicy.check(websocketUrl)).resolves.toEqual({
+      allowed: false,
+      reason: 'loopback-not-authorized',
+    });
+  });
+
+  it.each([
+    ['ws://127.0.0.1:30443/api/terminal-stream', 'handmux-origin'],
+    ['wss://handmux.example:30443/api/terminal-stream', 'handmux-origin'],
+    ['ws://169.254.169.254/latest/meta-data/', 'link-local'],
+    ['wss://[::ffff:a9fe:a9fe]/', 'link-local'],
+    ['ws://0.0.0.0/', 'unspecified'],
+    ['wss://224.0.0.1/', 'multicast'],
+    ['ws://127.0.0.1:9222/json', 'loopback-not-authorized'],
+  ])('preserves target restrictions for WebSocket %s', async (url, reason) => {
+    await expect(policy().check(url)).resolves.toEqual({ allowed: false, reason });
+  });
+
+  it('normalizes secure WebSocket default ports before blocking the Handmux control port', async () => {
+    const targetPolicy = policy({
+      topLevelUrl: 'https://localhost/',
+      handmuxOrigin: 'https://handmux.example/',
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+    });
+
+    await expect(targetPolicy.check('wss://localhost/api/terminal-stream')).resolves.toEqual({
+      allowed: false,
+      reason: 'handmux-origin',
+    });
+  });
+
+  it('returns approved WebSocket DNS addresses and rejects later loopback rebinding', async () => {
+    const lookup = vi.fn()
+      .mockResolvedValueOnce([{ address: '203.0.113.10', family: 4 }])
+      .mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
+    const targetPolicy = policy({ topLevelUrl: 'https://socket.example/', lookup });
+
+    await expect(targetPolicy.check('wss://socket.example/events')).resolves.toEqual({
+      allowed: true,
+      addresses: [{ address: '203.0.113.10', family: 4 }],
+    });
+    await expect(targetPolicy.check('wss://socket.example/events')).resolves.toEqual({
+      allowed: false,
+      reason: 'loopback-not-authorized',
+    });
+  });
+
+  it.each(['ws://127.0.0.1:16080/', 'wss://portal.example/'])('keeps top-level navigation limited to HTTP(S): %s', (url) => {
+    expect(() => policy().authorizeTopLevel(url)).toThrow('browser URL must use http or https');
+  });
+
   it('returns every approved DNS address so the outbound request can pin dual-stack resolution', async () => {
     const targetPolicy = policy({
       lookup: async () => [

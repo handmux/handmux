@@ -1,9 +1,15 @@
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import express from 'express';
 import { describe, expect, it } from 'vitest';
 import hammerhead from 'testcafe-hammerhead';
+import WebSocket, { WebSocketServer } from 'ws';
 import { createBrowserPreviewManager as createManager } from '../src/browser/manager.js';
 import { createBrowserPublicProxy } from '../src/browser/publicProxy.js';
+import { installHammerheadWebSocketUpgradeCompat } from '../src/browser/hammerheadCompat.js';
+
+const require = createRequire(import.meta.url);
+const { getProxyUrl } = require('testcafe-hammerhead/lib/utils/url');
 
 const createBrowserPreviewManager = (options) => createManager({
   profilePersistence: { read: async () => null, write: async () => {}, remove: async () => {}, close: async () => {} },
@@ -203,6 +209,87 @@ describe('built-in browser vertical slice', () => {
       expect(response.status).toBe(200);
       await expect(response.text()).resolves.toContain('dual-stack fallback');
     } finally {
+      await manager.close();
+      await Promise.all([close(outer), close(target)]);
+    }
+  });
+
+  it('proxies authenticated binary WebSockets to the opened localhost site while isolating devices', async () => {
+    // The production browser worker installs this compatibility layer before creating its manager.
+    installHammerheadWebSocketUpgradeCompat();
+    const target = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end('<!doctype html><title>WebSocket desktop</title>');
+    });
+    const targetSockets = new WebSocketServer({ server: target, path: '/websockify' });
+    const received = [];
+    targetSockets.on('connection', (socket, req) => {
+      received.push({ url: req.url, origin: req.headers.origin, protocol: req.headers['sec-websocket-protocol'] });
+      socket.on('message', (data, isBinary) => socket.send(data, { binary: isBinary }));
+    });
+    const targetPort = await listen(target);
+    const manager = await createBrowserPreviewManager({ hammerhead });
+    const publicProxy = createBrowserPublicProxy({ browser: manager });
+    const app = express();
+    app.use(publicProxy.handler);
+    const outer = http.createServer(app);
+    outer.on('upgrade', (req, socket, head) => {
+      if (!publicProxy.onUpgrade(req, socket, head)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      }
+    });
+    const outerPort = await listen(outer);
+    const clients = [];
+
+    try {
+      const origin = `http://127.0.0.1:${outerPort}`;
+      const targetOrigin = `http://localhost:${targetPort}`;
+      const deviceId = 'device_abcdefghijklmnopqrstuvwxyz123456';
+      const tab = await manager.putLease({
+        tabId: 'desktop-websocket', url: `${targetOrigin}/vnc.html`, origin, deviceId,
+      });
+      const response = await fetch(tab.url, {
+        headers: { accept: 'text/html', cookie: `tw_browser_device=${deviceId}` },
+      });
+      expect(response.status).toBe(200);
+      await response.text();
+      const { sessionId, windowId } = hammerhead.parseProxyUrl(tab.url);
+      const websocketUrl = getProxyUrl(`${targetOrigin}/websockify`, {
+        sessionId, windowId, resourceType: 'w', reqOrigin: targetOrigin,
+        proxyProtocol: 'ws:', proxyHostname: '127.0.0.1', proxyPort: outerPort,
+      });
+      const payload = Buffer.from([0x52, 0x46, 0x42, 0x00, 0xff]);
+
+      const echoed = await new Promise((resolve, reject) => {
+        const client = new WebSocket(websocketUrl, ['binary'], {
+          origin, headers: { cookie: `tw_browser_device=${deviceId}` }, handshakeTimeout: 2_000,
+        });
+        clients.push(client);
+        client.once('open', () => client.send(payload));
+        client.once('error', reject);
+        client.once('message', (data, isBinary) => resolve({ data, isBinary, protocol: client.protocol }));
+      });
+      expect(echoed).toEqual({ data: payload, isBinary: true, protocol: 'binary' });
+      expect(received).toEqual([{ url: '/websockify', origin: targetOrigin, protocol: 'binary' }]);
+
+      const deniedStatus = await new Promise((resolve, reject) => {
+        const client = new WebSocket(websocketUrl, ['binary'], {
+          origin, headers: { cookie: 'tw_browser_device=another-device' }, handshakeTimeout: 2_000,
+        });
+        clients.push(client);
+        client.once('open', () => reject(new Error('another device accessed the WebSocket')));
+        client.once('error', reject);
+        client.once('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+      });
+      expect(deniedStatus).toBe(403);
+      expect(received).toHaveLength(1);
+    } finally {
+      for (const client of clients) client.terminate();
+      for (const socket of targetSockets.clients) socket.terminate();
+      await new Promise((resolve) => targetSockets.close(resolve));
       await manager.close();
       await Promise.all([close(outer), close(target)]);
     }
