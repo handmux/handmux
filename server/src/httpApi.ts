@@ -1,3 +1,4 @@
+import type {ProjectTerminalRuntime} from './projectTask/terminalRuntime.js';
 import type { ProjectAgentLaunchService } from './projectTask/agentLaunch.js';
 // API composition root. Applies auth + JSON parsing, then mounts the per-domain route modules under
 // /api. Each module (routes/*.js) owns one domain and receives only the deps it needs; the closure deps
@@ -71,6 +72,7 @@ export interface CreateApiRouterOptions {
   agentRuntime?: AgentRuntime | null;
   projectTask?: ProjectTaskRuntime | null;
   projectAgentLaunch?: ProjectAgentLaunchService | null;
+  projectTerminals?: ProjectTerminalRuntime | null;
   apiAccounts?: ApiAccountService;
   home?: string;
   stateFile?: string;
@@ -94,6 +96,7 @@ export function createApiRouter({
   agentRuntime,
   projectTask,
   projectAgentLaunch,
+  projectTerminals,
   apiAccounts,
   apiErrors,
   agentIntegrationContext,
@@ -142,6 +145,7 @@ export function createApiRouter({
     uploadExts, maxUploadBytes, asrEnv, shortcuts, home, stateFile,
     ...(agentRuntime !== undefined ? { agentRuntime } : {}),
     ...(projectAgentLaunch !== undefined ? { projectAgentLaunch } : {}),
+    ...(projectTerminals !== undefined ? {projectTerminals} : {}),
     ...(previews !== undefined ? { previews } : {}),
     ...(workspace !== undefined ? { workspace } : {}),
     ...(browser !== undefined ? { browser } : {}),
@@ -165,7 +169,7 @@ export function createApiRouter({
   // the worker-owned bootstrap ticket store.
   r.use('/browser-proxy', browserRoutes(browser ? deps : { ...deps, previewDomain: null }));
   if (agentRuntime) r.use(agentRoutes({ runtime: agentRuntime }));
-  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask, ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}) }));
+  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask, ...(projectTerminals === undefined ? {} : {terminals:projectTerminals}), ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}) }));
   if (workspace) r.use(workspaceRoutes({ workspace }));
   r.use(apiNotFound(apiErrors));
   r.use(apiErrorBoundary(apiErrors));

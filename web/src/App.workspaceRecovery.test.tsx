@@ -1,3 +1,4 @@
+import { recordProjectTerminal } from './projectTask/useProjectTerminals.js';
 import { applyAuthStatus } from './authSession.js';
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
@@ -22,8 +23,9 @@ type MockTerminalProps = TerminalProps & {
   onInputFocusChange: (focused: boolean) => void;
 };
 
+const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn()}));
 const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn()}));
-vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi}));
+vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
  const original=await importOriginal<typeof import('./projectTask/ProjectAgentStartupGuide.js')>();
@@ -356,6 +358,7 @@ beforeEach(() => {
   roleEntry.drawer=null;roleEntry.inbox=null;projectGuideProbe.render.mockClear();
   Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
   projectRoleApi.listProjectAgents.mockResolvedValue([]);
+  Object.values(projectTerminalApi).forEach(mock=>mock.mockReset());projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
   applyAuthStatus({ mode: 'trusted-device', authenticated: true, currentDeviceId: null, tokenEnabled: true, serverTime: Date.now() });
   controlRequestProbe.holdConsumption = false;
   controlRequestProbe.model = null;
@@ -2993,4 +2996,361 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(lens==='chat'?requiredElement(f.view.container,'.cc-text'):screen.getByTestId('terminal-pane')).toBe(original);
   expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
+});
+
+
+describe('project ordinary terminal composition',()=>{
+ async function terminalFixture(){
+  const project={id:'terminal-project',name:'Terminal project',rootPath:'/work',version:1} as Project;
+  const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
+  const session={id:'$601',name:'hm-t-hidden',projectOwned:true};
+  const pane={id:'%601',active:true,width:80,height:24,command:'zsh',agent:null,cwd:'/work'};
+  const win={id:'@601',name:'hidden-window',panes:1,active:true,paneList:[pane]};
+  const snapshot={terminal:terminalResource,runtime:{status:'running',operationId:'terminal-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}};
+  projectRoleApi.getProject.mockResolvedValue(project);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
+  api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);
+  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:terminalResource.id}));
+  Object.defineProperty(navigator,'serviceWorker',{value:new EventTarget(),configurable:true});
+  const view=await renderApp();await flush();return {view,project,terminalResource,session,pane,win,snapshot};
+ }
+ it('restores a stable terminal selection in the shared WindowBar and Terminal without a role guide',async()=>{
+  const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
+  expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
+ });
+ it('keeps a dead real pane read-only without an Agent restart guide and removes only confirmed exits',async()=>{
+  const f=await terminalFixture();const surface=screen.getByTestId('terminal-pane');
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{...f.snapshot.runtime,status:'dead'}});await flush(2000);
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(terminalProps()).toMatchObject({readEnabled:true,writeEnabled:false});expect(projectGuideProbe.render).not.toHaveBeenCalled();
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{status:'exited',operationId:'terminal-op'}});projectTerminalApi.listProjectTerminals.mockResolvedValue([{...f.snapshot,runtime:{status:'exited',operationId:'terminal-op'}}]);await flush(2000);await flush();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBarProps().windows).toEqual([]);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it('keeps an unknown terminal visible but blocks remote input without remounting its existing surface',async()=>{
+  const f=await terminalFixture();const surface=screen.getByTestId('terminal-pane');
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{status:'unavailable',operationId:'terminal-op',error:'terminal-unknown'}});await flush(2000);
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().writeEnabled).toBe(false);
+ });
+ it('keeps the old terminal owned until a replacement is prepared and cancels a stale terminal notification',async()=>{
+  const f=await terminalFixture();const next={...f.terminalResource,id:'terminal-other',name:'other'};const pending=deferred();
+  projectTerminalApi.getProjectTerminal.mockReturnValueOnce(pending.promise);
+  act(()=>{(roleEntry.drawer as any).onSelectProjectTerminal(f.project,{terminal:next,runtime:{status:'unavailable',operationId:'other-op'}})});await flush();
+  expect(terminalProps().pane).toBe(f.pane.id);expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
+  act(()=>{windowBarProps().onSelectWindow({id:f.terminalResource.id,name:'debug',panes:0})});
+  await act(async()=>{pending.resolve({...f.snapshot,terminal:next})});await flush();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().pane).toBe(f.pane.id);
+ });
+ it('creates from the existing plus menu using the project directory and shell defaults',async()=>{
+  const f=await terminalFixture();act(()=>windowBarProps().onNewWindow());fireEvent.click(screen.getByRole('button',{name:'添加终端'}));
+  expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');
+  const next={...f.snapshot,terminal:{...f.terminalResource,id:'created-terminal',name:'Terminal'}};projectTerminalApi.createProjectTerminal.mockResolvedValue(next);projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
+  fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();
+  expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(f.project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+ });
+ it.each(['background','late'])('does not let $0 project terminal creation steal the visible selection',async(mode)=>{
+  const f=await terminalFixture(),other={...f.project,id:'other-project',name:'Other project'};const created=deferred();
+  act(()=>{roleEntry.drawer!.onAddProjectItem!(mode==='background'?other:f.project)});fireEvent.click(screen.getByRole('button',{name:'添加终端'}));projectTerminalApi.createProjectTerminal.mockReturnValue(created.promise);
+  fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();
+  if(mode==='late'){act(()=>{windowBarProps().onSelectWindow({id:f.terminalResource.id,name:'debug',panes:0})});await flush();}
+  await act(async()=>{created.resolve({...f.snapshot,terminal:{...f.terminalResource,id:'created',projectId:mode==='background'?other.id:f.project.id,name:'created'}})});await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().pane).toBe(f.pane.id);
+ });
+ it('keeps the exact terminal disabled during close and returns to the project empty state after confirmation',async()=>{
+  const f=await terminalFixture(),closed=deferred();projectTerminalApi.closeProjectTerminal.mockReturnValue(closed.promise);
+  act(()=>windowBarProps().onManageWindow({id:f.terminalResource.id,name:'debug',panes:0}));
+  const action=requiredElement(document,'.sheet-action.danger');fireEvent.click(action);await flush();fireEvent.click(screen.getByRole('button',{name:'确认关闭此终端？终端内正在运行的程序将结束。'}));await flush();
+  expect(terminalProps().writeEnabled).toBe(false);expect(projectTerminalApi.closeProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminalResource.id,1);
+  await act(async()=>{closed.resolve(undefined)});await flush();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBarProps().windows).toEqual([]);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it('preserves the terminal input surface while switching through a project role and back',async()=>{
+  const f=await terminalFixture(),role={id:'role-between',projectId:f.project.id,name:'Builder',agentId:'codex',version:1} as ProjectAgentRole;
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'running',operationId:'role-op',agentId:'codex',roleVersion:1,canStart:false,continuity:'existing',target:f.snapshot.runtime.target});
+  localStorage.setItem('tw_lens_'+f.pane.id,'terminal');await act(async()=>{roleEntry.drawer!.onSelectProjectAgent!(f.project,role)});await flush();expect(windowBarProps().currentWindowId).toBe(role.id);
+  await act(async()=>{roleEntry.drawer!.onSelectProjectTerminal!(f.project,f.snapshot as any)});await flush();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().writeEnabled).toBe(true);expect(projectGuideProbe.render).not.toHaveBeenCalled();
+ });
+ it.each([false,true])('cancels a bound terminal selection through unbind/rebind=%s',async(rebind)=>{
+  const f=await terminalFixture(),pending=deferred();projectTerminalApi.getProjectTerminal.mockReturnValueOnce(pending.promise);
+  const next={...f.snapshot,terminal:{...f.terminalResource,id:'pending-terminal',name:'pending'}};
+  act(()=>{roleEntry.drawer!.onSelectProjectTerminal!(f.project,next as any)});await flush();
+  act(()=>{localStorage.setItem('handmux.drawer.bound-projects','[]');roleEntry.drawer!.onUnbindProject!(f.project.id);if(rebind)localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id]));});
+  await act(async()=>{pending.resolve(next)});await flush();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().pane).toBe(f.pane.id);
+ });
+ it('allows real Agent conversation capabilities inside a terminal but revokes them when its carrier is dead',async()=>{
+  const f=await terminalFixture();const run={agentId:'pi',paneId:f.pane.id,runId:'pi-run',sessionId:'pi-session'};
+  api.getPanes.mockResolvedValue([{...f.pane,agent:'pi',command:'pi'}]);api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'pi',label:'Pi',capabilities:{conversation:true}}],runs:[run],health:[]});
+  conversationApi.discoverAgentConversation.mockResolvedValue({session:{agentId:'pi',sessionId:'pi-session'},run,viewId:'pi',historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}});conversationApi.readAgentConversationPage.mockResolvedValue({status:'ok',page:{sessionId:'pi-session',viewId:'pi',historyVersion:'1',hasMore:false,items:[]}});
+  await flush(5000);expect(windowBarProps().chatLensEnabled).toBe(true);act(()=>windowBarProps().onLensChange!('chat'));await flush();expect(conversation.controller?.descriptor?.session.sessionId).toBe('pi-session');
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{...f.snapshot.runtime,status:'dead'}});await flush(2000);
+  expect(conversation.controller?.descriptor).toBeNull();expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it.each(['warm','cold','inbox'])('opens a stable project terminal $0 notification and marks the canonical event read',async(entry)=>{
+  const f=await terminalFixture();const next={...f.snapshot,terminal:{...f.terminalResource,id:'notification-terminal',name:'notified'}};projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
+  const target={projectId:f.project.id,terminalId:next.terminal.id,terminalNotificationId:'terminal-read'};
+  if(entry==='inbox')await act(async()=>{roleEntry.inbox!.onSelectRow({pane:f.pane.id,session:'hm-t-hidden',window:f.win.id,windowName:'hidden-window',view:'needs',msg:'Review',ts:1,agent:'pi',projectTerminal:{...target,projectName:f.project.name,terminalName:'notified'},terminalNotificationId:'terminal-read'})});
+  else if(entry==='cold'){cleanup();history.replaceState(null,'',`#/project/${f.project.id}/terminal/${next.terminal.id}?notification=terminal-read`);await renderApp();}
+  else{await act(async()=>{navigator.serviceWorker?.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-terminal',...target}}))})}
+  await flush();await flush();expect(windowBarProps().currentWindowId).toBe(next.terminal.id);expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledWith(['terminal-read']);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+
+ it('opens the same terminal after an initially unknown create becomes authoritatively owned',async()=>{
+  const project={id:'unknown-project',name:'Unknown project',rootPath:'/work',version:1} as Project;
+  const resource={id:'unknown-terminal',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
+  const unknown={terminal:resource,runtime:{status:'unavailable',operationId:'unknown-op',error:'terminal-unknown'}};
+  projectRoleApi.getProject.mockResolvedValue(project);projectTerminalApi.listProjectTerminals.mockResolvedValue([unknown]);projectTerminalApi.getProjectTerminal.mockResolvedValue(unknown);
+  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:resource.id}));
+  await renderApp();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBarProps().currentWindowId).toBe(resource.id);
+  const session={id:'$701',name:'hm-t-unknown',projectOwned:true},pane={id:'%701',agent:null,active:true,width:80,height:24},win={id:'@701',name:'hidden',panes:1,active:true,paneList:[pane]};
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({terminal:resource,runtime:{status:'running',operationId:'unknown-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}});api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);
+  await flush(2000);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+
+ it('retries the explicit terminal notification that failed instead of returning to the old terminal',async()=>{
+  const f=await terminalFixture();const next={...f.snapshot,terminal:{...f.terminalResource,id:'retry-notification',name:'retry-target'}};projectTerminalApi.getProjectTerminal.mockRejectedValueOnce(Error('terminal notification offline'));
+  await act(async()=>{navigator.serviceWorker?.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-terminal',projectId:f.project.id,terminalId:next.terminal.id}}))});await flush();
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(next);const message=screen.getByText('terminal notification offline');fireEvent.click(message.parentElement!.querySelector('button')!);await flush();await flush();expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+ });
+
+ it('selects the adjacent mixed Agent item after closing the current terminal without starting it',async()=>{
+  const f=await terminalFixture();const role={id:'adjacent-role',projectId:f.project.id,name:'Reviewer',agentId:'pi',version:1} as ProjectAgentRole;
+  const session={id:'$802',name:'hm-a-adjacent',projectOwned:true},pane={...f.pane,id:'%802'},win={...f.win,id:'@802',paneList:[pane]};localStorage.setItem('tw_lens_'+pane.id,'terminal');
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'running',operationId:'adjacent-op',agentId:'pi',roleVersion:1,canStart:false,continuity:'existing',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}});
+  api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);projectTerminalApi.closeProjectTerminal.mockResolvedValue(undefined);
+  act(()=>roleEntry.drawer!.onManageProjectTerminal!(f.project,f.snapshot as any,[{kind:'terminal',id:f.terminalResource.id,name:'debug',snapshot:f.snapshot as any},{kind:'agent',id:role.id,name:role.name,role}]));
+  fireEvent.click(requiredElement(document,'.sheet-action.danger'));fireEvent.click(screen.getByRole('button',{name:'确认关闭此终端？终端内正在运行的程序将结束。'}));await flush();await flush();
+  expect(windowBarProps().currentWindowId).toBe(role.id);expect(terminalProps().pane).toBe(pane.id);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.closeProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminalResource.id,1);
+ });
+
+ it('creates and opens a terminal from a selected empty project without an Agent role',async()=>{
+  const project={id:'empty-terminal-project',name:'Empty project',rootPath:'/work',version:1} as Project;
+  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockResolvedValue([]);projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
+  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));await renderApp();expect(windowBarProps().windows).toEqual([]);
+  const session={id:'$811',name:'hm-t-empty',projectOwned:true},pane={id:'%811',agent:null,active:true,width:80,height:24},win={id:'@811',name:'private',panes:1,active:true,paneList:[pane]};
+  const snapshot={terminal:{id:'empty-terminal',projectId:project.id,name:'Terminal',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'empty-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}};
+  api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);projectTerminalApi.createProjectTerminal.mockResolvedValue(snapshot);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
+  act(()=>windowBarProps().onNewWindow());fireEvent.click(screen.getByRole('button',{name:'添加终端'}));fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+
+ function openTerminalRename(f: Awaited<ReturnType<typeof terminalFixture>>, snapshot = f.snapshot) {
+  act(() => roleEntry.drawer!.onManageProjectTerminal!(f.project, snapshot as any, [{kind: 'terminal', id: snapshot.terminal.id, name: snapshot.terminal.name, snapshot: snapshot as any}]));
+  fireEvent.click(screen.getByRole('button', {name: '重命名'}));
+ }
+ function confirmTerminalClose() {
+  fireEvent.click(requiredElement(document, '.sheet-action.danger'));
+  fireEvent.click(screen.getByRole('button', {name: '确认关闭此终端？终端内正在运行的程序将结束。'}));
+ }
+ it.each(['dead', 'unavailable'])('keeps terminal and conversation writes revoked after %s and a saved running broadcast', async status => {
+  const f = await terminalFixture();
+  const run = {agentId: 'pi', paneId: f.pane.id, runId: 'pi-run', sessionId: 'pi-session'};
+  api.getPanes.mockResolvedValue([{...f.pane, agent: 'pi', command: 'pi'}]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: 'pi', label: 'Pi', capabilities: {conversation: true}}], runs: [run], health: []});
+  conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: 'pi-session'}, run, viewId: 'pi', historyVersion: '1', capabilities: {history: true, live: 'poll', send: ['prompt']}});
+  conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: 'pi-session', viewId: 'pi', historyVersion: '1', hasMore: false, items: []}});
+  await flush(5000);
+  act(() => windowBarProps().onLensChange!('chat'));
+  await flush();
+  expect(conversation.controller?.descriptor).not.toBeNull();
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot, runtime: {status, operationId: 'terminal-op', ...(status === 'dead' ? {target: f.snapshot.runtime.target} : {error: 'identity-mismatch'})}});
+  await flush(2000);
+  act(() => recordProjectTerminal({...f.snapshot, terminal: {...f.terminalResource, version: status === 'dead' ? 1 : 2, name: 'new-name'}} as any));
+  await flush();
+  expect(conversation.controller?.descriptor).toBeNull();
+ });
+ it.each(['dead', 'unavailable'])('keeps mounted terminal input revoked after %s and a saved running broadcast', async status => {
+  const f = await terminalFixture();
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot, runtime: {
+   status, operationId: 'terminal-op', ...(status === 'dead' ? {target: f.snapshot.runtime.target} : {error: 'identity-mismatch'}),
+  }});
+  await flush(2000);
+  act(() => recordProjectTerminal({...f.snapshot, terminal: {...f.terminalResource, version: status === 'dead' ? 1 : 2, name: 'new-name'}} as any));
+  await flush();
+  expect(screen.queryByTestId('terminal-pane')).not.toBeNull();
+  expect(terminalProps().writeEnabled).toBe(false);
+ });
+ it.each([false, true])('keeps late create in the list without opening after unbind/rebind=%s', async rebind => {
+  const f = await terminalFixture(), pending = deferred();
+  act(() => windowBarProps().onNewWindow());
+  fireEvent.click(screen.getByRole('button', {name: '添加终端'}));
+  projectTerminalApi.createProjectTerminal.mockReturnValue(pending.promise);
+  fireEvent.click(screen.getByRole('button', {name: '新建'}));
+  await flush();
+  fireEvent.click(requiredElement(document, '.settings-card .settings-close'));
+  act(() => {
+   localStorage.setItem('handmux.drawer.bound-projects', '[]');
+   roleEntry.drawer!.onUnbindProject!(f.project.id);
+   if (rebind) localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify([f.project.id]));
+  });
+  const created = {...f.snapshot, terminal: {...f.terminalResource, id: 'late-created', name: 'created'}};
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(created);
+  await act(async () => pending.resolve(created));
+  await flush();
+  expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
+  expect(windowBarProps().windows.some(row => row.id === created.terminal.id)).toBe(true);
+ });
+ it.each(['get', 'prepare'])('settles a successful close even when adjacent terminal %s fails', async failure => {
+  const f = await terminalFixture();
+  const next = {...f.snapshot, terminal: {...f.terminalResource, id: 'adjacent-terminal', name: 'next'}, runtime: {...f.snapshot.runtime, target: {...f.snapshot.runtime.target, sessionId: '$602', sessionName: 'hm-t-next', windowId: '@602', paneId: '%602'}}};
+  projectTerminalApi.closeProjectTerminal.mockResolvedValue(undefined);
+  if (failure === 'get') projectTerminalApi.getProjectTerminal.mockRejectedValue(Error('adjacent unavailable'));
+  else {
+   projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
+   api.getSessionTopology.mockRejectedValue(Error('adjacent unavailable'));
+   api.getWindows.mockRejectedValue(Error('adjacent unavailable'));
+  }
+  act(() => roleEntry.drawer!.onManageProjectTerminal!(f.project, f.snapshot as any, [f.snapshot, next].map(snapshot => ({kind: 'terminal', id: snapshot.terminal.id, name: snapshot.terminal.name, snapshot: snapshot as any}))));
+  confirmTerminalClose();
+  await flush(); await flush();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
+  expect(windowBarProps().currentWindowId).not.toBe(f.terminalResource.id);
+  expect(screen.getByText('adjacent unavailable')).toBeTruthy();
+  expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);
+ });
+ it('clears the closed selection while preserving a newer pending navigation and its retry', async () => {
+  const f = await terminalFixture(), closing = deferred(), opening = deferred();
+  const next = {...f.snapshot, terminal: {...f.terminalResource, id: 'new-intent', name: 'next'}};
+  projectTerminalApi.closeProjectTerminal.mockReturnValue(closing.promise);
+  act(() => windowBarProps().onManageWindow({id: f.terminalResource.id, name: 'debug', panes: 0}));
+  confirmTerminalClose();
+  projectTerminalApi.getProjectTerminal.mockReturnValueOnce(opening.promise);
+  act(() => roleEntry.drawer!.onSelectProjectTerminal!(f.project, next as any));
+  await flush();
+  await act(async () => closing.resolve(undefined));
+  await act(async () => opening.reject(Error('new intent unavailable')));
+  await flush();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
+  expect(screen.getByText('new intent unavailable')).toBeTruthy();
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
+  fireEvent.click(screen.getByText('new intent unavailable').parentElement!.querySelector('button')!);
+  await flush(); await flush();
+  expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+ });
+ it('rejects re-entry and saved snapshots of an already closed terminal', async () => {
+  const f = await terminalFixture(), closing = deferred(), opening = deferred();
+  projectTerminalApi.closeProjectTerminal.mockReturnValue(closing.promise);
+  act(() => windowBarProps().onManageWindow({id: f.terminalResource.id, name: 'debug', panes: 0}));
+  confirmTerminalClose();
+  // Explicit re-entry while the held terminal still owns display must not re-authorize it.
+  act(() => recordProjectTerminal(f.snapshot as any));
+  await act(async () => closing.resolve(undefined));
+  await flush();
+  act(() => recordProjectTerminal(f.snapshot as any));
+  projectTerminalApi.getProjectTerminal.mockReturnValueOnce(opening.promise);
+  act(() => roleEntry.drawer!.onSelectProjectTerminal!(f.project, f.snapshot as any));
+  await act(async () => opening.resolve(f.snapshot));
+  await flush();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  expect(windowBarProps().windows).toEqual([]);
+ });
+ it('discards a terminal GET that was pending when its background close succeeded', async () => {
+  const f = await terminalFixture(), closing = deferred(), opening = deferred();
+  const next = {...f.snapshot, terminal: {...f.terminalResource, id: 'visible-next', name: 'next'}};
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
+  projectTerminalApi.listProjectTerminals.mockResolvedValue([f.snapshot, next]);
+  await act(async () => roleEntry.drawer!.onSelectProjectTerminal!(f.project, next as any));
+  await flush();
+  expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+  projectTerminalApi.closeProjectTerminal.mockReturnValue(closing.promise);
+  act(() => roleEntry.drawer!.onManageProjectTerminal!(f.project, f.snapshot as any, [f.snapshot, next].map(snapshot => ({kind: 'terminal', id: snapshot.terminal.id, name: snapshot.terminal.name, snapshot: snapshot as any}))));
+  confirmTerminalClose();
+  projectTerminalApi.getProjectTerminal.mockReturnValueOnce(opening.promise);
+  act(() => roleEntry.drawer!.onSelectProjectTerminal!(f.project, f.snapshot as any));
+  await flush();
+  await act(async () => closing.resolve(undefined));
+  await act(async () => opening.resolve(f.snapshot));
+  await flush();
+  expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
+ });
+ it('settles an external exit before attempting an unavailable neighbor', async () => {
+  const f = await terminalFixture();
+  const next = {...f.snapshot, terminal: {...f.terminalResource, id: 'external-neighbor', name: 'next'}};
+  act(() => recordProjectTerminal(next as any));
+  projectTerminalApi.getProjectTerminal.mockImplementation(async (_projectId, id) => {
+   if (id === f.terminalResource.id) return {...f.snapshot, runtime: {status: 'exited', operationId: 'terminal-op'}};
+   throw Error('external neighbor offline');
+  });
+  await flush(2000); await flush();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
+  expect(screen.getByText('external neighbor offline')).toBeTruthy();
+ });
+ it('keeps a newer rename form and its draft when an older save completes', async () => {
+  const f = await terminalFixture(), saving = deferred();
+  projectTerminalApi.renameProjectTerminal.mockReturnValueOnce(saving.promise);
+  openTerminalRename(f);
+  fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'rename-a'}});
+  fireEvent.click(screen.getByRole('button', {name: '保存'}));
+  fireEvent.click(requiredElement(document, '.settings-card .settings-close'));
+  const other = {...f.snapshot, terminal: {...f.terminalResource, id: 'rename-b', name: 'other'}};
+  openTerminalRename(f, other);
+  fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'draft-b'}});
+  await act(async () => saving.resolve({...f.terminalResource, name: 'rename-a', version: 2}));
+  await flush();
+  expect(requiredElement<HTMLInputElement>(document, '.settings-card .bind-input').value).toBe('draft-b');
+ });
+ it('accepts saved metadata when PATCH succeeds despite a failed follow-up GET', async () => {
+  const f = await terminalFixture();
+  openTerminalRename(f);
+  projectTerminalApi.renameProjectTerminal.mockResolvedValue({...f.terminalResource, name: 'saved', version: 2});
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(Error('read offline'));
+  fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'saved'}});
+  fireEvent.click(screen.getByRole('button', {name: '保存'}));
+  await flush();
+  expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
+  expect(windowBarProps().windows.find(row => row.id === f.terminalResource.id)?.name).toBe('saved');
+  openTerminalRename(f, {...f.snapshot, terminal: {...f.terminalResource, name: 'saved', version: 2}});
+  fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'saved-again'}});
+  projectTerminalApi.renameProjectTerminal.mockResolvedValue({...f.terminalResource, name: 'saved-again', version: 3});
+  fireEvent.click(screen.getByRole('button', {name: '保存'}));
+  await flush();
+  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id, f.terminalResource.id, 'saved-again', 2);
+ });
+ it('refreshes conflict version without replacing the rename draft, then retries only on explicit save', async () => {
+  const f = await terminalFixture();
+  openTerminalRename(f);
+  projectTerminalApi.renameProjectTerminal.mockRejectedValueOnce(new ApiError('changed elsewhere', 409, null, 'VERSION_CONFLICT'));
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot, terminal: {...f.terminalResource, name: 'remote-name', version: 3}});
+  fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'keep-draft'}});
+  fireEvent.click(screen.getByRole('button', {name: '保存'}));
+  await flush();
+  expect(requiredElement<HTMLInputElement>(document, '.settings-card .bind-input').value).toBe('keep-draft');
+  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenCalledTimes(1);
+  projectTerminalApi.renameProjectTerminal.mockResolvedValue({...f.terminalResource, name: 'keep-draft', version: 4});
+  fireEvent.click(screen.getByRole('button', {name: '保存'}));
+  await flush();
+  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id, f.terminalResource.id, 'keep-draft', 3);
+  expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
+ });
+ it.each(['tab', 'drawer'])('closes only the top terminal rename layer on Back from %s', async entry => {
+  const f = await terminalFixture();
+  if (entry === 'drawer') {
+   fireEvent.click(requiredElement(document, '.session-name'));
+   await flush();
+   expect(roleEntry.drawer!.open).toBe(true);
+  }
+  openTerminalRename(f);
+  backButtons.active = [];
+  fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'back-draft'}});
+  // Force an App render without adding another layer so the mock records the currently active stack.
+  act(() => recordProjectTerminal({...f.snapshot, terminal: {...f.terminalResource, version: 2}} as any));
+  act(() => backButtons.active.at(-1)?.());
+  await flush();
+  expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
+  expect(roleEntry.drawer!.open).toBe(entry === 'drawer');
+  expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
+ });
+ it('reports terminal reorder storage failure without showing a false order', async () => {
+  const f = await terminalFixture(), other = {...f.snapshot, terminal: {...f.terminalResource, id: 'other-order', name: 'other'}};
+  act(() => roleEntry.drawer!.onManageProjectTerminal!(f.project, f.snapshot as any, [f.snapshot, other].map(snapshot => ({kind: 'terminal', id: snapshot.terminal.id, name: snapshot.terminal.name, snapshot: snapshot as any}))));
+  const original = Storage.prototype.setItem;
+  const storageFailure = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key, value) {
+   if (key === 'handmux.project-agent-order.' + f.project.id) throw Error('storage full');
+   original.call(this, key, value);
+  });
+  try {
+   fireEvent.click(screen.getByRole('button', {name: '后移'}));
+   expect(document.querySelector('.sheet-error')).not.toBeNull();
+   expect(localStorage.getItem('handmux.project-agent-order.' + f.project.id)).toBeNull();
+  } finally { storageFailure.mockRestore(); }
+ });
+
 });

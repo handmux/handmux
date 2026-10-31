@@ -1,0 +1,123 @@
+import { stat } from 'node:fs/promises';
+import { assertRequestAuthority } from '../requestAuthority.js';
+import { AgentLaunchNotCreatedError } from './cliLaunch.js';
+import { tmuxFormat, parseTmuxRows } from '../tmux/format.js';
+import type { CarrierObservation } from '../projectTask/agentLaunch.js';
+import type { OwnedAgentTarget } from '../projectTask/agentLaunchStore.js';
+export interface OwnedProjectIntent {
+    identityId: string;
+    ownerToken: string;
+    operationId: string;
+    sessionName: string;
+    cwd: string;
+    phase: 'prepared' | 'dispatched' | 'observed';
+    target?: OwnedAgentTarget;
+}
+const safe = (value: string) => /^[a-zA-Z0-9-]+$/.test(value);
+/** Shared carrier facts, independent of Agent lifecycle or the process running in a shell. */
+export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-') {
+    async function readMany(intents: readonly OwnedProjectIntent[]): Promise<CarrierObservation[]> {
+        if (!intents.length)
+            return [];
+        try {
+            const rows = parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id', 'pane_dead', 'pane_pid', 'session_windows', 'window_panes', 'window_linked', 'HANDMUX_PROJECT_OWNER', identityKey, 'HANDMUX_PROJECT_OPERATION'])]), 14, 'owned carrier');
+            return intents.map(intent => {
+                const matches = rows.filter(row => row[3] === intent.sessionName);
+                if (!matches.length) {
+                    if (intent.target && rows.some(row => row[2] === intent.target!.sessionId || row[5] === intent.target!.paneId || row[7] === String(intent.target!.runnerPid)))
+                        return { kind: 'mismatch' };
+                    // A different live tmux epoch must not authorize old IDs, even when the name is absent.
+                    if (intent.target && rows.some(row => `${row[0]}:${row[1]}` !== intent.target!.epoch))
+                        return { kind: 'mismatch' };
+                    return { kind: 'missing' };
+                }
+                if (matches.length !== 1)
+                    return { kind: 'mismatch' };
+                const [serverPid, start, sessionId, sessionName, windowId, paneId, dead, pid, windows, panes, linked, owner, identity, operation] = matches[0]!;
+                if (!/^\d+$/.test(serverPid!) || !/^\d+$/.test(start!) || !/^\$\d+$/.test(sessionId!) || !/^@\d+$/.test(windowId!) || !/^%\d+$/.test(paneId!) || !/^\d+$/.test(pid!))
+                    return { kind: 'unknown' };
+                if (windows !== '1' || panes !== '1' || linked !== '0' || owner !== intent.ownerToken || identity !== intent.identityId || operation !== intent.operationId)
+                    return { kind: 'mismatch' };
+                const target = { epoch: `${serverPid}:${start}`, sessionId: sessionId!, sessionName: sessionName!, windowId: windowId!, paneId: paneId!, runnerPid: Number(pid) };
+                if (intent.target && (['epoch', 'sessionId', 'sessionName', 'windowId', 'paneId', 'runnerPid'] as const).some(key => intent.target![key] !== target[key]))
+                    return { kind: 'mismatch' };
+                return { kind: 'owned', target, dead: dead === '1' };
+            });
+        }
+        catch (error) {
+            const missing = /no server running|no sessions|error connecting to .*No such file/.test(error instanceof Error ? error.message : '');
+            return intents.map(intent => ({ kind: missing && (intent.target || intent.phase === 'prepared') ? 'missing' : 'unknown' }));
+        }
+    }
+    const read = async (intent: OwnedProjectIntent): Promise<CarrierObservation> => (await readMany([intent]))[0] ?? { kind: 'unknown' };
+    function guard(intent: OwnedProjectIntent, target: OwnedAgentTarget): string {
+        if (!safe(intent.ownerToken) || !safe(intent.identityId) || !safe(intent.operationId) || !intent.sessionName.startsWith(prefix) || !safe(intent.sessionName) || !target.runnerPid)
+            throw Error('Owned carrier identity unavailable');
+        const facts: Array<[
+            string,
+            string
+        ]> = [['pid', target.epoch.split(':')[0]!], ['start_time', target.epoch.split(':')[1]!], ['session_id', target.sessionId], ['session_name', intent.sessionName], ['window_id', target.windowId], ['pane_id', target.paneId], ['pane_pid', String(target.runnerPid)], ['session_windows', '1'], ['window_panes', '1'], ['window_linked', '0'], ['HANDMUX_PROJECT_OWNER', intent.ownerToken], [identityKey, intent.identityId], ['HANDMUX_PROJECT_OPERATION', intent.operationId]];
+        return facts.map(([key, value]) => `#{==:#{${key}},${value}}`).reduce((left, right) => `#{&&:${left},${right}}`);
+    }
+    async function exact(intent: OwnedProjectIntent, beforeWrite: () => Promise<void>, allowDead = false) {
+        await beforeWrite();
+        assertRequestAuthority();
+        const observation = await read(intent);
+        assertRequestAuthority();
+        if (observation.kind !== 'owned' || (!allowDead && observation.dead))
+            throw Error('Owned carrier identity changed');
+        return observation;
+    }
+    return { read, readMany,
+        async create(intent: OwnedProjectIntent, beforeCreate?: () => Promise<void>, launch?: {
+            executable: string;
+            args: string[];
+        }, name?: string) {
+            assertRequestAuthority();
+            try {
+                if (!(await stat(intent.cwd)).isDirectory())
+                    throw Error('not directory');
+            }
+            catch {
+                throw new AgentLaunchNotCreatedError('Project directory is unavailable');
+            }
+            await beforeCreate?.();
+            assertRequestAuthority();
+            const args = ['new-session', '-d', '-s', intent.sessionName, '-c', intent.cwd, '-e', `HANDMUX_PROJECT_OWNER=${intent.ownerToken}`, '-e', `${identityKey}=${intent.identityId}`, '-e', `HANDMUX_PROJECT_OPERATION=${intent.operationId}`];
+            if (name)
+                args.push('-n', name);
+            if (launch)
+                args.push(launch.executable, ...launch.args);
+            await run(args);
+            return read(intent);
+        },
+        async destroy(intent: OwnedProjectIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation> {
+            const observation = await read(intent);
+            assertRequestAuthority();
+            if (observation.kind !== 'owned')
+                return observation;
+            const condition = guard(intent, observation.target);
+            await beforeDestroy();
+            assertRequestAuthority();
+            try {
+                await run(['if-shell', '-F', '-t', observation.target.paneId, condition, `kill-session -t ${observation.target.sessionId}`, 'display-message -p handmux-owned-identity-mismatch']);
+            }
+            catch {
+                return { kind: 'unknown' };
+            }
+            assertRequestAuthority();
+            return read({ ...intent, target: observation.target });
+        },
+        async rename(intent: OwnedProjectIntent, name: string, beforeWrite: () => Promise<void>) {
+            const observation = await exact(intent, beforeWrite, true);
+            // Names already use the existing alphanumeric/hyphen allowlist at the service boundary.
+            if (!/^[A-Za-z0-9-]{1,16}$/.test(name))
+                throw Error('Invalid window name');
+            const result = await run(['if-shell', '-F', '-t', observation.target.paneId, guard(intent, observation.target), `rename-window -t ${observation.target.windowId} ${name}`, 'display-message -p handmux-owned-identity-mismatch']);
+            if (result.includes('handmux-owned-identity-mismatch'))
+                throw Error('Owned carrier identity changed');
+            await exact(intent, beforeWrite, true);
+        },
+        async beforeWrite(intent: OwnedProjectIntent, beforeWrite: () => Promise<void>) { await exact(intent, beforeWrite); },
+    };
+}

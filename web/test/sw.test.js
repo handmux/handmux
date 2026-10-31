@@ -129,4 +129,11 @@ describe('service worker', () => {
     expect(openWindow).toHaveBeenCalledWith('/#/project/p%201/agent/r%2F2?notification=event%2F1');
   });
 
+  it('routes project terminal notifications through stable identity in warm and cold clients',async()=>{
+    const data={projectTerminal:{projectId:'p 1',terminalId:'t/2',projectName:'Project',terminalName:'debug'},terminalNotificationId:'event/1'};
+    const client={focus:vi.fn(async()=>{}),postMessage:vi.fn(),navigate:vi.fn()};await clickNotification(data,{clients:{matchAll:async()=>[client]}});
+    expect(client.postMessage).toHaveBeenCalledWith({type:'navigate-project-terminal',projectId:'p 1',terminalId:'t/2',terminalNotificationId:'event/1'});expect(client.navigate).not.toHaveBeenCalled();
+    const openWindow=vi.fn(async()=>{});await clickNotification(data,{clients:{matchAll:async()=>[],openWindow}});expect(openWindow).toHaveBeenCalledWith('/#/project/p%201/terminal/t%2F2?notification=event%2F1');
+  });
+
 });

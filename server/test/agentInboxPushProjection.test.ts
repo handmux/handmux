@@ -118,3 +118,10 @@ it('keeps ordinary terminal push delivery when an old role pane ID is reused in 
   expect(h.push.sendToSession).not.toHaveBeenCalled();expect(h.push.sendToProject).not.toHaveBeenCalled();
  }finally{await runtime.close()}
 });
+it('routes a terminal-owned Agent through stable project terminal identity without carrier or role leakage',async()=>{
+ const identity={projectId:'project-1',terminalId:'terminal-1',projectName:'Product',terminalName:'debug'};
+ const h=await setup(async()=>identity);
+ await h.listener()({run:h.lease.ref,state:'done',eventId:'done',acceptedAt:1000,terminalNotificationId:'read-id'});
+ expect(h.push.sendToSession).not.toHaveBeenCalled();expect(h.push.sendToProject).toHaveBeenCalledWith('project-1',expect.objectContaining({title:'已完成 · Product · debug',data:{projectTerminal:identity,pane:'%1',agentId:'pi',runId:'run-1',sessionId:'session-1',terminalNotificationId:'read-id'}}),expect.any(Object));
+ expect(JSON.stringify(h.push.sendToProject.mock.calls)).not.toMatch(/roleId|roleName|hm-t-/);
+});

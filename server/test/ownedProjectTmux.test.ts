@@ -1,0 +1,47 @@
+import {expect,it,vi} from 'vitest';
+import {createOwnedAgentTmux} from '../src/agent-runtime/ownedTmux.js';
+import type {ProjectAgentLaunchIntent} from '../src/projectTask/agentLaunchStore.js';
+const intent:ProjectAgentLaunchIntent={roleId:'role',operationId:'operation',ownerToken:'secret',requestId:'request',agentId:'any',roleVersion:1,cwd:'/tmp',instructions:'',sessionName:'hm-a-operation',phase:'dispatched'};
+it.each([['2','1','0'],['1','2','0'],['1','1','1']])('rejects carrier structure %s/%s/%s during reads',async(windows,panes,linked)=>{
+ const run=vi.fn(async(args:string[])=>{
+  if(args[0]==='display-message')return '12:100';
+  if(args[0]==='list-sessions')return '\\$1|hm-a-operation';
+  if(args[0]==='show-environment')return `${args[3]}=${args[3]!.endsWith('OWNER')?'secret':args[3]!.endsWith('ROLE')?'role':'operation'}`;
+  if(args[0]==='list-panes')return args.at(-1)!.includes('session_windows')?`12|100|\\$1|hm-a-operation|@1|\\%1|0|20|${windows}|${panes}|${linked}|secret|role|operation`:'@1|\\%1|0|20';return '';
+ });
+ expect((await createOwnedAgentTmux(run).read(intent)).kind).toBe('mismatch');
+ expect(run.mock.calls.some(([args])=>args[0]==='if-shell')).toBe(false);
+});
+
+it('uses terminal ownership without a fake role and reads an entire list in one observation',async()=>{
+ const {createProjectTerminalTmux}=await import('../src/projectTask/terminalTmux.js');
+ const row='12|100|\\$2|hm-t-operation|@2|\\%2|0|40|1|1|0|token|terminal|operation';
+ const run=vi.fn(async(args:string[])=>args[0]==='list-panes'?row:'');const carrier=createProjectTerminalTmux(run);
+ const record:any={terminal:{id:'terminal',name:'debug'},operationId:'operation',ownerToken:'token',sessionName:'hm-t-operation',cwd:'/tmp',phase:'dispatched'};
+ const snapshot=await carrier.readMany([record,record]);expect(snapshot.map(value=>value.kind)).toEqual(['owned','owned']);expect(run).toHaveBeenCalledTimes(1);
+ expect(run.mock.calls[0]![0].at(-1)).toContain('HANDMUX_PROJECT_TERMINAL');expect(run.mock.calls[0]![0].at(-1)).not.toContain('HANDMUX_PROJECT_ROLE');
+});
+it('checks ownership before both startup command writes and refuses a changed target',async()=>{
+ const {createProjectTerminalTmux}=await import('../src/projectTask/terminalTmux.js');
+ let owner='token';let writes=0;
+ const run=vi.fn(async()=>`12|100|\\$2|hm-t-operation|@2|\\%2|0|40|1|1|0|${owner}|terminal|operation`);
+ const carrier=createProjectTerminalTmux(run,async(_pane,_cmd,before)=>{await before?.();writes++;owner='other';await before?.();writes++;});
+ const record:any={terminal:{id:'terminal',name:'debug'},operationId:'operation',ownerToken:'token',sessionName:'hm-t-operation',cwd:'/tmp',phase:'observed',target:{epoch:'12:100',sessionId:'$2',sessionName:'hm-t-operation',windowId:'@2',paneId:'%2',runnerPid:40}};
+ await expect(carrier.command(record,'echo hi',async()=>{})).rejects.toThrow('identity changed');expect(writes).toBe(1);
+});
+it('destroys only the exact terminal after the atomic structure and ownership guard succeeds',async()=>{
+ const {createProjectTerminalTmux}=await import('../src/projectTask/terminalTmux.js');
+ let owner='token',alive=true;const killed:string[]=[];
+ const run=vi.fn(async(args:string[])=>{
+  if(args[0]==='list-panes')return alive?`12|100|\\$2|hm-t-operation|@2|\\%2|0|40|1|1|0|${owner}|terminal|operation`:'';
+  if(args[0]==='if-shell'){expect(args[4]).toContain('#{==:#{HANDMUX_PROJECT_TERMINAL},terminal}');expect(args[4]).toContain('#{==:#{session_windows},1}');expect(args[4]).toContain('#{==:#{window_panes},1}');expect(args[4]).toContain('#{==:#{window_linked},0}');expect(args[4]).toContain('#{==:#{pane_pid},40}');if(owner==='token'){killed.push(args[5]!);alive=false;}return '';}
+  throw Error('unexpected tmux command');
+ });
+ const carrier=createProjectTerminalTmux(run),intent:any={terminal:{id:'terminal',name:'debug'},operationId:'operation',ownerToken:'token',sessionName:'hm-t-operation',cwd:'/tmp',phase:'observed',target:{epoch:'12:100',sessionId:'$2',sessionName:'hm-t-operation',windowId:'@2',paneId:'%2',runnerPid:40}};
+ expect((await carrier.destroy(intent,async()=>{owner='other'})).kind).toBe('mismatch');expect(killed).toEqual([]);owner='token';expect((await carrier.destroy(intent,async()=>{})).kind).toBe('missing');expect(killed).toEqual(['kill-session -t $2']);
+});
+it('does not claim a rename succeeded when tmux rejected the final atomic guard',async()=>{
+ const {createProjectTerminalTmux}=await import('../src/projectTask/terminalTmux.js');const run=vi.fn(async(args:string[])=>args[0]==='if-shell'?'handmux-owned-identity-mismatch':'12|100|\\$2|hm-t-operation|@2|\\%2|0|40|1|1|0|token|terminal|operation');
+ const carrier=createProjectTerminalTmux(run),intent:any={terminal:{id:'terminal',name:'debug'},operationId:'operation',ownerToken:'token',sessionName:'hm-t-operation',cwd:'/tmp',phase:'observed'};
+ await expect(carrier.rename(intent,'renamed',async()=>{})).rejects.toThrow();
+});

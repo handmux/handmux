@@ -1,0 +1,117 @@
+import express from 'express';
+import request from 'supertest';
+import {expect,it,vi} from 'vitest';
+import {createProjectTaskRuntime} from '../src/projectTask/runtime.js';
+import {createApiRouter} from '../src/httpApi.js';
+import {tmpHome} from './tmphome.js';
+
+it('creates and reconnects an independent project terminal through the authenticated API',async()=>{
+ const runtime=await createProjectTaskRuntime({home:tmpHome('hm-term-')});
+ try {
+  const project=await runtime.requireStore().createProject({name:'Project',rootPath:tmpHome('hm-term-root-')});
+  let observed:any={kind:'missing'};
+  const carrier={read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:any[])=>intents.map(()=>observed)),
+   create:vi.fn(async(intent:any)=>{observed={kind:'owned',target:{epoch:'12:100',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1',runnerPid:20}};return observed}),
+   destroy:vi.fn(async()=>{observed={kind:'missing'};return observed}),rename:vi.fn(async()=>{}),command:vi.fn(async()=>{})};
+  // The API must register the real terminal service; the only substituted boundary is tmux.
+  const module=await import('../src/projectTask/terminalRuntime.js');
+  const deps={runtime,carrier,lock:{withLock:async(_owner:any,fn:any)=>fn()},resolveCwd:async(cwd:string)=>({real:cwd})};
+  let terminals=module.createProjectTerminalRuntime(deps);
+  const app=()=>{const app=express();app.use('/api',createApiRouter({token:'good',projectTask:runtime,projectTerminals:terminals}));return app};
+  const url=`/api/projects/${project.id}/terminals`;
+  await request(app()).get(url).expect(401);
+  const first=await request(app()).post(url).set('Authorization','Bearer good').send({name:'debug',requestId:'one'}).expect(201);
+  expect(first.body).toMatchObject({terminal:{projectId:project.id,name:'debug',cwd:project.rootPath,version:1},runtime:{status:'running',target:{paneId:'%1'}}});
+  expect(JSON.stringify(first.body)).not.toMatch(/ownerToken|runnerPid|epoch|agentId|nativeSession/);
+  terminals=module.createProjectTerminalRuntime(deps);
+  const again=await request(app()).post(url).set('Authorization','Bearer good').send({name:'debug',requestId:'one'}).expect(201);
+  expect(again.body.terminal.id).toBe(first.body.terminal.id);expect(carrier.create).toHaveBeenCalledTimes(1);
+  const list=await request(app()).get(url).set('Authorization','Bearer good').expect(200);
+  expect(list.body).toEqual([first.body]);
+  expect(await runtime.requireStore().listProjectAgents(project.id)).toEqual([]);
+ } finally {await runtime.close()}
+});
+
+async function fixture(){
+ const home=tmpHome('hm-terminal-runtime-');const runtime=await createProjectTaskRuntime({home});
+ const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
+ let observed:any={kind:'missing'};
+ const carrier={read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:any[])=>intents.map(()=>observed)),
+  create:vi.fn(async(intent:any,before:()=>Promise<void>)=>{await before();observed={kind:'owned',target:{epoch:'12:100',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1',runnerPid:20}};return observed}),
+  destroy:vi.fn(async(_intent:any,before:()=>Promise<void>)=>{await before();observed={kind:'missing'};return observed}),rename:vi.fn(async(_i:any,_n:any,before:()=>Promise<void>)=>{await before()}),command:vi.fn(async(_i:any,_n:any,before:()=>Promise<void>)=>{await before()})};
+ let serial=Promise.resolve();
+ const deps={runtime,carrier,lock:{withLock:async<T>(_owner:any,fn:()=>Promise<T>)=>{const previous=serial;let release!:()=>void;serial=new Promise<void>(resolve=>{release=resolve});await previous;try{return await fn()}finally{release()}}},resolveCwd:async(cwd:string)=>({real:cwd})};
+ const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
+ return {runtime,project,carrier,deps,service:createProjectTerminalRuntime(deps),restart:()=>createProjectTerminalRuntime(deps),setObserved:(next:any)=>{observed=next}};
+}
+it('converges simultaneous retries and rejects changed create parameters',async()=>{
+ const f=await fixture();try{const input={requestId:'same',name:'debug'};const [a,b]=await Promise.all([f.service.create(f.project.id,input),f.service.create(f.project.id,input)]);expect(a.terminal.id).toBe(b.terminal.id);expect(f.carrier.create).toHaveBeenCalledTimes(1);
+ await expect(f.service.create(f.project.id,{...input,name:'other'})).rejects.toMatchObject({status:409});
+ }finally{await f.runtime.close()}
+});
+it('never replays unknown creation after restart and does not write observations from GET',async()=>{
+ const f=await fixture();try{f.carrier.create.mockRejectedValueOnce(Error('lost response'));const first=await f.service.create(f.project.id,{requestId:'lost'});expect(first.runtime.status).toBe('unavailable');
+ const row=()=>f.runtime.requireDatabase().prepare('SELECT record_json FROM project_terminals').get()?.record_json;
+ const persisted=row();f.setObserved({kind:'owned',target:{epoch:'12:100',sessionId:'$1',sessionName:'recovered',windowId:'@1',paneId:'%1',runnerPid:20}});
+ expect((await f.service.read(f.project.id,first.terminal.id)).runtime.status).toBe('running');expect(row()).toBe(persisted);
+ f.setObserved({kind:'missing'});expect((await f.service.list(f.project.id))[0]!.runtime.status).toBe('unavailable');
+ await f.restart().create(f.project.id,{requestId:'lost'});expect(f.carrier.create).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
+});
+it('distinguishes exited, owned dead, unknown and replaced carrier without granting writes',async()=>{
+ const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one'});for(const [observation,status] of [[{kind:'missing'},'exited'],[{kind:'owned',target:first.runtime.target,dead:true},'dead'],[{kind:'unknown'},'unavailable'],[{kind:'mismatch'},'unavailable']] as const){f.setObserved(observation);expect((await f.service.read(f.project.id,first.terminal.id)).runtime.status).toBe(status)}
+ f.setObserved({kind:'missing'});expect((await f.restart().create(f.project.id,{requestId:'one'})).runtime.status).toBe('exited');expect(f.carrier.create).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
+});
+it('closes only an exact owned terminal and keeps request tombstones after success',async()=>{
+ const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one'});
+ f.setObserved({kind:'mismatch'});await expect(f.service.close(f.project.id,first.terminal.id,{expectedVersion:1})).rejects.toMatchObject({status:409});expect(f.carrier.destroy).not.toHaveBeenCalled();
+ f.setObserved({kind:'owned',target:first.runtime.target});await f.service.close(f.project.id,first.terminal.id,{expectedVersion:1});expect(f.carrier.destroy).toHaveBeenCalledTimes(1);expect(await f.service.list(f.project.id)).toEqual([]);
+ expect((await f.restart().create(f.project.id,{requestId:'one'})).runtime.status).toBe('exited');expect(f.carrier.create).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
+});
+it('uses version checks for rename and prevents cross-project or archived access without stopping terminals',async()=>{
+ const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one'});await expect(f.service.rename(f.project.id,first.terminal.id,{expectedVersion:2,name:'renamed'})).rejects.toMatchObject({status:409});
+ expect(await f.service.rename(f.project.id,first.terminal.id,{expectedVersion:1,name:'renamed'})).toMatchObject({name:'renamed',version:2});
+ const other=await f.runtime.requireStore().createProject({name:'Other',rootPath:tmpHome('hm-other-')});await expect(f.service.read(other.id,first.terminal.id)).rejects.toMatchObject({status:404});
+ await f.runtime.requireStore().archiveProject(f.project.id,{expectedVersion:1});await expect(f.service.list(f.project.id)).rejects.toMatchObject({status:404});await expect(f.service.create(f.project.id,{requestId:'two'})).rejects.toMatchObject({status:404});expect(f.carrier.destroy).not.toHaveBeenCalled();expect(f.runtime.requireDatabase().prepare('SELECT count(*) AS n FROM project_terminals').get()?.n).toBe(1);
+ }finally{await f.runtime.close()}
+});
+it('dispatches an explicit startup command once and never replays an uncertain command after restart',async()=>{
+ const f=await fixture();try{f.carrier.command.mockRejectedValueOnce(Error('lost Enter response'));const first=await f.service.create(f.project.id,{requestId:'one',cmd:'printf hello'});expect(first.runtime.status).toBe('running');expect(first.runtime.commandUnconfirmed).toBe(true);expect(f.carrier.command).toHaveBeenCalledTimes(1);
+ await f.restart().create(f.project.id,{requestId:'one',cmd:'printf hello'});expect(f.carrier.command).toHaveBeenCalledTimes(1);
+ const record=JSON.parse(f.runtime.requireDatabase().prepare('SELECT record_json FROM project_terminals').get()!.record_json as string);expect(record.cmdPhase).toBe('dispatched');
+ }finally{await f.runtime.close()}
+});
+it('rechecks archive and request authority before shell creation and each command write',async()=>{
+ const f=await fixture();try{f.carrier.create.mockImplementationOnce(async(_intent:any,before:any)=>{await f.runtime.requireStore().archiveProject(f.project.id,{expectedVersion:1});await before();throw Error('must not create')});
+ await expect(f.service.create(f.project.id,{requestId:'one'})).rejects.toMatchObject({code:'PROJECT_NOT_FOUND'});
+ }finally{await f.runtime.close()}
+});
+it('maps notifications and device project rosters only through exact current terminal ownership',async()=>{
+ const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one',name:'debug'});
+ const identity={projectId:f.project.id,terminalId:first.terminal.id,projectName:'Project',terminalName:'debug'};
+ expect(await f.service.notificationLocation('%1',first.runtime.target!.sessionName)).toEqual(identity);expect(await f.service.roster([f.project.id])).toEqual([{paneId:'%1',sessionName:first.runtime.target!.sessionName,projectTerminal:identity}]);
+ f.setObserved({kind:'mismatch'});expect(await f.service.notificationLocation('%1',first.runtime.target!.sessionName)).toBeNull();expect(await f.service.roster([f.project.id])).toEqual([]);expect(await f.service.notificationLocation('%1','ordinary')).toBeUndefined();
+ }finally{await f.runtime.close()}
+});
+it('reports a locally pending create as creating but keeps a restarted unknown intent unavailable',async()=>{
+ const f=await fixture();try{let release!:(value:any)=>void;f.carrier.create.mockImplementationOnce(async()=>new Promise(resolve=>{release=resolve}));const create=f.service.create(f.project.id,{requestId:'pending'});
+ while(!release)await Promise.resolve();expect((await f.service.list(f.project.id))[0]!.runtime.status).toBe('creating');expect((await f.restart().list(f.project.id))[0]!.runtime.status).toBe('unavailable');
+ release({kind:'unknown'});await create;
+ }finally{await f.runtime.close()}
+});
+it('preserves a terminal when destruction cannot be confirmed and refuses never-observed missing creates',async()=>{
+ const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one'});f.carrier.destroy.mockResolvedValueOnce({kind:'unknown'});await expect(f.service.close(f.project.id,first.terminal.id,{expectedVersion:1})).rejects.toMatchObject({status:409});expect(await f.service.list(f.project.id)).toHaveLength(1);
+ f.carrier.create.mockRejectedValueOnce(Error('lost'));const second=await f.service.create(f.project.id,{requestId:'two'});f.setObserved({kind:'missing'});await expect(f.service.close(f.project.id,second.terminal.id,{expectedVersion:1})).rejects.toMatchObject({status:409});
+ }finally{await f.runtime.close()}
+});
+it('keeps terminal API mutations authenticated, versioned and confined to supported fields',async()=>{
+ const f=await fixture();try{const app=express();app.use('/api',createApiRouter({token:'good',projectTask:f.runtime,projectTerminals:f.service}));const url=`/api/projects/${f.project.id}/terminals`;const auth=(test:request.Test)=>test.set('Authorization','Bearer good');
+ for(const body of [{requestId:'bad',owner:'forged'},{requestId:'bad',target:{paneId:'%1'}},{requestId:'bad',name:'bad space'},{requestId:'bad',cmd:'echo\nunsafe'},{requestId:'bad',cwd:42}])await auth(request(app).post(url)).send(body).expect(400);
+ const first=(await auth(request(app).post(url)).send({requestId:'one',name:'debug'}).expect(201)).body;
+ await request(app).patch(`${url}/${first.terminal.id}`).send({name:'other',expectedVersion:1}).expect(401);
+ const changed=await auth(request(app).patch(`${url}/${first.terminal.id}`)).send({name:'other',expectedVersion:1}).expect(200);expect(changed.body).toMatchObject({name:'other',version:2});
+ await auth(request(app).delete(`${url}/${first.terminal.id}`)).send({expectedVersion:1}).expect(409);await auth(request(app).delete(`${url}/${first.terminal.id}`)).send({expectedVersion:2}).expect(200);await auth(request(app).get(url)).expect(200,[]);
+ }finally{await f.runtime.close()}
+});

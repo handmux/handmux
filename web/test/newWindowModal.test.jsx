@@ -153,3 +153,18 @@ describe('NewWindowModal', () => {
     expect(onCreate).toHaveBeenCalledWith('', undefined, undefined);
   });
 });
+
+it('uses project cwd and plain shell defaults without replacing the ordinary sticky launcher',async()=>{
+ const {setLastStartupCmd,getLastStartupCmd}=await import('../src/storage.js');setLastStartupCmd('claude');
+ const create=vi.fn(async()=>{});await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false,title:'新建终端',onCreate:create});
+ expect(container.textContent).toContain('/project');expect(container.textContent).toContain('新建终端');
+ await fire(container.querySelector('.bind-confirm'),'click');await settle();expect(create).toHaveBeenCalledWith('','/project',undefined);expect(getLastStartupCmd()).toBe('claude');
+});
+it('does not reset project form drafts when metadata refreshes while open',async()=>{
+ await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false});await typeInto(container.querySelector('.bind-input'),'debug');
+ await render({...base,defaultCwd:'/updated',initialCommand:'',rememberCommand:false});expect(container.querySelector('.bind-input').value).toBe('debug');expect(container.textContent).toContain('/project');
+});
+it('keeps the project creation draft and displays an actionable write error for retry',async()=>{
+ await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false,onCreate:async()=>{throw Error('Directory is unavailable; choose another directory')}});await typeInto(container.querySelector('.bind-input'),'debug');await fire(container.querySelector('.bind-confirm'),'click');await settle();
+ expect(container.querySelector('.bind-input').value).toBe('debug');expect(container.querySelector('.bind-error')?.textContent).toContain('Directory is unavailable');expect(container.querySelector('.bind-confirm').disabled).toBe(false);
+});

@@ -1,3 +1,4 @@
+import type {ProjectTerminalRuntime,ProjectTerminalSnapshot} from './terminalRuntime.js';
 import type { ProjectAgentRuntimeState, ProjectAgentLaunchService } from './agentLaunch.js';
 import express from 'express';
 import { realpath } from 'node:fs/promises';
@@ -41,7 +42,7 @@ function forward(error: unknown, next: NextFunction): void {
   }
 }
 
-export function projectTaskRoutes({ runtime, agentLaunch }: { runtime: ProjectTaskRuntime; agentLaunch?: ProjectAgentLaunchService | null }): Router {
+export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime: ProjectTaskRuntime; agentLaunch?: ProjectAgentLaunchService | null; terminals?:ProjectTerminalRuntime|null }): Router {
   const router = express.Router();
 
   router.get('/project-task/status', (_req: Request, res: Response) => {
@@ -103,6 +104,15 @@ export function projectTaskRoutes({ runtime, agentLaunch }: { runtime: ProjectTa
       }));
     } catch (error) { forward(error, next); }
   });
+
+  const terminalService=()=>{if(!terminals)throw new PublicApiError(503,'PROJECT_TERMINAL_UNAVAILABLE','Terminal service is unavailable; restart handmux');return terminals;};
+  const publicTerminal=(snapshot:ProjectTerminalSnapshot)=>{const {target,...state}=snapshot.runtime;return {terminal:snapshot.terminal,runtime:{...state,...(target?{target:{sessionId:target.sessionId,sessionName:target.sessionName,windowId:target.windowId,paneId:target.paneId}}:{})}};};
+  router.get('/projects/:projectId/terminals',async(req,res,next)=>{try{res.json((await terminalService().list(req.params.projectId)).map(publicTerminal));}catch(error){forward(error,next)}});
+  router.post('/projects/:projectId/terminals',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','cwd','cmd','requestId']);res.status(201).json(publicTerminal(await terminalService().create(req.params.projectId,body)));}catch(error){forward(error,next)}});
+  router.get('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{res.json(publicTerminal(await terminalService().read(req.params.projectId,req.params.id)));}catch(error){forward(error,next)}});
+  router.patch('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','expectedVersion']);res.json(await terminalService().rename(req.params.projectId,req.params.id,body));}catch(error){forward(error,next)}});
+  router.delete('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['expectedVersion']);await terminalService().close(req.params.projectId,req.params.id,body);res.json({closed:true});}catch(error){forward(error,next)}});
+
 
   router.get('/projects/:projectId/agents', async (req, res, next) => {
     try { res.json(await runtime.requireStore().listProjectAgents(req.params.projectId)); }

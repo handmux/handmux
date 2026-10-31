@@ -12,7 +12,7 @@ function publish(change:ProjectAgentChange):void {
   try { localStorage.setItem(CHANGE_KEY,JSON.stringify({...change,nonce:Math.random()})); } catch { /* device storage unavailable */ }
 }
 export const removeProjectAgentRecord=(projectId:string,roleId:string):void=>publish({kind:'removed',projectId,roleId});
-export function orderedProjectAgents(projectId:string,roles:readonly ProjectAgentRole[]):ProjectAgentRole[] {
+export function orderedProjectAgents<T extends {id:string}>(projectId:string,roles:readonly T[]):T[] {
   let ids:string[]=[];
   try { const saved:unknown=JSON.parse(localStorage.getItem(ORDER_PREFIX+projectId)||'[]');if(Array.isArray(saved))ids=saved.filter((id):id is string=>typeof id==='string'); } catch { /* use server order */ }
   const rank=new Map(ids.map((id,index)=>[id,index]));
@@ -110,4 +110,10 @@ export function useProjectAgents(projectIds: readonly string[], active: boolean)
   };
   const orderedStates=Object.fromEntries(Object.entries(states).map(([projectId,state])=>[projectId,{...state,roles:orderedProjectAgents(projectId,state.roles)}]));
   return {states:orderedStates, refresh, record, remove, move, removeProject};
+}
+
+export function moveProjectItem(projectId:string,items:readonly {id:string}[],id:string,direction:'left'|'right'):boolean {
+ const ordered=orderedProjectAgents(projectId,items),target=moveTarget(ordered,id,direction);if(!target)return true;
+ const ids=ordered.map(row=>row.id),a=ids.indexOf(id),b=ids.indexOf(target.id);[ids[a],ids[b]]=[ids[b]!,ids[a]!];
+ try{localStorage.setItem(ORDER_PREFIX+projectId,JSON.stringify(ids))}catch{return false;}publish({kind:'order',projectId});return true;
 }

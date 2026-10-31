@@ -133,3 +133,20 @@ export const getProjectAgentRuntime=async(projectId:string,roleId:string)=>agent
 export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string;mode?:'new'|'resume';expectedOperationId?:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
 
 export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number):Promise<void>=>{await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{...json('DELETE',{expectedVersion}),timeoutMs:15000});};
+
+function terminalResource(value:unknown):import('./contracts.js').ProjectTerminal {
+ const row=record(value);if(typeof row.id!=='string'||typeof row.projectId!=='string'||typeof row.name!=='string'||typeof row.cwd!=='string'||!Number.isSafeInteger(row.version)||typeof row.createdAt!=='string'||typeof row.updatedAt!=='string')throw Error('Invalid Project Terminal response');
+ return row as unknown as import('./contracts.js').ProjectTerminal;
+}
+function terminalSnapshot(value:unknown):import('./contracts.js').ProjectTerminalSnapshot {
+ const row=record(value),runtime=record(row.runtime);const terminal=terminalResource(row.terminal);
+ if(!['creating','running','dead','unavailable','exited'].includes(String(runtime.status))||typeof runtime.operationId!=='string')throw Error('Invalid Project Terminal state');
+ if(runtime.target){const target=record(runtime.target);if(typeof target.sessionId!=='string'||typeof target.sessionName!=='string'||typeof target.windowId!=='string'||typeof target.paneId!=='string')throw Error('Invalid Project Terminal target');}
+ return {terminal,runtime:runtime as unknown as import('./contracts.js').ProjectTerminalSnapshot['runtime']};
+}
+const terminalsPath=(projectId:string,id?:string)=>`/api/projects/${encodeURIComponent(projectId)}/terminals${id===undefined?'':'/'+encodeURIComponent(id)}`;
+export async function listProjectTerminals(projectId:string){const value=await requestJson(terminalsPath(projectId));if(!Array.isArray(value))throw Error('Invalid Project Terminal list');return value.map(terminalSnapshot);}
+export async function getProjectTerminal(projectId:string,id:string){return terminalSnapshot(await requestJson(terminalsPath(projectId,id)));}
+export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
+export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion})));}
+export async function closeProjectTerminal(projectId:string,id:string,expectedVersion:number){await requestJson(terminalsPath(projectId,id),json('DELETE',{expectedVersion}));}

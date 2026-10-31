@@ -55,7 +55,7 @@ describe('Project Task schema', () => {
     first.requireDatabase().prepare("INSERT INTO auth_meta(key,value) VALUES('existing-auth-setting','keep')").run();
     await first.close();
     const file=path.join(home,'.handmux','handmux.sqlite'); const old=new DatabaseSync(file);
-    old.exec('DROP TABLE project_agent_launches; DROP TABLE project_agent_roles; PRAGMA user_version = 5'); old.close();
+    old.exec('DROP TABLE project_terminals; DROP TABLE project_agent_launches; DROP TABLE project_agent_roles; PRAGMA user_version = 5'); old.close();
     const second=await createProjectTaskRuntime({home});
     try {
       expect(second.status()).toMatchObject({status:'ready',schemaVersion:PROJECT_TASK_SCHEMA_VERSION});

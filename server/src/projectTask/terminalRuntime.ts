@@ -1,0 +1,239 @@
+import { randomUUID } from 'node:crypto';
+import { assertRequestAuthority } from '../requestAuthority.js';
+import { PublicApiError } from '../apiErrors.js';
+import { isValidSessionName, isValidStartupCmd } from '../tmux/commands.js';
+import { createProjectTerminalStore, type ProjectTerminal, type ProjectTerminalIntent } from './terminals.js';
+import type { ProjectTaskRuntime } from './runtime.js';
+import type { CarrierObservation } from './agentLaunch.js';
+import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
+export interface ProjectTerminalSnapshot {
+    terminal: ProjectTerminal;
+    runtime: {
+        status: 'creating' | 'running' | 'dead' | 'unavailable' | 'exited';
+        operationId: string;
+        target?: NonNullable<Extract<CarrierObservation, {
+            kind: 'owned';
+        }>['target']>;
+        commandUnconfirmed?: boolean;
+        error?: 'identity-mismatch' | 'terminal-unknown';
+    };
+}
+export interface ProjectTerminalCarrier {
+    read(intent: ProjectTerminalIntent): Promise<CarrierObservation>;
+    readMany(intents: ProjectTerminalIntent[]): Promise<CarrierObservation[]>;
+    create(intent: ProjectTerminalIntent, beforeCreate: () => Promise<void>): Promise<CarrierObservation>;
+    destroy(intent: ProjectTerminalIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
+    rename(intent: ProjectTerminalIntent, name: string, beforeWrite: () => Promise<void>): Promise<void>;
+    command(intent: ProjectTerminalIntent, cmd: string, beforeWrite: () => Promise<void>): Promise<void>;
+}
+export function createProjectTerminalRuntime(options: {
+    runtime: ProjectTaskRuntime;
+    carrier: ProjectTerminalCarrier;
+    lock: {
+        withLock<T>(owner: {
+            operationId: string;
+        }, fn: () => Promise<T>): Promise<T>;
+    };
+    resolveCwd: (cwd: string) => Promise<{
+        real: string;
+    } | {
+        error: string;
+        status: number;
+    }>;
+}) {
+    const creating = new Set<string>();
+    const store = () => createProjectTerminalStore(options.runtime.requireDatabase(), () => options.runtime.successfulWrite());
+    async function active(projectId: string) { const project = await options.runtime.requireStore().getProject(projectId); if (project.archivedAt)
+        throw new PublicApiError(404, 'PROJECT_NOT_FOUND', 'Project is archived'); return project; }
+    function requireIntent(projectId: string, id: string) { const intent = store().get(projectId, id); if (!intent)
+        throw new PublicApiError(404, 'PROJECT_TERMINAL_NOT_FOUND', 'Terminal no longer exists in this project'); return intent; }
+    function snapshot(intent: ProjectTerminalIntent, observed: CarrierObservation): ProjectTerminalSnapshot {
+        const base = { terminal: { ...intent.terminal }, runtime: { operationId: intent.operationId, ...(intent.cmd && intent.cmdPhase === 'dispatched' ? { commandUnconfirmed: true } : {}) } };
+        if (intent.closedAt)
+            return { ...base, runtime: { ...base.runtime, status: 'exited' } };
+        if (observed.kind === 'owned')
+            return { ...base, runtime: { ...base.runtime, status: observed.dead ? 'dead' : 'running', target: observed.target } };
+        if (creating.has(intent.operationId))
+            return { ...base, runtime: { ...base.runtime, status: 'creating' } };
+        if (observed.kind === 'missing' && intent.target)
+            return { ...base, runtime: { ...base.runtime, status: 'exited' } };
+        return { ...base, runtime: { ...base.runtime, status: 'unavailable', error: observed.kind === 'mismatch' ? 'identity-mismatch' : 'terminal-unknown' } };
+    }
+    async function read(projectId: string, id: string) { await active(projectId); const intent = requireIntent(projectId, id); return snapshot(intent, await options.carrier.read(intent)); }
+    return {
+        read,
+        async notificationLocation(paneId: string, sessionName: string) {
+            const intent = store().all().find(row => row.sessionName === sessionName);
+            if (!intent)
+                return undefined;
+            try {
+                const project = await active(intent.terminal.projectId);
+                const state = snapshot(intent, await options.carrier.read(intent));
+                if (state.runtime.status !== 'running' || state.runtime.target?.paneId !== paneId)
+                    return null;
+                return { projectId: project.id, terminalId: intent.terminal.id, projectName: project.name, terminalName: intent.terminal.name };
+            }
+            catch {
+                return null;
+            }
+        },
+        async roster(projectIds: readonly string[]) {
+            const result: Array<{
+                paneId: string;
+                sessionName: string;
+                projectTerminal: {
+                    projectId: string;
+                    terminalId: string;
+                    projectName: string;
+                    terminalName: string;
+                };
+            }> = [];
+            for (const project of (await options.runtime.requireStore().listProjects({ archived: false })).filter(row => projectIds.includes(row.id))) {
+                const intents = store().list(project.id);
+                const observations = await options.carrier.readMany(intents);
+                for (let i = 0; i < intents.length; i++) {
+                    const intent = intents[i]!, observed = observations[i];
+                    if (observed?.kind !== 'owned' || observed.dead)
+                        continue;
+                    result.push({ paneId: observed.target.paneId, sessionName: observed.target.sessionName, projectTerminal: { projectId: project.id, terminalId: intent.terminal.id, projectName: project.name, terminalName: intent.terminal.name } });
+                }
+            }
+            return result;
+        },
+        async rename(projectId: string, id: string, input: Record<string, unknown>): Promise<ProjectTerminal> {
+            const expected = requireExpectedVersion(input.expectedVersion);
+            const name = requireTrimmedString(input.name, 'name', 16, 'PROJECT_VALIDATION');
+            if (!isValidSessionName(name))
+                throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Use letters, numbers or hyphens for the terminal name');
+            return options.lock.withLock({ operationId: `project-terminal-${id}` }, async () => {
+                const check = async () => { await active(projectId); assertRequestAuthority(); const current = requireIntent(projectId, id); if (current.closedAt)
+                    throw new PublicApiError(404, 'PROJECT_TERMINAL_NOT_FOUND', 'Terminal was closed'); if (current.terminal.version !== expected)
+                    throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal changed; refresh before renaming'); };
+                await check();
+                const intent = requireIntent(projectId, id);
+                const observation = await options.carrier.read(intent);
+                if (observation.kind !== 'owned')
+                    throw new PublicApiError(409, 'PROJECT_TERMINAL_IDENTITY_MISMATCH', 'Terminal identity could not be confirmed; refresh its status');
+                const pinned = { ...intent, target: observation.target };
+                store().put(pinned);
+                try {
+                    await options.carrier.rename(pinned, name, check);
+                }
+                catch (error) {
+                    assertRequestAuthority();
+                    if (error instanceof PublicApiError || error instanceof ProjectTaskError)
+                        throw error;
+                    throw new PublicApiError(409, 'PROJECT_TERMINAL_UPDATE_UNCONFIRMED', 'Terminal rename could not be confirmed; refresh its status and retry');
+                }
+                await check();
+                pinned.terminal = { ...pinned.terminal, name, version: expected + 1, updatedAt: new Date().toISOString() };
+                store().put(pinned);
+                return { ...pinned.terminal };
+            });
+        },
+        async close(projectId: string, id: string, input: Record<string, unknown>): Promise<void> {
+            const expected = requireExpectedVersion(input.expectedVersion);
+            return options.lock.withLock({ operationId: `project-terminal-${id}` }, async () => {
+                const check = async () => { await active(projectId); assertRequestAuthority(); if (requireIntent(projectId, id).terminal.version !== expected)
+                    throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal changed; refresh before closing'); };
+                await check();
+                const intent = requireIntent(projectId, id);
+                if (intent.closedAt)
+                    return;
+                let observation = await options.carrier.read(intent);
+                assertRequestAuthority();
+                if (observation.kind === 'owned') {
+                    intent.target = observation.target;
+                    intent.phase = 'observed';
+                    store().put(intent);
+                    observation = await options.carrier.destroy(intent, check);
+                }
+                if (observation.kind !== 'missing' || !intent.target)
+                    throw new PublicApiError(409, 'PROJECT_TERMINAL_STOP_UNCONFIRMED', 'Terminal stop could not be confirmed; refresh its status before closing');
+                await check();
+                intent.closedAt = new Date().toISOString();
+                store().put(intent);
+            });
+        },
+        async list(projectId: string) { await active(projectId); const intents = store().list(projectId); const observed = await options.carrier.readMany(intents); return intents.map((intent, i) => snapshot(intent, observed[i] ?? { kind: 'unknown' })); },
+        async create(projectId: string, input: Record<string, unknown>): Promise<ProjectTerminalSnapshot> {
+            const requestId = requireTrimmedString(input.requestId, 'requestId', 128, 'PROJECT_VALIDATION');
+            return options.lock.withLock({ operationId: `project-terminal-${requestId}` }, async () => {
+                assertRequestAuthority();
+                const project = await active(projectId);
+                assertRequestAuthority();
+                const previous = store().byRequest(projectId, requestId);
+                const name = typeof input.name === 'string' ? input.name.trim() : '';
+                if (input.name !== undefined && typeof input.name !== 'string' || name && !isValidSessionName(name))
+                    throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Use letters, numbers or hyphens for the terminal name');
+                const cmd = typeof input.cmd === 'string' ? input.cmd.trim() : '';
+                if (input.cmd !== undefined && typeof input.cmd !== 'string' || cmd && !isValidStartupCmd(cmd))
+                    throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Startup command must be a single line');
+                if (input.cwd !== undefined && typeof input.cwd !== 'string')
+                    throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Directory must be a path');
+                const frozen = { name, cwd: typeof input.cwd === 'string' ? input.cwd : null, cmd };
+                if (previous) {
+                    if (previous.input && JSON.stringify(previous.input) !== JSON.stringify(frozen))
+                        throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal creation request changed; start a new request');
+                    const observation = await options.carrier.read(previous);
+                    assertRequestAuthority();
+                    await active(projectId);
+                    assertRequestAuthority();
+                    if (observation.kind === 'owned' && !previous.closedAt) {
+                        previous.target = observation.target;
+                        previous.phase = 'observed';
+                        store().put(previous);
+                    }
+                    return snapshot(previous, observation);
+                }
+                const cwd = await options.resolveCwd(input.cwd === undefined ? project.rootPath : input.cwd as string);
+                if ('error' in cwd)
+                    throw new PublicApiError(cwd.status, 'PROJECT_TERMINAL_VALIDATION', cwd.error);
+                const id = randomUUID(), operationId = randomUUID(), now = new Date().toISOString();
+                const intent: ProjectTerminalIntent = { terminal: { id, projectId, name: name || 'Terminal', cwd: cwd.real, version: 1, createdAt: now, updatedAt: now }, requestId, ownerToken: randomUUID(), operationId, sessionName: `hm-t-${operationId}`, cwd: cwd.real, cmd, input: frozen, phase: 'prepared', cmdPhase: 'prepared' };
+                await active(projectId);
+                assertRequestAuthority();
+                store().put(intent);
+                intent.phase = 'dispatched';
+                store().put(intent);
+                creating.add(intent.operationId);
+                let observed: CarrierObservation;
+                try {
+                    observed = await options.carrier.create(intent, async () => { await active(projectId); assertRequestAuthority(); });
+                }
+                catch (error) {
+                    assertRequestAuthority();
+                    if (error instanceof PublicApiError || error instanceof ProjectTaskError)
+                        throw error;
+                    observed = { kind: 'unknown' };
+                }
+                finally {
+                    creating.delete(intent.operationId);
+                }
+                if (observed.kind === 'owned') {
+                    intent.target = observed.target;
+                    intent.phase = 'observed';
+                    store().put(intent);
+                    if (cmd && !observed.dead) {
+                        intent.cmdPhase = 'dispatched';
+                        store().put(intent);
+                        try {
+                            await options.carrier.command(intent, cmd, async () => { await active(projectId); assertRequestAuthority(); const fresh = await options.carrier.read(intent); if (fresh.kind !== 'owned' || fresh.dead)
+                                throw new PublicApiError(409, 'PROJECT_TERMINAL_IDENTITY_MISMATCH', 'Terminal identity changed; refresh its status'); });
+                            intent.cmdPhase = 'complete';
+                            store().put(intent);
+                        }
+                        catch (error) {
+                            assertRequestAuthority();
+                            if (error instanceof PublicApiError && error.code === 'PROJECT_NOT_FOUND')
+                                throw error; /* Uncertain input is never replayed. */
+                        }
+                        observed = await options.carrier.read(intent);
+                    }
+                }
+                return snapshot(intent, observed);
+            });
+        },
+    };
+}
+export type ProjectTerminalRuntime = ReturnType<typeof createProjectTerminalRuntime>;

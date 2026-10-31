@@ -37,3 +37,11 @@ describe('legacy /api/usage compatibility route', () => {
     expect(snapshot).toHaveBeenCalledOnce();
   });
 });
+it('includes terminal-owned Agent states only through the subscribed stable project mapping',async()=>{
+ const projectTerminal={projectId:'p',terminalId:'t',projectName:'Product',terminalName:'debug'};
+ const pane={id:'%1',session:'hm-t-hidden',window:'@1',windowName:'private',cmd:'pi',tty:'/dev/test'};
+ const getStates=vi.fn(async(allowed:string[]|null)=>allowed?.includes(pane.session)?{'%1':{session:pane.session,window:pane.window,windowName:pane.windowName,kind:'working',agent:'pi'}}:{});
+ const value=express();value.use(systemRoutes({commands:{} as never,claudeEvents:{getStates},projectTerminals:{roster:async (ids:readonly string[])=>ids.includes('p')?[{paneId:'%1',sessionName:pane.session,projectTerminal}]:[]} as never,asrEnv:{},shortcuts:DEFAULT_SHORTCUTS,home:'/tmp/project-terminal-system',stateFile:'/tmp/state'}));
+ await request(value).get('/states?sessions=&projects=').expect(200,{});
+ const response=await request(value).get('/states?sessions=&projects=p').expect(200);expect(response.body['%1']).toMatchObject({projectTerminal,agent:'pi'});expect(response.body['%1'].projectAgent).toBeUndefined();
+});

@@ -80,3 +80,14 @@ export interface ProjectAgentRuntimeState {
   run?: {agentId: string; paneId: string; runId: string; sessionId?: string};
   error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }
+
+export interface ProjectTerminal {
+ id:string;projectId:string;name:string;cwd:string;version:number;createdAt:string;updatedAt:string;
+}
+export interface ProjectTerminalSnapshot {
+ terminal:ProjectTerminal;
+ runtime:{status:'creating'|'running'|'dead'|'unavailable'|'exited';operationId:string;
+  target?:{sessionId:string;sessionName:string;windowId:string;paneId:string};
+  commandUnconfirmed?:boolean;error?:'identity-mismatch'|'terminal-unknown'};
+}
+export type ProjectItemSelection={kind:'agent';projectId:string;roleId:string}|{kind:'terminal';projectId:string;terminalId:string}|{kind:'project';projectId:string};

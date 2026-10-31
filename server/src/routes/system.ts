@@ -1,3 +1,4 @@
+import type {ProjectTerminalRuntime} from '../projectTask/terminalRuntime.js';
 import type {ProjectAgentLaunchService} from '../projectTask/agentLaunch.js';
 // Capabilities / agents / inbox routes: what optional integrations are configured (/config), the update
 // hint (/version), one-tap hook install, the ASR signed-URL handoff, the inbox roster (/states), agent
@@ -40,6 +41,7 @@ interface SystemRouteOptions {
   commands: TakeoverCommands & LivePaneCommands;
   claudeEvents: ClaudeEvents;
   projectAgentLaunch?: ProjectAgentLaunchService | null;
+  projectTerminals?:ProjectTerminalRuntime|null;
   agentRuntime?: Pick<AgentRuntime, 'activeRuns' | 'inbox' | 'deprecatedSubscriptionUsage'> | null;
   asrEnv: NodeJS.ProcessEnv;
   shortcuts: unknown;
@@ -79,7 +81,7 @@ const requestFillerFilter = (value: unknown): FillerFilterLevel | null => {
 };
 
 export function systemRoutes({
-  commands, claudeEvents, agentRuntime, projectAgentLaunch, asrEnv, shortcuts, home, stateFile, previewDomain,
+  commands, claudeEvents, agentRuntime, projectAgentLaunch, projectTerminals, asrEnv, shortcuts, home, stateFile, previewDomain,
   agentIntegrationContext, shortcutState,
 }: SystemRouteOptions): Router {
   const r = express.Router();
@@ -279,12 +281,14 @@ export function systemRoutes({
     try {
       const projects = typeof req.query.projects === 'string' ? req.query.projects.split(',').filter(Boolean) : [];
       const roles = projectAgentLaunch && projects.length ? await projectAgentLaunch.roster(projects) : [];
-      if(allowed) allowed = [...new Set([...allowed,...roles.map(role=>role.sessionName)])];
+      const terminals=projectTerminals && projects.length?await projectTerminals.roster(projects):[];
+      if(allowed) allowed = [...new Set([...allowed,...roles.map(role=>role.sessionName),...terminals.map(terminal=>terminal.sessionName)])];
       const annotate = (states: unknown) => {
         if(!isRecord(states)) return states;
         return Object.fromEntries(Object.entries(states).map(([pane,state])=>{
           const role=roles.find(role=>role.paneId===pane);
-          return [pane,role && isRecord(state) ? {...state,projectAgent:role.projectAgent} : state];
+          const terminal=terminals.find(terminal=>terminal.paneId===pane);
+          return [pane,isRecord(state)?{...state,...(role?{projectAgent:role.projectAgent}:{}),...(terminal?{projectTerminal:terminal.projectTerminal}:{})}:state];
         }));
       };
       const snapshot = agentRuntime?.inbox.read();

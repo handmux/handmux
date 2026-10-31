@@ -37,9 +37,9 @@ export default function Inbox({
   const groups: InboxGroup[] = [];
   const byKey=new Map<string,InboxGroup>();
   for (const row of rows) {
-    const key=row.projectAgent ? `project:${row.projectAgent.projectId}` : `session:${row.session}`;
+    const project=row.projectAgent??row.projectTerminal;const key=project ? `project:${project.projectId}` : `session:${row.session}`;
     let group=byKey.get(key);
-    if(!group){group={key,title:row.projectAgent?.projectName || row.session,items:[]};byKey.set(key,group);groups.push(group)}
+    if(!group){group={key,title:project?.projectName || row.session,items:[]};byKey.set(key,group);groups.push(group)}
     group.items.push(row);
   }
   const now = Date.now();
@@ -109,7 +109,7 @@ export default function Inbox({
                     <div className="inbox-row-head">
                       <span className={`inbox-chip ${r.view}`}>{VIEW_LABEL[r.view]}</span>
                       <AgentMark agent={r.agent} />
-                      <span className="inbox-loc">{r.projectAgent?.roleName || r.windowName || r.window}</span>
+                      <span className="inbox-loc">{r.projectAgent?.roleName || r.projectTerminal?.terminalName || r.windowName || r.window}</span>
                       <span className="inbox-time">{relTime(r.ts, now)}</span>
                     </div>
                     {r.msg && <div className="inbox-msg">{r.msg}</div>}

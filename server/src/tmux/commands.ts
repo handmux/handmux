@@ -111,8 +111,8 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
 
 export async function listSessions(): Promise<TmuxSession[]> {
   try {
-    const out = await runTmux(['list-sessions', '-F', tmuxFormat(['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE'])]);
-    return parseTmuxRows(out, 3, 'session').map(([id, name, role]) => ({ id, name, ...(role ? { projectOwned: true } : {}) }));
+    const out = await runTmux(['list-sessions', '-F', tmuxFormat(['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL'])]);
+    return parseTmuxRows(out, 4, 'session').map(([id, name, role, terminal]) => ({ id, name, ...(role || terminal ? { projectOwned: true } : {}) }));
   } catch (error) {
     // tmux exits non-zero with "no server running" or "no sessions" when nothing is up yet.
     const msg = error instanceof Error ? error.message : '';
@@ -300,7 +300,7 @@ const nextInputBufferName = (): string => {
   return `handmux-input-${process.pid}-${inputBufferSerial}`;
 };
 
-export async function sendText(paneId: string, text: string): Promise<void> {
+export async function sendText(paneId: string, text: string,beforeWrite?:()=>Promise<void>): Promise<void> {
   if (!text) return;
   const buffer = nextInputBufferName();
   try {
@@ -309,6 +309,7 @@ export async function sendText(paneId: string, text: string): Promise<void> {
     // enabled that terminal mode. The explicit end marker lets TUIs distinguish the pasted body from a
     // following Enter without guessing from byte timing; shells/apps without the mode still receive the
     // same literal text. A per-call named buffer prevents concurrent panes from overwriting each other.
+    await beforeWrite?.();
     await runTmux(['paste-buffer', '-p', '-d', '-b', buffer, '-t', paneId]);
   } catch (error) {
     // `-d` removes the buffer on success. If the target disappeared first, avoid retaining the payload in
@@ -410,21 +411,23 @@ export async function newSession(
 // Type a startup command into a freshly-created window/session and press Enter — same path as a user
 // typing it. The target ($id / @id) resolves to the new shell's active pane. Runs inside the shell (we
 // don't pass it to new-window/new-session as the pane command) so the pane survives the command exiting.
-async function runStartupCmd(target: string, cmd: string): Promise<void> {
-  await sendText(target, cmd);
+async function runStartupCmd(target: string, cmd: string, beforeWrite?:()=>Promise<void>): Promise<void> {
+  await beforeWrite?.();
+  await sendText(target, cmd,beforeWrite);
   // tmux has handed the paste to the pane at this point, but the foreground shell still consumes PTY
   // input asynchronously. Match the interactive /send pacing so a long startup command cannot absorb the
   // following Enter as part of its paste.
   await new Promise((resolve) => setTimeout(resolve, 120));
+  await beforeWrite?.();
   await sendEnter(target);
 }
 
 // Type a validated single-line command into an existing pane after its foreground TUI has returned to
 // the shell. This does not kill or replace anything; callers must first prove the previous process exited.
-export async function runPaneCommand(paneId: string, cmd: string): Promise<void> {
+export async function runPaneCommand(paneId: string, cmd: string, beforeWrite?:()=>Promise<void>): Promise<void> {
   if (!isPaneId(paneId)) throw new Error(`invalid pane id: ${JSON.stringify(paneId)}`);
   if (!isValidStartupCmd(cmd)) throw new Error('invalid startup command');
-  await runStartupCmd(paneId, cmd);
+  await runStartupCmd(paneId, cmd, beforeWrite);
 }
 
 // Read a pane's working directory, so a new window can open in the dir you're working in.

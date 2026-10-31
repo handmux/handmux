@@ -25,3 +25,9 @@ it('groups two roles by stable project identity while keeping same-name projects
  expect(groups.find(group=>group.textContent?.includes('Other builder'))?.querySelectorAll('.inbox-row')).toHaveLength(1);
  expect(groups.find(group=>group.textContent?.includes('Terminal'))?.querySelectorAll('.inbox-row')).toHaveLength(1);
 });
+it('groups terminal-owned Agent activity with project roles and hides the private carrier in labels',()=>{
+ const identity={projectId:'project',terminalId:'terminal',projectName:'Product',terminalName:'debug'};
+ const rows=inboxRows({'%1':{kind:'working',session:'hm-t-private',windowName:'private',agent:'pi',projectTerminal:identity},'%2':{kind:'working',projectAgent:{projectId:'project',roleId:'r',projectName:'Product',roleName:'Builder'}}});
+ const select=vi.fn();const {container}=render(<Inbox rows={rows} top="working" open onToggle={()=>{}} onClose={()=>{}} onSelectRow={select} onMarkAllRead={()=>{}} hooksStatus="installed"/>);
+ expect(container.querySelectorAll('.inbox-group')).toHaveLength(1);expect(screen.getByText('debug')).toBeTruthy();expect(container.textContent).not.toMatch(/hm-t-private|private/);fireEvent.click(container.querySelector('.inbox-row')!);expect(select).toHaveBeenCalledWith(expect.objectContaining({projectTerminal:identity}));
+});

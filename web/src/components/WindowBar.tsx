@@ -1,3 +1,4 @@
+import type {ReactNode} from 'react';
 // One-row nav strip below the topbar: the current session's windows scroll horizontally. A window
 // with a single pane is just a plain tab; the ACTIVE window with >1 panes expands inline into a
 // combined "name │ ① cmd ▾" control whose tap opens a themed pane menu (reusing the .dd-menu styles
@@ -39,6 +40,7 @@ type PaneInboxMap = Readonly<Record<string, InboxView | null | undefined>>;
 export interface WindowBarProps {
   windows: readonly WorkspaceWindow[];
   windowAgents?: AgentMap;
+  windowIcons?:Readonly<Record<string,ReactNode>>;
   paneAgents?: AgentMap;
   paneInboxViews?: PaneInboxMap;
   currentAgent?: string | null;
@@ -72,11 +74,12 @@ interface WindowTabProps {
   window: WorkspaceWindow;
   active: boolean;
   agent?: string | null;
+  icon?:ReactNode;
   onSelect: (window: WorkspaceWindow) => void;
   onManage: (window: WorkspaceWindow) => void;
 }
 
-function WindowTab({ window: win, active, agent, onSelect, onManage }: WindowTabProps) {
+function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: WindowTabProps) {
   const lp = useLongPress<HTMLButtonElement>(() => onManage(win), { onClick: () => onSelect(win) });
   return (
     <button data-win={win.id} className={`win-tab ${active ? 'active' : ''}`} {...lp}
@@ -86,7 +89,7 @@ function WindowTab({ window: win, active, agent, onSelect, onManage }: WindowTab
         lp.onPointerDown(event);
       }}>
       <span className="win-title">
-        {agent && <AgentMark agent={agent} />}
+        {icon??(agent && <AgentMark agent={agent} />)}
         <span>{win.name || win.id}</span>
       </span>
       {win.panes > 1 && <span className="win-panes">{win.panes}</span>}
@@ -386,7 +389,7 @@ function PaneTab({
 }
 
 export default function WindowBar({
-  windows, windowAgents = {}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
+  windows, windowAgents = {},windowIcons={}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
   onManagePane, onBeforePaneMapOpen, paneSheetOpen = false, openMapFor = null, onMapOpened, onPaneMapOpenChange, trackWindowId,
   lens = 'terminal', onLensChange = () => {}, chatLensEnabled = false,
   newWindowLabel = t('windowbar.newWindow'), newWindowDisabled = false,
@@ -450,7 +453,7 @@ export default function WindowBar({
             );
           }
           return (
-            <WindowTab
+            <WindowTab icon={windowIcons[w.id]}
               key={w.id}
               window={w}
               active={active}

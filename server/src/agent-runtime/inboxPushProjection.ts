@@ -3,7 +3,7 @@ import type { InboxService } from './inbox.js';
 import type { InboxUserNotificationEvent } from './inboxTypes.js';
 import type { AgentRunRegistry } from './run.js';
 
-export interface ProjectPushLocation { projectId:string; roleId:string; projectName:string; roleName:string }
+export type ProjectPushLocation = { projectId:string; roleId:string; projectName:string; roleName:string } | {projectId:string;terminalId:string;projectName:string;terminalName:string};
 interface InboxPushTarget {
   sendToProject?(projectId:string,payload:Record<string,unknown>,options:Record<string,unknown>):Promise<unknown>;
   sendToSession(
@@ -81,11 +81,11 @@ export class InboxPushProjection {
     const label = LABELS[event.state];
     const send=projectAgent ? this.#push.sendToProject!.bind(this.#push,projectAgent.projectId) : this.#push.sendToSession.bind(this.#push,pane.sessionName);
     await send({
-      title: `${label} · ${projectAgent ? `${projectAgent.projectName} · ${projectAgent.roleName}` : pane.sessionName}`,
+      title: `${label} · ${projectAgent ? `${projectAgent.projectName} · ${'roleName' in projectAgent?projectAgent.roleName:projectAgent.terminalName}` : pane.sessionName}`,
       body: body(event),
       tag: `pane-${event.run.paneId}`,
       data: {
-        ...(projectAgent ? {projectAgent} : {session:pane.sessionName,window:pane.windowId}),
+        ...(projectAgent ? ('roleId' in projectAgent?{projectAgent}:{projectTerminal:projectAgent}) : {session:pane.sessionName,window:pane.windowId}),
         pane: event.run.paneId,
         agentId: event.run.agentId,
         runId: event.run.runId,

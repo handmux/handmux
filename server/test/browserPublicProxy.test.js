@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -51,25 +52,76 @@ describe('browser public proxy', () => {
   });
 
   it('notifies the parent preview when a document loses its browser session', async () => {
+    const fixture = randomUUID();
+    const pageNonce = randomUUID();
+    const assetNonce = randomUUID();
+    const received = [];
     const browser = { resolvePublicRequest: () => null };
     const proxy = createBrowserPublicProxy({ browser });
     const app = express();
+    app.use((req, res, next) => {
+      const nonce = req.get('X-Handmux-Test-Nonce');
+      const observation = {
+        nonce: nonce === pageNonce || nonce === assetNonce ? nonce : 'unexpected',
+        method: req.method,
+        path: req.path,
+        local: { address: req.socket.localAddress, port: req.socket.localPort },
+        remote: { address: req.socket.remoteAddress, port: req.socket.remotePort },
+        finishStatus: null,
+      };
+      received.push(observation);
+      res.setHeader('X-Handmux-Test-Fixture', fixture);
+      res.setHeader('X-Handmux-Test-Nonce', observation.nonce);
+      res.once('finish', () => { observation.finishStatus = res.statusCode; });
+      next();
+    });
     app.use(proxy.handler);
 
-    const page = await request(app).get('/_browser-expired*channel-a/https://target.example/')
-      .set('Accept', 'text/html')
-      .set('Cookie', cookie);
-    const asset = await request(app).get('/task.js')
-      .set('Accept', 'application/javascript')
-      .set('Cookie', cookie);
+    let pageRequest, assetRequest, page, asset;
+    try {
+      pageRequest = request(app).get('/_browser-expired*channel-a/https://target.example/')
+        .set('Accept', 'text/html')
+        .set('X-Handmux-Test-Nonce', pageNonce)
+        .set('Cookie', cookie);
+      page = await pageRequest;
+      assetRequest = request(app).get('/task.js')
+        .set('Accept', 'application/javascript')
+        .set('X-Handmux-Test-Nonce', assetNonce)
+        .set('Cookie', cookie);
+      asset = await assetRequest;
 
-    expect(page.status).toBe(403);
-    expect(page.headers['cache-control']).toBe('no-store');
-    expect(page.type).toMatch(/html/);
-    expect(page.text).toContain("channel:\"channel-a\"");
-    expect(page.text).toContain("type:'session-unavailable'");
-    expect(asset.status).toBe(403);
-    expect(asset.body).toEqual({ error: 'browser session unavailable' });
+      expect(page.status).toBe(403);
+      expect(page.headers['cache-control']).toBe('no-store');
+      expect(page.type).toMatch(/html/);
+      expect(page.text).toContain("channel:\"channel-a\"");
+      expect(page.text).toContain("type:'session-unavailable'");
+      expect(asset.status).toBe(403);
+      expect(asset.body).toEqual({ error: 'browser session unavailable' });
+      expect(page.headers['x-handmux-test-fixture']).toBe(fixture);
+      expect(page.headers['x-handmux-test-nonce']).toBe(pageNonce);
+      expect(asset.headers['x-handmux-test-fixture']).toBe(fixture);
+      expect(asset.headers['x-handmux-test-nonce']).toBe(assetNonce);
+      expect(received.map(row => ({nonce: row.nonce, finishStatus: row.finishStatus}))).toEqual([
+        {nonce: pageNonce, finishStatus: 403},
+        {nonce: assetNonce, finishStatus: 403},
+      ]);
+    } catch {
+      const responseSource = (call, response) => {
+        const url = call ? new URL(call.url) : null;
+        return {
+          requestEndpoint: url?.hostname === '127.0.0.1' ? url.origin : null,
+          status: response?.status ?? null,
+          contentType: response?.headers['content-type'] ?? null,
+          fixture: response?.headers['x-handmux-test-fixture'] ?? null,
+          nonce: response?.headers['x-handmux-test-nonce'] ?? null,
+        };
+      };
+      // Keep diagnostics allowlisted even when an unexpected response body fails an assertion.
+      throw new Error('Expired browser fixture response mismatch: ' + JSON.stringify({
+        fixture, pageNonce, assetNonce, received,
+        page: responseSource(pageRequest, page), asset: responseSource(assetRequest, asset),
+      }));
+    }
   });
 
   it('preserves target Authorization while removing only the Handmux bearer token', async () => {

@@ -14,6 +14,7 @@ export interface NewWindowModalProps {
   onCreate: (name: string, cwd?: string, command?: string) => void | Promise<void>;
   paneId?: string | null;
   inset?: number;
+  defaultCwd?:string;initialCommand?:string;rememberCommand?:boolean;title?:string;
 }
 
 const cwdOf = (value: unknown): string | null => {
@@ -31,20 +32,20 @@ const startupCommand = (): string => {
 // a non-blank name must match the same rule as session names. onCreate(name, cwd) does the actual
 // create+switch (in App) and may throw — we re-enable the button so the user can retry.
 // cwd=undefined means "inherit the pane's current dir" (same as today's behavior when not picked).
-export default function NewWindowModal({ open, onClose, onCreate, paneId, inset = 0 }: NewWindowModalProps) {
+export default function NewWindowModal({ open, onClose, onCreate, paneId, inset = 0,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title }: NewWindowModalProps) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null); // null → server inherits the pane's dir
   const [defaultCwd, setDefaultCwd] = useState(''); // pane cwd, shown as the default label
-  const [cmd, setCmd] = useState<string>(startupCommand); // startup command; sticky to your last choice
+  const [cmd, setCmd] = useState<string>(()=>initialCommand??startupCommand()); // startup command; sticky to your last choice
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return undefined;
     let cancelled = false;
-    setName(''); setError(''); setBusy(false); setCwd(null); setDefaultCwd(''); setPickerOpen(false);
-    if (paneId) fetchPaneCwd(paneId).then((response) => {
+    setName(''); setError(''); setBusy(false); setCwd(null); setDefaultCwd(projectCwd??''); setCmd(initialCommand??startupCommand()); setPickerOpen(false);
+    if (paneId && !projectCwd) fetchPaneCwd(paneId).then((response) => {
       const paneCwd = cwdOf(response);
       if (!cancelled) setDefaultCwd(paneCwd || '');
     }).catch(() => {});
@@ -60,10 +61,11 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
     if (n && !NAME_RE.test(n)) { setError(t('newwindow.name_rule')); return; }
     setBusy(true);
     setError('');
-    setLastStartupCmd(cmd); // remember so next new-window defaults to your usual launcher
+    if(rememberCommand)setLastStartupCmd(cmd); // remember so next new-window defaults to your usual launcher
     try {
-      await onCreate(n, cwd || undefined, cmd || undefined); // '' → auto-name; cwd/cmd null → undefined
-    } catch {
+      await onCreate(n, cwd || (projectCwd?defaultCwd:undefined) || undefined, cmd || undefined); // '' → auto-name; cwd/cmd null → undefined
+    } catch (cause) {
+      if(cause instanceof Error&&cause.message)setError(cause.message);
       setBusy(false); // onCreate handles auth; a generic failure just re-enables the button
     }
   };
@@ -74,10 +76,10 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
       <div
         className="settings-card"
         style={{ transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}
-        role="dialog" aria-label={t('newwindow.title')} aria-modal="true"
+        role="dialog" aria-label={title??t('newwindow.title')} aria-modal="true"
       >
         <div className="settings-head">
-          <span className="settings-title">{t('newwindow.title')}</span>
+          <span className="settings-title">{title??t('newwindow.title')}</span>
           <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>✕</button>
         </div>
         <div className="settings-section">

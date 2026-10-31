@@ -7,7 +7,7 @@ function fake(){let token='secret',epoch='12:100',pid='20';const run=vi.fn(async
  if(args[0]==='display-message')return epoch;
  if(args[0]==='list-sessions')return '\\$1|carrier\n';
  if(args[0]==='show-environment'){const key=args[3]!;return `${key}=${key.endsWith('OWNER')?token:key.endsWith('ROLE')?'role':'operation'}\n`}
- if(args[0]==='list-panes')return `@1|\\%1|0|${pid}\n`;return '';
+ if(args[0]==='list-panes')return `12|100|\\$1|carrier|@1|\\%1|0|${pid}|1|1|0|${token}|role|operation\n`.replace('12|100',epoch.replace(':','|'));return '';
 });return {run,setToken:(v:string)=>token=v,setEpoch:(v:string)=>epoch=v,setPid:(v:string)=>pid=v,carrier:createOwnedAgentTmux(run)}}
 it('atomically tags creation and uses direct structured argv without send-keys or shell text',async()=>{
  const f=fake();const args=['/fixed/runner.js','encoded-payload'];const observed=await f.carrier.create(intent,{executable:'/node',args});

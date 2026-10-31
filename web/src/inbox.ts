@@ -9,10 +9,13 @@ import { t } from './i18n';
 // error) is a terminal result with the same canonical unread lifecycle as done, but a distinct red state.
 export type InboxView = 'working' | 'done' | 'needs' | 'error';
 
+export interface ProjectTerminalInboxIdentity {projectId:string;terminalId:string;projectName:string;terminalName:string}
+
 export interface ProjectAgentInboxIdentity {projectId: string; roleId: string; projectName: string; roleName: string}
 
 export interface PaneInboxState {
   projectAgent?: ProjectAgentInboxIdentity;
+  projectTerminal?:ProjectTerminalInboxIdentity;
   kind?: string | null;
   session?: string | null;
   window?: string | null;
@@ -26,6 +29,7 @@ export interface PaneInboxState {
 
 export interface InboxRow {
   projectAgent?: ProjectAgentInboxIdentity;
+  projectTerminal?:ProjectTerminalInboxIdentity;
   pane: string;
   session: string;
   window: string;
@@ -77,6 +81,7 @@ export function inboxRows(
     rows.push({
       pane,
       ...(st.projectAgent ? {projectAgent: st.projectAgent} : {}),
+      ...(st.projectTerminal?{projectTerminal:st.projectTerminal}:{}),
       session: st.session || '',
       window: st.window || '',
       windowName: st.windowName || '',
@@ -90,8 +95,7 @@ export function inboxRows(
         ? {} : { terminalNotificationId: st.terminalNotificationId }),
     });
   }
-  const groupOrder=(row:InboxRow):string=>row.projectAgent
-    ? `${row.projectAgent.projectName}\0project:${row.projectAgent.projectId}` : `${row.session}\0session:${row.session}`;
+  const groupOrder=(row:InboxRow):string=>{const project=row.projectAgent??row.projectTerminal;return project?`${project.projectName}\0project:${project.projectId}`:`${row.session}\0session:${row.session}`;};
   rows.sort((a,b)=>{
     const first=groupOrder(a),second=groupOrder(b);
     return first<second ? -1 : first>second ? 1

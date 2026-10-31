@@ -5,6 +5,7 @@
 export interface AppRoute {
   projectId?: string;
   roleId?: string;
+  terminalId?:string;
   terminalNotificationId?: string;
   session: string | null;
   window: string | null;
@@ -43,6 +44,8 @@ const dec = (value: string): string => {
 
 export function readRoute(): AppRoute {
   const raw = location.hash.replace(/^#/, '');
+  const terminalM=raw.match(/^\/project\/([^/]+)\/terminal\/([^/?]+)(?:\?notification=(.*))?$/);
+  if(terminalM)return {session:null,window:null,pane:null,inbox:false,inboxId:null,projectId:dec(terminalM[1]!),terminalId:dec(terminalM[2]!),...(terminalM[3]?{terminalNotificationId:dec(terminalM[3])}:{})};
   const roleM=raw.match(/^\/project\/([^/]+)\/agent\/([^/?]+)(?:\?notification=(.*))?$/);
   if(roleM)return {session:null,window:null,pane:null,inbox:false,inboxId:null,projectId:dec(roleM[1]!),roleId:dec(roleM[2]!),...(roleM[3]?{terminalNotificationId:dec(roleM[3])}:{})};
   const inboxM = raw.match(/^\/inbox(?:\/(.*))?$/);

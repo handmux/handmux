@@ -1,3 +1,5 @@
+import {createProjectTerminalRuntime} from './projectTask/terminalRuntime.js';
+import {createProjectTerminalTmux} from './projectTask/terminalTmux.js';
 import { createProjectAgentLaunchService } from './projectTask/agentLaunch.js';
 import { createOwnedAgentTmux } from './agent-runtime/ownedTmux.js';
 import express from 'express';
@@ -22,6 +24,7 @@ import {
   codexOutboxPath,
 } from './cli/state.js';
 import * as commands from './tmux/commands.js';
+import {defaultDocs} from './docs.js';
 import * as push from './push.js';
 import * as notifications from './notifications.js';
 import { sendLocalPush } from './routes/push.js';
@@ -332,12 +335,13 @@ const projectAgentLaunch = createProjectAgentLaunchService({
     runtime: projectTask, carrier: createOwnedAgentTmux(commands.runTmux), lock: workspaceLock,
     launchFor: id => agentRuntime.cliLaunchFor(id), currentRun: pane => agentRuntime.runs.currentForPane(pane),
   });
+const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,carrier:createProjectTerminalTmux(commands.runTmux),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
 const inboxPush = new InboxPushProjection({
   inbox: agentRuntime.inbox,
   runs: agentRuntime.runs,
   panes: agentPanes,
   push,
-  projectLocation: pane=>projectAgentLaunch.notificationLocation(pane.paneId,pane.sessionName),
+  projectLocation: async pane=>{const role=await projectAgentLaunch.notificationLocation(pane.paneId,pane.sessionName);return role===undefined?projectTerminals.notificationLocation(pane.paneId,pane.sessionName):role;},
 });
 inboxPush.start();
 agentRuntime.start().catch((error) => {
@@ -429,7 +433,7 @@ app.use(browserWorker.publicHandler);
 app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(), browserWorker.apiHandler);
 app.use('/api', createApiRouter({
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
-  agentRuntime, projectTask, projectAgentLaunch, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
+  agentRuntime, projectTask, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
   agentIntegrationContext: defaultAgentIntegrationContext({
     home: agentHome,
     piEntryFile: path.resolve(here, '../connectors/pi/index.js'),

@@ -1,3 +1,6 @@
+import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
+import {projectItems,type ProjectItem} from '../projectTask/projectItems.js';
+import type {ProjectTerminalSnapshot} from '../projectTask/contracts.js';
 import {reportBound} from '../push.js';
 // The drawer lists only the sessions this device has bound (stored locally) — not every live
 // tmux session. Binding/validation happens in the BindSession modal; here we just show the
@@ -144,13 +147,17 @@ interface DrawerProps {
   currentSessionName?: string | null;
   currentProjectId?: string | null;
   currentProjectRoleId?: string | null;
+  currentProjectTerminalId?:string|null;
+  onAddProjectItem?:(project:Project)=>void;
+  onSelectProjectTerminal?:(project:Project,snapshot:ProjectTerminalSnapshot)=>void;
+  onManageProjectTerminal?:(project:Project,snapshot:ProjectTerminalSnapshot,items:ProjectItem[])=>void;
   currentWindowId?: string | null;
   currentPaneId?: string | null;
   currentPanes?: readonly TmuxPane[];
   bound: string[];
   onSelectSession: (selection: DrawerSelection) => void | Promise<boolean>;
   onSelectProjectAgent?: (project: Project, role: ProjectAgentRole) => void;
-  onManageProjectAgent?: (project: Project, role: ProjectAgentRole, roles: ProjectAgentRole[]) => void;
+  onManageProjectAgent?: (project: Project, role: ProjectAgentRole, roles: ProjectAgentRole[],terminals?:ProjectTerminalSnapshot[]) => void;
   onProjectAgentSaved?: (role: ProjectAgentRole) => void;
   onUnbind: (name: string) => void;
   onUnbindProject?: (projectId:string) => void;
@@ -205,7 +212,7 @@ export default function Drawer({
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
-  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,
+  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onAddProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
 }: DrawerProps) {
   const [boundProjectIds, setBoundProjectIds] = useState<string[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
@@ -247,6 +254,7 @@ export default function Drawer({
   const projectById = new Map(projects.filter(project => !project.archivedAt).map(project => [project.id, project]));
   const orderedProjects = boundProjectIds.flatMap(id => projectById.has(id) ? [projectById.get(id)!] : []);
   const projectAgents = useProjectAgents(orderedProjects.map(project => project.id), open && rootView === 'project');
+  const terminals=useProjectTerminals(orderedProjects.map(project=>project.id),open&&rootView==='project');
   const agentProject = agentTarget ? projectById.get(agentTarget.projectId) : undefined;
   useEffect(() => {
     try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); void reportBound(); } catch { /* device preference unavailable */ }
@@ -954,23 +962,24 @@ export default function Drawer({
                   <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
                     current={rootView==='project' && project.id===currentProjectId}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
-                    <button type="button" className="session-section-new" aria-label={`${project.name} ${t('project.agent.add')}`} title={t('project.agent.add')}
-                      onClick={event => { event.stopPropagation(); setAgentTarget({projectId: project.id, role: null}); }}><PlusIcon /></button>
+                    <button type="button" className="session-section-new" aria-label={`${project.name} ${t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}`} title={t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}
+                      onClick={event => { event.stopPropagation(); if(onAddProjectItem)onAddProjectItem(project);else setAgentTarget({projectId: project.id, role: null}); }}><PlusIcon /></button>
                     <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
                       onClick={event => { event.stopPropagation(); setProjectDeleteError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
                   </SectionHeader>
                   <div className={`session-section-body${expandedProjects[project.id] !== false ? ' is-open' : ''}`} aria-hidden={expandedProjects[project.id] === false}>
                     <div className="session-window-list">
-                      {!projectAgents.states[project.id]?.loaded && !projectAgents.states[project.id]?.roles.length && !projectAgents.states[project.id]?.error && <WindowSkeleton />}
+                      {(!projectAgents.states[project.id]?.loaded || !terminals.states[project.id]?.loaded) && !projectAgents.states[project.id]?.roles.length && !terminals.states[project.id]?.snapshots.length && !projectAgents.states[project.id]?.error && !terminals.states[project.id]?.error && <WindowSkeleton />}
                       {projectAgents.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{projectAgents.states[project.id]?.error}</span>
                         <button type="button" tabIndex={expandedProjects[project.id] === false ? -1 : 0} onClick={() => void projectAgents.refresh(project.id)}>{t('common.retry')}</button></div>}
-                      {projectAgents.states[project.id]?.roles.map(role => <ProjectAgentRow key={role.id} role={role}
-                        current={rootView==='project' && project.id===currentProjectId && role.projectId===currentProjectId && role.id===currentProjectRoleId}
-                        hidden={expandedProjects[project.id] === false}
-                        onSelect={() => onSelectProjectAgent(project, role)}
-                        onManage={() => onManageProjectAgent?.(project, role, projectAgents.states[project.id]?.roles ?? [role])} />)}
-                      {projectAgents.states[project.id]?.loaded && !projectAgents.states[project.id]?.error && !projectAgents.states[project.id]?.roles.length
+                      {terminals.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{terminals.states[project.id]?.error}</span><button type="button" onClick={()=>void terminals.refresh(project.id)}>{t('common.retry')}</button></div>}
+                      {projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]).map(item=><ProjectItemRow key={item.id} item={item}
+                        current={rootView==='project'&&project.id===currentProjectId&&(item.kind==='agent'?item.id===currentProjectRoleId:item.id===currentProjectTerminalId)} hidden={expandedProjects[project.id]===false}
+                        onSelect={()=>item.kind==='agent'?onSelectProjectAgent(project,item.role):onSelectProjectTerminal?.(project,item.snapshot)}
+                        onManage={()=>item.kind==='agent'?onManageProjectAgent?.(project,item.role,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]):onManageProjectTerminal?.(project,item.snapshot,projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]))} />)}
+                      {projectAgents.states[project.id]?.loaded && terminals.states[project.id]?.loaded && !projectAgents.states[project.id]?.error && !terminals.states[project.id]?.error && !projectAgents.states[project.id]?.roles.length && !terminals.states[project.id]?.snapshots.length
                         && <div className="session-window-row"><span className="session-window-label">{t('project.agent.empty')}</span></div>}
+
                     </div>
                   </div>
                 </section>)}
@@ -1230,7 +1239,7 @@ export default function Drawer({
         ] : []}>
         {menuProject && <div className="settings-hint sheet-meta">
           <div>{menuProject.rootPath}</div>
-          <div>{t('project.memberCounts', {count: projectAgents.states[menuProject.id]?.loaded && !projectAgents.states[menuProject.id]?.error ? projectAgents.states[menuProject.id]!.roles.length : '—'})}</div>
+          <div>{t('project.memberCounts', {terminals:terminals.states[menuProject.id]?.loaded&&!terminals.states[menuProject.id]?.error?terminals.states[menuProject.id]!.snapshots.length:'—',count: projectAgents.states[menuProject.id]?.loaded && !projectAgents.states[menuProject.id]?.error ? projectAgents.states[menuProject.id]!.roles.length : '—'})}</div>
         </div>}
         {projectDeleteError?.id === menuProject?.id && <div className="bind-error" role="alert">{projectDeleteError?.message}</div>}
       </ActionSheet>
@@ -1263,12 +1272,12 @@ export default function Drawer({
   );
 }
 
-function ProjectAgentRow({role,hidden,current,onSelect,onManage}:{role:ProjectAgentRole;hidden:boolean;current:boolean;onSelect:()=>void;onManage:()=>void}) {
-  return <div data-project-agent-id={role.id} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
+function ProjectItemRow({item,hidden,current,onSelect,onManage}:{item:ProjectItem;hidden:boolean;current:boolean;onSelect:()=>void;onManage:()=>void}) {
+  return <div data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
     onClick={onSelect} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter'||event.key===' ')){event.preventDefault();onSelect();}}}>
-    <AgentMark agent={role.agentId}/><span className="session-window-label">{role.name}</span>
+    <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<CommandIcon/>}</><span className="session-window-label">{item.name}</span>
     <div className="session-window-actions"><button type="button" className="session-window-menu" tabIndex={hidden?-1:0}
-      aria-label={`${role.name} ${t('common.more')}`} title={t('common.more')}
+      aria-label={`${item.name} ${t('common.more')}`} title={t('common.more')}
       onClick={event=>{event.stopPropagation();onManage();}}><MoreHorizontalIcon /></button></div>
   </div>;
 }

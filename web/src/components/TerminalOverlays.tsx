@@ -45,7 +45,7 @@ interface SelectionTerminal {
 }
 
 export interface TerminalOverlaysProps {
-  statusAction?: {label: string; actionLabel: string; onAction: () => void};
+  statusAction?: {label: string; actionLabel?: string; onAction?: () => void};
   ready: boolean;
   connectionInfo: ConnectionTelemetryState | null;
   configuredTransport: TerminalTransport;
@@ -211,10 +211,10 @@ export default function TerminalOverlays({
         </div>
       )}
       {dbgVisible && <div className="dbg">{dbg}</div>}
-      {!selInfo && statusAction && <button type="button"
+      {!selInfo && statusAction && (statusAction.onAction?<button type="button"
         className="term-banner term-banner--hist term-banner--action" onClick={statusAction.onAction}>
         {statusAction.label}{' · '}{statusAction.actionLabel}
-      </button>}
+      </button>:<div className="term-banner term-banner--hist">{statusAction.label}</div>)}
       {connected && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
       {selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
       {scrollInfo && <button className="new-output" onClick={onResume}>↓ 回到底部</button>}

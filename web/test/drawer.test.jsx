@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client';
 
 const pushBindings=vi.hoisted(()=>({reportBound:vi.fn(async()=>{})}));
 vi.mock('../src/push.js',()=>pushBindings);
-vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn(), renameProject: vi.fn(), archiveProject: vi.fn(), getProject: vi.fn(), listProjectAgents: vi.fn(async()=>[]), createProjectAgent: vi.fn(), updateProjectAgent: vi.fn(), getProjectAgent: vi.fn() }));
+vi.mock('../src/projectTask/api.js', () => ({ listProjects: vi.fn(async () => []), createProject: vi.fn(), renameProject: vi.fn(), archiveProject: vi.fn(), getProject: vi.fn(), listProjectTerminals: vi.fn(async()=>[]), listProjectAgents: vi.fn(async()=>[]), createProjectAgent: vi.fn(), updateProjectAgent: vi.fn(), getProjectAgent: vi.fn() }));
 vi.mock('../src/components/DirPicker.jsx', () => ({ default: ({open, onPick, busy, hint}) => open ? <div role="dialog"><span>{hint}</span><button disabled={busy} onClick={() => onPick('/repo/demo/')}>Pick demo</button></div> : null }));
 vi.mock('../src/api.js', () => ({
   getSessions: vi.fn(async () => [
@@ -939,7 +939,7 @@ describe('project menu summary',()=>{
   const path='/repo/'+ 'unbroken-directory'.repeat(30);listProjects.mockResolvedValue([{...project,rootPath:path}]);
   await render({rootView:'project',currentPanes:[{id:'%1'},{id:'%2'},{id:'%3'}]});await projectMenu();
   const summary=container.querySelector('.sheet-meta');expect(summary).not.toBeNull();
-  expect(summary.children[0].textContent).toBe(path);expect(summary.children[1].textContent).toBe('Agent — · 终端 —');
+  expect(summary.children[0].textContent).toBe(path);expect(summary.children[1].textContent).toBe('Agent — · 终端 0');
   expect(summary.querySelector('button,svg')).toBeNull();
   expect(summary.compareDocumentPosition(container.querySelector('.sheet-action')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await clickAction('删除项目');expect(summary.children[0].textContent).toBe(path);
@@ -959,11 +959,11 @@ describe('project persistent Agent rows',()=>{
   const onSelectSession=vi.fn();const onSelectProjectAgent=vi.fn();const onManageProjectAgent=vi.fn();await render({rootView:'project',onSelectSession,onSelectProjectAgent,onManageProjectAgent});
   const section=container.querySelector('[data-project-id="p1"]');const row=section.querySelector('[data-project-agent-id]');expect(row?.textContent).toContain('研发');expect(row.textContent).not.toContain('未运行');
   expect(container.querySelector('[data-project-id="p2"] [data-project-agent-id]')).toBeNull();
-  await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent 1 · 终端 —');
+  await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent 1 · 终端 0');
   await act(async()=>container.querySelector('.sheet-cancel').click());await new Promise(r=>setTimeout(r,20));
   await act(async()=>row.click());expect(onSelectProjectAgent).toHaveBeenCalledWith(project,role);expect(container.querySelector('[role="dialog"]')).toBeNull();
   await act(async()=>row.querySelector('.session-window-menu').click());
-  expect(onManageProjectAgent).toHaveBeenCalledWith(project,role,[role]);expect(onSelectProjectAgent).toHaveBeenCalledTimes(1);expect(onSelectSession).not.toHaveBeenCalled();
+  expect(onManageProjectAgent).toHaveBeenCalledWith(project,role,[role],[]);expect(onSelectProjectAgent).toHaveBeenCalledTimes(1);expect(onSelectSession).not.toHaveBeenCalled();
  });
  it('uses the terminal plus button style, preserves collapse and creates then reveals the saved role',async()=>{
   listProjects.mockResolvedValue([project]);localStorage.setItem('handmux.drawer.expanded-projects',JSON.stringify({p1:false}));createProjectAgent.mockResolvedValue(role);
@@ -979,7 +979,7 @@ describe('project persistent Agent rows',()=>{
   listProjects.mockResolvedValue([project]);listProjectAgents.mockResolvedValue([role]);await render({rootView:'project'});
   listProjectAgents.mockRejectedValue(new Error('Roles offline; retry'));await render({rootView:'session'});await render({rootView:'project'});
   expect(container.querySelector('[data-project-agent-id]').textContent).toContain('研发');expect(container.textContent).toContain('Roles offline');
-  await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent — · 终端 —');
+  await projectMenu();expect(container.querySelector('.sheet-meta').textContent).toContain('Agent — · 终端 0');
  });
 });
 

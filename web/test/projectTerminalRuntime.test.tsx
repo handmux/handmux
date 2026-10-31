@@ -1,0 +1,43 @@
+import {act,cleanup,renderHook} from '@testing-library/react';
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
+import {ApiError} from '../src/apiErrors.js';
+const api=vi.hoisted(()=>({getProject:vi.fn(),getProjectTerminal:vi.fn()}));
+vi.mock('../src/projectTask/api.js',()=>api);
+import {useProjectTerminalRuntime} from '../src/projectTask/useProjectTerminalRuntime.js';
+import {recordProjectTerminal} from '../src/projectTask/useProjectTerminals.js';
+const project:any={id:'p',name:'Project'};
+const first:any={terminal:{id:'t',projectId:'p',name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'op',target:{sessionId:'$1',sessionName:'hm-t-op',windowId:'@1',paneId:'%1'}}};
+beforeEach(()=>{localStorage.clear();api.getProject.mockReset().mockResolvedValue(project);api.getProjectTerminal.mockReset().mockResolvedValue(first)});afterEach(cleanup);
+it('discards an older read after a newer refresh has confirmed dead',async()=>{
+ let resolve!:(value:any)=>void;api.getProjectTerminal.mockReturnValueOnce(new Promise(r=>{resolve=r}));const hook=renderHook(()=>useProjectTerminalRuntime());act(()=>hook.result.current.select(project,first));
+ api.getProjectTerminal.mockResolvedValue({...first,runtime:{...first.runtime,status:'dead'}});await act(async()=>{await hook.result.current.refresh()});expect(hook.result.current.snapshot?.runtime.status).toBe('dead');
+ await act(async()=>{resolve(first)});expect(hook.result.current.snapshot?.runtime.status).toBe('dead');
+});
+it('retains newer metadata when an older create completion is published',async()=>{
+ const newer={...first,terminal:{...first.terminal,name:'renamed',version:2}};api.getProjectTerminal.mockResolvedValue(newer);const hook=renderHook(()=>useProjectTerminalRuntime());act(()=>hook.result.current.select(project,newer));await act(async()=>{});
+ act(()=>recordProjectTerminal(first));expect(hook.result.current.snapshot?.terminal.name).toBe('renamed');
+});
+it('releases the active terminal when its project is authoritatively archived',async()=>{
+ api.getProjectTerminal.mockRejectedValue(new ApiError('Project is archived',404,null,'PROJECT_NOT_FOUND'));const hook=renderHook(()=>useProjectTerminalRuntime());act(()=>hook.result.current.select(project,first));await act(async()=>{});expect(hook.result.current.selection).toBeNull();
+});
+
+it.each(['dead', 'unavailable'])('never accepts broadcast running authority after a fresh %s read', async status => {
+ const denied = {...first, runtime: {operationId: 'op', status, ...(status === 'dead' ? {target: first.runtime.target} : {error: 'identity-mismatch'})}};
+ api.getProjectTerminal.mockResolvedValue(denied);
+ const hook = renderHook(() => useProjectTerminalRuntime());
+ act(() => hook.result.current.select(project, first));
+ await act(async () => {});
+ act(() => recordProjectTerminal({...first, terminal: {...first.terminal, version: status === 'dead' ? 1 : 2, name: 'renamed'}}));
+ expect(hook.result.current.snapshot?.runtime).toEqual(denied.runtime);
+ expect(hook.result.current.snapshot?.terminal.name).toBe('renamed');
+ expect(hook.result.current.verified).toBe(true);
+});
+it('keeps a failed read revoked when metadata is broadcast', async () => {
+ api.getProjectTerminal.mockRejectedValue(Error('offline'));
+ const hook = renderHook(() => useProjectTerminalRuntime());
+ act(() => hook.result.current.select(project, first));
+ await act(async () => {});
+ act(() => recordProjectTerminal({...first, terminal: {...first.terminal, version: 2}}));
+ expect(hook.result.current.verified).toBe(false);
+ expect(hook.result.current.error).toBe('offline');
+});
