@@ -5,8 +5,10 @@ import { useBrowserBackStack } from '../src/hooks/useBrowserBackStack.js';
 import { useBackButton } from '../src/hooks/useBackButton.js';
 
 const pop = () => act(async () => {
-  window.history.back();
-  await new Promise(resolve => setTimeout(resolve, 30));
+  await new Promise(resolve => {
+    window.addEventListener('popstate', resolve, { once: true });
+    window.history.back();
+  });
 });
 let initialHistoryState;
 

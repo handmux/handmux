@@ -54,6 +54,7 @@ import { useDocTabs } from './hooks/useDocTabs.js';
 import { usePreviews } from './hooks/usePreviews.js';
 import { useBrowser } from './hooks/useBrowser.js';
 import { browserEntryStatus } from './browserState.js';
+import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity} from './hooks/useNavigationIdentityRefresh.js';
 import { usePollingLoop } from './hooks/usePollingLoop.js';
 import { useServerConfig } from './hooks/useServerConfig.js';
 import { authHandled, authPromptAfterFailure } from './authGuard.js';
@@ -547,6 +548,7 @@ export default function App() {
   const pendingWindowPaneRef = useRef<{ windowId: string; initialPaneId: string; rememberedPaneId: string | null; request: Promise<HostPane[]> } | null>(null);
   const topologyPollKeyRef = useRef<string | null>(null);
   const [topologyRefreshRevision, setTopologyRefreshRevision] = useState(0);
+  const [navigationIdentityRevision, setNavigationIdentityRevision] = useState(0);
   const windowGeometryRevisionRef = useRef(new Map<string, number>());
   const topologyRecoveryRef = useRef<Promise<void> | null>(null);
   const [booting, setBooting] = useState(true);
@@ -2580,7 +2582,10 @@ export default function App() {
         const old = previous.get(window.id);
         // The regular /windows refresh has no paneList. Preserve the topology snapshot
         // supplied by the Drawer so WindowBar switches can render panes immediately.
-        return old?.paneList && !window.paneList ? { ...window, paneList: old.paneList } : window;
+        if (!old?.paneList) return window;
+        if (!window.paneList) return {...window, paneList: old.paneList};
+        const sameCommand = old.paneList.filter(pane => window.paneList!.some(next => next.id === pane.id && next.command === pane.command));
+        return {...window, paneList: mergePaneAgents(sameCommand, window.paneList)};
       });
       return {
         ...c,
@@ -3989,8 +3994,8 @@ export default function App() {
     deps: [bound, projectAgent.selection],
   });
 
-  // Pane identity belongs to Runtime's /panes projection, not the Inbox compatibility roster. Refresh only
-  // the open window so process exits/switches clear or replace its logo without probing every host pane.
+  // Selected pane identity belongs to Runtime's /panes projection, not the Inbox compatibility roster.
+  // Background navigation identity is filled separately, after publishing this structural refresh.
   // The drawer already supplied the complete Session/Window outline when a row was tapped. The first
   // poll for a newly selected target therefore only fills in Pane metadata; subsequent polls refresh the
   // Window list for external renames/reordering. This keeps a cached drawer switch free of a duplicate
@@ -4019,7 +4024,8 @@ export default function App() {
         const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
         const firstPoll = topologyPollKeyRef.current !== pollKey;
         if (firstPoll) topologyPollKeyRef.current = pollKey;
-        windows = firstPoll ? null : await getWindows(sessionId);
+        windows = firstPoll ? null : current?.session.projectOwned ? await getWindows(sessionId)
+          : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
       }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
       return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch };
     },
@@ -4040,6 +4046,7 @@ export default function App() {
       setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
       refreshPanes(fresh.windowId, fresh.panes);
       if (windows) refreshWindows(fresh.sessionId, windows);
+      if (windows) setNavigationIdentityRevision(revision => revision + 1);
       // The open steppers are separate from the topology snapshot. Follow accepted external
       // geometry changes, but let an in-flight mutation retain its optimistic value/readback.
       if (paneResizePending === 0 && managePaneWindowRef.current === fresh.windowId) {
@@ -4059,6 +4066,24 @@ export default function App() {
     intervalMs: 5_000,
     enabled: !needToken && !!current?.window?.id,
     deps: [current?.window?.id, current?.session?.id, topologyRefreshRevision],
+  });
+
+  useNavigationIdentityRefresh({
+    windows: current?.windows.filter(window => window.id !== current.window.id) ?? [],
+    enabled: !needToken && !!current && !current.session.projectOwned && rootView === 'session',
+    scope: JSON.stringify([rootView, current?.session.id, current?.window.id, navigationRevision]),
+    refreshKey: navigationIdentityRevision,
+    repeat: false,
+    onIdentity: (expected, fresh) => {
+      setCurrent(workspace => {
+        if (!workspace || workspace.session.projectOwned || workspace.window.id === expected.id) return workspace;
+        const live = workspace.windows.find(window => window.id === expected.id);
+        if (!live || navigationStructure(live) !== navigationStructure(expected)) return workspace;
+        const panes = mergeNavigationIdentity(live.paneList ?? [], expected.paneList ?? [], fresh);
+        if (!panes) return workspace;
+        return {...workspace, windows: workspace.windows.map(window => window.id === live.id ? {...window, paneList: panes} : window)};
+      });
+    },
   });
 
   usePollingLoop({

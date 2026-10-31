@@ -428,6 +428,90 @@ describe('Drawer (bound sessions)', () => {
     expect(Object.isFrozen(selection.panes)).toBe(false);
   });
 
+  it('automatically fills visible unclicked Window and picker identity after publishing structure', async () => {
+    let resolveIdentity;
+    const pending = new Promise(resolve => {resolveIdentity = resolve;});
+    const pane = {id:'%1',command:'zsh',active:true};
+    getSessionTopology.mockResolvedValueOnce([
+      {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1',paneList:[pane]}]},
+      {session:{id:'$2',name:'server'},windows:[]},
+    ]);
+    getPanes.mockReturnValue(pending);
+    const onSelectSession = vi.fn();
+    await render({onSelectSession});
+    await waitForSessions();
+    expect(container.querySelector('[data-window-id="@1"]')).not.toBeNull();
+    expect(container.querySelector('[data-window-id="@1"] .terminal-mark')).toBeNull();
+    expect(getPanes).toHaveBeenCalledWith('@1');
+    await act(async () => {resolveIdentity([{...pane,agent:null}]);});
+    expect(container.querySelector('[data-window-id="@1"] .terminal-mark')).not.toBeNull();
+    expect(onSelectSession).not.toHaveBeenCalled();
+  });
+
+  it('drops a background Drawer identity when closed and retries when reopened', async () => {
+    let resolveIdentity;
+    const pending = new Promise(resolve => {resolveIdentity = resolve;});
+    const pane = {id:'%1',command:'zsh'};
+    getSessionTopology.mockResolvedValue([
+      {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1',paneList:[pane]}]},
+      {session:{id:'$2',name:'server'},windows:[]},
+    ]);
+    getPanes.mockReturnValueOnce(pending).mockResolvedValue([{...pane,agent:null}]);
+    await render({});await waitForSessions();
+    expect(getPanes).toHaveBeenCalledWith('@1');
+    await render({open:false});
+    await act(async () => {resolveIdentity([{...pane,agent:'codex'}]);});
+    expect(container.querySelector('[data-window-id="@1"] .agent-mark')).toBeNull();
+    await render({open:true});await waitForSessions();
+    await act(async()=>{});
+    expect(container.querySelector('[data-window-id="@1"] .terminal-mark')).not.toBeNull();
+  });
+
+  it('bounds automatic identity reads to two visible windows at a time', async () => {
+    localStorage.setItem('handmux.drawer.expanded-sessions',JSON.stringify({main:true,server:false}));
+    const windows = Array.from({length:5},(_,i)=>({id:`@${i+1}`,name:`w${i+1}`,panes:1,activePaneId:`%${i+1}`,
+      paneList:[{id:`%${i+1}`,command:'zsh'}]}));
+    getSessionTopology.mockResolvedValueOnce([
+      {session:{id:'$1',name:'main'},windows},
+      {session:{id:'$2',name:'server'},windows:[{id:'@hidden',name:'hidden',panes:1,paneList:[{id:'%hidden',command:'zsh'}]}]},
+    ]);
+    const finish = new Map();let active=0,maxActive=0;
+    getPanes.mockImplementation(id => {active++;maxActive=Math.max(maxActive,active);
+      return new Promise(resolve => {finish.set(id, value => {active--;resolve(value);});});});
+    await render({});await waitForSessions();
+    expect(getPanes.mock.calls.map(args=>args[0])).toEqual(['@1','@2']);
+    for (const window of windows) {
+      await act(async () => {finish.get(window.id)([{...window.paneList[0],agent:null}]);});
+    }
+    expect(maxActive).toBe(2);
+    expect(getPanes.mock.calls.map(args=>args[0])).toEqual(['@1','@2','@3','@4','@5']);
+    expect(container.querySelectorAll('.session-window-row > .terminal-mark')).toHaveLength(5);
+  });
+
+  it('automatically retries unknown/failed identities and updates confirmed Agent/shell while open', async () => {
+    vi.useFakeTimers();
+    try {
+      const pane={id:'%1',command:'zsh'};
+      getSessionTopology.mockResolvedValueOnce([
+        {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1',paneList:[pane]}]},
+        {session:{id:'$2',name:'server'},windows:[]},
+      ]);
+      getPanes.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([pane])
+        .mockResolvedValueOnce([{...pane,agent:null}]).mockResolvedValueOnce([{...pane,agent:'future-agent'}])
+        .mockResolvedValue([{...pane,agent:null}]);
+      await render({});await waitForSessions();
+      expect(container.querySelector('.session-window-row > .terminal-mark')).toBeNull();
+      await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
+      expect(container.querySelector('.session-window-row > .terminal-mark')).toBeNull();
+      await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
+      expect(container.querySelector('.session-window-row > .terminal-mark')).not.toBeNull();
+      await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
+      expect(container.querySelector('.session-window-row > .agent-mark')?.getAttribute('aria-label')).toBe('future-agent');
+      await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
+      expect(container.querySelector('.session-window-row > .terminal-mark')).not.toBeNull();
+    } finally {vi.useRealTimers();}
+  });
+
   it('hides the single-pane count and opens a switcher for multi-pane Windows', async () => {
     const onSelectSession = vi.fn();
     getSessionTopology.mockResolvedValueOnce([

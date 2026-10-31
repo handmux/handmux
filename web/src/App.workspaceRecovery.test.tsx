@@ -140,7 +140,7 @@ vi.mock('./hooks/useConversationRestart.js', () => ({
   },
 }));
 const push = vi.hoisted(() => ({ getNotifications: vi.fn(), clearPaneNotification: vi.fn() }));
-const windowBar = vi.hoisted((): { props: WindowBarProps | null } => ({ props: null }));
+const windowBar = vi.hoisted((): { props: WindowBarProps | null; renderNavigation: boolean } => ({ props: null, renderNavigation: false }));
 const terminal = vi.hoisted(() => ({
   props: null as TerminalProps | null,
   flash: vi.fn(),
@@ -223,9 +223,10 @@ vi.mock('./desktopInput.js', () => ({
   keyboardModeUsesDesktop: () => true,
 }));
 
-vi.mock('./components/WindowBar.jsx', () => ({
-  default: (props: WindowBarProps) => { windowBar.props = props; return null; },
-}));
+vi.mock('./components/WindowBar.jsx', async original => {
+  const real = await original<typeof import('./components/WindowBar.js')>();
+  return {default: (props: WindowBarProps) => { windowBar.props = props; return windowBar.renderNavigation ? <real.default {...props} /> : null; }};
+});
 vi.mock('./components/BottomDock.jsx', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
@@ -355,6 +356,7 @@ async function triggerLogout() {
 }
 
 beforeEach(() => {
+  windowBar.renderNavigation = false;
   roleEntry.drawer=null;roleEntry.inbox=null;projectGuideProbe.render.mockClear();
   Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
   projectRoleApi.listProjectAgents.mockResolvedValue([]);
@@ -960,6 +962,127 @@ describe('App navigation identity projection', () => {
     expect(windowBarProps().currentWindowId).toBe('@1');
     if ('agent' in hint) expect(windowBarProps().windowAgents?.['@1']).toBeNull();
     else expect(windowBarProps().windowAgents?.['@1']).toBeUndefined();
+  });
+});
+
+describe('App automatic navigation identities', () => {
+  const session = {id:'$7',name:'current'};
+  const firstPane = {id:'%1',command:'zsh',active:true,width:80,height:24};
+  const otherPane = {id:'%2',command:'node',active:true,width:80,height:24};
+  const windows = [{id:'@1',name:'main',panes:1,active:true,activePaneId:'%1',paneList:[firstPane]},
+    {id:'@2',name:'other',panes:1,activePaneId:'%2',paneList:[otherPane]}];
+  const configure = () => {
+    windowBar.renderNavigation = true;
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getWindows.mockResolvedValue(windows);
+    api.getSessionTopology.mockResolvedValue([{session,windows}]);
+  };
+
+  it.each([null,'codex','future-agent'])('shows an unclicked window identity %s without delaying the terminal', async agent => {
+    configure();
+    const background = deferred();
+    api.getPanes.mockImplementation(async id => id === '@2' ? background.promise : [{...firstPane,agent:null}]);
+    const view = await renderApp();
+    const terminal = screen.getByTestId('terminal-pane');
+    const dock = screen.getByTestId('dock-input');
+    expect(windowBarProps().currentWindowId).toBe('@1');
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark, [data-win="@2"] .agent-mark')).toBeNull();
+    expect(api.getPanes).toHaveBeenCalledWith('@2');
+    await act(async () => { background.resolve([{...otherPane,agent}]); });
+    await flush();
+    const mark = view.container.querySelector(`[data-win="@2"] .${agent === null ? 'terminal-mark' : 'agent-mark'}`);
+    expect(mark).not.toBeNull();
+    expect(windowBarProps().currentWindowId).toBe('@1');
+    expect(screen.getByTestId('terminal-pane')).toBe(terminal);
+    expect(screen.getByTestId('dock-input')).toBe(dock);
+  });
+
+  it('retries failed/unknown background identity on a later refresh without inventing shell', async () => {
+    configure();
+    let attempts = 0;
+    api.getPanes.mockImplementation(async id => {
+      if (id !== '@2') return [{...firstPane,agent:null}];
+      attempts++;
+      if (attempts === 1) throw new Error('probe unavailable');
+      return attempts === 2 ? [otherPane] : [{...otherPane,agent:null}];
+    });
+    const view = await renderApp();
+    expect(attempts).toBe(1);
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).toBeNull();
+    await flush(5_000);
+    expect(attempts).toBe(2);
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).toBeNull();
+    await flush(5_000);
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
+    expect(windowBarProps().currentWindowId).toBe('@1');
+  });
+
+  it('keeps confirmed background identity while the next automatic probe is pending', async () => {
+    configure();
+    const pending = deferred();let reads = 0;
+    api.getPanes.mockImplementation(async id => id === '@2'
+      ? (++reads === 1 ? [{...otherPane,agent:null}] : pending.promise) : [{...firstPane,agent:null}]);
+    const view = await renderApp();
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
+    await flush(5_000);
+    expect(reads).toBe(2);
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
+    await act(async () => {pending.resolve([{...otherPane,agent:'future-agent'}]);});
+    await flush();
+    expect(view.container.querySelector('[data-win="@2"] .agent-mark')?.getAttribute('aria-label')).toBe('future-agent');
+    expect(windowBarProps().currentWindowId).toBe('@1');
+  });
+
+  it('does not overwrite a newer selected canonical identity with an old background response', async () => {
+    configure();const pending = deferred();
+    api.getPanes.mockImplementation(async (id,options) => id !== '@2' ? [{...firstPane,agent:null}]
+      : options?.fresh ? [{...otherPane,agent:null}] : pending.promise);
+    const view = await renderApp();
+    await act(async () => {await windowBarProps().onSelectWindow(windows[1]!);});
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe('@2');
+    const dock = screen.getByTestId('dock-input');
+    await act(async () => {pending.resolve([{...otherPane,agent:'codex'}]);});
+    await flush();
+    expect(view.container.querySelector('[data-win="@2"] .agent-mark')).toBeNull();
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
+    expect(screen.getByTestId('dock-input')).toBe(dock);
+  });
+
+  it('does not apply an old background response after switching session', async () => {
+    configure();const pending = deferred();
+    api.getPanes.mockImplementation(async id => id === '@2' ? pending.promise : [{...firstPane,agent:null}]);
+    const view = await renderApp();
+    const nextSession={id:'$8',name:'next'},pane={...firstPane,id:'%8',agent:null};
+    const nextWindow={id:'@8',name:'next',panes:1,activePaneId:'%8',paneList:[pane]};
+    localStorage.setItem('tw_bound',JSON.stringify([session.name,nextSession.name]));
+    api.getSessions.mockResolvedValue([session,nextSession]);
+    await act(async () => {await roleEntry.drawer!.onSelectSession({session:nextSession,windows:[nextWindow],window:nextWindow,panes:[pane]});});
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe('@8');
+    await act(async () => {pending.resolve([{...otherPane,agent:'codex'}]);});
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe('@8');
+    expect(view.container.querySelector('[data-win="@2"]')).toBeNull();
+  });
+
+  it.each(['deleted','command','pane'])('rejects background identity after %s changes', async change => {
+    configure();
+    const background = deferred();
+    api.getPanes.mockImplementation(async id => id === '@2' ? background.promise : [{...firstPane,agent:null}]);
+    const view = await renderApp();
+    expect(api.getPanes).toHaveBeenCalledWith('@2');
+    const changed = change === 'deleted' ? [windows[0]] : [windows[0], {...windows[1],
+      paneList:[{...otherPane,...(change === 'command' ? {command:'sh'} : {id:'%3'})}]}];
+    api.getSessionTopology.mockResolvedValue([{session,windows:changed}]);
+    await flush(5_000);
+    await act(async () => { background.resolve([{...otherPane,agent:'codex'}]); });
+    await flush();
+    expect(view.container.querySelector('[data-win="@2"] .agent-mark')).toBeNull();
+    expect(windowBarProps().currentWindowId).toBe('@1');
+    expect(terminalProps().pane).toBe('%1');
+    if (change === 'deleted') expect(view.container.querySelector('[data-win="@2"]')).toBeNull();
   });
 });
 

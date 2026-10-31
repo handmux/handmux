@@ -23,6 +23,7 @@ import { relTime, VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
 import WorkspaceRecoveryCard from './WorkspaceRecoveryCard.jsx';
 import { getPanes, getSessions, getSessionTopology } from '../api.js';
+import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity} from '../hooks/useNavigationIdentityRefresh.js';
 import { mergePaneAgents, navigationPaneAgent } from '../paneAgents.js';
 import { getLastPane } from '../storage.js';
 import type { TmuxPane, TmuxSession, TmuxWindow } from '../api.js';
@@ -807,6 +808,25 @@ export default function Drawer({
     })();
     return () => { alive = false; };
   }, [rootView, open, boundKey, expandedKey, retry, windowOrderVersion]);
+
+  const visibleIdentityWindows = Object.entries(sessionWindows).flatMap(([name, windows]) =>
+    bound.includes(name) && expandedSessions.has(name) ? windows.filter(window => !(name === currentSessionName && window.id === currentWindowId && currentPanes.length))
+      .map(window => ({...window, paneList: windowPanes[window.id] ?? window.paneList ?? []})) : []);
+  const visibleIdentityWindowsRef = useRef(visibleIdentityWindows);
+  visibleIdentityWindowsRef.current = visibleIdentityWindows;
+  useNavigationIdentityRefresh({
+    windows: visibleIdentityWindows,
+    enabled: open && rootView === 'session' && sessionsReady,
+    scope: JSON.stringify([open, rootView, boundKey, expandedKey, windowOrderVersion, currentSessionName, currentWindowId]),
+    onIdentity: (expected, fresh) => {
+      const live = visibleIdentityWindowsRef.current.find(window => window.id === expected.id);
+      if (!live || navigationStructure(live) !== navigationStructure(expected)) return;
+      setWindowPanes(current => {
+        const panes = mergeNavigationIdentity(current[expected.id] ?? live.paneList, expected.paneList ?? [], fresh);
+        return panes ? {...current, [expected.id]: panes} : current;
+      });
+    },
+  });
 
   const toggleSession = (name: string): void => {
     setExpandedPreferences((current) => ({ ...current, [name]: !expandedSessions.has(name) }));
