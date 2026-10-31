@@ -152,7 +152,7 @@ function PaneMapCell({ cell, cur, releasing, picking, agent, inboxView, onChoose
           <>
             <span className="pmc-row">
               <span className="pmc-seq" aria-hidden="true">{seq(cell.seq)}</span>
-              {agent && <AgentMark agent={agent} />}
+              {agent ? <AgentMark agent={agent} /> : <TerminalMark />}
               {showDimensions && <span className="pmc-dims" aria-hidden="true">{dimensions}</span>}
             </span>
             <span className="pmc-cmd"><span className="pmc-cmd-label">{cmd}</span>{inboxView && <span className={`pane-map-inbox-dot ${inboxView}`} role="img"
@@ -374,7 +374,7 @@ function PaneTab({
               >
                 <span className="dd-option-label">
                   <span className="dd-pane-seq" aria-hidden="true">{seq(i)}</span>
-                  {paneAgents[p.id] && <AgentMark agent={paneAgents[p.id] ?? null} />}
+                  {paneAgents[p.id] ? <AgentMark agent={paneAgents[p.id] ?? null} /> : <TerminalMark />}
                   <span className="dd-pane-cmd">{p.command || p.id}{paneInboxViews[p.id] && <span className={`pane-menu-inbox-dot ${paneInboxViews[p.id]}`} role="img"
                     aria-label={VIEW_LABEL[paneInboxViews[p.id] as InboxView]} />}</span>
                 </span>

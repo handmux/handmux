@@ -684,7 +684,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* Pane menu: position:fixed (anchored by JS from the tab's rect) so the scroll strip's overflow
    can't clip it. Size to its content, not the narrow tab. */
 .wt-menu { position: fixed; top: auto; right: auto; min-width: 160px; max-width: 240px; }
-/* Each pane row: [seq] · [agent logo, only when the pane runs one] · [command]. Scoped to the pane menu so
+/* Each pane row: [seq] · [Agent or terminal mark] · [command]. Scoped to the pane menu so
    the shared .dd-option-label (plain text elsewhere) is untouched. */
 .wt-menu .dd-option-label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .wt-menu .dd-pane-seq { flex: none; opacity: .55; font-variant-numeric: tabular-nums; }
@@ -760,11 +760,6 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .pane-map-cell .pmc-cmd-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .pane-map-cell .pmc-seq-line { display:inline-flex; align-items:center; }
 .pane-map-cell.is-current .pmc-cmd { color: #fff; }
-/* Tiles use the same height-driven model as everywhere else — a smaller box, same proportions, so a
-   wide mark looks the same shape in the map as it does in a tab. */
-.pane-map-cell .pmc-row .agent-mark {
-  margin: 0; height: 13px; width: min(calc(13px * var(--agent-aspect, 1)), 17px);
-}
 /* Adaptive content by rendered tile size (classes from paneLayout.js cellFit): */
 .pane-map-cell.is-flat   .pmc-surf { flex-direction: row; align-items: center; gap: 6px; padding: 0 8px; }
 .pane-map-cell.is-narrow .pmc-surf { align-items: center; justify-content: center; padding: 4px 2px; }
@@ -3196,11 +3191,11 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .inbox-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 /* Agent brand logo (Claude / Codex) — flush in the inbox row and on a single-pane window tab. */
 /* Sizing is by HEIGHT; the width is the mark's own aspect (published per mark as --agent-aspect by
-   AgentMark), capped. A mark wider than it is tall — both robots the CLIs print on startup are — would
+   AgentMark / TerminalMark), capped. A mark wider than it is tall — both robots the CLIs print on startup are — would
    letterbox inside a square box and read as much smaller than a square mark; letting it run its full artwork
    width, though, makes it dominate the tab. The cap is the middle. Widths are explicit px, never derived
-   from the inline SVG's intrinsic size, which iOS WebKit does not resolve reliably. Where space is tight
-   (the pane map) the box is pinned square instead. */
+   from the inline SVG's intrinsic size, which iOS WebKit does not resolve reliably. Navigation and pane-map slots
+   use fixed box widths below while preserving the SVG artwork aspect. */
 .agent-mark, .terminal-mark {
   height: 15px;
   width: min(calc(15px * var(--agent-aspect, 1)), 20px);
@@ -3212,11 +3207,19 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .session-window-row > .agent-mark,
 .session-window-row > .terminal-mark,
 .win-title > .agent-mark,
-.win-title > .terminal-mark {
+.win-title > .terminal-mark,
+.wt-menu .agent-mark,
+.wt-menu .terminal-mark {
   width: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+/* Map identities share a compact slot; each SVG keeps its own viewBox aspect. */
+.pane-map-cell .pmc-row .agent-mark,
+.pane-map-cell .pmc-row .terminal-mark {
+  margin: 0; height: 13px; width: 17px;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .inbox-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; flex: none; }
 .inbox-chip.needs { background: #e0a020; color: #111; }

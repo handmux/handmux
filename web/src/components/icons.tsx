@@ -5,6 +5,7 @@ import claudeLogo from '../assets/agent-claude.svg?raw';
 import codebuddyLogo from '../assets/agent-codebuddy.svg?raw';
 import codexLogo from '../assets/agent-codex.svg?raw';
 import piLogo from '../assets/agent-pi.svg?raw';
+import terminalLogo from '../assets/terminal-heroicons.svg?raw';
 import type { CSSProperties, SVGProps } from 'react';
 import { useAgentCatalogDescriptor } from '../agentCatalog.js';
 
@@ -552,7 +553,9 @@ export function WrenchIcon() {
 
 // Navigation terminal identity shares the mark layout without joining the Agent catalog.
 export function TerminalMark() {
-  return <span className="terminal-mark" role="img" aria-label="terminal"><CommandIcon /></span>;
+  const aspect = { '--agent-aspect': String(logoAspect(terminalLogo)) } as CSSProperties;
+  return <span className="terminal-mark" role="img" aria-label="terminal"
+    style={aspect} dangerouslySetInnerHTML={{ __html: terminalLogo }} />;
 }
 
 // Known Agent logos are trusted, bundled assets (src/assets/agent-<id>.svg; replace the file to change the

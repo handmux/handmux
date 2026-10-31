@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { AgentMark } from '../src/components/icons.js';
+import { AgentMark, TerminalMark, CommandIcon } from '../src/components/icons.js';
 import { AgentCatalogProvider } from '../src/agentCatalog.js';
 
 describe('AgentMark', () => {
@@ -105,5 +105,31 @@ describe('AgentMark', () => {
     );
     expect(container.querySelector('[data-agent-icon="generic"]')?.getAttribute('aria-label'))
       .toBe('Unbranded');
+  });
+});
+
+
+describe('TerminalMark', () => {
+  it('uses a wide solid window with hollow prompt, distinct from Codex and tool icons', () => {
+    const {container} = render(<><TerminalMark /><AgentMark agent="codex" /><CommandIcon /></>);
+    const terminal = container.querySelector('.terminal-mark')!;
+    const svg = terminal.querySelector('svg')!;
+    expect(svg.getAttribute('viewBox')).toBe('0 2.5 20 15');
+    expect(svg.getAttribute('fill')).toBe('currentColor');
+    expect(svg.getAttribute('preserveAspectRatio')).not.toBe('none');
+    expect(svg.querySelectorAll('path')).toHaveLength(1);
+    const glyph = svg.querySelector('path')!;
+    expect(glyph.getAttribute('fill-rule')).toBe('evenodd');
+    expect(glyph.getAttribute('clip-rule')).toBe('evenodd');
+    // Official Heroicons 20/solid CommandLine: outer window + cut-out >_ in one entity.
+    expect(glyph.getAttribute('d')).toBe('M3.25 3A2.25 2.25 0 0 0 1 5.25v9.5A2.25 2.25 0 0 0 3.25 17h13.5A2.25 2.25 0 0 0 19 14.75v-9.5A2.25 2.25 0 0 0 16.75 3H3.25Zm.943 8.752a.75.75 0 0 1 .055-1.06L6.128 9l-1.88-1.693a.75.75 0 1 1 1.004-1.114l2.5 2.25a.75.75 0 0 1 0 1.114l-2.5 2.25a.75.75 0 0 1-1.06-.055ZM9.75 10.25a.75.75 0 0 0 0 1.5h2.5a.75.75 0 0 0 0-1.5h-2.5Z');
+    const codex = container.querySelector('.agent-mark svg')!;
+    expect(glyph.getAttribute('d')).not.toBe(codex.querySelector('path')!.getAttribute('d'));
+    expect(codex.querySelector('path')!.getAttribute('fill')).toBe('none');
+    const tool = container.querySelector(':scope > svg')!;
+    expect(tool.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(tool.getAttribute('stroke-width')).toBe('1.75');
+    expect(tool.querySelector('rect')?.getAttribute('width')).toBe('18');
+    expect(tool.querySelectorAll('path')).toHaveLength(2);
   });
 });

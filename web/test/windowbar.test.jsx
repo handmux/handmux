@@ -67,7 +67,7 @@ describe('WindowBar', () => {
             expect(getComputedStyle(svg).height).toBe('100%');
             expect(svg.hasAttribute('viewBox')).toBe(true);
             const [, , width, height] = svg.getAttribute('viewBox').split(/\s+/).map(Number);
-            if (id === '@3') expect(width).not.toBe(height);
+            if (id === '@1' || id === '@2' || id === '@3') expect(width).toBeGreaterThan(height);
             else expect(width).toBe(height);
             expect(svg.getAttribute('preserveAspectRatio')).not.toBe('none');
             expect(mark.classList.contains('terminal-mark')).toBe(id === '@1' || id === '@2');
@@ -163,7 +163,7 @@ describe('WindowBar', () => {
     expect(container.querySelector('.wt-menu')).toBeNull(); // closed after a pick
   });
 
-  it('each pane in the menu carries its OWN agent logo — two different agents render distinctly, a shell shows none', () => {
+  it('each Agent pane in the menu carries its own distinct logo', () => {
     render({ ...base, paneAgents: { '%1': 'claude', '%2': 'codex' } });
     fire(container.querySelector('.wt-trigger'), 'click');
     const opts = container.querySelectorAll('.wt-menu [role="option"]');
@@ -171,12 +171,33 @@ describe('WindowBar', () => {
     expect(opts[1].querySelector('.agent-mark')?.getAttribute('aria-label')).toBe('codex');
   });
 
-  it('a menu pane with no agent (a shell) shows no logo', () => {
-    render({ ...base, paneAgents: { '%1': 'claude' } }); // %2 has no agent
-    fire(container.querySelector('.wt-trigger'), 'click');
-    const opts = container.querySelectorAll('.wt-menu [role="option"]');
-    expect(opts[0].querySelector('.agent-mark')).not.toBeNull(); // %1 = claude
-    expect(opts[1].querySelector('.agent-mark')).toBeNull();     // %2 = shell → no logo
+  it('shows the same compact terminal mark in the geometry fallback menu and keeps Agent priority', () => {
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = styles;
+    document.head.appendChild(stylesheet);
+    try {
+      const onSelectPane = vi.fn();
+      render({...base, onSelectPane, paneAgents:{'%1':'third-party'}, paneInboxViews:{'%2':'needs'}});
+      fire(container.querySelector('.wt-trigger'), 'click');
+      const opts = container.querySelectorAll('.wt-menu [role="option"]');
+      expect(opts[0].querySelector('.agent-mark')?.getAttribute('data-agent-icon')).toBe('generic');
+      expect(opts[0].querySelector('.terminal-mark')).toBeNull();
+      expect(opts[1].querySelector('.agent-mark')).toBeNull();
+      const terminal = opts[1].querySelector('.terminal-mark');
+      expect(terminal).not.toBeNull();
+      expect(terminal.querySelector('svg').getAttribute('viewBox')).toBe('0 2.5 20 15');
+      for (const mark of [opts[0].querySelector('.agent-mark'), terminal]) {
+        expect(getComputedStyle(mark).width).toBe('20px');
+        expect(getComputedStyle(mark).height).toBe('15px');
+        expect(getComputedStyle(mark.querySelector('svg')).width).toBe('100%');
+      }
+      expect(opts[0].getAttribute('aria-selected')).toBe('true');
+      expect(opts[1].querySelector('.dd-pane-seq').textContent).toBe('②');
+      expect(opts[1].querySelector('.pane-menu-inbox-dot.needs')).not.toBeNull();
+      fire(opts[1], 'click');
+      expect(onSelectPane).toHaveBeenCalledWith('%2');
+      expect(container.querySelector('.wt-menu')).toBeNull();
+    } finally { stylesheet.remove(); }
   });
 
   it("a multi-pane window's logo is its ACTIVE pane's, whether or not the window is selected", () => {
@@ -352,6 +373,38 @@ describe('WindowBar', () => {
   };
   const paneMap = () => document.querySelector('.pane-map');
   const paneMapCells = () => document.querySelectorAll('.pane-map-cell');
+
+  it.each([['codex', '%1'], ['third-party', '%2']])('maps terminal and %s marks with one slot (selected=%s)', (agent, currentPaneId) => {
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = styles;
+    document.head.appendChild(stylesheet);
+    try {
+      render({...base, panes:geomPanes, currentPaneId, paneAgents:{'%2':agent}, paneInboxViews:{'%1':'needs'}});
+      openPaneMenu();
+      const cells = paneMapCells();
+      const terminal = cells[0].querySelector('.pmc-row .terminal-mark');
+      const branded = cells[1].querySelector('.pmc-row .agent-mark');
+      expect(terminal).not.toBeNull();
+      expect(branded).not.toBeNull();
+      expect(cells[1].querySelector('.terminal-mark')).toBeNull();
+      expect(branded.getAttribute('data-agent-icon')).toBe(agent === 'codex' ? 'codex' : 'generic');
+      expect(terminal.querySelector('svg').getAttribute('viewBox')).toBe('0 2.5 20 15');
+      for (const mark of [terminal, branded]) {
+        expect(getComputedStyle(mark).width).toBe('17px');
+        expect(getComputedStyle(mark).height).toBe('13px');
+        expect(getComputedStyle(mark).flexShrink).toBe('0');
+        expect(getComputedStyle(mark).alignItems).toBe('center');
+        expect(getComputedStyle(mark.querySelector('svg')).width).toBe('100%');
+        expect(getComputedStyle(mark.querySelector('svg')).height).toBe('100%');
+        expect(mark.querySelector('svg').getAttribute('preserveAspectRatio')).not.toBe('none');
+      }
+      expect(cells[0].getAttribute('aria-selected')).toBe(currentPaneId === '%1' ? 'true' : 'false');
+      expect(cells[1].getAttribute('aria-selected')).toBe(currentPaneId === '%2' ? 'true' : 'false');
+      expect(cells[0].querySelector('.pmc-seq').textContent).toBe('①');
+      expect(cells[0].querySelector('.pmc-dims').textContent).toBe('40×24');
+      expect(cells[0].querySelector('.pane-map-inbox-dot.needs')).not.toBeNull();
+    } finally { stylesheet.remove(); }
+  });
 
   it('opens a proportional pane map: one cell per pane with seq + command', () => {
     render({ ...base, panes: geomPanes, paneInboxViews: { '%2': 'needs' } });
@@ -557,11 +610,12 @@ describe('WindowBar', () => {
       { id: '%4', active: false, command: 'less', left: 48, top: 0, width: 15, height: 24 },
       { id: '%5', active: false, command: 'tail', left: 64, top: 0, width: 16, height: 24 },
     ];
-    render({ ...base, panes: fiveCols, currentPaneId: '%1' });
+    render({ ...base, panes: fiveCols, paneAgents:{'%1':'codex'}, currentPaneId: '%1' });
     openPaneMenu();
     const cells = paneMapCells();
     expect(cells.length).toBe(5);
     expect(cells[1].className).toContain('is-narrow');
+    expect([...cells].every(cell => !cell.querySelector('.terminal-mark, .agent-mark'))).toBe(true);
     expect(cells[1].textContent).not.toContain('htop'); // command dropped in the cramped cell
     expect(cells[1].textContent).toContain('②');        // but the seq badge keeps it identifiable
     expect(cells[1].querySelector('.pmc-dims')).toBe(null);
@@ -572,11 +626,24 @@ describe('WindowBar', () => {
       id: `%${i + 1}`, active: i === 0, command: 'zsh',
       left: 0, top: i * 5, width: 80, height: 4,
     }));
-    render({ ...base, panes: fiveRows, currentPaneId: '%1' });
+    render({ ...base, panes: fiveRows, paneAgents:{'%1':'codex'}, currentPaneId: '%1' });
     openPaneMenu();
     const cells = paneMapCells();
     expect(cells[0].className).toContain('is-flat');
+    expect([...cells].every(cell => !cell.querySelector('.terminal-mark, .agent-mark'))).toBe(true);
     expect(cells[0].querySelector('.pmc-dims')).toBe(null);
+  });
+
+  it('keeps both terminal and Agent marks out of tiny map tiles', () => {
+    const grid = Array.from({length:25}, (_,i) => ({id:`%${i+1}`, command:'zsh',
+      left:(i%5)*16, top:Math.floor(i/5)*5, width:15, height:4}));
+    render({...base, panes:grid, paneAgents:{'%1':'codex'}});
+    openPaneMenu();
+    const cells = paneMapCells();
+    expect(cells).toHaveLength(25);
+    expect(cells[0].className).toContain('is-tiny');
+    expect([...cells].every(cell => !cell.querySelector('.terminal-mark, .agent-mark'))).toBe(true);
+    expect(cells[0].querySelector('.pmc-seq').textContent).toBe('①');
   });
 
   it('hides dimensions in a medium tile before they can crowd primary content', () => {
