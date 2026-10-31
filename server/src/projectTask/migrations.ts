@@ -177,6 +177,17 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
         record_json TEXT NOT NULL CHECK(json_valid(record_json))
       ) STRICT;
     `);
+    if (current < 8) db.exec(`
+      CREATE TABLE project_terminals (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+        request_id TEXT NOT NULL,
+        record_json TEXT NOT NULL CHECK(json_valid(record_json)),
+        closed_at TEXT,
+        UNIQUE(project_id, request_id)
+      ) STRICT;
+      CREATE INDEX project_terminals_project ON project_terminals(project_id);
+    `);
     db.exec(`PRAGMA user_version = ${PROJECT_TASK_SCHEMA_VERSION}`);
     db.exec('COMMIT');
     if (rebuildTasks) db.exec('PRAGMA foreign_keys = ON');

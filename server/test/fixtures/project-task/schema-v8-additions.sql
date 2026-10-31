@@ -1,4 +1,4 @@
--- Frozen additive migrations from project-agents worktree 1da3e227.
+-- Frozen additive migrations from project-agents worktree 46e7c6e6.
 ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT '';
 
       CREATE TABLE project_agent_roles (
@@ -20,4 +20,14 @@ ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT '';
         record_json TEXT NOT NULL CHECK(json_valid(record_json))
       ) STRICT;
 
-PRAGMA user_version = 7;
+      CREATE TABLE project_terminals (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+        request_id TEXT NOT NULL,
+        record_json TEXT NOT NULL CHECK(json_valid(record_json)),
+        closed_at TEXT,
+        UNIQUE(project_id, request_id)
+      ) STRICT;
+      CREATE INDEX project_terminals_project ON project_terminals(project_id);
+
+PRAGMA user_version = 8;

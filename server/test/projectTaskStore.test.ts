@@ -39,7 +39,7 @@ describe('Project Task schema', () => {
       `).all() as Array<{ name: string }>;
       expect(tables.map((row) => row.name)).toEqual([
         'auth_devices', 'auth_meta', 'auth_sessions', 'project_agent_launches',
-        'project_agent_roles', 'projects', 'task_events', 'tasks',
+        'project_agent_roles', 'project_terminals', 'projects', 'task_events', 'tasks',
       ]);
     } finally {
       db.close();

@@ -60,6 +60,7 @@ describe('phase two shared device management', () => {
     const oldSession = runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get(); service.close(); await runtime.close();
     const v2 = new DatabaseSync(path.join(home, '.handmux', 'handmux.sqlite'));
     v2.exec(`
+      DROP TABLE project_terminals;
       DROP TABLE project_agent_launches;
       DROP TABLE project_agent_roles;
       ALTER TABLE projects DROP COLUMN description;
@@ -68,7 +69,7 @@ describe('phase two shared device management', () => {
     `); v2.close();
     runtime = await createProjectTaskRuntime({ home });
     service = new DeviceAuthService({ db: runtime.requireDatabase() });
-    expect(runtime.status().schemaVersion).toBe(7);
+    expect(runtime.status().schemaVersion).toBe(8);
     expect(service.list()[0]).toEqual(oldDevice); expect(runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get()).toEqual(oldSession);
     expect(service.authenticateSecret(p.secret!, origin)?.deviceId).toBe(oldDevice.id);
     service.close(); await runtime.close();

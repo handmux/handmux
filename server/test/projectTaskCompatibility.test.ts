@@ -12,7 +12,7 @@ import { tmpHome } from './tmphome.js';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 const schema4 = fs.readFileSync(new URL('./fixtures/project-task/schema-v4.sql', import.meta.url), 'utf8');
-const additions7 = fs.readFileSync(new URL('./fixtures/project-task/schema-v7-additions.sql', import.meta.url), 'utf8');
+const additions8 = fs.readFileSync(new URL('./fixtures/project-task/schema-v8-additions.sql', import.meta.url), 'utf8');
 
 function seedVersion4(db: import('node:sqlite').DatabaseSync, root: string): void {
   db.exec(schema4);
@@ -25,6 +25,10 @@ function seedVersion4(db: import('node:sqlite').DatabaseSync, root: string): voi
     INSERT INTO task_events (id, task_id, type, actor, task_version, brief_version, payload_json, created_at)
     VALUES ('event', 'task', 'task.created', 'user', 1, 1, '{}', 'then');
     INSERT INTO auth_meta (key, value) VALUES ('token_generation', 'must-survive');
+    INSERT INTO auth_devices (id, pairing_request_id, name, browser_summary, authorized_at, last_used_at)
+    VALUES ('device', 'pairing', 'Existing phone', 'Safari', 1, 1);
+    INSERT INTO auth_sessions (id, device_id, secret_hash, origin, transport, created_at, last_used_at)
+    VALUES ('session', 'device', 'existing-hash', 'http://localhost:19999', 'http', 1, 1);
   `);
 }
 
@@ -33,24 +37,42 @@ function schema(db: import('node:sqlite').DatabaseSync): unknown[] {
     .map((row) => ({ ...row, sql: String(row.sql).replace(/\s+/g, ' ').trim() }));
 }
 
+function seedVersion7(db: import('node:sqlite').DatabaseSync): void {
+  db.exec(additions8.slice(0, additions8.indexOf('CREATE TABLE project_terminals')));
+  db.exec(`
+    PRAGMA user_version = 7;
+    UPDATE projects SET description = 'Worktree project description';
+    INSERT INTO project_agent_roles (id, project_id, name, agent_id, responsibilities, created_at, updated_at)
+    VALUES ('role', 'project', 'Reviewer', 'codex', 'Review changes', 'then', 'then');
+    INSERT INTO project_agent_launches (role_id, operation_id, record_json)
+    VALUES ('role', 'operation', '{"windowId":"@743","paneId":"%1192","state":"ready"}');
+  `);
+}
+
+function data(db: import('node:sqlite').DatabaseSync): Record<string, unknown[]> {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+  return Object.fromEntries(tables.map(({ name }) => [String(name), db.prepare(`SELECT * FROM ${name} ORDER BY rowid`).all()]));
+}
+
 describe('known worktree Project database compatibility', () => {
   it.each([5, 6])('upgrades an intermediate worktree schema %i without reapplying earlier additions', (version) => {
     const db = new DatabaseSync(':memory:');
     try {
       seedVersion4(db, '/repo');
       const nextMigration = version === 5 ? 'CREATE TABLE project_agent_roles' : 'CREATE TABLE project_agent_launches';
-      db.exec(additions7.slice(0, additions7.indexOf(nextMigration)));
+      db.exec(additions8.slice(0, additions8.indexOf(nextMigration)));
       db.exec(`PRAGMA user_version = ${version}`);
       db.exec("UPDATE projects SET description = 'Keep the existing description'");
-      expect(migrateProjectDatabase(db)).toBe(7);
+      expect(migrateProjectDatabase(db)).toBe(8);
       expect(db.prepare('SELECT description FROM projects').get()).toEqual({ description: 'Keep the existing description' });
       expect(db.prepare('SELECT * FROM project_agent_launches').all()).toEqual([]);
+      expect(db.prepare('SELECT * FROM project_terminals').all()).toEqual([]);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally { db.close(); }
   });
 
-  it('upgrades schema 4 to the exact additive worktree schema 7 after a verified backup', async () => {
-    const home = tmpHome('hm-project-v4-v7-');
+  it.each([4, 7])('upgrades schema %i to the exact additive worktree schema 8 after a verified backup', async (version) => {
+    const home = tmpHome(`hm-project-v${version}-v8-`);
     const root = path.join(home, 'repo');
     const directory = path.join(home, '.handmux');
     await fsp.mkdir(root);
@@ -58,61 +80,65 @@ describe('known worktree Project database compatibility', () => {
     const database = path.join(directory, 'handmux.sqlite');
     const old = new DatabaseSync(database);
     seedVersion4(old, root);
-    const task = old.prepare('SELECT * FROM tasks').get();
-    const event = old.prepare('SELECT * FROM task_events').get();
+    if (version === 7) seedVersion7(old);
+    const beforeSchema = schema(old);
+    const beforeData = data(old);
     old.close();
 
     const runtime = await createProjectTaskRuntime({ home });
     try {
-      expect(runtime.status()).toEqual({ status: 'ready', schemaVersion: 7 });
+      expect(runtime.status()).toEqual({ status: 'ready', schemaVersion: 8 });
       const db = runtime.requireDatabase();
-      expect(db.prepare('SELECT * FROM tasks').get()).toEqual(task);
-      expect(db.prepare('SELECT * FROM task_events').get()).toEqual(event);
-      expect(db.prepare('SELECT description FROM projects').get()).toEqual({ description: '' });
-      expect(db.prepare("SELECT value FROM auth_meta WHERE key = 'token_generation'").get())
-        .toEqual({ value: 'must-survive' });
+      expect(data(db)).toEqual({
+        ...beforeData,
+        projects: beforeData.projects?.map((project) => ({ description: '', ...(project as object) })),
+        project_agent_roles: beforeData.project_agent_roles ?? [],
+        project_agent_launches: beforeData.project_agent_launches ?? [],
+        project_terminals: [],
+      });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const reference = new DatabaseSync(':memory:');
       try {
-        reference.exec(schema4 + additions7);
+        reference.exec(schema4 + additions8);
         expect(schema(db)).toEqual(schema(reference));
       } finally { reference.close(); }
       const backupDir = path.join(directory, 'backups', 'project-task');
-      const backups = (await fsp.readdir(backupDir)).filter((file) => file.startsWith('pre-v7-'));
+      const backups = (await fsp.readdir(backupDir)).filter((file) => file.startsWith('pre-v8-'));
       expect(backups).toHaveLength(1);
       const backupPath = path.join(backupDir, backups[0]!);
       expect(verifyProjectBackup(backupPath)).toBe(true);
       const backup = new DatabaseSync(backupPath, { readOnly: true });
       try {
-        expect(pragmaValue(backup, 'user_version')).toBe(4);
-        expect(backup.prepare('SELECT * FROM tasks').get()).toEqual(task);
+        expect(pragmaValue(backup, 'user_version')).toBe(version);
+        expect(schema(backup)).toEqual(beforeSchema);
+        expect(data(backup)).toEqual(beforeData);
       } finally { backup.close(); }
     } finally { await runtime.close(); }
   });
 
-  it('opens existing schema 7 and preserves worktree descriptions, roles and launch bindings across master writes', async () => {
-    const home = tmpHome('hm-project-existing-v7-');
+  it('opens existing schema 8 and preserves worktree data across master writes and reopen', async () => {
+    const home = tmpHome('hm-project-existing-v8-');
     const root = path.join(home, 'repo');
     const directory = path.join(home, '.handmux');
     await fsp.mkdir(root);
     await fsp.mkdir(directory);
     const old = new DatabaseSync(path.join(directory, 'handmux.sqlite'));
     seedVersion4(old, root);
-    old.exec(additions7);
+    seedVersion7(old);
+    old.exec(additions8.slice(additions8.indexOf('CREATE TABLE project_terminals')));
     old.exec(`
-      UPDATE projects SET description = 'Worktree project description';
-      INSERT INTO project_agent_roles (id, project_id, name, agent_id, responsibilities, created_at, updated_at)
-      VALUES ('role', 'project', 'Reviewer', 'codex', 'Review changes', 'then', 'then');
-      INSERT INTO project_agent_launches (role_id, operation_id, record_json)
-      VALUES ('role', 'operation', '{"windowId":"@743","paneId":"%1192","state":"ready"}');
+      INSERT INTO project_terminals (id, project_id, request_id, record_json, closed_at) VALUES
+      ('terminal-open', 'project', 'request-open', '{"windowId":"@744","paneId":"%1193","state":"ready","extension":{"keep":true}}', NULL),
+      ('terminal-closed', 'project', 'request-closed', '{"windowId":"@745","paneId":"%1194","state":"closed"}', 'then');
     `);
-    const role = old.prepare('SELECT * FROM project_agent_roles').get();
-    const binding = old.prepare('SELECT * FROM project_agent_launches').get();
+    const before = data(old);
     old.close();
 
+    let afterWrites: Record<string, unknown[]> = {};
     const runtime = await createProjectTaskRuntime({ home });
     try {
-      expect(runtime.status()).toEqual({ status: 'ready', schemaVersion: 7 });
+      expect(runtime.status()).toEqual({ status: 'ready', schemaVersion: 8 });
+      expect(data(runtime.requireDatabase())).toEqual(before);
       const store = runtime.requireStore();
       expect(await store.getProject('project')).toMatchObject({ name: 'Existing project' });
       await store.updateProject('project', { name: 'Renamed on master', expectedVersion: 1 });
@@ -125,57 +151,72 @@ describe('known worktree Project database compatibility', () => {
       expect(db.prepare('SELECT description FROM projects WHERE id = ?').get('project'))
         .toEqual({ description: 'Worktree project description' });
       expect(db.prepare('SELECT description FROM projects WHERE id = ?').get(created.id)).toEqual({ description: '' });
-      expect(db.prepare('SELECT * FROM project_agent_roles').get()).toEqual(role);
-      expect(db.prepare('SELECT * FROM project_agent_launches').get()).toEqual(binding);
+      afterWrites = data(db);
+      for (const table of ['auth_devices', 'auth_sessions', 'auth_meta', 'project_agent_roles', 'project_agent_launches', 'project_terminals']) {
+        expect(afterWrites[table]).toEqual(before[table]);
+      }
+      expect(db.prepare("SELECT * FROM projects WHERE id = 'project'").get()).toEqual({
+        ...(before.projects?.[0] as object), name: 'Renamed on master', version: 3,
+        archived_at: expect.any(String), updated_at: expect.any(String),
+      });
+      expect(db.prepare("SELECT * FROM task_events WHERE id = 'event'").all()).toEqual(before.task_events);
+      expect(db.prepare("SELECT * FROM tasks WHERE id = 'task'").get()).toEqual({
+        ...(before.tasks?.[0] as object), status: 'completed', version: 2, updated_at: expect.any(String),
+      });
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-      expect(pragmaValue(db, 'user_version')).toBe(7);
+      expect(pragmaValue(db, 'user_version')).toBe(8);
     } finally { await runtime.close(); }
 
     const reopened = await createProjectTaskRuntime({ home });
     try {
-      expect(reopened.status()).toEqual({ status: 'ready', schemaVersion: 7 });
+      expect(reopened.status()).toEqual({ status: 'ready', schemaVersion: 8 });
       expect(await reopened.requireStore().getTask('task')).toMatchObject({ status: 'completed', version: 2 });
-      expect(reopened.requireDatabase().prepare('SELECT * FROM project_agent_launches').get()).toEqual(binding);
+      expect(data(reopened.requireDatabase())).toEqual(afterWrites);
+      expect(reopened.requireDatabase().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
       const backupDir = path.join(directory, 'backups', 'project-task');
       expect((await fsp.readdir(backupDir)).filter((file) => file.startsWith('pre-v'))).toEqual([]);
     } finally { await reopened.close(); }
   });
 
-  it('rolls back all additive migrations if a later table cannot be created', () => {
+  it.each([4, 7])('rolls back schema %i when the new terminal table cannot be created', (version) => {
     const db = new DatabaseSync(':memory:');
     try {
       configureProjectDatabase(db);
       seedVersion4(db, '/repo');
-      db.exec('CREATE TABLE project_agent_launches (conflict TEXT)');
+      if (version === 7) seedVersion7(db);
+      db.exec('CREATE TABLE project_terminals (conflict TEXT)');
+      const beforeSchema = schema(db);
+      const beforeData = data(db);
       expect(() => migrateProjectDatabase(db)).toThrow('already exists');
-      expect(pragmaValue(db, 'user_version')).toBe(4);
+      expect(pragmaValue(db, 'user_version')).toBe(version);
       expect(pragmaValue(db, 'foreign_keys')).toBe(1);
-      expect(db.prepare('PRAGMA table_info(projects)').all().some((column) => column.name === 'description')).toBe(false);
-      expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'project_agent_roles'").get()).toBeUndefined();
-      expect(db.prepare('SELECT title FROM tasks').get()).toEqual({ title: 'Existing task' });
+      expect(schema(db)).toEqual(beforeSchema);
+      expect(data(db)).toEqual(beforeData);
     } finally { db.close(); }
   });
 
-  it('refuses unknown schema 8 without downgrading or changing existing data', async () => {
-    const home = tmpHome('hm-project-future-v8-');
+  it('refuses unknown schema 9 without downgrading or changing existing data', async () => {
+    const home = tmpHome('hm-project-future-v9-');
     const directory = path.join(home, '.handmux');
     await fsp.mkdir(directory);
     const database = path.join(directory, 'handmux.sqlite');
     const future = new DatabaseSync(database);
     seedVersion4(future, '/repo');
-    future.exec(additions7 + 'CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES (\'retain\'); PRAGMA user_version = 8');
+    future.exec(additions8 + 'CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES (\'retain\'); PRAGMA user_version = 9');
     const before = schema(future);
+    const beforeData = data(future);
     future.close();
     const runtime = await createProjectTaskRuntime({ home });
     try {
       expect(runtime.status()).toMatchObject({
-        status: 'unavailable', schemaVersion: 8, error: { code: 'PROJECT_STORE_TOO_NEW' },
+        status: 'unavailable', schemaVersion: 9, error: { code: 'PROJECT_STORE_TOO_NEW' },
       });
     } finally { await runtime.close(); }
     const checked = new DatabaseSync(database, { readOnly: true });
     try {
-      expect(pragmaValue(checked, 'user_version')).toBe(8);
+      expect(pragmaValue(checked, 'user_version')).toBe(9);
       expect(schema(checked)).toEqual(before);
+      expect(data(checked)).toEqual(beforeData);
       expect(checked.prepare('SELECT value FROM future_data').get()).toEqual({ value: 'retain' });
     } finally { checked.close(); }
   });
@@ -186,7 +227,7 @@ describe('deploy Project schema preflight', () => {
   const deploy = fs.readFileSync(new URL('../../deploy.sh', import.meta.url), 'utf8');
   const preflight = /node --input-type=module -e '([\s\S]*?)\n    '/.exec(deploy)?.[1];
 
-  it.each([7, 8])('checks the live WAL schema %i before a master deployment', (version) => {
+  it.each([8, 9])('checks the live WAL schema %i before a master deployment', (version) => {
     expect(preflight).toBeTruthy();
     const home = tmpHome('hm-project-deploy-preflight-');
     const database = path.join(home, 'handmux.sqlite');
@@ -195,10 +236,14 @@ describe('deploy Project schema preflight', () => {
       configureProjectDatabase(db);
       seedVersion4(db, '/repo');
       db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      db.exec(additions7);
+      db.exec(additions8);
       db.exec(`PRAGMA user_version = ${version}`);
       // The main file still says 4: inspecting only it would miss the live schema.
       expect(fs.readFileSync(database).readUInt32BE(60)).toBe(4);
+      const before = schema(db);
+      const beforeData = data(db);
+      const main = fs.readFileSync(database);
+      const wal = fs.readFileSync(`${database}-wal`);
       const result = spawnSync(process.execPath, ['--input-type=module', '-e', preflight!], {
         encoding: 'utf8',
         env: {
@@ -207,9 +252,13 @@ describe('deploy Project schema preflight', () => {
           HANDMUX_PROJECT_SCHEMA_DB: database,
         },
       });
-      expect(result.status).toBe(version === 7 ? 0 : 1);
-      if (version === 8) expect(result.stderr).toContain('schema 8 is newer than this source (schema 7)');
+      expect(result.status).toBe(version === 8 ? 0 : 1);
+      if (version === 9) expect(result.stderr).toContain('schema 9 is newer than this source (schema 8)');
       expect(pragmaValue(db, 'user_version')).toBe(version);
+      expect(schema(db)).toEqual(before);
+      expect(data(db)).toEqual(beforeData);
+      expect(fs.readFileSync(database)).toEqual(main);
+      expect(fs.readFileSync(`${database}-wal`)).toEqual(wal);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally { db.close(); }
   });
