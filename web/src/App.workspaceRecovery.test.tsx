@@ -66,6 +66,8 @@ const api = vi.hoisted(() => ({
   markAgentTerminalNotificationsRead: vi.fn(),
   fetchDoc: vi.fn(),
   renameSession: vi.fn(),
+  renameWindow: vi.fn(),
+  swapWindows: vi.fn(),
 }));
 const storage = vi.hoisted(() => ({ applyWorkspaceRestoreMapping: vi.fn() }));
 const conversationApi = vi.hoisted(() => ({
@@ -215,7 +217,7 @@ vi.mock('./hooks/useOverlayActivity.js', async () => {
   };
 });
 vi.mock('./hooks/usePageScrollLock.js', () => ({ usePageScrollLock: () => {} }));
-vi.mock('./hooks/useLongPress.js', () => ({ useLongPress: () => ({ onClick: () => {} }) }));
+vi.mock('./hooks/useLongPress.js', () => ({ useLongPress: (_onLongPress: unknown, options?: {onClick?: () => void}) => ({ onClick: windowBar.renderNavigation ? options?.onClick : () => {} }) }));
 vi.mock('./desktopInput.js', () => ({
   desktopInputEnvironment: () => true,
   getKeyboardMode: () => 'auto',
@@ -996,6 +998,140 @@ describe('App automatic navigation identities', () => {
     expect(windowBarProps().currentWindowId).toBe('@1');
     expect(screen.getByTestId('terminal-pane')).toBe(terminal);
     expect(screen.getByTestId('dock-input')).toBe(dock);
+  });
+
+  it.each((['drawer','window'] as const).flatMap(entry => [null,'codex','future-agent'].map(agent => ({entry,agent}))))(
+    'retains confirmed $agent navigation identity through real $entry selection while canonical identity is pending', async ({entry,agent}) => {
+    configure();
+    const canonical = deferred();
+    let selected = false;
+    api.getPanes.mockImplementation(async (id,options) => {
+      if (id !== '@2') return [{...firstPane,agent:null}];
+      if (options?.identity === false) { selected = true; return [{...otherPane,agentIdentityPending:true}]; }
+      return selected ? canonical.promise : [{...otherPane,agent}];
+    });
+    const view = await renderApp();
+    const mark = agent === null ? 'terminal-mark' : 'agent-mark';
+    if (entry === 'drawer') {
+      fireEvent.click(requiredElement(document,'.hamburger')); await flush();
+      expect(document.querySelector(`[data-window-id="@2"] .${mark}`)).not.toBeNull();
+      fireEvent.click(requiredElement(document,'[data-window-id="@2"]'));
+    } else fireEvent.click(requiredElement(view.container,'[data-win="@2"]'));
+    await flush();
+    expect(api.getPanes).toHaveBeenCalledWith('@2',{fresh:true,identity:false});
+    expect(windowBarProps().currentWindowId).toBe('@2');
+    expect(terminalProps().pane).toBe('%2');
+    expect(view.container.querySelector(`[data-win="@2"] .${mark}`)).not.toBeNull();
+    expect(roleEntry.drawer!.currentPanes).toEqual([expect.objectContaining({id:'%2',agent})]);
+    expect(windowBarProps().currentAgent).toBeNull();
+    expect(controlsInput.enabled).toBe(false);
+    const terminal = screen.getByTestId('terminal-pane');
+    const dock = screen.getByTestId('dock-input');
+    const nextAgent = agent === null ? 'future-agent' : null;
+    await act(async () => {canonical.resolve([{...otherPane,agent:nextAgent}]);});
+    await flush();
+    expect(view.container.querySelector(`[data-win="@2"] .${nextAgent === null ? 'terminal-mark' : 'agent-mark'}`)).not.toBeNull();
+    expect(view.container.querySelector(`[data-win="@2"] .${mark}`)).toBeNull();
+    expect(roleEntry.drawer!.currentPanes).toEqual([expect.objectContaining({agent:nextAgent})]);
+    expect(screen.getByTestId('terminal-pane')).toBe(terminal);
+    expect(screen.getByTestId('dock-input')).toBe(dock);
+  });
+
+  it.each((['inconclusive','management','rename','swap'] as const).flatMap(publication => [null,'future-agent'].map(agent => ({publication,agent}))))(
+    'retains $agent navigation identity after $publication publication following a real selection', async ({publication,agent}) => {
+    configure();
+    const canonical = deferred();let selected = false;
+    api.getPanes.mockImplementation(async (id,options) => {
+      if (id !== '@2') return [{...firstPane,agent:null}];
+      if (options?.identity === false) {selected=true;return [{...otherPane,agentIdentityPending:true}];}
+      return selected ? canonical.promise : [{...otherPane,agent}];
+    });
+    const view = await renderApp();
+    fireEvent.click(requiredElement(view.container,'[data-win="@2"]'));await flush();
+    const selector = `[data-win="@2"] .${agent === null ? 'terminal-mark' : 'agent-mark'}`;
+    expect(view.container.querySelector(selector)).not.toBeNull();
+    const terminal = screen.getByTestId('terminal-pane'),dock = screen.getByTestId('dock-input');
+    try {
+      if (publication === 'inconclusive') {
+        await act(async () => {canonical.resolve([otherPane]);});await flush();
+      } else {
+        api.getWindows.mockResolvedValue(windows.map(({paneList:_paneList,...window}) => window));
+        await act(async () => {await windowBarProps().onManageWindow(windows[1]!);});await flush();
+        expect(view.container.querySelector(selector)).not.toBeNull();
+        if (publication === 'rename') {
+          api.renameWindow.mockResolvedValue(undefined);
+          fireEvent.click(screen.getByRole('button',{name:'重命名'}));await flush();
+          fireEvent.change(requiredElement(document,'.settings-card .bind-input'),{target:{value:'renamed'}});
+          fireEvent.click(requiredElement(document,'.settings-card .bind-confirm'));await flush();
+          expect(api.renameWindow).toHaveBeenCalledWith('@2','renamed');
+        } else if (publication === 'swap') {
+          api.swapWindows.mockResolvedValue(undefined);
+          fireEvent.click(screen.getByRole('button',{name:'前移'}));await flush();
+          expect(api.swapWindows).toHaveBeenCalledWith('@2','@1');
+        }
+      }
+      expect(windowBarProps().currentWindowId).toBe('@2');
+      expect(view.container.querySelector(selector)).not.toBeNull();
+      expect(roleEntry.drawer!.currentPanes).toEqual([expect.objectContaining({id:'%2',agent})]);
+      expect(windowBarProps().currentAgent).toBeNull();expect(controlsInput.enabled).toBe(false);
+      expect(screen.getByTestId('terminal-pane')).toBe(terminal);expect(screen.getByTestId('dock-input')).toBe(dock);
+    } finally {
+      await act(async () => {canonical.resolve([{...otherPane,agent:null}]);});await flush();
+    }
+  });
+
+  it.each(['structural','pending','agent'] as const)('merges Drawer canonical fields with the existing %s App outline on real selection', async appIdentity => {
+    configure();
+    const canonical = deferred();let selected = false;let reads = 0;
+    api.getPanes.mockImplementation(async (id,options) => {
+      if (id !== '@2') return [{...firstPane,agent:null}];
+      if (options?.identity === false) {selected=true;return [{...otherPane,agentIdentityPending:true}];}
+      if (selected) return canonical.promise;
+      return ++reads === 1 ? [{...otherPane,...(appIdentity === 'pending' ? {agentIdentityPending:true}
+        : appIdentity === 'agent' ? {agent:'codex'} : {})}] : [{...otherPane,agent:null}];
+    });
+    const view = await renderApp();
+    expect(windowBarProps().windowAgents?.['@2']).toBe(appIdentity === 'agent' ? 'codex' : undefined);
+    fireEvent.click(requiredElement(document,'.hamburger')); await flush();
+    expect(document.querySelector('[data-window-id="@2"] .terminal-mark')).not.toBeNull();
+    fireEvent.click(requiredElement(document,'[data-window-id="@2"]')); await flush();
+    expect(windowBarProps().currentWindowId).toBe('@2');
+    const expectedMark = appIdentity === 'structural' ? 'terminal-mark' : appIdentity === 'agent' ? 'agent-mark' : null;
+    const mark = view.container.querySelector('[data-win="@2"] .terminal-mark, [data-win="@2"] .agent-mark');
+    if (expectedMark) expect(mark?.classList.contains(expectedMark)).toBe(true);
+    else expect(mark).toBeNull();
+    expect(windowBarProps().currentAgent).toBeNull();expect(controlsInput.enabled).toBe(false);
+    await act(async () => {canonical.resolve([{...otherPane,agent:null}]);}); await flush();
+  });
+
+  it.each(['unknown','command','pane','explicit-pending'] as const)('does not retain a stale identity for %s through a real Drawer click', async change => {
+    configure();
+    let selected = false;
+    const canonical = deferred();
+    const structural = {...otherPane,...(change === 'command' ? {command:'sh'} : change === 'pane' ? {id:'%3'} : {}),agentIdentityPending:true};
+    api.getPanes.mockImplementation(async (id,options) => {
+      if (id !== '@2') return [{...firstPane,agent:null}];
+      if (options?.identity === false) {selected = true;return [structural];}
+      return selected ? canonical.promise : [change === 'unknown' ? otherPane : {...otherPane,agent:null}];
+    });
+    const view = await renderApp();
+    if (change === 'explicit-pending') expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
+    fireEvent.click(requiredElement(document,'.hamburger')); await flush();
+    fireEvent.click(requiredElement(document,'[data-window-id="@2"]')); await flush();
+    expect(windowBarProps().currentWindowId).toBe('@2');
+    if (change === 'explicit-pending') {
+      expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
+      await act(async () => {canonical.resolve([{...otherPane,agentIdentityPending:true}]);}); await flush();
+    }
+    expect(view.container.querySelector('[data-win="@2"] .terminal-mark, [data-win="@2"] .agent-mark')).toBeNull();
+    expect(windowBarProps().currentAgent).toBeNull();
+    expect(controlsInput.enabled).toBe(false);
+    expect(roleEntry.drawer!.currentPanes).toEqual([expect.objectContaining({id:structural.id,agentIdentityPending:true})]);
+    // Drawer may also have a background request awaiting this reply; release its shared read slot.
+    if (change !== 'explicit-pending') {
+      await act(async () => {canonical.resolve([{...structural,agentIdentityPending:false,agent:null}]);});
+      await flush();
+    }
   });
 
   it('retries failed/unknown background identity on a later refresh without inventing shell', async () => {

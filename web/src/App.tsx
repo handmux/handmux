@@ -212,6 +212,8 @@ interface CurrentWorkspace {
   window: HostWindow;
   panes: HostPane[];
   paneId: string;
+  // Only the explicit structural selection may borrow paneList identity for navigation.
+  navigationIdentityFromStructure?: boolean;
 }
 
 interface NewWindowTarget {
@@ -334,13 +336,38 @@ function pickSelectionPane(panes: readonly HostPane[], rememberedPaneId: string 
 
 // Explicit terminal switches can publish fresh structure before optional identity probes.
 // The identity preflight and commit use the same explicit → remembered → first selection.
-async function getSelectionPanes(windowId: string, rememberedPaneId: string | null, hintedPaneId: string, requestedPaneId?: string | null): Promise<HostPane[]> {
+async function getSelectionPanes(windowId: string, rememberedPaneId: string | null, hintedPaneId: string, requestedPaneId?: string | null): Promise<{ panes: HostPane[]; structural: boolean }> {
   const structural = !!hintedPaneId && localStorage.getItem(`tw_lens_${hintedPaneId}`) !== 'chat';
   const panes = await getPanes(windowId, { fresh: true, identity: !structural });
   if (structural && panes.length && localStorage.getItem(`tw_lens_${pickSelectionPane(panes, rememberedPaneId, requestedPaneId)}`) === 'chat') {
-    return getPanes(windowId, { fresh: true });
+    return { panes: await getPanes(windowId, { fresh: true }), structural: false };
   }
-  return panes;
+  return { panes, structural };
+}
+
+function selectionNavigationPanes(previous: readonly HostPane[] | undefined, panes: HostPane[]): HostPane[] {
+  const confirmed = (previous ?? []).filter(old => !old.agentIdentityPending && Object.hasOwn(old, 'agent')
+    && panes.some(pane => pane.id === old.id && pane.command === old.command));
+  // Only identity:false's generated pending may borrow a confirmed navigation mark. Explicit identity
+  // fields still win, and unmatched pending keeps blocking the compatibility roster.
+  return mergePaneAgents(confirmed, panes.map(pane => pane.agentIdentityPending && !Object.hasOwn(pane, 'agent')
+    && confirmed.some(old => old.id === pane.id) ? { ...pane, agentIdentityPending: false } : pane));
+}
+
+// Window-only reads carry no identity verdict. Retain the existing pane outline, while any supplied
+// paneList can replace explicit identity/pending and cannot inherit a different pane command.
+function withNavigationWindows(current: CurrentWorkspace, windows: HostWindow[]): CurrentWorkspace {
+  const nextWindows = windows.map(window => {
+    const previous = current.windows.find(old => old.id === window.id)?.paneList;
+    if (!previous) return window;
+    if (!window.paneList) return { ...window, paneList: previous };
+    const sameCommand = previous.filter(old => window.paneList!.some(pane => pane.id === old.id && pane.command === old.command));
+    return { ...window, paneList: mergePaneAgents(sameCommand, window.paneList) };
+  });
+  return { ...current, windows: nextWindows,
+    window: nextWindows.find(window => window.id === current.window.id) || current.window,
+    navigationIdentityFromStructure: !!current.navigationIdentityFromStructure && !windows.find(window => window.id === current.window.id)
+      ?.paneList?.some(pane => pane.agentIdentityPending || Object.hasOwn(pane, 'agent')) };
 }
 
 export default function App() {
@@ -1548,19 +1575,21 @@ export default function App() {
     const switchEpoch = ++windowSwitchRef.current;
     const rememberedPaneId = getLastPane(window.id);
     const structuralPanes = window.paneList?.map((pane) => ({ ...pane })) as HostPane[] | undefined;
-    // The pane route is intentionally fresh on an explicit WindowBar click. The structural list is only
-    // a hint for choosing the remembered target while the request is in flight; it is never committed.
+    // The pane route is intentionally fresh on an explicit WindowBar click. The previous outline only
+    // hints at the target; its confirmed identity may survive in navigation after the fresh structure arrives.
     const initialPaneId = (structuralPanes?.find((pane) => pane.id === rememberedPaneId)?.id)
       || structuralPanes?.find((pane) => pane.active)?.id
       || window.activePaneId
       || structuralPanes?.[0]?.id
       || rememberedPaneId
       || '';
-    const paneRequest = getSelectionPanes(window.id, rememberedPaneId, initialPaneId);
+    const selectionRequest = getSelectionPanes(window.id, rememberedPaneId, initialPaneId);
+    const paneRequest = selectionRequest.then(result => result.panes);
     paneRequestsRef.current.set(window.id, paneRequest);
     pendingWindowPaneRef.current = { windowId: window.id, initialPaneId, rememberedPaneId, request: paneRequest };
     try {
       const panes = await paneRequest;
+      const { structural } = await selectionRequest;
       if (switchEpoch !== windowSwitchRef.current) return null;
       // An empty response means the target no longer has a usable pane. Keep the previous complete
       // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
@@ -1570,7 +1599,6 @@ export default function App() {
         && pendingWindowPaneRef.current.request === paneRequest) pendingWindowPaneRef.current = null;
       // If the topology poll starts after this request settles, let it consume the same result instead
       // of issuing a second lookup between the switch commit and its first tick.
-      const hydratedWindow = { ...window, panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) };
       const latest = currentRef.current;
       // The WindowBar row can come from a topology snapshot that has not been published into `current`
       // yet. The switch epoch and session identity already reject late work from another navigation; do
@@ -1582,8 +1610,11 @@ export default function App() {
       if (latest.window.id !== window.id || latest.paneId !== paneId) setControlsRevision((revision) => revision + 1);
       setCurrent((c) => {
         if (!c || c.session.id !== currentSession.session.id) return c;
+        const previous = c.windows.find(item => item.id === window.id)?.paneList ?? window.paneList;
+        const hydratedWindow = { ...window, panes: panes.length,
+          paneList: structural ? selectionNavigationPanes(previous, panes) : panes };
         const windows = c.windows.map((item) => item.id === window.id ? hydratedWindow : item);
-        return { ...c, windows, window: hydratedWindow, panes, paneId };
+        return { ...c, windows, window: hydratedWindow, panes, paneId, navigationIdentityFromStructure: structural };
       });
       if(!currentSession.session.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId: currentSession.session.id, sessionName: currentSession.session.name, windowId: window.id, paneId });
@@ -1619,7 +1650,7 @@ export default function App() {
       const targetIsCurrent = navigationEpoch===sessionSelectionRef.current && currentRef.current?.session.id === sessionId;
       if (targetIsCurrent) {
         setCurrent((c) => (c && c.session.id === sessionId
-          ? { ...c, windows, window, panes, paneId: newPaneId } : c));
+          ? { ...c, windows, window, panes, paneId: newPaneId, navigationIdentityFromStructure: false } : c));
       }
       if(navigationEpoch===sessionSelectionRef.current && !(target?.session ?? current?.session)?.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId, sessionName: (target?.session ?? current?.session)?.name ?? null, windowId: window.id, paneId: newPaneId }); // sessionId → remembered as this session's last window
@@ -1666,7 +1697,7 @@ export default function App() {
       const windows = await getWindows(sessionId);
       if (currentRef.current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
-          ? { ...c, windows, window: windows.find((w) => w.id === c.window.id) || c.window } : c));
+          ? withNavigationWindows(c, windows) : c));
       }
       setDrawerWindowOrderVersion((version) => version + 1);
     }
@@ -1713,11 +1744,11 @@ export default function App() {
       const panes = await getPanes(next.id);
       if (!panes.length || navigationEpoch!==sessionSelectionRef.current) return;
       const paneId = pickId(panes, getLastPane(next.id));
-      setCurrent((c) => (c?.session.id===sessionId ? { ...c, windows, window: next, panes, paneId } : c));
+      setCurrent((c) => (c?.session.id===sessionId ? { ...c, windows, window: next, panes, paneId, navigationIdentityFromStructure: false } : c));
       if(!session?.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId, sessionName, windowId: next.id, paneId });
     } else if (session?.id === sessionId) {
-      setCurrent((c) => (c && c.session.id === sessionId ? { ...c, windows } : c));
+      setCurrent((c) => (c && c.session.id === sessionId ? withNavigationWindows(c, windows) : c));
     }
     setDrawerWindowOrderVersion((version) => version + 1);
   }, [manageWindow, current, onAuthFail]);
@@ -1742,7 +1773,7 @@ export default function App() {
       const windows = await getWindows(sessionId);
       if (current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
-          ? { ...c, windows, window: windows.find((x) => x.id === c.window.id) || c.window } : c));
+          ? withNavigationWindows(c, windows) : c));
       }
       const fresh = windows.find((x) => x.id === w.id);
       setManageWindow(fresh && sessionName
@@ -1789,8 +1820,9 @@ export default function App() {
       const switchEpoch = ++windowSwitchRef.current;
       const rememberedPaneId = getLastPane(selectedWindow.id);
       const preferredPaneId = selection.paneId || rememberedPaneId;
-      const paneRequest = getSelectionPanes(selectedWindow.id, rememberedPaneId,
+      const selectionRequest = getSelectionPanes(selectedWindow.id, rememberedPaneId,
         preferredPaneId || selectedWindow.activePaneId || selectedWindow.paneList?.[0]?.id || '', selection.paneId);
+      const paneRequest = selectionRequest.then(result => result.panes);
       paneRequestsRef.current.set(selectedWindow.id, paneRequest);
       pendingWindowPaneRef.current = {
         windowId: selectedWindow.id,
@@ -1801,17 +1833,12 @@ export default function App() {
       setSessionLoading(true);
       try {
         const panes = await paneRequest;
+        const { structural } = await selectionRequest;
         if (switchEpoch !== windowSwitchRef.current || selectionEpoch !== sessionSelectionRef.current || !selectable()) return false;
         // An empty response means the target no longer has a usable pane. Keep the previous complete
         // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
         if (!panes.length) return false;
         const paneId = pickSelectionPane(panes, rememberedPaneId, selection.paneId);
-        const hydratedWindow = {
-          ...selectedWindow,
-          panes: panes.length,
-          paneList: panes.map((pane) => ({ ...pane })),
-        };
-        const hydratedWindows = windows.map((item) => item.id === hydratedWindow.id ? hydratedWindow : item);
         // The request is authoritative for the next topology poll, so consume it instead of issuing a
         // duplicate lookup after the current Window id changes.
         prefetchedPanesRef.current.set(selectedWindow.id, panes);
@@ -1824,7 +1851,17 @@ export default function App() {
           if (selectionEpoch !== sessionSelectionRef.current || switchEpoch !== windowSwitchRef.current || !selectable()) {
             return current;
           }
-          return { session, windows: hydratedWindows, window: hydratedWindow, panes, paneId };
+          const outline = current?.session.id === session.id
+            ? current.windows.find(item => item.id === selectedWindow.id)?.paneList : undefined;
+          const cached = selection.panes ?? selectedWindow.paneList;
+          // App's explicit identity/pending wins; a structural outline can borrow the Drawer's
+          // confirmed fields, but only for the same pane and command.
+          const previous = outline ? mergePaneAgents(cached?.filter(old => outline.some(pane =>
+            pane.id === old.id && pane.command === old.command)), outline) : cached;
+          const hydratedWindow = { ...selectedWindow, panes: panes.length,
+            paneList: structural ? selectionNavigationPanes(previous, panes) : panes };
+          const hydratedWindows = windows.map(item => item.id === hydratedWindow.id ? hydratedWindow : item);
+          return { session, windows: hydratedWindows, window: hydratedWindow, panes, paneId, navigationIdentityFromStructure: structural };
         });
         writeSessionHash(session.name);
         remember({ sessionId: session.id, sessionName: session.name, windowId: selectedWindow.id, paneId });
@@ -1852,7 +1889,7 @@ export default function App() {
         if (existing.panes.some((pane) => pane.id === requestedPane)) {
           setControlsRevision((revision) => revision + 1);
           setCurrent((current) => (current && current.session.id === session.id && current.window.id === selectedWindow.id
-            ? { ...current, paneId: requestedPane } : current));
+            ? { ...current, paneId: requestedPane, navigationIdentityFromStructure: false } : current));
           remember({ sessionId: session.id, sessionName:session.name, windowId: selectedWindow.id, paneId: requestedPane });
         } else {
           // Fall through to one fresh lookup. Do not publish the requested id with an empty pane list:
@@ -2546,7 +2583,7 @@ export default function App() {
       if (!c) return c;
       if(!c.session.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId:c.session.id, sessionName:c.session.name, windowId: c.window.id, paneId });
-      return { ...c, paneId };
+      return { ...c, paneId, navigationIdentityFromStructure: c.paneId === paneId && !!c.navigationIdentityFromStructure };
     });
   }, []);
 
@@ -2558,16 +2595,24 @@ export default function App() {
     setCurrent((c) => {
       if (!c) return c;
       if (!c.windows.some((w) => w.id === windowId)) return c;
-      const windows = c.windows.map((w) => (w.id === windowId
-        ? { ...w, panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) }
-        : w));
+      const windows = c.windows.map((w) => {
+        if (w.id !== windowId) return w;
+        const sameCommand = w.paneList?.filter(old => panes.some(pane => pane.id === old.id && pane.command === old.command));
+        return { ...w, panes: panes.length, paneList: mergePaneAgents(sameCommand, panes) };
+      });
       if (c.window.id !== windowId) return { ...c, windows };
       const refreshedWindow = windows.find((w) => w.id === windowId) || c.window;
       const mergedPanes = mergePaneAgents(c.panes, panes);
       const paneId = panes.some((pane) => pane.id === c.paneId) || !panes.length
         ? c.paneId
         : pickId(panes, getLastPane(windowId));
-      return { ...c, windows, window: refreshedWindow, panes: mergedPanes, paneId };
+      // An inconclusive identity read does not supersede the structural selection's navigation
+      // confirmation. Explicit pending/null/Agent and a replaced selection still take effect immediately.
+      const navigationIdentityFromStructure = !!c.navigationIdentityFromStructure && paneId === c.paneId
+        && panes.some(pane => !pane.agentIdentityPending && !Object.hasOwn(pane, 'agent')
+          && refreshedWindow.paneList?.some(known => known.id === pane.id && known.command === pane.command
+            && !known.agentIdentityPending && Object.hasOwn(known, 'agent')));
+      return { ...c, windows, window: refreshedWindow, panes: mergedPanes, paneId, navigationIdentityFromStructure };
     });
   }, []);
 
@@ -2577,21 +2622,7 @@ export default function App() {
   const refreshWindows = useCallback((sessionId: string, windows: HostWindow[]) => {
     setCurrent((c) => {
       if (!c || c.session.id !== sessionId) return c;
-      const previous = new Map(c.windows.map((window) => [window.id, window] as const));
-      const nextWindows = windows.map((window) => {
-        const old = previous.get(window.id);
-        // The regular /windows refresh has no paneList. Preserve the topology snapshot
-        // supplied by the Drawer so WindowBar switches can render panes immediately.
-        if (!old?.paneList) return window;
-        if (!window.paneList) return {...window, paneList: old.paneList};
-        const sameCommand = old.paneList.filter(pane => window.paneList!.some(next => next.id === pane.id && next.command === pane.command));
-        return {...window, paneList: mergePaneAgents(sameCommand, window.paneList)};
-      });
-      return {
-        ...c,
-        windows: nextWindows,
-        window: nextWindows.find((window) => window.id === c.window.id) || c.window,
-      };
+      return withNavigationWindows(c, windows);
     });
   }, []);
 
@@ -2639,7 +2670,7 @@ export default function App() {
       if (!freshWindow) return;
       setCurrent((c) => {
         if (!c || c.session.id !== sessionId) return c;
-        return { ...c, windows, window: windows.find((w) => w.id === c.window.id) || c.window };
+        return withNavigationWindows(c, windows);
       });
       setManageWindow(managedWindow(hostWindow(freshWindow), session, windows.map(hostWindow)));
     } catch (e) {
@@ -2915,7 +2946,7 @@ export default function App() {
             ? { ...w, panes: panes.length, paneList }
             : w));
           const nextWindow = windows.find((w) => w.id === win.id) || { ...win, panes: panes.length, paneList };
-          return { ...c, windows, window: nextWindow, panes, paneId: selectPaneId };
+          return { ...c, windows, window: nextWindow, panes, paneId: selectPaneId, navigationIdentityFromStructure: false };
         });
         if(!current.session.projectOwned && perspectiveRef.current==='session')
           remember({ sessionId, sessionName:current.session.name, windowId: win.id, paneId: selectPaneId });
@@ -4138,7 +4169,8 @@ export default function App() {
   // actually running an agent, so this is its agent.
   // The pane the user chose for a window decides its badge; tmux's active pane is only the fallback for a
   // window this client has never opened.
-  const { windowAgents, paneAgents } = navigationAgentMaps(current, states, getLastPane);
+  const navigationPanes = current?.navigationIdentityFromStructure ? current.window.paneList ?? current.panes : current?.panes ?? [];
+  const { windowAgents, paneAgents } = navigationAgentMaps(current && { ...current, panes: navigationPanes }, states, getLastPane);
   // paneId → agent id, for the per-pane agent logo inside the active window's pane menu (states is keyed by
   // pane, so this is the live truth for each one; a pane not running an agent simply has no entry → no logo).
   const changelogUnread = !!LATEST_RELEASE && clSeen !== LATEST_RELEASE;
@@ -4349,7 +4381,7 @@ export default function App() {
         currentProjectRoleId={projectAgent.selection?.roleId ?? null}
         currentWindowId={current?.window?.id ?? null}
         currentPaneId={current?.paneId ?? null}
-        {...(current ? { currentPanes: current.panes } : {})}
+        {...(current ? { currentPanes: navigationPanes } : {})}
         bound={bound}
         reloadRequired={serverReloadRequired}
         revealRevision={drawerRevealRevision}
@@ -4787,7 +4819,7 @@ export default function App() {
             paneInboxViews={paneInbox}
             currentAgent={currentAgent}
             currentWindowId={displayWorkspace.window.id}
-            panes={displayWorkspace.panes}
+            panes={displayWorkspace === current ? navigationPanes : displayWorkspace.panes}
             currentPaneId={displayWorkspace.paneId}
             onSelectWindow={selectWindow}
             onSelectPane={selectPane}
