@@ -78,7 +78,7 @@ export function useAgentConversationControls(
     if (!snapshotRef.current) setStatus('loading');
     try {
       const next = await readConversationControls(active, signal);
-      if (generation.current !== requestGeneration || runRef.current?.runId !== active.runId
+      if (signal?.aborted || generation.current !== requestGeneration || runRef.current?.runId !== active.runId
         || (operation.current !== null && !force)) return;
       failures.current = 0;
       const previous = snapshotRef.current;
@@ -143,16 +143,42 @@ export function useAgentConversationControls(
       setStatus('idle');
       return undefined;
     }
-    const controller = new AbortController();
+    let active = true;
+    let controller: AbortController | null = null;
     let timer: number | undefined;
-    const poll = async (): Promise<void> => {
-      await load(controller.signal);
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, 750);
+    const poll = async (requestController: AbortController): Promise<void> => {
+      if (!active || requestController.signal.aborted || document.hidden) return;
+      await load(requestController.signal);
+      if (active && controller === requestController && !requestController.signal.aborted && !document.hidden) {
+        timer = window.setTimeout(() => { void poll(requestController); }, 750);
+      }
     };
-    void poll();
-    return () => {
-      controller.abort();
+    const suspend = (): void => {
       if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      controller?.abort();
+      controller = null;
+    };
+    const wake = (): void => {
+      if (!active || document.hidden) return;
+      suspend();
+      const next = new AbortController();
+      controller = next;
+      void poll(next);
+    };
+    const onVisibility = (): void => { if (document.hidden) suspend(); else wake(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('online', wake);
+    wake();
+    return () => {
+      active = false;
+      suspend();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', wake);
+      window.removeEventListener('focus', wake);
+      window.removeEventListener('online', wake);
       generation.current += 1;
     };
   }, [enabled, load, run?.runId]);
@@ -160,7 +186,8 @@ export function useAgentConversationControls(
   const mutate = useCallback(async <T,>(work: (active: AgentRunRef) => Promise<T>): Promise<T> => {
     const active = runRef.current;
     if (!active || operation.current !== null) throw new Error('Conversation controls unavailable');
-    const requestGeneration = generation.current;
+    // Reads started before this write cannot overwrite its authoritative fresh readback.
+    const requestGeneration = ++generation.current;
     const operationToken = Symbol('conversation-control-operation');
     operation.current = operationToken;
     setBusy(true);

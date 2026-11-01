@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef} from 'react';
 import {getPanes} from '../api.js';
 import type {TmuxPane, TmuxWindow} from '../api.js';
+import type {AgentRunRef} from '../agentCatalog.js';
 import {usePollingLoop} from './usePollingLoop.js';
 
 export const navigationStructure = (window: TmuxWindow): string => JSON.stringify([
@@ -52,22 +53,37 @@ interface Options {
   windows: readonly TmuxWindow[];
   enabled: boolean;
   scope: string;
+  runs?: readonly AgentRunRef[];
+  runsLoaded?: boolean;
   refreshKey?: unknown;
   repeat?: boolean;
   onIdentity: (expected: TmuxWindow, fresh: TmuxPane[]) => void;
+  onStructureMismatch?: (expected: TmuxWindow) => void;
 }
 
 // Reuse the normal pane endpoint's identity in-flight coalescing. No second identity cache or UI state.
-export function useNavigationIdentityRefresh({windows, enabled, scope, refreshKey = null, repeat = true, onIdentity}: Options): void {
+export function useNavigationIdentityRefresh({windows, enabled, scope, runs = [], runsLoaded = false, refreshKey = null, repeat = true, onIdentity, onStructureMismatch}: Options): void {
+  // Bookkeeping only: a run change invalidates a prior /panes confirmation, never supplies identity.
+  const checked = useMemo(() => new Map<string, string>(), [scope]);
+  const signalFor = (window: TmuxWindow): string => JSON.stringify([
+    window.paneList?.map(pane => [pane.id, pane.command]),
+    runsLoaded ? runs.filter(run => window.paneList?.some(pane => pane.id === run.paneId))
+      .map(run => [run.paneId, run.agentId, run.runId, run.sessionId]).sort() : null,
+  ]);
+  const signals = JSON.stringify(windows.map(window => [window.id, signalFor(window)]));
+  const windowsRef = useRef(windows);
+  windowsRef.current = windows;
   const structure = JSON.stringify(windows.map(navigationStructure));
   // A routine refresh must not restart a slow unchanged batch at its first two windows.
-  const owner = useMemo(() => ({}), [enabled, scope, structure]);
+  const owner = useMemo(() => ({}), [enabled, scope, structure, signals]);
   const ownerRef = useRef<object | null>(owner);
   const onIdentityRef = useRef(onIdentity);
+  const onStructureMismatchRef = useRef(onStructureMismatch);
   const inFlightRef = useRef<{owner: object; epoch: number; promise: Promise<void>} | null>(null);
   const visibilityEpochRef = useRef(0);
   ownerRef.current = owner;
   onIdentityRef.current = onIdentity;
+  onStructureMismatchRef.current = onStructureMismatch;
   useEffect(() => () => { if (ownerRef.current === owner) ownerRef.current = null; }, [owner]);
   // Per-window publication happens before the batch settles, so retain the polling loop's wake guard.
   useEffect(() => {
@@ -94,7 +110,19 @@ export function useNavigationIdentityRefresh({windows, enabled, scope, refreshKe
       }
       const valid = (): boolean => ownerRef.current === owner && visibilityEpochRef.current === epoch && !document.hidden;
       if (!valid()) return;
-      const targets = windows.filter(window => window.paneList?.length && window.paneList.length === window.panes)
+      const targetIds = new Set(windows.map(window => window.id));
+      for (const id of checked.keys()) if (!targetIds.has(id)) checked.delete(id);
+      for (const window of windows) {
+        if (!valid()) return;
+        if (!window.paneList || window.paneList.length !== window.panes) {
+          // A partial outline cannot enter the identity queue, but its structure owner must retry.
+          onStructureMismatchRef.current?.(window);
+        }
+      }
+      const targets = windows.filter(window => window.paneList?.length && window.paneList.length === window.panes
+        && (window.paneList.some(pane => pane.agentIdentityPending || !Object.hasOwn(pane, 'agent')
+          || (pane.agent !== null && (typeof pane.agent !== 'string' || !pane.agent)))
+          || checked.get(window.id) !== signalFor(window)))
         .map(window => ({...window, paneList: window.paneList!.map(pane => ({...pane}))}));
       let index = 0;
       const worker = async (): Promise<void> => {
@@ -102,7 +130,24 @@ export function useNavigationIdentityRefresh({windows, enabled, scope, refreshKe
           const expected = targets[index++]!;
           try {
             const fresh = await readBackgroundPanes(expected.id, valid);
-            if (fresh && valid()) onIdentityRef.current(expected, fresh);
+            if (fresh && valid()) {
+              const live = windowsRef.current.find(window => window.id === expected.id);
+              if (!live || navigationStructure(live) !== navigationStructure(expected)
+                || identity(live.paneList ?? []) !== identity(expected.paneList ?? [])) continue;
+              const samePanes = fresh.length === expected.paneList!.length && expected.paneList!.every(pane =>
+                fresh.some(probe => probe.id === pane.id && probe.command === pane.command));
+              if (!samePanes) {
+                // The structure owner must refresh topology; an identity probe cannot install it.
+                onStructureMismatchRef.current?.(expected);
+                continue;
+              }
+              onIdentityRef.current(expected, fresh);
+              // A partial or pending identity cannot acknowledge this run signal.
+              if (fresh.every(probe => !probe.agentIdentityPending
+                && (probe.agent === null || (typeof probe.agent === 'string' && !!probe.agent)))) {
+                checked.set(expected.id, signalFor(expected));
+              }
+            }
           } catch { /* Unknown/failed reads retry on the next existing refresh. */ }
         }
       };

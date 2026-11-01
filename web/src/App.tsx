@@ -4165,6 +4165,8 @@ export default function App() {
     windows: current?.windows.filter(window => window.id !== current.window.id) ?? [],
     enabled: !needToken && !!current && !current.session.projectOwned && rootView === 'session',
     scope: JSON.stringify([rootView, current?.session.id, current?.window.id, navigationRevision]),
+    runs: agentDiscovery?.runs ?? [],
+    runsLoaded: agentDiscovery !== null,
     refreshKey: navigationIdentityRevision,
     repeat: false,
     onIdentity: (expected, fresh) => {
@@ -4514,6 +4516,8 @@ export default function App() {
         sessionInboxViews={sessionInbox}
         paneInboxViews={paneInbox}
         windowAgents={windowAgents}
+        navigationRuns={agentDiscovery?.runs ?? []}
+        navigationRunsLoaded={agentDiscovery !== null}
       />
       {logoutConfirm && <DeviceLogoutDialog busy={logoutBusy} error={logoutError}
         onClose={() => { setLogoutConfirm(false); setLogoutError(''); }}
