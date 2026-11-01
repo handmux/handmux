@@ -1313,6 +1313,13 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .project-root-switch { margin:0 2px 10px; padding:3px; display:flex; gap:2px; border:1px solid rgba(255,255,255,.06); border-radius:11px; background:rgba(118,118,128,.12); }
 .project-root-switch button { flex:1; min-height:32px; padding:0 8px; border:0; border-radius:8px; background:transparent; color:rgba(235,235,245,.48); font:13px/1 -apple-system,BlinkMacSystemFont,sans-serif; }
 .project-root-switch button[aria-pressed="true"] { background:rgba(118,118,128,.26); color:rgba(255,255,255,.92); box-shadow:0 1px 2px rgba(0,0,0,.16); }
+.drawer .project-root-switch { position:relative; isolation:isolate; }
+.drawer .project-root-switch::before { content:""; position:absolute; top:3px; bottom:3px; left:3px; width:calc((100% - 8px) / 2); border-radius:8px; background:rgba(118,118,128,.26); box-shadow:0 1px 2px rgba(0,0,0,.16); transform:translateX(0); transition:transform .22s ease; pointer-events:none; }
+.drawer .project-root-switch[data-view="session"]::before { transform:translateX(calc(100% + 2px)); }
+.drawer .project-root-switch button { position:relative; z-index:1; }
+.drawer .project-root-switch button[aria-pressed="true"] { background:transparent; box-shadow:none; }
+@media (prefers-reduced-motion: reduce) { .drawer .project-root-switch::before { transition:none; } }
+
 .project-drawer-tools { flex: none; display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .project-drawer-tools button {
   width: auto; min-width: 104px; min-height: 44px; padding: 0 14px; border: none; border-radius: 11px; background: #303136; color: rgba(235,235,245,.72); text-align: left;

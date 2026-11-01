@@ -56,7 +56,7 @@ describe('built-in browser App composition', () => {
     expect(source).not.toContain('codexChatLoading');
     expect(source).not.toContain('onInteractiveSlash');
     expect(source).toContain('lensSelection.paneId === displayPaneId');
-    // Lens restoration stays in render; the only layout effect is the explicit opacity entrance.
+    // Lens restoration remains render-owned; switching a perspective no longer fades any Surface.
     const ast = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const effects = [];
     const findEffects = node => {
@@ -64,20 +64,13 @@ describe('built-in browser App composition', () => {
       ts.forEachChild(node, findEffects);
     };
     findEffects(ast);
-    expect(effects).toHaveLength(1);
-    expect(effects[0].arguments[1].getText(ast)).toBe('[perspectiveSwitchRevision, rootView]');
-    const calls = [], writes = [];
-    const inspectEffect = node => {
-      if (ts.isCallExpression(node)) calls.push(node);
-      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) writes.push(node.left.getText(ast));
-      ts.forEachChild(node, inspectEffect);
-    };
-    inspectEffect(effects[0].arguments[0]);
-    expect(calls.every(call => ts.isPropertyAccessExpression(call.expression)
-      && ['matchMedia', 'querySelectorAll', 'forEach', 'push', 'animate', 'cancel'].includes(call.expression.name.text))).toBe(true);
-    expect(writes).toEqual(['animatedPerspectiveRevision.current']);
-    const entrance = calls.find(call => call.expression.name?.text === 'animate');
-    expect(entrance?.arguments[0].getText(ast).replace(/\s/g, '')).toBe('[{opacity:0},{opacity:1}]');
+    expect(effects).toHaveLength(0);
+  });
+
+  it('slides only the Drawer perspective pill with reduced motion support', () => {
+    expect(styles).toMatch(/\.drawer \.project-root-switch::before\s*\{[^}]*transition:\s*transform \.22s ease/);
+    expect(styles).toMatch(/\.drawer \.project-root-switch\[data-view="session"\]::before\s*\{[^}]*transform:\s*translateX/);
+    expect(styles).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.drawer \.project-root-switch::before\s*\{\s*transition:\s*none/);
   });
 
   it('pins a confirmed activation through the shell gap and avoids sessionless controls', () => {

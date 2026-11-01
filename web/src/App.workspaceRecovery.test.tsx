@@ -362,6 +362,7 @@ beforeEach(() => {
   roleEntry.drawer=null;roleEntry.inbox=null;projectGuideProbe.render.mockClear();
   Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
   projectRoleApi.listProjectAgents.mockResolvedValue([]);
+  projectRoleApi.getProjectAgent.mockImplementation(async(projectId,roleId)=>(await projectRoleApi.listProjectAgents(projectId)).find((role:ProjectAgentRole)=>role.id===roleId));
   Object.values(projectTerminalApi).forEach(mock=>mock.mockReset());projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
   applyAuthStatus({ mode: 'trusted-device', authenticated: true, currentDeviceId: null, tokenEnabled: true, serverTime: Date.now() });
   controlRequestProbe.holdConsumption = false;
@@ -1900,12 +1901,9 @@ describe('App window switching', () => {
 
 describe('App explicit perspective feedback', () => {
   const originalAnimate = Object.getOwnPropertyDescriptor(Element.prototype,'animate');
-  const animations: Array<{target:Element;cancel:ReturnType<typeof vi.fn>}> = [];
-  const animate = vi.fn(function(this:Element,_frames:unknown,_options:unknown) {
-    const animation={target:this,cancel:vi.fn()};animations.push(animation);return animation;
-  });
+  const animate = vi.fn(() => ({cancel:vi.fn()}));
   beforeEach(() => {
-    animations.length=0;animate.mockClear();
+    animate.mockReset().mockReturnValue({cancel:vi.fn()});
     Object.defineProperty(Element.prototype,'animate',{configurable:true,value:animate});
   });
   afterEach(() => {
@@ -1917,27 +1915,25 @@ describe('App explicit perspective feedback', () => {
     const view=await renderApp();fireEvent.click(requiredElement(view.container,'.hamburger'));await flush();return view;
   };
 
-  it('confirms real mode changes once using one existing toast and opacity-only entrances',async()=>{
-    const {container,unmount}=await open();const buttons=modeButtons(container);
-    expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+  it('slides one persistent Drawer switch track and confirms real mode changes without fading content',async()=>{
+    const {container}=await open();const buttons=modeButtons(container);
+    const track=requiredElement(container,'.drawer .project-root-switch');
+    expect(track.getAttribute('data-view')).toBe('session');
+    expect(container.querySelector('.bind-toast')).toBeNull();
     fireEvent.click(buttons[0]!);await flush();
+    expect(requiredElement(container,'.drawer .project-root-switch')).toBe(track);
+    expect(track.getAttribute('data-view')).toBe('project');expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
     const toast=requiredElement(container,'.exit-toast.bind-toast');
     expect(toast.textContent).toBe('已切换到项目视角');expect(toast.getAttribute('role')).toBe('status');
-    expect(toast.getAttribute('aria-live')).toBe('polite');
-    expect(animations.some(row=>row.target.matches('.drawer-scroll-content'))).toBe(true);
-    expect(animations.some(row=>row.target.matches('.topbar'))).toBe(true);
-    expect(animations.some(row=>row.target.matches('.chat-view'))).toBe(true);
-    expect(animations.every(row=>!row.target.matches('.app,.bind-toast,.drawer,.settings-card'))).toBe(true);
-    for(const [frames,options] of animate.mock.calls){expect(frames).toEqual([{opacity:0},{opacity:1}]);expect(options).toEqual({duration:180,easing:'ease-out'});}
-    const first=[...animations];const count=animate.mock.calls.length;
+    expect(toast.getAttribute('aria-live')).toBe('polite');expect(animate).not.toHaveBeenCalled();
     await flush(1300);fireEvent.click(buttons[0]!);await flush();
-    expect(animate).toHaveBeenCalledTimes(count);expect(first.every(row=>!row.cancel.mock.calls.length)).toBe(true);
     await flush(1300);expect(container.querySelector('.bind-toast')).toBeNull();
     fireEvent.click(buttons[1]!);await flush();
+    expect(requiredElement(container,'.drawer .project-root-switch')).toBe(track);
+    expect(modeButtons(container)[0]).toBe(buttons[0]);expect(modeButtons(container)[1]).toBe(buttons[1]);
+    expect(track.getAttribute('data-view')).toBe('session');expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
     expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到终端视角');
-    expect(first.every(row=>row.cancel.mock.calls.length===1)).toBe(true);
-    expect(requiredElement(container,'#session-drawer').classList.contains('open')).toBe(true);
-    const latest=animations.slice(first.length);unmount();expect(latest.every(row=>row.cancel.mock.calls.length===1)).toBe(true);
+    expect(requiredElement(container,'#session-drawer').classList.contains('open')).toBe(true);expect(animate).not.toHaveBeenCalled();
   });
 
   it('keeps the mounted Terminal and Dock for an active-mode tap without feedback',async()=>{
@@ -1981,7 +1977,7 @@ describe('App explicit perspective feedback', () => {
     else if(motion==='unsupported')Reflect.deleteProperty(Element.prototype,'animate');
     else animate.mockImplementationOnce(()=>{throw new DOMException('Unavailable','NotSupportedError');});
     const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');if(motion==='unavailable')expect(animate).toHaveBeenCalled();else expect(animate).not.toHaveBeenCalled();
+    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');expect(animate).not.toHaveBeenCalled();
   });
 
   it.each(['startup','hash'] as const)('does not notify on programmatic %s restoration',async source=>{
@@ -2032,6 +2028,136 @@ describe('App explicit perspective feedback', () => {
     fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
     expect(container.querySelectorAll('.bind-toast')).toHaveLength(1);expect(requiredElement(container,'.bind-toast')).toBe(toast);
     expect(toast.textContent).toBe('已绑定会话「available」');await flush(2600);expect(container.querySelector('.bind-toast')).toBeNull();
+  });
+});
+
+describe('App perspective restore request stages',()=>{
+  const session={id:'$801',name:'ordinary'},pane={id:'%801',command:'sh',active:true,agent:null};
+  const win={id:'@801',name:'main',panes:1,active:true,paneList:[pane]};
+  async function ordinary(){
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));api.getSessions.mockResolvedValue([session]);
+    api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
+    const view=await renderApp();fireEvent.click(requiredElement(view.container,'.hamburger'));await flush();return view;
+  }
+  const switchTo=async(container:HTMLElement,index:number)=>{fireEvent.click(container.querySelectorAll('.project-root-switch button')[index]!);await flush();};
+
+  it.each(['complete','recreated','incomplete'] as const)('restores ordinary %s topology without waiting for a separate directory read',async variant=>{
+    const {container}=await ordinary();await switchTo(container,0);
+    const directory=deferred();api.getSessions.mockReturnValue(directory.promise);
+    const next=variant==='recreated'?{...session,id:'$802'}:session;
+    const panes=deferred();
+    api.getSessionTopology.mockClear();
+    api.getSessionTopology.mockImplementation(async ids=>variant==='recreated'&&ids.includes(session.id)
+      ?[{session:next,windows:[]}]:[{session:next,windows:[variant==='incomplete'?{...win,panes:2}:win]}]);
+    if(variant==='incomplete')api.getPanes.mockReturnValue(panes.promise);
+    await switchTo(container,1);
+    expect(api.getSessionTopology).toHaveBeenCalledWith([session.id]);
+    if(variant==='incomplete'){
+      expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
+      await act(async()=>{panes.resolve([pane,{...pane,id:'%802'}]);});await flush();
+    }
+    expect(terminalProps().pane).toBe(pane.id);expect(screen.getByTestId('terminal-pane')).toBeTruthy();
+    expect(api.getSessionTopology).toHaveBeenCalledTimes(variant==='recreated'?2:1);
+    if(variant==='recreated')expect(api.getSessionTopology).toHaveBeenLastCalledWith([next.id]);
+    await act(async()=>{directory.resolve([next]);});await flush();
+  });
+
+  it.each((['agent','terminal'] as const).flatMap(kind=>(['missing','failed'] as const).map(failure=>({kind,failure}))))(
+    'handles $failure remembered project $kind without treating transient errors as deletion',async({kind,failure})=>{
+    const {container}=await ordinary();
+    const project={id:'fallback-project',name:'Project'},role={id:'old-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
+    const nextRole={...role,id:'next-role'},resource={id:'old-terminal',projectId:project.id,name:'Terminal',version:1};
+    const nextResource={...resource,id:'next-terminal'};
+    const owned={id:'$805',name:'hm-owned-fallback',projectOwned:true},ownedPane={...pane,id:'%805'},ownedWin={...win,id:'@805',paneList:[ownedPane]};
+    const target={sessionId:owned.id,sessionName:owned.name,windowId:ownedWin.id,paneId:ownedPane.id};
+    const state={status:'running',canStart:false,agentId:'codex',roleVersion:1,continuity:'existing',operationId:'fallback-op',target};
+    const snapshot={terminal:nextResource,runtime:{status:'running',operationId:'fallback-op',target}};
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:kind==='agent'?role.id:null,...(kind==='terminal'?{terminalId:resource.id}:{})}));
+    localStorage.setItem('tw_lens_'+ownedPane.id,'terminal');
+    projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(nextRole);
+    projectRoleApi.getProjectAgentRuntime.mockResolvedValue(state);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
+    const error=failure==='missing'?new ApiError('missing',404,null,kind==='agent'?'PROJECT_AGENT_NOT_FOUND':'PROJECT_TERMINAL_NOT_FOUND'):new Error('fresh read unavailable');
+    if(kind==='agent')projectRoleApi.getProjectAgent.mockRejectedValueOnce(error);else projectTerminalApi.getProjectTerminal.mockRejectedValueOnce(error);
+    projectRoleApi.listProjectAgents.mockResolvedValue(kind==='agent'?[nextRole]:[]);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
+    api.getSessionTopology.mockImplementation(async ids=>ids.includes(owned.id)?[{session:owned,windows:[ownedWin]}]:[{session,windows:[win]}]);
+    await switchTo(container,0);await flush();
+    if(failure==='missing'){
+      expect(terminalProps().pane).toBe(ownedPane.id);
+      expect(windowBarProps().currentWindowId).toBe(kind==='agent'?nextRole.id:nextResource.id);
+    }else{
+      expect(screen.queryByTestId('terminal-pane')).toBeNull();
+      expect(requiredElement(container,'.app > .workspace-load-error').textContent).toContain('fresh read unavailable');
+      expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!).projectId).toBe(project.id);
+    }
+    expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  });
+
+  it.each([false,true])('preserves project-home selection and rejects an archived remembered project, archived=%s',async archived=>{
+    const {container}=await ordinary();const unrelated=deferred();
+    const project={id:'home-project',name:'Home',archivedAt:archived?'now':null};
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+    projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockReturnValue(unrelated.promise);projectTerminalApi.listProjectTerminals.mockReturnValue(unrelated.promise);
+    await switchTo(container,0);
+    expect(roleEntry.drawer!.currentProjectId).toBe(archived?null:project.id);
+    expect(roleEntry.drawer!.currentProjectRoleId).toBeNull();expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(projectRoleApi.getProjectAgentRuntime).not.toHaveBeenCalled();expect(projectTerminalApi.getProjectTerminal).not.toHaveBeenCalled();
+    await act(async()=>{unrelated.resolve([]);});await flush();
+  });
+
+  it.each(['agent','terminal'] as const)('retries remembered project %s with new fresh authority after topology preparation fails',async kind=>{
+    const {container}=await ordinary();
+    const project={id:'retry-project',name:'Project'},role={id:'retry-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
+    const resource={id:'retry-terminal',projectId:project.id,name:'Terminal',version:1};
+    const owned={id:'$804',name:'hm-owned-retry',projectOwned:true},ownedPane={...pane,id:'%804'},ownedWin={...win,id:'@804',paneList:[ownedPane]};
+    const target={sessionId:owned.id,sessionName:owned.name,windowId:ownedWin.id,paneId:ownedPane.id};
+    const state={status:'running',canStart:false,agentId:'codex',roleVersion:1,continuity:'existing',operationId:'retry-op',target};
+    const snapshot={terminal:resource,runtime:{status:'running',operationId:'retry-op',target}};
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:kind==='agent'?role.id:null,...(kind==='terminal'?{terminalId:resource.id}:{})}));
+    localStorage.setItem('tw_lens_'+ownedPane.id,'terminal');
+    projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);
+    projectRoleApi.getProjectAgentRuntime.mockResolvedValue(state);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
+    projectRoleApi.listProjectAgents.mockResolvedValue([role]);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
+    api.getSessionTopology.mockRejectedValue(new Error('fresh topology unavailable'));
+    await switchTo(container,0);
+    expect(requiredElement(container,'.app > .workspace-load-error').textContent).toContain('fresh topology unavailable');
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    const read=kind==='agent'?projectRoleApi.getProjectAgentRuntime:projectTerminalApi.getProjectTerminal;read.mockClear();
+    api.getSessionTopology.mockResolvedValue([{session:owned,windows:[ownedWin]}]);
+    fireEvent.click(requiredElement(container,'.app > .workspace-load-error button'));await flush();await flush();
+    expect(read).toHaveBeenCalledWith(project.id,kind==='agent'?role.id:resource.id);
+    expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
+  });
+
+  it.each(['agent','terminal'] as const)('restores remembered project %s without unrelated lists and still awaits fresh runtime and owned topology',async kind=>{
+    const {container}=await ordinary();
+    const project={id:'fast-project',name:'Project'},role={id:'fast-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
+    const resource={id:'fast-terminal',projectId:project.id,name:'Terminal',version:1};
+    const owned={id:'$803',name:'hm-owned',projectOwned:true},ownedPane={...pane,id:'%803'},ownedWin={...win,id:'@803',paneList:[ownedPane]};
+    const target={sessionId:owned.id,sessionName:owned.name,windowId:ownedWin.id,paneId:ownedPane.id};
+    const runtime=deferred(),topology=deferred(),unrelated=deferred(),health=deferred();
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:kind==='agent'?role.id:null,...(kind==='terminal'?{terminalId:resource.id}:{})}));
+    localStorage.setItem('tw_lens_'+ownedPane.id,'terminal');
+    projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);
+    projectRoleApi.listProjectAgents.mockReturnValue(unrelated.promise);projectTerminalApi.listProjectTerminals.mockReturnValue(unrelated.promise);
+    projectRoleApi.getProjectAgentRuntime.mockReset().mockReturnValueOnce(runtime.promise).mockReturnValue(health.promise);
+    projectTerminalApi.getProjectTerminal.mockReset().mockReturnValueOnce(runtime.promise).mockReturnValue(health.promise);
+    api.getSessionTopology.mockClear().mockImplementation(ids=>ids.includes(owned.id)?topology.promise:Promise.resolve([{session,windows:[win]}]));
+    await switchTo(container,0);
+    const read=kind==='agent'?projectRoleApi.getProjectAgentRuntime:projectTerminalApi.getProjectTerminal;
+    expect(read).toHaveBeenCalledTimes(1);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    const state={status:'running',canStart:false,agentId:'codex',roleVersion:1,continuity:'existing',operationId:'fast-op',target};
+    const snapshot={terminal:resource,runtime:{status:'running',operationId:'fast-op',target}};
+    await act(async()=>{runtime.resolve(kind==='agent'?state:snapshot);});await flush();
+    expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id]);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async()=>{topology.resolve([{session:owned,windows:[ownedWin]}]);});await flush();await flush();
+    expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
+    expect(screen.getAllByTestId('terminal-pane')).toHaveLength(1);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+    await act(async()=>{unrelated.resolve([]);health.resolve(kind==='agent'?state:snapshot);});await flush();
   });
 });
 
@@ -2947,7 +3073,7 @@ describe('App project Agent shared entry',()=>{
   const ordinary={id:'$1',name:'ordinary'},owned={id:'$2',name:'hm-a-explicit',projectOwned:true};
   const ordinaryWindow={id:'@1',name:'ordinary',panes:1,active:true},ownedWindow={id:'@2',name:'private',panes:1,active:true};
   const paneA={id:'%1',active:true,width:80,height:24,command:'sh',agent:null},paneB={...paneA,id:'%2'};
-  const oldMetadata=deferred<typeof previous>(),newMetadata=deferred<typeof next>();
+  const oldMetadata=deferred<typeof previous>(),newMetadata=deferred<typeof next>(),oldRuntime=deferred();
   localStorage.setItem('tw_bound',JSON.stringify([ordinary.name]));
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([previous.id]));
   localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:previous.id,roleId:roleA.id}));
@@ -2956,7 +3082,7 @@ describe('App project Agent shared entry',()=>{
   projectRoleApi.getProjectAgent.mockImplementation(async(_id,roleId)=>roleId===roleA.id?roleA:roleB);
   projectRoleApi.listProjectAgents.mockImplementation(async id=>id===previous.id?[roleA]:[roleB]);
   projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_id,roleId)=>roleId===roleA.id
-    ?{status:'stopped',canStart:true,agentId:'codex'}
+    ?oldRuntime.promise
     :{status:'starting',canStart:false,operationId:'explicit-operation',agentId:'codex',target:{sessionId:owned.id,sessionName:owned.name,windowId:ownedWindow.id,paneId:paneB.id}});
   api.getSessions.mockResolvedValue([ordinary,owned]);api.getWindows.mockImplementation(async id=>id===ordinary.id?[ordinaryWindow]:[ownedWindow]);
   api.getPanes.mockImplementation(async id=>id===ordinaryWindow.id?[paneA]:[paneB]);
@@ -2972,8 +3098,12 @@ describe('App project Agent shared entry',()=>{
   await act(async()=>{oldMetadata.resolve(previous)});await flush();
   await act(async()=>{newMetadata.resolve(next)});await flush();await flush();
   expect(windowBarProps().currentWindowId).toBe(roleB.id);expect(terminalProps().pane).toBe(paneB.id);
-  expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([,roleId])=>roleId===roleA.id)).toBe(false);
+  expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([,roleId])=>roleId===roleA.id)).toBe(true);
   const surface=screen.getByTestId('terminal-pane'),dock=screen.getByTestId('dock-input');
+  await act(async()=>{oldRuntime.resolve({status:'stopped',canStart:true,agentId:'codex'});});await flush();
+  expect(roleEntry.drawer!.currentProjectRoleId).toBe(roleB.id);expect(terminalProps().pane).toBe(paneB.id);
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(screen.getByTestId('dock-input')).toBe(dock);
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
   await act(async()=>{navigate()});await flush();
   expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(screen.getByTestId('dock-input')).toBe(dock);
  });

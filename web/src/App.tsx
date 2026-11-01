@@ -10,7 +10,7 @@ import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTas
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
   getToken, getLastSession, getLastSessionName, getLastWindow, getLastPane, remember, clearToken,
@@ -268,6 +268,7 @@ interface WorkspaceTarget {
 interface OpenSessionOptions {
   isCancelled?: () => boolean;
   privateTarget?: boolean;
+  freshTopology?: { sessionId: string; navigationEpoch: number; rows: Awaited<ReturnType<typeof getSessionTopology>> };
 }
 
 interface DocLinkPrompt { path: string; anchor?: string; x: number; y: number }
@@ -535,9 +536,6 @@ export default function App() {
   const [docToast, setDocToast] = useState<string | null>(null); // transient error toast for absolute-path doc failures
   const [restartToast, setRestartToast] = useState<string | null>(null);
   const [bindToast, setBindToast] = useState<{ text: string; perspective?: RootView } | null>(null); // only switch notices belong to a perspective
-  const appRef = useRef<HTMLDivElement>(null);
-  const [perspectiveSwitchRevision, setPerspectiveSwitchRevision] = useState(0);
-  const animatedPerspectiveRevision = useRef(0);
   const [exitHint, setExitHint] = useState(false); // "press Back again to exit" hint (double-back guard)
   const [docLinkPrompt, setDocLinkPrompt] = useState<DocLinkPrompt | null>(null); // { path, x, y } confirm popover for a tapped terminal path
   const [docLinkOpening, setDocLinkOpening] = useState(false);
@@ -1231,11 +1229,12 @@ export default function App() {
   const prepareSession = useCallback(async (
     session: HostSession,
     target: WorkspaceTarget | null = null,
-    { isCancelled = () => false, privateTarget = false }: OpenSessionOptions = {},
+    { isCancelled = () => false, privateTarget = false, freshTopology }: OpenSessionOptions = {},
   ): Promise<{workspace:CurrentWorkspace;switchEpoch:number} | null> => {
     if (isCancelled() || (!privateTarget && session.projectOwned)) return null;
     const switchEpoch = ++windowSwitchRef.current;
-    let topology = await getSessionTopology([session.id]);
+    if (freshTopology && freshTopology.navigationEpoch !== sessionSelectionRef.current) return null;
+    let topology = freshTopology?.sessionId === session.id ? freshTopology.rows : await getSessionTopology([session.id]);
     let row = topology.find((candidate) => candidate.session.id === session.id
       || candidate.session.name === session.name);
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
@@ -2016,7 +2015,11 @@ export default function App() {
     } catch (error) { handledAuth(error); }
   }, [handledAuth]);
 
-  const enterProjectAgent = useCallback(async(project:Project,role:ProjectAgentRole,options?:{keepDrawerOpen?:boolean;requireBound?:boolean}):Promise<boolean> => {
+  const enterProjectAgent = useCallback(async(project:Project,role:ProjectAgentRole,options?:{keepDrawerOpen?:boolean;requireBound?:boolean;
+      preparedRuntime?:{navigationEpoch:number;projectId:string;roleId:string;value:Awaited<ReturnType<typeof getProjectAgentRuntime>>}}):Promise<boolean> => {
+    const preparedRuntime=options?.preparedRuntime;
+    if(preparedRuntime && (preparedRuntime.navigationEpoch!==sessionSelectionRef.current
+      || preparedRuntime.projectId!==project.id || preparedRuntime.roleId!==role.id))return false;
     if(projectAgent.isRemoved(project.id,role.id))return false;
     const epoch=beginNavigation(undefined,false,true);
     const request=projectTargetRequestRef.current;
@@ -2032,9 +2035,9 @@ export default function App() {
       setSessionLoading(false);history.replaceState(history.state,'','#');return true;
     }
     if(options?.requireBound)pendingBoundProjectRef.current={projectId:project.id,request};
-    navigationRetryRef.current=()=>{void enterProjectAgent(project,role,options);};
+    navigationRetryRef.current=()=>{void enterProjectAgent(project,role,{keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true});};
     try{
-      const runtime=await getProjectAgentRuntime(project.id,role.id);
+      const runtime=preparedRuntime?.value ?? await getProjectAgentRuntime(project.id,role.id);
       if(cancelled())return false;
       const target=runtime.target;
       let workspace:CurrentWorkspace|null=null;
@@ -2087,15 +2090,19 @@ export default function App() {
 
   const enterProjectTerminal = useCallback(async (
     project: Project, resource: ProjectTerminalSnapshot,
-    options?: {keepDrawerOpen?: boolean; requireBound?: boolean},
+    options?: {keepDrawerOpen?: boolean; requireBound?: boolean;
+      preparedSnapshot?: {navigationEpoch:number;projectId:string;terminalId:string;value:ProjectTerminalSnapshot}},
   ): Promise<boolean> => {
+    const preparedSnapshot=options?.preparedSnapshot;
+    if(preparedSnapshot && (preparedSnapshot.navigationEpoch!==sessionSelectionRef.current
+      || preparedSnapshot.projectId!==project.id || preparedSnapshot.terminalId!==resource.terminal.id))return false;
     const epoch = beginNavigation(undefined, false, true);
     const request = projectTargetRequestRef.current;
     const owns = () => epoch === sessionSelectionRef.current && request === projectTargetRequestRef.current;
     const cancelled = () => !owns() || projectTerminals.isRemoved(resource.terminal.id)
       || (options?.requireBound === true && !getBoundProjects().includes(project.id));
     if (options?.requireBound) pendingBoundProjectRef.current = {projectId: project.id, request};
-    navigationRetryRef.current = () => { void enterProjectTerminal(project, resource, options); };
+    navigationRetryRef.current = () => { void enterProjectTerminal(project, resource, {keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true}); };
     try {
       if (cancelled()) return false;
       if (perspectiveRef.current === 'project' && projectSelectionRef.current?.terminalId === resource.terminal.id
@@ -2106,7 +2113,7 @@ export default function App() {
         if (!options?.keepDrawerOpen) setDrawerOpen(false);
         return true;
       }
-      const snapshot = await getProjectTerminal(project.id, resource.terminal.id);
+      const snapshot = preparedSnapshot?.value ?? await getProjectTerminal(project.id, resource.terminal.id);
       if (cancelled()) return false;
       if (snapshot.runtime.status === 'exited') {
         projectTerminals.remove(project.id, resource.terminal.id);
@@ -2401,6 +2408,38 @@ export default function App() {
           if(cancelled())return;
           pendingBoundProjectRef.current={projectId:id,request};
           let project:Project;let roles:ProjectAgentRole[];let terminals:ProjectTerminalSnapshot[];
+          if(last?.projectId===id){
+            const terminalId=(last as {terminalId?:string}).terminalId;
+            try {
+              if(terminalId && !projectTerminals.isRemoved(terminalId)){
+                const [freshProject,snapshot]=await Promise.all([getProject(id),getProjectTerminal(id,terminalId)]);
+                if(cancelled())return;
+                if(freshProject.archivedAt)continue;
+                if(snapshot.runtime.status!=='exited'){
+                  await enterProjectTerminal(freshProject,snapshot,{keepDrawerOpen:true,requireBound:true,
+                    preparedSnapshot:{navigationEpoch:epoch,projectId:id,terminalId,value:snapshot}});return;
+                }
+                projectTerminals.remove(id,terminalId);
+              }else if(last.roleId && !projectAgent.isRemoved(id,last.roleId)){
+                const roleId=last.roleId;
+                const [freshProject,role,runtime]=await Promise.all([getProject(id),getProjectAgent(id,roleId),getProjectAgentRuntime(id,roleId)]);
+                if(cancelled())return;
+                if(freshProject.archivedAt)continue;
+                await enterProjectAgent(freshProject,role,{keepDrawerOpen:true,requireBound:true,
+                  preparedRuntime:{navigationEpoch:epoch,projectId:id,roleId,value:runtime}});return;
+              }else if(!terminalId && last.roleId===null){
+                const freshProject=await getProject(id);
+                if(cancelled())return;
+                if(freshProject.archivedAt)continue;
+                projectTerminal.clear();projectSelectionRef.current={projectId:id,roleId:null};
+                projectAgent.selectProject(freshProject);setSessionLoading(false);return;
+              }
+            }catch(error){
+              if(cancelled())return;
+              if(error instanceof ApiError && error.code==='PROJECT_NOT_FOUND')continue;
+              if(!(error instanceof ApiError && ['PROJECT_AGENT_NOT_FOUND','PROJECT_TERMINAL_NOT_FOUND'].includes(error.code??'')))throw error;
+            }
+          }
           try {
             [project,roles,terminals]=await Promise.all([getProject(id),listProjectAgents(id),listProjectTerminals(id)]);
             if(cancelled())return;
@@ -2413,13 +2452,15 @@ export default function App() {
           if(cancelled())return;
           if(!getBoundProjects().includes(id))continue;
           const savedTerminal=(last as {terminalId?:string}|null)?.terminalId;
-          const visibleTerminals=terminals.filter(row=>row.runtime.status!=='exited');
-          if(savedTerminal&&last?.projectId===id){const terminal=visibleTerminals.find(row=>row.terminal.id===savedTerminal);if(terminal){await enterProjectTerminal(project,terminal,{keepDrawerOpen:true,requireBound:true});return;}}
+          const visibleTerminals=terminals.filter(row=>row.runtime.status!=='exited'&&!projectTerminals.isRemoved(row.terminal.id));
+          if(savedTerminal&&last?.projectId===id){const terminal=visibleTerminals.find(row=>row.terminal.id===savedTerminal);if(terminal){await enterProjectTerminal(project,terminal,{keepDrawerOpen:true,requireBound:true,
+            preparedSnapshot:{navigationEpoch:epoch,projectId:id,terminalId:terminal.terminal.id,value:terminal}});return;}}
           const available=orderedProjectAgents(id,roles.filter(role=>!projectAgent.isRemoved(id,role.id)));
           const role=last?.projectId===id && last.roleId===null ? undefined
             : (last?.projectId===id?available.find(role=>role.id===last.roleId):undefined)??available[0];
           if(role)await enterProjectAgent(project,role,{keepDrawerOpen:true,requireBound:true});
-          else if(visibleTerminals.length && (last?.roleId!==null || !!savedTerminal)){await enterProjectTerminal(project,visibleTerminals[0]!,{keepDrawerOpen:true,requireBound:true});}
+          else if(visibleTerminals.length && (last?.roleId!==null || !!savedTerminal)){await enterProjectTerminal(project,visibleTerminals[0]!,{keepDrawerOpen:true,requireBound:true,
+            preparedSnapshot:{navigationEpoch:epoch,projectId:id,terminalId:visibleTerminals[0]!.terminal.id,value:visibleTerminals[0]!}});}
           else {
             projectTerminal.clear();projectSelectionRef.current={projectId:id,roleId:null};
             projectAgent.selectProject(project);setSessionLoading(false);
@@ -2431,7 +2472,11 @@ export default function App() {
         // No bound destination exists to restore. The independent health read still discovers tmux;
         // avoid a second directory request and unrelated navigation errors for this empty perspective.
         if(!names.length)return;
-        const sessions=await getSessions();if(cancelled())return;
+        const anticipated=legacySession??getLastSessionName();
+        if(anticipated&&names.includes(anticipated))pendingDrawerSelectionRef.current={name:anticipated,epoch};
+        const rememberedId=getLastSession();
+        const rows=rememberedId?await getSessionTopology([rememberedId]):null;
+        const sessions=rows?rows.map(row=>row.session):await getSessions();if(cancelled())return;
         const available=names.flatMap(name=>sessions.filter(session=>session.name===name && !session.projectOwned));
         // App-written legacy hashes are location preferences, so they only resolve inside bound items.
         const remembered=available.find(session=>session.name===legacySession)
@@ -2441,7 +2486,9 @@ export default function App() {
           if(cancelled())return;
           if(!getBoundSessions().includes(session.name))continue;
           try {
-            if(await openSession(session,null,{isCancelled:()=>cancelled() || !getBoundSessions().includes(session.name)}))return;
+            pendingDrawerSelectionRef.current={name:session.name,epoch};
+            if(await openSession(session,null,{isCancelled:()=>cancelled() || !getBoundSessions().includes(session.name),
+              ...(rows&&rememberedId?{freshTopology:{sessionId:rememberedId,navigationEpoch:epoch,rows}}:{})}))return;
           }catch(error){
             if(cancelled())return;
             if(error instanceof ApiError && error.status===404)continue;
@@ -2454,8 +2501,9 @@ export default function App() {
     }finally{
       if(!cancelled())setSessionLoading(false);
       if(pendingBoundProjectRef.current?.request===request)pendingBoundProjectRef.current=null;
+      if(pendingDrawerSelectionRef.current?.epoch===epoch)pendingDrawerSelectionRef.current=null;
     }
-  },[beginNavigation,enterProjectAgent,enterProjectTerminal,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.clear,projectTerminal.clear]);
+  },[beginNavigation,enterProjectAgent,enterProjectTerminal,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.clear,projectTerminal.clear,projectTerminals.isRemoved,projectTerminals.remove]);
 
   // Only the Drawer mode buttons confirm a user switch. Restoration/deep-links use the underlying
   // navigation entry directly, and no delayed target result can overwrite this immediate confirmation.
@@ -2463,7 +2511,6 @@ export default function App() {
     if (perspectiveRef.current === view) return;
     void restorePerspective(view);
     setBindToast({ text: t(view === 'project' ? 'project.root.switchedProject' : 'project.root.switchedSession'), perspective: view });
-    setPerspectiveSwitchRevision(revision => revision + 1);
   }, [restorePerspective]);
 
   // Tap an inbox row → mark it seen and deep-link to that pane (cross-session safe). Mirrors the
@@ -3966,23 +4013,6 @@ export default function App() {
     return () => clearTimeout(id);
   }, [restartToast]);
 
-  useLayoutEffect(() => {
-    // A programmatic perspective change cancels obsolete motion without replaying a prior user switch.
-    if (!perspectiveSwitchRevision || animatedPerspectiveRevision.current === perspectiveSwitchRevision) return;
-    animatedPerspectiveRevision.current = perspectiveSwitchRevision;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const animations: Animation[] = [];
-    appRef.current?.querySelectorAll<HTMLElement>(
-      ':scope > .topbar, :scope > .windowbar, :scope > .pane-surface-page, :scope > .chat-view, '
-      + ':scope > .workspace-switch-loading, :scope > .loading, :scope > .empty-cta, .drawer-scroll-content',
-    ).forEach(element => {
-      if (typeof element.animate !== 'function') return;
-      try {
-        animations.push(element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' }));
-      } catch { /* Older animation implementations can decline motion without affecting navigation. */ }
-    });
-    return () => animations.forEach(animation => animation.cancel());
-  }, [perspectiveSwitchRevision, rootView]);
 
   useEffect(() => {
     if (!bindToast) return;
@@ -4297,7 +4327,7 @@ export default function App() {
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
       runs={agentDiscovery?.runs ?? []} loaded={agentDiscovery !== null}>
     <OverlayProvider keyboardInset={inset} chatTone={chatTone}>
-      <div ref={appRef} className="app" data-chat-tone={chatTone}
+      <div className="app" data-chat-tone={chatTone}
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
         style={inset ? { transform: `translateY(-${inset}px)` } : undefined}>

@@ -58,7 +58,14 @@ it('composes role entry into the one shared surface and keeps drawer and main pe
  const restoreBody=callbacks.get('restorePerspective')?.body;
  expect(restoreBody&&ts.isBlock(restoreBody)).toBe(true);
  if(!restoreBody||!ts.isBlock(restoreBody))throw new Error('missing perspective restore body');
- expect(restoreBody.statements[1]?.getText(ast).replace(/\s/g,'')).toBe('constepoch=beginNavigation(view,true);');
+ let activation:ts.CallExpression|undefined;let firstAwait=Infinity;
+ const inspectRestore=(node:ts.Node):void=>{
+  if(ts.isCallExpression(node)&&node.expression.getText(ast)==='beginNavigation')activation=node;
+  if(ts.isAwaitExpression(node))firstAwait=Math.min(firstAwait,node.pos);
+  ts.forEachChild(node,inspectRestore);
+ };inspectRestore(restoreBody);
+ expect(activation?.getText(ast).replace(/\s/g,'')).toBe('beginNavigation(view,true)');
+ expect(activation?.pos).toBeLessThan(firstAwait);
  expect(app).not.toContain("activationRun.agentId === 'codex'");
  expect(app).toContain('privateTarget: true');
 });

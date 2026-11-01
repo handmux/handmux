@@ -962,7 +962,7 @@ export default function Drawer({
             <button type="button" className="drawer-settings" onClick={onOpenSettings} aria-label={t('app.settings')} title={t('app.settings')}><GearIcon /></button>
           </div>
           {projectTaskBeta && (
-            <div className="project-root-switch" role="group" aria-label={`${t('project.root.projects')} / ${t('project.root.sessions')}`}>
+            <div className="project-root-switch" data-view={rootView} role="group" aria-label={`${t('project.root.projects')} / ${t('project.root.sessions')}`}>
               <button type="button" aria-pressed={rootView === 'project'} onClick={onSwitchProject}>{t('project.root.projects')}</button>
               <button type="button" aria-pressed={rootView === 'session'} onClick={onSwitchSession}>{t('project.root.sessions')}</button>
             </div>
