@@ -667,7 +667,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* The wrapper stretches the selected trigger to the same row height as plain tabs. */
 .wt-trigger { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; max-width: 200px; box-sizing: border-box; }
 .win-title { display: inline-flex; align-items: center; gap: 4px; }
-/* Both labels yield space; the mark and caret keep their existing fixed slots. */
+/* Both labels yield space; the mark and caret never shrink. */
 .wt-trigger .win-title { flex: 0 1 auto; min-width: 0; gap: 2px; }
 .wt-sep { flex: none; color: #cfe0ff; opacity: .4; font-weight: 400; }
 .wt-name { max-width: 9ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3195,8 +3195,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
    AgentMark / TerminalMark), capped. A mark wider than it is tall — both robots the CLIs print on startup are — would
    letterbox inside a square box and read as much smaller than a square mark; letting it run its full artwork
    width, though, makes it dominate the tab. The cap is the middle. Widths are explicit px, never derived
-   from the inline SVG's intrinsic size, which iOS WebKit does not resolve reliably. Navigation and pane-map slots
-   use fixed box widths below while preserving the SVG artwork aspect. */
+   from the inline SVG's intrinsic size, which iOS WebKit does not resolve reliably. Drawer/list and pane-map slots
+   use fixed box widths below; window tabs keep the mark's own capped aspect width. */
 .agent-mark, .terminal-mark {
   height: 15px;
   width: min(calc(15px * var(--agent-aspect, 1)), 20px);
@@ -3204,11 +3204,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .agent-mark svg, .terminal-mark svg { display: block; height: 100%; width: 100%; }
 .win-tab .agent-mark { margin: 0; }
-/* Navigation marks reserve one centered slot; SVG viewBox sizing retains the artwork's aspect. */
+/* Drawer/list marks reserve one centered slot; SVG viewBox sizing retains the artwork's aspect. */
 .session-window-row > .agent-mark,
 .session-window-row > .terminal-mark,
-.win-title > .agent-mark,
-.win-title > .terminal-mark,
 .wt-menu .agent-mark,
 .wt-menu .terminal-mark {
   width: 20px;

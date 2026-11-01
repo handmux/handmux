@@ -41,7 +41,7 @@ const base = {
 };
 
 describe('WindowBar', () => {
-  it.each(['terminal', 'chat'])('uses aligned marks for session and project tabs in %s lens', lens => {
+  it.each(['terminal', 'chat'])('uses aspect-sized marks for session and project tabs in %s lens', lens => {
     const stylesheet = document.createElement('style');
     stylesheet.textContent = styles;
     document.head.appendChild(stylesheet);
@@ -57,11 +57,12 @@ describe('WindowBar', () => {
             const mark = tab.querySelector('.win-title > [role="img"]');
             expect(mark).not.toBeNull();
             expect(tab.classList.contains('active')).toBe(id === currentWindowId);
-            expect(getComputedStyle(mark).width).toBe('20px');
+            // jsdom cannot resolve the shared min()/custom-property width; the CSS contract below
+            // covers its formula. A fixed navigation slot must not override it in window titles.
+            expect(getComputedStyle(mark).width).not.toBe('20px');
             expect(getComputedStyle(mark).height).toBe('15px');
             expect(getComputedStyle(mark).flexShrink).toBe('0');
-            expect(getComputedStyle(mark).alignItems).toBe('center');
-            expect(getComputedStyle(mark).justifyContent).toBe('center');
+            expect(getComputedStyle(mark).display).toBe('inline-block');
             const svg = mark.querySelector('svg');
             expect(getComputedStyle(svg).width).toBe('100%');
             expect(getComputedStyle(svg).height).toBe('100%');
