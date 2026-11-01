@@ -54,7 +54,7 @@ import { useDocTabs } from './hooks/useDocTabs.js';
 import { usePreviews } from './hooks/usePreviews.js';
 import { useBrowser } from './hooks/useBrowser.js';
 import { browserEntryStatus } from './browserState.js';
-import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity} from './hooks/useNavigationIdentityRefresh.js';
+import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, navigationIdentitySignal} from './hooks/useNavigationIdentityRefresh.js';
 import { usePollingLoop } from './hooks/usePollingLoop.js';
 import { useServerConfig } from './hooks/useServerConfig.js';
 import { authHandled, authPromptAfterFailure } from './authGuard.js';
@@ -577,6 +577,9 @@ export default function App() {
   const topologyPollKeyRef = useRef<string | null>(null);
   const [topologyRefreshRevision, setTopologyRefreshRevision] = useState(0);
   const [navigationIdentityRevision, setNavigationIdentityRevision] = useState(0);
+  const [navigationIdentitySourceRevision, setNavigationIdentitySourceRevision] = useState(0);
+  const navigationIdentitySourceReadyRef = useRef(true);
+  const navigationCanonicalRef = useRef<{sessionId:string;window:HostWindow;signal:string}|null>(null);
   const windowGeometryRevisionRef = useRef(new Map<string, number>());
   const topologyRecoveryRef = useRef<Promise<void> | null>(null);
   const [booting, setBooting] = useState(true);
@@ -605,22 +608,15 @@ export default function App() {
   const [workspaceProtection, setWorkspaceProtection] = useState<WorkspaceProtection | null>(null);
   const [states, setStates] = useState<Record<string, PaneInboxState>>({}); // pane → {session,window,kind,…} from /api/states
   const [activityTick, setActivityTick] = useState(0);
-  const lastActivityRef = useRef(0);
-  // A burst of quick roster polls right after the user does something. Throttled on the leading edge so typing
-  // cannot restart the loop on every keystroke, while a submission always counts. Without this the answer to a
-  // "需要你" prompt only showed up on the next five-second poll — and, on a slow fetch, the one after that.
-  const noteActivity = useCallback((force = false) => {
-    const now = Date.now();
-    if (!force && now - lastActivityRef.current < 1_000) return;
-    lastActivityRef.current = now;
-    setActivityTick((tick) => tick + 1);
+  const terminalActivityOwnerRef = useRef<{paneId: string | null; allowed: boolean}>({paneId:null,allowed:false});
+  const noteActivity = useCallback((paneId: string) => {
+    const owner = terminalActivityOwnerRef.current;
+    if (owner.allowed && owner.paneId === paneId) setActivityTick(tick => tick + 1);
   }, []);
-  // Bumped whenever the user does something that is about to change pane state — sending a command, or
-  // submitting from the key bar. It drives a short burst of quick polls so the roster (the inbox card and
-  // the pane status) catches up in about a second, instead of waiting out the five-second cadence: a poll
-  // in flight when the state changes costs a whole extra period, which on a slow mobile fetch reads as
-  // "the status took ten seconds to appear".
+  // Only successful terminal submit/stop operations request bounded roster follow-ups.
   const [agentDiscovery, setAgentDiscovery] = useState<AgentDiscoverySnapshot | null>(null);
+  const navigationDiscoveryRef = useRef(agentDiscovery);
+  navigationDiscoveryRef.current = agentDiscovery;
   const [projectDiscoveryHealthy, setProjectDiscoveryHealthy] = useState(false);
   const [projectTopologyHealthy, setProjectTopologyHealthy] = useState(true);
   const [projectReadIssues, setProjectReadIssues] = useState<Record<'discovery' | 'topology', {owner: string; message: string} | null>>({discovery:null,topology:null});
@@ -882,6 +878,7 @@ export default function App() {
     projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     ++sessionSelectionRef.current;++windowSwitchRef.current;
+    navigationCanonicalRef.current = null;
     setNeedToken(true);
     setAuthPrompt((current) => authPromptAfterFailure(current, error));
   }, []);
@@ -924,6 +921,7 @@ export default function App() {
     currentPane: current?.paneId ?? null,
     terminalRef: termRef,
     onAuthFail,
+    onSubmitted: noteActivity,
   });
   // Shared catch prelude: bounce to the token prompt on an auth failure, and report whether it WAS one so
   // each handler keeps its own non-auth control flow (swallow / return / rethrow). See authGuard.js.
@@ -1112,6 +1110,7 @@ export default function App() {
     setDrawerOpen(false);
     setCurrent(null);
     setBooting(true);
+    navigationCanonicalRef.current = null;
     setNeedToken(true);
   }, [clearRecoveryOperation]);
 
@@ -1208,20 +1207,16 @@ export default function App() {
   const sendKey = useCallback((name: string) => {
     const paneId = current?.paneId;
     if (!paneId) return;
-    noteActivity(name === 'Enter'); // any key is activity; submitting always counts
     enqueueTerminalKeys(paneId, [name]);
-  }, [current?.paneId, enqueueTerminalKeys, noteActivity]);
+  }, [current?.paneId, enqueueTerminalKeys]);
 
   // Live command-mode typing (including one committed IME word) is terminal input, not a paste.
   // Keep it on the same queue as named keys so Left/Right cannot overtake adjacent text.
   const sendLiveText = useCallback((text: string) => {
     const paneId = current?.paneId;
     if (!paneId) return;
-    // Typed input counts as activity too: the software keyboard's return arrives here as text, not as a
-    // named key, and that is how an answer to a "需要你" prompt is usually submitted.
-    noteActivity(text.includes('\r') || text.includes('\n'));
     enqueueTerminalInput(paneId, text);
-  }, [current?.paneId, enqueueTerminalInput, noteActivity]);
+  }, [current?.paneId, enqueueTerminalInput]);
 
   // Open a session: load its windows (prefer remembered → active → first), then that window's
   // panes (prefer remembered → active → first). Writes the session name into the URL hash so
@@ -1355,6 +1350,9 @@ export default function App() {
   // name and reopen it against the new ids. Coalesce the 5s poll and mobile foreground bursts, and cancel
   // if the user navigates elsewhere while discovery is in flight.
   const recoverCurrentTopology = useCallback((error: unknown): void => {
+    navigationIdentitySourceReadyRef.current = false;
+    navigationCanonicalRef.current = null;
+    setNavigationIdentitySourceRevision(revision => revision + 1);
     if (handledAuth(error)) return;
     if (perspectiveRef.current==='project') {
       setProjectTopologyHealthy(false);
@@ -2652,7 +2650,14 @@ export default function App() {
   // AND that window's cached pane COUNT in the windows strip, so the long-press menu immediately offers
   // the right actions (分屏 for a lone pane vs 管理分屏 once split) instead of a stale count until the
   // next getWindows.
-  const refreshPanes = useCallback((windowId: string, panes: HostPane[]) => {
+  const refreshPanes = useCallback((windowId: string, panes: HostPane[], identityDiscovery?: AgentDiscoverySnapshot | null) => {
+    const selected = currentRef.current;
+    if (identityDiscovery !== undefined && selected?.window.id === windowId && panes.length && panes.every(pane => !pane.agentIdentityPending
+      && (pane.agent === null || (typeof pane.agent === 'string' && !!pane.agent)))) {
+      const window = {...selected.window,panes:panes.length,paneList:panes};
+      navigationCanonicalRef.current = {sessionId:selected.session.id,window,
+        signal:navigationIdentitySignal(window,identityDiscovery?.runs ?? [],identityDiscovery !== null)};
+    }
     setCurrent((c) => {
       if (!c) return c;
       if (!c.windows.some((w) => w.id === windowId)) return c;
@@ -3343,9 +3348,9 @@ export default function App() {
   }, []);
 
   // Record a just-sent command into this WINDOW's recent history (deduped + capped in storage).
-  const onCommandSent = useCallback((cmd: string) => {
+  const onCommandSent = useCallback((cmd: string, submitted = true) => {
     termRef.current?.wake?.(); // a dock send/fill landed → wake the poll loop (covers BottomDock too)
-    noteActivity(true); // and poll the roster quickly until the new state lands
+    if (submitted && current?.paneId) noteActivity(current.paneId);
     const paneId = current?.paneId;
     const name = current?.session?.name;
     const win = current?.window?.id; // stable window ID, not the auto-renamed window.name
@@ -3437,6 +3442,8 @@ export default function App() {
     && (projectAgent.selection ? projectChatAllowed
       : (currentPaneIdentityPending || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
         || composerRetainedForSurface || composerSurfaceTransitionPending));
+  terminalActivityOwnerRef.current = {paneId:current?.paneId ?? null,
+    allowed:!needToken && projectCarrierWritable && !chatLens};
   const conversationActivation = useAgentConversationActivation(
     chatLens && (!projectTerminal.selection||projectLiveReady) && currentAgentDescriptor?.capabilities.conversationActivation === true
       ? activationRun : null,
@@ -4059,12 +4066,7 @@ export default function App() {
   // Poll pane states for the inbox. Light cadence; paused while the tab is hidden. This is
   // separate from the terminal's own poll — it only feeds the inbox roster / unread count. Re-polls
   // immediately when `bound` changes (the deps) so a bind/unbind updates the filtered roster at once.
-  // While the pane in front of the user is mid-flight, poll it on a tighter cadence: a state the AGENT
-  // changes (a permission prompt appearing, a turn ending) has no user action to burst off, so the cadence
-  // is the only bound on how late it can show. Idle panes keep the light cadence.
-  const currentPaneKind = current?.paneId ? states[current.paneId]?.kind : null;
-  const paneInFlight = currentPaneKind === 'working' || currentPaneKind === 'compacting'
-    || currentPaneKind === 'permission';
+  // Only successful terminal submissions accelerate this roster; ordinary typing and native chat do not.
   usePollingLoop({
     fetch: () => {
       let projects: string[]=[];
@@ -4077,12 +4079,10 @@ export default function App() {
       const next = s || {};
       setStates(next);
     },
-    intervalMs: paneInFlight ? 2_000 : 5_000,
-    // An action just changed (or is about to change) this roster: poll now, then a few quick follow-ups,
-    // then fall back to the cadence. Bounded on purpose — this is not a busy loop.
+    intervalMs: 5_000,
     burstKey: activityTick,
-    burstIntervalMs: 800,
-    burstCount: 4,
+    burstDelaysMs: [2_000, 3_000],
+    burstEnabled: !chatLens,
     enabled: !needToken,
     deps: [bound, projectAgent.selection],
   });
@@ -4102,6 +4102,11 @@ export default function App() {
       const sessionId = current?.session?.id;
       if (!windowId || !sessionId) return null;
       const navigationEpoch=sessionSelectionRef.current;
+      let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
+      const readPanes = (): Promise<HostPane[]> => {
+        identityDiscovery = undefined;
+        return getPanes(windowId, {onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; }});
+      };
       const geometryRevision = windowGeometryRevisionRef.current.get(windowId) ?? 0;
       const windowGeometryRevisions = new Map(windowGeometryRevisionRef.current);
       const pending = paneRequestsRef.current.get(windowId);
@@ -4109,10 +4114,10 @@ export default function App() {
       if (prefetched) prefetchedPanesRef.current.delete(windowId);
       let panes:HostPane[];let windows:HostWindow[]|null;
       try {
-        panes = pending ? await pending : (prefetched || await getPanes(windowId));
+        panes = pending ? await pending : (prefetched || await readPanes());
         if(navigationEpoch!==sessionSelectionRef.current)return null;
         // Structural switches must get identity on this first tick, not five seconds later.
-        if(panes.some(pane=>pane.agentIdentityPending)) panes=await getPanes(windowId);
+        if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes();
         if(navigationEpoch!==sessionSelectionRef.current)return null;
         const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
         const firstPoll = topologyPollKeyRef.current !== pollKey;
@@ -4120,7 +4125,7 @@ export default function App() {
         windows = firstPoll ? null : current?.session.projectOwned ? await getWindows(sessionId)
           : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
       }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
-      return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch };
+      return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
     },
     apply: (fresh) => {
       if (!fresh || fresh.navigationEpoch!==sessionSelectionRef.current) return;
@@ -4134,10 +4139,11 @@ export default function App() {
           === (windowGeometryRevisionRef.current.get(window.id) ?? 0)
       )) ? fresh.windows : null;
       setProjectTopologyHealthy(true);
+      navigationIdentitySourceReadyRef.current = true;
       const selected = projectSelectionRef.current;
       const owner = selected?.roleId ? JSON.stringify([selected.projectId,selected.roleId,fresh.navigationEpoch]) : null;
       setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
-      refreshPanes(fresh.windowId, fresh.panes);
+      refreshPanes(fresh.windowId, fresh.panes, fresh.identityDiscovery);
       if (windows) refreshWindows(fresh.sessionId, windows);
       if (windows) setNavigationIdentityRevision(revision => revision + 1);
       // The open steppers are separate from the topology snapshot. Follow accepted external
@@ -4162,8 +4168,12 @@ export default function App() {
   });
 
   useNavigationIdentityRefresh({
-    windows: current?.windows.filter(window => window.id !== current.window.id) ?? [],
-    enabled: !needToken && !!current && !current.session.projectOwned && rootView === 'session',
+    windows: current?.windows ?? [],
+    excludedWindowId: current?.window.id,
+    confirmation: current && navigationIdentitySourceReadyRef.current && navigationCanonicalRef.current?.sessionId === current.session.id
+      && navigationCanonicalRef.current.window.id === current.window.id ? navigationCanonicalRef.current : undefined,
+    confirmationScope: JSON.stringify([needToken,navigationIdentitySourceRevision,current?.session.id,current?.session.name]),
+    enabled: !needToken && navigationIdentitySourceReadyRef.current && !!current && !current.session.projectOwned && rootView === 'session',
     scope: JSON.stringify([rootView, current?.session.id, current?.window.id, navigationRevision]),
     runs: agentDiscovery?.runs ?? [],
     runsLoaded: agentDiscovery !== null,
@@ -4186,9 +4196,6 @@ export default function App() {
     apply: applyDiscoverySnapshot,
     deps: [projectReadOwnerKey],
     intervalMs: 5_000,
-    burstKey: activityTick,
-    burstIntervalMs: 800,
-    burstCount: 4,
     enabled: !needToken,
   });
 
@@ -4518,6 +4525,10 @@ export default function App() {
         windowAgents={windowAgents}
         navigationRuns={agentDiscovery?.runs ?? []}
         navigationRunsLoaded={agentDiscovery !== null}
+        navigationConfirmationScope={JSON.stringify([needToken,navigationIdentitySourceRevision])}
+        navigationIdentityReady={!needToken && navigationIdentitySourceReadyRef.current}
+        currentIdentityConfirmation={current && navigationIdentitySourceReadyRef.current && navigationCanonicalRef.current?.sessionId === current.session.id
+          && navigationCanonicalRef.current.window.id === current.window.id ? navigationCanonicalRef.current : undefined}
       />
       {logoutConfirm && <DeviceLogoutDialog busy={logoutBusy} error={logoutError}
         onClose={() => { setLogoutConfirm(false); setLogoutError(''); }}

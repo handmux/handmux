@@ -23,7 +23,7 @@ import { relTime, VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
 import WorkspaceRecoveryCard from './WorkspaceRecoveryCard.jsx';
 import { getPanes, getSessions, getSessionTopology } from '../api.js';
-import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity} from '../hooks/useNavigationIdentityRefresh.js';
+import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, type NavigationIdentityConfirmation} from '../hooks/useNavigationIdentityRefresh.js';
 import { mergePaneAgents, navigationPaneAgent } from '../paneAgents.js';
 import { getLastPane } from '../storage.js';
 import type { TmuxPane, TmuxSession, TmuxWindow } from '../api.js';
@@ -191,6 +191,9 @@ interface DrawerProps {
   windowAgents?: Readonly<Record<string, string | null | undefined>>;
   navigationRuns?: readonly AgentRunRef[];
   navigationRunsLoaded?: boolean;
+  navigationConfirmationScope?: string;
+  navigationIdentityReady?: boolean;
+  currentIdentityConfirmation?: NavigationIdentityConfirmation | undefined;
 }
 
 /**
@@ -217,7 +220,7 @@ export default function Drawer({
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
-  navigationRuns = [], navigationRunsLoaded = false,
+  navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
   onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onAddProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
 }: DrawerProps) {
   const [boundProjectIds, setBoundProjectIds] = useState<string[]>(() => {
@@ -373,6 +376,7 @@ export default function Drawer({
   const [sessionsReady, setSessionsReady] = useState(false);
   const [topologyError, setTopologyError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const [identitySourceRevision, setIdentitySourceRevision] = useState(0);
   const topologyInFlightRef = useRef(new Map<string, Promise<TmuxWindow[]>>());
   const topologyCache = useRef<{
     ids: Record<string, string>; sessionsAt: number;
@@ -814,6 +818,7 @@ export default function Drawer({
       } catch (error) {
         if (alive) {
           for (const name of requested) structureRefreshSessionsRef.current.delete(name);
+          setIdentitySourceRevision(revision => revision + 1);
           setTopologyError(error instanceof Error ? error.message : String(error));
         }
       }
@@ -821,16 +826,27 @@ export default function Drawer({
     return () => { alive = false; };
   }, [rootView, open, boundKey, expandedKey, retry, windowOrderVersion]);
 
-  const visibleIdentityWindows = Object.entries(sessionWindows).flatMap(([name, windows]) =>
-    bound.includes(name) && expandedSessions.has(name) ? windows.filter(window => !(name === currentSessionName && window.id === currentWindowId && currentPanes.length))
-      .map(window => ({...window, paneList: windowPanes[window.id] ?? window.paneList ?? []})) : []);
+  const identityWindows = Object.entries(sessionWindows).flatMap(([name, windows]) =>
+    bound.includes(name) ? windows.map(window => ({...window,
+      paneList: name === currentSessionName && window.id === currentWindowId && currentPanes.length
+        ? [...currentPanes] : windowPanes[window.id] ?? window.paneList ?? []})) : []);
+  const visibleWindowIds = new Set(Object.entries(sessionWindows).flatMap(([name, windows]) =>
+    bound.includes(name) && expandedSessions.has(name) ? windows.map(window => window.id) : []));
+  const visibleIdentityWindows = identityWindows.filter(window => visibleWindowIds.has(window.id));
+  const windowSessions = Object.fromEntries(Object.entries(sessionWindows).flatMap(([name, windows]) =>
+    windows.map(window => [window.id, JSON.stringify([name,topologyCache.current.ids[name]])])));
   const visibleIdentityWindowsRef = useRef(visibleIdentityWindows);
   visibleIdentityWindowsRef.current = visibleIdentityWindows;
   useNavigationIdentityRefresh({
-    windows: visibleIdentityWindows,
+    windows: identityWindows,
+    targetWindowIds: [...visibleWindowIds],
+    windowSessions,
+    excludedWindowId: currentPanes.length ? currentWindowId : null,
+    confirmation: !topologyError ? currentIdentityConfirmation : undefined,
+    confirmationScope: JSON.stringify([navigationConfirmationScope,identitySourceRevision]),
     runs: navigationRuns,
     runsLoaded: navigationRunsLoaded,
-    enabled: open && rootView === 'session' && sessionsReady,
+    enabled: open && rootView === 'session' && sessionsReady && navigationIdentityReady,
     scope: JSON.stringify([open, rootView, boundKey, expandedKey, windowOrderVersion, currentSessionName, currentWindowId]),
     onStructureMismatch: expected => {
       if (!open || rootView !== 'session') return;

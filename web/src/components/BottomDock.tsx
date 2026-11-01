@@ -48,7 +48,7 @@ export interface BottomDockProps {
   windowId?: string | null;
   recent?: string[];
   favorites?: ShortcutItem[];
-  onSent?: (text: string) => void;
+  onSent?: (text: string, submitted?: boolean) => void;
   onToggleFav?: (item: ShortcutItem) => void;
   onRemoveRecent?: (text: string) => void;
   inset?: number;
@@ -817,7 +817,8 @@ function BottomDock({
     try {
       await sendText(pane, text, enter);
       if (!isAccessCurrent(accessOwner)) return;
-      onSent?.(text); // record the sent command (App pushes it into the session's recent list)
+      if (enter) onSent?.(text);
+      else onSent?.(text, false); // record the sent command (App pushes it into the session's recent list)
       setValue('');
       requestAnimationFrame(() => {
         if (!isAccessCurrent(accessOwner)) return;

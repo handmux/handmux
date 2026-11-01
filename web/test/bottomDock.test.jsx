@@ -347,7 +347,7 @@ describe('BottomDock', () => {
     fire(container.querySelector('.input-send'), 'pointerdown');
     await act(async () => { await vi.advanceTimersByTimeAsync(450); }); // hold past the threshold → 填入(fill 在计时器里触发)
     expect(sendText).toHaveBeenCalledWith('%1', 'cd /tmp', false); // typed, NOT entered
-    expect(onSent).toHaveBeenCalledWith('cd /tmp');
+    expect(onSent).toHaveBeenCalledWith('cd /tmp', false);
     expect(container.querySelector('.input-text').value).toBe(''); // box cleared after fill
     vi.useRealTimers();
   });

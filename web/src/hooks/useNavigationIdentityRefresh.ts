@@ -8,6 +8,13 @@ export const navigationStructure = (window: TmuxWindow): string => JSON.stringif
   window.id, window.name, window.panes, window.activePaneId, window.width, window.height,
   window.paneList?.map(pane => [pane.id, pane.command, pane.index, pane.active, pane.left, pane.top, pane.width, pane.height]),
 ]);
+// A discovery signature is only an invalidation token; it never supplies a pane identity.
+export const navigationIdentitySignal = (window: TmuxWindow, runs: readonly AgentRunRef[], loaded: boolean): string => JSON.stringify([
+  window.paneList?.map(pane => [pane.id, pane.command]),
+  loaded ? runs.filter(run => window.paneList?.some(pane => pane.id === run.paneId))
+    .map(run => [run.paneId, run.agentId, run.runId, run.sessionId]).sort() : null,
+]);
+export interface NavigationIdentityConfirmation { window: TmuxWindow; signal: string }
 const identity = (panes: readonly TmuxPane[]): string => JSON.stringify(panes.map(pane => [
   pane.id, Object.hasOwn(pane, 'agent'), pane.agent, pane.agentIdentityPending,
 ]));
@@ -53,6 +60,11 @@ interface Options {
   windows: readonly TmuxWindow[];
   enabled: boolean;
   scope: string;
+  confirmationScope?: string;
+  windowSessions?: Readonly<Record<string, string>>;
+  targetWindowIds?: readonly string[];
+  excludedWindowId?: string | null | undefined;
+  confirmation?: NavigationIdentityConfirmation | undefined;
   runs?: readonly AgentRunRef[];
   runsLoaded?: boolean;
   refreshKey?: unknown;
@@ -62,20 +74,35 @@ interface Options {
 }
 
 // Reuse the normal pane endpoint's identity in-flight coalescing. No second identity cache or UI state.
-export function useNavigationIdentityRefresh({windows, enabled, scope, runs = [], runsLoaded = false, refreshKey = null, repeat = true, onIdentity, onStructureMismatch}: Options): void {
+export function useNavigationIdentityRefresh({windows, enabled, scope, confirmationScope = scope, windowSessions = {}, targetWindowIds, excludedWindowId = null, confirmation, runs = [], runsLoaded = false, refreshKey = null, repeat = true, onIdentity, onStructureMismatch}: Options): void {
   // Bookkeeping only: a run change invalidates a prior /panes confirmation, never supplies identity.
-  const checked = useMemo(() => new Map<string, string>(), [scope]);
+  const checked = useMemo(() => new Map<string, string>(), [confirmationScope]);
   const signalFor = (window: TmuxWindow): string => JSON.stringify([
-    window.paneList?.map(pane => [pane.id, pane.command]),
-    runsLoaded ? runs.filter(run => window.paneList?.some(pane => pane.id === run.paneId))
-      .map(run => [run.paneId, run.agentId, run.runId, run.sessionId]).sort() : null,
+    windowSessions[window.id] ?? null, navigationIdentitySignal(window, runs, runsLoaded),
   ]);
+  // Only an accepted raw canonical read can acknowledge a run signal. Structural/inconclusive
+  // merges may allocate new arrays with inherited identity, and are not confirmation evidence.
+  useEffect(() => {
+    const window = confirmation?.window;
+    if (window && window.paneList?.length === window.panes
+      && confirmation.signal === navigationIdentitySignal(window, runs, runsLoaded)
+      && window.paneList.every(pane => !pane.agentIdentityPending
+        && (pane.agent === null || (typeof pane.agent === 'string' && !!pane.agent)))) {
+      checked.set(window.id, signalFor(window));
+    }
+  }, [checked, confirmation?.window.id, confirmation?.window.paneList, confirmation?.signal]);
+  useEffect(() => {
+    const invalidate = (): void => checked.clear();
+    window.addEventListener('offline', invalidate);
+    return () => window.removeEventListener('offline', invalidate);
+  }, [checked]);
   const signals = JSON.stringify(windows.map(window => [window.id, signalFor(window)]));
   const windowsRef = useRef(windows);
   windowsRef.current = windows;
+  const targetKey = targetWindowIds ? JSON.stringify([...targetWindowIds].sort()) : null;
   const structure = JSON.stringify(windows.map(navigationStructure));
   // A routine refresh must not restart a slow unchanged batch at its first two windows.
-  const owner = useMemo(() => ({}), [enabled, scope, structure, signals]);
+  const owner = useMemo(() => ({}), [enabled, scope, structure, signals, confirmationScope, excludedWindowId, targetKey]);
   const ownerRef = useRef<object | null>(owner);
   const onIdentityRef = useRef(onIdentity);
   const onStructureMismatchRef = useRef(onStructureMismatch);
@@ -114,12 +141,13 @@ export function useNavigationIdentityRefresh({windows, enabled, scope, runs = []
       for (const id of checked.keys()) if (!targetIds.has(id)) checked.delete(id);
       for (const window of windows) {
         if (!valid()) return;
+        if (window.id === excludedWindowId || (targetWindowIds && !targetWindowIds.includes(window.id))) continue;
         if (!window.paneList || window.paneList.length !== window.panes) {
           // A partial outline cannot enter the identity queue, but its structure owner must retry.
           onStructureMismatchRef.current?.(window);
         }
       }
-      const targets = windows.filter(window => window.paneList?.length && window.paneList.length === window.panes
+      const targets = windows.filter(window => window.id !== excludedWindowId && (!targetWindowIds || targetWindowIds.includes(window.id)) && window.paneList?.length && window.paneList.length === window.panes
         && (window.paneList.some(pane => pane.agentIdentityPending || !Object.hasOwn(pane, 'agent')
           || (pane.agent !== null && (typeof pane.agent !== 'string' || !pane.agent)))
           || checked.get(window.id) !== signalFor(window)))
@@ -148,7 +176,7 @@ export function useNavigationIdentityRefresh({windows, enabled, scope, runs = []
                 checked.set(expected.id, signalFor(expected));
               }
             }
-          } catch { /* Unknown/failed reads retry on the next existing refresh. */ }
+          } catch { if (valid()) checked.delete(expected.id); /* Obsolete reads cannot invalidate newer confirmations. */ }
         }
       };
       const promise = Promise.all([worker(), worker()]).then(() => {}).finally(() => {

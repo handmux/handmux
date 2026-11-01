@@ -10,6 +10,8 @@ export interface PollingLoopOptions<T> {
   burstKey?: unknown;
   burstIntervalMs?: number;
   burstCount?: number;
+  burstDelaysMs?: readonly number[];
+  burstEnabled?: boolean;
   repeat?: boolean;
 }
 
@@ -19,8 +21,8 @@ export interface PollingLoopOptions<T> {
 // still in flight when the effect re-runs (a dep changed) or unmounts must NOT apply its now-stale result
 // (e.g. a states poll for the OLD bound-session filter overwriting the new one). `fetch`/`apply` are held
 // in refs so an unstable inline closure doesn't restart the loop every render; the loop restarts (and
-// immediately re-polls) only when `enabled`, cadence, `burstKey`, or a value in `deps` changes. A non-null
-// burstKey adds a bounded number of quicker follow-ups, then the loop automatically returns to intervalMs.
+// immediately re-polls) only when `enabled`, cadence or a value in `deps` changes. A new operation key wakes the existing
+// loop and supplies bounded follow-up delays; restarts and repeated wake events never refill them.
 export function usePollingLoop<T>({
   fetch,
   apply,
@@ -31,6 +33,8 @@ export function usePollingLoop<T>({
   burstKey = null,
   burstIntervalMs = intervalMs,
   burstCount = 0,
+  burstDelaysMs,
+  burstEnabled = true,
   repeat = true,
 }: PollingLoopOptions<T>): void {
   const fetchRef = useRef(fetch);
@@ -39,6 +43,10 @@ export function usePollingLoop<T>({
   fetchRef.current = fetch;
   applyRef.current = apply;
   errorRef.current = onError;
+  // Consume an operation key once, independently of cadence/dependency or visibility restarts.
+  const burstRef = useRef({ key: burstKey, enabled: burstEnabled, delays: [] as number[], index: 0 });
+  const requestBurstRef = useRef<((wake?: boolean) => void) | null>(null);
+  const progressive = burstDelaysMs !== undefined;
   useEffect(() => {
     if (!enabled) return undefined;
     let cancelled = false;
@@ -47,7 +55,8 @@ export function usePollingLoop<T>({
     let repollAfterFlight = false;
     let requestEpoch = 0;
     let hiddenObserved = document.hidden;
-    let burstRemaining = burstKey == null ? 0 : burstCount;
+    let wakePending = false;
+    let legacyBurstRemaining = !progressive && burstKey != null ? burstCount : 0;
     const tick = async (myRequestEpoch: number): Promise<void> => {
       if (document.hidden) return;
       try {
@@ -60,9 +69,12 @@ export function usePollingLoop<T>({
       }
     };
     const nextDelay = (): number => {
-      const delay = burstRemaining > 0 ? burstIntervalMs : intervalMs;
-      if (burstRemaining > 0) burstRemaining -= 1;
-      return delay;
+      if (!progressive) {
+        if (legacyBurstRemaining > 0) { legacyBurstRemaining -= 1; return burstIntervalMs; }
+        return intervalMs;
+      }
+      const burst = burstRef.current;
+      return burst.index < burst.delays.length ? burst.delays[burst.index++]! : intervalMs;
     };
     const loop = async (): Promise<void> => {
       if (cancelled || document.hidden) return;
@@ -75,10 +87,20 @@ export function usePollingLoop<T>({
       if (myRequestEpoch !== requestEpoch) return;
       inFlight = false;
       if (cancelled || document.hidden) return;
-      if (!repeat) return;
+      if (!repeat) { wakePending = false; return; }
       const delay = repollAfterFlight ? 0 : nextDelay();
       repollAfterFlight = false;
-      timer = setTimeout(loop, delay);
+      timer = setTimeout(() => { wakePending = false; void loop(); }, delay);
+    };
+    requestBurstRef.current = (wake = true) => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (!wake) {
+        repollAfterFlight = false;
+        if (!inFlight && !document.hidden) timer = setTimeout(() => { wakePending = false; void loop(); }, intervalMs);
+        return;
+      }
+      void loop(); // In-flight operations coalesce into one follow-up, without parallel reads.
     };
     void loop();
     const abandonInFlight = (): void => {
@@ -93,9 +115,14 @@ export function usePollingLoop<T>({
       // A fetch suspended by the OS may never settle after a long app switch. Logically abandon it now;
       // the epoch guard above drops its result if it eventually returns, preserving authoritative order.
       abandonInFlight();
+      wakePending = false;
     };
     const resume = ({ abandon = false }: { abandon?: boolean } = {}): void => {
       if (cancelled || document.hidden) return;
+      if (progressive && wakePending) return;
+      wakePending = true;
+      // Merge only this synchronous wake batch; a later restore must abandon a frozen request.
+      if (progressive) queueMicrotask(() => { wakePending = false; });
       if (timer !== null) clearTimeout(timer);
       timer = null;
       if (inFlight) {
@@ -129,6 +156,7 @@ export function usePollingLoop<T>({
     window.addEventListener('online', onOnline);
     return () => {
       cancelled = true;
+      requestBurstRef.current = null;
       if (timer !== null) clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('pageshow', onPageShow);
@@ -136,5 +164,23 @@ export function usePollingLoop<T>({
       window.removeEventListener('online', onOnline);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch/apply via refs; restart only on these
-  }, [enabled, intervalMs, burstKey, burstIntervalMs, burstCount, repeat, ...deps]);
+  }, [enabled, intervalMs, progressive ? null : burstKey, burstIntervalMs, burstCount, repeat, progressive, ...deps]);
+  useEffect(() => {
+    if (!progressive) return;
+    const burst = burstRef.current;
+    if (burst.enabled !== burstEnabled) {
+      burst.enabled = burstEnabled;
+      if (!burstEnabled) {
+        burst.delays = [];
+        burst.index = 0;
+        requestBurstRef.current?.(false);
+      }
+    }
+    if (Object.is(burst.key, burstKey)) return;
+    burst.key = burstKey;
+    if (!burstEnabled || burstKey == null || burstKey === 0) return;
+    burst.delays = burstDelaysMs ? [...burstDelaysMs] : Array.from({length: burstCount}, () => burstIntervalMs);
+    burst.index = 0;
+    requestBurstRef.current?.();
+  }, [burstKey, burstCount, burstIntervalMs, burstDelaysMs, burstEnabled, progressive]);
 }

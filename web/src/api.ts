@@ -349,7 +349,7 @@ export const getWindowsForSessions = async (sessions: string[]): Promise<Record<
   )).map((row) => [row.session, parseWindows(row.windows)]));
 };
 const panesInFlight = new Map<string, Promise<TmuxPane[]>>();
-export interface PaneRequestOptions { fresh?: boolean; identity?: boolean }
+export interface PaneRequestOptions { fresh?: boolean; identity?: boolean; onReadStart?: () => void }
 export const getPanes = (window: string, options: PaneRequestOptions = {}): Promise<TmuxPane[]> => {
   // A read that follows a pane mutation must not reuse a poll that started
   // before the mutation completed. Drop only the map entry; the older request
@@ -361,6 +361,8 @@ export const getPanes = (window: string, options: PaneRequestOptions = {}): Prom
   }
   const existing = options.fresh ? undefined : panesInFlight.get(key);
   if (existing) return existing;
+  // Local provenance only: a consumer reusing an older in-flight read must not restamp its origin.
+  options.onReadStart?.();
   let request: Promise<TmuxPane[]>;
   request = req(`/api/panes?window=${encodeURIComponent(window)}${options.identity === false ? '&identity=0' : ''}`, { timeoutMs: 8_000 })
     .then(parsePanes)

@@ -3,7 +3,7 @@ export type TerminalInputData = string | Uint8Array | ArrayBuffer | ArrayLike<nu
 export interface TerminalInputQueueOptions {
   send(pane: string, hex: string): Promise<unknown>;
   sendKeys?(pane: string, keys: readonly string[]): Promise<unknown>;
-  onDelivered?(pane: string): void;
+  onDelivered?(pane: string, submitted?: boolean): void;
   onError?(error: unknown, pane: string): void;
   encoder?: Pick<TextEncoder, 'encode'>;
 }
@@ -19,6 +19,7 @@ interface QueuedBytes {
   kind: 'input';
   pane: string;
   hex: string;
+  submitted: boolean;
 }
 
 interface QueuedKeys {
@@ -62,6 +63,26 @@ export function createTerminalInputQueue({
   let scheduled = false;
   let running = false;
   let disposed = false;
+  const inputState = new Map<string, { escape: string; paste: boolean }>();
+  // Interpret only explicit controls outside terminal escape sequences/bracketed paste.
+  // Raw ESC may be a split sequence; actual Escape keys use the existing named-key path.
+  const submittedInput = (pane: string, bytes: Uint8Array): boolean => {
+    const state = inputState.get(pane) ?? {escape: '', paste: false};
+    inputState.set(pane, state);
+    let submitted = false;
+    for (const byte of bytes) {
+      if (state.escape) {
+        state.escape += String.fromCharCode(byte);
+        if (state.escape === '\x1b[' || state.escape === '\x1bO') continue;
+        if (state.escape.startsWith('\x1b[') && byte >= 0x20 && byte < 0x40) continue;
+        if (state.escape === '\x1b[200~') state.paste = true;
+        if (state.escape === '\x1b[201~') state.paste = false;
+        state.escape = '';
+      } else if (byte === 0x1b) state.escape = '\x1b';
+      else if (!state.paste && (byte === 0x0d || byte === 0x0a || byte === 0x03)) submitted = true;
+    }
+    return submitted;
+  };
 
   const pump = async (): Promise<void> => {
     if (running || disposed || batches.length === 0) return;
@@ -76,10 +97,14 @@ export function createTerminalInputQueue({
         } catch (error) {
           batches = batches.filter((item) => item.pane !== batch.pane);
           staged = staged.filter((item) => item.pane !== batch.pane);
+          inputState.delete(batch.pane);
           callSafely(onError, error, batch.pane);
           continue;
         }
-        callSafely(onDelivered, batch.pane);
+        const submitted = batch.kind === 'input' ? batch.submitted
+          : batch.keys.some(key => ['Enter', 'C-m', 'C-j', 'C-c', 'Escape', 'C-['].includes(key));
+        if (submitted) callSafely(onDelivered, batch.pane, true);
+        else callSafely(onDelivered, batch.pane);
       }
     } finally {
       running = false;
@@ -97,10 +122,11 @@ export function createTerminalInputQueue({
         if (last?.kind === 'input' && last.pane === item.pane
           && last.hex.length < MAX_BATCH_HEX_LENGTH) {
           const available = MAX_BATCH_HEX_LENGTH - last.hex.length;
+          if (hex.length <= available && item.submitted) last.submitted = true;
           last.hex += hex.slice(0, available);
           hex = hex.slice(available);
         } else {
-          batches.push({ kind: 'input', pane: item.pane, hex: hex.slice(0, MAX_BATCH_HEX_LENGTH) });
+          batches.push({ kind: 'input', pane: item.pane, hex: hex.slice(0, MAX_BATCH_HEX_LENGTH), submitted: item.submitted && hex.length <= MAX_BATCH_HEX_LENGTH });
           hex = hex.slice(MAX_BATCH_HEX_LENGTH);
         }
       }
@@ -111,7 +137,8 @@ export function createTerminalInputQueue({
   return {
     enqueue(pane, data) {
       if (disposed || !pane || !data) return;
-      staged.push({ kind: 'input', pane, hex: toHex(inputBytes(data, encoder)) });
+      const bytes = inputBytes(data, encoder);
+      staged.push({ kind: 'input', pane, hex: toHex(bytes), submitted: submittedInput(pane, bytes) });
       if (!scheduled) {
         scheduled = true;
         queueMicrotask(flush);
@@ -126,11 +153,13 @@ export function createTerminalInputQueue({
       void pump();
     },
     drop(pane) {
+      inputState.delete(pane);
       staged = staged.filter((item) => item.pane !== pane);
       batches = batches.filter((item) => item.pane !== pane);
     },
     dispose() {
       disposed = true;
+      inputState.clear();
       staged = [];
       batches = [];
     },

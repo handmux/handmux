@@ -18,6 +18,7 @@ export interface DesktopTerminalInputOptions {
   currentPane?: string | null;
   terminalRef: RefObject<DesktopTerminalHandle | null>;
   onAuthFail?: () => void;
+  onSubmitted?: (pane: string) => void;
   send?: TerminalInputQueueOptions['send'];
   sendKeys?: TerminalInputQueueOptions['sendKeys'];
 }
@@ -38,6 +39,7 @@ export function useTerminalInput({
   currentPane,
   terminalRef,
   onAuthFail,
+  onSubmitted,
   send = sendInput,
   sendKeys = sendKeyBatch,
 }: DesktopTerminalInputOptions): TerminalInputDispatch {
@@ -45,6 +47,8 @@ export function useTerminalInput({
   const queueRef = useRef<TerminalInputQueue | null>(null);
   const currentPaneRef = useRef(currentPane);
   const onAuthFailRef = useRef(onAuthFail);
+  const onSubmittedRef = useRef(onSubmitted);
+  onSubmittedRef.current = onSubmitted;
   currentPaneRef.current = currentPane;
   onAuthFailRef.current = onAuthFail;
 
@@ -54,8 +58,11 @@ export function useTerminalInput({
     const queue = createTerminalInputQueue({
       send: (pane, hex) => canInputRef.current?.(pane) === false ? Promise.reject(new Error('Agent is reconnecting')) : send(pane, hex),
       sendKeys: (pane, keys) => canInputRef.current?.(pane) === false ? Promise.reject(new Error('Agent is reconnecting')) : sendKeys(pane, keys),
-      onDelivered: (pane) => {
-        if (!disposed && pane === currentPaneRef.current) terminalRef.current?.wake?.();
+      onDelivered: (pane, submitted) => {
+        if (!disposed && pane === currentPaneRef.current) {
+          terminalRef.current?.wake?.();
+          if (submitted && canInputRef.current?.(pane) !== false) onSubmittedRef.current?.(pane);
+        }
       },
       onError: (error, pane) => {
         if (disposed) return;
