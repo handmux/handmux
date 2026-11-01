@@ -81,9 +81,12 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
             <FolderIcon />
             <div><strong>{t('project.noAvailable')}</strong><span>{t('project.noAvailableHint')}</span></div>
           </div>}
-          {error && <div className="bind-error" role="alert">{error}</div>}
+        </div>
+        <div className="bind-sheet-section bind-sheet-create-section">
+          <div className="settings-label">{t('bind.newHeading')}</div>
           <button type="button" disabled={busy} className="bind-session-row bind-session-create" onClick={() => setView('new')}><PlusIcon/><span>{t('project.new')}</span><ChevronRightIcon/></button>
         </div>
+        {error && <div className="bind-error" role="alert">{error}</div>}
       </div> : <div className="bind-sheet-body bind-sheet-page bind-sheet-page-new bind-sheet-form-body">
         <div className="opt"><label className="settings-label" htmlFor="project-name">{t('project.name')}</label>
           <input id="project-name" className="bind-input" value={name} maxLength={120} disabled={busy}
