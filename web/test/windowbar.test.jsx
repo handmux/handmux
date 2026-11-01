@@ -184,13 +184,13 @@ describe('WindowBar', () => {
       render({...base, windows:[{...windows[0],name},windows[1]],windowAgents:{'@1':null}});
       const trigger = container.querySelector('.wt-trigger');
       const computed = getComputedStyle(trigger);
-      expect(computed.maxWidth).toBe('160px');
+      expect(computed.maxWidth).toBe('200px');
       expect(computed.boxSizing).toBe('border-box');
       expect(computed.paddingLeft).toBe('6px');
       expect(computed.paddingRight).toBe('6px');
       expect(computed.gap).toBe('2px');
-      expect(['160px']).not.toContain(computed.width);
-      expect(['160px']).not.toContain(computed.minWidth);
+      expect(['200px']).not.toContain(computed.width);
+      expect(['200px']).not.toContain(computed.minWidth);
       const title = getComputedStyle(trigger.querySelector('.win-title'));
       expect(title.minWidth).toBe('0');
       expect(title.flexShrink).toBe('1');

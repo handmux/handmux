@@ -665,7 +665,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
    The menu below retains complete commands; wt-dd is the positioning anchor. */
 .wt-dd { position: relative; flex: none; display: flex; }
 /* The wrapper stretches the selected trigger to the same row height as plain tabs. */
-.wt-trigger { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; max-width: 160px; box-sizing: border-box; }
+.wt-trigger { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; max-width: 200px; box-sizing: border-box; }
 .win-title { display: inline-flex; align-items: center; gap: 4px; }
 /* Both labels yield space; the mark and caret keep their existing fixed slots. */
 .wt-trigger .win-title { flex: 0 1 auto; min-width: 0; gap: 2px; }
