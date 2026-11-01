@@ -84,7 +84,7 @@ interface WindowTabProps {
 function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: WindowTabProps) {
   const lp = useLongPress<HTMLButtonElement>(() => onManage(win), { onClick: () => onSelect(win) });
   return (
-    <button data-win={win.id} className={`win-tab ${active ? 'active' : ''}`} {...lp}
+    <button data-win={win.id} className={`win-tab ${active ? 'active' : ''}${win.panes > 1 ? ' win-multi' : ''}`} {...lp}
       onPointerDown={event => {
         // Selecting a tab must not hand the current terminal input's focus to a button.
         if (event.cancelable) event.preventDefault();
@@ -92,7 +92,7 @@ function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: Win
       }}>
       <span className="win-title">
         {icon ?? <NavigationMark agent={agent} />}
-        <span>{win.name || win.id}</span>
+        <span className={win.panes > 1 ? 'wt-name' : undefined}>{win.name || win.id}</span>
       </span>
       {win.panes > 1 && <span className="win-panes">{win.panes}</span>}
     </button>

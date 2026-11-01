@@ -664,11 +664,13 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* Active window with >1 pane: compact name + separator + original pane ordinal/command + caret.
    The menu below retains complete commands; wt-dd is the positioning anchor. */
 .wt-dd { position: relative; flex: none; display: flex; }
+/* Multi-pane tabs keep the same title metrics before and after selection. */
+.win-multi, .wt-trigger { padding: 4px 6px; box-sizing: border-box; }
 /* The wrapper stretches the selected trigger to the same row height as plain tabs. */
-.wt-trigger { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; max-width: 200px; box-sizing: border-box; }
+.wt-trigger { display: inline-flex; align-items: center; gap: 2px; max-width: 200px; }
 .win-title { display: inline-flex; align-items: center; gap: 4px; }
 /* Both labels yield space; the mark and caret never shrink. */
-.wt-trigger .win-title { flex: 0 1 auto; min-width: 0; gap: 4px; }
+.win-multi .win-title, .wt-trigger .win-title { flex: 0 1 auto; min-width: 0; }
 .wt-sep { flex: none; color: #cfe0ff; opacity: .4; font-weight: 400; }
 .wt-name { max-width: 9ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wt-pane { flex: 0 1 auto; min-width: 4ch; max-width: 11ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; }
