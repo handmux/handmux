@@ -266,6 +266,7 @@ interface WorkspaceTarget {
 }
 
 interface OpenSessionOptions {
+  selection?: 'first';
   isCancelled?: () => boolean;
   privateTarget?: boolean;
   freshTopology?: { sessionId: string; navigationEpoch: number; rows: Awaited<ReturnType<typeof getSessionTopology>> };
@@ -469,6 +470,7 @@ export default function App() {
   const [navigationError,setNavigationError]=useState<string|null>(null);
   const roleOpeningErrorEpochRef=useRef<number|null>(null);
   const navigationRetryRef=useRef<(()=>void)|null>(null);
+  const bindingRetryOwnerRef=useRef<{name:string;retry:()=>void;isOwner:()=>boolean}|null>(null);
   const openDrawer = (): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setDrawerOpen(true);
@@ -595,7 +597,7 @@ export default function App() {
   const beginNavigation=useCallback((view?:RootView,reset=false,preserveSurface=false):number=>{
     if(drawerCloseTimerRef.current!==null){clearTimeout(drawerCloseTimerRef.current);drawerCloseTimerRef.current=null;}
     const epoch=++sessionSelectionRef.current;++windowSwitchRef.current;++projectTargetRequestRef.current;
-    pendingDrawerSelectionRef.current=null;pendingBoundProjectRef.current=null;
+    pendingDrawerSelectionRef.current=null;pendingBoundProjectRef.current=null;bindingRetryOwnerRef.current=null;
     if(!preserveSurface)setNavigationRevision(epoch);
     pendingWindowPaneRef.current=null;setNavigationError(null);roleOpeningErrorEpochRef.current=null;setBooting(false);
     if(view)activatePerspective(view,reset);
@@ -1224,7 +1226,7 @@ export default function App() {
   const prepareSession = useCallback(async (
     session: HostSession,
     target: WorkspaceTarget | null = null,
-    { isCancelled = () => false, privateTarget = false, freshTopology }: OpenSessionOptions = {},
+    { isCancelled = () => false, privateTarget = false, freshTopology, selection }: OpenSessionOptions = {},
   ): Promise<{workspace:CurrentWorkspace;switchEpoch:number} | null> => {
     if (isCancelled() || (!privateTarget && session.projectOwned)) return null;
     const switchEpoch = ++windowSwitchRef.current;
@@ -1248,7 +1250,7 @@ export default function App() {
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
     if (!windows.length || (privateTarget && !windows.some(w => w.id === target?.window))) return null;
     const selectedWindow = (target?.window && windows.find((w) => w.id === target.window))
-      || windows.find((w) => w.id === pickId(windows, getLastWindow(session.id)))
+      || (selection === 'first' ? windows[0] : windows.find((w) => w.id === pickId(windows, getLastWindow(session.id))))
       || windows[0];
     if (!selectedWindow) return null;
     const hintedPanes = target?.window === selectedWindow.id && target.paneSnapshot?.length
@@ -1267,7 +1269,7 @@ export default function App() {
     if (!panes.length || (privateTarget && !panes.some(p => p.id === target?.pane))) return null;
     const paneId = (target?.pane && panes.some((p) => p.id === target.pane))
       ? target.pane
-      : pickId(panes, getLastPane(selectedWindow.id));
+      : selection === 'first' ? panes[0]!.id : pickId(panes, getLastPane(selectedWindow.id));
     const hydratedWindow = { ...selectedWindow, panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) };
     const hydratedWindows = windows.map((window) => window.id === hydratedWindow.id ? hydratedWindow : window);
     return {workspace:{ session: {...session,...(privateTarget?{projectOwned:true}:{})}, windows: hydratedWindows,
@@ -1573,6 +1575,11 @@ export default function App() {
     const window = hostWindow(sourceWindow);
     const currentSession = currentRef.current;
     if (!currentSession) return null;
+    const bindingOwner=bindingRetryOwnerRef.current;
+    if(bindingOwner?.isOwner()){
+      setSessionLoading(false);
+      if(navigationRetryRef.current===bindingOwner.retry){navigationRetryRef.current=null;setNavigationError(null);}
+    }
     ++projectTargetRequestRef.current;
     const switchEpoch = ++windowSwitchRef.current;
     const rememberedPaneId = getLastPane(window.id);
@@ -1908,25 +1915,43 @@ export default function App() {
   }, [handledAuth,beginNavigation]);
 
   // Explicit targets may name unbound sessions. Resolve the live target without changing device bindings.
-  const selectSession = useCallback(async (name: string, windowId?: string, paneSnapshot?: HostPane[], paneId?:string): Promise<boolean> => {
+  const selectSession = useCallback(async (name: string, windowId?: string, paneSnapshot?: HostPane[], paneId?:string, selection?: 'first'): Promise<boolean> => {
+    if(selection === 'first' && !getBoundSessions().includes(name))return false;
     const epoch=beginNavigation();
-    navigationRetryRef.current=()=>{void selectSession(name,windowId,paneSnapshot,paneId);};
+    let windowEpoch=windowSwitchRef.current;
+    const binding = selection === 'first' ? {name,epoch} : null;
+    if(binding)pendingDrawerSelectionRef.current=binding;
+    const cancelled=()=>epoch!==sessionSelectionRef.current || windowEpoch!==windowSwitchRef.current
+      || (binding!==null && (pendingDrawerSelectionRef.current!==binding || !getBoundSessions().includes(name)));
+    const retry=()=>{
+      if(selection === 'first' && !getBoundSessions().includes(name)){
+        if(navigationRetryRef.current===retry && epoch===sessionSelectionRef.current && windowEpoch===windowSwitchRef.current){navigationRetryRef.current=null;setNavigationError(null);}
+        return;
+      }
+      void selectSession(name,windowId,paneSnapshot,paneId,selection);
+    };
+    navigationRetryRef.current=retry;
+    bindingRetryOwnerRef.current=binding ? {name,retry,isOwner:()=>epoch===sessionSelectionRef.current && windowEpoch===windowSwitchRef.current} : null;
     setSessionLoading(true);
     try {
       const session=(await getSessions()).find(row=>row.name===name);
-      if(epoch!==sessionSelectionRef.current)return false;
+      if(cancelled())return false;
       if(session?.projectOwned)return false;
       if(!session)throw new Error(t('app.sessionGone',{name}));
       activatePerspective('session');
-      const opened=await openSession(session,{window:windowId??null,pane:paneId??null,...(paneSnapshot?{paneSnapshot}:{})},{isCancelled:()=>epoch!==sessionSelectionRef.current});
-      if(epoch!==sessionSelectionRef.current)return false;
+      const opening=openSession(session,{window:windowId??null,pane:paneId??null,...(paneSnapshot?{paneSnapshot}:{})},{isCancelled:cancelled,...(selection?{selection}:{})});
+      // prepareSession synchronously claims its own switch revision before its first await.
+      windowEpoch=windowSwitchRef.current;
+      const opened=await opening;
+      if(cancelled())return false;
       if(!opened)throw new Error(t('app.sessionGone',{name}));
       setDrawerOpen(false);return true;
     }catch(error){
-      if(epoch===sessionSelectionRef.current){handledAuth(error);roleOpeningErrorEpochRef.current=null;setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
+      if(!cancelled()){handledAuth(error);roleOpeningErrorEpochRef.current=null;setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
       return false;
     }finally{
-      if(epoch===sessionSelectionRef.current)setSessionLoading(false);
+      if(binding && pendingDrawerSelectionRef.current===binding)pendingDrawerSelectionRef.current=null;
+      if(epoch===sessionSelectionRef.current && (!binding || windowEpoch===windowSwitchRef.current))setSessionLoading(false);
       resumeProjectOpening(epoch);
     }
   }, [beginNavigation,activatePerspective,openSession,handledAuth,resumeProjectOpening]);
@@ -2596,14 +2621,15 @@ export default function App() {
     setInboxReadTs(m); setReadTs(m);
   }, [states, seen, readTs, markCanonicalTerminalRead]);
 
-  // Existing sessions are pinned to the drawer without changing the active workspace.
-  const bindExistingSession = useCallback((name: string) => {
+  // Existing sessions bind and open their first window/pane through the normal navigation owner.
+  const bindExistingSession = useCallback(async (name: string): Promise<void> => {
     setBound(addBoundSession(name));
     reportBound();
     setDrawerBoundRevealRevision((revision) => revision + 1);
     setBindOpen(false);
     setBindToast({ text: t('bind.bound', { name }) });
-  }, [reportBound]);
+    await selectSession(name,undefined,undefined,undefined,'first');
+  }, [reportBound,selectSession]);
 
   // A newly created session is live and opens immediately.
   const bindSession = useCallback((name: string) => {
@@ -2624,9 +2650,20 @@ export default function App() {
   const unbindSession = useCallback((name: string) => {
     setBound(removeBoundSession(name));
     reportBound();
+    const retryOwner=bindingRetryOwnerRef.current;
+    const supersededBinding=retryOwner?.name===name && !retryOwner.isOwner();
+    if(retryOwner?.name===name){
+      bindingRetryOwnerRef.current=null;
+      if(retryOwner.isOwner() && navigationRetryRef.current===retryOwner.retry){
+        navigationRetryRef.current=null;setNavigationError(null);
+      }
+    }
     if(pendingDrawerSelectionRef.current?.name===name){
-      pendingDrawerSelectionRef.current=null;++sessionSelectionRef.current;++windowSwitchRef.current;
-      pendingWindowPaneRef.current=null;setSessionLoading(false);
+      pendingDrawerSelectionRef.current=null;
+      if(!supersededBinding){
+        ++sessionSelectionRef.current;++windowSwitchRef.current;pendingWindowPaneRef.current=null;
+        setSessionLoading(false);
+      }
     }
     // If the open session was the one removed, fall back to the empty state.
     setCurrent((c) => (c && c.session.name === name ? null : c));
@@ -2635,6 +2672,11 @@ export default function App() {
   const selectPane = useCallback((paneId: string) => {
     // Selecting a pane is also a navigation decision. Cancel an older in-flight Window switch so its
     // response cannot overwrite this user's explicit pane choice.
+    const bindingOwner=bindingRetryOwnerRef.current;
+    if(bindingOwner?.isOwner()){
+      setSessionLoading(false);
+      if(navigationRetryRef.current===bindingOwner.retry){navigationRetryRef.current=null;setNavigationError(null);}
+    }
     ++windowSwitchRef.current;++projectTargetRequestRef.current;
     pendingWindowPaneRef.current = null;
     if (currentRef.current?.paneId !== paneId) setControlsRevision((revision) => revision + 1);

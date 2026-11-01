@@ -23,7 +23,7 @@ export interface BindSessionProps {
   onClose: () => void;
   // Create flow callback (kept as the original public callback contract).
   onBound: (name: string) => void | Promise<void>;
-  // Selecting an existing host session only pins it in the drawer.
+  // Binding an existing host session also opens its first window and pane.
   onExistingBound?: (name: string) => void | Promise<void>;
   bound: readonly string[];
   onAuthFail?: () => void;

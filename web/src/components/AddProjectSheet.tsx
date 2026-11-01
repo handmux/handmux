@@ -77,7 +77,10 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
                 setError(cause instanceof Error ? cause.message : String(cause)); busyRef.current = false; setBusy(false);
               }
             }}><FolderIcon/><span>{project.name}{available.some(other => other.id !== project.id && other.name === project.name) ? ` · ${project.rootPath}` : ''}</span><ChevronRightIcon/></button>
-          </li>)}</ul> : <div className="bind-session-empty">{t('project.noAvailable')}</div>}
+          </li>)}</ul> : <div className="bind-session-empty" role="status">
+            <FolderIcon />
+            <div><strong>{t('project.noAvailable')}</strong><span>{t('project.noAvailableHint')}</span></div>
+          </div>}
           {error && <div className="bind-error" role="alert">{error}</div>}
           <button type="button" disabled={busy} className="bind-session-row bind-session-create" onClick={() => setView('new')}><PlusIcon/><span>{t('project.new')}</span><ChevronRightIcon/></button>
         </div>
