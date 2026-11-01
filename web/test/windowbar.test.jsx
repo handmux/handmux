@@ -78,8 +78,8 @@ describe('WindowBar', () => {
       }
       render({...base});
       const caret = container.querySelector('.wt-caret svg');
-      expect(getComputedStyle(caret).width).toBe('14px');
-      expect(getComputedStyle(caret).height).toBe('14px');
+      expect(getComputedStyle(caret).width).toBe('12px');
+      expect(getComputedStyle(caret).height).toBe('12px');
     } finally { stylesheet.remove(); }
   });
 
@@ -155,13 +155,88 @@ describe('WindowBar', () => {
     expect(onSelectWindow).toHaveBeenCalledWith(windows[1]);
   });
 
-  it('the active multi-pane window expands inline, showing its name and the current pane (no native select)', () => {
+  it('retains the window name, separator and current pane command inline', () => {
     render({ ...base });
     const tab = container.querySelector('[data-win="@1"]');
     expect(container.querySelector('select')).toBeNull(); // the old native <select> is gone
     expect(tab.querySelector('.wt-name').textContent).toContain('main');
-    expect(tab.querySelector('.wt-pane').textContent).toContain('zsh'); // current pane shown inline
+    expect(tab.querySelector('.wt-pane').textContent).toBe('① zsh');
+    expect(tab.querySelector('.wt-sep').textContent).toBe('│');
+    expect(tab.textContent).not.toContain('1/2');
     expect(container.querySelector('.wt-menu')).toBeNull(); // menu closed until tapped
+  });
+
+  it('updates the original command and ordinal and retains pane-ID and missing-pane fallbacks', () => {
+    const manyPanes = Array.from({length:12}, (_, i) => ({id:`%${i + 1}`,command:i === 11 ? '' : `command-${i + 1}`}));
+    const props = {...base, windows:[{...windows[0],panes:99}],panes:manyPanes};
+    for (const [currentPaneId, label] of [['%1','① command-1'],['%2','② command-2'],['%12','12 %12'],['%missing','① command-1']]) {
+      render({...props,currentPaneId});
+      expect(container.querySelector('.wt-pane').textContent).toBe(label);
+    }
+  });
+
+  it('caps only the multi-pane trigger including padding and allows both name and command to ellipsize', () => {
+    const stylesheet = document.createElement('style');
+    stylesheet.textContent = styles;
+    document.head.appendChild(stylesheet);
+    try {
+      const name = '很长的窗口名称 long window '.repeat(8);
+      render({...base, windows:[{...windows[0],name},windows[1]],windowAgents:{'@1':null}});
+      const trigger = container.querySelector('.wt-trigger');
+      const computed = getComputedStyle(trigger);
+      expect(computed.maxWidth).toBe('160px');
+      expect(computed.boxSizing).toBe('border-box');
+      expect(computed.paddingLeft).toBe('6px');
+      expect(computed.paddingRight).toBe('6px');
+      expect(computed.gap).toBe('2px');
+      expect(['160px']).not.toContain(computed.width);
+      expect(['160px']).not.toContain(computed.minWidth);
+      const title = getComputedStyle(trigger.querySelector('.win-title'));
+      expect(title.minWidth).toBe('0');
+      expect(title.flexShrink).toBe('1');
+      expect(title.gap).toBe('2px');
+      const label = trigger.querySelector('.wt-name');
+      expect(label.textContent).toBe(name);
+      expect(getComputedStyle(label).minWidth).toBe('0');
+      for (const content of [label,trigger.querySelector('.wt-pane')]) {
+        expect(getComputedStyle(content).overflow).toBe('hidden');
+        expect(getComputedStyle(content).textOverflow).toBe('ellipsis');
+        expect(getComputedStyle(content).whiteSpace).toBe('nowrap');
+      }
+      expect(getComputedStyle(trigger.querySelector('.wt-pane')).flexShrink).toBe('1');
+      expect(getComputedStyle(trigger.querySelector('.wt-pane')).minWidth).toBe('4ch');
+      for (const selector of ['.terminal-mark','.wt-caret']) {
+        expect(getComputedStyle(trigger.querySelector(selector)).flexShrink).toBe('0');
+      }
+      const plain = container.querySelector('[data-win="@2"]');
+      expect(getComputedStyle(plain).paddingLeft).toBe('10px');
+      expect(getComputedStyle(plain.querySelector('.win-title')).gap).toBe('4px');
+    } finally { stylesheet.remove(); }
+  });
+
+  it.each([false,true])('keeps complete commands in the existing pane picker (geometry=%s)', geometry => {
+    const command = 'very-long-complete-command --with-all-arguments';
+    render({...base,panes:panes.map((pane,i) => ({...pane,command,...(geometry ? {left:i*40,top:0,width:40,height:24} : {})}))});
+    expect(container.querySelector('.wt-trigger').textContent).toContain(command);
+    fire(container.querySelector('.wt-trigger'),'click');
+    const labels = document.querySelectorAll(geometry ? '.pmc-cmd-label' : '.dd-pane-cmd');
+    expect(labels).toHaveLength(2);
+    for (const label of labels) expect(label.textContent).toBe(command);
+  });
+
+  it('long-pressing the active multi-pane trigger manages its window without opening the picker', () => {
+    vi.useFakeTimers();
+    const onManageWindow = vi.fn();
+    const onSelectPane = vi.fn();
+    render({...base,onManageWindow,onSelectPane});
+    const trigger = container.querySelector('.wt-trigger');
+    fire(trigger,'pointerdown');
+    act(() => vi.advanceTimersByTime(500));
+    fire(trigger,'pointerup');
+    fire(trigger,'click');
+    expect(onManageWindow).toHaveBeenCalledWith(windows[0]);
+    expect(onSelectPane).not.toHaveBeenCalled();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('tapping the expanded tab opens a pane menu with the current pane pre-selected', () => {

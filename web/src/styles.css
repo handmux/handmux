@@ -661,25 +661,19 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .win-new { border: 1px dashed #555; color: #8aa; font-weight: 700; background: transparent; }
 .win-panes { margin-left: 5px; font-size: 11px; color: #889; }
 .win-tab.active .win-panes { color: #d6e4ff; }
-/* Active window with >1 pane: the tab expands inline into "name │ ① cmd ▾". The trigger reuses the
-   .win-tab look; the menu (below) reuses Dropdown's .dd-menu. wt-dd is the positioning anchor. */
+/* Active window with >1 pane: compact name + separator + original pane ordinal/command + caret.
+   The menu below retains complete commands; wt-dd is the positioning anchor. */
 .wt-dd { position: relative; flex: none; display: flex; }
-/* Match the plain .win-tab metrics so active/inactive tabs read the same. .windowbar-scroll stretches
-   this wrapper to the row height; making it a second flex context stretches the selected trigger too,
-   instead of leaving the blue button slightly shorter than the direct-child, inactive tabs. */
-.wt-trigger { display: inline-flex; align-items: center; gap: 4px; }
-/* Both tab variants render the logo + first label through this exact wrapper. Keeping that spacing
-   in one place avoids flex-gap vs icon-margin differences between the expanded and plain tabs. */
+/* The wrapper stretches the selected trigger to the same row height as plain tabs. */
+.wt-trigger { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; max-width: 160px; box-sizing: border-box; }
 .win-title { display: inline-flex; align-items: center; gap: 4px; }
-/* Tight separator: negative margin pulls the name/pane in so "main│① zsh" reads compact. */
-.wt-sep { margin: 0 -1px; color: #cfe0ff; opacity: .4; font-weight: 400; }
-/* Keep the expanded pane tab compact: cap the name/command widths so a long command can't blow the
-   tab wide — the full command still shows in the pane menu. */
-.wt-name, .wt-pane { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wt-name { max-width: 9ch; }
-.wt-pane { font-weight: 600; max-width: 11ch; }
-.wt-caret { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; color: #d6e4ff; transition: transform .15s ease; }
-.wt-caret svg { width: 14px; height: 14px; }
+/* Both labels yield space; the mark and caret keep their existing fixed slots. */
+.wt-trigger .win-title { flex: 0 1 auto; min-width: 0; gap: 2px; }
+.wt-sep { flex: none; color: #cfe0ff; opacity: .4; font-weight: 400; }
+.wt-name { max-width: 9ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-pane { flex: 0 1 auto; min-width: 4ch; max-width: 11ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; }
+.wt-caret { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; color: #d6e4ff; transition: transform .15s ease; }
+.wt-caret svg { width: 12px; height: 12px; }
 .wt-caret.open { transform: rotate(180deg); }
 /* Pane menu: position:fixed (anchored by JS from the tab's rect) so the scroll strip's overflow
    can't clip it. Size to its content, not the narrow tab. */
