@@ -1649,4 +1649,6 @@ export default {
   'project.terminal.unavailable': '暂时无法确认终端状态，请重试读取。',
   'project.item.add': '添加',
   'project.terminal.commandUnconfirmed': '启动命令结果未确认，请在终端检查。',
+  'project.root.switchedProject': '已切换到项目视角',
+  'project.root.switchedSession': '已切换到终端视角',
 } as Record<string, string>;

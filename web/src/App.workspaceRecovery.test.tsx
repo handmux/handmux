@@ -1898,6 +1898,143 @@ describe('App window switching', () => {
   });
 });
 
+describe('App explicit perspective feedback', () => {
+  const originalAnimate = Object.getOwnPropertyDescriptor(Element.prototype,'animate');
+  const animations: Array<{target:Element;cancel:ReturnType<typeof vi.fn>}> = [];
+  const animate = vi.fn(function(this:Element,_frames:unknown,_options:unknown) {
+    const animation={target:this,cancel:vi.fn()};animations.push(animation);return animation;
+  });
+  beforeEach(() => {
+    animations.length=0;animate.mockClear();
+    Object.defineProperty(Element.prototype,'animate',{configurable:true,value:animate});
+  });
+  afterEach(() => {
+    if(originalAnimate)Object.defineProperty(Element.prototype,'animate',originalAnimate);
+    else Reflect.deleteProperty(Element.prototype,'animate');
+  });
+  const modeButtons = (container:HTMLElement) => container.querySelectorAll<HTMLButtonElement>('.project-root-switch button');
+  const open = async () => {
+    const view=await renderApp();fireEvent.click(requiredElement(view.container,'.hamburger'));await flush();return view;
+  };
+
+  it('confirms real mode changes once using one existing toast and opacity-only entrances',async()=>{
+    const {container,unmount}=await open();const buttons=modeButtons(container);
+    expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+    fireEvent.click(buttons[0]!);await flush();
+    const toast=requiredElement(container,'.exit-toast.bind-toast');
+    expect(toast.textContent).toBe('已切换到项目视角');expect(toast.getAttribute('role')).toBe('status');
+    expect(toast.getAttribute('aria-live')).toBe('polite');
+    expect(animations.some(row=>row.target.matches('.drawer-scroll-content'))).toBe(true);
+    expect(animations.some(row=>row.target.matches('.topbar'))).toBe(true);
+    expect(animations.some(row=>row.target.matches('.chat-view'))).toBe(true);
+    expect(animations.every(row=>!row.target.matches('.app,.bind-toast,.drawer,.settings-card'))).toBe(true);
+    for(const [frames,options] of animate.mock.calls){expect(frames).toEqual([{opacity:0},{opacity:1}]);expect(options).toEqual({duration:180,easing:'ease-out'});}
+    const first=[...animations];const count=animate.mock.calls.length;
+    await flush(1300);fireEvent.click(buttons[0]!);await flush();
+    expect(animate).toHaveBeenCalledTimes(count);expect(first.every(row=>!row.cancel.mock.calls.length)).toBe(true);
+    await flush(1300);expect(container.querySelector('.bind-toast')).toBeNull();
+    fireEvent.click(buttons[1]!);await flush();
+    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到终端视角');
+    expect(first.every(row=>row.cancel.mock.calls.length===1)).toBe(true);
+    expect(requiredElement(container,'#session-drawer').classList.contains('open')).toBe(true);
+    const latest=animations.slice(first.length);unmount();expect(latest.every(row=>row.cancel.mock.calls.length===1)).toBe(true);
+  });
+
+  it('keeps the mounted Terminal and Dock for an active-mode tap without feedback',async()=>{
+    localStorage.setItem('tw_bound',JSON.stringify(['current']));api.getSessions.mockResolvedValue([{id:'$7',name:'current'}]);
+    api.getWindows.mockResolvedValue([{id:'@7',name:'main',active:true,panes:1}]);
+    api.getPanes.mockResolvedValue([{id:'%7',command:'sh',active:true,agent:null}]);
+    const {container}=await open();const terminal=screen.getByTestId('terminal-pane'),dock=screen.getByTestId('dock-input');
+    fireEvent.click(modeButtons(container)[1]!);await flush();
+    expect(screen.getByTestId('terminal-pane')).toBe(terminal);expect(screen.getByTestId('dock-input')).toBe(dock);
+    expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+  });
+
+  it('notifies before slow restoration and keeps the latest switch when older work finishes',async()=>{
+    const metadata=deferred();localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['slow']));
+    projectRoleApi.getProject.mockReturnValue(metadata.promise);
+    const {container}=await open();const buttons=modeButtons(container);
+    fireEvent.click(buttons[0]!);await flush();
+    expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
+    const toast=requiredElement(container,'.bind-toast');expect(toast.textContent).toBe('已切换到项目视角');
+    fireEvent.click(buttons[1]!);await flush();
+    expect(requiredElement(container,'.bind-toast')).toBe(toast);expect(toast.textContent).toBe('已切换到终端视角');
+    const count=animate.mock.calls.length;
+    await act(async()=>{metadata.resolve({id:'slow',name:'Slow'});});await flush();
+    expect(toast.textContent).toBe('已切换到终端视角');expect(animate).toHaveBeenCalledTimes(count);
+    await flush(2600);expect(container.querySelector('.bind-toast')).toBeNull();
+  });
+
+  it('confirms the changed perspective independently from restoration failure',async()=>{
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['broken']));
+    projectRoleApi.getProject.mockRejectedValue(new Error('restore unavailable'));
+    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
+    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');
+    expect(container.querySelector('.app > .workspace-load-error')?.textContent).toContain('restore unavailable');
+    await flush(2600);const count=animate.mock.calls.length;
+    fireEvent.click(requiredElement(container,'.app > .workspace-load-error button'));await flush();
+    expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).toHaveBeenCalledTimes(count);
+  });
+
+  it.each(['reduced','unsupported','unavailable'] as const)('keeps confirmation when motion is %s',async motion=>{
+    if(motion==='reduced')vi.stubGlobal('matchMedia',vi.fn(()=>({matches:true,addEventListener:vi.fn(),removeEventListener:vi.fn(),addListener:vi.fn(),removeListener:vi.fn()})));
+    else if(motion==='unsupported')Reflect.deleteProperty(Element.prototype,'animate');
+    else animate.mockImplementationOnce(()=>{throw new DOMException('Unavailable','NotSupportedError');});
+    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
+    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');if(motion==='unavailable')expect(animate).toHaveBeenCalled();else expect(animate).not.toHaveBeenCalled();
+  });
+
+  it.each(['startup','hash'] as const)('does not notify on programmatic %s restoration',async source=>{
+    localStorage.setItem('hm_root_view','project');
+    const {container}=await renderApp();expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+    if(source==='hash'){
+      history.pushState(null,'','#target');await act(async()=>{window.dispatchEvent(new HashChangeEvent('hashchange'));});await flush();
+      expect(roleEntry.drawer!.rootView).toBe('session');
+      expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each((['hash','notification'] as const).flatMap(source => (['switch','binding'] as const).map(notice => ({source,notice}))))(
+    'keeps only valid $notice feedback when newer $source navigation leaves its perspective before timeout',async({source,notice})=>{
+    const worker=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:worker});
+    localStorage.setItem('tw_bound',JSON.stringify(['target']));
+    api.getSessions.mockResolvedValue([{id:'$7',name:'target'},{id:'$8',name:'available'}]);
+    api.getWindows.mockResolvedValue([{id:'@7',name:'main',active:true,panes:1}]);
+    api.getPanes.mockResolvedValue([{id:'%7',command:'sh',active:true,agent:null}]);
+    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
+    expect(roleEntry.drawer!.rootView).toBe('project');
+    const toast=requiredElement(container,'.bind-toast');expect(toast.textContent).toBe('已切换到项目视角');
+    if(notice==='binding'){
+      await act(async()=>{roleEntry.drawer!.onBind();});await flush();
+      fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
+      expect(toast.textContent).toBe('已绑定会话「available」');await flush(1300);
+    }
+    const count=animate.mock.calls.length;
+    await act(async()=>{
+      if(source==='hash'){
+        history.pushState(null,'','#target');window.dispatchEvent(new HashChangeEvent('hashchange'));
+      }else worker.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:'target'}}));
+    });await flush();
+    expect(roleEntry.drawer!.rootView).toBe('session');expect(animate).toHaveBeenCalledTimes(count);
+    if(notice==='switch')expect(container.querySelector('.bind-toast')).toBeNull();
+    else {
+      expect(requiredElement(container,'.bind-toast')).toBe(toast);expect(toast.textContent).toBe('已绑定会话「available」');
+      await flush(1300);expect(container.querySelector('.bind-toast')).toBeNull();
+    }
+  });
+
+  it('shares the existing binding confirmation channel without a second toast',async()=>{
+    api.getSessions.mockResolvedValue([{id:'$8',name:'available'}]);
+    const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
+    const toast=requiredElement(container,'.bind-toast');
+    fireEvent.click(modeButtons(container)[1]!);await flush();
+    await act(async()=>{roleEntry.drawer!.onBind();});await flush();
+    fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
+    expect(container.querySelectorAll('.bind-toast')).toHaveLength(1);expect(requiredElement(container,'.bind-toast')).toBe(toast);
+    expect(toast.textContent).toBe('已绑定会话「available」');await flush(2600);expect(container.querySelector('.bind-toast')).toBeNull();
+  });
+});
+
 describe('App workspace recovery', () => {
   it('switches the drawer and main perspective and restores the terminal without adding history', async () => {
     localStorage.setItem('tw_bound', JSON.stringify(['current']));
@@ -2829,7 +2966,9 @@ describe('App project Agent shared entry',()=>{
     :(history.pushState(null,'',`#/project/${next.id}/agent/${roleB.id}`),window.dispatchEvent(new HashChangeEvent('hashchange')));
   await renderApp();expect(terminalProps().pane).toBe(paneA.id);
   await act(async()=>{roleEntry.drawer!.onSwitchProject!()});await flush();
+  await flush(2600);expect(document.querySelector('.bind-toast')).toBeNull();
   await act(async()=>{navigate()});await flush();
+  expect(document.querySelector('.bind-toast')).toBeNull();
   await act(async()=>{oldMetadata.resolve(previous)});await flush();
   await act(async()=>{newMetadata.resolve(next)});await flush();await flush();
   expect(windowBarProps().currentWindowId).toBe(roleB.id);expect(terminalProps().pane).toBe(paneB.id);

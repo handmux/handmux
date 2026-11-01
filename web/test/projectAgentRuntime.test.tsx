@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import ts from 'typescript';
 import {act,cleanup,renderHook,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getLastProjectAgentSelection,useProjectAgentRuntime} from '../src/projectTask/useProjectAgentRuntime.js';
@@ -34,7 +35,30 @@ it('composes role entry into the one shared surface and keeps drawer and main pe
  const app=readFileSync('src/App.tsx','utf8');
  expect(app).toContain('onSelectProjectAgent=');expect(app).toContain('useExitConfirm(!needToken');
  expect(app.match(/<AgentConversationView\b/g)).toHaveLength(1);expect(app.match(/<AgentConversationComposer\b/g)).toHaveLength(1);
- expect(app).toContain("onSwitchProject={() => void restorePerspective('project')}");
+ // Both real Drawer handlers enter the same synchronous restoration wrapper, not drawer-only state.
+ const ast=ts.createSourceFile('App.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const callbacks=new Map<string,ts.ArrowFunction>();const drawerSwitches:string[]=[];
+ const visit=(node:ts.Node):void=>{
+  if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer&&ts.isCallExpression(node.initializer)
+   &&node.initializer.expression.getText(ast)==='useCallback'&&node.initializer.arguments[0]&&ts.isArrowFunction(node.initializer.arguments[0]))
+   callbacks.set(node.name.text,node.initializer.arguments[0]);
+  if(ts.isJsxAttribute(node)&&['onSwitchProject','onSwitchSession'].includes(node.name.getText(ast))
+   &&ts.isJsxSelfClosingElement(node.parent.parent)&&node.parent.parent.tagName.getText(ast)==='Drawer'
+   &&node.initializer&&ts.isJsxExpression(node.initializer)&&node.initializer.expression&&ts.isArrowFunction(node.initializer.expression))
+   drawerSwitches.push(node.initializer.expression.body.getText(ast));
+  ts.forEachChild(node,visit);
+ };visit(ast);
+ expect(drawerSwitches).toEqual(["switchPerspective('project')","switchPerspective('session')"]);
+ const switchBody=callbacks.get('switchPerspective')?.body;
+ expect(switchBody&&ts.isBlock(switchBody)).toBe(true);
+ if(!switchBody||!ts.isBlock(switchBody))throw new Error('missing perspective switch body');
+ expect(callbacks.get('switchPerspective')?.modifiers?.some(modifier=>modifier.kind===ts.SyntaxKind.AsyncKeyword)??false).toBe(false);
+ expect(switchBody.statements.slice(0,2).map(statement=>statement.getText(ast).replace(/\s/g,'')))
+  .toEqual(['if(perspectiveRef.current===view)return;','voidrestorePerspective(view);']);
+ const restoreBody=callbacks.get('restorePerspective')?.body;
+ expect(restoreBody&&ts.isBlock(restoreBody)).toBe(true);
+ if(!restoreBody||!ts.isBlock(restoreBody))throw new Error('missing perspective restore body');
+ expect(restoreBody.statements[1]?.getText(ast).replace(/\s/g,'')).toBe('constepoch=beginNavigation(view,true);');
  expect(app).not.toContain("activationRun.agentId === 'codex'");
  expect(app).toContain('privateTarget: true');
 });

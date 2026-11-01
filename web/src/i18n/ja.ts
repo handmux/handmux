@@ -737,4 +737,6 @@ export default {
   'chat.plan.status.pending': '未着手',
   'chat.plan.status.inProgress': '進行中',
   'chat.plan.status.completed': '完了',
+  'project.root.switchedProject': 'プロジェクト表示に切り替えました',
+  'project.root.switchedSession': 'ターミナル表示に切り替えました',
 } as Record<string, string>;

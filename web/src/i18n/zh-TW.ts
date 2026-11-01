@@ -777,4 +777,6 @@ export default {
   'chat.plan.status.pending': '待處理',
   'chat.plan.status.inProgress': '進行中',
   'chat.plan.status.completed': '已完成',
+  'project.root.switchedProject': '已切換到專案視角',
+  'project.root.switchedSession': '已切換到終端機視角',
 } as Record<string, string>;

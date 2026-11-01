@@ -1652,4 +1652,6 @@ export default {
   'project.terminal.unavailable': 'Terminal status could not be confirmed. Retry reading its status.',
   'project.item.add': 'Add',
   'project.terminal.commandUnconfirmed': 'The startup command result is uncertain. Check the terminal.',
+  'project.root.switchedProject': 'Switched to project view',
+  'project.root.switchedSession': 'Switched to terminal view',
 } as Record<string, string>;

@@ -10,7 +10,7 @@ import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTas
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
   getToken, getLastSession, getLastSessionName, getLastWindow, getLastPane, remember, clearToken,
@@ -534,7 +534,10 @@ export default function App() {
   const conversationIdentityByPaneRef = useRef(new Map<string, AgentConversationIdentity>());
   const [docToast, setDocToast] = useState<string | null>(null); // transient error toast for absolute-path doc failures
   const [restartToast, setRestartToast] = useState<string | null>(null);
-  const [bindToast, setBindToast] = useState<string | null>(null); // transient confirmation after binding an existing session
+  const [bindToast, setBindToast] = useState<{ text: string; perspective?: RootView } | null>(null); // only switch notices belong to a perspective
+  const appRef = useRef<HTMLDivElement>(null);
+  const [perspectiveSwitchRevision, setPerspectiveSwitchRevision] = useState(0);
+  const animatedPerspectiveRevision = useRef(0);
   const [exitHint, setExitHint] = useState(false); // "press Back again to exit" hint (double-back guard)
   const [docLinkPrompt, setDocLinkPrompt] = useState<DocLinkPrompt | null>(null); // { path, x, y } confirm popover for a tapped terminal path
   const [docLinkOpening, setDocLinkOpening] = useState(false);
@@ -584,6 +587,8 @@ export default function App() {
       currentRef.current=null;setCurrent(null);
       projectSelectionRef.current=null;projectAgent.clear();projectTerminal.clear();
     }
+    // Binding confirmations survive mode changes; a superseded mode confirmation does not.
+    setBindToast(notice => notice?.perspective && notice.perspective !== view ? null : notice);
     perspectiveRef.current=view;setRootViewState(view);setRootView(view);
   },[projectAgent.clear,projectTerminal.clear]);
   const beginNavigation=useCallback((view?:RootView,reset=false,preserveSurface=false):number=>{
@@ -2452,6 +2457,15 @@ export default function App() {
     }
   },[beginNavigation,enterProjectAgent,enterProjectTerminal,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.clear,projectTerminal.clear]);
 
+  // Only the Drawer mode buttons confirm a user switch. Restoration/deep-links use the underlying
+  // navigation entry directly, and no delayed target result can overwrite this immediate confirmation.
+  const switchPerspective = useCallback((view: RootView): void => {
+    if (perspectiveRef.current === view) return;
+    void restorePerspective(view);
+    setBindToast({ text: t(view === 'project' ? 'project.root.switchedProject' : 'project.root.switchedSession'), perspective: view });
+    setPerspectiveSwitchRevision(revision => revision + 1);
+  }, [restorePerspective]);
+
   // Tap an inbox row → mark it seen and deep-link to that pane (cross-session safe). Mirrors the
   // notification-tap resolver: resolve the live session by name, then openSession with the target.
   const openInboxRow = useCallback(async (
@@ -2543,7 +2557,7 @@ export default function App() {
     reportBound();
     setDrawerBoundRevealRevision((revision) => revision + 1);
     setBindOpen(false);
-    setBindToast(t('bind.bound', { name }));
+    setBindToast({ text: t('bind.bound', { name }) });
   }, [reportBound]);
 
   // A newly created session is live and opens immediately.
@@ -3952,6 +3966,24 @@ export default function App() {
     return () => clearTimeout(id);
   }, [restartToast]);
 
+  useLayoutEffect(() => {
+    // A programmatic perspective change cancels obsolete motion without replaying a prior user switch.
+    if (!perspectiveSwitchRevision || animatedPerspectiveRevision.current === perspectiveSwitchRevision) return;
+    animatedPerspectiveRevision.current = perspectiveSwitchRevision;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const animations: Animation[] = [];
+    appRef.current?.querySelectorAll<HTMLElement>(
+      ':scope > .topbar, :scope > .windowbar, :scope > .pane-surface-page, :scope > .chat-view, '
+      + ':scope > .workspace-switch-loading, :scope > .loading, :scope > .empty-cta, .drawer-scroll-content',
+    ).forEach(element => {
+      if (typeof element.animate !== 'function') return;
+      try {
+        animations.push(element.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' }));
+      } catch { /* Older animation implementations can decline motion without affecting navigation. */ }
+    });
+    return () => animations.forEach(animation => animation.cancel());
+  }, [perspectiveSwitchRevision, rootView]);
+
   useEffect(() => {
     if (!bindToast) return;
     const id = setTimeout(() => setBindToast(null), 2600);
@@ -4265,7 +4297,7 @@ export default function App() {
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
       runs={agentDiscovery?.runs ?? []} loaded={agentDiscovery !== null}>
     <OverlayProvider keyboardInset={inset} chatTone={chatTone}>
-      <div className="app" data-chat-tone={chatTone}
+      <div ref={appRef} className="app" data-chat-tone={chatTone}
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
         style={inset ? { transform: `translateY(-${inset}px)` } : undefined}>
@@ -4415,8 +4447,8 @@ export default function App() {
         recoveryOperation={recoveryOperation}
         onOpenRecovery={openRecoveryFromDrawer}
         projectTaskBeta={projectTaskBeta}
-        onSwitchProject={() => void restorePerspective('project')}
-        onSwitchSession={() => void restorePerspective('session')}
+        onSwitchProject={() => switchPerspective('project')}
+        onSwitchSession={() => switchPerspective('session')}
         onOpenSettings={openSettings}
         onNewWindow={openNewWindowForSession}
         onManageWindow={(sessionName, window, sessionId, sessionWindows) => {
@@ -4711,7 +4743,7 @@ export default function App() {
         <div className="doc-toast" role="alert" onClick={() => setRestartToast(null)}>{restartToast}</div>
       )}
       {bindToast && (
-        <div className="exit-toast bind-toast" role="status" aria-live="polite">{bindToast}</div>
+        <div className="exit-toast bind-toast" role="status" aria-live="polite">{bindToast.text}</div>
       )}
       {exitHint && (
         <div className="exit-toast" role="status">{t('app.backToExit')}</div>
