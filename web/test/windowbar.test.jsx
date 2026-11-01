@@ -195,7 +195,7 @@ describe('WindowBar', () => {
       const title = getComputedStyle(trigger.querySelector('.win-title'));
       expect(title.minWidth).toBe('0');
       expect(title.flexShrink).toBe('1');
-      expect(title.gap).toBe('2px');
+      expect(title.gap).toBe('4px');
       const label = trigger.querySelector('.wt-name');
       expect(label.textContent).toBe(name);
       expect(getComputedStyle(label).minWidth).toBe('0');
