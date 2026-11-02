@@ -40,7 +40,9 @@ export default function ProjectPage() {
       </div>
       {TABS.map(item => <div key={item.id} id={`${id}-panel-${item.id}`}
         className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
-        hidden={tab !== item.id} tabIndex={0} />)}
+        hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
+        <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>
+      </div>)}
     </div>
   );
 }

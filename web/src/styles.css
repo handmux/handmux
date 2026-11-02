@@ -644,7 +644,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
    so turning it on cannot resize the row and shift the tabs sitting next to it. */
 .windowbar { --win-row-h: 23px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: #222; }
 .windowbar-leading { flex: none; display: flex; padding-right: 8px; border-right: 1px solid rgba(118,118,128,.35); }
-.project-home-tab { flex: none; gap: 4px; }
+.win-tab.project-home-tab { flex: none; gap: 4px; border-radius: 4px; }
 .project-home-tab svg { flex: none; width: 15px; height: 15px; }
 .windowbar-scroll { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
 /* 终端⇄对话 lens toggle — a single one-tap button, right-aligned in the windowbar row, only rendered for
@@ -5118,3 +5118,5 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-content-tabs { flex: none; }
 .project-content-tabs .cmd-seg-btn { min-height: 44px; }
 .project-content-panel { flex: 1; min-height: 0; }
+.project-content-panel:not([hidden]) { display: flex; }
+.project-content-placeholder { padding: 24px; color: rgba(235,235,245,.48); font-size: 15px; text-align: center; }
