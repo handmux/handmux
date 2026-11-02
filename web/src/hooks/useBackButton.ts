@@ -4,16 +4,46 @@ import {
   overlayStackSize,
   registerOverlayStackEntry,
   removeOverlayStackEntry,
+  subscribeOverlayStack,
   topOverlayStackEntry,
   type OverlayStackEntry,
 } from '../overlays/overlayStack.js';
 import { useEscapeLayer } from './useEscapeLayer.js';
 
 let popListenerInstalled = false;
+const handledPops = new WeakSet<PopStateEvent>();
+// Exit protection must not interpret an asynchronous layer cleanup as a root Back.
+export const historyPopHandled = (event: PopStateEvent): boolean => handledPops.has(event);
 let ignoredPops = 0;
 // Keep parent links until the asynchronous cleanup pop arrives. A Sheet and its open Dropdown may
 // unmount together; the child pop must then continue through the already-removed parent's entry.
 const historyParents = new Map<number, number | null>();
+// Registry ids are positive; every custom owner's physical level needs its own identity, including
+// two consecutive levels belonging to the same owner. Sharing the owner's id would create a self-loop.
+let nextCustomHistoryId = -1;
+const pruneCustomHistory = (): void => {
+  const state = window.history.state;
+  let current: number | null = typeof state?.overlayId === 'number' ? state.overlayId : null;
+  // A fresh external navigation has not joined our chain yet. It cannot prove which ancestors left.
+  if (current === null && !state?.exitRoot && !state?.exitGuard) return;
+  const ancestors = new Set<number>();
+  while (current !== null && !ancestors.has(current)) {
+    ancestors.add(current);
+    current = historyParents.get(current) ?? null;
+  }
+  for (const id of historyParents.keys()) {
+    if (id < 0 && !ancestors.has(id)) historyParents.delete(id);
+  }
+};
+const pushCustomHistory = (commit: () => void): void => {
+  const parentId: unknown = window.history.state?.overlayId;
+  commit();
+  const id = nextCustomHistoryId--;
+  historyParents.set(id, typeof parentId === 'number' ? parentId : null);
+  // Preserve the tool's state flags and URL. Callers still own exactly one push and their UI depth.
+  window.history.replaceState({ ...window.history.state, overlayId: id }, '');
+  pruneCustomHistory();
+};
 const closedHistoryIds = new Set<number>();
 const consumedHistoryIds = new Set<number>();
 // Finish cleanup before pushing another entry. A rapid reopen must not cancel the traversal
@@ -59,8 +89,10 @@ const advanceCleanup = (): boolean => {
 
 // One Back/popstate must close only the visually topmost history-backed layer. Individual popstate
 // listeners broadcast the same event to every open modal, which made nested sheets collapse together.
-const onPopState = (): void => {
+const onPopState = (event: PopStateEvent): void => {
+  pruneCustomHistory();
   const cleanupPop = consumedHistoryIds.size > 0 || unwindInFlight;
+  if (cleanupPop || ignoredPops > 0) handledPops.add(event);
   unwindInFlight = false;
   for (const id of consumedHistoryIds) historyParents.delete(id);
   consumedHistoryIds.clear();
@@ -69,9 +101,19 @@ const onPopState = (): void => {
     if (!advanceCleanup()) flushHistoryPushes();
     return;
   }
-  if (advanceCleanup()) return;
+  const top = topOverlayStackEntry('history');
+  const landedId: unknown = window.history.state?.overlayId;
+  if (!cleanupPop && top && typeof landedId === 'number' && closedHistoryIds.has(landedId)) {
+    // The user's Back consumed the last level of a still-open tool above a retired page. Deliver
+    // that ONE tool Back before skipping the retired page; the resulting cleanup pop is suppressed.
+    handledPops.add(event);
+    top.invoke();
+    if (!advanceCleanup()) flushHistoryPushes();
+    return;
+  }
+  if (advanceCleanup()) { handledPops.add(event); return; }
   if (cleanupPop) { flushHistoryPushes(); return; }
-  topOverlayStackEntry('history')?.invoke();
+  if (top) { handledPops.add(event); top.invoke(); }
 };
 
 const ensurePopListener = (): void => {
@@ -104,12 +146,12 @@ export function useHistoryLayer(active: boolean, onBack: () => void): HistoryLay
   const controls = useMemo<HistoryLayerControls>(() => ({
     push(commit) {
       if (!live.current) return;
-      if (!historyBusy()) { commit(); return; }
+      if (!historyBusy()) { pushCustomHistory(commit); return; }
       const key = Symbol('history-push');
       pending.current.push(key);
       pendingHistoryPushes.set(key, () => {
         pending.current = pending.current.filter(value => value !== key);
-        if (live.current) commit();
+        if (live.current) pushCustomHistory(commit);
       });
     },
     unwind(depth) {
@@ -159,16 +201,17 @@ export function unwindHistory(depth: number): void {
 //
 // onClose is held in a ref so an unstable inline callback doesn't re-run the effect (which would
 // pile up history entries); the effect depends only on `active`.
-export function useBackButton(active: boolean, onClose: () => void): void {
+// `page` is a fixed option for this hook instance: it registers below overlays, does not own input
+// focus, and waits for existing overlay history to finish before pushing its single entry.
+export function useBackButton(active: boolean, onClose: () => void, page = false): void {
   const callback = useRef(onClose);
   const layer = useRef<OverlayStackEntry | null>(null);
   callback.current = onClose;
   if (!layer.current) {
-    layer.current = createOverlayStackEntry('history', () => callback.current());
+    layer.current = createOverlayStackEntry('history', () => callback.current(), undefined, page);
   }
-  // Route Escape through browser Back as well. That keeps the history entry balanced and makes
-  // keyboard and mobile hardware Back follow the exact same close path.
-  useEscapeLayer(active, () => window.history.back(), layer.current.id);
+  // Modal Escape follows Back. A nonmodal page must leave Escape to terminal/draft input owners.
+  useEscapeLayer(active && !page, () => window.history.back(), layer.current.id);
   useEffect(() => {
     if (!active) return undefined;
     const entry = layer.current;
@@ -176,15 +219,34 @@ export function useBackButton(active: boolean, onClose: () => void): void {
     ensurePopListener();
     registerOverlayStackEntry(entry);
     let pushed = false;
+    let disposed = false;
+    let pageTimer: ReturnType<typeof setTimeout> | null = null;
     const push = (): void => {
       const parentId: unknown = window.history.state?.overlayId;
       if (parentId !== entry.id) historyParents.set(entry.id, typeof parentId === 'number' ? parentId : null);
       window.history.pushState({ overlay: true, overlayId: entry.id }, '');
       pushed = true;
     };
-    if (historyBusy()) pendingHistoryPushes.set(entry.id, push);
+    // A page may activate underneath an existing sheet. Keep its registry priority below overlays,
+    // but defer its physical history entry until those overlays and their cleanup are gone. Registry
+    // notifications fire before cleanup bookkeeping, so checks must never reenter push synchronously.
+    const schedulePagePush = (): void => {
+      if (disposed || pushed || pageTimer !== null) return;
+      pageTimer = setTimeout(() => {
+        pageTimer = null;
+        if (disposed || pushed || topOverlayStackEntry('history') !== entry) return;
+        if (historyBusy()) pendingHistoryPushes.set(entry.id, schedulePagePush);
+        else push();
+      }, 0);
+    };
+    const unsubscribe = page ? subscribeOverlayStack(schedulePagePush) : null;
+    if (page) schedulePagePush();
+    else if (historyBusy()) pendingHistoryPushes.set(entry.id, push);
     else push();
     return () => {
+      disposed = true;
+      unsubscribe?.();
+      if (pageTimer !== null) clearTimeout(pageTimer);
       removeHistoryLayer(entry);
       pendingHistoryPushes.delete(entry.id);
       if (!pushed) return;
@@ -199,5 +261,5 @@ export function useBackButton(active: boolean, onClose: () => void): void {
       if (!closedHistoryIds.has(entry.id)) historyParents.delete(entry.id);
       advanceCleanup();
     };
-  }, [active]);
+  }, [active, page]);
 }

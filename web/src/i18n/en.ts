@@ -1158,6 +1158,7 @@ export default {
   'project.manage': 'Project settings',
   'project.tasks': 'Tasks',
   'project.page.title': 'Project',
+  'project.page.back': 'Back to project',
   'project.page.open': 'Open project home',
   'project.page.board': 'Board',
   'project.page.resources': 'Agents & terminals',

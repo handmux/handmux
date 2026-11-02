@@ -1,4 +1,4 @@
-import {useId, useRef, useState, type KeyboardEvent, type ReactNode} from 'react';
+import {useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode} from 'react';
 import {t} from '../i18n';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
 import {AgentMark, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
@@ -9,7 +9,8 @@ const TABS = [
   {id: 'resources', label: 'project.page.resources'},
   {id: 'settings', label: 'project.page.settings'},
 ] as const;
-type ProjectTab = typeof TABS[number]['id'];
+export type ProjectTab = typeof TABS[number]['id'];
+export type ProjectScrollPositions = Record<ProjectTab, number>;
 
 interface ResourceListState {
   loaded: boolean;
@@ -18,6 +19,10 @@ interface ResourceListState {
 }
 
 interface ProjectPageProps {
+  tab: ProjectTab;
+  scrollPositions: ProjectScrollPositions;
+  onTabChange: (tab: ProjectTab) => void;
+  onScrollChange: (tab: ProjectTab, scrollTop: number) => void;
   items: readonly ProjectItem[];
   agentsState: ResourceListState | undefined;
   terminalsState: ResourceListState | undefined;
@@ -94,13 +99,33 @@ function TerminalCard({item, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({items, agentsState, terminalsState, onSelectItem, onManageItem,
-  onAddAgent, onAddTerminal}: ProjectPageProps) {
-  const [tab, setTab] = useState<ProjectTab>('tasks');
+export default function ProjectPage({tab, scrollPositions, onTabChange, onScrollChange,
+  items, agentsState, terminalsState, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const panels = useRef<Partial<Record<ProjectTab, HTMLDivElement>>>({});
+  const restoring = useRef<{tab: ProjectTab; top: number; applied: number} | null>(null);
+  // Wait for initial resource lists before accepting a clamped position. Once restored, background
+  // list updates must not move the reader back to the previously remembered position.
+  useLayoutEffect(() => {
+    restoring.current = {tab, top: scrollPositions[tab], applied: 0};
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps -- capture once per tab entry
+  useLayoutEffect(() => {
+    const pending = restoring.current;
+    const panel = panels.current[tab];
+    if (!pending || pending.tab !== tab || !panel) return;
+    panel.scrollTop = pending.top;
+    pending.applied = panel.scrollTop;
+    if (Math.abs(panel.scrollTop - pending.top) < 1
+      || (tab !== 'resources' || (agentsState?.loaded && terminalsState?.loaded))) restoring.current = null;
+  }, [tab, items, agentsState?.loaded, terminalsState?.loaded]);
   const agents = items.filter(item => item.kind === 'agent');
   const terminals = items.filter(item => item.kind === 'terminal');
+  const changeTab = (next: ProjectTab): void => {
+    if (next === tab) return;
+    if (!restoring.current) onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
+    onTabChange(next);
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
     let next: number;
     switch (event.key) {
@@ -111,7 +136,7 @@ export default function ProjectPage({items, agentsState, terminalsState, onSelec
       default: return;
     }
     event.preventDefault();
-    setTab(TABS[next]!.id);
+    changeTab(TABS[next]!.id);
     buttons.current[next]?.focus();
   };
 
@@ -123,23 +148,37 @@ export default function ProjectPage({items, agentsState, terminalsState, onSelec
           id={`${id}-tab-${item.id}`} role="tab" aria-selected={tab === item.id}
           aria-controls={`${id}-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1}
           className={`cmd-seg-btn${tab === item.id ? ' on' : ''}`}
-          onClick={() => setTab(item.id)} onKeyDown={event => onKeyDown(event, index)}>
+          onClick={() => changeTab(item.id)} onKeyDown={event => onKeyDown(event, index)}>
           {t(item.label)}
         </button>)}
       </div>
       {TABS.map(item => <div key={item.id} id={`${id}-panel-${item.id}`}
+        ref={panel => {if (panel) panels.current[item.id] = panel; else delete panels.current[item.id];}}
+        onScroll={event => {
+          if (tab !== item.id) return;
+          const top = event.currentTarget.scrollTop;
+          if (restoring.current && Math.abs(top - restoring.current.applied) < 1) return;
+          restoring.current = null;
+          onScrollChange(item.id, top);
+        }}
         className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
         hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
         {item.id === 'resources' ? <div className="project-resources">
           <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
             state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
             {agents.map(resource => <AgentCard key={resource.id} item={resource}
-              onOpen={() => onSelectItem(resource)} onManage={() => onManageItem(resource)} />)}
+              onOpen={() => {
+                onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
+                onSelectItem(resource);
+              }} onManage={() => onManageItem(resource)} />)}
           </ResourceSection>
           <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')} count={terminals.length}
             state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
             {terminals.map(resource => <TerminalCard key={resource.id} item={resource}
-              onOpen={() => onSelectItem(resource)} onManage={() => onManageItem(resource)} />)}
+              onOpen={() => {
+                onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
+                onSelectItem(resource);
+              }} onManage={() => onManageItem(resource)} />)}
           </ResourceSection>
         </div> : <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>}
       </div>)}

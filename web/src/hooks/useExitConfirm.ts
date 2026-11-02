@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { historyPopHandled } from './useBackButton.js';
 
 // Guard the ROOT of the app (the main page, nothing else trapping Back) against an accidental exit: the
 // first Back is caught and shows a "press again to exit" hint; only a SECOND Back within `windowMs` actually
@@ -45,6 +46,9 @@ export function useExitConfirm(
     };
     const pushGuard = (): void => {
       if (pushed || window.history.state?.exitGuard) return; // never stack two guards
+      // A page/sheet opened while the exit hint was armed. Re-arm once Back returns to the root;
+      // pushing here would place the guard above that page/sheet and steal its next Back.
+      if (!window.history.state?.exitRoot) return;
       window.history.pushState({ exitGuard: true }, '');
       pushed = true;
     };
@@ -54,10 +58,15 @@ export function useExitConfirm(
     };
     markRoot();
     pushGuard();
-    const onPop = (): void => {
+    const onPop = (event: PopStateEvent): void => {
       if (window.history.state?.exitGuard) { pushed = true; clearArm(); return; } // back onto our guard: an overlay above closed
       if (!window.history.state?.exitRoot) return; // landed on some other/new entry (forward nav, not a Back) → ignore
       pushed = false;                       // our guard was consumed → we're back on our root
+      if (historyPopHandled(event)) {
+        clearArm();
+        timer = setTimeout(() => { timer = null; pushGuard(); }, 0);
+        return;
+      }
       if (armed) return;                    // (a fast 2nd press usually exits before this fires; be safe)
       armed = true;
       cbRef.current?.(true);                // show "press again to exit"

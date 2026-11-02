@@ -4,6 +4,7 @@ export interface OverlayStackEntry {
   readonly id: number;
   readonly channel: OverlayStackChannel;
   readonly invoke: () => void;
+  readonly page?: boolean;
 }
 
 let nextOverlayId = 1;
@@ -18,8 +19,9 @@ export function createOverlayStackEntry(
   channel: OverlayStackChannel,
   invoke: () => void,
   id = nextOverlayId++,
+  page = false,
 ): OverlayStackEntry {
-  return { id, channel, invoke };
+  return page ? { id, channel, invoke, page: true } : { id, channel, invoke };
 }
 
 export function removeOverlayStackEntry(entry: OverlayStackEntry): void {
@@ -32,7 +34,10 @@ export function removeOverlayStackEntry(entry: OverlayStackEntry): void {
 export function registerOverlayStackEntry(entry: OverlayStackEntry): () => void {
   const existing = overlayStack.lastIndexOf(entry);
   if (existing >= 0) overlayStack.splice(existing, 1);
-  overlayStack.push(entry);
+  // A page is a logical parent even when an already open Drawer survives a perspective switch.
+  const firstOverlay = entry.page ? overlayStack.findIndex(row => !row.page) : -1;
+  if (firstOverlay >= 0) overlayStack.splice(firstOverlay, 0, entry);
+  else overlayStack.push(entry);
   emitOverlayStackChange();
   return () => removeOverlayStackEntry(entry);
 }
@@ -52,7 +57,7 @@ export function overlayStackSize(channel: OverlayStackChannel): number {
 }
 
 export function overlayStackActive(): boolean {
-  return overlayStack.length > 0;
+  return overlayStack.some(entry => !entry.page);
 }
 
 export function subscribeOverlayStack(subscriber: () => void): () => void {

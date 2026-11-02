@@ -11,6 +11,7 @@ import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAg
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
+import type {ProjectTab, ProjectScrollPositions} from './projectTask/ProjectPage.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
@@ -119,7 +120,7 @@ import DirPicker from './components/DirPicker.jsx';
 import DocLinkPopover from './components/DocLinkPopover.jsx';
 import IdeaPanel from './components/IdeaPanel.jsx';
 import Changelog from './components/Changelog.jsx';
-import { FolderIcon, HomeIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
+import { FolderIcon, ChevronRightIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
 import { useKeyboardInset } from './hooks/useKeyboardInset.js';
 import { useAsrAvailable } from './voice/useAsrAvailable.js';
 import { usePageScrollLock } from './hooks/usePageScrollLock.js';
@@ -291,6 +292,31 @@ const recordOf = (value: unknown): Record<string, unknown> | null => (
     ? value as Record<string, unknown> : null
 );
 
+interface ProjectPagePreference {
+  tab: ProjectTab;
+  scrollPositions: ProjectScrollPositions;
+}
+const PROJECT_PAGE_UI_KEY = 'handmux.project-page-ui.v1';
+const DEFAULT_PROJECT_PAGE_UI: ProjectPagePreference = {
+  tab: 'resources', scrollPositions: {tasks: 0, resources: 0, settings: 0},
+};
+function readProjectPagePreferences(): Record<string, ProjectPagePreference> {
+  try {
+    const stored = recordOf(JSON.parse(localStorage.getItem(PROJECT_PAGE_UI_KEY) || '{}'));
+    const result: Record<string, ProjectPagePreference> = {};
+    for (const [id, value] of Object.entries(stored ?? {})) {
+      const entry = recordOf(value);
+      if (!entry || !['tasks', 'resources', 'settings'].includes(String(entry.tab))) continue;
+      const positions = recordOf(entry.scrollPositions);
+      const top = (tab: ProjectTab): number => typeof positions?.[tab] === 'number'
+        && Number.isFinite(positions[tab]) ? Math.max(0, positions[tab]) : 0;
+      result[id] = {tab: entry.tab as ProjectTab,
+        scrollPositions: {tasks: top('tasks'), resources: top('resources'), settings: top('settings')}};
+    }
+    return result;
+  } catch { return {}; }
+}
+
 const hostWindow = (
   window: WorkspaceWindow & Partial<Pick<HostWindow, 'width' | 'height' | 'activePaneId'>>,
 ): HostWindow => ({
@@ -400,6 +426,32 @@ export default function App() {
   // The first Project root slice is read-only: it organizes real Project/Task records without
   // starting Agent runtime. Keep the root choice persistent so returning users land where they left off.
   const projectTaskBeta = true;
+  const projectPagePreferencesRef = useRef<Record<string, ProjectPagePreference>>({});
+  const [projectPageTabs, setProjectPageTabs] = useState<Record<string, ProjectTab>>(() => {
+    const preferences = readProjectPagePreferences();
+    projectPagePreferencesRef.current = preferences;
+    return Object.fromEntries(Object.entries(preferences).map(([id, preference]) => [id, preference.tab]));
+  });
+  const projectPagePreferencesDirty = useRef(false);
+  const persistProjectPagePreferences = useCallback((): void => {
+    if (!projectPagePreferencesDirty.current) return;
+    try {
+      localStorage.setItem(PROJECT_PAGE_UI_KEY, JSON.stringify(projectPagePreferencesRef.current));
+      projectPagePreferencesDirty.current = false;
+    } catch { /* UI preferences remain available for this visit when device storage is unavailable. */ }
+  }, []);
+  useEffect(() => {
+    const onHide = (): void => {
+      if (document.visibilityState === 'hidden') persistProjectPagePreferences();
+    };
+    window.addEventListener('pagehide', persistProjectPagePreferences);
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      window.removeEventListener('pagehide', persistProjectPagePreferences);
+      document.removeEventListener('visibilitychange', onHide);
+      persistProjectPagePreferences();
+    };
+  }, [persistProjectPagePreferences]);
   const projectAgent = useProjectAgentRuntime();
   const projectTerminal=useProjectTerminalRuntime();
   const selectedProject=projectTerminal.selection?projectTerminal.project:projectAgent.project;
@@ -540,6 +592,8 @@ export default function App() {
   const [restartToast, setRestartToast] = useState<string | null>(null);
   const [bindToast, setBindToast] = useState<{ text: string; perspective?: RootView } | null>(null); // only switch notices belong to a perspective
   const [exitHint, setExitHint] = useState(false); // "press Back again to exit" hint (double-back guard)
+  // Install root protection before the page/overlay history levels, including cold direct entries.
+  useExitConfirm(!needToken, setExitHint);
   const [docLinkPrompt, setDocLinkPrompt] = useState<DocLinkPrompt | null>(null); // { path, x, y } confirm popover for a tapped terminal path
   const [docLinkOpening, setDocLinkOpening] = useState(false);
   const pendingDocLinkRef = useRef<{ path: string; anchor?: string } | null>(null);
@@ -1201,12 +1255,6 @@ export default function App() {
       setNotifSeenTs(newest.ts); setNotifSeenTsState(newest.ts);
     }
   }, [notifInboxOpen, notifItems, notifSeenTs]);
-  // Root double-back-to-exit: on the main page (a pane is showing, all the overlays above push their own
-  // entries first), the first Back only surfaces a hint — a second within the window actually exits. The
-  // hook toggles the hint (show on arm, hide when the window lapses), so its visibility IS the arm window —
-  // the moment it hides, the guard is re-armed and the next Back re-prompts (no separate display timer).
-  useExitConfirm(!needToken, setExitHint);
-
   const sendKey = useCallback((name: string) => {
     const paneId = current?.paneId;
     if (!paneId) return;
@@ -2245,6 +2293,36 @@ export default function App() {
     history.replaceState(history.state, '', '#');
   }, [beginNavigation, projectAgent.selectProject]);
 
+  const returnToProject = useCallback((): void => {
+    if (perspectiveRef.current === 'project' && selectedProject
+      && projectSelectionRef.current?.projectId === selectedProject.id) enterProjectPage(selectedProject);
+  }, [selectedProject, enterProjectPage]);
+  // All sibling Agents/terminals share one level. The logical parent is available for direct entries,
+  // too, while the existing coordinator keeps Sheets/Drawer above this page during asynchronous cleanup.
+  useBackButton(!needToken && rootView === 'project' && !!selectedProjectItem
+    && selectedProjectItem.kind !== 'project', returnToProject, true);
+
+  const visibleProjectPageId = !needToken && rootView === 'project' && selectedProjectItem?.kind === 'project'
+    ? selectedProjectItem.projectId : null;
+  // Scroll events only update the ref. Persist the latest positions when leaving this project page.
+  useEffect(() => () => persistProjectPagePreferences(), [visibleProjectPageId, persistProjectPagePreferences]);
+  const updateProjectPagePreference = (projectId: string, tab: ProjectTab, scrollTop?: number): void => {
+    const preferences = projectPagePreferencesRef.current;
+    const before = preferences[projectId] ?? DEFAULT_PROJECT_PAGE_UI;
+    if (scrollTop !== undefined) {
+      if (before.scrollPositions[tab] === scrollTop) return;
+      preferences[projectId] = {...before, scrollPositions: {...before.scrollPositions, [tab]: scrollTop}};
+      projectPagePreferencesDirty.current = true;
+      return;
+    }
+    if (before.tab !== tab) {
+      preferences[projectId] = {...before, tab};
+      projectPagePreferencesDirty.current = true;
+      setProjectPageTabs(previous => ({...previous, [projectId]: tab}));
+    }
+    persistProjectPagePreferences();
+  };
+
   const openNewProjectAgent = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setProjectRoleSheet({project, role: null});
@@ -2674,13 +2752,25 @@ export default function App() {
     selectSession(name);
   }, [selectSession]);
 
-  const unbindPendingProject = useCallback((projectId:string):void=>{
+  const unbindProject = useCallback((projectId:string):void=>{
     projectBindingGenerationRef.current.set(projectId, (projectBindingGenerationRef.current.get(projectId) ?? 0) + 1);
+    if (perspectiveRef.current === 'project' && projectSelectionRef.current?.projectId === projectId) {
+      projectAccessRef.current.ready = false;
+      projectAccessRef.current.terminalReady = false;
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      beginNavigation('project', true);
+      projectTerminalNavigationRef.current = null;
+      roleOpenedRef.current = null;
+      navigationRetryRef.current = null;
+      setSessionLoading(false);
+      history.replaceState(history.state, '', '#');
+      return;
+    }
     const pending=pendingBoundProjectRef.current;
     if(pending?.projectId!==projectId || pending.request!==projectTargetRequestRef.current)return;
     ++projectTargetRequestRef.current;++windowSwitchRef.current;
     pendingBoundProjectRef.current=null;setSessionLoading(false);
-  },[]);
+  },[beginNavigation]);
 
   const unbindSession = useCallback((name: string) => {
     setBound(removeBoundSession(name));
@@ -4539,7 +4629,7 @@ export default function App() {
         onAddProjectItem={setProjectAddTarget}
         onSelectProjectTerminal={(project,snapshot)=>{void enterProjectTerminal(project,snapshot,{requireBound:true});}}
         onManageProjectTerminal={openProjectTerminalMenu}
-        onUnbindProject={unbindPendingProject}
+        onUnbindProject={unbindProject}
         onProjectAgentSaved={recordProjectRole}
         onManageProjectAgent={openProjectRoleMenu}
         onSelectSession={(selection) => {
@@ -4915,12 +5005,11 @@ export default function App() {
         inset={inset}
       />
       {rootView === 'project' && selectedProjectItem && <>
-        <WindowBar windows={projectWindows}
+        {selectedProjectItem.kind !== 'project' && <WindowBar windows={projectWindows}
           leading={<button type="button"
-            className={`win-tab project-home-tab${selectedProjectItem.kind === 'project' ? ' active' : ''}`}
-            aria-current={selectedProjectItem.kind === 'project' ? 'page' : undefined}
-            onClick={() => {if (selectedProject) enterProjectPage(selectedProject);}}>
-            <HomeIcon />{t('project.page.title')}
+            className="win-tab project-home-tab"
+            onClick={returnToProject}>
+            <ChevronRightIcon />{t('project.page.back')}
           </button>}
           trackWindowId={projectRoleMenu&&projectRoleMenu.project.id===selectedProjectId?projectRoleMenu.role.id:projectTerminalMenu&&projectTerminalMenu.project.id===selectedProjectId?projectTerminalMenu.snapshot.terminal.id:null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role=>[role.id,role.agentId]))}
@@ -4931,8 +5020,8 @@ export default function App() {
           onSelectPane={selectPane} onNewWindow={()=>{if(selectedProject){if(document.activeElement instanceof HTMLElement)document.activeElement.blur();setProjectAddTarget(selectedProject);}}}
           newWindowLabel={t('project.item.add')} newWindowDisabled={!selectedProject}
           onManageWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(!selectedProject||!item)return;if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
-          lens={lens} chatLensEnabled={selectedProjectItem.kind !== 'project' && (projectTerminal.selection?conversationEnabled:projectChatLensEnabled)}
-          onLensChange={value=>{const target=projectTerminal.selection?terminalTarget:roleTarget;if(!target||displayWorkspace?.paneId!==target.paneId)return;setLens(value);localStorage.setItem('tw_lens_'+target.paneId,value);}}/>
+          lens={lens} chatLensEnabled={projectTerminal.selection?conversationEnabled:projectChatLensEnabled}
+          onLensChange={value=>{const target=projectTerminal.selection?terminalTarget:roleTarget;if(!target||displayWorkspace?.paneId!==target.paneId)return;setLens(value);localStorage.setItem('tw_lens_'+target.paneId,value);}}/>}
         {projectRoleState?.error && <div className="workspace-load-error" role="alert"><span>{projectRoleState.error}</span><button type="button" onClick={()=>void projectRoles.refresh(selectedProjectId!)}>{t('common.retry')}</button></div>}
         {selectedProjectId&&projectTerminals.states[selectedProjectId]?.error&&<div className="workspace-load-error" role="alert"><span>{projectTerminals.states[selectedProjectId]?.error}</span><button type="button" onClick={()=>void projectTerminals.refresh(selectedProjectId)}>{t('common.retry')}</button></div>}
       </>}
@@ -4941,6 +5030,10 @@ export default function App() {
         <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject && <ProjectPage key={selectedProjectItem.projectId} items={projectTabItems}
+          tab={projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab}
+          scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
+          onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}
+          onScrollChange={(tab, top) => updateProjectPagePreference(selectedProject.id, tab, top)}
           agentsState={projectRoleState} terminalsState={projectTerminals.states[selectedProjectItem.projectId]}
           onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
           onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
