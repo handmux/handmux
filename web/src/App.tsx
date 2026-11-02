@@ -10,6 +10,7 @@ import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTas
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
+import ProjectPage from './projectTask/ProjectPage.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
@@ -118,7 +119,7 @@ import DirPicker from './components/DirPicker.jsx';
 import DocLinkPopover from './components/DocLinkPopover.jsx';
 import IdeaPanel from './components/IdeaPanel.jsx';
 import Changelog from './components/Changelog.jsx';
-import { FolderIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
+import { FolderIcon, HomeIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
 import { useKeyboardInset } from './hooks/useKeyboardInset.js';
 import { useAsrAvailable } from './voice/useAsrAvailable.js';
 import { usePageScrollLock } from './hooks/usePageScrollLock.js';
@@ -2222,6 +2223,27 @@ export default function App() {
 
   const selectProjectItem = useCallback((project: Project, item: ProjectItem) => item.kind === 'agent'
     ? enterProjectAgent(project, item.role) : enterProjectTerminal(project, item.snapshot), [enterProjectAgent, enterProjectTerminal]);
+
+  const enterProjectPage = useCallback((project: Project): void => {
+    const selected = projectSelectionRef.current;
+    if (perspectiveRef.current === 'project' && selected?.projectId === project.id
+      && !selected.roleId && !selected.terminalId && !currentRef.current) {
+      // A stable root click still supersedes an in-flight runtime selection.
+      beginNavigation(undefined, false, true);
+    } else {
+      projectAccessRef.current.ready = false;
+      projectAccessRef.current.terminalReady = false;
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      beginNavigation('project', true);
+      projectTerminalNavigationRef.current = null;
+      roleOpenedRef.current = null;
+      projectSelectionRef.current = {projectId: project.id, roleId: null};
+      projectAgent.selectProject(project);
+    }
+    navigationRetryRef.current = null;
+    setSessionLoading(false);
+    history.replaceState(history.state, '', '#');
+  }, [beginNavigation, projectAgent.selectProject]);
 
   const leaveProjectTerminal = useCallback((project: Project, id: string, items: ProjectItem[], navigationEpoch: number) => {
     projectTerminals.remove(project.id, id);
@@ -4884,6 +4906,12 @@ export default function App() {
       />
       {rootView === 'project' && selectedProjectItem && <>
         <WindowBar windows={projectWindows}
+          leading={<button type="button"
+            className={`win-tab project-home-tab${selectedProjectItem.kind === 'project' ? ' active' : ''}`}
+            aria-current={selectedProjectItem.kind === 'project' ? 'page' : undefined}
+            onClick={() => {if (selectedProject) enterProjectPage(selectedProject);}}>
+            <HomeIcon />{t('project.page.title')}
+          </button>}
           trackWindowId={projectRoleMenu&&projectRoleMenu.project.id===selectedProjectId?projectRoleMenu.role.id:projectTerminalMenu&&projectTerminalMenu.project.id===selectedProjectId?projectTerminalMenu.snapshot.terminal.id:null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role=>[role.id,role.agentId]))}
           windowIcons={Object.fromEntries(projectTabTerminals.map(row=>[row.terminal.id,<TerminalMark/>]))}
@@ -4893,7 +4921,7 @@ export default function App() {
           onSelectPane={selectPane} onNewWindow={()=>{if(selectedProject){if(document.activeElement instanceof HTMLElement)document.activeElement.blur();setProjectAddTarget(selectedProject);}}}
           newWindowLabel={t('project.item.add')} newWindowDisabled={!selectedProject}
           onManageWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(!selectedProject||!item)return;if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
-          lens={lens} chatLensEnabled={projectTerminal.selection?conversationEnabled:projectChatLensEnabled}
+          lens={lens} chatLensEnabled={selectedProjectItem.kind !== 'project' && (projectTerminal.selection?conversationEnabled:projectChatLensEnabled)}
           onLensChange={value=>{const target=projectTerminal.selection?terminalTarget:roleTarget;if(!target||displayWorkspace?.paneId!==target.paneId)return;setLens(value);localStorage.setItem('tw_lens_'+target.paneId,value);}}/>
         {projectRoleState?.error && <div className="workspace-load-error" role="alert"><span>{projectRoleState.error}</span><button type="button" onClick={()=>void projectRoles.refresh(selectedProjectId!)}>{t('common.retry')}</button></div>}
         {selectedProjectId&&projectTerminals.states[selectedProjectId]?.error&&<div className="workspace-load-error" role="alert"><span>{projectTerminals.states[selectedProjectId]?.error}</span><button type="button" onClick={()=>void projectTerminals.refresh(selectedProjectId)}>{t('common.retry')}</button></div>}
@@ -4901,7 +4929,9 @@ export default function App() {
 
       {navigationError && <div className="workspace-load-error" role="alert"><span>{navigationError}</span>
         <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
-      {rootView==='project' && !selectedProjectItem ? (
+      {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
+        <ProjectPage key={selectedProjectItem.projectId} />
+      ) : rootView==='project' && !selectedProjectItem ? (
         <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
           <p>{navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
         </div>}</div>

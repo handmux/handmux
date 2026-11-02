@@ -643,6 +643,9 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* --win-row-h is the height of every control in this row. The lens switch takes the same height as a tab
    so turning it on cannot resize the row and shift the tabs sitting next to it. */
 .windowbar { --win-row-h: 23px; display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: #222; }
+.windowbar-leading { flex: none; display: flex; padding-right: 8px; border-right: 1px solid rgba(118,118,128,.35); }
+.project-home-tab { flex: none; gap: 4px; }
+.project-home-tab svg { flex: none; width: 15px; height: 15px; }
 .windowbar-scroll { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
 /* 终端⇄对话 lens toggle — a single one-tap button, right-aligned in the windowbar row, only rendered for
    agent panes. It takes the row's own height (and, with its 1px border, the same padding a tab uses) so
@@ -5111,3 +5114,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-tool-questions ul { margin: 0; padding-left: 20px; }
 
 .project-agent-empty { gap: 12px; padding: 24px; }
+.project-content { padding: 12px; gap: 12px; }
+.project-content-tabs { flex: none; }
+.project-content-tabs .cmd-seg-btn { min-height: 44px; }
+.project-content-panel { flex: 1; min-height: 0; }

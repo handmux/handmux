@@ -40,6 +40,7 @@ type AgentMap = Readonly<Record<string, string | null | undefined>>;
 type PaneInboxMap = Readonly<Record<string, InboxView | null | undefined>>;
 
 export interface WindowBarProps {
+  leading?: ReactNode;
   windows: readonly WorkspaceWindow[];
   windowAgents?: AgentMap;
   windowIcons?:Readonly<Record<string,ReactNode>>;
@@ -393,6 +394,7 @@ function PaneTab({
 }
 
 export default function WindowBar({
+  leading,
   windows, windowAgents = {},windowIcons={}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
   onManagePane, onBeforePaneMapOpen, paneSheetOpen = false, openMapFor = null, onMapOpened, onPaneMapOpenChange, trackWindowId,
   lens = 'terminal', onLensChange = () => {}, chatLensEnabled = false,
@@ -429,6 +431,7 @@ export default function WindowBar({
 
   return (
     <div className="windowbar">
+      {leading != null && <div className="windowbar-leading">{leading}</div>}
       <div className="windowbar-scroll" ref={scrollRef}>
         {windows.map((w) => {
           const active = w.id === currentWindowId;
