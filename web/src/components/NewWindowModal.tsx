@@ -5,6 +5,7 @@ import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import DirPicker from './DirPicker.jsx';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { XIcon } from './icons.jsx';
 
 const NAME_RE = /^[A-Za-z0-9-]{1,16}$/; // mirrors the server (optional — blank = auto-name)
 
@@ -72,17 +73,18 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
 
   return (
     <>
-      <div className="settings-backdrop" onClick={onClose} />
+      <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
       <div
-        className="settings-card"
-        style={{ transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}
+        className="settings-card bind-session-sheet"
         role="dialog" aria-label={title??t('newwindow.title')} aria-modal="true"
       >
+        <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
         <div className="settings-head">
+          <span className="bind-sheet-back is-hidden" aria-hidden="true" />
           <span className="settings-title">{title??t('newwindow.title')}</span>
-          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>✕</button>
+          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
-        <div className="settings-section">
+        <div className="bind-sheet-body bind-sheet-form-body">
           <div className="opt">
             <div className="settings-label">{t('newwindow.window_name')}</div>
             <input
