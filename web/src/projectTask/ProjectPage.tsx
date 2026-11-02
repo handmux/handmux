@@ -1,17 +1,103 @@
-import {useId, useRef, useState, type KeyboardEvent} from 'react';
+import {useId, useRef, useState, type KeyboardEvent, type ReactNode} from 'react';
 import {t} from '../i18n';
+import {useAgentCatalogDescriptor} from '../agentCatalog.js';
+import {MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
+import type {ProjectItem} from './projectItems.js';
 
 const TABS = [
   {id: 'tasks', label: 'project.tasks'},
-  {id: 'board', label: 'project.page.board'},
+  {id: 'resources', label: 'project.page.resources'},
   {id: 'settings', label: 'project.page.settings'},
 ] as const;
 type ProjectTab = typeof TABS[number]['id'];
 
-export default function ProjectPage() {
+interface ResourceListState {
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
+interface ProjectPageProps {
+  items: readonly ProjectItem[];
+  agentsState: ResourceListState | undefined;
+  terminalsState: ResourceListState | undefined;
+  onSelectItem: (item: ProjectItem) => void;
+  onManageItem: (item: ProjectItem) => void;
+  onAddAgent: () => void;
+  onAddTerminal: () => void;
+}
+
+function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, children}: {
+  id: string;
+  title: string;
+  count: number;
+  state: ResourceListState | undefined;
+  emptyLabel: string;
+  addLabel: string;
+  onAdd: () => void;
+  children: ReactNode;
+}) {
+  const initialLoading = !state?.loaded && !state?.error && count === 0;
+  return <section className="project-resource-section" aria-labelledby={id}>
+    <div className="project-resource-section-head">
+      <h2 id={id}>{title}{state?.loaded && <span className="project-resource-count">{count}</span>}</h2>
+      <button type="button" className="project-resource-add" aria-label={addLabel} onClick={onAdd}>
+        <PlusIcon />{t('project.item.add')}
+      </button>
+    </div>
+    <div className="project-resource-list">
+      {children}
+      {initialLoading && <div className="bind-session-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
+        {[0, 1].map(row => <div key={row} className="bind-session-skeleton-row" aria-hidden="true"><i /><i /><i /></div>)}
+      </div>}
+      {state?.loaded && !state.error && count === 0 && <p className="project-resource-empty">{emptyLabel}</p>}
+    </div>
+  </section>;
+}
+
+function AgentCard({item, onOpen, onManage}: {
+  item: Extract<ProjectItem, {kind: 'agent'}>;
+  onOpen: () => void;
+  onManage: () => void;
+}) {
+  const {descriptor} = useAgentCatalogDescriptor(item.role.agentId);
+  const responsibilities = item.role.responsibilities.trim();
+  return <article className="project-resource-card project-agent-card">
+    <button type="button" className="project-resource-open" onClick={onOpen}>
+      <span className="project-resource-name" title={item.name}>{item.name}</span>
+      <span className="project-resource-type">{descriptor?.label ?? t('project.page.unknownType')} · {t('project.page.rootDirectory')}</span>
+      {responsibilities && <span className="project-resource-responsibilities">{responsibilities}</span>}
+    </button>
+    <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}
+      onClick={onManage}><MoreHorizontalIcon /></button>
+  </article>;
+}
+
+function TerminalCard({item, onOpen, onManage}: {
+  item: Extract<ProjectItem, {kind: 'terminal'}>;
+  onOpen: () => void;
+  onManage: () => void;
+}) {
+  return <article className="project-resource-card project-terminal-card">
+    <button type="button" className="project-resource-open" onClick={onOpen}>
+      <TerminalMark />
+      <span className="project-terminal-copy">
+        <span className="project-resource-name" title={item.name}>{item.name}</span>
+        <span className="project-resource-path" title={item.snapshot.terminal.cwd}>{item.snapshot.terminal.cwd}</span>
+      </span>
+    </button>
+    <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}
+      onClick={onManage}><MoreHorizontalIcon /></button>
+  </article>;
+}
+
+export default function ProjectPage({items, agentsState, terminalsState, onSelectItem, onManageItem,
+  onAddAgent, onAddTerminal}: ProjectPageProps) {
   const [tab, setTab] = useState<ProjectTab>('tasks');
   const id = useId();
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const agents = items.filter(item => item.kind === 'agent');
+  const terminals = items.filter(item => item.kind === 'terminal');
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
     let next: number;
     switch (event.key) {
@@ -41,7 +127,18 @@ export default function ProjectPage() {
       {TABS.map(item => <div key={item.id} id={`${id}-panel-${item.id}`}
         className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
         hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
-        <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>
+        {item.id === 'resources' ? <div className="project-resources">
+          <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
+            state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
+            {agents.map(resource => <AgentCard key={resource.id} item={resource}
+              onOpen={() => onSelectItem(resource)} onManage={() => onManageItem(resource)} />)}
+          </ResourceSection>
+          <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')} count={terminals.length}
+            state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
+            {terminals.map(resource => <TerminalCard key={resource.id} item={resource}
+              onOpen={() => onSelectItem(resource)} onManage={() => onManageItem(resource)} />)}
+          </ResourceSection>
+        </div> : <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>}
       </div>)}
     </div>
   );

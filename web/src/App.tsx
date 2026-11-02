@@ -2245,6 +2245,19 @@ export default function App() {
     history.replaceState(history.state, '', '#');
   }, [beginNavigation, projectAgent.selectProject]);
 
+  const openNewProjectAgent = (project: Project): void => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setProjectRoleSheet({project, role: null});
+    setProjectAddTarget(null);
+  };
+  const openNewProjectTerminal = (project: Project): void => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setProjectNewTerminal({project, requestId: crypto.randomUUID(),
+      navigationEpoch: sessionSelectionRef.current,
+      bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0});
+    setProjectAddTarget(null);
+  };
+
   const leaveProjectTerminal = useCallback((project: Project, id: string, items: ProjectItem[], navigationEpoch: number) => {
     projectTerminals.remove(project.id, id);
     if (projectSelectionRef.current?.projectId !== project.id || projectSelectionRef.current.terminalId !== id) return;
@@ -4645,14 +4658,10 @@ export default function App() {
       <ActionSheet open={!!projectAddTarget} title={t('project.item.add')} subtitle={projectAddTarget?.name ?? ''}
         onClose={() => setProjectAddTarget(null)} actions={projectAddTarget ? [
           {key: 'add-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.add'), onClick: () => {
-            setProjectRoleSheet({project: projectAddTarget, role: null});
-            setProjectAddTarget(null);
+            openNewProjectAgent(projectAddTarget);
           }},
           {key: 'add-terminal', icon: <CommandIcon/>, label: t('project.terminal.add'), onClick: () => {
-            setProjectNewTerminal({project: projectAddTarget, requestId: crypto.randomUUID(),
-              navigationEpoch: sessionSelectionRef.current,
-              bindingGeneration: projectBindingGenerationRef.current.get(projectAddTarget.id) ?? 0});
-            setProjectAddTarget(null);
+            openNewProjectTerminal(projectAddTarget);
           }},
         ] : []}/>
       <ActionSheet key={projectTerminalMenu?.snapshot.terminal.id ?? 'no-project-terminal'} open={!!projectTerminalMenu}
@@ -4931,7 +4940,12 @@ export default function App() {
       {navigationError && <div className="workspace-load-error" role="alert"><span>{navigationError}</span>
         <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
-        <ProjectPage key={selectedProjectItem.projectId} />
+        selectedProject && <ProjectPage key={selectedProjectItem.projectId} items={projectTabItems}
+          agentsState={projectRoleState} terminalsState={projectTerminals.states[selectedProjectItem.projectId]}
+          onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
+          onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
+            else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
+          onAddAgent={()=>openNewProjectAgent(selectedProject)} onAddTerminal={()=>openNewProjectTerminal(selectedProject)} />
       ) : rootView==='project' && !selectedProjectItem ? (
         <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
           <p>{navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
