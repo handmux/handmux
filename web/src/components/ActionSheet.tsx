@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { t } from '../i18n';
+import { XIcon } from './icons.jsx';
 
 export interface ActionSheetAction {
   key: string;
@@ -26,7 +27,7 @@ export interface ActionSheetProps {
 
 const isActionRow = (item: ActionSheetItem): item is readonly ActionSheetAction[] => Array.isArray(item);
 
-// A small action menu over the settings-card chrome. Each action is
+// A shared action menu in the standard bottom-sheet shell. Each action is
 // { key, label, icon?, danger?, confirm?, confirmLabel?, onClick }. `icon` (an inline <svg> node)
 // renders left of the label for pane/split actions, matching the app's line-icon set. A `confirm` action needs two taps:
 // the first arms it (its label switches to confirmLabel), a second fires onClick. Tapping a
@@ -66,16 +67,18 @@ export default function ActionSheet({
 
   return (
     <>
-      <div className="settings-backdrop" onClick={onClose} />
-      <div className="settings-card" role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
+      <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
+      <div className="settings-card bind-session-sheet action-sheet" role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
+        <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
         <div className="settings-head">
+          <span className="bind-sheet-back is-hidden" aria-hidden="true" />
           <span className="settings-heading">
             <span className="settings-title">{title}</span>
             {subtitle && <span className="settings-subtitle">{subtitle}</span>}
           </span>
-          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}>✕</button>
+          <button className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
-        <div className="settings-section sheet-actions">
+        <div className="bind-sheet-body settings-section sheet-actions">
           {children}
           {actions.map((action, index) => (isActionRow(action)
             ? <div key={`row-${index}`} className="sheet-row">{action.map(renderAction)}</div>

@@ -2118,6 +2118,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
   background: var(--red); vertical-align: middle; }
 
 .sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+.action-sheet .settings-heading { margin: 0; align-items: center; }
+.action-sheet .settings-title { max-width: 100%; white-space: nowrap; }
+.action-sheet .settings-subtitle { text-align: center; }
+.action-sheet .sheet-actions { padding-top: 10px; padding-bottom: 0; }
+.action-sheet .sheet-action, .action-sheet .sheet-cancel { min-height: 44px; flex-shrink: 0; }
+.action-sheet .sheet-row { flex-shrink: 0; }
 .sheet-action {
   width: 100%; padding: 12px; border: 1px solid #33353a; border-radius: 8px;
   background: #2a2c31; color: #ddd; font-size: 15px; text-align: center;
@@ -5116,7 +5122,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-agent-empty { gap: 12px; padding: 24px; }
 .project-content { padding: 12px; gap: 12px; }
 .project-content-tabs { flex: none; }
-.project-content-tabs .cmd-seg-btn { min-height: 44px; }
+.project-content-tabs .cmd-seg-btn { min-height: 40px; }
 .project-content-panel { flex: 1; min-height: 0; }
 .project-content-panel:not([hidden]) { display: flex; }
 .project-content-placeholder { padding: 24px; color: rgba(235,235,245,.48); font-size: 15px; text-align: center; }

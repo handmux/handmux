@@ -165,8 +165,9 @@
 .scheduled-weekdays button { padding: 0; white-space: nowrap; font-size: 13px; }
 /* Native controls may keep the keyboard open: bound the whole panel to usable space. */
 .scheduled-picker-layer .settings-card {
-  top: calc((100dvh - var(--overlay-keyboard-inset, 0px)) / 2);
-  max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - 24px);
+  top: auto;
+  bottom: var(--overlay-keyboard-inset, 0px);
+  max-height: min(85dvh, 680px, calc(100dvh - var(--overlay-keyboard-inset, 0px) - 24px));
   box-sizing: border-box;
 }
 .scheduled-picker-layer .sheet-actions { flex: 0 1 auto; min-height: 0; }
