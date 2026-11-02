@@ -988,6 +988,17 @@ describe('BrowserSheet', () => {
     expect(document.querySelector('iframe[data-tab-id="a"]')).not.toBe(frame);
   });
 
+  it('opens a typed home address with the Go button', async () => {
+    const model = browser({ historyActive: true, activeId: null });
+    await render(model, staticPreview());
+    setInput(document.querySelector('.browser-address'), 'https://next.example/');
+    const go = document.querySelector('button[aria-label="前往"]');
+    expect(go).not.toBeNull();
+    expect(go.disabled).toBe(false);
+    click(go);
+    expect(model.openUrl).toHaveBeenCalledWith('https://next.example/', { mode: 'direct' });
+  });
+
   it('shows a top progress bar and changes Refresh into Stop while loading', async () => {
     await render(browser({ navigateTab: vi.fn(() => new Promise(() => {})) }));
     const frame = document.querySelector('iframe[data-tab-id="a"]');
@@ -1005,7 +1016,8 @@ describe('BrowserSheet', () => {
     expect(proxyProgressFillRule).toMatch(/background:\s*#d9822b/);
     expect(frame.hasAttribute('inert')).toBe(false);
     expect(styles.match(/\.browser-page-loading\s*\{([^}]*)\}/)?.[1]).toMatch(/pointer-events:\s*none/);
-    expect(document.querySelector('button[aria-label="停止加载"]')).not.toBeNull();
+    expect(document.querySelector('button[aria-label="停止加载"] svg rect')).toBeNull();
+    expect(document.querySelectorAll('button[aria-label="停止加载"] svg path')).toHaveLength(2);
 
     act(() => frame.dispatchEvent(new Event('load')));
     expect(document.querySelector('.browser-page-loading')).toBeNull();

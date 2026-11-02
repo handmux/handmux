@@ -98,6 +98,7 @@ export default {
   'browser.address': '주소',
   'browser.addressPlaceholder': 'URL 또는 포트 입력',
   'browser.addressOrDirectoryPlaceholder': 'URL을 입력하거나 폴더 선택',
+  'browser.go': '이동',
   'browser.refresh': '새로고침',
   'browser.stop': '로딩 중지',
   'browser.viewMode': '페이지 너비',

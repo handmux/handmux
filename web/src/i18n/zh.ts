@@ -361,6 +361,7 @@ export default {
   'browser.address': '地址',
   'browser.addressPlaceholder': '输入网址或端口',
   'browser.addressOrDirectoryPlaceholder': '输入网址，或选择目录',
+  'browser.go': '前往',
   'browser.refresh': '刷新',
   'browser.stop': '停止加载',
   'browser.viewMode': '页面宽度',

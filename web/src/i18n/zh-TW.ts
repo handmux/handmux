@@ -98,6 +98,7 @@ export default {
   'browser.address': '網址',
   'browser.addressPlaceholder': '輸入網址或連接埠',
   'browser.addressOrDirectoryPlaceholder': '輸入網址，或選擇目錄',
+  'browser.go': '前往',
   'browser.refresh': '重新整理',
   'browser.stop': '停止載入',
   'browser.viewMode': '頁面寬度',

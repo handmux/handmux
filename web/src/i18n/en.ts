@@ -364,6 +364,7 @@ export default {
   'browser.address': 'Address',
   'browser.addressPlaceholder': 'Enter a URL or port',
   'browser.addressOrDirectoryPlaceholder': 'Enter a URL, or choose a folder',
+  'browser.go': 'Go',
   'browser.refresh': 'Refresh',
   'browser.stop': 'Stop loading',
   'browser.viewMode': 'Page width',

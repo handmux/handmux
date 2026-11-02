@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- 网页预览器主页输入网址后可点击箭头前往，加载时使用 X 表示停止。
+
 ### Fixed
 
 - 修复代理网页中的 WebSocket 连接被误拦截、导致 noVNC 等页面能打开却无法连接的问题。

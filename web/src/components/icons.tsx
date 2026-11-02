@@ -270,6 +270,16 @@ export function PauseIcon() {
   );
 }
 
+// Right arrow for navigating to an entered address.
+export function ArrowRightIcon() {
+  return (
+    <svg {...base}>
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </svg>
+  );
+}
+
 // ⏹ 停止(圆角方块)。
 export function StopIcon() {
   return (

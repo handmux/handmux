@@ -98,6 +98,7 @@ export default {
   'browser.address': 'アドレス',
   'browser.addressPlaceholder': 'URL またはポートを入力',
   'browser.addressOrDirectoryPlaceholder': 'URL を入力、またはフォルダを選択',
+  'browser.go': '移動',
   'browser.refresh': '更新',
   'browser.stop': '読み込みを停止',
   'browser.viewMode': 'ページ幅',

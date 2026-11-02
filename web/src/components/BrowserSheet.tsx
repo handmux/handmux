@@ -9,7 +9,7 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   RefreshIcon,
-  StopIcon,
+  ArrowRightIcon,
   XIcon,
 } from './icons.jsx';
 import { BROWSER_CLOSE_AFTER_OPTIONS } from '../browserState.js';
@@ -762,7 +762,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
           {!proxyAvailable && <p>{t('browser.proxyUnavailable')}</p>}
         </div>
         {!proxyAvailable && <span id="browser-proxy-unavailable" hidden>{t('browser.proxyUnavailable')}</span>}
-        <form className={`browser-address-form${staticMode ? ' static' : ''}`} onSubmit={submitAddress}
+        <form id="browser-address-form" className={`browser-address-form${staticMode ? ' static' : ''}`} onSubmit={submitAddress}
             onPointerDownCapture={(event) => {
               addressGesture.current = { x: event.clientX, y: event.clientY, moved: false };
             }}
@@ -809,12 +809,17 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
             placeholder={t('browser.addressPlaceholder')}
             autoCapitalize="none" autoCorrect="off" spellCheck="false" />
         </form>
-        <button className={`browser-nav-button browser-refresh ${activeLoading ? 'loading' : ''}`}
-          aria-label={t(activeLoading && proxied ? 'browser.stop' : 'browser.refresh')} aria-busy={activeLoading}
-          disabled={!active || homeActive || (staticSelected && staticActive.status === 'ensuring')}
-          onClick={activeLoading && proxied ? stopActive : refreshActive}>
-          {activeLoading && proxied ? <StopIcon /> : <RefreshIcon />}
-        </button>
+        {homeActive && !staticMode && address.trim() ? (
+          <button type="submit" form="browser-address-form" className="browser-nav-button browser-refresh"
+            aria-label={t('browser.go')}><ArrowRightIcon /></button>
+        ) : (
+          <button className={`browser-nav-button browser-refresh ${activeLoading ? 'loading' : ''}`}
+            aria-label={t(activeLoading && proxied ? 'browser.stop' : 'browser.refresh')} aria-busy={activeLoading}
+            disabled={!active || homeActive || (staticSelected && staticActive.status === 'ensuring')}
+            onClick={activeLoading && proxied ? stopActive : refreshActive}>
+            {activeLoading && proxied ? <XIcon /> : <RefreshIcon />}
+          </button>
+        )}
         <button className="browser-nav-button browser-options-trigger" aria-label={t('browser.menu')}
           aria-expanded={optionsOpen} onClick={() => { setModeOpen(false); setOptionsOpen((value) => !value); }}><MoreHorizontalIcon /></button>
         {optionsOpen && open && (
