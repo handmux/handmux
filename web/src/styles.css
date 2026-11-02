@@ -5133,19 +5133,22 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 14px; }
 .project-resource-card { position: relative; min-width: 0; overflow: hidden; border: .5px solid rgba(84,84,88,.5);
   border-radius: 12px; background: rgba(118,118,128,.12); }
-.project-resource-open { width: 100%; min-width: 0; min-height: 44px; display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+.project-resource-open { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 14px 52px 14px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; touch-action: manipulation; }
 .project-resource-open:active { background: rgba(118,118,128,.12); }
+.project-resource-open > .agent-mark, .project-resource-open > .terminal-mark {
+  width: 20px; display: inline-flex; align-items: center; justify-content: center;
+}
+.project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
 .project-resource-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.62); font-size: 12px; }
 .project-resource-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.45); font-size: 12px; }
 .project-resource-responsibilities { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; color: rgba(235,235,245,.72); font-size: 13px; line-height: 1.5; }
-.project-resource-menu { position: absolute; top: 2px; right: 2px; width: 44px; height: 44px; display: grid; place-items: center;
+.project-resource-menu { position: absolute; top: 50%; transform: translateY(-50%); right: 2px; width: 44px; height: 44px; display: grid; place-items: center;
   padding: 0; border: 0; background: none; color: rgba(235,235,245,.62); touch-action: manipulation; }
 .project-resource-menu svg { width: 20px; height: 20px; }
 .project-resource-menu:active { color: #fff; }
 .project-terminal-card { background: rgba(118,118,128,.06); }
-.project-terminal-card .project-resource-open { flex-direction: row; align-items: center; gap: 10px; padding-top: 12px; padding-bottom: 12px; }
-.project-terminal-card .project-resource-menu { top: 50%; transform: translateY(-50%); }
-.project-terminal-copy { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.project-terminal-card .project-resource-open { padding-top: 12px; padding-bottom: 12px; }
+.project-terminal-copy { gap: 5px; }

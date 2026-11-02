@@ -1,7 +1,7 @@
 import {useId, useRef, useState, type KeyboardEvent, type ReactNode} from 'react';
 import {t} from '../i18n';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
-import {MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
+import {AgentMark, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
 import type {ProjectItem} from './projectItems.js';
 
 const TABS = [
@@ -64,9 +64,12 @@ function AgentCard({item, onOpen, onManage}: {
   const responsibilities = item.role.responsibilities.trim();
   return <article className="project-resource-card project-agent-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
-      <span className="project-resource-name" title={item.name}>{item.name}</span>
-      <span className="project-resource-type">{descriptor?.label ?? t('project.page.unknownType')} · {t('project.page.rootDirectory')}</span>
-      {responsibilities && <span className="project-resource-responsibilities">{responsibilities}</span>}
+      <AgentMark agent={item.role.agentId} />
+      <span className="project-resource-copy">
+        <span className="project-resource-name" title={item.name}>{item.name}</span>
+        <span className="project-resource-type">{descriptor?.label ?? t('project.page.unknownType')} · {t('project.page.rootDirectory')}</span>
+        {responsibilities && <span className="project-resource-responsibilities">{responsibilities}</span>}
+      </span>
     </button>
     <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}
       onClick={onManage}><MoreHorizontalIcon /></button>
@@ -81,7 +84,7 @@ function TerminalCard({item, onOpen, onManage}: {
   return <article className="project-resource-card project-terminal-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <TerminalMark />
-      <span className="project-terminal-copy">
+      <span className="project-resource-copy project-terminal-copy">
         <span className="project-resource-name" title={item.name}>{item.name}</span>
         <span className="project-resource-path" title={item.snapshot.terminal.cwd}>{item.snapshot.terminal.cwd}</span>
       </span>
