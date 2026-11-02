@@ -4521,6 +4521,7 @@ export default function App() {
         reloadRequired={serverReloadRequired}
         revealRevision={drawerRevealRevision}
         boundRevealRevision={drawerBoundRevealRevision}
+        onSelectProject={project=>{enterProjectPage(project);setDrawerOpen(false);}}
         onSelectProjectAgent={(project,role)=>{void enterProjectAgent(project,role,{requireBound:true});}}
         onAddProjectItem={setProjectAddTarget}
         onSelectProjectTerminal={(project,snapshot)=>{void enterProjectTerminal(project,snapshot,{requireBound:true});}}

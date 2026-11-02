@@ -33,7 +33,7 @@ import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../worksp
 import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
+import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, HomeIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
 
 const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
@@ -159,6 +159,7 @@ interface DrawerProps {
   currentPanes?: readonly TmuxPane[];
   bound: string[];
   onSelectSession: (selection: DrawerSelection) => void | Promise<boolean>;
+  onSelectProject?: (project: Project) => void;
   onSelectProjectAgent?: (project: Project, role: ProjectAgentRole) => void;
   onManageProjectAgent?: (project: Project, role: ProjectAgentRole, roles: ProjectAgentRole[],terminals?:ProjectTerminalSnapshot[]) => void;
   onProjectAgentSaved?: (role: ProjectAgentRole) => void;
@@ -221,7 +222,7 @@ export default function Drawer({
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
   navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
-  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onAddProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
+  onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onSelectProject,onAddProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
 }: DrawerProps) {
   const [boundProjectIds, setBoundProjectIds] = useState<string[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
@@ -1025,6 +1026,9 @@ export default function Drawer({
                   <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
                     current={rootView==='project' && project.id===currentProjectId}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
+                    {onSelectProject && <button type="button" className="session-section-new"
+                      aria-label={`${project.name} ${t('project.page.open')}`} title={t('project.page.open')}
+                      onClick={event => { event.stopPropagation(); onSelectProject(project); }}><HomeIcon /></button>}
                     <button type="button" className="session-section-new" aria-label={`${project.name} ${t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}`} title={t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}
                       onClick={event => { event.stopPropagation(); if(onAddProjectItem)onAddProjectItem(project);else setAgentTarget({projectId: project.id, role: null}); }}><PlusIcon /></button>
                     <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
