@@ -1,12 +1,10 @@
-export const PROJECT_TASK_SCHEMA_VERSION = 8;
+export const PROJECT_TASK_SCHEMA_VERSION = 9;
 
 export type ProjectAgent = 'codex' | 'claude';
 export type ProjectExecutionMode = 'project-root' | 'worktree';
-// `draft` is kept as the pre-confirmation state. The three user-facing task
-// states are ready (待开始), in-progress (进行中), and completed (已完成).
-// `canceled` remains a legacy terminal state so old data and event history are
-// not rewritten during migration.
-export type TaskStatus = 'draft' | 'ready' | 'in-progress' | 'completed' | 'canceled';
+// `draft` and `canceled` remain hidden legacy states so existing tasks and
+// event history survive migration. New tasks use the four ProjectTaskState values.
+export type TaskStatus = 'draft' | 'ready' | 'in-progress' | 'in-review' | 'completed' | 'canceled';
 export type TaskPriority = 'none' | 'high' | 'medium' | 'low';
 
 export interface Project {
@@ -169,4 +167,13 @@ export function requireExpectedVersion(
     throw new ProjectTaskError(code, 400, 'expectedVersion must be a positive integer');
   }
   return value as number;
+}
+
+/** Public, project-scoped task contract. Description is stored in tasks.objective. */
+export type ProjectTaskType = 'feature' | 'bug' | 'task';
+export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed';
+export interface ProjectTaskRecord {
+  id: string; projectId: string; description: string; title: string;
+  type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
+  result: string; returnReason: string; version: number; createdAt: string; updatedAt: string;
 }

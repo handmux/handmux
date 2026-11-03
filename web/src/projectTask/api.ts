@@ -150,3 +150,26 @@ export async function getProjectTerminal(projectId:string,id:string){return term
 export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
 export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion})));}
 export async function closeProjectTerminal(projectId:string,id:string,expectedVersion:number){await requestJson(terminalsPath(projectId,id),json('DELETE',{expectedVersion}));}
+
+function projectTask(value: unknown): import('./contracts.js').ProjectTaskRecord {
+  const row = record(value);
+  if (typeof row.id !== 'string' || typeof row.projectId !== 'string' || typeof row.description !== 'string'
+    || typeof row.title !== 'string' || !['feature','bug','task'].includes(String(row.type))
+    || !['ready','in-progress','in-review','completed'].includes(String(row.status))
+    || !(row.assigneeRoleId === null || typeof row.assigneeRoleId === 'string')
+    || typeof row.result !== 'string' || typeof row.returnReason !== 'string'
+    || !Number.isSafeInteger(row.version) || (row.version as number) < 1
+    || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string') throw new Error('Invalid Project Task response');
+  return row as unknown as import('./contracts.js').ProjectTaskRecord;
+}
+const projectTasksPath = (projectId: string, taskId?: string): string => `/api/projects/${encodeURIComponent(projectId)}/tasks${taskId === undefined ? '' : '/'+encodeURIComponent(taskId)}`;
+export async function listProjectTasks(projectId: string) {
+  const value = await requestJson(projectTasksPath(projectId),{timeoutMs:8000});
+  if (!Array.isArray(value)) throw new Error('Invalid Project Task list');
+  return value.map(projectTask);
+}
+export const getProjectTask = async (projectId: string, taskId: string) => projectTask(await requestJson(projectTasksPath(projectId,taskId),{timeoutMs:8000}));
+export const createProjectTask = async (projectId: string, input: import('./contracts.js').ProjectTaskInput) => projectTask(await requestJson(projectTasksPath(projectId),{...json('POST',input),timeoutMs:8000}));
+export const updateProjectTask = async (projectId: string, taskId: string, input: Partial<import('./contracts.js').ProjectTaskInput>, expectedVersion: number) => projectTask(await requestJson(projectTasksPath(projectId,taskId),{...json('PATCH',{...input,expectedVersion}),timeoutMs:8000}));
+export const deleteProjectTask = async (projectId: string, taskId: string, expectedVersion: number): Promise<void> => {await requestJson(projectTasksPath(projectId,taskId),{...json('DELETE',{expectedVersion}),timeoutMs:8000});};
+export const applyProjectTaskAction = async (projectId: string, taskId: string, action: import('./contracts.js').ProjectTaskAction, expectedVersion: number, payload?: {result?: string; reason?: string}) => projectTask(await requestJson(`${projectTasksPath(projectId,taskId)}/actions`,{...json('POST',{action,expectedVersion,...payload}),timeoutMs:8000}));

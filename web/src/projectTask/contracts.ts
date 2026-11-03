@@ -91,3 +91,15 @@ export interface ProjectTerminalSnapshot {
   commandUnconfirmed?:boolean;error?:'identity-mismatch'|'terminal-unknown'};
 }
 export type ProjectItemSelection={kind:'agent';projectId:string;roleId:string}|{kind:'terminal';projectId:string;terminalId:string}|{kind:'project';projectId:string};
+
+export type ProjectTaskType = 'feature' | 'bug' | 'task';
+export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed';
+export interface ProjectTaskRecord {
+  id: string; projectId: string; description: string; title: string;
+  type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
+  result: string; returnReason: string; version: number; createdAt: string; updatedAt: string;
+}
+export interface ProjectTaskInput {
+  description: string; title: string; type: ProjectTaskType; assigneeRoleId: string | null;
+}
+export type ProjectTaskAction = 'start' | 'submit' | 'return' | 'complete' | 'reopen';

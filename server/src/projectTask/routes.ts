@@ -161,6 +161,35 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime
     } catch (error) { forward(error, next); }
   });
 
+  router.get('/projects/:projectId/tasks', async (req,res,next) => {
+    try {res.json(await runtime.requireStore().listProjectTasks(req.params.projectId));} catch (error) {forward(error,next);}
+  });
+  router.post('/projects/:projectId/tasks', async (req,res,next) => {
+    try {const body=bodyRecord(req.body,'TASK_VALIDATION');
+      onlyFields(body,['description','title','type','assigneeRoleId'],'TASK_VALIDATION');
+      res.status(201).json(await runtime.requireStore().createProjectTask(req.params.projectId,body));
+    } catch (error) {forward(error,next);}
+  });
+  router.get('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
+    try {res.json(await runtime.requireStore().getProjectTask(req.params.projectId,req.params.taskId));} catch (error) {forward(error,next);}
+  });
+  router.patch('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
+    try {const body=bodyRecord(req.body,'TASK_VALIDATION');
+      onlyFields(body,['description','title','type','assigneeRoleId','expectedVersion'],'TASK_VALIDATION');
+      res.json(await runtime.requireStore().updateProjectTask(req.params.projectId,req.params.taskId,body));
+    } catch (error) {forward(error,next);}
+  });
+  router.delete('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
+    try {const body=bodyRecord(req.body,'TASK_VALIDATION'); onlyFields(body,['expectedVersion'],'TASK_VALIDATION');
+      await runtime.requireStore().deleteProjectTask(req.params.projectId,req.params.taskId,body);res.json({deleted:true});
+    } catch (error) {forward(error,next);}
+  });
+  router.post('/projects/:projectId/tasks/:taskId/actions', async (req,res,next) => {
+    try {const body=bodyRecord(req.body,'TASK_VALIDATION'); onlyFields(body,['action','expectedVersion','result','reason'],'TASK_VALIDATION');
+      res.json(await runtime.requireStore().applyProjectTaskAction(req.params.projectId,req.params.taskId,body));
+    } catch (error) {forward(error,next);}
+  });
+
   router.get('/tasks', async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.json(await runtime.requireStore().listTasks({

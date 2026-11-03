@@ -11,6 +11,7 @@ import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAg
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
+import ProjectTasks from './projectTask/ProjectTasks.js';
 import type {ProjectTab, ProjectScrollPositions} from './projectTask/ProjectPage.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
@@ -5030,6 +5031,10 @@ export default function App() {
         <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject && <ProjectPage key={selectedProjectItem.projectId} items={projectTabItems}
+          tasksContent={onLoaded => <ProjectTasks projectId={selectedProject.id}
+            active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab) === 'tasks'}
+            roles={projectTabRoles} rolesError={projectRoleState?.error ?? null}
+            onRetryRoles={()=>void projectRoles.refresh(selectedProject.id)} onLoaded={onLoaded}/>}
           tab={projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab}
           scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
           onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}

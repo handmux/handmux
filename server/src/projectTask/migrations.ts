@@ -103,7 +103,7 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
   // only permits dropping that parent while foreign-key enforcement is off;
   // the migration is still guarded by the surrounding transaction and the
   // pragma is restored before returning.
-  const rebuildTasks = current < 4;
+  const rebuildTasks = current < 9;
   if (rebuildTasks) db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -188,6 +188,55 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
       ) STRICT;
       CREATE INDEX project_terminals_project ON project_terminals(project_id);
     `);
+    if (current < 9) db.exec(`
+      CREATE TABLE tasks_v9 (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+        title TEXT NOT NULL DEFAULT '' CHECK(length(trim(title)) <= 240),
+        objective TEXT NOT NULL DEFAULT '',
+        acceptance_criteria_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(acceptance_criteria_json)),
+        scope TEXT, constraints TEXT,
+        references_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(references_json)),
+        status TEXT NOT NULL CHECK(status IN ('draft','ready','in-progress','in-review','completed','canceled')),
+        priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('none','high','medium','low')),
+        brief_version INTEGER NOT NULL DEFAULT 1 CHECK(brief_version >= 1),
+        version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+        archived_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'task' CHECK(type IN ('feature','bug','task')),
+        assignee_role_id TEXT REFERENCES project_agent_roles(id) ON DELETE SET NULL,
+        result TEXT NOT NULL DEFAULT '', return_reason TEXT NOT NULL DEFAULT ''
+      ) STRICT;
+      INSERT INTO tasks_v9 (
+        id, project_id, title, objective, acceptance_criteria_json, scope, constraints,
+        references_json, status, priority, brief_version, version, archived_at, created_at, updated_at
+      ) SELECT id, project_id, title, objective, acceptance_criteria_json, scope, constraints,
+        references_json, status, priority, brief_version, version, archived_at, created_at, updated_at FROM tasks;
+      DROP TABLE tasks;
+      ALTER TABLE tasks_v9 RENAME TO tasks;
+      CREATE INDEX tasks_project_status_updated ON tasks(project_id,status,archived_at,updated_at DESC);
+      CREATE INDEX tasks_project_created ON tasks(project_id,created_at DESC,id);
+      -- Both individual role deletion and project archive delete from this parent table.
+      -- Record the content change before clearing the FK, inside the actual DELETE statement;
+      -- any event/update/delete failure rolls the entire statement back together.
+      CREATE TRIGGER project_agent_role_clear_task_assignees
+      BEFORE DELETE ON project_agent_roles
+      BEGIN
+        INSERT INTO task_events (
+          id, task_id, type, actor, task_version, brief_version, payload_json, created_at
+        ) SELECT lower(hex(randomblob(16))), id, 'task.updated', 'system', version + 1,
+          brief_version,
+          json_object('changedFields', json_array('assigneeRoleId'),
+            'reason', 'assignee-role-deleted', 'roleId', OLD.id),
+          strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        FROM tasks WHERE assignee_role_id = OLD.id;
+        UPDATE tasks SET assignee_role_id = NULL, version = version + 1,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE assignee_role_id = OLD.id;
+      END;
+    `);
+    if (db.prepare('PRAGMA foreign_key_check').all().length) {
+      throw new ProjectTaskError('PROJECT_STORE_CORRUPT', 503, 'Project data has broken references; migration was rolled back');
+    }
     db.exec(`PRAGMA user_version = ${PROJECT_TASK_SCHEMA_VERSION}`);
     db.exec('COMMIT');
     if (rebuildTasks) db.exec('PRAGMA foreign_keys = ON');

@@ -5159,3 +5159,41 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-terminal-card { background: rgba(118,118,128,.06); }
 .project-terminal-card .project-resource-open { padding-top: 12px; padding-bottom: 12px; }
 .project-terminal-copy { gap: 5px; }
+
+/* Project task list and the shared bottom Sheet. */
+.project-tasks { flex: 1; min-width: 0; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.project-basic-task-toolbar { margin-bottom: 12px; }
+.project-basic-task-group { margin-bottom: 16px; }
+.project-basic-task-group-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; min-height: 44px; padding: 4px; border: 0; background: none; color: inherit;
+  font: inherit; font-size: 15px; font-weight: 600; text-align: left; touch-action: manipulation; }
+.project-basic-task-group-toggle svg { width: 17px; height: 17px; color: rgba(235,235,245,.65); }
+.project-basic-task-group-toggle .project-resource-count { margin-left: 4px; }
+.project-basic-task-group.is-completed { color: rgba(235,235,245,.48); }
+.project-basic-task-rows { overflow: hidden; border: .5px solid rgba(84,84,88,.5); border-radius: 12px; background: rgba(118,118,128,.08); }
+.project-basic-task-row { display: block; width: 100%; min-height: 44px; padding: 12px 14px; border: 0; background: none;
+  color: inherit; font: inherit; font-size: 15px; line-height: 1.5; text-align: left; touch-action: manipulation; }
+.project-basic-task-row + .project-basic-task-row { border-top: .5px solid rgba(84,84,88,.5); }
+.project-basic-task-row:active { background: rgba(118,118,128,.15); }
+.project-basic-task-row > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-basic-task-sheet { padding-bottom: 0; }
+.project-basic-task-sheet .project-basic-task-body { flex: 1; min-height: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.project-basic-task-types { display: flex; gap: 8px; }
+.project-basic-task-types .fontbtn { flex: 1; min-height: 44px; }
+.project-basic-task-sheet .project-basic-task-menu svg { transform: none; }
+.project-basic-task-description { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 17px; line-height: 1.6; }
+.project-basic-task-secondary { margin: 0 0 12px; color: rgba(235,235,245,.58); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.project-basic-task-text { margin-top: 20px; }
+.project-basic-task-text h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.project-basic-task-text p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
+.project-basic-task-review { margin-top: 20px; display: flex; justify-content: space-between; gap: 12px; padding: 12px;
+  border-radius: 8px; background: rgba(118,118,128,.12); font-size: 14px; }
+.project-basic-task-review > :last-child { color: rgba(235,235,245,.58); }
+.project-basic-task-sheet .project-basic-task-footer { flex: none; margin: 0; padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  border-top: .5px solid rgba(84,84,88,.5); }
+.project-basic-task-sheet .bind-error .fontbtn { display: block; margin-top: 8px; }
+
+.project-basic-task-overlay { position: fixed; inset: 0; z-index: var(--z-overlay-confirm); }
+.project-basic-task-overlay .settings-backdrop { z-index: 0; }
+.project-basic-task-overlay .settings-card { z-index: 1; }

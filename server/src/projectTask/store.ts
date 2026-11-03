@@ -1,3 +1,4 @@
+import {createProjectTasksStore, type ProjectTasksStore} from './tasks.js';
 import { createProjectAgentStore, type ProjectAgentStore } from './agentRoles.js';
 import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
@@ -68,7 +69,7 @@ export interface ProjectTaskStoreOptions {
   onSuccessfulWrite?: () => void | Promise<void>;
 }
 
-export interface ProjectTaskStore extends ProjectAgentStore {
+export interface ProjectTaskStore extends ProjectAgentStore, ProjectTasksStore {
   listProjects(options?: { archived?: boolean }): Promise<Project[]>;
   getProject(id: string): Promise<Project>;
   createProject(input: { name?: unknown; rootPath?: unknown; description?: unknown }): Promise<Project>;
@@ -319,6 +320,7 @@ export function createProjectTaskStore(
   const agents = createProjectAgentStore(db, { requireProject, randomUUID, now, notifyWrite });
   return {
     ...agents,
+    ...createProjectTasksStore(db, {requireProject, randomUUID, now, notifyWrite}),
     async listProjects({ archived = false } = {}): Promise<Project[]> {
       const rows = db.prepare(`
         SELECT id, name, description, root_path, repository_root, default_agent, execution_mode,
@@ -454,6 +456,9 @@ export function createProjectTaskStore(
       const project = requireProject(input.projectId);
       if (project.archivedAt) throw new ProjectTaskError('PROJECT_NOT_FOUND', 404, 'Project is archived');
       const taskStatus = status(input.status);
+      if (taskStatus !== 'draft' && taskStatus !== 'ready') {
+        throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Create a ready task, then use explicit task actions');
+      }
       const task: Task = {
         id: randomUUID(),
         projectId: project.id,
@@ -505,8 +510,8 @@ export function createProjectTaskStore(
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
       if (current.archivedAt) throw new ProjectTaskError('TASK_NOT_FOUND', 404, 'Task is archived');
-      if (current.status === 'canceled') {
-        throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Canceled tasks are read-only');
+      if (current.status === 'canceled' || current.status === 'completed' || current.status === 'in-review') {
+        throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Use the project task API to edit this task');
       }
 
       const next: Task = {
@@ -587,6 +592,9 @@ export function createProjectTaskStore(
         throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'This task cannot change status');
       }
       const nextValue = nextStatus(input.status);
+      if (nextValue === 'completed' || current.status === 'completed' || current.status === 'in-review') {
+        throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Use explicit project task actions; completion requires review');
+      }
       if (current.status === nextValue) return current;
       if (current.status === 'draft') {
         throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Save the draft as a task before changing status');

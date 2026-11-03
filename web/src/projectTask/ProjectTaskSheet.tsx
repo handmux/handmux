@@ -1,0 +1,199 @@
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {t} from '../i18n';
+import {useHistoryLayer} from '../hooks/useBackButton.js';
+import {ChevronRightIcon, MoreHorizontalIcon, XIcon} from '../components/icons.jsx';
+import Dropdown from '../components/Dropdown.js';
+import ActionSheet from '../components/ActionSheet.js';
+import {applyProjectTaskAction, createProjectTask, deleteProjectTask, getProjectTask, updateProjectTask} from './api.js';
+import type {ProjectAgentRole, ProjectTaskAction, ProjectTaskInput, ProjectTaskRecord} from './contracts.js';
+import {taskError} from './useProjectTasks.js';
+
+type Mode = 'detail' | 'edit' | 'submit' | 'return';
+type Confirmation = {message: string; label: string; action: () => void};
+const emptyDraft = (): ProjectTaskInput => ({description:'', title:'', type:'task', assigneeRoleId:null});
+const draftOf = (task: ProjectTaskRecord): ProjectTaskInput => ({description:task.description, title:task.title, type:task.type, assigneeRoleId:task.assigneeRoleId});
+
+export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, onRetryRoles, onClose, onSaved, onDeleted}: {
+  projectId: string; taskId: string | null; roles: readonly ProjectAgentRole[];
+  rolesError: string | null; onRetryRoles: () => void;
+  onClose: () => void; onSaved: (task: ProjectTaskRecord, mutation?: boolean) => void; onDeleted: (id: string) => void;
+}) {
+  const [task,setTask] = useState<ProjectTaskRecord | null>(null);
+  const [mode,setMode] = useState<Mode>(taskId ? 'detail' : 'edit');
+  const [draft,setDraft] = useState<ProjectTaskInput>(emptyDraft);
+  const [text,setText] = useState('');
+  const [menu,setMenu] = useState(false);
+  const [confirm,setConfirm] = useState<Confirmation | null>(null);
+  const [error,setError] = useState('');
+  const [conflict,setConflict] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [loading,setLoading] = useState(!!taskId);
+  const alive = useRef(true), busyRef = useRef(false), readEpoch = useRef(0);
+  const modeRef = useRef(mode); modeRef.current = mode;
+  const canRefresh = useRef(false); canRefresh.current = mode === 'detail' && !conflict && !menu && !confirm;
+  const historyDepth = useRef(0);
+  const initialText = useRef('');
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {if (bodyRef.current) bodyRef.current.scrollTop=0;},[mode]);
+  const dirty = mode === 'edit' ? JSON.stringify(draft) !== JSON.stringify(task ? draftOf(task) : emptyDraft())
+    : mode === 'submit' || mode === 'return' ? text !== initialText.current : false;
+  const pushLevel = () => {
+    const depth = ++historyDepth.current;
+    history.push(() => window.history.pushState({projectTask:true,depth},''));
+  };
+  const dropLevel = () => {if (historyDepth.current > 0) {historyDepth.current--; history.unwind(1);}};
+  const dismissConfirm = () => {dropLevel();setConfirm(null);};
+  const ask = (value: Confirmation) => {pushLevel();setConfirm(value);};
+  const leave = (action: () => void) => {
+    if (busyRef.current) return;
+    if (dirty) ask({message:t('project.tasks.discard'),label:t('project.tasks.discardAction'),action});
+    else action();
+  };
+  const close = () => leave(onClose);
+  const backToDetail = () => leave(() => {dropLevel();setMode('detail');setError('');setConflict(false);});
+  // This Sheet owns its internal detail/editor/menu/confirmation levels, as ScheduledMessagesSheet
+  // does. Dropdown retains its own top layer. One Back therefore consumes exactly one visible level.
+  const history = useHistoryLayer(true, () => {
+    historyDepth.current = Math.max(0,historyDepth.current-1);
+    if (confirm) {setConfirm(null);return;}
+    if (menu) {setMenu(false);return;}
+    if (busyRef.current) {pushLevel();return;}
+    if (mode !== 'detail' && taskId) {
+      if (dirty) {pushLevel();leave(() => {dropLevel();setMode('detail');setError('');setConflict(false);});}
+      else {setMode('detail');setError('');setConflict(false);}
+    } else if (dirty) {pushLevel();close();} else onClose();
+  });
+  useEffect(() => {
+    alive.current = true; pushLevel();
+    return () => {alive.current=false;readEpoch.current++;history.unwind(historyDepth.current);historyDepth.current=0;};
+  }, []);
+
+  const reload = async (): Promise<void> => {
+    if (!taskId || busyRef.current) return;
+    const epoch = ++readEpoch.current;
+    setLoading(true);
+    try {
+      const latest = await getProjectTask(projectId,taskId);
+      if (!alive.current || epoch !== readEpoch.current) return;
+      setTask(latest);setDraft(draftOf(latest));setError('');setConflict(false);
+      onSaved(latest,false);
+      if (modeRef.current !== 'detail') {dropLevel();setMode('detail');setText('');}
+    } catch (cause) {if (alive.current && epoch === readEpoch.current) setError(taskError(cause));}
+    finally {if (alive.current && epoch === readEpoch.current) setLoading(false);}
+  };
+  useEffect(() => {
+    void reload();
+    const resume = () => {if (document.visibilityState !== 'hidden' && canRefresh.current) void reload();};
+    window.addEventListener('focus',resume);document.addEventListener('visibilitychange',resume);
+    return () => {readEpoch.current++;window.removeEventListener('focus',resume);document.removeEventListener('visibilitychange',resume);};
+  }, [projectId,taskId]);
+
+  const begin = (next: Exclude<Mode,'detail'>) => {
+    if (!task || busyRef.current || loading) return;
+    readEpoch.current++;
+    setDraft(draftOf(task));
+    initialText.current = next === 'submit' ? task.result : '';
+    setText(initialText.current);setMode(next);setError('');setConflict(false);pushLevel();
+  };
+  const perform = async (operation: () => Promise<ProjectTaskRecord | void>): Promise<void> => {
+    if (busyRef.current || conflict) return;
+    busyRef.current=true;setBusy(true);setLoading(false);setError('');readEpoch.current++;
+    try {
+      const saved = await operation();
+      if (!alive.current) return;
+      if (!saved) {onDeleted(taskId!);onClose();return;}
+      setTask(saved);setDraft(draftOf(saved));onSaved(saved);
+      if (!taskId) {onClose();return;}
+      if (mode !== 'detail') {dropLevel();setMode('detail');setText('');}
+    } catch (cause) {
+      if (!alive.current) return;
+      if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'VERSION_CONFLICT') {
+        // Never lift a stale draft's expectedVersion. Reload is an explicit, destructive choice.
+        setConflict(true);setError(t('project.tasks.conflict'));
+      } else setError(taskError(cause));
+    } finally {busyRef.current=false;if (alive.current) setBusy(false);}
+  };
+  const action = (value: ProjectTaskAction) => {
+    if (!task) return;
+    void perform(() => applyProjectTaskAction(projectId,task.id,value,task.version,
+      value === 'submit' ? {result:text} : value === 'return' ? {reason:text} : undefined));
+  };
+  const save = () => {
+    if (!draft.description.trim()) return;
+    void perform(() => taskId && task ? updateProjectTask(projectId,taskId,
+      task.status === 'in-review' ? {title:draft.title,type:draft.type} : draft,task.version)
+      : createProjectTask(projectId,draft));
+  };
+  const closeMenu = () => {dropLevel();setMenu(false);};
+  const selectMenu = (callback: () => void) => {closeMenu();callback();};
+  const reloadExplicitly = () => {
+    if (dirty) ask({message:t('project.tasks.reloadDiscard'),label:t('project.tasks.reload'),action:()=>void reload()});
+    else void reload();
+  };
+  const locked = task?.status === 'in-review';
+  const title = t(!taskId ? 'project.tasks.new' : mode === 'detail' ? 'project.tasks.detail'
+    : mode === 'edit' ? 'project.tasks.edit' : mode === 'submit' ? 'project.tasks.submit' : 'project.tasks.return');
+  const unavailableRole = !!draft.assigneeRoleId && !roles.some(role=>role.id===draft.assigneeRoleId);
+
+  return <>
+    <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
+    <div className="settings-card bind-session-sheet project-basic-task-sheet" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
+      <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
+      <div className="settings-head">
+        {mode === 'detail' ? <button type="button" className="bind-sheet-back project-basic-task-menu" disabled={!task || loading || busy} onClick={()=>{pushLevel();setMenu(true);}} aria-label={t('project.tasks.actions')}><MoreHorizontalIcon/></button>
+          : taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>
+            : <span className="bind-sheet-back is-hidden" aria-hidden="true"/>}
+        <span className="settings-title">{title}</span>
+        <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon/></button>
+      </div>
+      <div ref={bodyRef} className="bind-sheet-body bind-sheet-page bind-sheet-form-body project-basic-task-body">
+        {error && <div className="bind-error" role="alert">{error}
+          {taskId && (conflict || !task || mode === 'detail') ? <button type="button" className="fontbtn" disabled={busy || loading} onClick={reloadExplicitly}>{t(conflict?'project.tasks.reload':'common.retry')}</button> : null}
+        </div>}
+        {loading && !task && <div className="bind-session-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">{[0,1].map(row=><div key={row} className="bind-session-skeleton-row"><i/><i/><i/></div>)}</div>}
+        {mode === 'edit' && <>
+          <div className="opt"><label className="settings-label" htmlFor="project-basic-task-description">{t('project.tasks.description')}</label>
+            <textarea id="project-basic-task-description" className="bind-input" rows={6} maxLength={100000} value={draft.description} disabled={busy || loading || locked} onChange={event=>setDraft({...draft,description:event.target.value})}/></div>
+          <div className="opt"><div className="settings-label" id="project-basic-task-type">{t('project.tasks.type')}</div>
+            <div className="project-basic-task-types" role="group" aria-labelledby="project-basic-task-type">{(['feature','bug','task'] as const).map(value=><button type="button" className="fontbtn" key={value} disabled={busy || loading} aria-pressed={draft.type===value} onClick={()=>setDraft({...draft,type:value})}>{t(`project.tasks.type.${value}`)}</button>)}</div></div>
+          <div className="opt"><div className="settings-label">{t('project.tasks.assignee')}</div>
+            <Dropdown disabled={busy || loading || locked} value={draft.assigneeRoleId??''} ariaLabel={t('project.tasks.assignee')} options={[
+              {value:'',label:t('project.tasks.unassigned')},...roles.map(role=>({value:role.id,label:role.name})),
+              ...(unavailableRole?[{value:draft.assigneeRoleId!,label:t('project.tasks.roleRemoved')}]:[]),
+            ]} onChange={value=>setDraft({...draft,assigneeRoleId:value||null})}/>
+            {rolesError && <div className="workspace-load-error" role="alert"><span>{rolesError}</span><button type="button" disabled={busy} onClick={onRetryRoles}>{t('common.retry')}</button></div>}
+          </div>
+          <div className="opt"><label className="settings-label" htmlFor="project-basic-task-title">{t('project.tasks.optionalTitle')}</label>
+            <input id="project-basic-task-title" className="bind-input" maxLength={240} value={draft.title} disabled={busy || loading} onChange={event=>setDraft({...draft,title:event.target.value})}/></div>
+        </>}
+        {(mode === 'submit' || mode === 'return') && <div className="opt"><label className="settings-label" htmlFor="project-basic-task-action-text">{t(mode==='submit'?'project.tasks.result':'project.tasks.reason')}</label>
+          <textarea id="project-basic-task-action-text" className="bind-input" rows={7} maxLength={100000} value={text} disabled={busy || loading} onChange={event=>setText(event.target.value)}/></div>}
+        {mode === 'detail' && task && <>
+          <p className="project-basic-task-description">{task.description}</p>
+          {task.title && <p className="project-basic-task-secondary">{task.title}</p>}
+          <p className="project-basic-task-secondary">{t(`project.tasks.type.${task.type}`)} · {roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}{task.status !== 'in-review' && <> · {t(`project.tasks.status.${task.status}`)}</>}</p>
+          {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.result')}</h3><p>{task.result}</p></section>}
+          {task.returnReason && <section className="project-basic-task-text"><h3>{t('project.tasks.reason')}</h3><p>{task.returnReason}</p></section>}
+          {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span>{t('project.tasks.status.in-review')}</span></div>}
+        </>}
+      </div>
+      {(mode !== 'detail' || (task && task.status !== 'completed')) && <div className="settings-btns bind-actions project-basic-task-footer">
+        {mode !== 'detail' ? <>
+          <button type="button" className="fontbtn" disabled={busy} onClick={taskId?backToDetail:close}>{t('common.cancel')}</button>
+          <button type="button" className="fontbtn bind-confirm" disabled={busy || loading || conflict || (mode==='edit'?!draft.description.trim():!text.trim())} onClick={()=>{if(mode==='edit')save();else action(mode);}}>{busy?t('project.tasks.saving'):t(mode==='edit'?(taskId?'common.save':'project.tasks.create'):mode==='submit'?'project.tasks.submit':'project.tasks.return')}</button>
+        </> : task?.status === 'ready' ? <button type="button" className="fontbtn bind-confirm" disabled={busy || loading || conflict} onClick={()=>action('start')}>{t('project.tasks.start')}</button>
+          : task?.status === 'in-progress' ? <button type="button" className="fontbtn bind-confirm" disabled={busy || loading || conflict} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>
+            : task?.status === 'in-review' ? <><button type="button" className="fontbtn" disabled={busy || loading || conflict} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={busy || loading || conflict} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></> : null}
+      </div>}
+    </div>
+    {menu && task && <div className="project-basic-task-overlay"><ActionSheet open title={t('project.tasks.actions')} onClose={closeMenu} actions={[
+      ...(task.status !== 'completed' ? [{key:'edit',label:t('project.tasks.edit'),onClick:()=>selectMenu(()=>begin('edit'))}] : [{key:'reopen',label:t('project.tasks.reopen'),disabled:conflict,onClick:()=>selectMenu(()=>action('reopen'))}]),
+      {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:conflict,onClick:()=>selectMenu(()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))}))},
+    ]}/></div>}
+    {confirm && <div className="settings-confirm-backdrop project-basic-task-confirm" onClick={dismissConfirm}>
+      <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={confirm.message} onClick={event=>event.stopPropagation()}><p>{confirm.message}</p><div className="settings-confirm-actions">
+        <button type="button" onClick={dismissConfirm}>{t('common.cancel')}</button><button type="button" className="danger" onClick={()=>{const apply=confirm.action;dismissConfirm();apply();}}>{confirm.label}</button>
+      </div></div>
+    </div>}
+  </>;
+}
