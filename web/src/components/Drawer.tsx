@@ -1027,6 +1027,7 @@ export default function Drawer({
                     current={rootView==='project' && project.id===currentProjectId}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
                     {onSelectProject && <button type="button" className="session-section-new"
+                      aria-current={project.id === currentProjectId && !currentProjectRoleId && !currentProjectTerminalId ? 'page' : undefined}
                       aria-label={`${project.name} ${t('project.page.open')}`} title={t('project.page.open')}
                       onClick={event => { event.stopPropagation(); onSelectProject(project); }}><HomeIcon /></button>}
                     <button type="button" className="session-section-new" aria-label={`${project.name} ${t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}`} title={t(onAddProjectItem ? 'project.item.add' : 'project.agent.add')}
