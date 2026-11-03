@@ -193,11 +193,11 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
         {mode === 'detail' && task && <>
           <p className="project-basic-task-description">{task.description}</p>
           {task.title && <p className="project-basic-task-secondary">{task.title}</p>}
-          <p className="project-basic-task-secondary">{t(`project.tasks.type.${task.type}`)} · {roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}{task.status !== 'in-review' && <> · {t(`project.tasks.status.${task.status}`)}</>}</p>
+          <p className="project-basic-task-secondary">{t(`project.tasks.type.${task.type}`)} · {roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}{task.status !== 'in-review' && <> · <span className="project-basic-task-status" data-status={task.status}>{t(`project.tasks.status.${task.status}`)}</span></>}</p>
           <section className="project-basic-task-text project-basic-task-progress"><h3>{t('project.tasks.progress')}</h3><p className={task.progressNote ? undefined : 'is-empty'}>{task.progressNote || t('project.tasks.noProgress')}</p></section>
           {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.result')}</h3><p>{task.result}</p></section>}
           {task.returnReason && <section className="project-basic-task-text"><h3>{t('project.tasks.reason')}</h3><p>{task.returnReason}</p></section>}
-          {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span>{t('project.tasks.status.in-review')}</span></div>}
+          {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span className="project-basic-task-status" data-status="in-review">{t('project.tasks.status.in-review')}</span></div>}
         </>}
       </div>
     </div>

@@ -53,10 +53,10 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
       const entries = tasks.filter(task=>status === 'ended' ? task.status === 'completed' || task.status === 'archived' : task.status===status);
       return <section className={`project-basic-task-group${status==='ended'?' is-ended':''}`} key={status}>
         <button type="button" className="project-basic-task-group-toggle" aria-expanded={!collapsed[status]} aria-controls={`project-basic-task-group-${status}`} onClick={()=>collapse(status,!collapsed[status])}>
-          <span>{t(status === 'ended' ? 'project.tasks.ended' : `project.tasks.status.${status}`)} <span className="project-resource-count">{entries.length}</span></span>{collapsed[status]?<ChevronRightIcon/>:<ChevronDownIcon/>}
+          <span><span className="project-basic-task-status" data-status={status}>{t(status === 'ended' ? 'project.tasks.ended' : `project.tasks.status.${status}`)}</span> <span className="project-resource-count">{entries.length}</span></span>{collapsed[status]?<ChevronRightIcon/>:<ChevronDownIcon/>}
         </button>
         {!collapsed[status] && <div className={entries.length ? 'project-basic-task-rows' : undefined} id={`project-basic-task-group-${status}`}>{entries.map(task=><button type="button" className="project-basic-task-row" key={task.id}
-          ref={row=>{if(row)rows.current.set(task.id,row);else rows.current.delete(task.id);}} onClick={()=>setSheet({taskId:task.id})}><span>{task.description}</span>{status === 'ended' && <small className="project-basic-task-outcome">{t(`project.tasks.status.${task.status}`)}</small>}</button>)}</div>}
+          ref={row=>{if(row)rows.current.set(task.id,row);else rows.current.delete(task.id);}} onClick={()=>setSheet({taskId:task.id})}><span>{task.description}</span>{status === 'ended' && <small className="project-basic-task-outcome"><span className="project-basic-task-status" data-status={task.status}>{t(`project.tasks.status.${task.status}`)}</span></small>}</button>)}</div>}
       </section>;
     })}
     {sheet && active && <ProjectTaskSheet key={sheet.taskId??'new'} projectId={projectId} taskId={sheet.taskId} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}

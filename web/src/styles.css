@@ -5195,7 +5195,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-text p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
 .project-basic-task-review { margin-top: 20px; display: flex; justify-content: space-between; gap: 12px; padding: 12px;
   border-radius: 8px; background: rgba(118,118,128,.12); font-size: 14px; }
-.project-basic-task-review > :last-child { color: rgba(235,235,245,.58); }
 .project-basic-task-sheet .bind-error .fontbtn { display: block; margin-top: 8px; }
 
 .project-basic-task-outcome { display: block; margin-top: 4px; color: rgba(235,235,245,.42); font-size: 12px; }
@@ -5206,3 +5205,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-progress h3 { color: rgba(235,235,245,.62); font-size: 13px; font-weight: 500; }
 .project-basic-task-progress .is-empty { color: rgba(235,235,245,.42); }
 .project-basic-task-confirm { bottom: var(--overlay-keyboard-inset, 0px); }
+
+.project-basic-task-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px;
+  color: rgba(235,235,245,.58); background: rgba(118,118,128,.12); font-size: 11px; font-weight: 600; line-height: 1.25; }
+.project-basic-task-status[data-status="in-review"] { color: var(--green); background: rgba(var(--green-rgb),.14); }
+.project-basic-task-status[data-status="in-progress"] { color: var(--blue); background: rgba(var(--blue-rgb),.14); }
+.project-basic-task-status[data-status="ready"] { color: #ffd24a; background: rgba(255,210,74,.14); }
