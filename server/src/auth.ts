@@ -1,10 +1,16 @@
 import crypto from 'node:crypto';
 import type { RequestHandler } from 'express';
 
+const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+export function generateToken(): string {
+  return Array.from({ length: 16 }, () => TOKEN_ALPHABET[crypto.randomInt(TOKEN_ALPHABET.length)]).join('');
+}
+
 export function loadToken(env: NodeJS.ProcessEnv = process.env): string {
   let token = env.HANDMUX_TOKEN;
   if (!token) {
-    token = crypto.randomBytes(24).toString('base64url');
+    token = generateToken();
     console.log(`[handmux] no HANDMUX_TOKEN set; generated token: ${token}`);
   }
   return token;

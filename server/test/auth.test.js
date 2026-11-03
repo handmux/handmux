@@ -10,7 +10,7 @@ describe('token helpers', () => {
   it('generates a token when env empty', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const t = loadToken({});
-    expect(t).toMatch(/^[A-Za-z0-9_-]{20,}$/);
+    expect(t).toMatch(/^[A-Za-z0-9]{16}$/);
     log.mockRestore();
   });
   it('compares tokens', () => {

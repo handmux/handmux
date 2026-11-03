@@ -1,7 +1,7 @@
 // Pure CLI option handling: a tiny hand-rolled flag parser (no dependency) + config resolution.
 // Resolution order is flags > config file > env > built-in default. The token is ALWAYS materialised
 // (generated when unset) so a public tunnel can never come up token-less.
-import crypto from 'node:crypto';
+import { generateToken } from '../auth.js';
 import { providerMode, voiceProviderRegistry } from '../asr/providerRegistry.js';
 import { normalizeShortcuts } from '../shortcutConfig.js';
 import type { ShortcutConfig } from '../shortcutConfig.js';
@@ -260,9 +260,9 @@ function resolvePublicUrl(flags: OptionRecord, fileCfg: OptionRecord, env: NodeJ
   return null;
 }
 
-// 192 random bits for new credentials; configured legacy tokens remain unchanged.
+// Configured tokens remain unchanged.
 export function defaultGen(): string {
-  return crypto.randomBytes(24).toString('base64url');
+  return generateToken();
 }
 
 // Trace one key's value back to its source through the same flag > file > env > default precedence

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseArgs, resolveConfig, explainConfig } from '../src/cli/options.js';
+import { parseArgs, resolveConfig, explainConfig, defaultGen } from '../src/cli/options.js';
 
 describe('parseArgs', () => {
   it('reads the command and flag values', () => {
@@ -30,6 +30,9 @@ describe('parseArgs', () => {
 });
 
 describe('resolveConfig', () => {
+  it('generates 16-character alphanumeric tokens', () => {
+    for (let i = 0; i < 100; i++) expect(defaultGen()).toMatch(/^[A-Za-z0-9]{16}$/);
+  });
   const gen = () => 'GENERATED';
   it('defaults to the none tunnel on port 19999 and generates a token', () => {
     const c = resolveConfig({}, {}, {}, gen);

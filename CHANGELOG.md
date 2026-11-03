@@ -6,6 +6,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
+- 默认生成的认证 token 改为 16 位字母和数字；已有 token 保持不变。
+
 - 网页预览器主页输入网址后可点击箭头前往，加载时使用 X 表示停止。
 
 ### Fixed
