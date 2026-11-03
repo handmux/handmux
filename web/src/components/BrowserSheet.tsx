@@ -809,9 +809,9 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
             placeholder={t('browser.addressPlaceholder')}
             autoCapitalize="none" autoCorrect="off" spellCheck="false" />
         </form>
-        {homeActive && !staticMode && address.trim() ? (
+        {homeActive && !staticMode ? (
           <button type="submit" form="browser-address-form" className="browser-nav-button browser-refresh"
-            aria-label={t('browser.go')}><ArrowRightIcon /></button>
+            aria-label={t('browser.go')} disabled={!address.trim()}><ArrowRightIcon /></button>
         ) : (
           <button className={`browser-nav-button browser-refresh ${activeLoading ? 'loading' : ''}`}
             aria-label={t(activeLoading && proxied ? 'browser.stop' : 'browser.refresh')} aria-busy={activeLoading}

@@ -991,11 +991,12 @@ describe('BrowserSheet', () => {
   it('opens a typed home address with the Go button', async () => {
     const model = browser({ historyActive: true, activeId: null });
     await render(model, staticPreview());
-    setInput(document.querySelector('.browser-address'), 'https://next.example/');
     const go = document.querySelector('button[aria-label="前往"]');
     expect(go).not.toBeNull();
-    expect(go.disabled).toBe(false);
-    click(go);
+    expect(go.disabled).toBe(true);
+    setInput(document.querySelector('.browser-address'), 'https://next.example/');
+    expect(document.querySelector('button[aria-label="前往"]').disabled).toBe(false);
+    click(document.querySelector('button[aria-label="前往"]'));
     expect(model.openUrl).toHaveBeenCalledWith('https://next.example/', { mode: 'direct' });
   });
 
