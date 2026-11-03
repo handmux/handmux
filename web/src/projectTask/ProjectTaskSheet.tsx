@@ -1,9 +1,8 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {t} from '../i18n';
 import {useHistoryLayer} from '../hooks/useBackButton.js';
-import {ChevronRightIcon, MoreHorizontalIcon, XIcon} from '../components/icons.jsx';
+import {ChevronRightIcon, XIcon} from '../components/icons.jsx';
 import Dropdown from '../components/Dropdown.js';
-import ActionSheet from '../components/ActionSheet.js';
 import {applyProjectTaskAction, createProjectTask, deleteProjectTask, getProjectTask, updateProjectTask} from './api.js';
 import type {ProjectAgentRole, ProjectTaskAction, ProjectTaskInput, ProjectTaskRecord} from './contracts.js';
 import {taskError} from './useProjectTasks.js';
@@ -22,7 +21,6 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const [mode,setMode] = useState<Mode>(taskId ? 'detail' : 'edit');
   const [draft,setDraft] = useState<ProjectTaskInput>(emptyDraft);
   const [text,setText] = useState('');
-  const [menu,setMenu] = useState(false);
   const [confirm,setConfirm] = useState<Confirmation | null>(null);
   const [error,setError] = useState('');
   const [conflict,setConflict] = useState(false);
@@ -30,7 +28,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const [loading,setLoading] = useState(!!taskId);
   const alive = useRef(true), busyRef = useRef(false), readEpoch = useRef(0);
   const modeRef = useRef(mode); modeRef.current = mode;
-  const canRefresh = useRef(false); canRefresh.current = mode === 'detail' && !conflict && !menu && !confirm;
+  const canRefresh = useRef(false); canRefresh.current = mode === 'detail' && !conflict && !confirm;
   const historyDepth = useRef(0);
   const initialText = useRef('');
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -51,12 +49,11 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   };
   const close = () => leave(onClose);
   const backToDetail = () => leave(() => {dropLevel();setMode('detail');setError('');setConflict(false);});
-  // This Sheet owns its internal detail/editor/menu/confirmation levels, as ScheduledMessagesSheet
+  // This Sheet owns its internal detail/editor/confirmation levels, as ScheduledMessagesSheet
   // does. Dropdown retains its own top layer. One Back therefore consumes exactly one visible level.
   const history = useHistoryLayer(true, () => {
     historyDepth.current = Math.max(0,historyDepth.current-1);
     if (confirm) {setConfirm(null);return;}
-    if (menu) {setMenu(false);return;}
     if (busyRef.current) {pushLevel();return;}
     if (mode !== 'detail' && taskId) {
       if (dirty) {pushLevel();leave(() => {dropLevel();setMode('detail');setError('');setConflict(false);});}
@@ -124,8 +121,6 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
       task.status === 'in-review' ? {title:draft.title,type:draft.type} : draft,task.version)
       : createProjectTask(projectId,draft));
   };
-  const closeMenu = () => {dropLevel();setMenu(false);};
-  const selectMenu = (callback: () => void) => {closeMenu();callback();};
   const reloadExplicitly = () => {
     if (dirty) ask({message:t('project.tasks.reloadDiscard'),label:t('project.tasks.reload'),action:()=>void reload()});
     else void reload();
@@ -140,9 +135,8 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     <div className="settings-card bind-session-sheet project-basic-task-sheet" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
       <div className="settings-head">
-        {mode === 'detail' ? <button type="button" className="bind-sheet-back project-basic-task-menu" disabled={!task || loading || busy} onClick={()=>{pushLevel();setMenu(true);}} aria-label={t('project.tasks.actions')}><MoreHorizontalIcon/></button>
-          : taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>
-            : <span className="bind-sheet-back is-hidden" aria-hidden="true"/>}
+        {mode !== 'detail' && taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>
+          : <span className="bind-sheet-back is-hidden" aria-hidden="true"/>}
         <span className="settings-title">{title}</span>
         <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon/></button>
       </div>
@@ -172,6 +166,11 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           <p className="project-basic-task-description">{task.description}</p>
           {task.title && <p className="project-basic-task-secondary">{task.title}</p>}
           <p className="project-basic-task-secondary">{t(`project.tasks.type.${task.type}`)} · {roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}{task.status !== 'in-review' && <> · {t(`project.tasks.status.${task.status}`)}</>}</p>
+          <div className="project-basic-task-secondary-actions">
+            {task.status === 'completed' ? <button type="button" className="fontbtn" disabled={busy || loading || conflict} onClick={()=>action('reopen')}>{t('project.tasks.reopen')}</button>
+              : <button type="button" className="fontbtn" disabled={busy || loading || conflict} onClick={()=>begin('edit')}>{t('project.tasks.edit')}</button>}
+            <button type="button" className="fontbtn danger" disabled={busy || loading || conflict} onClick={()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))})}>{t('project.tasks.delete')}</button>
+          </div>
           {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.result')}</h3><p>{task.result}</p></section>}
           {task.returnReason && <section className="project-basic-task-text"><h3>{t('project.tasks.reason')}</h3><p>{task.returnReason}</p></section>}
           {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span>{t('project.tasks.status.in-review')}</span></div>}
@@ -186,10 +185,6 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
             : task?.status === 'in-review' ? <><button type="button" className="fontbtn" disabled={busy || loading || conflict} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={busy || loading || conflict} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></> : null}
       </div>}
     </div>
-    {menu && task && <div className="project-basic-task-overlay"><ActionSheet open title={t('project.tasks.actions')} onClose={closeMenu} actions={[
-      ...(task.status !== 'completed' ? [{key:'edit',label:t('project.tasks.edit'),onClick:()=>selectMenu(()=>begin('edit'))}] : [{key:'reopen',label:t('project.tasks.reopen'),disabled:conflict,onClick:()=>selectMenu(()=>action('reopen'))}]),
-      {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:conflict,onClick:()=>selectMenu(()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))}))},
-    ]}/></div>}
     {confirm && <div className="settings-confirm-backdrop project-basic-task-confirm" onClick={dismissConfirm}>
       <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={confirm.message} onClick={event=>event.stopPropagation()}><p>{confirm.message}</p><div className="settings-confirm-actions">
         <button type="button" onClick={dismissConfirm}>{t('common.cancel')}</button><button type="button" className="danger" onClick={()=>{const apply=confirm.action;dismissConfirm();apply();}}>{confirm.label}</button>

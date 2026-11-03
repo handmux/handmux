@@ -5181,7 +5181,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-sheet .project-basic-task-body { flex: 1; min-height: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 .project-basic-task-types { display: flex; gap: 8px; }
 .project-basic-task-types .fontbtn { flex: 1; min-height: 44px; }
-.project-basic-task-sheet .project-basic-task-menu svg { transform: none; }
 .project-basic-task-description { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 17px; line-height: 1.6; }
 .project-basic-task-secondary { margin: 0 0 12px; color: rgba(235,235,245,.58); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .project-basic-task-text { margin-top: 20px; }
@@ -5194,6 +5193,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
   border-top: .5px solid rgba(84,84,88,.5); }
 .project-basic-task-sheet .bind-error .fontbtn { display: block; margin-top: 8px; }
 
-.project-basic-task-overlay { position: fixed; inset: 0; z-index: var(--z-overlay-confirm); }
-.project-basic-task-overlay .settings-backdrop { z-index: 0; }
-.project-basic-task-overlay .settings-card { z-index: 1; }
+.project-basic-task-secondary-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.project-basic-task-secondary-actions .fontbtn { min-height: 44px; padding: 8px 14px; font-size: 14px; }
+.project-basic-task-secondary-actions .danger { color: var(--red); }
