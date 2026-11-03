@@ -5034,7 +5034,8 @@ export default function App() {
           tasksContent={onLoaded => <ProjectTasks projectId={selectedProject.id}
             active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab) === 'tasks'}
             roles={projectTabRoles} rolesError={projectRoleState?.error ?? null}
-            onRetryRoles={()=>void projectRoles.refresh(selectedProject.id)} onLoaded={onLoaded}/>}
+            onRetryRoles={()=>void projectRoles.refresh(selectedProject.id)} onLoaded={onLoaded}
+            onNotice={text=>setBindToast({text,perspective:'project'})}/>}
           tab={projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab}
           scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
           onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}
