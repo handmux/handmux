@@ -1046,7 +1046,7 @@ export default function Drawer({
                         onSelect={()=>item.kind==='agent'?onSelectProjectAgent(project,item.role):onSelectProjectTerminal?.(project,item.snapshot)}
                         onManage={()=>item.kind==='agent'?onManageProjectAgent?.(project,item.role,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]):onManageProjectTerminal?.(project,item.snapshot,projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]))} />)}
                       {projectAgents.states[project.id]?.loaded && terminals.states[project.id]?.loaded && !projectAgents.states[project.id]?.error && !terminals.states[project.id]?.error && !projectAgents.states[project.id]?.roles.length && !terminals.states[project.id]?.snapshots.length
-                        && <div className="session-window-row"><span className="session-window-label">{t('project.agent.empty')}</span></div>}
+                        && <div className="session-window-row session-window-empty"><span className="session-window-label">{t('project.noEntries')}</span></div>}
 
                     </div>
                   </div>
