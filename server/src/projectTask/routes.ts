@@ -175,7 +175,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime
   });
   router.patch('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
     try {const body=bodyRecord(req.body,'TASK_VALIDATION');
-      onlyFields(body,['description','title','type','assigneeRoleId','expectedVersion'],'TASK_VALIDATION');
+      onlyFields(body,['description','title','type','assigneeRoleId','progressNote','expectedVersion'],'TASK_VALIDATION');
       res.json(await runtime.requireStore().updateProjectTask(req.params.projectId,req.params.taskId,body));
     } catch (error) {forward(error,next);}
   });

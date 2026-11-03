@@ -3411,6 +3411,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
   align-items: center; gap: 10px; padding: 0 11px; border: 0; border-radius: 9px; background: transparent;
   color: #f2f2f7; font: inherit; font-size: 14px; text-align: left; touch-action: manipulation;
   -webkit-tap-highlight-color: transparent; }
+/* Text-only actions span the icon column instead of wrapping inside its 22px track. */
+.usage-popover-item > span:only-child { grid-column: 1 / -1; }
 .usage-popover-item:active { background: rgba(118,118,128,.3); }
 .usage-popover-item:focus-visible { outline: none; background: rgba(118,118,128,.28);
   box-shadow: inset 0 0 0 2px #0a84ff; }
@@ -5199,13 +5201,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-outcome { display: block; margin-top: 4px; color: rgba(235,235,245,.42); font-size: 12px; }
 .project-basic-task-workbench-actions { flex: none; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .project-basic-task-workbench-actions .fontbtn { min-height: 44px; padding: 8px 10px; font-size: 14px; }
-.project-basic-task-workbench-actions .project-basic-task-more { flex: none; width: 44px; padding: 0; display: grid; place-items: center; }
-.project-basic-task-more svg { width: 20px; height: 20px; }
-.project-basic-task-overlay { position: fixed; inset: 0; z-index: var(--z-overlay-confirm); }
-.project-basic-task-overlay .settings-backdrop { z-index: 0; }
-.project-basic-task-overlay .settings-card { z-index: 1; }
-.project-basic-task-overlay .bind-session-sheet {
-  bottom: var(--overlay-keyboard-inset, 0px);
-  max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - max(12px, env(safe-area-inset-top)));
-}
+.project-basic-task-workbench-actions .project-basic-task-more { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.project-basic-task-more svg { width: 14px; height: 14px; }
+.project-basic-task-progress h3 { color: rgba(235,235,245,.62); font-size: 13px; font-weight: 500; }
+.project-basic-task-progress .is-empty { color: rgba(235,235,245,.42); }
 .project-basic-task-confirm { bottom: var(--overlay-keyboard-inset, 0px); }

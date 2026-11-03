@@ -157,7 +157,7 @@ function projectTask(value: unknown): import('./contracts.js').ProjectTaskRecord
     || typeof row.title !== 'string' || !['feature','bug','task'].includes(String(row.type))
     || !['ready','in-progress','in-review','completed','archived'].includes(String(row.status))
     || !(row.assigneeRoleId === null || typeof row.assigneeRoleId === 'string')
-    || typeof row.result !== 'string' || typeof row.returnReason !== 'string'
+    || typeof row.result !== 'string' || typeof row.returnReason !== 'string' || typeof row.progressNote !== 'string'
     || !Number.isSafeInteger(row.version) || (row.version as number) < 1
     || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string') throw new Error('Invalid Project Task response');
   return row as unknown as import('./contracts.js').ProjectTaskRecord;
@@ -170,6 +170,6 @@ export async function listProjectTasks(projectId: string) {
 }
 export const getProjectTask = async (projectId: string, taskId: string) => projectTask(await requestJson(projectTasksPath(projectId,taskId),{timeoutMs:8000}));
 export const createProjectTask = async (projectId: string, input: import('./contracts.js').ProjectTaskInput) => projectTask(await requestJson(projectTasksPath(projectId),{...json('POST',input),timeoutMs:8000}));
-export const updateProjectTask = async (projectId: string, taskId: string, input: Partial<import('./contracts.js').ProjectTaskInput>, expectedVersion: number) => projectTask(await requestJson(projectTasksPath(projectId,taskId),{...json('PATCH',{...input,expectedVersion}),timeoutMs:8000}));
+export const updateProjectTask = async (projectId: string, taskId: string, input: import('./contracts.js').ProjectTaskUpdateInput, expectedVersion: number) => projectTask(await requestJson(projectTasksPath(projectId,taskId),{...json('PATCH',{...input,expectedVersion}),timeoutMs:8000}));
 export const deleteProjectTask = async (projectId: string, taskId: string, expectedVersion: number): Promise<void> => {await requestJson(projectTasksPath(projectId,taskId),{...json('DELETE',{expectedVersion}),timeoutMs:8000});};
 export const applyProjectTaskAction = async (projectId: string, taskId: string, action: import('./contracts.js').ProjectTaskAction, expectedVersion: number, payload?: {result?: string; reason?: string}) => projectTask(await requestJson(`${projectTasksPath(projectId,taskId)}/actions`,{...json('POST',{action,expectedVersion,...payload}),timeoutMs:8000}));

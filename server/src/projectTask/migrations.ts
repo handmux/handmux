@@ -239,6 +239,7 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
         WHERE assignee_role_id = OLD.id;
       END;
     `);
+    if (current < 11) db.exec("ALTER TABLE tasks ADD COLUMN progress_note TEXT NOT NULL DEFAULT ''");
     if (db.prepare('PRAGMA foreign_key_check').all().length) {
       throw new ProjectTaskError('PROJECT_STORE_CORRUPT', 503, 'Project data has broken references; migration was rolled back');
     }

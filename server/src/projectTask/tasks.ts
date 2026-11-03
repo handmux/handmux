@@ -11,7 +11,7 @@ export interface ProjectTasksStore {
   applyProjectTaskAction(projectId: string, id: string, input: Record<string, unknown>): Promise<ProjectTaskRecord>;
 }
 const columns = `id, project_id AS projectId, objective AS description, title, type, status,
-  assignee_role_id AS assigneeRoleId, result, return_reason AS returnReason,
+  assignee_role_id AS assigneeRoleId, result, return_reason AS returnReason, progress_note AS progressNote,
   version, created_at AS createdAt, updated_at AS updatedAt`;
 const visible = "archived_at IS NULL AND status IN ('ready','in-progress','in-review','completed','archived')";
 const invalid = (message: string): never => {throw new ProjectTaskError('TASK_VALIDATION', 400, message);};
@@ -24,6 +24,10 @@ function type(value: unknown): ProjectTaskType {
   if (value === undefined) return 'task';
   if (value !== 'feature' && value !== 'bug' && value !== 'task') return invalid('type must be feature, bug, or task');
   return value;
+}
+function progressNote(value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length > 10000) return invalid('progressNote must be text containing at most 10000 characters');
+  return value.trim();
 }
 export function createProjectTasksStore(db: DatabaseSync, deps: {
   requireProject: (id: string) => Project; randomUUID: () => string; now: () => Date; notifyWrite: () => void;
@@ -86,14 +90,17 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
           title: Object.hasOwn(input, 'title') ? title(input.title) : row.title,
           type: Object.hasOwn(input, 'type') ? type(input.type) : row.type,
           assigneeRoleId: Object.hasOwn(input, 'assigneeRoleId') ? assignee(projectId, input.assigneeRoleId) : row.assigneeRoleId,
+          progressNote: Object.hasOwn(input, 'progressNote') ? progressNote(input.progressNote) : row.progressNote,
         };
         if (row.status === 'in-review' && (next.description !== row.description || next.assigneeRoleId !== row.assigneeRoleId)) {
           throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Return the task before changing its description or Agent');
         }
-        db.prepare(`UPDATE tasks SET objective=?,title=?,type=?,assignee_role_id=?,version=version+1,
-          brief_version=brief_version+1,updated_at=? WHERE id=? AND version=?`)
-          .run(next.description,next.title,next.type,next.assigneeRoleId,deps.now().toISOString(),id,row.version);
-        event(id, 'task.updated', {fields: Object.keys(next)});
+        const fields = Object.keys(next).filter(field=>Object.hasOwn(input,field));
+        const progressOnly = fields.length === 1 && fields[0] === 'progressNote';
+        db.prepare(`UPDATE tasks SET objective=?,title=?,type=?,assignee_role_id=?,progress_note=?,version=version+1,
+          brief_version=brief_version+?,updated_at=? WHERE id=? AND version=?`)
+          .run(next.description,next.title,next.type,next.assigneeRoleId,next.progressNote,progressOnly?0:1,deps.now().toISOString(),id,row.version);
+        event(id, 'task.updated', {fields});
         return read(projectId, id);
       });
     },

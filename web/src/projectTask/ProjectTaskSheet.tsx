@@ -1,9 +1,10 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {t} from '../i18n';
 import {useHistoryLayer} from '../hooks/useBackButton.js';
-import {ChevronRightIcon, MoreHorizontalIcon, XIcon} from '../components/icons.jsx';
+import {ChevronDownIcon, ChevronRightIcon, XIcon} from '../components/icons.jsx';
 import Dropdown from '../components/Dropdown.js';
-import ActionSheet from '../components/ActionSheet.js';
+import UsageActionMenu from '../components/UsageActionMenu.js';
+import {useModalFocusTrap} from '../hooks/useModalFocusTrap.js';
 import {OverlayPortal} from '../overlays/OverlayHost.js';
 import {applyProjectTaskAction, createProjectTask, deleteProjectTask, getProjectTask, updateProjectTask} from './api.js';
 import type {ProjectAgentRole, ProjectTaskAction, ProjectTaskInput, ProjectTaskRecord} from './contracts.js';
@@ -23,7 +24,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const [mode,setMode] = useState<Mode>(taskId ? 'detail' : 'edit');
   const [draft,setDraft] = useState<ProjectTaskInput>(emptyDraft);
   const [text,setText] = useState('');
-  const [menu,setMenu] = useState(false);
+  const [menu,setMenu] = useState<HTMLButtonElement | null>(null);
   const [confirm,setConfirm] = useState<Confirmation | null>(null);
   const [error,setError] = useState('');
   const [conflict,setConflict] = useState(false);
@@ -35,6 +36,9 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const historyDepth = useRef(0);
   const initialText = useRef('');
   const bodyRef = useRef<HTMLDivElement>(null);
+  const confirmDialogRef = useRef<HTMLDivElement>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement>(null);
+  const confirmReturnFocusRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {if (bodyRef.current) bodyRef.current.scrollTop=0;},[mode]);
   const dirty = mode === 'edit' ? JSON.stringify(draft) !== JSON.stringify(task ? draftOf(task) : emptyDraft())
     : mode === 'submit' || mode === 'return' ? text !== initialText.current : false;
@@ -44,7 +48,9 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   };
   const dropLevel = () => {if (historyDepth.current > 0) {historyDepth.current--; history.unwind(1);}};
   const dismissConfirm = () => {dropLevel();setConfirm(null);};
-  const ask = (value: Confirmation) => {pushLevel();setConfirm(value);};
+  const ask = (value: Confirmation, returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null) => {
+    confirmReturnFocusRef.current=returnFocus;pushLevel();setConfirm(value);
+  };
   const leave = (action: () => void) => {
     if (busyRef.current) return;
     if (dirty) ask({message:t('project.tasks.discard'),label:t('project.tasks.discardAction'),action});
@@ -57,13 +63,15 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const history = useHistoryLayer(true, () => {
     historyDepth.current = Math.max(0,historyDepth.current-1);
     if (confirm) {setConfirm(null);return;}
-    if (menu) {setMenu(false);return;}
+    if (menu) {setMenu(null);return;}
     if (busyRef.current) {pushLevel();return;}
     if (mode !== 'detail' && taskId) {
       if (dirty) {pushLevel();leave(() => {dropLevel();setMode('detail');setError('');setConflict(false);});}
       else {setMode('detail');setError('');setConflict(false);}
     } else if (dirty) {pushLevel();close();} else onClose();
   });
+  useModalFocusTrap({active:!!confirm,dialogRef:confirmDialogRef,initialFocusRef:confirmCancelRef,
+    returnFocusRef:confirmReturnFocusRef,onClose:dismissConfirm});
   useEffect(() => {
     alive.current = true; pushLevel();
     return () => {alive.current=false;readEpoch.current++;history.unwind(historyDepth.current);historyDepth.current=0;};
@@ -125,8 +133,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
       task.status === 'in-review' ? {title:draft.title,type:draft.type} : draft,task.version)
       : createProjectTask(projectId,draft));
   };
-  const closeMenu = () => {dropLevel();setMenu(false);};
-  const selectMenu = (callback: () => void) => {closeMenu();callback();};
+  const closeMenu = () => {dropLevel();setMenu(null);};
   const reloadExplicitly = () => {
     if (dirty) ask({message:t('project.tasks.reloadDiscard'),label:t('project.tasks.reload'),action:()=>void reload()});
     else void reload();
@@ -158,7 +165,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           {task.status === 'in-progress' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>}
           {task.status === 'in-review' && <><button type="button" className="fontbtn" disabled={blocked} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></>}
           {ended && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('reopen')}>{t('project.tasks.reopen')}</button>}
-          <button type="button" className="fontbtn project-basic-task-more" disabled={blocked} onClick={()=>{pushLevel();setMenu(true);}} aria-label={t('project.tasks.actions')}><MoreHorizontalIcon/></button>
+          <button type="button" className="fontbtn project-basic-task-more" disabled={blocked} onClick={event=>{pushLevel();setMenu(event.currentTarget);}} aria-haspopup="menu" aria-expanded={!!menu}>{t('project.tasks.more')}<ChevronDownIcon/></button>
         </>}
       </div>
       <div ref={bodyRef} className="bind-sheet-body bind-sheet-page bind-sheet-form-body project-basic-task-body">
@@ -187,19 +194,21 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           <p className="project-basic-task-description">{task.description}</p>
           {task.title && <p className="project-basic-task-secondary">{task.title}</p>}
           <p className="project-basic-task-secondary">{t(`project.tasks.type.${task.type}`)} · {roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}{task.status !== 'in-review' && <> · {t(`project.tasks.status.${task.status}`)}</>}</p>
+          <section className="project-basic-task-text project-basic-task-progress"><h3>{t('project.tasks.progress')}</h3><p className={task.progressNote ? undefined : 'is-empty'}>{task.progressNote || t('project.tasks.noProgress')}</p></section>
           {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.result')}</h3><p>{task.result}</p></section>}
           {task.returnReason && <section className="project-basic-task-text"><h3>{t('project.tasks.reason')}</h3><p>{task.returnReason}</p></section>}
           {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span>{t('project.tasks.status.in-review')}</span></div>}
         </>}
       </div>
     </div>
-    {menu && task && <div className="project-basic-task-overlay"><ActionSheet open title={t('project.tasks.actions')} onClose={closeMenu} actions={[
-      ...(!ended ? [{key:'archive',label:t('project.tasks.archive'),disabled:blocked,onClick:()=>selectMenu(()=>action('archive'))}] : []),
-      {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:blocked,onClick:()=>selectMenu(()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))}))},
-    ]}/></div>}
+    {menu && task && <UsageActionMenu anchor={menu} label={t('project.tasks.actions')} onClose={closeMenu} actions={[
+      ...(!ended ? [{key:'archive',label:t('project.tasks.archive'),disabled:blocked,onClick:()=>action('archive')}] : []),
+      {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:blocked,restoreFocusOnSelect:false,
+        onClick:()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))},menu)},
+    ]}/>}
     {confirm && <div className="settings-confirm-backdrop project-basic-task-confirm" onClick={dismissConfirm}>
-      <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={confirm.message} onClick={event=>event.stopPropagation()}><p>{confirm.message}</p><div className="settings-confirm-actions">
-        <button type="button" onClick={dismissConfirm}>{t('common.cancel')}</button><button type="button" className="danger" onClick={()=>{const apply=confirm.action;dismissConfirm();apply();}}>{confirm.label}</button>
+      <div ref={confirmDialogRef} className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={confirm.message} onClick={event=>event.stopPropagation()}><p>{confirm.message}</p><div className="settings-confirm-actions">
+        <button ref={confirmCancelRef} type="button" onClick={dismissConfirm}>{t('common.cancel')}</button><button type="button" className="danger" onClick={()=>{const apply=confirm.action;dismissConfirm();apply();}}>{confirm.label}</button>
       </div></div>
     </div>}
   </OverlayPortal>;
