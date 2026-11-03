@@ -93,7 +93,7 @@ export interface ProjectTerminalSnapshot {
 export type ProjectItemSelection={kind:'agent';projectId:string;roleId:string}|{kind:'terminal';projectId:string;terminalId:string}|{kind:'project';projectId:string};
 
 export type ProjectTaskType = 'feature' | 'bug' | 'task';
-export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed';
+export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed' | 'archived';
 export interface ProjectTaskRecord {
   id: string; projectId: string; description: string; title: string;
   type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
@@ -102,4 +102,4 @@ export interface ProjectTaskRecord {
 export interface ProjectTaskInput {
   description: string; title: string; type: ProjectTaskType; assigneeRoleId: string | null;
 }
-export type ProjectTaskAction = 'start' | 'submit' | 'return' | 'complete' | 'reopen';
+export type ProjectTaskAction = 'start' | 'submit' | 'return' | 'complete' | 'reopen' | 'archive';

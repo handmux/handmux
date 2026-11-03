@@ -103,7 +103,7 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
   // only permits dropping that parent while foreign-key enforcement is off;
   // the migration is still guarded by the surrounding transaction and the
   // pragma is restored before returning.
-  const rebuildTasks = current < 9;
+  const rebuildTasks = current < 10;
   if (rebuildTasks) db.exec('PRAGMA foreign_keys = OFF');
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -188,8 +188,10 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
       ) STRICT;
       CREATE INDEX project_terminals_project ON project_terminals(project_id);
     `);
-    if (current < 9) db.exec(`
-      CREATE TABLE tasks_v9 (
+    if (current < 10) db.exec(`
+      -- The role-deletion trigger references tasks; recreate it around the parent rebuild.
+      DROP TRIGGER IF EXISTS project_agent_role_clear_task_assignees;
+      CREATE TABLE tasks_v10 (
         id TEXT PRIMARY KEY,
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
         title TEXT NOT NULL DEFAULT '' CHECK(length(trim(title)) <= 240),
@@ -197,7 +199,7 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
         acceptance_criteria_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(acceptance_criteria_json)),
         scope TEXT, constraints TEXT,
         references_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(references_json)),
-        status TEXT NOT NULL CHECK(status IN ('draft','ready','in-progress','in-review','completed','canceled')),
+        status TEXT NOT NULL CHECK(status IN ('draft','ready','in-progress','in-review','completed','archived','canceled')),
         priority TEXT NOT NULL DEFAULT 'none' CHECK(priority IN ('none','high','medium','low')),
         brief_version INTEGER NOT NULL DEFAULT 1 CHECK(brief_version >= 1),
         version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
@@ -206,13 +208,16 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
         assignee_role_id TEXT REFERENCES project_agent_roles(id) ON DELETE SET NULL,
         result TEXT NOT NULL DEFAULT '', return_reason TEXT NOT NULL DEFAULT ''
       ) STRICT;
-      INSERT INTO tasks_v9 (
+      INSERT INTO tasks_v10 (
         id, project_id, title, objective, acceptance_criteria_json, scope, constraints,
         references_json, status, priority, brief_version, version, archived_at, created_at, updated_at
+        ${current >= 9 ? ', type, assignee_role_id, result, return_reason' : ''}
       ) SELECT id, project_id, title, objective, acceptance_criteria_json, scope, constraints,
-        references_json, status, priority, brief_version, version, archived_at, created_at, updated_at FROM tasks;
+        references_json, status, priority, brief_version, version, archived_at, created_at, updated_at
+        ${current >= 9 ? ', type, assignee_role_id, result, return_reason' : ''}
+        FROM tasks;
       DROP TABLE tasks;
-      ALTER TABLE tasks_v9 RENAME TO tasks;
+      ALTER TABLE tasks_v10 RENAME TO tasks;
       CREATE INDEX tasks_project_status_updated ON tasks(project_id,status,archived_at,updated_at DESC);
       CREATE INDEX tasks_project_created ON tasks(project_id,created_at DESC,id);
       -- Both individual role deletion and project archive delete from this parent table.

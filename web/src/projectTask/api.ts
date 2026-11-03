@@ -155,7 +155,7 @@ function projectTask(value: unknown): import('./contracts.js').ProjectTaskRecord
   const row = record(value);
   if (typeof row.id !== 'string' || typeof row.projectId !== 'string' || typeof row.description !== 'string'
     || typeof row.title !== 'string' || !['feature','bug','task'].includes(String(row.type))
-    || !['ready','in-progress','in-review','completed'].includes(String(row.status))
+    || !['ready','in-progress','in-review','completed','archived'].includes(String(row.status))
     || !(row.assigneeRoleId === null || typeof row.assigneeRoleId === 'string')
     || typeof row.result !== 'string' || typeof row.returnReason !== 'string'
     || !Number.isSafeInteger(row.version) || (row.version as number) < 1

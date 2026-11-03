@@ -13,7 +13,7 @@ export interface ProjectTasksStore {
 const columns = `id, project_id AS projectId, objective AS description, title, type, status,
   assignee_role_id AS assigneeRoleId, result, return_reason AS returnReason,
   version, created_at AS createdAt, updated_at AS updatedAt`;
-const visible = "archived_at IS NULL AND status IN ('ready','in-progress','in-review','completed')";
+const visible = "archived_at IS NULL AND status IN ('ready','in-progress','in-review','completed','archived')";
 const invalid = (message: string): never => {throw new ProjectTaskError('TASK_VALIDATION', 400, message);};
 function title(value: unknown): string {
   if (value === undefined) return '';
@@ -80,7 +80,7 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
     async updateProjectTask(projectId, id, input) {
       return write(() => {
         const row = read(projectId, id); version(row, input.expectedVersion);
-        if (row.status === 'completed') throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Completed tasks are read-only; reopen the task first');
+        if (row.status === 'completed' || row.status === 'archived') throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Ended tasks are read-only; reopen the task first');
         const next = {
           description: Object.hasOwn(input, 'description') ? requireTrimmedString(input.description, 'description', 100000, 'TASK_VALIDATION') : row.description,
           title: Object.hasOwn(input, 'title') ? title(input.title) : row.title,
@@ -109,13 +109,16 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
       return write(() => {
         const row = read(projectId, id); version(row, input.expectedVersion);
         const transitions = {
-          start: ['ready','in-progress'], submit: ['in-progress','in-review'],
-          return: ['in-review','in-progress'], complete: ['in-review','completed'], reopen: ['completed','ready'],
+          start: {from:['ready'],to:'in-progress'}, submit: {from:['in-progress'],to:'in-review'},
+          return: {from:['in-review'],to:'in-progress'}, complete: {from:['in-review'],to:'completed'},
+          reopen: {from:['completed','archived'],to:'ready'},
+          archive: {from:['ready','in-progress','in-review'],to:'archived'},
         } as const;
         const action = input.action;
         if (typeof action !== 'string' || !Object.hasOwn(transitions,action)) return invalid('Unknown task action');
-        const [from,to] = transitions[action as keyof typeof transitions];
-        if (row.status !== from) throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'This action is unavailable for the current task status; reload the task');
+        const transition = transitions[action as keyof typeof transitions];
+        const from = row.status, to = transition.to;
+        if (!transition.from.some(status=>status===from)) throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'This action is unavailable for the current task status; reload the task');
         const result = action === 'submit' ? requireTrimmedString(input.result,'result',100000,'TASK_VALIDATION') : row.result;
         const reason = action === 'return' ? requireTrimmedString(input.reason,'reason',100000,'TASK_VALIDATION') : action === 'submit' || action === 'reopen' ? '' : row.returnReason;
         db.prepare(`UPDATE tasks SET status=?,result=?,return_reason=?,updated_at=?,version=version+1 WHERE id=? AND version=?`)

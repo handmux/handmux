@@ -510,7 +510,7 @@ export function createProjectTaskStore(
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
       if (current.archivedAt) throw new ProjectTaskError('TASK_NOT_FOUND', 404, 'Task is archived');
-      if (current.status === 'canceled' || current.status === 'completed' || current.status === 'in-review') {
+      if (current.status === 'canceled' || current.status === 'completed' || current.status === 'archived' || current.status === 'in-review') {
         throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Use the project task API to edit this task');
       }
 
@@ -588,7 +588,7 @@ export function createProjectTaskStore(
       const current = requireTask(id);
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
-      if (current.archivedAt || current.status === 'canceled') {
+      if (current.archivedAt || current.status === 'canceled' || current.status === 'archived') {
         throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'This task cannot change status');
       }
       const nextValue = nextStatus(input.status);
@@ -618,6 +618,9 @@ export function createProjectTaskStore(
       if (current.archivedAt) throw new ProjectTaskError('TASK_NOT_FOUND', 404, 'Task is archived');
       if (current.status === 'canceled') {
         throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Task is already canceled');
+      }
+      if (current.status === 'completed' || current.status === 'archived') {
+        throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Ended tasks are read-only; reopen the task first');
       }
       const next = { ...current, status: 'canceled' as const, version: current.version + 1, updatedAt: now().toISOString() };
       transaction(() => {

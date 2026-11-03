@@ -1,10 +1,10 @@
-export const PROJECT_TASK_SCHEMA_VERSION = 9;
+export const PROJECT_TASK_SCHEMA_VERSION = 10;
 
 export type ProjectAgent = 'codex' | 'claude';
 export type ProjectExecutionMode = 'project-root' | 'worktree';
 // `draft` and `canceled` remain hidden legacy states so existing tasks and
-// event history survive migration. New tasks use the four ProjectTaskState values.
-export type TaskStatus = 'draft' | 'ready' | 'in-progress' | 'in-review' | 'completed' | 'canceled';
+// event history survive migration. New tasks use the public ProjectTaskState values.
+export type TaskStatus = 'draft' | 'ready' | 'in-progress' | 'in-review' | 'completed' | 'archived' | 'canceled';
 export type TaskPriority = 'none' | 'high' | 'medium' | 'low';
 
 export interface Project {
@@ -171,7 +171,7 @@ export function requireExpectedVersion(
 
 /** Public, project-scoped task contract. Description is stored in tasks.objective. */
 export type ProjectTaskType = 'feature' | 'bug' | 'task';
-export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed';
+export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed' | 'archived';
 export interface ProjectTaskRecord {
   id: string; projectId: string; description: string; title: string;
   type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
