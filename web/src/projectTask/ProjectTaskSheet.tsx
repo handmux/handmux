@@ -149,24 +149,17 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
     <div className="settings-card bind-session-sheet project-basic-task-sheet" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
-      <div className="settings-head">
-        {mode !== 'detail' && taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>
-          : <span className="bind-sheet-back is-hidden" aria-hidden="true"/>}
+      <div className={`settings-head project-basic-task-head${mode === 'detail' ? ' is-detail' : ''}`}>
+        {mode !== 'detail' && (taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>
+          : <span className="bind-sheet-back is-hidden" aria-hidden="true"/>)}
         <span className="settings-title">{title}</span>
-        <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon/></button>
-      </div>
-      <div className="project-basic-task-workbench-actions" role="group" aria-label={t('project.tasks.actions')}>
-        {mode !== 'detail' ? <>
-          <button type="button" className="fontbtn" disabled={busy} onClick={taskId?backToDetail:close}>{t('common.cancel')}</button>
-          <button type="button" className="fontbtn bind-confirm" disabled={blocked || (mode==='edit'?!draft.description.trim():!text.trim())} onClick={()=>{if(mode==='edit')save();else action(mode);}}>{busy?t('project.tasks.saving'):t(mode==='edit'?(taskId?'common.save':'project.tasks.create'):mode==='submit'?'project.tasks.submit':'project.tasks.return')}</button>
-        </> : task && <>
-          {!ended && <button type="button" className="fontbtn" disabled={blocked} onClick={()=>begin('edit')}>{t('project.tasks.edit')}</button>}
-          {task.status === 'ready' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('start')}>{t('project.tasks.start')}</button>}
-          {task.status === 'in-progress' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>}
-          {task.status === 'in-review' && <><button type="button" className="fontbtn" disabled={blocked} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></>}
-          {ended && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('reopen')}>{t('project.tasks.reopen')}</button>}
-          <button type="button" className="fontbtn project-basic-task-more" disabled={blocked} onClick={event=>{pushLevel();setMenu(event.currentTarget);}} aria-haspopup="menu" aria-expanded={!!menu}>{t('project.tasks.more')}<ChevronDownIcon/></button>
-        </>}
+        <div className="project-basic-task-head-actions">
+          {mode === 'detail' && task && <>
+            {!ended && <button type="button" className="project-task-head-action" disabled={blocked} onClick={()=>begin('edit')}>{t('project.tasks.editAction')}</button>}
+            <button type="button" className="project-task-head-action project-basic-task-more" disabled={blocked} onClick={event=>{pushLevel();setMenu(event.currentTarget);}} aria-haspopup="menu" aria-expanded={!!menu}>{t('project.tasks.more')}<ChevronDownIcon/></button>
+          </>}
+          <button type="button" className="settings-close" disabled={busy} onClick={close} aria-label={t('common.close')}><XIcon/></button>
+        </div>
       </div>
       <div ref={bodyRef} className="bind-sheet-body bind-sheet-page bind-sheet-form-body project-basic-task-body">
         {error && <div className="bind-error" role="alert">{error}
@@ -200,6 +193,17 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span className="project-basic-task-status" data-status="in-review">{t('project.tasks.status.in-review')}</span></div>}
         </>}
       </div>
+      {(mode !== 'detail' || task) && <div className="project-basic-task-actions" role="group" aria-label={t('project.tasks.actions')}>
+        {mode !== 'detail' ? <>
+          <button type="button" className="fontbtn" disabled={busy} onClick={taskId?backToDetail:close}>{t('common.cancel')}</button>
+          <button type="button" className="fontbtn bind-confirm" disabled={blocked || (mode==='edit'?!draft.description.trim():!text.trim())} onClick={()=>{if(mode==='edit')save();else action(mode);}}>{busy?t('project.tasks.saving'):t(mode==='edit'?(taskId?'common.save':'project.tasks.create'):mode==='submit'?'project.tasks.submit':'project.tasks.return')}</button>
+        </> : task && <>
+          {task.status === 'ready' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('start')}>{t('project.tasks.start')}</button>}
+          {task.status === 'in-progress' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>}
+          {task.status === 'in-review' && <><button type="button" className="fontbtn" disabled={blocked} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></>}
+          {ended && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('reopen')}>{t('project.tasks.reopen')}</button>}
+        </>}
+      </div>}
     </div>
     {menu && task && <UsageActionMenu anchor={menu} label={t('project.tasks.actions')} onClose={closeMenu} actions={[
       ...(!ended ? [{key:'archive',label:t('project.tasks.archive'),disabled:blocked,onClick:()=>action('archive')}] : []),

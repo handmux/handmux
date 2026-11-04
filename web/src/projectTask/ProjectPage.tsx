@@ -164,7 +164,7 @@ export default function ProjectPage({tasksContent, tab, scrollPositions, onTabCh
           restoring.current = null;
           onScrollChange(item.id, top);
         }}
-        className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
+        className={`project-content-panel${item.id === 'tasks' ? ' project-task-list-panel' : ''}`} role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
         hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
         {item.id === 'resources' ? <div className="project-resources">
           <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}

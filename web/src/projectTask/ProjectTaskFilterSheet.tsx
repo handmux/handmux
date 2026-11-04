@@ -5,7 +5,7 @@ import {OverlayPortal} from '../overlays/OverlayHost.js';
 import {XIcon} from '../components/icons.jsx';
 import Dropdown from '../components/Dropdown.js';
 import type {ProjectAgentRole} from './contracts.js';
-import {normalizeTaskFilters, type ProjectTaskFilters} from './taskFilters.js';
+import {defaultTaskFilters, normalizeTaskFilters, type ProjectTaskFilters} from './taskFilters.js';
 
 export default function ProjectTaskFilterSheet({filters,roles,rolesError,onRetryRoles,onApply,onClose}: {
   filters: ProjectTaskFilters; roles: readonly ProjectAgentRole[]; rolesError: string | null;
@@ -20,7 +20,8 @@ export default function ProjectTaskFilterSheet({filters,roles,rolesError,onRetry
     <div className="settings-backdrop bind-session-backdrop" onClick={onClose}/>
     <div className="settings-card bind-session-sheet project-task-filter-sheet" role="dialog" aria-modal="true" aria-label={t('project.tasks.filterTitle')}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
-      <div className="settings-head"><span className="bind-sheet-back is-hidden" aria-hidden="true"/>
+      <div className="settings-head project-task-filter-head">
+        <button type="button" className="project-task-head-action" onClick={()=>setDraft(defaultTaskFilters())}>{t('project.tasks.filterReset')}</button>
         <span className="settings-title">{t('project.tasks.filterTitle')}</span>
         <button type="button" className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon/></button>
       </div>
@@ -43,7 +44,6 @@ export default function ProjectTaskFilterSheet({filters,roles,rolesError,onRetry
         </span></label>
       </div>
       <div className="settings-btns bind-actions project-task-filter-actions">
-        <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
         <button type="button" className="fontbtn bind-confirm" onClick={()=>onApply(normalizeTaskFilters(draft))}>{t('project.tasks.filterApply')}</button>
       </div>
     </div>

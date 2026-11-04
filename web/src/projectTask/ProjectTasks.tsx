@@ -78,7 +78,6 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
       <div className="project-basic-task-toolbar-actions">
         <button type="button" className="project-resource-add" aria-haspopup="dialog" aria-expanded={filterOpen} onClick={()=>setFilterOpen(true)}>{t('project.tasks.filter')}</button>
         <button type="button" className="project-resource-add project-basic-task-board" disabled>{t('project.tasks.board')}</button>
-        <button type="button" className="project-resource-add" onClick={()=>setSheet({taskId:null})}><PlusIcon/>{t('project.tasks.newAction')}</button>
       </div>
     </div>
     {filtered && <div className="project-basic-task-filter-summary"><span>{summary.join(' · ')}</span><button type="button" onClick={clearFilters}>{t('project.tasks.filterClear')}</button></div>}
@@ -103,6 +102,9 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
           })}</div>}
         </section>;
       })}
+    </div>
+    <div className="project-basic-task-list-actions">
+      <button type="button" className="fontbtn bind-confirm" onClick={()=>setSheet({taskId:null})}><PlusIcon/>{t('project.tasks.new')}</button>
     </div>
     {filterOpen && active && <ProjectTaskFilterSheet filters={filters} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
       onClose={()=>setFilterOpen(false)} onApply={next=>{applyFilters(next);setFilterOpen(false);}}/>}

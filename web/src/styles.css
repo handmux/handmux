@@ -5163,8 +5163,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-terminal-copy { gap: 5px; }
 
 /* Project task list and the shared bottom Sheet. */
-.project-tasks { flex: 1; min-width: 0; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.project-task-list-panel { scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom))); }
+.project-tasks { flex: 1; align-self: flex-start; min-width: 0; min-height: 100%; display: flex; flex-direction: column; }
 .project-basic-task-toolbar { margin-bottom: 12px; }
+.project-basic-task-list-actions { position: sticky; bottom: 0; z-index: 1; flex: none; margin-top: auto;
+  padding: 12px 0 max(12px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); background: #1a1b1e; }
+.project-basic-task-list-actions .fontbtn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 50px; }
+.project-basic-task-list-actions svg { width: 16px; height: 16px; }
 .project-basic-task-group { margin-bottom: 16px; }
 .project-basic-task-group-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; min-height: 44px; padding: 4px; border: 0; background: none; color: inherit;
@@ -5184,7 +5189,19 @@ button.cmd-text { background: none; border: none; text-align: left; }
   max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - max(12px, env(safe-area-inset-top)));
   padding-bottom: 0;
 }
-.project-basic-task-sheet .project-basic-task-body { flex: 1; min-height: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.project-basic-task-sheet .project-basic-task-body { flex: 1; min-height: 0; padding-bottom: 16px; }
+.project-basic-task-sheet .project-basic-task-head.is-detail { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.project-basic-task-head .settings-title { white-space: nowrap; }
+.project-basic-task-head.is-detail .settings-title { text-align: left; }
+.project-basic-task-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.project-task-head-action { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; min-height: 44px;
+  padding: 8px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--blue); font: inherit; font-size: 14px;
+  white-space: nowrap; touch-action: manipulation; }
+.project-task-head-action:active { background: rgba(118,118,128,.16); }
+.project-task-head-action:disabled { opacity: .45; }
+.project-basic-task-actions { flex: none; display: flex; align-items: stretch; gap: 10px;
+  padding: 12px 0 max(16px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); }
+.project-basic-task-actions .fontbtn { flex: 1; min-width: 0; min-height: 50px; padding: 8px 12px; font-size: 14px; line-height: 1.2; }
 .project-basic-task-types { display: flex; gap: 8px; }
 .project-basic-task-types .fontbtn { flex: 1; min-height: 44px; }
 .project-basic-task-description { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 17px; line-height: 1.6; }
@@ -5197,9 +5214,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-sheet .bind-error .fontbtn { display: block; margin-top: 8px; }
 
 .project-basic-task-outcome { display: block; margin-top: 4px; color: rgba(235,235,245,.42); font-size: 12px; }
-.project-basic-task-workbench-actions { flex: none; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
-.project-basic-task-workbench-actions .fontbtn { min-height: 44px; padding: 8px 10px; font-size: 14px; }
-.project-basic-task-workbench-actions .project-basic-task-more { flex: none; display: inline-flex; align-items: center; gap: 6px; }
 .project-basic-task-more svg { width: 14px; height: 14px; }
 .project-basic-task-progress h3 { color: rgba(235,235,245,.62); font-size: 13px; font-weight: 500; }
 .project-basic-task-progress .is-empty { color: rgba(235,235,245,.42); }
@@ -5222,8 +5236,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
   padding: 3px 8px; border-radius: 999px; background: rgba(118,118,128,.12); color: rgba(235,235,245,.58); font-size: 11px; line-height: 1.25; }
 .project-task-filter-sheet { bottom: var(--overlay-keyboard-inset, 0px);
   max-height: min(680px, calc(100dvh - var(--overlay-keyboard-inset, 0px) - max(12px, env(safe-area-inset-top)))); padding-bottom: 0; }
+.project-task-filter-sheet .project-task-filter-head { grid-template-columns: minmax(44px, max-content) minmax(0, 1fr) 44px; gap: 8px; }
+.project-task-filter-head .settings-title { white-space: nowrap; }
 .project-task-filter-types { display: flex; gap: 6px; }
 .project-task-filter-types .fontbtn { flex: 1; min-width: 0; min-height: 44px; padding: 8px; }
 .project-task-filter-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; font-size: 14px; }
-.project-task-filter-actions { flex: none; margin: 0; padding: 12px 0 max(16px, env(safe-area-inset-bottom)); }
-.project-task-filter-actions .fontbtn { min-height: 44px; }
+.project-task-filter-actions { flex: none; margin: 0; padding: 12px 0 max(16px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); }
+.project-task-filter-actions .fontbtn { flex: 1; min-width: 0; min-height: 50px; }
