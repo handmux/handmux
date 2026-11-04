@@ -5169,6 +5169,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-list-actions { position: sticky; bottom: 0; z-index: 1; flex: none; margin-top: auto;
   padding: 12px 0 max(12px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); background: #1a1b1e; }
 .project-basic-task-list-actions .fontbtn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 50px; }
+.project-basic-task-list-actions .bind-confirm { background: rgba(88,126,172,.48); }
 .project-basic-task-list-actions svg { width: 16px; height: 16px; }
 .project-basic-task-group { margin-bottom: 16px; }
 .project-basic-task-group-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px;
