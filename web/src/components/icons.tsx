@@ -495,6 +495,28 @@ export function SearchIcon() {
   );
 }
 // globe — WebSearch/WebFetch.
+// Lucide "list-filter" and "square-kanban" (MIT), using the shared line-icon metrics.
+export function ListFilterIcon() {
+  return (
+    <svg {...base}>
+      <path d="M2 5h20" />
+      <path d="M6 12h12" />
+      <path d="M9 19h6" />
+    </svg>
+  );
+}
+
+export function SquareKanbanIcon() {
+  return (
+    <svg {...base}>
+      <rect width="18" height="18" x="3" y="3" rx="2" />
+      <path d="M8 7v7" />
+      <path d="M12 7v4" />
+      <path d="M16 7v9" />
+    </svg>
+  );
+}
+
 export function GlobeIcon() {
   return (
     <svg {...base}>

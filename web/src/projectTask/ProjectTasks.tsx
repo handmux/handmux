@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {t} from '../i18n';
-import {ChevronDownIcon, ChevronRightIcon, PlusIcon, SearchIcon, XIcon} from '../components/icons.jsx';
+import {ChevronDownIcon, ChevronRightIcon, ListFilterIcon, PlusIcon, SearchIcon, SquareKanbanIcon, XIcon} from '../components/icons.jsx';
 import {useBackButton} from '../hooks/useBackButton.js';
 import type {ProjectAgentRole} from './contracts.js';
 import {useProjectTasks} from './useProjectTasks.js';
@@ -103,16 +103,18 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
   return <div className="project-tasks">
     <div className="doc-toolbar project-basic-task-toolbar">
       <div className="doc-find">
-        <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.filterSearch')} aria-expanded={searchOpen}
-          onClick={()=>{if(searchOpen)searchRef.current?.focus();else{focusSearch.current=true;setSearchOpen(true);}}}><SearchIcon/></button>
-        {searchOpen && <><input ref={searchRef} className="doc-find-input" type="search" value={filters.query}
+        {!searchOpen && <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.filterSearch')} aria-expanded={false}
+          onClick={()=>{focusSearch.current=true;setSearchOpen(true);}}><SearchIcon/></button>}
+        {searchOpen && <><SearchIcon/><input ref={searchRef} className="doc-find-input" type="search" value={filters.query}
           onChange={event=>updateQuery(event.target.value)} onBlur={flushFilters} placeholder={t('project.tasks.filterSearchHint')}
           aria-label={t('project.tasks.filterSearch')} enterKeyHint="search" autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}/>
           <button type="button" className="doc-zoom-btn doc-zoom-icon" onClick={closeSearch} aria-label={t('common.close')}><XIcon/></button></>}
       </div>
-      <button type="button" className="doc-zoom-btn" aria-haspopup="dialog" aria-expanded={!!filterAnchor}
-        onClick={event=>{const anchor=event.currentTarget;setFilterAnchor(previous=>previous?null:anchor);}}>{t('project.tasks.filter')}</button>
-      <button type="button" className="doc-zoom-btn" disabled>{t('project.tasks.board')}</button>
+      <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.filter')} title={t('project.tasks.filter')} aria-haspopup="dialog" aria-expanded={!!filterAnchor}
+        onClick={event=>{const anchor=event.currentTarget;setFilterAnchor(previous=>previous?null:anchor);}}><ListFilterIcon/></button>
+      <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.board')} title={t('project.tasks.board')} disabled><SquareKanbanIcon/></button>
+      <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.new')} title={t('project.tasks.new')}
+        onClick={()=>setSheet({taskId:null})}><PlusIcon/></button>
     </div>
     {!!summary.length && <div className="project-basic-task-filter-summary"><span>{summary.join(' · ')}</span><button type="button" onClick={clearFilters}>{t('project.tasks.filterClear')}</button></div>}
     {data.error && <div className="workspace-load-error" role="alert"><span>{data.error}</span><button type="button" onClick={()=>void data.refresh()}>{t('common.retry')}</button></div>}
@@ -136,9 +138,6 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
           })}</div>}
         </section>;
       })}
-    </div>
-    <div className="project-basic-task-list-actions">
-      <button type="button" className="fontbtn bind-confirm" onClick={()=>setSheet({taskId:null})}><PlusIcon/>{t('project.tasks.new')}</button>
     </div>
     {filterAnchor && active && <ProjectTaskFilterPopover anchor={filterAnchor} filters={filters} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
       onClose={closeFilters} onApply={next=>{applyFilters({...next,query:filtersRef.current.query});setFilterAnchor(null);}}/>}

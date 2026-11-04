@@ -5163,17 +5163,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-terminal-copy { gap: 5px; }
 
 /* Project task list and the shared bottom Sheet. */
-.project-task-list-panel { scroll-padding-top: 68px; scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom))); }
-.project-tasks { flex: 1; align-self: flex-start; min-width: 0; min-height: 100%; display: flex; flex-direction: column; }
+.project-task-list-panel { scroll-padding-top: 68px; scroll-padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.project-tasks { flex: 1; align-self: flex-start; min-width: 0; min-height: 100%; display: flex; flex-direction: column; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .project-basic-task-toolbar { flex: none; min-width: 0; margin-bottom: 8px; }
+.project-basic-task-toolbar .doc-find { justify-content: flex-end; }
 .project-basic-task-toolbar .doc-zoom-btn { flex: none; min-height: 44px; padding-inline: 8px; white-space: nowrap; }
 .project-basic-task-toolbar .doc-zoom-icon { min-width: 44px; }
 .project-basic-task-toolbar .doc-find-input { width: 0; min-height: 44px; }
-.project-basic-task-list-actions { position: sticky; bottom: 0; z-index: 1; flex: none; margin-top: auto;
-  padding: 12px 0 max(12px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); background: #1a1b1e; }
-.project-basic-task-list-actions .fontbtn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 50px; }
-.project-basic-task-list-actions .bind-confirm { background: rgba(88,126,172,.48); }
-.project-basic-task-list-actions svg { width: 16px; height: 16px; }
 .project-basic-task-group { margin-bottom: 16px; }
 .project-basic-task-group-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; min-height: 44px; padding: 4px; border: 0; background: none; color: inherit;
