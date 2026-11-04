@@ -9,19 +9,6 @@ import ProjectTaskFilterPopover from './ProjectTaskFilterPopover.js';
 import {defaultTaskFilters, hasTaskFilters, normalizeTaskFilters, readTaskFilters, saveTaskFilters, taskMatchesFilters, type ProjectTaskFilters} from './taskFilters.js';
 const groups = ['in-review','in-progress','ready','ended'] as const;
 type TaskGroup = typeof groups[number];
-const preferenceKey = (projectId: string) => `handmux.project-basic-task-groups.${projectId}`;
-function readCollapsed(projectId: string): Record<TaskGroup,boolean> {
-  const defaults = {'in-review':false,'in-progress':false,ready:false,ended:true};
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(preferenceKey(projectId)) ?? 'null');
-    if (value && typeof value === 'object') for (const status of groups) {
-      const record = value as Record<string,unknown>;
-      const saved = status === 'ended' ? record.ended ?? record.completed : record[status];
-      if (typeof saved === 'boolean') defaults[status] = saved;
-    }
-  } catch { /* Device preferences are optional. */ }
-  return defaults;
-}
 export default function ProjectTasks({projectId, active, roles, rolesError, onRetryRoles, onLoaded, onNotice}: {
   projectId: string; active: boolean; roles: readonly ProjectAgentRole[];
   rolesError: string | null; onRetryRoles: () => void; onLoaded: () => void; onNotice?: (message: string) => void;
@@ -35,7 +22,7 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
   const [searchOpen,setSearchOpen] = useState(()=>!!filters.query);
   const searchRef = useRef<HTMLInputElement>(null);
   const focusSearch = useRef(false);
-  const [collapsed,setCollapsed] = useState(()=>readCollapsed(projectId));
+  const [collapsed,setCollapsed] = useState<Record<TaskGroup,boolean>>(()=>({'in-review':false,'in-progress':false,ready:false,ended:true}));
   const rows = useRef(new Map<string,HTMLButtonElement>());
   const resultsRef = useRef<HTMLDivElement>(null);
   const reveal = useRef<string | null>(null);
@@ -73,11 +60,7 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
   useBackButton(active && searchOpen,closeSearch);
   const closeFilters = useCallback(()=>setFilterAnchor(null),[]);
   const collapse = (status: TaskGroup, value: boolean) => {
-    setCollapsed(previous => {
-      const next = {...previous,[status]:value};
-      try {localStorage.setItem(preferenceKey(projectId),JSON.stringify(next));} catch { /* Keep this visit's preference. */ }
-      return next;
-    });
+    setCollapsed(previous => ({...previous,[status]:value}));
   };
   useEffect(()=>{
     if (!scrollReady) return;
