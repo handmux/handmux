@@ -5163,9 +5163,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-terminal-copy { gap: 5px; }
 
 /* Project task list and the shared bottom Sheet. */
-.project-task-list-panel { scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom))); }
+.project-task-list-panel { scroll-padding-top: 68px; scroll-padding-bottom: calc(64px + max(12px, env(safe-area-inset-bottom))); }
 .project-tasks { flex: 1; align-self: flex-start; min-width: 0; min-height: 100%; display: flex; flex-direction: column; }
-.project-basic-task-toolbar { margin-bottom: 12px; }
+.project-basic-task-toolbar { flex: none; min-width: 0; margin-bottom: 8px; }
+.project-basic-task-toolbar .doc-zoom-btn { flex: none; min-height: 44px; padding-inline: 8px; white-space: nowrap; }
+.project-basic-task-toolbar .doc-zoom-icon { min-width: 44px; }
+.project-basic-task-toolbar .doc-find-input { width: 0; min-height: 44px; }
 .project-basic-task-list-actions { position: sticky; bottom: 0; z-index: 1; flex: none; margin-top: auto;
   padding: 12px 0 max(12px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); background: #1a1b1e; }
 .project-basic-task-list-actions .fontbtn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 50px; }
@@ -5226,8 +5229,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-status[data-status="in-progress"] { color: var(--blue); background: rgba(var(--blue-rgb),.14); }
 .project-basic-task-status[data-status="ready"] { color: #ffd24a; background: rgba(255,210,74,.14); }
 
-.project-basic-task-toolbar-actions { display: flex; align-items: center; gap: 8px; flex: none; white-space: nowrap; }
-.project-basic-task-toolbar-actions .project-basic-task-board:disabled { color: rgba(235,235,245,.28); }
 .project-basic-task-filter-summary { display: flex; align-items: center; gap: 12px; margin: 0 4px 8px; color: rgba(235,235,245,.58); font-size: 13px; }
 .project-basic-task-filter-summary > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .project-basic-task-filter-summary button { flex: none; min-width: 44px; min-height: 44px; padding: 8px 0; border: 0; background: none; color: var(--blue); font: inherit; touch-action: manipulation; }
@@ -5235,12 +5236,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
 .project-basic-task-tag { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 3px 8px; border-radius: 999px; background: rgba(118,118,128,.12); color: rgba(235,235,245,.58); font-size: 11px; line-height: 1.25; }
-.project-task-filter-sheet { bottom: var(--overlay-keyboard-inset, 0px);
-  max-height: min(680px, calc(100dvh - var(--overlay-keyboard-inset, 0px) - max(12px, env(safe-area-inset-top)))); padding-bottom: 0; }
-.project-task-filter-sheet .project-task-filter-head { grid-template-columns: minmax(44px, max-content) minmax(0, 1fr) 44px; gap: 8px; }
-.project-task-filter-head .settings-title { white-space: nowrap; }
+.project-task-filter-popover { position: fixed; right: auto; display: flex; flex-direction: column; overflow: hidden;
+  max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - 16px); }
+.project-task-filter-head { flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.project-task-filter-head .doc-info-title { flex: 1; min-width: 0; margin: 0; text-align: center; }
+.project-task-filter-popover .doc-zoom-btn { min-height: 44px; }
+.project-task-filter-popover .doc-zoom-icon { min-width: 44px; }
+.project-task-filter-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.project-task-filter-body .opt { margin-bottom: 12px; }
+.project-task-filter-body .dd-menu { position: static; max-height: 180px; margin-top: 6px; overflow-y: auto; }
 .project-task-filter-types { display: flex; gap: 6px; }
 .project-task-filter-types .fontbtn { flex: 1; min-width: 0; min-height: 44px; padding: 8px; }
 .project-task-filter-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; font-size: 14px; }
-.project-task-filter-actions { flex: none; margin: 0; padding: 12px 0 max(16px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); }
-.project-task-filter-actions .fontbtn { flex: 1; min-width: 0; min-height: 50px; }
+.project-task-filter-actions { flex: none; display: flex; justify-content: flex-end; padding-top: 8px; border-top: .5px solid rgba(84,84,88,.5); }

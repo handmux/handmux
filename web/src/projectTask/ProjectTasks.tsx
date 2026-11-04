@@ -1,10 +1,11 @@
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {t} from '../i18n';
-import {ChevronDownIcon, ChevronRightIcon, PlusIcon} from '../components/icons.jsx';
+import {ChevronDownIcon, ChevronRightIcon, PlusIcon, SearchIcon, XIcon} from '../components/icons.jsx';
+import {useBackButton} from '../hooks/useBackButton.js';
 import type {ProjectAgentRole} from './contracts.js';
 import {useProjectTasks} from './useProjectTasks.js';
 import ProjectTaskSheet from './ProjectTaskSheet.js';
-import ProjectTaskFilterSheet from './ProjectTaskFilterSheet.js';
+import ProjectTaskFilterPopover from './ProjectTaskFilterPopover.js';
 import {defaultTaskFilters, hasTaskFilters, normalizeTaskFilters, readTaskFilters, saveTaskFilters, taskMatchesFilters, type ProjectTaskFilters} from './taskFilters.js';
 const groups = ['in-review','in-progress','ready','ended'] as const;
 type TaskGroup = typeof groups[number];
@@ -27,8 +28,13 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
 }) {
   const data = useProjectTasks(projectId,active);
   const [sheet,setSheet] = useState<{taskId:string|null}|null>(null);
-  const [filterOpen,setFilterOpen] = useState(false);
+  const [filterAnchor,setFilterAnchor] = useState<HTMLButtonElement | null>(null);
   const [filters,setFilters] = useState(()=>readTaskFilters(projectId));
+  const filtersRef = useRef(filters);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [searchOpen,setSearchOpen] = useState(()=>!!filters.query);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const focusSearch = useRef(false);
   const [collapsed,setCollapsed] = useState(()=>readCollapsed(projectId));
   const rows = useRef(new Map<string,HTMLButtonElement>());
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -38,12 +44,34 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
   // Let ProjectPage finish its delayed initial scroll restoration before an explicit apply/create
   // reveal gets the final say. Both readiness updates share the same React effect batch.
   useEffect(()=>{if(data.loaded){onLoaded();setScrollReady(true);}},[data.loaded,onLoaded]);
-  useEffect(()=>{if(!active){setSheet(null);setFilterOpen(false);}},[active]);
+  const flushFilters = () => {
+    if (saveTimer.current === null) return;
+    clearTimeout(saveTimer.current);saveTimer.current=null;
+    saveTaskFilters(projectId,filtersRef.current);
+  };
+  useEffect(()=>()=>flushFilters(),[projectId]);
+  useEffect(()=>{if(!active){setSheet(null);setFilterAnchor(null);flushFilters();}},[active]);
+  useEffect(()=>{
+    if (searchOpen && focusSearch.current) {focusSearch.current=false;searchRef.current?.focus();}
+  },[searchOpen]);
   const applyFilters = (next: ProjectTaskFilters, revealResults = true) => {
     const applied = normalizeTaskFilters(next);
+    if (saveTimer.current !== null) {clearTimeout(saveTimer.current);saveTimer.current=null;}
+    filtersRef.current=applied;
     setFilters(applied);saveTaskFilters(projectId,applied);
     if (revealResults) scrollToResults.current=true;
   };
+  const updateQuery = (query: string) => {
+    const next = {...filtersRef.current,query};
+    filtersRef.current=next;setFilters(next);
+    if (saveTimer.current !== null) clearTimeout(saveTimer.current);
+    saveTimer.current=setTimeout(()=>{saveTimer.current=null;saveTaskFilters(projectId,filtersRef.current);},350);
+  };
+  const closeSearch = () => {setSearchOpen(false);applyFilters({...filtersRef.current,query:''},false);};
+  // Keep this level registered while details or filters open above it. Re-registering on their close
+  // would move search above the Sheet/Dropdown history owner.
+  useBackButton(active && searchOpen,closeSearch);
+  const closeFilters = useCallback(()=>setFilterAnchor(null),[]);
   const collapse = (status: TaskGroup, value: boolean) => {
     setCollapsed(previous => {
       const next = {...previous,[status]:value};
@@ -67,20 +95,26 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
   const tasks = data.tasks.filter(task=>taskMatchesFilters(task,filters))
     .sort((a,b)=>a.createdAt===b.createdAt ? (a.id<b.id?-1:a.id>b.id?1:0) : a.createdAt>b.createdAt?-1:1);
   const summary: string[] = [];
-  if (filters.query) summary.push(t('project.tasks.filterSearchSummary',{query:filters.query}));
   if (filters.type !== 'all') summary.push(t(`project.tasks.type.${filters.type}`));
   if (filters.assignee !== 'all') summary.push(t('project.tasks.filterAgentSummary',{name:filters.assignee === 'unassigned' ? t('project.tasks.unassigned') : roles.find(role=>role.id===filters.roleId)?.name ?? t('project.tasks.roleRemoved')}));
   if (!filters.showEnded) summary.push(t('project.tasks.filterEndedHidden'));
-  const clearFilters = () => applyFilters(defaultTaskFilters());
+  const clearFilters = () => {setSearchOpen(false);applyFilters(defaultTaskFilters());};
 
   return <div className="project-tasks">
-    <div className="project-resource-section-head project-basic-task-toolbar"><h2>{t('project.tasks')}</h2>
-      <div className="project-basic-task-toolbar-actions">
-        <button type="button" className="project-resource-add" aria-haspopup="dialog" aria-expanded={filterOpen} onClick={()=>setFilterOpen(true)}>{t('project.tasks.filter')}</button>
-        <button type="button" className="project-resource-add project-basic-task-board" disabled>{t('project.tasks.board')}</button>
+    <div className="doc-toolbar project-basic-task-toolbar">
+      <div className="doc-find">
+        <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.filterSearch')} aria-expanded={searchOpen}
+          onClick={()=>{if(searchOpen)searchRef.current?.focus();else{focusSearch.current=true;setSearchOpen(true);}}}><SearchIcon/></button>
+        {searchOpen && <><input ref={searchRef} className="doc-find-input" type="search" value={filters.query}
+          onChange={event=>updateQuery(event.target.value)} onBlur={flushFilters} placeholder={t('project.tasks.filterSearchHint')}
+          aria-label={t('project.tasks.filterSearch')} enterKeyHint="search" autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false}/>
+          <button type="button" className="doc-zoom-btn doc-zoom-icon" onClick={closeSearch} aria-label={t('common.close')}><XIcon/></button></>}
       </div>
+      <button type="button" className="doc-zoom-btn" aria-haspopup="dialog" aria-expanded={!!filterAnchor}
+        onClick={event=>{const anchor=event.currentTarget;setFilterAnchor(previous=>previous?null:anchor);}}>{t('project.tasks.filter')}</button>
+      <button type="button" className="doc-zoom-btn" disabled>{t('project.tasks.board')}</button>
     </div>
-    {filtered && <div className="project-basic-task-filter-summary"><span>{summary.join(' · ')}</span><button type="button" onClick={clearFilters}>{t('project.tasks.filterClear')}</button></div>}
+    {!!summary.length && <div className="project-basic-task-filter-summary"><span>{summary.join(' · ')}</span><button type="button" onClick={clearFilters}>{t('project.tasks.filterClear')}</button></div>}
     {data.error && <div className="workspace-load-error" role="alert"><span>{data.error}</span><button type="button" onClick={()=>void data.refresh()}>{t('common.retry')}</button></div>}
     {!data.loaded && !data.error && <div className="bind-session-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">{[0,1,2].map(row=><div key={row} className="bind-session-skeleton-row" aria-hidden="true"><i/><i/><i/></div>)}</div>}
     <div ref={resultsRef}>
@@ -106,14 +140,14 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
     <div className="project-basic-task-list-actions">
       <button type="button" className="fontbtn bind-confirm" onClick={()=>setSheet({taskId:null})}><PlusIcon/>{t('project.tasks.new')}</button>
     </div>
-    {filterOpen && active && <ProjectTaskFilterSheet filters={filters} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
-      onClose={()=>setFilterOpen(false)} onApply={next=>{applyFilters(next);setFilterOpen(false);}}/>}
+    {filterAnchor && active && <ProjectTaskFilterPopover anchor={filterAnchor} filters={filters} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
+      onClose={closeFilters} onApply={next=>{applyFilters({...next,query:filtersRef.current.query});setFilterAnchor(null);}}/>}
     {sheet && active && <ProjectTaskSheet key={sheet.taskId??'new'} projectId={projectId} taskId={sheet.taskId} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
       onClose={()=>setSheet(null)} onSaved={(task,mutation=true)=>{
         if (!sheet.taskId) {
           reveal.current=task.id;scrollToResults.current=false;
           if (!taskMatchesFilters(task,filters)) {
-            applyFilters(defaultTaskFilters(),false);onNotice?.(t('project.tasks.filterClearedForNew'));
+            setSearchOpen(false);applyFilters(defaultTaskFilters(),false);onNotice?.(t('project.tasks.filterClearedForNew'));
           }
           collapse('ready',false);
         }

@@ -4497,17 +4497,18 @@ export default function App() {
   );
 
   return (
-    // When the soft keyboard opens, slide the WHOLE app up by the keyboard height so it moves
-    // as one unit: the keys + input land just above the keyboard and the terminal's bottom sits
-    // right above the keys (the topbar scrolls off the top, which is fine while typing). Uses a
-    // transform — the same lift that worked on the dock — so iOS can't undo it by re-scrolling.
+    // Project home keeps its inline search and toolbar visible by shrinking to the keyboard's
+    // available height. Terminal/Agent workspaces still lift as one unit so the keys + input and
+    // terminal bottom meet above the keyboard; transform prevents iOS from undoing that lift.
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
       runs={agentDiscovery?.runs ?? []} loaded={agentDiscovery !== null}>
     <OverlayProvider keyboardInset={inset} chatTone={chatTone}>
       <div className="app" data-chat-tone={chatTone}
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
-        style={inset ? { transform: `translateY(-${inset}px)` } : undefined}>
+        style={inset > 0 ? rootView === 'project' && selectedProjectItem?.kind === 'project'
+          ? { height: `calc(100% - ${inset}px)` }
+          : { transform: `translateY(-${inset}px)` } : undefined}>
       {rootView === 'project' && <header className="topbar">
         <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer} aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
         <button type="button" className="session-name" onClick={openDrawer}
