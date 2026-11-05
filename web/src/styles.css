@@ -5212,8 +5212,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-section-head h2 { min-width: 0; display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 16px; font-weight: 600; }
 .project-resource-count { color: rgba(235,235,245,.45); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .project-resource-add { flex: none; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; gap: 4px;
-  padding: 0 12px; border: 0; border-radius: 999px; background: var(--project-primary); color: #fff; font: inherit; font-size: 13px; touch-action: manipulation; }
-.project-resource-add:active { background: rgba(88,126,172,.64); }
+  padding: 0 12px; border: 0; font: inherit; font-size: 13px; touch-action: manipulation; }
 .project-resource-add svg { width: 16px; height: 16px; }
 .project-resource-list { display: flex; flex-direction: column; gap: 10px; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
@@ -5250,6 +5249,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 /* Match the existing compact icon controls: keep the visible button light, extend only its hit area. */
 .project-basic-task-toolbar .doc-zoom-btn::after { content: ''; position: absolute; inset: -6px; }
 .project-basic-task-toolbar .doc-zoom-btn:active:not(:disabled) { color: var(--blue); }
+.project-resource-add, .project-basic-task-toolbar .project-task-add { border-radius: 8px; background: var(--project-primary); color: #fff; }
+.project-resource-add:active, .project-basic-task-toolbar .project-task-add:active:not(:disabled) { background: rgba(88,126,172,.64); color: #fff; }
 .project-basic-task-toolbar .doc-zoom-icon svg, .project-basic-task-toolbar .doc-find > svg { width: 16px; height: 16px; }
 .project-basic-task-toolbar .doc-find-input { width: 0; min-height: 32px; border-color: transparent; background: rgba(118,118,128,.12); font-size: 16px; }
 .project-basic-task-group { margin-bottom: 16px; }

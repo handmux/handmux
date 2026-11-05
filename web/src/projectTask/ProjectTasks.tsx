@@ -96,7 +96,7 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
       <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.filter')} title={t('project.tasks.filter')} aria-haspopup="dialog" aria-expanded={!!filterAnchor}
         onClick={event=>{const anchor=event.currentTarget;setFilterAnchor(previous=>previous?null:anchor);}}><ListFilterIcon/></button>
       <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.board')} title={t('project.tasks.board')} disabled><SquareKanbanIcon/></button>
-      <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-label={t('project.tasks.new')} title={t('project.tasks.new')}
+      <button type="button" className="doc-zoom-btn doc-zoom-icon project-task-add" aria-label={t('project.tasks.new')} title={t('project.tasks.new')}
         onClick={()=>setSheet({taskId:null})}><PlusIcon/></button>
     </div>
     {!!summary.length && <div className="project-basic-task-filter-summary"><span>{summary.join(' · ')}</span><button type="button" onClick={clearFilters}>{t('project.tasks.filterClear')}</button></div>}
