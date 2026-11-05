@@ -55,7 +55,7 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
   const available = projects.filter(project => !boundIds.includes(project.id) && !project.archivedAt);
   return <>
     <div className="settings-backdrop bind-session-backdrop" onClick={close} />
-    <div className="settings-card bind-session-sheet" role="dialog" aria-label={t('project.add')} aria-modal="true" aria-busy={busy || undefined}>
+    <div className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-label={t('project.add')} aria-modal="true" aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
       <div className="settings-head">
         <button type="button" className={`bind-sheet-back${view === 'pick' ? ' is-hidden' : ''}`} aria-label={t('common.back')} tabIndex={view === 'pick' ? -1 : 0}
@@ -110,7 +110,7 @@ export default function AddProjectSheet({ open, onClose, onSubmit, projects = EM
         </div>
       </div>}
     </div>
-    <DirPicker open={pickerOpen} seedCwd={rootPath || null} onClose={() => setPickerOpen(false)} onPick={path => {
+    <DirPicker className="project-management-dialog" closeIcon={<XIcon/>} open={pickerOpen} seedCwd={rootPath || null} onClose={() => setPickerOpen(false)} onPick={path => {
       setRootPath(path); setPickerOpen(false); setError('');
       if (!editedName.current) setName(path.replace(/\/+$/, '').split('/').pop() || '/');
     }} />

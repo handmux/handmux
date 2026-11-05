@@ -4502,8 +4502,8 @@ export default function App() {
     // terminal bottom meet above the keyboard; transform prevents iOS from undoing that lift.
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
       runs={agentDiscovery?.runs ?? []} loaded={agentDiscovery !== null}>
-    <OverlayProvider keyboardInset={inset} chatTone={chatTone}>
-      <div className="app" data-chat-tone={chatTone}
+    <OverlayProvider keyboardInset={inset} chatTone={chatTone} className={rootView === 'project' ? 'project-ui' : ''}>
+      <div className={`app${rootView === 'project' ? ' project-ui' : ''}`} data-chat-tone={chatTone}
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
         style={inset > 0 ? rootView === 'project' && selectedProjectItem?.kind === 'project'
@@ -4724,6 +4724,7 @@ export default function App() {
         inset={inset}
       />
       <NewWindowModal
+        className={projectNewTerminal ? 'project-management-dialog' : ''}
         key={projectNewTerminal?.requestId??'ordinary-window'}
         open={newWinOpen||!!projectNewTerminal}
         onClose={closeNewWindow}
@@ -4747,7 +4748,7 @@ export default function App() {
         onClose={() => setTakeoverTarget(null)}
         inset={inset}
       />
-      <ActionSheet open={!!projectAddTarget} title={t('project.item.add')} subtitle={projectAddTarget?.name ?? ''}
+      <ActionSheet className="project-management-dialog" open={!!projectAddTarget} title={t('project.item.add')} subtitle={projectAddTarget?.name ?? ''}
         onClose={() => setProjectAddTarget(null)} actions={projectAddTarget ? [
           {key: 'add-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.add'), onClick: () => {
             openNewProjectAgent(projectAddTarget);
@@ -4756,7 +4757,7 @@ export default function App() {
             openNewProjectTerminal(projectAddTarget);
           }},
         ] : []}/>
-      <ActionSheet key={projectTerminalMenu?.snapshot.terminal.id ?? 'no-project-terminal'} open={!!projectTerminalMenu}
+      <ActionSheet className="project-management-dialog" key={projectTerminalMenu?.snapshot.terminal.id ?? 'no-project-terminal'} open={!!projectTerminalMenu}
         title={projectTerminalMenu?.snapshot.terminal.name ?? ''} onClose={() => {
           if (!projectTerminalBusyRef.current) {
             setProjectTerminalMenu(null);
@@ -4778,12 +4779,12 @@ export default function App() {
         ] : []}>
         {projectTerminalError && <p className="sheet-error" role="alert">{projectTerminalError}</p>}
       </ActionSheet>
-      {projectTerminalRename && <RenameModal key={projectTerminalRename.formId} open title={t('common.rename')}
+      {projectTerminalRename && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={projectTerminalRename.formId} open title={t('common.rename')}
         currentName={projectTerminalRename.initialName} onClose={closeProjectTerminalRename} onSubmit={submitProjectTerminalRename}/>}
       {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
         project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
         onSaved={role => { recordProjectRole(role); setProjectRoleSheet(null); }} />}
-      <ActionSheet key={projectRoleMenu ? `${projectRoleMenu.project.id}:${projectRoleMenu.role.id}` : 'no-project-role'}
+      <ActionSheet className="project-management-dialog" key={projectRoleMenu ? `${projectRoleMenu.project.id}:${projectRoleMenu.role.id}` : 'no-project-role'}
         open={!!projectRoleMenu} title={projectRoleMenu?.role.name || ''} onClose={() => {if(!projectDeleteBusyRef.current){setProjectRoleMenu(null);setProjectDeleteError(null);}}}
         actions={projectRoleMenu ? [
           ...(projectMenuRoles.length>1 ? [[

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, KeyboardEvent } from 'react';
+import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react';
 import { t } from '../i18n';
 
 const NAME_RE = /^[A-Za-z0-9-]{1,16}$/; // mirrors the server; rename requires a non-blank valid name
@@ -18,10 +18,12 @@ interface RenameModalProps {
   validateName?: (name: string) => boolean;
   nameRule?: string;
   lockWhileBusy?: boolean;
+  className?: string;
+  closeIcon?: ReactNode;
 }
 
 export default function RenameModal({
-  open, title, currentName = '', onClose, onSubmit, inset = 0, validateName = name => NAME_RE.test(name), nameRule = t('rename.name_rule'), lockWhileBusy = false,
+  open, title, currentName = '', onClose, onSubmit, inset = 0, validateName = name => NAME_RE.test(name), nameRule = t('rename.name_rule'), lockWhileBusy = false, className = '', closeIcon = '✕',
 }: RenameModalProps) {
   const [name, setName] = useState(currentName);
   const [error, setError] = useState('');
@@ -55,13 +57,13 @@ export default function RenameModal({
     <>
       <div className="settings-backdrop" onClick={close} />
       <div
-        className="settings-card"
+        className={`settings-card${className ? ` ${className}` : ''}`}
         style={{ transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}
         role="dialog" aria-label={title} aria-modal="true"
       >
         <div className="settings-head">
           <span className="settings-title">{title}</span>
-          <button className="settings-close" disabled={lockWhileBusy && busy} onClick={close} aria-label={t('common.close')}>✕</button>
+          <button className="settings-close" disabled={lockWhileBusy && busy} onClick={close} aria-label={t('common.close')}>{closeIcon}</button>
         </div>
         <div className="settings-section">
           <div className="settings-label">{t('rename.new_name')}</div>

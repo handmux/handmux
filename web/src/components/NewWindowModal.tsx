@@ -16,6 +16,7 @@ export interface NewWindowModalProps {
   paneId?: string | null;
   inset?: number;
   defaultCwd?:string;initialCommand?:string;rememberCommand?:boolean;title?:string;
+  className?:string;
 }
 
 const cwdOf = (value: unknown): string | null => {
@@ -33,7 +34,7 @@ const startupCommand = (): string => {
 // a non-blank name must match the same rule as session names. onCreate(name, cwd) does the actual
 // create+switch (in App) and may throw — we re-enable the button so the user can retry.
 // cwd=undefined means "inherit the pane's current dir" (same as today's behavior when not picked).
-export default function NewWindowModal({ open, onClose, onCreate, paneId, inset = 0,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title }: NewWindowModalProps) {
+export default function NewWindowModal({ open, onClose, onCreate, paneId, inset = 0,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -75,7 +76,7 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
     <>
       <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
       <div
-        className="settings-card bind-session-sheet"
+        className={`settings-card bind-session-sheet${className ? ` ${className}` : ''}`}
         role="dialog" aria-label={title??t('newwindow.title')} aria-modal="true"
       >
         <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
@@ -116,6 +117,8 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
         </div>
       </div>
       <DirPicker
+        className={className}
+        closeIcon={className ? <XIcon/> : undefined}
         open={pickerOpen}
         seedCwd={cwd || defaultCwd || null}
         pane={paneId ?? null}

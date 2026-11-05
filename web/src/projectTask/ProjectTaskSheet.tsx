@@ -147,7 +147,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
 
   return <OverlayPortal>
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
-    <div className="settings-card bind-session-sheet project-basic-task-sheet" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
+    <div className="settings-card bind-session-sheet project-basic-task-sheet project-management-dialog" role="dialog" aria-modal="true" aria-label={title} aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
       <div className={`settings-head project-basic-task-head${mode === 'detail' ? ' is-detail' : ''}`}>
         {mode !== 'detail' && (taskId ? <button type="button" className="bind-sheet-back" disabled={busy} onClick={backToDetail} aria-label={t('common.back')}><ChevronRightIcon/></button>
@@ -209,7 +209,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
         </>}
       </div>}
     </div>
-    {menu && task && <UsageActionMenu anchor={menu} label={t('project.tasks.actions')} onClose={closeMenu} actions={[
+    {menu && task && <UsageActionMenu className="project-management-menu" anchor={menu} label={t('project.tasks.actions')} onClose={closeMenu} actions={[
       ...(!ended ? [{key:'archive',label:t('project.tasks.archive'),disabled:blocked,onClick:()=>action('archive')}] : []),
       {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:blocked,restoreFocusOnSelect:false,
         onClick:()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))},menu)},

@@ -19,11 +19,12 @@ const ANCHOR_GAP = 6;
 // This combines the mature Dropdown dismissal behavior with WindowBar's portalled,
 // viewport-clamped placement. Rich action rows stay a compact iOS-style Menu instead
 // of turning a small overflow control into a full ActionSheet.
-export default function UsageActionMenu({ anchor, label, actions, onClose }: {
+export default function UsageActionMenu({ anchor, label, actions, onClose, className = '' }: {
   anchor: HTMLElement;
   label: string;
   actions: readonly UsageActionMenuAction[];
   onClose: () => void;
+  className?: string;
 }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const focusedRef = useRef(false);
@@ -107,7 +108,7 @@ export default function UsageActionMenu({ anchor, label, actions, onClose }: {
 
   return <OverlayPortal className="usage-menu-overlay">
     <div className="usage-menu-backdrop" onClick={onClose} />
-    <div ref={menuRef} className="usage-action-popover" role="menu" aria-label={label} onKeyDown={moveFocus}
+    <div ref={menuRef} className={`usage-action-popover${className ? ` ${className}` : ''}`} role="menu" aria-label={label} onKeyDown={moveFocus}
       style={position ? { left: position.left, top: position.top } : { left: 0, top: 0, visibility: 'hidden' }}>
       {actions.map((action, index) => <div role="none" key={action.key}>
         {action.danger && index > 0 && <div className="usage-popover-separator" aria-hidden="true" />}

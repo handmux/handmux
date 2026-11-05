@@ -23,6 +23,7 @@ export interface ActionSheetProps {
   actions?: readonly ActionSheetItem[];
   onClose: () => void;
   children?: ReactNode;
+  className?: string;
 }
 
 const isActionRow = (item: ActionSheetItem): item is readonly ActionSheetAction[] => Array.isArray(item);
@@ -39,6 +40,7 @@ export default function ActionSheet({
   actions = [],
   onClose,
   children = null,
+  className = '',
 }: ActionSheetProps) {
   const [armed, setArmed] = useState<string | null>(null); // key of the confirm action currently armed
   useEffect(() => { if (!open) setArmed(null); }, [open]);
@@ -68,7 +70,7 @@ export default function ActionSheet({
   return (
     <>
       <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
-      <div className="settings-card bind-session-sheet action-sheet" role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
+      <div className={`settings-card bind-session-sheet action-sheet${className ? ` ${className}` : ''}`} role="dialog" aria-label={subtitle ? `${title}，${subtitle}` : title} aria-modal="true">
         <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
         <div className="settings-head">
           <span className="bind-sheet-back is-hidden" aria-hidden="true" />

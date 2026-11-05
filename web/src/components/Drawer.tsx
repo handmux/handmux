@@ -1291,10 +1291,10 @@ export default function Drawer({
         onClick={open ? onClose : undefined}
         aria-hidden="true"
       />
-      {renameTarget && <RenameModal key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
+      {renameTarget && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
         validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
         onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
-      <ActionSheet key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
+      <ActionSheet className="project-management-dialog" key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
         onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); setProjectDeleteError(null); } }}
         actions={menuProject ? [
           ...(orderedProjects.length > 1 ? [[

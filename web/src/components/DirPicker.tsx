@@ -15,6 +15,8 @@ export interface DirPickerProps {
   onClose: () => void;
   inset?: number;
   busy?: boolean;
+  className?: string;
+  closeIcon?: ReactNode;
 }
 
 const noop = (): void => {};
@@ -36,6 +38,8 @@ export default function DirPicker({
   onClose,
   inset = 0,
   busy = false,
+  className = '',
+  closeIcon = '✕',
 }: DirPickerProps) {
   const [path, setPath] = useState<string | null>(seedCwd);
   const restoringHistory = useRef(false);
@@ -74,12 +78,12 @@ export default function DirPicker({
   return (
     <>
       <div className="settings-backdrop dirpick-backdrop" onClick={busy ? undefined : onClose} />
-      <div className="settings-card dirpick-card" style={style}
+      <div className={`settings-card dirpick-card${className ? ` ${className}` : ''}`} style={style}
         role="dialog" aria-label={t('dirpicker.title')} aria-modal="true" aria-busy={busy || undefined}>
         <div className="settings-head">
           <span className="settings-title">{t('dirpicker.title')}</span>
           <button className="settings-close" disabled={busy} onClick={onClose}
-            aria-label={t('common.close')}>✕</button>
+            aria-label={t('common.close')}>{closeIcon}</button>
         </div>
         {hint && <div className="dirpick-hint">{hint}</div>}
         <FileBrowser

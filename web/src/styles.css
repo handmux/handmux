@@ -5123,40 +5123,117 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-tool-questions p { margin: 8px 0; white-space: pre-wrap; }
 .chat-tool-questions ul { margin: 0; padding-left: 20px; }
 
+/* Project management only: the same scope reaches normal DOM and actual portal layers.
+   Explicit dialog/menu markers keep shared Agent/Terminal runtime tools on their own styles. */
+.project-ui {
+  --project-surface: #1a1b1e;
+  --project-popover: #26282c;
+  --project-fill: rgba(118,118,128,.12);
+  --project-field: rgba(118,118,128,.08);
+  --project-line: rgba(84,84,88,.5);
+  --project-muted: rgba(235,235,245,.62);
+  --project-primary: rgba(88,126,172,.48);
+  --project-selected: rgba(88,126,172,.24);
+}
+.project-ui .project-management-dialog { background: var(--project-surface); color: #e6e6e6; font-size: 16px; }
+.project-ui .project-management-dialog .settings-head { min-height: 44px; margin-bottom: 12px; padding-bottom: 8px; border-bottom: .5px solid var(--project-line); }
+.project-ui .project-management-dialog .settings-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; letter-spacing: 0; }
+.project-ui .project-management-dialog .settings-subtitle { font: inherit; font-size: 13px; color: var(--project-muted); }
+.project-ui .project-management-dialog :is(.settings-close,.bind-sheet-back,.project-task-head-action) { background: transparent; color: var(--project-muted); }
+.project-ui .project-management-dialog .settings-close { width: 44px; height: 44px; }
+.project-ui .project-management-dialog :is(.settings-close,.bind-sheet-back) svg { width: 16px; height: 16px; }
+.project-ui .project-management-dialog :is(.settings-close,.bind-sheet-back,.project-task-head-action):active { background: transparent; color: var(--blue); }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .settings-label { display: block; margin-bottom: 8px; color: var(--project-muted); font-size: 13px; letter-spacing: 0; }
+.project-ui .project-management-dialog .opt + .opt { margin-top: 18px; }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) :is(.bind-input,.field) { min-height: 44px; border: .5px solid var(--project-line);
+  background: var(--project-field); color: #e6e6e6; font-size: 16px; line-height: 1.5; }
+.project-ui .project-management-dialog .bind-input:focus,
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .field:focus-visible { outline: 1px solid rgba(88,126,172,.65); outline-offset: 1px; }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .fontbtn { min-height: 44px; background: var(--project-fill); color: rgba(235,235,245,.78); font-size: 16px; }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .fontbtn[aria-pressed="true"] { background: var(--project-selected); color: #cfe3ff; }
+.project-ui .project-management-dialog .bind-confirm { background: var(--project-primary); color: #fff; }
+.project-ui .project-management-dialog .bind-actions .fontbtn { flex: 1; min-width: 0; min-height: 48px; padding: 10px 12px; }
+.project-ui .project-management-dialog .cwd-reset { min-height: 44px; padding: 8px 0; color: var(--project-muted); font-size: 13px; line-height: 1.4; }
+.project-ui .project-management-dialog :is(.settings-hint,.bind-hint,.sheet-meta) { color: var(--project-muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.project-ui .project-management-dialog :is(.bind-error,.sheet-error) { font-size: 13px; overflow-wrap: anywhere; }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) :is(.bind-input,.field,.fontbtn,.settings-close,.bind-sheet-back,.doc-zoom-btn):disabled { opacity: .55; }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .dd-menu { background: var(--project-popover); border-color: var(--project-line); }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .dd-option { min-height: 44px; font-size: 16px; overflow-wrap: anywhere; }
+.project-ui :is(.project-management-dialog,.project-task-filter-popover) .dd-option.is-selected { background: var(--project-selected); color: #cfe3ff; }
+.project-ui .project-management-dialog .sheet-action { min-width: 0; border: .5px solid var(--project-line); background: var(--project-fill); font-size: 16px; overflow-wrap: anywhere; }
+.project-ui .project-management-dialog .sheet-action.armed { border-color: rgba(255,69,58,.35); background: rgba(255,69,58,.16); color: var(--red); }
+.project-ui .project-management-dialog .sheet-action-icon > svg,
+.project-ui .project-management-dialog .drawer-order-icon-down > svg { width: 16px; height: 16px; }
+.project-ui .project-management-dialog .sheet-cancel { background: var(--project-fill); }
+.project-ui .project-management-dialog .bind-session-row,
+.project-ui .project-management-dialog .bind-session-empty strong { font-size: 16px; }
+.project-ui .project-management-dialog .bind-session-empty span { font-size: 13px; }
+.project-ui .project-management-dialog .bind-session-row > svg,
+.project-ui .project-management-dialog .bind-session-empty > svg { width: 16px; height: 16px; color: var(--project-muted); }
+.project-ui :is(.project-task-filter-popover,.project-management-menu) { background: var(--project-popover); border-color: var(--project-line); }
+.project-ui .project-task-filter-popover .doc-zoom-btn { background: var(--project-fill); border-color: var(--project-line); color: var(--project-muted); }
+.project-ui .project-task-filter-popover .doc-zoom-icon svg { width: 16px; height: 16px; }
+.project-ui .project-task-filter-popover .project-task-filter-actions .doc-zoom-btn { background: var(--project-primary); color: #fff; }
+.project-ui .project-management-menu .usage-popover-item { font-size: 16px; }
+.project-ui .project-basic-task-confirm .settings-confirm { background: var(--project-popover); }
+.project-ui .project-basic-task-confirm .settings-confirm p { font-size: 16px; line-height: 1.5; }
+/* Directory picking is reached from project creation and project terminal creation only.
+   Preserve its fixed placement, keyboard transform, scroll owner and nested Back handlers. */
+.project-ui .dirpick-card.project-management-dialog :is(.browse-bar,.browse-pick-bar) { background: transparent; border-color: var(--project-line); }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-up,.browse-cwd,.browse-mkdir,.browse-newfolder-x) { border: 0; background: transparent; color: var(--project-muted); }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-up,.browse-cwd,.browse-mkdir) svg { width: 16px; height: 16px; }
+.project-ui .dirpick-card.project-management-dialog .browse-entry-icon svg { width: 16px; height: 16px; }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-path,.browse-newfolder-input) { border: .5px solid var(--project-line); background: var(--project-field); }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-input,.browse-newfolder-input) { min-height: 44px; color: #e6e6e6; font-size: 16px; }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-root,.browse-chip,.browse-sort .dd-trigger) { min-height: 44px; height: auto; background: transparent; border-color: var(--project-line); color: var(--project-muted); font-size: 13px; }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-root,.browse-home,.browse-count,.browse-entry-meta,.browse-entry-time,.browse-entry-size,.browse-empty) { color: var(--project-muted); font-size: 13px; }
+.project-ui .dirpick-card.project-management-dialog .browse-listbar { flex-wrap: wrap; }
+.project-ui .dirpick-card.project-management-dialog .browse-count { flex: 1 1 80px; }
+.project-ui .dirpick-card.project-management-dialog .browse-actions { min-width: 0; max-width: 100%; }
+.project-ui .dirpick-card.project-management-dialog .browse-sort { flex: 0 1 auto; min-width: 0; }
+.project-ui .dirpick-card.project-management-dialog .browse-sort .dd-value { overflow: hidden; text-overflow: ellipsis; }
+.project-ui .dirpick-card.project-management-dialog .browse-chip[aria-pressed="true"] { background: var(--project-selected); color: #cfe3ff; }
+.project-ui .dirpick-card.project-management-dialog .browse-entry { min-height: 44px; border-color: var(--project-line); font-size: 16px; }
+.project-ui .dirpick-card.project-management-dialog :is(.browse-newfolder-ok,.browse-pick-confirm) { min-height: 44px; background: var(--project-primary); color: #fff; font-size: 16px; overflow-wrap: anywhere; }
+.project-ui .dirpick-card.project-management-dialog .browse-newfolder-x { width: 44px; height: 44px; font-size: 16px; }
+.project-ui .dirpick-card.project-management-dialog .browse-pick-confirm:disabled { opacity: .55; }
+.project-ui .dirpick-card.project-management-dialog .browse-skeleton-row { background-image: linear-gradient(90deg,rgba(235,235,245,.08),rgba(235,235,245,.18),rgba(235,235,245,.08)); }
+
 .project-agent-empty { gap: 12px; padding: 24px; }
 .project-content { padding: 12px; gap: 12px; }
 .project-content-tabs { flex: none; }
-.project-content-tabs .cmd-seg-btn { min-height: 40px; }
+.project-content-tabs .cmd-seg-btn { min-height: 40px; font-size: 13px; }
 .project-content-panel { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .project-content-panel:not([hidden]) { display: flex; }
-.project-content-placeholder { padding: 24px; color: rgba(235,235,245,.48); font-size: 15px; text-align: center; }
+.project-content-placeholder { padding: 24px; color: rgba(235,235,245,.48); font-size: 13px; text-align: center; }
 .project-resources { flex: 1; min-width: 0; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .project-resource-section + .project-resource-section { margin-top: 20px; }
 .project-resource-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
-.project-resource-section-head h2 { min-width: 0; display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; }
+.project-resource-section-head h2 { min-width: 0; display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 16px; font-weight: 600; }
 .project-resource-count { color: rgba(235,235,245,.45); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .project-resource-add { flex: none; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; gap: 4px;
-  padding: 0 4px; border: 0; background: none; color: var(--blue); font: inherit; font-size: 14px; touch-action: manipulation; }
-.project-resource-add svg { width: 15px; height: 15px; }
+  padding: 0 4px; border: 0; background: none; color: rgba(235,235,245,.62); font: inherit; font-size: 13px; touch-action: manipulation; }
+.project-resource-add:active { color: var(--blue); }
+.project-resource-add svg { width: 16px; height: 16px; }
 .project-resource-list { display: flex; flex-direction: column; gap: 10px; }
-.project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 14px; }
+.project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
 .project-resource-card { position: relative; min-width: 0; overflow: hidden; border: .5px solid rgba(84,84,88,.5);
-  border-radius: 12px; background: rgba(118,118,128,.12); }
+  border-radius: 12px; background: rgba(118,118,128,.08); }
 .project-resource-open { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 14px 52px 14px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; touch-action: manipulation; }
 .project-resource-open:active { background: rgba(118,118,128,.12); }
 .project-resource-open > .agent-mark, .project-resource-open > .terminal-mark {
   width: 20px; display: inline-flex; align-items: center; justify-content: center;
 }
-.project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
-.project-resource-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.62); font-size: 12px; }
-.project-resource-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.45); font-size: 12px; }
+.project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; }
+.project-resource-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.62); font-size: 13px; }
+.project-resource-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.45); font-size: 13px; }
 .project-resource-responsibilities { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; color: rgba(235,235,245,.72); font-size: 13px; line-height: 1.5; }
 .project-resource-menu { position: absolute; top: 50%; transform: translateY(-50%); right: 2px; width: 44px; height: 44px; display: grid; place-items: center;
   padding: 0; border: 0; background: none; color: rgba(235,235,245,.62); touch-action: manipulation; }
-.project-resource-menu svg { width: 20px; height: 20px; }
+.project-resource-menu svg { width: 16px; height: 16px; }
 .project-resource-menu:active { color: #fff; }
 .project-terminal-card { background: rgba(118,118,128,.06); }
 .project-terminal-card .project-resource-open { padding-top: 12px; padding-bottom: 12px; }
@@ -5177,12 +5254,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-group { margin-bottom: 16px; }
 .project-basic-task-group-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; min-height: 44px; padding: 4px; border: 0; background: none; color: inherit;
-  font: inherit; font-size: 15px; font-weight: 600; text-align: left; touch-action: manipulation; }
-.project-basic-task-group-toggle svg { width: 17px; height: 17px; color: rgba(235,235,245,.65); }
+  font: inherit; font-size: 16px; font-weight: 600; text-align: left; touch-action: manipulation; }
+.project-basic-task-group-toggle svg { width: 16px; height: 16px; color: rgba(235,235,245,.65); }
 .project-basic-task-group.is-ended { color: rgba(235,235,245,.48); }
 .project-basic-task-rows { overflow: hidden; border: .5px solid rgba(84,84,88,.5); border-radius: 12px; background: rgba(118,118,128,.08); }
 .project-basic-task-row { display: block; width: 100%; min-height: 44px; padding: 12px 14px; border: 0; background: none;
-  color: inherit; font: inherit; font-size: 15px; line-height: 1.5; text-align: left; touch-action: manipulation; }
+  color: inherit; font: inherit; font-size: 16px; line-height: 1.5; text-align: left; touch-action: manipulation; }
 .project-basic-task-row + .project-basic-task-row { border-top: .5px solid rgba(84,84,88,.5); }
 .project-basic-task-row:active { background: rgba(118,118,128,.15); }
 .project-basic-task-row-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
@@ -5191,19 +5268,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
   bottom: var(--overlay-keyboard-inset, 0px);
   height: calc((100dvh - var(--overlay-keyboard-inset, 0px)) * .8);
   max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - max(12px, env(safe-area-inset-top)));
-  padding-bottom: 0; background: #1a1b1e;
+  padding-bottom: 0;
 }
 .project-basic-task-sheet .project-basic-task-body { flex: 1; min-height: 0; padding-bottom: 16px; }
-.project-basic-task-sheet .project-basic-task-head { margin-bottom: 12px; padding-bottom: 8px; border-bottom: .5px solid rgba(84,84,88,.5); }
 .project-basic-task-sheet .project-basic-task-head.is-detail { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.project-basic-task-sheet .settings-title { white-space: nowrap; font-size: 16px; letter-spacing: 0; }
 .project-basic-task-head.is-detail .settings-title { text-align: left; }
 .project-basic-task-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
-.project-basic-task-sheet .settings-close svg, .project-basic-task-sheet .bind-sheet-back svg { width: 16px; height: 16px; }
-.project-basic-task-sheet .settings-close, .project-basic-task-sheet .bind-sheet-back,
-.project-basic-task-sheet .project-task-head-action { color: rgba(235,235,245,.62); }
-.project-basic-task-sheet .settings-close:active, .project-basic-task-sheet .bind-sheet-back:active,
-.project-basic-task-sheet .project-task-head-action:active { background: transparent; color: var(--blue); }
 .project-task-head-action { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 44px; min-height: 44px;
   padding: 8px 6px; border: 0; border-radius: 8px; background: transparent; color: var(--blue); font: inherit; font-size: 14px;
   white-space: nowrap; touch-action: manipulation; }
@@ -5211,25 +5281,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-task-head-action:disabled { opacity: .45; }
 .project-basic-task-actions { flex: none; display: flex; align-items: stretch; gap: 10px;
   padding: 12px 0 max(16px, env(safe-area-inset-bottom)); border-top: .5px solid rgba(84,84,88,.5); }
-.project-basic-task-actions .fontbtn { flex: 1; min-width: 0; min-height: 50px; padding: 8px 12px; font-size: 14px; line-height: 1.2; }
-.project-basic-task-sheet .project-basic-task-actions .fontbtn { background: rgba(118,118,128,.12); color: rgba(235,235,245,.78); }
-.project-basic-task-sheet .project-basic-task-actions .bind-confirm { background: rgba(88,126,172,.48); color: #fff; }
-.project-basic-task-sheet .opt + .opt { margin-top: 18px; }
-.project-basic-task-sheet .settings-label { display: block; margin-bottom: 8px; color: rgba(235,235,245,.58); font-size: 13px; letter-spacing: 0; }
-.project-basic-task-sheet .bind-input, .project-basic-task-sheet .field { min-height: 44px; border: .5px solid rgba(84,84,88,.5);
-  background: rgba(118,118,128,.08); color: #e6e6e6; font-size: 16px; line-height: 1.5; }
-.project-basic-task-sheet .bind-input:focus, .project-basic-task-sheet .field:focus-visible { outline: 1px solid rgba(88,126,172,.65); outline-offset: 1px; }
-.project-basic-task-sheet .bind-input:disabled, .project-basic-task-sheet .field:disabled { opacity: .55; }
+.project-ui .project-basic-task-actions .fontbtn { flex: 1; min-width: 0; min-height: 50px; padding: 8px 12px; line-height: 1.2; }
 .project-basic-task-sheet .project-basic-task-types { display: flex; gap: 8px; }
-.project-basic-task-sheet .project-basic-task-types .fontbtn { flex: 1; min-width: 0; min-height: 44px; background: rgba(118,118,128,.12); color: rgba(235,235,245,.72); }
-.project-basic-task-sheet .project-basic-task-types .fontbtn[aria-pressed="true"] { background: rgba(88,126,172,.24); color: #cfe3ff; }
+.project-basic-task-sheet .project-basic-task-types .fontbtn { flex: 1; min-width: 0; }
 .project-basic-task-description { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.6; }
 .project-basic-task-secondary { margin: 0 0 12px; color: rgba(235,235,245,.58); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .project-basic-task-sheet .project-basic-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .project-basic-task-meta .project-basic-task-status { flex: none; }
 .project-basic-task-text { margin-top: 20px; padding-top: 16px; border-top: .5px solid rgba(84,84,88,.5); }
 .project-basic-task-text h3 { margin: 0 0 8px; color: rgba(235,235,245,.62); font-size: 13px; font-weight: 500; }
-.project-basic-task-text p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.6; }
+.project-basic-task-text p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.6; }
 .project-basic-task-review { margin-top: 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 16px;
   border-top: .5px solid rgba(84,84,88,.5); color: rgba(235,235,245,.62); font-size: 13px; }
 .project-basic-task-review > span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -5242,7 +5303,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-confirm { bottom: var(--overlay-keyboard-inset, 0px); }
 
 .project-basic-task-status { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px;
-  color: rgba(235,235,245,.58); background: rgba(118,118,128,.12); font-size: 11px; font-weight: 600; line-height: 1.25; }
+  color: rgba(235,235,245,.58); background: rgba(118,118,128,.12); font-size: 13px; font-weight: 600; line-height: 1.25; }
 .project-basic-task-status[data-status="in-review"] { color: var(--green); background: rgba(var(--green-rgb),.14); }
 .project-basic-task-status[data-status="in-progress"] { color: var(--blue); background: rgba(var(--blue-rgb),.14); }
 .project-basic-task-status[data-status="ready"] { color: #ffd24a; background: rgba(255,210,74,.14); }
@@ -5253,7 +5314,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-count { min-width: 22px; justify-content: center; margin-left: 5px; font-variant-numeric: tabular-nums; }
 .project-basic-task-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
 .project-basic-task-tag { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 3px 8px; border-radius: 999px; background: rgba(118,118,128,.12); color: rgba(235,235,245,.58); font-size: 11px; line-height: 1.25; }
+  padding: 3px 8px; border-radius: 999px; background: rgba(118,118,128,.12); color: rgba(235,235,245,.58); font-size: 13px; line-height: 1.25; }
 .project-task-filter-popover { position: fixed; right: auto; display: flex; flex-direction: column; overflow: hidden;
   max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - 16px); }
 .project-task-filter-head { flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -5265,5 +5326,5 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-task-filter-body .dd-menu { position: static; max-height: 180px; margin-top: 6px; overflow-y: auto; }
 .project-task-filter-types { display: flex; gap: 6px; }
 .project-task-filter-types .fontbtn { flex: 1; min-width: 0; min-height: 44px; padding: 8px; }
-.project-task-filter-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; font-size: 14px; }
+.project-task-filter-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; font-size: 16px; }
 .project-task-filter-actions { flex: none; display: flex; justify-content: flex-end; padding-top: 8px; border-top: .5px solid rgba(84,84,88,.5); }
