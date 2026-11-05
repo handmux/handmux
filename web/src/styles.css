@@ -5212,8 +5212,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-section-head h2 { min-width: 0; display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 16px; font-weight: 600; }
 .project-resource-count { color: rgba(235,235,245,.45); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .project-resource-add { flex: none; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; gap: 4px;
-  padding: 0 4px; border: 0; background: none; color: rgba(235,235,245,.62); font: inherit; font-size: 13px; touch-action: manipulation; }
-.project-resource-add:active { color: var(--blue); }
+  padding: 0 12px; border: 0; border-radius: 999px; background: var(--project-primary); color: #fff; font: inherit; font-size: 13px; touch-action: manipulation; }
+.project-resource-add:active { background: rgba(88,126,172,.64); }
 .project-resource-add svg { width: 16px; height: 16px; }
 .project-resource-list { display: flex; flex-direction: column; gap: 10px; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
@@ -5242,7 +5242,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 /* Project task list and the shared bottom Sheet. */
 .project-task-list-panel { scroll-padding-top: 52px; scroll-padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .project-tasks { flex: 1; align-self: flex-start; min-width: 0; min-height: 100%; display: flex; flex-direction: column; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-.project-basic-task-toolbar { flex: none; min-width: 0; gap: 12px; margin-bottom: 8px; padding: 6px 0; background: #1a1b1e; }
+/* Keep each button's 6px hit-area extension inside the panel's scrollable bounds. */
+.project-basic-task-toolbar { flex: none; min-width: 0; gap: 12px; margin-bottom: 8px; padding: 6px; background: #1a1b1e; }
 .project-basic-task-toolbar .doc-find { justify-content: flex-end; gap: 12px; }
 .project-basic-task-toolbar .doc-zoom-btn { position: relative; flex: none; width: 32px; height: 32px; min-width: 32px; min-height: 32px;
   padding: 0; border: 0; background: transparent; color: rgba(235,235,245,.62); }
