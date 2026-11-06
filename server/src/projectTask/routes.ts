@@ -1,3 +1,4 @@
+import type {ProjectTaskExecutionService} from './taskExecution.js';
 import type {ProjectTerminalRuntime,ProjectTerminalSnapshot} from './terminalRuntime.js';
 import type { ProjectAgentRuntimeState, ProjectAgentLaunchService } from './agentLaunch.js';
 import express from 'express';
@@ -42,7 +43,7 @@ function forward(error: unknown, next: NextFunction): void {
   }
 }
 
-export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime: ProjectTaskRuntime; agentLaunch?: ProjectAgentLaunchService | null; terminals?:ProjectTerminalRuntime|null }): Router {
+export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }: { execution?:ProjectTaskExecutionService; runtime: ProjectTaskRuntime; agentLaunch?: ProjectAgentLaunchService | null; terminals?:ProjectTerminalRuntime|null }): Router {
   const router = express.Router();
 
   router.get('/project-task/status', (_req: Request, res: Response) => {
@@ -162,7 +163,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime
   });
 
   router.get('/projects/:projectId/tasks', async (req,res,next) => {
-    try {res.json(await runtime.requireStore().listProjectTasks(req.params.projectId));} catch (error) {forward(error,next);}
+    try {await execution?.refresh(req.params.projectId);res.json(await runtime.requireStore().listProjectTasks(req.params.projectId));} catch (error) {forward(error,next);}
   });
   router.post('/projects/:projectId/tasks', async (req,res,next) => {
     try {const body=bodyRecord(req.body,'TASK_VALIDATION');
@@ -171,7 +172,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime
     } catch (error) {forward(error,next);}
   });
   router.get('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
-    try {res.json(await runtime.requireStore().getProjectTask(req.params.projectId,req.params.taskId));} catch (error) {forward(error,next);}
+    try {await execution?.refresh(req.params.projectId);res.json(await runtime.requireStore().getProjectTask(req.params.projectId,req.params.taskId));} catch (error) {forward(error,next);}
   });
   router.patch('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
     try {const body=bodyRecord(req.body,'TASK_VALIDATION');
@@ -181,11 +182,15 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals }: { runtime
   });
   router.delete('/projects/:projectId/tasks/:taskId', async (req,res,next) => {
     try {const body=bodyRecord(req.body,'TASK_VALIDATION'); onlyFields(body,['expectedVersion'],'TASK_VALIDATION');
+      if(execution)body.expectedVersion=(await execution.cancelPending(req.params.projectId,req.params.taskId,body.expectedVersion)).version;
       await runtime.requireStore().deleteProjectTask(req.params.projectId,req.params.taskId,body);res.json({deleted:true});
     } catch (error) {forward(error,next);}
   });
   router.post('/projects/:projectId/tasks/:taskId/actions', async (req,res,next) => {
-    try {const body=bodyRecord(req.body,'TASK_VALIDATION'); onlyFields(body,['action','expectedVersion','result','reason'],'TASK_VALIDATION');
+    try {const body=bodyRecord(req.body,'TASK_VALIDATION'); onlyFields(body,['action','expectedVersion','result','reason','requestId'],'TASK_VALIDATION');
+      if(body.action==='start' && execution){res.json(await execution.start(req.params.projectId,req.params.taskId,body));return;}
+      if(body.action==='archive' && execution)body.expectedVersion=(await execution.cancelPending(req.params.projectId,req.params.taskId,body.expectedVersion)).version;
+      if((body.action==='submit' || body.action==='complete') && execution){res.json(await execution.reviewAction(req.params.projectId,req.params.taskId,body));return;}
       res.json(await runtime.requireStore().applyProjectTaskAction(req.params.projectId,req.params.taskId,body));
     } catch (error) {forward(error,next);}
   });

@@ -50,6 +50,7 @@ import type { AgentConversationAdapterV1 } from './conversationTypes.js';
 import { InboxContractError, InboxService } from './inbox.js';
 import { FileInboxStateStore } from './inboxStore.js';
 import type { InboxOrderedProjector } from './inboxTypes.js';
+import {InteractionLiveHub} from './interactionLiveHub.js';
 import { InteractionContractError, InteractionService } from './interaction.js';
 import { FileInteractionStateStore } from './interactionStore.js';
 import type { AgentInteractionAdapterV1 } from './interactionTypes.js';
@@ -363,6 +364,7 @@ export class AgentRuntime {
   readonly bridge: LocalAgentBridge;
   readonly inbox: InboxService;
   readonly conversation: ConversationService | null;
+  conversationMaintenance?: () => Promise<void>;
   readonly scheduledMessages: ScheduledMessagesService | null;
   #scheduledTimer: NodeJS.Timeout | undefined;
   #scheduledPoll: Promise<void> | undefined;
@@ -370,6 +372,7 @@ export class AgentRuntime {
   readonly conversationRestart: AgentConversationRestartService | null;
   readonly conversationControls: AgentConversationControlService | null;
   readonly interaction: InteractionService | null;
+  readonly interactionLive:InteractionLiveHub|null;
   readonly sessionControl: AgentSessionControlService | null;
   readonly subscriptionUsage: SubscriptionUsageService | null;
   readonly deprecatedSubscriptionUsage: DeprecatedSubscriptionUsageFacade | null;
@@ -724,6 +727,7 @@ export class AgentRuntime {
         store: new FileInteractionStateStore(interactionStateFile),
       }),
     }) : null;
+    this.interactionLive=this.interaction?new InteractionLiveHub({interaction:this.interaction}):null;
     this.sessionControl = Object.keys(sessionControls).length
       ? new AgentSessionControlService(sessionControls) : null;
     this.subscriptionUsage = Object.keys(subscriptionUsageAdapters).length
@@ -975,12 +979,32 @@ export class AgentRuntime {
     await this.#reconcileDrain?.catch(() => {});
     await this.#transport.close();
     await this.runs.shutdown();
+    this.interactionLive?.close();
     await this.interaction?.shutdown();
     for (const lifecycle of [...this.#lifecycles.values()].reverse()) {
       lifecycle.abort.abort('runtime_shutdown');
       await this.#cleanupLifecycle(lifecycle);
     }
     await this.bridge.close();
+  }
+
+  async confirmExecutionStopped(ref: AgentRunRef, process: NonNullable<AgentRunLease['process']>): Promise<boolean> {
+    const probe=this.#process.inspectProcessGenerationFresh;
+    if(!ref.sessionId || !probe || !process.startedAt)return false;
+    let verdict;
+    try{verdict=await probe(process)}catch{return false;}
+    if(verdict!=='exited' && verdict!=='replaced')return false;
+    const retired=[ref];
+    const lease=this.runs.currentForPane(ref.paneId);
+    if(lease && lease.ref.agentId===ref.agentId && lease.process?.pid===process.pid
+      && lease.process.startedAt===process.startedAt && lease.process.tty===process.tty){
+      retired.push({...lease.ref});
+      try{await this.#controllers.get(ref.agentId)?.revoke(lease,'process_exit')}catch{return false;}
+    }
+    if(this.activeRuns().some(run=>run.agentId===ref.agentId && run.sessionId===ref.sessionId))return false;
+    for(const ended of retired)await this.interaction?.retireRevokedRun(ended);
+    return !this.activeRuns().some(run=>run.agentId===ref.agentId && run.sessionId===ref.sessionId)
+      && retired.every(ended=>!this.interaction?.hasPendingRun(ended));
   }
 
   async scheduledTarget(ref: AgentRunRef): Promise<ScheduledTarget> {
@@ -1016,6 +1040,7 @@ export class AgentRuntime {
           }
         }));
         await this.scheduledMessages!.tick();
+        await this.conversationMaintenance?.();
       } catch (error) { this.#logger.warn('Scheduled message reconciliation unavailable', { error: error instanceof Error ? error.message : String(error) }); }
     })();
     this.#scheduledPoll = operation;

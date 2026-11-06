@@ -9,12 +9,15 @@ import ProjectTaskFilterPopover from './ProjectTaskFilterPopover.js';
 import {defaultTaskFilters, hasTaskFilters, normalizeTaskFilters, readTaskFilters, saveTaskFilters, taskMatchesFilters, type ProjectTaskFilters} from './taskFilters.js';
 const groups = ['in-review','in-progress','ready','ended'] as const;
 type TaskGroup = typeof groups[number];
-export default function ProjectTasks({projectId, active, roles, rolesError, onRetryRoles, onLoaded, onNotice}: {
+export default function ProjectTasks({projectId, active, roles, rolesError, onRetryRoles, onLoaded, onNotice, onViewExecution}: {
+  onViewExecution?:(roleId:string)=>void;
   projectId: string; active: boolean; roles: readonly ProjectAgentRole[];
   rolesError: string | null; onRetryRoles: () => void; onLoaded: () => void; onNotice?: (message: string) => void;
 }) {
+  const pendingNavigation=useRef<string|null>(null);
   const data = useProjectTasks(projectId,active);
   const [sheet,setSheet] = useState<{taskId:string|null}|null>(null);
+  useEffect(()=>{if(!sheet && pendingNavigation.current){const roleId=pendingNavigation.current;pendingNavigation.current=null;onViewExecution?.(roleId);}},[sheet,onViewExecution]);
   const [filterAnchor,setFilterAnchor] = useState<HTMLButtonElement | null>(null);
   const [filters,setFilters] = useState(()=>readTaskFilters(projectId));
   const filtersRef = useRef(filters);
@@ -116,6 +119,7 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
               ref={row=>{if(row)rows.current.set(task.id,row);else rows.current.delete(task.id);}} onClick={()=>setSheet({taskId:task.id})}>
               <span className="project-basic-task-row-description">{task.description}</span>
               <span className="project-basic-task-tags"><span className="project-basic-task-tag">{t(`project.tasks.type.${task.type}`)}</span><span className="project-basic-task-tag" title={assigneeName}>{assigneeName}</span></span>
+              {status==='ready' && task.execution && ['queued','dispatching','unknown'].includes(task.execution.phase) && <small className="project-basic-task-outcome">{t(`project.tasks.executionLabel.${task.execution.phase}`)}</small>}
               {status === 'ended' && <small className="project-basic-task-outcome">{t(`project.tasks.status.${task.status}`)}</small>}
             </button>;
           })}</div>}
@@ -125,7 +129,7 @@ export default function ProjectTasks({projectId, active, roles, rolesError, onRe
     {filterAnchor && active && <ProjectTaskFilterPopover anchor={filterAnchor} filters={filters} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
       onClose={closeFilters} onApply={next=>{applyFilters({...next,query:filtersRef.current.query});setFilterAnchor(null);}}/>}
     {sheet && active && <ProjectTaskSheet key={sheet.taskId??'new'} projectId={projectId} taskId={sheet.taskId} roles={roles} rolesError={rolesError} onRetryRoles={onRetryRoles}
-      onClose={()=>setSheet(null)} onSaved={(task,mutation=true)=>{
+      onClose={()=>setSheet(null)} onViewExecution={roleId=>{setSheet(null);pendingNavigation.current=roleId;}} onSaved={(task,mutation=true)=>{
         if (!sheet.taskId) {
           reveal.current=task.id;scrollToResults.current=false;
           if (!taskMatchesFilters(task,filters)) {

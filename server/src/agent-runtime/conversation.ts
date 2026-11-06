@@ -693,9 +693,100 @@ export class ConversationService {
     }
   }
 
+  readonly #sources = new Map<string, {
+    validate: (run: AgentRunLease, id: string, text: string) => Promise<boolean>;
+    cancel: (session: AgentSessionRef, id: string) => void;
+  }>();
+
+  // Composition-root authority only: persisted request namespaces survive a server restart.
+  registerSource(prefix: string, policy: {
+    validate: (run: AgentRunLease, id: string, text: string) => Promise<boolean>;
+    cancel: (session: AgentSessionRef, id: string) => void;
+  }): void {
+    if (!prefix || [...this.#sources.keys()].some(key => key.startsWith(prefix) || prefix.startsWith(key))) {
+      throw new TypeError('Conversation source namespaces must be nonempty and disjoint');
+    }
+    this.#sources.set(prefix, policy);
+  }
+
+  #source(id: string) {
+    return [...this.#sources].find(([prefix]) => id.startsWith(prefix))?.[1];
+  }
+
+  sourceReceipt(session: AgentSessionRef, id: string): ConversationSubmitReceipt | null {
+    const item = this.#submission(session.agentId, session.sessionId, id);
+    if (item) return this.#submitReceipt(item);
+    const receipt = this.#deliveryReceipt(session.agentId, session.sessionId, id);
+    return receipt ? this.#deliveryReceiptView(receipt) : null;
+  }
+
+  async cancelSourceSubmission(session: AgentSessionRef, id: string): Promise<boolean> {
+    return this.#withWrite(() => {
+      const item = this.#submission(session.agentId, session.sessionId, id);
+      if (!item || item.state !== 'queued' || !this.#source(id)) return false;
+      const before = structuredClone(this.#state);
+      // The source commits its cancellation first. If the second store fails, validation blocks
+      // dispatch and background reconciliation can finish removing this same queued identity.
+      this.#source(id)!.cancel(session, id);
+      this.#state.submissions = this.#state.submissions.filter(candidate => candidate !== item);
+      try { this.#save(); } catch {
+        this.#state = before;
+        throw new ConversationContractError('Conversation queue is temporarily unavailable');
+      }
+      this.#wake(sessionKey(session.agentId, session.sessionId));
+      return true;
+    });
+  }
+
+  hasPendingDelivery(session: AgentSessionRef): boolean {
+    return this.#state.submissions.some(item => item.agentId === session.agentId
+      && item.sessionId === session.sessionId)
+      || (this.#state.deliveryReceipts ?? []).some(item => item.agentId === session.agentId
+        && item.sessionId === session.sessionId && (item.status === 'unknown' || item.status === 'dispatching'));
+  }
+
+  async canConclude(run: AgentRunLease): Promise<boolean> {
+    this.#requireRun(run);
+    const state = await this.#activitySource.read(run);
+    await this.#observeActivity(run, state);
+    this.#requireRun(run);
+    const cycle = this.#state.cycles.find(item => item.agentId === run.ref.agentId
+      && item.sessionId === run.ref.sessionId);
+    return cycle?.state === 'closed' && state.activity === 'idle' && state.activeTurn.state === 'none'
+      && !!run.ref.sessionId && !this.hasPendingDelivery({agentId:run.ref.agentId,sessionId:run.ref.sessionId});
+  }
+
+  async withConcludedRun<T>(run: AgentRunLease, authority:()=>Promise<boolean>, guard:()=>void,
+    commit:()=>T|Promise<T>): Promise<T> {
+    // Observe native progress before entering the writer; final checks and the business commit share
+    // the writer used by every ordinary send, Queue claim and steer claim.
+    if(!await this.canConclude(run))throw new ConversationContractError('Conversation is still active', 'session_unavailable');
+    return this.#withWrite(async()=>{
+      if(!await authority())throw new ConversationContractError('Conversation authority changed', 'session_unavailable');
+      const state=await this.#activitySource.read(run);
+      this.#requireRun(run);
+      const cycle=this.#state.cycles.find(item=>item.agentId===run.ref.agentId && item.sessionId===run.ref.sessionId);
+      if(!run.ref.sessionId || state.activity!=='idle' || state.activeTurn.state!=='none' || cycle?.state!=='closed'
+        || this.hasPendingDelivery({agentId:run.ref.agentId,sessionId:run.ref.sessionId}))
+        throw new ConversationContractError('Conversation is still active', 'session_unavailable');
+      guard();
+      // commit must perform its guarded write synchronously before returning a promise.
+      return commit();
+    });
+  }
+
+  async withQuiescentSession<T>(session:AgentSessionRef,guard:()=>void,commit:()=>T|Promise<T>):Promise<T>{
+    return this.#withWrite(()=>{
+      if(this.hasPendingDelivery(session))throw new ConversationContractError('Conversation delivery is pending', 'session_unavailable');
+      guard();
+      return commit();
+    });
+  }
+
   pendingScheduledSessions(): AgentSessionRef[] {
-    return this.#state.submissions.filter((item) => item.clientRequestId.startsWith('scheduled:'))
-      .map((item) => ({ agentId: item.agentId, sessionId: item.sessionId }));
+    return this.#state.submissions.filter(item => item.clientRequestId.startsWith('scheduled:')
+      || !!this.#source(item.clientRequestId))
+      .map(item => ({agentId: item.agentId, sessionId: item.sessionId}));
   }
 
   async sendScheduled(run: AgentRunLease, request: ConversationSendRequest, recurring: boolean): Promise<ConversationSubmitReceipt> {
@@ -718,6 +809,7 @@ export class ConversationService {
       || !run.ref.sessionId) {
       return { status: 'rejected', reason: 'invalid_request', nativeMutation: false };
     }
+    const source=this.#source(request.clientRequestId);
     const adapter = this.#adapter(run.ref.agentId);
     if (!adapter.dispatchPrompt) {
       return { status: 'rejected', reason: 'unsupported', nativeMutation: false };
@@ -753,6 +845,7 @@ export class ConversationService {
           : receipt.status === 'unknown' ? { nativeMutation: 'unknown' as const } : {}),
       };
     }
+    if(source && !this.#submission(session.agentId,session.sessionId,request.clientRequestId) && !await source.validate(run,request.clientRequestId,request.text))return {status:'rejected',reason:'conflict',nativeMutation:false};
     const activity = await this.#activitySource.read(run);
     const begin = await this.#withWrite(() => {
       const existing = this.#submission(session.agentId, session.sessionId, request.clientRequestId);
@@ -910,8 +1003,10 @@ export class ConversationService {
       throw new ConversationContractError('Invalid queue action', 'invalid_request');
     }
     const itemId = request.itemId;
+    if(this.#source(itemId) && request.action!=='remove') throw new ConversationContractError('This message belongs to its source; change or restart it there', 'invalid_request');
     if (request.action === 'remove') {
       await this.#mutateQueued(run, itemId, (item) => {
+        this.#source(itemId)?.cancel({agentId:run.ref.agentId,sessionId:run.ref.sessionId!},itemId);
         this.#state.submissions = this.#state.submissions.filter((candidate) => candidate !== item);
       });
       return { ok: true };
@@ -1649,6 +1744,7 @@ export class ConversationService {
 
   #snapshot(item: PersistedConversationSubmission): ConversationSubmissionSnapshot {
     return {
+      ...(this.#source(item.clientRequestId)?{sourceLocked:true as const}:{}),
       id: item.clientRequestId, text: item.text, state: item.state, revision: item.revision,
       ...(item.dispatchOrigin === undefined ? {} : { dispatchOrigin: item.dispatchOrigin }),
       ...(item.nativeId === undefined ? {} : { nativeId: item.nativeId }),
@@ -1778,6 +1874,8 @@ export class ConversationService {
     });
     if (deliveryPaused) {
       receipt = { outcome: 'busy', nativeMutation: false };
+    } else if (this.#source(item.clientRequestId) && !await this.#source(item.clientRequestId)!.validate(run,item.clientRequestId,item.text)) {
+      receipt = { outcome:'rejected',nativeMutation:false,reason:'conflict' };
     } else if (run.signal.aborted || this.#runs.resolve(runRef) !== run) {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'stale_run' };
     } else if (origin === 'steer' && (!item.steerDispatchPlan
@@ -1809,6 +1907,7 @@ export class ConversationService {
               if (this.#isSessionDeliveryPaused({
                 agentId: runRef.agentId, sessionId: runRef.sessionId!,
               }) || run.signal.aborted || this.#runs.resolve(runRef) !== run) return false;
+              if(this.#source(item.clientRequestId) && !await this.#source(item.clientRequestId)!.validate(run,item.clientRequestId,item.text))return false;
               let current: ConversationActivitySnapshot;
               try { current = await this.#activitySource.read(run); } catch { return false; }
               return !run.signal.aborted && this.#runs.resolve(runRef) === run

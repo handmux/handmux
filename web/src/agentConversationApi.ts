@@ -591,6 +591,7 @@ function sendReceipt(value: unknown): ConversationSendReceipt {
     || (receipt.submission !== undefined && (!submission
       || !bounded(submission.id, 256) || !bounded(submission.text, 262_144, true)
       || !submissionState || !Number.isSafeInteger(submission.revision) || Number(submission.revision) < 0
+      || (submission.sourceLocked !== undefined && submission.sourceLocked !== true)
       || (submission.dispatchOrigin !== undefined && !dispatchOrigin)
       || (submission.nativeId !== undefined && !bounded(submission.nativeId, 1024))
       || (submission.baseline !== undefined && (!baseline

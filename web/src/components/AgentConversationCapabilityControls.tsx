@@ -307,7 +307,7 @@ export function AgentConversationQueueControl({
     }).catch(() => {});
   };
   const openEditor = async (item: ConversationQueueItem): Promise<void> => {
-    if (!queue?.canEdit || controller.busy || (item.state !== undefined && item.state !== 'queued')) return;
+    if (item.sourceLocked || !queue?.canEdit || controller.busy || (item.state !== undefined && item.state !== 'queued')) return;
     setEditor({ item, draft: item.text, baseText: item.text, token: null, error: '' });
     try {
       const lease = await controller.queueAction('begin_edit', item.id);
@@ -474,7 +474,7 @@ export function AgentConversationQueueControl({
             ? 'chat.queue.terminalDraftConflict' : 'chat.queue.providerRejected')
           : unknownQueue ? t('chat.queue.unknownDelivery') : '';
         const showSteer = queued && !autoDispatchBlocked
-          && queue?.canSteer === true && currentActivity !== 'unknown';
+          && !item.sourceLocked && queue?.canSteer === true && currentActivity !== 'unknown';
         // A gate (`waiting`) is not an input the pane will take: a steer write goes into the editor, and the
         // screen at that moment is the permission menu — the text would land in the wrong place. A compaction
         // has no editor either. Both keep the button visible but inert, so the row still reads as steerable
@@ -488,23 +488,23 @@ export function AgentConversationQueueControl({
           void openEditor(item);
         }}>
           <span className="cc-queue-index">{index + 1}</span>
-          <span className="cc-queue-copy" role={queue?.canEdit && queued && !pending ? 'button' : undefined}
-            tabIndex={queue?.canEdit && queued && !pending ? 0 : undefined}
+          <span className="cc-queue-copy" role={!item.sourceLocked && queue?.canEdit && queued && !pending ? 'button' : undefined}
+            tabIndex={!item.sourceLocked && queue?.canEdit && queued && !pending ? 0 : undefined}
             onKeyDown={(event) => {
-              if (!queue?.canEdit || !queued || pending
+              if (item.sourceLocked || !queue?.canEdit || !queued || pending
                 || (event.key !== 'Enter' && event.key !== ' ')) return;
               event.preventDefault();
               void openEditor(item);
             }}><span className="cc-queue-text">{item.text}</span>
             {statusLabel && <span className="cc-queue-failure is-unknown">{statusLabel}
-              {unknownQueue && conversation?.retryOutgoing && <button type="button"
+              {unknownQueue && !item.sourceLocked && conversation?.retryOutgoing && <button type="button"
                 className="cc-queue-action" onClick={() => {
                   void conversation.retryOutgoing?.(submissionId).catch(() => {});
                 }}>{t('common.retry')}</button>}
               {/* A refused delivery waits here by design (nothing is replayed behind the user's back), so
                   the row that was refused needs its own way to be sent again — the same as tapping edit,
                   without having to open and re-save it. */}
-              {autoDispatchBlocked && !pending && <button type="button" className="cc-queue-action"
+              {autoDispatchBlocked && !item.sourceLocked && !pending && <button type="button" className="cc-queue-action"
                 disabled={controller.busy}
                 onClick={() => {
                   setActionError('');

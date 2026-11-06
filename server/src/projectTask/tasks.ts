@@ -39,7 +39,12 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
     project(projectId);
     const row = db.prepare(`SELECT ${columns} FROM tasks WHERE project_id = ? AND id = ? AND ${visible}`).get(projectId, id);
     if (!row) throw new ProjectTaskError('TASK_NOT_FOUND', 404, 'Task no longer exists in this project');
-    return row as unknown as ProjectTaskRecord;
+    return withExecution(row as unknown as ProjectTaskRecord);
+  };
+  const withExecution = (row: ProjectTaskRecord): ProjectTaskRecord => {
+    const saved = db.prepare('SELECT record_json FROM project_task_executions WHERE task_id=? AND closed_at IS NULL ORDER BY rowid DESC LIMIT 1').get(row.id);
+    if (saved) {const value = JSON.parse(String(saved.record_json)); row.execution = {id:value.id,roleId:value.roleId,phase:value.phase,...(value.reason?{reason:value.reason}:{})};}
+    return row;
   };
   const assignee = (projectId: string, value: unknown): string | null => {
     if (value === undefined || value === null) return null;
@@ -67,7 +72,7 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
   return {
     async listProjectTasks(projectId) {
       project(projectId);
-      return db.prepare(`SELECT ${columns} FROM tasks WHERE project_id = ? AND ${visible} ORDER BY created_at DESC,id`).all(projectId) as unknown as ProjectTaskRecord[];
+      return (db.prepare(`SELECT ${columns} FROM tasks WHERE project_id = ? AND ${visible} ORDER BY created_at DESC,id`).all(projectId) as unknown as ProjectTaskRecord[]).map(withExecution);
     },
     async getProjectTask(projectId, id) {return read(projectId, id);},
     async createProjectTask(projectId, input) {
@@ -92,8 +97,8 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
           assigneeRoleId: Object.hasOwn(input, 'assigneeRoleId') ? assignee(projectId, input.assigneeRoleId) : row.assigneeRoleId,
           progressNote: Object.hasOwn(input, 'progressNote') ? progressNote(input.progressNote) : row.progressNote,
         };
-        if (row.status === 'in-review' && (next.description !== row.description || next.assigneeRoleId !== row.assigneeRoleId)) {
-          throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Return the task before changing its description or Agent');
+        if ((row.status === 'in-review' || (row.execution && !['rejected','canceled'].includes(row.execution.phase))) && (next.description !== row.description || next.assigneeRoleId !== row.assigneeRoleId)) {
+          throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'Cancel pending delivery or finish and reopen the task before changing its description or Agent');
         }
         const fields = Object.keys(next).filter(field=>Object.hasOwn(input,field));
         const progressOnly = fields.length === 1 && fields[0] === 'progressNote';
@@ -107,6 +112,7 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
     async deleteProjectTask(projectId, id, input) {
       write(() => {
         const row = read(projectId, id); version(row, input.expectedVersion);
+        if (row.execution && !['rejected','canceled'].includes(row.execution.phase) && !['completed','archived'].includes(row.status)) throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel the queued task or finish review before deleting it');
         const timestamp = deps.now().toISOString();
         db.prepare('UPDATE tasks SET archived_at=?,updated_at=?,version=version+1 WHERE id=? AND version=?').run(timestamp,timestamp,id,row.version);
         event(id, 'task.archived', {deleted: true});
@@ -115,6 +121,9 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
     async applyProjectTaskAction(projectId, id, input) {
       return write(() => {
         const row = read(projectId, id); version(row, input.expectedVersion);
+        if (input.action === 'start') throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Use the verified task execution service to start');
+        if (row.execution && ['queued','dispatching','unknown'].includes(row.execution.phase)) throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Delivery is pending; inspect or cancel its queued message first');
+        if(row.execution && (input.action==='submit' || input.action==='complete') && input.executionReviewId!==row.execution.id)throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Check the bound conversation before review');
         const transitions = {
           start: {from:['ready'],to:'in-progress'}, submit: {from:['in-progress'],to:'in-review'},
           return: {from:['in-review'],to:'in-progress'}, complete: {from:['in-review'],to:'completed'},
@@ -130,6 +139,7 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
         const reason = action === 'return' ? requireTrimmedString(input.reason,'reason',100000,'TASK_VALIDATION') : action === 'submit' || action === 'reopen' ? '' : row.returnReason;
         db.prepare(`UPDATE tasks SET status=?,result=?,return_reason=?,updated_at=?,version=version+1 WHERE id=? AND version=?`)
           .run(to,result,reason,deps.now().toISOString(),id,row.version);
+        if (action === 'reopen') {const closedAt=deps.now().toISOString();db.prepare("UPDATE project_task_executions SET closed_at=?,record_json=json_set(record_json,'$.closedAt',?) WHERE task_id=? AND closed_at IS NULL").run(closedAt,closedAt,id);}
         event(id,'task.updated',{action,from,to});
         return read(projectId,id);
       });

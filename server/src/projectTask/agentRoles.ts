@@ -58,6 +58,7 @@ export function createProjectAgentStore(db: DatabaseSync, options: {
     },
     async deleteProjectAgent(projectId, id, expectedVersion) {
       const current = get(projectId, id);
+      if(db.prepare("SELECT e.id FROM project_task_executions e JOIN tasks t ON t.id=e.task_id WHERE e.role_id=? AND e.closed_at IS NULL AND e.phase IN ('queued','dispatching','unknown') LIMIT 1").get(id))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before deleting this Agent');
       if (current.version !== expectedVersion) throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Agent role changed; refresh before deleting');
       const result = db.prepare('DELETE FROM project_agent_roles WHERE project_id = ? AND id = ? AND version = ?').run(projectId, id, expectedVersion);
       if (result.changes !== 1) throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Agent role changed; refresh before deleting');

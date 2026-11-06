@@ -240,6 +240,22 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
       END;
     `);
     if (current < 11) db.exec("ALTER TABLE tasks ADD COLUMN progress_note TEXT NOT NULL DEFAULT ''");
+    if (current < 12) db.exec(`
+      CREATE TABLE project_task_executions (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL,
+        role_id TEXT NOT NULL, request_id TEXT NOT NULL, phase TEXT NOT NULL, closed_at TEXT,
+        record_json TEXT NOT NULL CHECK(json_valid(record_json)),
+        UNIQUE(task_id, request_id)
+      ) STRICT;
+      CREATE TABLE project_task_execution_requests (
+        task_id TEXT NOT NULL REFERENCES tasks(id), request_id TEXT NOT NULL,
+        execution_id TEXT NOT NULL REFERENCES project_task_executions(id),
+        PRIMARY KEY(task_id,request_id)
+      ) STRICT;
+      CREATE INDEX project_task_executions_project ON project_task_executions(project_id,phase);
+      CREATE UNIQUE INDEX project_task_execution_active ON project_task_executions(task_id)
+        WHERE closed_at IS NULL AND phase IN ('queued','dispatching','unknown','accepted');
+    `);
     if (db.prepare('PRAGMA foreign_key_check').all().length) {
       throw new ProjectTaskError('PROJECT_STORE_CORRUPT', 503, 'Project data has broken references; migration was rolled back');
     }

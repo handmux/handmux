@@ -3,6 +3,7 @@ import type { AgentRunRef } from './agentCatalog.js';
 import type { ConversationSubmissionSnapshot } from './agentConversationTypes.js';
 
 export interface ConversationQueueItem {
+  sourceLocked?:true;
   id: string;
   text: string;
   createdAt: number;
@@ -204,6 +205,7 @@ function parseQueue(value: unknown): ConversationQueueSnapshot | null {
         ? item.autoDispatchBlockedReason as NonNullable<ConversationQueueItem['autoDispatchBlockedReason']> : null;
     if (!id || !content || createdAt === undefined || ids.has(id)
       || (item?.requestId !== undefined && requestId === undefined)
+      || (item?.sourceLocked !== undefined && item.sourceLocked !== true)
       || (item?.editing !== undefined && item.editing !== true)
       || (item?.state !== undefined && state === undefined)
       || (item?.revision !== undefined && revision === undefined)
@@ -212,6 +214,7 @@ function parseQueue(value: unknown): ConversationQueueSnapshot | null {
     ids.add(id);
     return [{
       id, text: content, createdAt,
+      ...(item?.sourceLocked===true?{sourceLocked:true as const}:{}),
       ...(requestId === undefined ? {} : { requestId }),
       ...(item?.editing === true ? { editing: true as const } : {}),
       ...(state === undefined ? {} : { state: state as NonNullable<ConversationQueueItem['state']> }),

@@ -622,7 +622,7 @@ export default function AgentConversationView({
                       ? 'chat.outgoing.sent'
                       : outgoing.status === 'unknown'
                         ? 'chat.outgoing.unknown' : 'chat.outgoing.failed')}</span>
-                  {(outgoing.status === 'failed' || outgoing.status === 'unknown')
+                  {!outgoing.sourceLocked && (outgoing.status === 'failed' || outgoing.status === 'unknown')
                     && conversation.retryOutgoing && (
                     <button type="button"
                       aria-label={t(outgoing.status === 'unknown'

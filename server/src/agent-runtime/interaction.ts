@@ -486,6 +486,27 @@ export class InteractionService {
     }
   }
 
+  // Runtime calls this only after proving the exact process generation stopped and revoking it.
+  // This retires native gates from that ended run, including records loaded after a server restart.
+  async retireRevokedRun(ref: AgentRunRef): Promise<void> {
+    if(this.#runs.resolve(ref))throw new InteractionContractError('Cannot retire interactions of a current run');
+    const live=this.#open.get(ref.runId);
+    if(live && this.#runs.resolve(live.run.ref)===live.run)throw new InteractionContractError('Cannot retire a current interaction observation');
+    if(live)await this.#enqueue(live,()=>this.#cancelRevoked(live));
+    await this.#withWrite(()=>{
+      const before=structuredClone(this.#state);
+      let changed=false;
+      for(const record of this.#recordsFor(ref))if(record.run.sessionId===ref.sessionId && record.state!=='resolved'){
+        record.state='resolved';record.receipt={status:'stale_run',reason:'stale_run'};record.updatedAt=this.#now();changed=true;
+      }
+      if(changed)try{this.#save()}catch(error){this.#state=before;throw error;}
+    });
+  }
+
+  hasPendingRun(ref: AgentRunRef): boolean {
+    return this.#recordsFor(ref).some(record=>record.run.sessionId===ref.sessionId && record.state!=='resolved');
+  }
+
   async shutdown(): Promise<void> {
     const states = [...this.#open.values()];
     await Promise.all(states.map(async (state) => {

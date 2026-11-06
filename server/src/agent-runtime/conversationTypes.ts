@@ -336,6 +336,7 @@ export type ConversationSubmissionState =
 export type ConversationActivity = 'idle' | 'working' | 'waiting' | 'compacting' | 'unknown';
 
 export interface ConversationSubmissionSnapshot {
+  sourceLocked?:true;
   id: string;
   text: string;
   state: ConversationSubmissionState;

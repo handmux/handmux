@@ -148,6 +148,7 @@ export type ConversationReason =
   | 'delivery_unconfirmed';
 
 export interface ConversationSubmissionSnapshot {
+  sourceLocked?:true;
   id: string;
   text: string;
   state: 'queued' | 'dispatching' | 'steering' | 'unknown';

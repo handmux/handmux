@@ -28,7 +28,7 @@ type AgentFacadeRuntime = Pick<
   'capabilities' | 'health' | 'activeRuns' | 'inbox' | 'conversation' | 'interaction'
   | 'conversationActivation' | 'conversationControls' | 'sessionControl' | 'subscriptionUsage'
   | 'conversationRestart' | 'resources' | 'runs'
-> & Partial<Pick<AgentRuntime, 'scheduledMessages' | 'scheduledTarget'>>;
+> & Partial<Pick<AgentRuntime, 'scheduledMessages' | 'scheduledTarget' | 'interactionLive'>>;
 
 const RESOURCE_ID_RE = /^[a-zA-Z0-9_-]{16,256}$/;
 
@@ -713,7 +713,8 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
     res.once('close', close);
     try {
       if (!runtime.interaction) return res.status(409).json({ error: 'interaction unsupported' });
-      interactionLive ??= new InteractionLiveHub({ interaction: runtime.interaction });
+      interactionLive ??= runtime.interactionLive ?? new InteractionLiveHub({interaction:runtime.interaction});
+      if(!interactionLive) return res.status(409).json({error:'interaction unavailable'});
       const ref = run(req.query);
       const lease = ref ? runtime.runs.resolve(ref) : null;
       if (!ref || !lease) return res.status(ref ? 409 : 400).json({

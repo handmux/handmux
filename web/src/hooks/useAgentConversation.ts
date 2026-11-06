@@ -44,6 +44,7 @@ export interface AgentConversationViewItem {
   provisional: boolean;
   live?: boolean;
   outgoing?: {
+    sourceLocked?:true;
     clientRequestId: string;
     text: string;
     status: 'sending' | 'accepted' | 'failed' | 'unknown';
@@ -178,6 +179,7 @@ interface SendAttempt {
 }
 
 interface OutgoingAttempt extends SendAttempt {
+  sourceLocked?:true;
   owner: 'timeline' | 'queue';
   status: 'sending' | 'accepted' | 'failed' | 'unknown';
   error?: string;
@@ -1101,6 +1103,7 @@ export function useAgentConversation(
           agentId: activeIdentity.agentId,
           sessionId: activeIdentity.sessionId,
           clientRequestId: submission.id,
+          ...(submission.sourceLocked?{sourceLocked:true as const}:{}),
           text: submission.text,
           delivery: submission.dispatchOrigin === 'steer' ? 'steer' : 'prompt',
           owner,
@@ -1180,7 +1183,7 @@ export function useAgentConversation(
     assertAccess();
     if (submissionPageRef.current !== submissionPage || !pageActive) return false;
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
-    if (!attempt || attempt.status !== 'unknown' || !run?.sessionId) return false;
+    if (!attempt || attempt.sourceLocked || attempt.status !== 'unknown' || !run?.sessionId) return false;
     if (attempt.owner === 'queue' && !attempt.actionId) {
       const request = {
         clientRequestId: attempt.clientRequestId,
@@ -1269,7 +1272,7 @@ export function useAgentConversation(
   const resendOutgoing = useCallback(async (clientRequestId: string): Promise<void> => {
     assertAccess();
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
-    if (!attempt || attempt.status !== 'unknown') return;
+    if (!attempt || attempt.sourceLocked || attempt.status !== 'unknown') return;
     await send(attempt.text, { queueHint: true, forceNewRequest: true });
   }, [outgoing, send, assertAccess]);
 

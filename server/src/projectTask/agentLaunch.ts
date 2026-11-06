@@ -21,6 +21,9 @@ export interface ProjectAgentRuntimeState {
  canResume?: boolean;
  error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }
+export interface ProjectAgentDeliveryTarget {
+ lease:AgentRunLease;operationId:string;authority:ProjectAgentLaunchIntent;
+}
 export function createProjectAgentLaunchService(options: {
  runtime: ProjectTaskRuntime; carrier: ProjectAgentCarrier;
  lock: {withLock<T>(owner: {operationId: string}, fn: ()=>Promise<T>): Promise<T>};
@@ -104,7 +107,37 @@ export function createProjectAgentLaunchService(options: {
    canResume,
    ...(!supported?{status:'unavailable' as const,error:'launch-unsupported' as const}:{})};
  }
+ async function deliveryTarget(projectId:string,roleId:string):Promise<ProjectAgentDeliveryTarget|null>{
+   const {project}=await config(projectId,roleId); const intent=store().get(roleId);
+   if(!intent || project.rootPath!==intent.cwd)return null;
+   const observed=await options.carrier.read(intent);
+   if(observed.kind!=='owned' || observed.dead)return null;
+   const lease=options.currentRun(observed.target.paneId);
+   if(!lease || lease.signal.aborted || !lease.ref.sessionId || lease.ref.agentId!==intent.agentId
+    || !intent.process || !sameProcess(intent.process,lease.process) || !acceptsSession(intent,lease.ref)
+    || intent.nativeSession?.sessionId!==lease.ref.sessionId || intent.nativeSession.operationId!==intent.operationId)return null;
+   const fresh=await config(projectId,roleId);
+   const current=store().get(roleId);
+   if(!current || current.operationId!==intent.operationId || current.ownerToken!==intent.ownerToken
+    || fresh.project.rootPath!==intent.cwd || options.currentRun(observed.target.paneId)!==lease
+    || lease.signal.aborted || current.nativeSession?.sessionId!==lease.ref.sessionId
+    || current.nativeSession.runId!==lease.ref.runId || !sameProcess(current.process,lease.process))return null;
+   return {lease,operationId:current.operationId,authority:structuredClone({...current,target:observed.target})};
+  }
+ async function executionTarget(authority:ProjectAgentLaunchIntent):Promise<AgentRunLease|null>{
+  if(!authority.target || !authority.process || !authority.nativeSession || authority.nativeSession.operationId!==authority.operationId)return null;
+  let observed:CarrierObservation;try{observed=await options.carrier.read(authority)}catch{return null;}
+  if(observed.kind!=='owned' || observed.dead)return null;
+  const lease=options.currentRun(observed.target.paneId);
+  return lease && !lease.signal.aborted && lease.ref.agentId===authority.agentId
+   && lease.ref.sessionId===authority.nativeSession.sessionId && sameProcess(lease.process,authority.process)?lease:null;
+ }
  return {
+  executionTarget,
+  async withExecutionTarget<T>(authority:ProjectAgentLaunchIntent,fn:(lease:AgentRunLease|null)=>Promise<T>):Promise<T>{
+   // Read-only historical authority survives role removal; it can never authorize a new send.
+   return serial(authority.roleId,()=>options.lock.withLock({operationId:`project-agent-${authority.roleId}`},async()=>fn(await executionTarget(authority))));
+  },
   async rememberSession(lease:AgentRunLease,signal:AbortSignal):Promise<void>{
    const ref={...lease.ref},process=lease.process && {...lease.process};
    const current=()=>!signal.aborted && !lease.signal.aborted && options.currentRun(ref.paneId)===lease
@@ -167,6 +200,10 @@ export function createProjectAgentLaunchService(options: {
    }
    return result;
   },
+  deliveryTarget,
+  async withDeliveryTarget<T>(projectId:string,roleId:string,fn:(target:ProjectAgentDeliveryTarget|null)=>Promise<T>):Promise<T>{
+   return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>fn(await deliveryTarget(projectId,roleId))));
+  },
   async read(projectId:string,roleId:string):Promise<ProjectAgentRuntimeState>{
    const {role}=await config(projectId,roleId);const intent=store().get(roleId);
    if(intent){
@@ -181,6 +218,7 @@ export function createProjectAgentLaunchService(options: {
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
     const check=async()=>{
      assertRequestAuthority();const {role}=await config(projectId,roleId);assertRequestAuthority();
+     if(options.runtime.requireDatabase().prepare("SELECT e.id FROM project_task_executions e JOIN tasks t ON t.id=e.task_id WHERE e.role_id=? AND e.closed_at IS NULL AND e.phase IN ('queued','dispatching','unknown') LIMIT 1").get(roleId))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before deleting this Agent');
      if(role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before deleting');
     };
     await check();assertRequestAuthority();

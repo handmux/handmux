@@ -32,6 +32,7 @@ import { agentRoutes } from './routes/agents.js';
 import type { AgentRuntime } from './agent-runtime/runtime.js';
 import type { Router, RequestHandler } from 'express';
 import type { ApiErrorOptions } from './apiErrors.js';
+import type {ProjectTaskExecutionService} from './projectTask/taskExecution.js';
 import { projectTaskRoutes } from './projectTask/routes.js';
 import type { ProjectTaskRuntime } from './projectTask/runtime.js';
 import type { ApiAccountService } from './apiAccounts.js';
@@ -71,6 +72,7 @@ export interface CreateApiRouterOptions {
   apiErrors?: ApiErrorOptions;
   agentRuntime?: AgentRuntime | null;
   projectTask?: ProjectTaskRuntime | null;
+  projectTaskExecution?:ProjectTaskExecutionService;
   projectAgentLaunch?: ProjectAgentLaunchService | null;
   projectTerminals?: ProjectTerminalRuntime | null;
   apiAccounts?: ApiAccountService;
@@ -95,6 +97,7 @@ export function createApiRouter({
   workspace,
   agentRuntime,
   projectTask,
+  projectTaskExecution,
   projectAgentLaunch,
   projectTerminals,
   apiAccounts,
@@ -169,7 +172,7 @@ export function createApiRouter({
   // the worker-owned bootstrap ticket store.
   r.use('/browser-proxy', browserRoutes(browser ? deps : { ...deps, previewDomain: null }));
   if (agentRuntime) r.use(agentRoutes({ runtime: agentRuntime }));
-  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask, ...(projectTerminals === undefined ? {} : {terminals:projectTerminals}), ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}) }));
+  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask, ...(projectTaskExecution?{execution:projectTaskExecution}:{}), ...(projectTerminals === undefined ? {} : {terminals:projectTerminals}), ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}) }));
   if (workspace) r.use(workspaceRoutes({ workspace }));
   r.use(apiNotFound(apiErrors));
   r.use(apiErrorBoundary(apiErrors));

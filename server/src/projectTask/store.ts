@@ -317,6 +317,10 @@ export function createProjectTaskStore(
     return expectedVersion;
   };
 
+  const assertExecutionUnbound = (id:string) => {
+    if(db.prepare("SELECT id FROM project_task_executions WHERE task_id=? AND closed_at IS NULL AND phase IN ('queued','dispatching','unknown','accepted') LIMIT 1").get(id))
+      throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Use the project task actions to change a task with execution history');
+  };
   const agents = createProjectAgentStore(db, { requireProject, randomUUID, now, notifyWrite });
   return {
     ...agents,
@@ -404,6 +408,7 @@ export function createProjectTaskStore(
         if (current.version !== expectedVersion) {
           throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project changed; refresh before archiving');
         }
+        if(db.prepare("SELECT e.id FROM project_task_executions e JOIN tasks t ON t.id=e.task_id WHERE e.project_id=? AND e.closed_at IS NULL AND e.phase IN ('queued','dispatching','unknown') LIMIT 1").get(id))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before archiving this project');
         db.prepare('DELETE FROM project_agent_roles WHERE project_id = ?').run(id);
         const result = db.prepare(`
           UPDATE projects SET archived_at = ?, version = version + 1, updated_at = ?
@@ -506,6 +511,7 @@ export function createProjectTaskStore(
     },
 
     async updateTask(id, input): Promise<Task> {
+      assertExecutionUnbound(id);
       const current = requireTask(id);
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
@@ -565,6 +571,7 @@ export function createProjectTaskStore(
     },
 
     async promoteTask(id, input): Promise<Task> {
+      assertExecutionUnbound(id);
       const current = requireTask(id);
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
@@ -585,6 +592,7 @@ export function createProjectTaskStore(
     },
 
     async setTaskStatus(id, input): Promise<Task> {
+      assertExecutionUnbound(id);
       const current = requireTask(id);
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
@@ -612,6 +620,7 @@ export function createProjectTaskStore(
     },
 
     async cancelTask(id, input): Promise<Task> {
+      assertExecutionUnbound(id);
       const current = requireTask(id);
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);
@@ -634,6 +643,7 @@ export function createProjectTaskStore(
     },
 
     async archiveTask(id, input): Promise<Task> {
+      assertExecutionUnbound(id);
       const current = requireTask(id);
       assertTaskProjectActive(current);
       assertTaskVersion(current, input.expectedVersion);

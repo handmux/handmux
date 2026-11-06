@@ -15,11 +15,15 @@ type Confirmation = {message: string; label: string; action: () => void};
 const emptyDraft = (): ProjectTaskInput => ({description:'', title:'', type:'task', assigneeRoleId:null});
 const draftOf = (task: ProjectTaskRecord): ProjectTaskInput => ({description:task.description, title:task.title, type:task.type, assigneeRoleId:task.assigneeRoleId});
 
-export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, onRetryRoles, onClose, onSaved, onDeleted}: {
+export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, onRetryRoles, onClose, onSaved, onDeleted, onViewExecution}: {
+  onViewExecution?:(roleId:string)=>void;
   projectId: string; taskId: string | null; roles: readonly ProjectAgentRole[];
   rolesError: string | null; onRetryRoles: () => void;
   onClose: () => void; onSaved: (task: ProjectTaskRecord, mutation?: boolean) => void; onDeleted: (id: string) => void;
 }) {
+  const viewAfterStart=useRef(false);
+  const startRequest=useRef<{id:string;executionId?:string}|null>(null);
+  const taskSnapshot=useRef<ProjectTaskRecord|null>(null);
   const [task,setTask] = useState<ProjectTaskRecord | null>(null);
   const [mode,setMode] = useState<Mode>(taskId ? 'detail' : 'edit');
   const [draft,setDraft] = useState<ProjectTaskInput>(emptyDraft);
@@ -77,6 +81,14 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     return () => {alive.current=false;readEpoch.current++;history.unwind(historyDepth.current);historyDepth.current=0;};
   }, []);
 
+  const rememberSnapshot = (next:ProjectTaskRecord) => {
+    const previous=taskSnapshot.current;
+    // A newer authoritative ready record with the prior attempt closed proves a new cycle,
+    // including a reopen whose response was lost. Pending/unknown attempts always retain identity.
+    if(next.status==='ready' && !next.execution && previous && next.version>previous.version
+      && (previous.execution || previous.status==='completed' || previous.status==='archived'))startRequest.current=null;
+    taskSnapshot.current=next;
+  };
   const reload = async (): Promise<void> => {
     if (!taskId || busyRef.current) return;
     const epoch = ++readEpoch.current;
@@ -84,7 +96,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     try {
       const latest = await getProjectTask(projectId,taskId);
       if (!alive.current || epoch !== readEpoch.current) return;
-      setTask(latest);setDraft(draftOf(latest));setError('');setConflict(false);
+      rememberSnapshot(latest);setTask(latest);setDraft(draftOf(latest));setError('');setConflict(false);
       onSaved(latest,false);
       if (modeRef.current !== 'detail') {dropLevel();setMode('detail');setText('');}
     } catch (cause) {if (alive.current && epoch === readEpoch.current) setError(taskError(cause));}
@@ -111,7 +123,9 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
       const saved = await operation();
       if (!alive.current) return;
       if (!saved) {onDeleted(taskId!);onClose();return;}
-      setTask(saved);setDraft(draftOf(saved));onSaved(saved);
+      rememberSnapshot(saved);setTask(saved);setDraft(draftOf(saved));onSaved(saved);
+      if(viewAfterStart.current && saved.execution && ['queued','accepted'].includes(saved.execution.phase) && onViewExecution){viewAfterStart.current=false;onClose();onViewExecution(saved.execution.roleId);return;}
+      viewAfterStart.current=false;
       if (!taskId) {onClose();return;}
       if (mode !== 'detail') {dropLevel();setMode('detail');setText('');}
     } catch (cause) {
@@ -124,13 +138,21 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   };
   const action = (value: ProjectTaskAction) => {
     if (!task) return;
-    void perform(() => applyProjectTaskAction(projectId,task.id,value,task.version,
-      value === 'submit' ? {result:text} : value === 'return' ? {reason:text} : undefined));
+    viewAfterStart.current=value==='start';
+    if(value==='start' && (!startRequest.current || (task.execution && ['rejected','canceled'].includes(task.execution.phase) && startRequest.current.executionId!==task.execution.id))) {
+      startRequest.current={id:globalThis.crypto?.randomUUID?.() ?? `task-${Date.now()}-${Math.random().toString(36).slice(2)}`,...(task.execution?{executionId:task.execution.id}:{})};
+    }
+    void perform(async()=>{
+      const saved=await applyProjectTaskAction(projectId,task.id,value,task.version,
+        value==='start'?{requestId:startRequest.current!.id}:value==='submit'?{result:text}:value==='return'?{reason:text}:undefined);
+      if(value==='reopen' && saved.status==='ready' && !saved.execution)startRequest.current=null;
+      return saved;
+    });
   };
   const save = () => {
     if (!draft.description.trim()) return;
     void perform(() => taskId && task ? updateProjectTask(projectId,taskId,
-      task.status === 'in-review' ? {title:draft.title,type:draft.type} : draft,task.version)
+      locked ? {title:draft.title,type:draft.type} : draft,task.version)
       : createProjectTask(projectId,draft));
   };
   const closeMenu = () => {dropLevel();setMenu(null);};
@@ -138,7 +160,8 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     if (dirty) ask({message:t('project.tasks.reloadDiscard'),label:t('project.tasks.reload'),action:()=>void reload()});
     else void reload();
   };
-  const locked = task?.status === 'in-review';
+  const executionPending=!!task?.execution && ['queued','dispatching','unknown'].includes(task.execution.phase);
+  const locked = task?.status === 'in-review' || (!!task?.execution && !['rejected','canceled'].includes(task.execution.phase));
   const ended = task?.status === 'completed' || task?.status === 'archived';
   const blocked = busy || loading || conflict;
   const title = t(!taskId ? 'project.tasks.new' : mode === 'detail' ? 'project.tasks.detail'
@@ -191,6 +214,9 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
             <span className="project-basic-task-tag" title={roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}>{roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}</span>
             {task.status !== 'in-review' && <span className="project-basic-task-status" data-status={task.status}>{t(`project.tasks.status.${task.status}`)}</span>}
           </div>
+          {!task.assigneeRoleId && !ended && <Dropdown disabled={blocked || locked} value="" ariaLabel={t('project.tasks.assignee')} options={[{value:'',label:t('project.tasks.unassigned')},...roles.map(role=>({value:role.id,label:role.name}))]}
+            onChange={roleId=>{if(roleId)void perform(()=>updateProjectTask(projectId,task.id,{assigneeRoleId:roleId},task.version));}}/>}
+          {task.execution && <p className="project-basic-task-secondary" role="status">{t(`project.tasks.execution.${task.execution.phase}`)}</p>}
           <section className="project-basic-task-text project-basic-task-progress"><h3>{t('project.tasks.progress')}</h3><p className={task.progressNote ? undefined : 'is-empty'}>{task.progressNote || t('project.tasks.noProgress')}</p></section>
           {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.result')}</h3><p>{task.result}</p></section>}
           {task.returnReason && <section className="project-basic-task-text"><h3>{t('project.tasks.reason')}</h3><p>{task.returnReason}</p></section>}
@@ -202,7 +228,8 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           <button type="button" className="fontbtn" disabled={busy} onClick={taskId?backToDetail:close}>{t('common.cancel')}</button>
           <button type="button" className="fontbtn bind-confirm" disabled={blocked || (mode==='edit'?!draft.description.trim():!text.trim())} onClick={()=>{if(mode==='edit')save();else action(mode);}}>{busy?t('project.tasks.saving'):t(mode==='edit'?(taskId?'common.save':'project.tasks.create'):mode==='submit'?'project.tasks.submit':'project.tasks.return')}</button>
         </> : task && <>
-          {task.status === 'ready' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('start')}>{t('project.tasks.start')}</button>}
+          {task.status === 'ready' && <button type="button" className="fontbtn bind-confirm" disabled={blocked || !task.assigneeRoleId || executionPending} onClick={()=>action('start')}>{t('project.tasks.start')}</button>}
+          {task.status!=='in-review' && (task.execution?.roleId || task.assigneeRoleId) && onViewExecution && <button type="button" className="fontbtn" disabled={blocked} onClick={()=>{onClose();onViewExecution(task.execution?.roleId ?? task.assigneeRoleId!);}}>{t('project.tasks.viewExecution')}</button>}
           {task.status === 'in-progress' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>}
           {task.status === 'in-review' && <><button type="button" className="fontbtn" disabled={blocked} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></>}
           {ended && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('reopen')}>{t('project.tasks.reopen')}</button>}
@@ -210,6 +237,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
       </div>}
     </div>
     {menu && task && <UsageActionMenu className="project-management-menu" anchor={menu} label={t('project.tasks.actions')} onClose={closeMenu} actions={[
+      ...(task.status==='in-review' && (task.execution?.roleId || task.assigneeRoleId) && onViewExecution ? [{key:'view-execution',label:t('project.tasks.viewExecution'),disabled:blocked,restoreFocusOnSelect:false,onClick:()=>{onClose();onViewExecution(task.execution?.roleId ?? task.assigneeRoleId!);}}] : []),
       ...(!ended ? [{key:'archive',label:t('project.tasks.archive'),disabled:blocked,onClick:()=>action('archive')}] : []),
       {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:blocked,restoreFocusOnSelect:false,
         onClick:()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))},menu)},

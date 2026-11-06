@@ -94,7 +94,11 @@ export type ProjectItemSelection={kind:'agent';projectId:string;roleId:string}|{
 
 export type ProjectTaskType = 'feature' | 'bug' | 'task';
 export type ProjectTaskState = 'ready' | 'in-progress' | 'in-review' | 'completed' | 'archived';
+export interface ProjectTaskExecutionSummary {
+  id:string;roleId:string;phase:'queued'|'dispatching'|'accepted'|'unknown'|'rejected'|'canceled';reason?:string;
+}
 export interface ProjectTaskRecord {
+  execution?:ProjectTaskExecutionSummary;
   id: string; projectId: string; description: string; title: string;
   type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
   result: string; returnReason: string; progressNote: string; version: number; createdAt: string; updatedAt: string;

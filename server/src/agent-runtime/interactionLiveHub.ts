@@ -177,6 +177,12 @@ export class InteractionLiveHub {
     return subscription;
   }
 
+  currentCheckpoint(run: AgentRunLease): InteractionLiveCheckpoint | null {
+    const shared=this.#observations.get(run.ref.runId);
+    return shared && shared.run===run && !run.signal.aborted && !shared.terminated && shared.checkpoint
+      ? structuredClone(shared.checkpoint) : null;
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;

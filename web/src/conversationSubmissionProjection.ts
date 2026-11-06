@@ -6,6 +6,7 @@ import type {
 import type { AgentConversationViewItem } from './hooks/useAgentConversation.js';
 
 export interface LocalConversationSubmission {
+  sourceLocked?:true;
   clientRequestId: string;
   text: string;
   owner: 'timeline' | 'queue';
@@ -216,6 +217,7 @@ export function conversationSubmissionViewItem(
       content: [{ type: 'text', text: item.text }],
     },
     outgoing: {
+      ...(item.sourceLocked?{sourceLocked:true as const}:{}),
       clientRequestId: item.clientRequestId,
       text: item.text,
       status: item.status,

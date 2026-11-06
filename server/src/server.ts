@@ -63,6 +63,7 @@ import {
 } from './agent-runtime/tmuxRuntime.js';
 import { InboxPushProjection } from './agent-runtime/inboxPushProjection.js';
 import { defaultGit } from './git.js';
+import {createProjectTaskExecutionService} from './projectTask/taskExecution.js';
 import { createProjectTaskRuntime } from './projectTask/runtime.js';
 import { clearCodexConversationThroughTui } from './agents/codexTerminalControl.js';
 import { sessionsDir as codexSessionsDir } from './agents/codex.js';
@@ -335,6 +336,7 @@ const projectAgentLaunch = createProjectAgentLaunchService({
     runtime: projectTask, carrier: createOwnedAgentTmux(commands.runTmux), lock: workspaceLock,
     launchFor: id => agentRuntime.cliLaunchFor(id), currentRun: pane => agentRuntime.runs.currentForPane(pane),
   });
+const projectTaskExecution=createProjectTaskExecutionService({runtime:projectTask,agentLaunch:projectAgentLaunch,agentRuntime});
 const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,carrier:createProjectTerminalTmux(commands.runTmux),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
 const inboxPush = new InboxPushProjection({
   inbox: agentRuntime.inbox,
@@ -433,7 +435,7 @@ app.use(browserWorker.publicHandler);
 app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(), browserWorker.apiHandler);
 app.use('/api', createApiRouter({
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
-  agentRuntime, projectTask, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
+  agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
   agentIntegrationContext: defaultAgentIntegrationContext({
     home: agentHome,
     piEntryFile: path.resolve(here, '../connectors/pi/index.js'),
