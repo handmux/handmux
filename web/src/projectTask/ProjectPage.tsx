@@ -47,8 +47,8 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
   return <section className="project-resource-section" aria-labelledby={id}>
     <div className="project-resource-section-head">
       <h2 id={id}>{title}{state?.loaded && <span className="project-resource-count">{count}</span>}</h2>
-      <button type="button" className="project-resource-add" aria-label={addLabel} onClick={onAdd}>
-        <PlusIcon />{t('project.item.add')}
+      <button type="button" className="project-resource-add" aria-label={addLabel} title={addLabel} onClick={onAdd}>
+        <PlusIcon />
       </button>
     </div>
     <div className="project-resource-list">
