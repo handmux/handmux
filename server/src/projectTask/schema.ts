@@ -1,4 +1,4 @@
-export const PROJECT_TASK_SCHEMA_VERSION = 12;
+export const PROJECT_TASK_SCHEMA_VERSION = 13;
 
 export type ProjectAgent = 'codex' | 'claude';
 export type ProjectExecutionMode = 'project-root' | 'worktree';
@@ -178,6 +178,7 @@ export interface ProjectTaskExecutionSummary {
 }
 export interface ProjectTaskRecord {
   execution?: ProjectTaskExecutionSummary;
+  needsContinuation?: boolean;
   id: string; projectId: string; description: string; title: string;
   type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
   result: string; returnReason: string; progressNote: string; version: number; createdAt: string; updatedAt: string;

@@ -99,6 +99,7 @@ export interface ProjectTaskExecutionSummary {
 }
 export interface ProjectTaskRecord {
   execution?:ProjectTaskExecutionSummary;
+  needsContinuation?:boolean;
   id: string; projectId: string; description: string; title: string;
   type: ProjectTaskType; status: ProjectTaskState; assigneeRoleId: string | null;
   result: string; returnReason: string; progressNote: string; version: number; createdAt: string; updatedAt: string;
@@ -107,4 +108,4 @@ export interface ProjectTaskInput {
   description: string; title: string; type: ProjectTaskType; assigneeRoleId: string | null;
 }
 export type ProjectTaskUpdateInput = Partial<ProjectTaskInput> & {progressNote?: string};
-export type ProjectTaskAction = 'start' | 'submit' | 'return' | 'complete' | 'reopen' | 'archive';
+export type ProjectTaskAction = 'start' | 'continue' | 'submit' | 'return' | 'complete' | 'reopen' | 'archive';

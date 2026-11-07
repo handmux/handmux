@@ -160,6 +160,7 @@ function projectTask(value: unknown): import('./contracts.js').ProjectTaskRecord
     || typeof row.result !== 'string' || typeof row.returnReason !== 'string' || typeof row.progressNote !== 'string'
     || !Number.isSafeInteger(row.version) || (row.version as number) < 1
     || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string') throw new Error('Invalid Project Task response');
+  if(row.needsContinuation!==undefined && typeof row.needsContinuation!=='boolean')throw new Error('Invalid task continuation response');
   if(row.execution!==undefined){const execution=record(row.execution);if(typeof execution.id!=='string' || typeof execution.roleId!=='string' || !['queued','dispatching','accepted','unknown','rejected','canceled'].includes(String(execution.phase)) || (execution.reason!==undefined && typeof execution.reason!=='string'))throw new Error('Invalid Project Task execution response');}
   return row as unknown as import('./contracts.js').ProjectTaskRecord;
 }

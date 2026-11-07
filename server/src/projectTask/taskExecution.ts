@@ -9,6 +9,7 @@ import type {ProjectAgentLaunchService} from './agentLaunch.js';
 import {ProjectTaskError,requireExpectedVersion,requireTrimmedString} from './schema.js';
 import type {ProjectTaskExecutionSummary} from './schema.js';
 interface Execution extends ProjectTaskExecutionSummary {
+ kind?:'start'|'continue';description?:string;returnReason?:string;
  taskId:string; projectId:string; requestId:string; text:string;closedAt?:string;
  agentId?:string; sessionId?:string; paneId?:string; runId?:string; operationId?:string;runtimeId?:string;authority?:ProjectAgentLaunchIntent;process?:NonNullable<AgentRunLease['process']>;
 }
@@ -22,11 +23,11 @@ export function createProjectTaskExecutionService(options:{runtime:ProjectTaskRu
  function save(value:Execution,insert=false,expectedVersion?:number) {
   db().exec('BEGIN IMMEDIATE');
   try {
-   if(insert){const task=db().prepare('SELECT version,archived_at,status,assignee_role_id FROM tasks WHERE id=?').get(value.taskId);if(!task || task.version!==expectedVersion || task.archived_at || task.status!=='ready' || task.assignee_role_id!==value.roleId)throw new ProjectTaskError('VERSION_CONFLICT',409,'Task changed; refresh before starting');}
+   if(insert){const task=db().prepare('SELECT version,archived_at,status,assignee_role_id,continuation_pending FROM tasks WHERE id=?').get(value.taskId);if(!task || task.version!==expectedVersion || task.archived_at || (value.kind==='continue' ? task.status!=='in-progress' || task.continuation_pending!==1 : task.status!=='ready') || task.assignee_role_id!==value.roleId)throw new ProjectTaskError('VERSION_CONFLICT',409,'Task changed; refresh before starting');}
    if(insert)db().prepare('INSERT INTO project_task_executions(id,task_id,project_id,role_id,request_id,phase,record_json) VALUES(?,?,?,?,?,?,?)').run(value.id,value.taskId,value.projectId,value.roleId,value.requestId,value.phase,JSON.stringify(value));
    if(insert)db().prepare('INSERT INTO project_task_execution_requests(task_id,request_id,execution_id) VALUES(?,?,?)').run(value.taskId,value.requestId,value.id);
    else db().prepare('UPDATE project_task_executions SET phase=?,record_json=? WHERE id=?').run(value.phase,JSON.stringify(value),value.id);
-   db().prepare('UPDATE tasks SET version=version+1,updated_at=?,status=CASE WHEN ?=\'accepted\' AND status=\'ready\' THEN \'in-progress\' ELSE status END WHERE id=?').run(new Date().toISOString(),value.phase,value.taskId);
+   db().prepare('UPDATE tasks SET version=version+1,updated_at=?,continuation_pending=CASE WHEN ?=\'accepted\' THEN 0 ELSE continuation_pending END,status=CASE WHEN ?=\'accepted\' AND status=\'ready\' THEN \'in-progress\' ELSE status END WHERE id=?').run(new Date().toISOString(),value.phase,value.phase,value.taskId);
    db().prepare(`INSERT INTO task_events(id,task_id,type,actor,task_version,brief_version,payload_json,created_at)
     SELECT ?,id,'task.updated','system',version,brief_version,?,updated_at FROM tasks WHERE id=?`).run(randomUUID(),JSON.stringify({executionId:value.id,phase:value.phase}),value.taskId);
    db().exec('COMMIT'); options.runtime.successfulWrite();
@@ -51,8 +52,8 @@ export function createProjectTaskExecutionService(options:{runtime:ProjectTaskRu
  async function valid(value:Execution,lease:AgentRunLease,text:string) {
   if((value.runtimeId===instanceId && value.runId!==lease.ref.runId) || value.text!==text || !['queued','dispatching'].includes(value.phase) || value.agentId!==lease.ref.agentId || value.sessionId!==lease.ref.sessionId || value.paneId!==lease.ref.paneId || !value.process || !lease.process || value.process.pid!==lease.process.pid || value.process.startedAt!==lease.process.startedAt || value.process.tty!==lease.process.tty)return false;
   try{const target=await options.agentLaunch.deliveryTarget(value.projectId,value.roleId);const latest=get(value.id);
-   const task=db().prepare('SELECT archived_at,status,assignee_role_id,objective FROM tasks WHERE id=? AND project_id=?').get(value.taskId,value.projectId);
-   if(!task || task.archived_at || !['ready','in-progress'].includes(String(task.status)) || task.assignee_role_id!==value.roleId || task.objective!==value.text)return false;
+   const task=db().prepare('SELECT archived_at,status,assignee_role_id,objective,return_reason,continuation_pending FROM tasks WHERE id=? AND project_id=?').get(value.taskId,value.projectId);
+   if(!task || task.archived_at || !['ready','in-progress'].includes(String(task.status)) || task.assignee_role_id!==value.roleId || task.objective!==(value.description??value.text) || (value.kind==='continue' && (task.return_reason!==value.returnReason || task.continuation_pending!==1)))return false;
    if(target?.lease!==lease || target.operationId!==value.operationId || !latest || !['queued','dispatching'].includes(latest.phase))return false;
    if(latest.runtimeId!==instanceId)save({...latest,runtimeId:instanceId,runId:lease.ref.runId});
    return true;
@@ -62,6 +63,33 @@ export function createProjectTaskExecutionService(options:{runtime:ProjectTaskRu
   validate:async(lease,id,text)=>{const value=get(id.slice(prefix.length));return !!value && await valid(value,lease,text);},
   cancel:(session,id)=>{const value=get(id.slice(prefix.length));if(!value || value.agentId!==session.agentId || value.sessionId!==session.sessionId)throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Task message identity changed; refresh before canceling');if(value.phase==='canceled')return;const next={...value,phase:'canceled' as const};delete next.reason;save(next);},
  });
+ async function executeAttempt(projectId:string,taskId:string,input:Record<string,unknown>,kind:'start'|'continue'){return serial(taskId,async()=>{
+   const requestId=requireTrimmedString(input.requestId,'requestId',128,'TASK_VALIDATION');
+   const task=await options.runtime.requireStore().getProjectTask(projectId,taskId);
+   const history=rows('task_id=? AND project_id=?',taskId,projectId);
+   const request=db().prepare('SELECT execution_id FROM project_task_execution_requests WHERE task_id=? AND request_id=?').get(taskId,requestId);
+   // Both the same request and another browser's duplicate resolve before the stale version check.
+   const existing=(request?history.find(row=>row.id===request.execution_id):undefined)??history.find(row=>!row.closedAt && ['queued','dispatching','unknown','accepted'].includes(row.phase));
+   if(existing){if(!request){db().prepare('INSERT INTO project_task_execution_requests(task_id,request_id,execution_id) VALUES(?,?,?)').run(taskId,requestId,existing.id);options.runtime.successfulWrite();}await reconcile(existing);return options.runtime.requireStore().getProjectTask(projectId,taskId);}
+   if(task.version!==requireExpectedVersion(input.expectedVersion,'TASK_VALIDATION'))throw new ProjectTaskError('VERSION_CONFLICT',409,'Task changed; reload before starting');
+   if((kind==='start' ? task.status!=='ready' : task.status!=='in-progress' || !task.needsContinuation || !task.returnReason.trim()) || !task.assigneeRoleId)throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Assign an Agent and use the explicit action for the current task state');
+   const roleId=task.assigneeRoleId;
+   return options.agentLaunch.withDeliveryTarget(projectId,roleId,async target=>{
+   const lease=target?.lease;
+   if(!lease || !core())throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Open the assigned Agent and check its current conversation before starting');
+   await options.agentRuntime.scheduledTarget(lease.ref);
+   const fresh=await options.runtime.requireStore().getProjectTask(projectId,taskId);
+   if(fresh.version!==task.version)throw new ProjectTaskError('VERSION_CONFLICT',409,'Task changed; reload before starting');
+   const value:Execution={id:randomUUID(),taskId,projectId,roleId,requestId,kind,description:task.description,...(kind==='continue'?{returnReason:task.returnReason}:{}),text:kind==='continue'?`${task.description}\n\nRequested changes:\n${task.returnReason}`:task.description,phase:'dispatching',
+    agentId:lease.ref.agentId,sessionId:lease.ref.sessionId!,paneId:lease.ref.paneId,runId:lease.ref.runId,operationId:target!.operationId,authority:target!.authority,runtimeId:instanceId,process:{...lease.process!}};
+   // SQLite and the Core ledger are separate stores. A crash after this durable claim is unknown,
+   // never an authorization to submit a second instruction or choose another native session.
+   save(value,true,task.version);
+   try {project(value,await core()!.send(lease,{clientRequestId:prefix+value.id,text:value.text,delivery:'prompt'}));}
+   catch {project(value,null);}
+   return options.runtime.requireStore().getProjectTask(projectId,taskId);
+   });
+  });}
  const service={
   async refresh(projectId:string){for(const value of rows("project_id=? AND phase IN ('queued','dispatching','unknown')",projectId))await reconcile(value);},
   async cancelPending(projectId:string,taskId:string,expectedVersion:unknown){return serial(taskId,async()=>{
@@ -76,33 +104,8 @@ export function createProjectTaskExecutionService(options:{runtime:ProjectTaskRu
    }
    return options.runtime.requireStore().getProjectTask(projectId,taskId);
   });},
-  async start(projectId:string,taskId:string,input:Record<string,unknown>){return serial(taskId,async()=>{
-   const requestId=requireTrimmedString(input.requestId,'requestId',128,'TASK_VALIDATION');
-   const task=await options.runtime.requireStore().getProjectTask(projectId,taskId);
-   const history=rows('task_id=? AND project_id=?',taskId,projectId);
-   const request=db().prepare('SELECT execution_id FROM project_task_execution_requests WHERE task_id=? AND request_id=?').get(taskId,requestId);
-   // Both the same request and another browser's duplicate resolve before the stale version check.
-   const existing=(request?history.find(row=>row.id===request.execution_id):undefined)??history.find(row=>!row.closedAt && ['queued','dispatching','unknown','accepted'].includes(row.phase));
-   if(existing){if(!request){db().prepare('INSERT INTO project_task_execution_requests(task_id,request_id,execution_id) VALUES(?,?,?)').run(taskId,requestId,existing.id);options.runtime.successfulWrite();}await reconcile(existing);return options.runtime.requireStore().getProjectTask(projectId,taskId);}
-   if(task.version!==requireExpectedVersion(input.expectedVersion,'TASK_VALIDATION'))throw new ProjectTaskError('VERSION_CONFLICT',409,'Task changed; reload before starting');
-   if(task.status!=='ready' || !task.assigneeRoleId)throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Assign an Agent to this ready task before starting');
-   const roleId=task.assigneeRoleId;
-   return options.agentLaunch.withDeliveryTarget(projectId,roleId,async target=>{
-   const lease=target?.lease;
-   if(!lease || !core())throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Open the assigned Agent and check its current conversation before starting');
-   await options.agentRuntime.scheduledTarget(lease.ref);
-   const fresh=await options.runtime.requireStore().getProjectTask(projectId,taskId);
-   if(fresh.version!==task.version)throw new ProjectTaskError('VERSION_CONFLICT',409,'Task changed; reload before starting');
-   const value:Execution={id:randomUUID(),taskId,projectId,roleId,requestId,text:task.description,phase:'dispatching',
-    agentId:lease.ref.agentId,sessionId:lease.ref.sessionId!,paneId:lease.ref.paneId,runId:lease.ref.runId,operationId:target!.operationId,authority:target!.authority,runtimeId:instanceId,process:{...lease.process!}};
-   // SQLite and the Core ledger are separate stores. A crash after this durable claim is unknown,
-   // never an authorization to submit a second instruction or choose another native session.
-   save(value,true,task.version);
-   try {project(value,await core()!.send(lease,{clientRequestId:prefix+value.id,text:value.text,delivery:'prompt'}));}
-   catch {project(value,null);}
-   return options.runtime.requireStore().getProjectTask(projectId,taskId);
-   });
-  });},
+  start:(projectId:string,taskId:string,input:Record<string,unknown>)=>executeAttempt(projectId,taskId,input,'start'),
+  continue:(projectId:string,taskId:string,input:Record<string,unknown>)=>executeAttempt(projectId,taskId,input,'continue'),
   async reviewAction(projectId:string,taskId:string,input:Record<string,unknown>){return serial(taskId,async()=>{
    const task=await options.runtime.requireStore().getProjectTask(projectId,taskId);
    if(!task.execution)return options.runtime.requireStore().applyProjectTaskAction(projectId,taskId,input);

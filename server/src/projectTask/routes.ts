@@ -188,7 +188,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }
   });
   router.post('/projects/:projectId/tasks/:taskId/actions', async (req,res,next) => {
     try {const body=bodyRecord(req.body,'TASK_VALIDATION'); onlyFields(body,['action','expectedVersion','result','reason','requestId'],'TASK_VALIDATION');
-      if(body.action==='start' && execution){res.json(await execution.start(req.params.projectId,req.params.taskId,body));return;}
+      if((body.action==='start' || body.action==='continue') && execution){res.json(await execution[body.action](req.params.projectId,req.params.taskId,body));return;}
       if(body.action==='archive' && execution)body.expectedVersion=(await execution.cancelPending(req.params.projectId,req.params.taskId,body.expectedVersion)).version;
       if((body.action==='submit' || body.action==='complete') && execution){res.json(await execution.reviewAction(req.params.projectId,req.params.taskId,body));return;}
       res.json(await runtime.requireStore().applyProjectTaskAction(req.params.projectId,req.params.taskId,body));

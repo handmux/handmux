@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createApiRouter } from '../src/httpApi.js';
 import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
 import type { ProjectTaskRuntime } from '../src/projectTask/runtime.js';
+import {PROJECT_TASK_SCHEMA_VERSION} from '../src/projectTask/schema.js';
 import { tmpHome } from './tmphome.js';
 
 const auth = (value: Test): Test => value.set('Authorization', 'Bearer good');
@@ -82,7 +83,7 @@ describe('Project Task API', () => {
     await request(app).get('/api/project-task/status').expect(401);
     await auth(request(app).get('/api/project-task/status')).expect(200, {
       status: 'ready',
-      schemaVersion: 8,
+      schemaVersion: PROJECT_TASK_SCHEMA_VERSION,
     });
     const created = await auth(request(app).post('/api/projects'))
       .send({ name: 'handmux', rootPath: root, description: 'Persistent project details' })

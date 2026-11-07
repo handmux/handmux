@@ -39,7 +39,8 @@ describe('Project Task schema', () => {
       `).all() as Array<{ name: string }>;
       expect(tables.map((row) => row.name)).toEqual([
         'auth_devices', 'auth_meta', 'auth_sessions', 'project_agent_launches',
-        'project_agent_roles', 'project_terminals', 'projects', 'task_events', 'tasks',
+        'project_agent_roles', 'project_task_execution_requests', 'project_task_executions',
+        'project_terminals', 'projects', 'task_events', 'tasks',
       ]);
     } finally {
       db.close();
@@ -47,24 +48,26 @@ describe('Project Task schema', () => {
   });
 
   it('upgrades schema 5 without replacing project, task, event or authentication data', async () => {
-    const home=tmpHome('hm-schema6-'); const root=path.join(home,'repo'); await fsp.mkdir(root);
-    const first=await createProjectTaskRuntime({home}); const store=first.requireStore();
-    const project=await store.createProject({name:'Existing',rootPath:root,description:'Keep'});
-    const task=await store.createTask({projectId:project.id,title:'Existing task',status:'draft'});
-    const events=await store.listTaskEvents(task.id);
-    first.requireDatabase().prepare("INSERT INTO auth_meta(key,value) VALUES('existing-auth-setting','keep')").run();
-    await first.close();
-    const file=path.join(home,'.handmux','handmux.sqlite'); const old=new DatabaseSync(file);
-    old.exec('DROP TABLE project_terminals; DROP TABLE project_agent_launches; DROP TABLE project_agent_roles; PRAGMA user_version = 5'); old.close();
+    const home=tmpHome('hm-schema5-'),root=path.join(home,'repo'),directory=path.join(home,'.handmux');
+    await fsp.mkdir(root);await fsp.mkdir(directory);
+    const file=path.join(directory,'handmux.sqlite'),old=new DatabaseSync(file);
+    old.exec(fs.readFileSync(new URL('./fixtures/project-task/schema-v4.sql',import.meta.url),'utf8'));
+    old.exec("ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''; PRAGMA user_version=5");
+    old.prepare("INSERT INTO projects(id,name,root_path,execution_mode,description,created_at,updated_at) VALUES('project','Existing',?,'project-root','Keep','then','then')").run(await fsp.realpath(root));
+    old.exec("INSERT INTO tasks(id,project_id,title,status,created_at,updated_at) VALUES('task','project','Existing task','draft','then','then'); INSERT INTO task_events VALUES('event','task','task.created','user',1,1,'{}','then'); INSERT INTO auth_meta VALUES('existing-auth-setting','keep')");
+    const project=old.prepare('SELECT * FROM projects').get(),task=old.prepare('SELECT * FROM tasks').get(),events=old.prepare('SELECT * FROM task_events').all(),auth=old.prepare('SELECT * FROM auth_meta').all();old.close();
     const second=await createProjectTaskRuntime({home});
     try {
       expect(second.status()).toMatchObject({status:'ready',schemaVersion:PROJECT_TASK_SCHEMA_VERSION});
-      expect(await second.requireStore().getProject(project.id)).toEqual(project);
-      expect(await second.requireStore().getTask(task.id)).toEqual(task);
-      expect(await second.requireStore().listTaskEvents(task.id)).toEqual(events);
-      expect(second.requireDatabase().prepare("SELECT value FROM auth_meta WHERE key='existing-auth-setting'").get()).toMatchObject({value:'keep'});
-      expect(await second.requireStore().listProjectAgents(project.id)).toEqual([]);
-      expect(fs.readdirSync(path.join(home,'.handmux','backups','project-task')).some(name=>name.startsWith(`pre-v${PROJECT_TASK_SCHEMA_VERSION}-`))).toBe(true);
+      const db=second.requireDatabase();
+      expect(db.prepare('SELECT * FROM projects').get()).toEqual(project);
+      expect(db.prepare('SELECT * FROM tasks').get()).toEqual({...task,type:'task',assignee_role_id:null,result:'',return_reason:'',progress_note:'',continuation_pending:0});
+      expect(db.prepare('SELECT * FROM task_events').all()).toEqual(events);expect(db.prepare('SELECT * FROM auth_meta').all()).toEqual(auth);
+      expect(await second.requireStore().getProject('project')).toMatchObject({description:'Keep'});expect(await second.requireStore().getTask('task')).toMatchObject({title:'Existing task',status:'draft'});
+      expect(await second.requireStore().listProjectAgents('project')).toEqual([]);expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      const backups=fs.readdirSync(path.join(directory,'backups','project-task')).filter(name=>name.startsWith(`pre-v${PROJECT_TASK_SCHEMA_VERSION}-`));expect(backups).toHaveLength(1);
+      const backupPath=path.join(directory,'backups','project-task',backups[0]!);expect(verifyProjectBackup(backupPath)).toBe(true);
+      const backup=new DatabaseSync(backupPath,{readOnly:true});try{expect(pragmaValue(backup,'user_version')).toBe(5);expect(backup.prepare('SELECT * FROM projects').get()).toEqual(project);expect(backup.prepare('SELECT * FROM tasks').get()).toEqual(task);expect(backup.prepare('SELECT * FROM task_events').all()).toEqual(events);expect(backup.prepare('SELECT * FROM auth_meta').all()).toEqual(auth);}finally{backup.close()}
     } finally {await second.close();}
   });
 

@@ -318,7 +318,7 @@ export function createProjectTaskStore(
   };
 
   const assertExecutionUnbound = (id:string) => {
-    if(db.prepare("SELECT id FROM project_task_executions WHERE task_id=? AND closed_at IS NULL AND phase IN ('queued','dispatching','unknown','accepted') LIMIT 1").get(id))
+    if(db.prepare("SELECT id FROM project_task_executions WHERE task_id=? AND closed_at IS NULL AND phase IN ('queued','dispatching','unknown','accepted') LIMIT 1").get(id) || db.prepare('SELECT id FROM tasks WHERE id=? AND continuation_pending=1').get(id))
       throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Use the project task actions to change a task with execution history');
   };
   const agents = createProjectAgentStore(db, { requireProject, randomUUID, now, notifyWrite });

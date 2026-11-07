@@ -6,7 +6,7 @@ import Dropdown from '../components/Dropdown.js';
 import UsageActionMenu from '../components/UsageActionMenu.js';
 import {useModalFocusTrap} from '../hooks/useModalFocusTrap.js';
 import {OverlayPortal} from '../overlays/OverlayHost.js';
-import {applyProjectTaskAction, createProjectTask, deleteProjectTask, getProjectTask, updateProjectTask} from './api.js';
+import {applyProjectTaskAction, createProjectTask, deleteProjectTask, getProjectAgent, getProjectTask, updateProjectTask} from './api.js';
 import type {ProjectAgentRole, ProjectTaskAction, ProjectTaskInput, ProjectTaskRecord} from './contracts.js';
 import {taskError} from './useProjectTasks.js';
 
@@ -15,15 +15,17 @@ type Confirmation = {message: string; label: string; action: () => void};
 const emptyDraft = (): ProjectTaskInput => ({description:'', title:'', type:'task', assigneeRoleId:null});
 const draftOf = (task: ProjectTaskRecord): ProjectTaskInput => ({description:task.description, title:task.title, type:task.type, assigneeRoleId:task.assigneeRoleId});
 
-export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, onRetryRoles, onClose, onSaved, onDeleted, onViewExecution}: {
-  onViewExecution?:(roleId:string)=>void;
+export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, rolesLoaded=true, rolesLoading=false, onRetryRoles, onClose, onSaved, onDeleted, onViewExecution}: {
+  onViewExecution?:(roleId:string,role?:ProjectAgentRole)=>void;
+  rolesLoaded?:boolean;rolesLoading?:boolean;
   projectId: string; taskId: string | null; roles: readonly ProjectAgentRole[];
   rolesError: string | null; onRetryRoles: () => void;
   onClose: () => void; onSaved: (task: ProjectTaskRecord, mutation?: boolean) => void; onDeleted: (id: string) => void;
 }) {
   const viewAfterStart=useRef(false);
-  const startRequest=useRef<{id:string;executionId?:string}|null>(null);
+  const startRequest=useRef<{id:string;executionId?:string;kind:'start'|'continue'}|null>(null);
   const taskSnapshot=useRef<ProjectTaskRecord|null>(null);
+  const [missingRole,setMissingRole]=useState<string|null>(null);
   const [task,setTask] = useState<ProjectTaskRecord | null>(null);
   const [mode,setMode] = useState<Mode>(taskId ? 'detail' : 'edit');
   const [draft,setDraft] = useState<ProjectTaskInput>(emptyDraft);
@@ -43,6 +45,12 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const confirmCancelRef = useRef<HTMLButtonElement>(null);
   const confirmReturnFocusRef = useRef<HTMLElement | null>(null);
+  const navigationReturnFocus = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (busy || !navigationReturnFocus.current) return;
+    const target=navigationReturnFocus.current;navigationReturnFocus.current=null;
+    if(alive.current && target.isConnected && !target.disabled)target.focus({preventScroll:true});
+  },[busy]);
   useLayoutEffect(() => {if (bodyRef.current) bodyRef.current.scrollTop=0;},[mode]);
   const dirty = mode === 'edit' ? JSON.stringify(draft) !== JSON.stringify(task ? draftOf(task) : emptyDraft())
     : mode === 'submit' || mode === 'return' ? text !== initialText.current : false;
@@ -85,7 +93,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     const previous=taskSnapshot.current;
     // A newer authoritative ready record with the prior attempt closed proves a new cycle,
     // including a reopen whose response was lost. Pending/unknown attempts always retain identity.
-    if(next.status==='ready' && !next.execution && previous && next.version>previous.version
+    if((next.status==='ready' || next.needsContinuation) && !next.execution && previous && next.version>previous.version
       && (previous.execution || previous.status==='completed' || previous.status==='archived'))startRequest.current=null;
     taskSnapshot.current=next;
   };
@@ -116,6 +124,25 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     initialText.current = next === 'submit' ? task.result : '';
     setText(initialText.current);setMode(next);setError('');setConflict(false);pushLevel();
   };
+  const navigateExecution = async (roleId:string):Promise<boolean> => {
+    if(!onViewExecution)return false;
+    try{
+      const role=await getProjectAgent(projectId,roleId);
+      if(!alive.current)return false;
+      onClose();onViewExecution(roleId,role);return true;
+    }catch(cause){
+      if(!alive.current)return false;
+      if(cause && typeof cause==='object' && (('code' in cause && cause.code==='PROJECT_AGENT_NOT_FOUND') || ('status' in cause && cause.status===404)))setMissingRole(roleId);
+      else setError(taskError(cause));
+      return false;
+    }
+  };
+  const viewExecution = async (returnFocus?:HTMLButtonElement) => {
+    if(!viewRoleId || viewDisabled || busyRef.current)return;
+    busyRef.current=true;setBusy(true);setError('');
+    try{if(!await navigateExecution(viewRoleId) && alive.current && returnFocus)navigationReturnFocus.current=returnFocus;}
+    finally{busyRef.current=false;if(alive.current)setBusy(false)}
+  };
   const perform = async (operation: () => Promise<ProjectTaskRecord | void>): Promise<void> => {
     if (busyRef.current || loading || conflict) return;
     busyRef.current=true;setBusy(true);setLoading(false);setError('');readEpoch.current++;
@@ -124,7 +151,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
       if (!alive.current) return;
       if (!saved) {onDeleted(taskId!);onClose();return;}
       rememberSnapshot(saved);setTask(saved);setDraft(draftOf(saved));onSaved(saved);
-      if(viewAfterStart.current && saved.execution && ['queued','accepted'].includes(saved.execution.phase) && onViewExecution){viewAfterStart.current=false;onClose();onViewExecution(saved.execution.roleId);return;}
+      if(viewAfterStart.current && saved.execution && ['queued','accepted'].includes(saved.execution.phase) && onViewExecution){viewAfterStart.current=false;await navigateExecution(saved.execution.roleId);return;}
       viewAfterStart.current=false;
       if (!taskId) {onClose();return;}
       if (mode !== 'detail') {dropLevel();setMode('detail');setText('');}
@@ -138,14 +165,14 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   };
   const action = (value: ProjectTaskAction) => {
     if (!task) return;
-    viewAfterStart.current=value==='start';
-    if(value==='start' && (!startRequest.current || (task.execution && ['rejected','canceled'].includes(task.execution.phase) && startRequest.current.executionId!==task.execution.id))) {
-      startRequest.current={id:globalThis.crypto?.randomUUID?.() ?? `task-${Date.now()}-${Math.random().toString(36).slice(2)}`,...(task.execution?{executionId:task.execution.id}:{})};
+    viewAfterStart.current=value==='start' || value==='continue';
+    if((value==='start' || value==='continue') && (!startRequest.current || startRequest.current.kind!==value || (task.execution && ['rejected','canceled'].includes(task.execution.phase) && startRequest.current.executionId!==task.execution.id))) {
+      startRequest.current={kind:value,id:globalThis.crypto?.randomUUID?.() ?? `task-${Date.now()}-${Math.random().toString(36).slice(2)}`,...(task.execution?{executionId:task.execution.id}:{})};
     }
     void perform(async()=>{
       const saved=await applyProjectTaskAction(projectId,task.id,value,task.version,
-        value==='start'?{requestId:startRequest.current!.id}:value==='submit'?{result:text}:value==='return'?{reason:text}:undefined);
-      if(value==='reopen' && saved.status==='ready' && !saved.execution)startRequest.current=null;
+        value==='start' || value==='continue'?{requestId:startRequest.current!.id}:value==='submit'?{result:text}:value==='return'?{reason:text}:undefined);
+      if((value==='reopen' || value==='return') && (saved.status==='ready' || saved.needsContinuation) && !saved.execution)startRequest.current=null;
       return saved;
     });
   };
@@ -166,6 +193,13 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
   const blocked = busy || loading || conflict;
   const title = t(!taskId ? 'project.tasks.new' : mode === 'detail' ? 'project.tasks.detail'
     : mode === 'edit' ? 'project.tasks.edit' : mode === 'submit' ? 'project.tasks.submit' : 'project.tasks.return');
+  const roleListReady=rolesLoaded && !rolesLoading && !rolesError;
+  const viewRoleId=task?.assigneeRoleId ?? task?.execution?.roleId;
+  const viewRole=roles.find(role=>role.id===viewRoleId);
+  const roleRemoved=!!viewRoleId && (missingRole===viewRoleId || (roleListReady && !viewRole));
+  const viewDisabled=blocked || !roleListReady || !viewRole || roleRemoved;
+  const needsContinuation=task?.status==='in-progress' && !!task.needsContinuation;
+  const missingRoleLabel=t(rolesError?'project.tasks.roleUnavailable':!roleListReady?'project.tasks.rolesLoading':'project.tasks.roleRemoved');
   const unavailableRole = !!draft.assigneeRoleId && !roles.some(role=>role.id===draft.assigneeRoleId);
 
   return <OverlayPortal>
@@ -197,7 +231,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           <div className="opt"><div className="settings-label">{t('project.tasks.assignee')}</div>
             <Dropdown disabled={busy || loading || locked} value={draft.assigneeRoleId??''} ariaLabel={t('project.tasks.assignee')} options={[
               {value:'',label:t('project.tasks.unassigned')},...roles.map(role=>({value:role.id,label:role.name})),
-              ...(unavailableRole?[{value:draft.assigneeRoleId!,label:t('project.tasks.roleRemoved')}]:[]),
+              ...(unavailableRole?[{value:draft.assigneeRoleId!,label:missingRoleLabel}]:[]),
             ]} onChange={value=>setDraft({...draft,assigneeRoleId:value||null})}/>
             {rolesError && <div className="workspace-load-error" role="alert"><span>{rolesError}</span><button type="button" disabled={busy} onClick={onRetryRoles}>{t('common.retry')}</button></div>}
           </div>
@@ -211,14 +245,18 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           {task.title && <p className="project-basic-task-secondary">{task.title}</p>}
           <div className="project-basic-task-meta">
             <span className="project-basic-task-tag">{t(`project.tasks.type.${task.type}`)}</span>
-            <span className="project-basic-task-tag" title={roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}>{roles.find(role=>role.id===task.assigneeRoleId)?.name ?? t('project.tasks.unassigned')}</span>
-            {task.status !== 'in-review' && <span className="project-basic-task-status" data-status={task.status}>{t(`project.tasks.status.${task.status}`)}</span>}
+            <span className="project-basic-task-tag" title={roles.find(role=>role.id===task.assigneeRoleId)?.name ?? (task.assigneeRoleId?missingRoleLabel:t('project.tasks.unassigned'))}>{roles.find(role=>role.id===task.assigneeRoleId)?.name ?? (task.assigneeRoleId?missingRoleLabel:t('project.tasks.unassigned'))}</span>
+            {task.status !== 'in-review' && <span className="project-basic-task-status" data-status={task.status}>{needsContinuation?t('project.tasks.needsContinuation'):t(`project.tasks.status.${task.status}`)}</span>}
           </div>
-          {!task.assigneeRoleId && !ended && <Dropdown disabled={blocked || locked} value="" ariaLabel={t('project.tasks.assignee')} options={[{value:'',label:t('project.tasks.unassigned')},...roles.map(role=>({value:role.id,label:role.name}))]}
+          {!task.assigneeRoleId && !ended && !locked && <Dropdown disabled={blocked || locked} value="" ariaLabel={t('project.tasks.assignee')} options={[{value:'',label:t('project.tasks.unassigned')},...roles.map(role=>({value:role.id,label:role.name}))]}
             onChange={roleId=>{if(roleId)void perform(()=>updateProjectTask(projectId,task.id,{assigneeRoleId:roleId},task.version));}}/>}
+          {roleRemoved && <p className="project-basic-task-secondary" role="status">{t('project.tasks.executionRoleRemoved')}</p>}
+          {viewRoleId && !roleRemoved && !roleListReady && <p className="project-basic-task-secondary" role="status">{t(rolesError?'project.tasks.roleUnavailable':'project.tasks.rolesLoading')}</p>}
+          {rolesError && <div className="workspace-load-error" role="alert"><span>{rolesError}</span><button type="button" disabled={busy} onClick={onRetryRoles}>{t('common.retry')}</button></div>}
+          {needsContinuation && <p className="project-basic-task-secondary" role="status">{t(executionPending?'project.tasks.repairWaiting':'project.tasks.repairPending')}</p>}
           {task.execution && <p className="project-basic-task-secondary" role="status">{t(`project.tasks.execution.${task.execution.phase}`)}</p>}
           <section className="project-basic-task-text project-basic-task-progress"><h3>{t('project.tasks.progress')}</h3><p className={task.progressNote ? undefined : 'is-empty'}>{task.progressNote || t('project.tasks.noProgress')}</p></section>
-          {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.result')}</h3><p>{task.result}</p></section>}
+          {task.result && <section className="project-basic-task-text"><h3>{t('project.tasks.lastResult')}</h3><p>{task.result}</p></section>}
           {task.returnReason && <section className="project-basic-task-text"><h3>{t('project.tasks.reason')}</h3><p>{task.returnReason}</p></section>}
           {task.status === 'in-review' && <div className="project-basic-task-review"><span>{t('project.tasks.acceptance')}</span><span className="project-basic-task-status" data-status="in-review">{t('project.tasks.status.in-review')}</span></div>}
         </>}
@@ -228,16 +266,17 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
           <button type="button" className="fontbtn" disabled={busy} onClick={taskId?backToDetail:close}>{t('common.cancel')}</button>
           <button type="button" className="fontbtn bind-confirm" disabled={blocked || (mode==='edit'?!draft.description.trim():!text.trim())} onClick={()=>{if(mode==='edit')save();else action(mode);}}>{busy?t('project.tasks.saving'):t(mode==='edit'?(taskId?'common.save':'project.tasks.create'):mode==='submit'?'project.tasks.submit':'project.tasks.return')}</button>
         </> : task && <>
-          {task.status === 'ready' && <button type="button" className="fontbtn bind-confirm" disabled={blocked || !task.assigneeRoleId || executionPending} onClick={()=>action('start')}>{t('project.tasks.start')}</button>}
-          {task.status!=='in-review' && (task.execution?.roleId || task.assigneeRoleId) && onViewExecution && <button type="button" className="fontbtn" disabled={blocked} onClick={()=>{onClose();onViewExecution(task.execution?.roleId ?? task.assigneeRoleId!);}}>{t('project.tasks.viewExecution')}</button>}
-          {task.status === 'in-progress' && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>}
+          {task.status === 'ready' && <button type="button" className="fontbtn bind-confirm" disabled={blocked || !task.assigneeRoleId || executionPending || !roleListReady || !roles.some(role=>role.id===task.assigneeRoleId)} onClick={()=>action('start')}>{t('project.tasks.start')}</button>}
+          {needsContinuation && <button type="button" className="fontbtn bind-confirm" disabled={blocked || executionPending || !task.assigneeRoleId || !roleListReady || !roles.some(role=>role.id===task.assigneeRoleId)} onClick={()=>action('continue')}>{t('project.tasks.continue')}</button>}
+          {task.status!=='in-review' && viewRoleId && onViewExecution && <button type="button" className="fontbtn" disabled={viewDisabled} onClick={()=>void viewExecution()}>{t('project.tasks.viewExecution')}</button>}
+          {task.status === 'in-progress' && !needsContinuation && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>begin('submit')}>{t('project.tasks.submit')}</button>}
           {task.status === 'in-review' && <><button type="button" className="fontbtn" disabled={blocked} onClick={()=>begin('return')}>{t('project.tasks.return')}</button><button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('complete')}>{t('project.tasks.complete')}</button></>}
           {ended && <button type="button" className="fontbtn bind-confirm" disabled={blocked} onClick={()=>action('reopen')}>{t('project.tasks.reopen')}</button>}
         </>}
       </div>}
     </div>
     {menu && task && <UsageActionMenu className="project-management-menu" anchor={menu} label={t('project.tasks.actions')} onClose={closeMenu} actions={[
-      ...(task.status==='in-review' && (task.execution?.roleId || task.assigneeRoleId) && onViewExecution ? [{key:'view-execution',label:t('project.tasks.viewExecution'),disabled:blocked,restoreFocusOnSelect:false,onClick:()=>{onClose();onViewExecution(task.execution?.roleId ?? task.assigneeRoleId!);}}] : []),
+      ...(task.status==='in-review' && viewRoleId && onViewExecution ? [{key:'view-execution',label:t('project.tasks.viewExecution'),disabled:viewDisabled,restoreFocusOnSelect:false,onClick:()=>void viewExecution(menu)}] : []),
       ...(!ended ? [{key:'archive',label:t('project.tasks.archive'),disabled:blocked,onClick:()=>action('archive')}] : []),
       {key:'delete',label:t('project.tasks.delete'),danger:true,disabled:blocked,restoreFocusOnSelect:false,
         onClick:()=>ask({message:t('project.tasks.deleteConfirm'),label:t('project.tasks.delete'),action:()=>void perform(()=>deleteProjectTask(projectId,task.id,task.version))},menu)},

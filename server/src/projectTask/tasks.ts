@@ -12,7 +12,7 @@ export interface ProjectTasksStore {
 }
 const columns = `id, project_id AS projectId, objective AS description, title, type, status,
   assignee_role_id AS assigneeRoleId, result, return_reason AS returnReason, progress_note AS progressNote,
-  version, created_at AS createdAt, updated_at AS updatedAt`;
+  continuation_pending AS needsContinuation, version, created_at AS createdAt, updated_at AS updatedAt`;
 const visible = "archived_at IS NULL AND status IN ('ready','in-progress','in-review','completed','archived')";
 const invalid = (message: string): never => {throw new ProjectTaskError('TASK_VALIDATION', 400, message);};
 function title(value: unknown): string {
@@ -42,6 +42,7 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
     return withExecution(row as unknown as ProjectTaskRecord);
   };
   const withExecution = (row: ProjectTaskRecord): ProjectTaskRecord => {
+    row.needsContinuation=!!row.needsContinuation;
     const saved = db.prepare('SELECT record_json FROM project_task_executions WHERE task_id=? AND closed_at IS NULL ORDER BY rowid DESC LIMIT 1').get(row.id);
     if (saved) {const value = JSON.parse(String(saved.record_json)); row.execution = {id:value.id,roleId:value.roleId,phase:value.phase,...(value.reason?{reason:value.reason}:{})};}
     return row;
@@ -121,9 +122,10 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
     async applyProjectTaskAction(projectId, id, input) {
       return write(() => {
         const row = read(projectId, id); version(row, input.expectedVersion);
-        if (input.action === 'start') throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Use the verified task execution service to start');
+        if (input.action === 'start' || input.action === 'continue') throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Use the verified task execution service to start');
         if (row.execution && ['queued','dispatching','unknown'].includes(row.execution.phase)) throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Delivery is pending; inspect or cancel its queued message first');
         if(row.execution && (input.action==='submit' || input.action==='complete') && input.executionReviewId!==row.execution.id)throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Check the bound conversation before review');
+        if(row.needsContinuation && (input.action==='submit' || input.action==='complete'))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Continue execution and confirm delivery before submitting the repair for review');
         const transitions = {
           start: {from:['ready'],to:'in-progress'}, submit: {from:['in-progress'],to:'in-review'},
           return: {from:['in-review'],to:'in-progress'}, complete: {from:['in-review'],to:'completed'},
@@ -137,8 +139,9 @@ export function createProjectTasksStore(db: DatabaseSync, deps: {
         if (!transition.from.some(status=>status===from)) throw new ProjectTaskError('TASK_TRANSITION_INVALID', 409, 'This action is unavailable for the current task status; reload the task');
         const result = action === 'submit' ? requireTrimmedString(input.result,'result',100000,'TASK_VALIDATION') : row.result;
         const reason = action === 'return' ? requireTrimmedString(input.reason,'reason',100000,'TASK_VALIDATION') : action === 'submit' || action === 'reopen' ? '' : row.returnReason;
-        db.prepare(`UPDATE tasks SET status=?,result=?,return_reason=?,updated_at=?,version=version+1 WHERE id=? AND version=?`)
-          .run(to,result,reason,deps.now().toISOString(),id,row.version);
+        db.prepare(`UPDATE tasks SET status=?,result=?,return_reason=?,continuation_pending=?,updated_at=?,version=version+1 WHERE id=? AND version=?`)
+          .run(to,result,reason,action==='return' && row.execution ? 1 : action==='reopen' ? 0 : row.needsContinuation?1:0,deps.now().toISOString(),id,row.version);
+        if(action==='return' && row.execution){const closedAt=deps.now().toISOString();db.prepare("UPDATE project_task_executions SET closed_at=?,record_json=json_set(record_json,'$.closedAt',?,'$.closedBy','return','$.result',?,'$.reviewReturnReason',?) WHERE task_id=? AND closed_at IS NULL").run(closedAt,closedAt,row.result,reason,id);}
         if (action === 'reopen') {const closedAt=deps.now().toISOString();db.prepare("UPDATE project_task_executions SET closed_at=?,record_json=json_set(record_json,'$.closedAt',?) WHERE task_id=? AND closed_at IS NULL").run(closedAt,closedAt,id);}
         event(id,'task.updated',{action,from,to});
         return read(projectId,id);

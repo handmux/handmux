@@ -5036,9 +5036,10 @@ export default function App() {
           tasksContent={onLoaded => <ProjectTasks projectId={selectedProject.id}
             active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab) === 'tasks'}
             roles={projectTabRoles} rolesError={projectRoleState?.error ?? null}
+            rolesLoaded={projectRoleState?.loaded ?? false} rolesLoading={projectRoleState?.loading ?? false}
             onRetryRoles={()=>void projectRoles.refresh(selectedProject.id)} onLoaded={onLoaded}
             onNotice={text=>setBindToast({text,perspective:'project'})}
-            onViewExecution={roleId=>{const role=projectTabRoles.find(row=>row.id===roleId);if(role)void enterProjectAgent(selectedProject,role,{requireBound:true});}}/>}
+            onViewExecution={(roleId,verifiedRole)=>{const role=verifiedRole ?? projectTabRoles.find(row=>row.id===roleId);if(role)void enterProjectAgent(selectedProject,role,{requireBound:true}).then(opened=>{if(!opened)setBindToast({text:t('project.tasks.executionUnavailable'),perspective:'project'});});else setBindToast({text:t('project.tasks.executionRoleRemoved'),perspective:'project'});}}/>}
           tab={projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab}
           scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
           onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}

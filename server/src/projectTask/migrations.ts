@@ -256,6 +256,22 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
       CREATE UNIQUE INDEX project_task_execution_active ON project_task_executions(task_id)
         WHERE closed_at IS NULL AND phase IN ('queued','dispatching','unknown','accepted');
     `);
+    if (current < 13) db.exec(`
+      ALTER TABLE tasks ADD COLUMN continuation_pending INTEGER NOT NULL DEFAULT 0 CHECK(continuation_pending IN (0,1));
+      -- Schema 12 return kept the accepted attempt open. Only this proven returned
+      -- state starts a new repair cycle; manual and unconfirmed deliveries stay intact.
+      UPDATE tasks SET continuation_pending=1
+      WHERE status='in-progress' AND archived_at IS NULL AND length(trim(return_reason))>0
+        AND EXISTS (SELECT 1 FROM project_task_executions e
+          WHERE e.task_id=tasks.id AND e.closed_at IS NULL AND e.phase='accepted');
+      UPDATE project_task_executions SET
+        closed_at=(SELECT updated_at FROM tasks WHERE id=task_id),
+        record_json=json_set(record_json,'$.closedAt',(SELECT updated_at FROM tasks WHERE id=task_id),
+          '$.closedBy','return','$.result',(SELECT result FROM tasks WHERE id=task_id),
+          '$.reviewReturnReason',(SELECT return_reason FROM tasks WHERE id=task_id))
+      WHERE closed_at IS NULL AND phase='accepted'
+        AND task_id IN (SELECT id FROM tasks WHERE continuation_pending=1);
+    `);
     if (db.prepare('PRAGMA foreign_key_check').all().length) {
       throw new ProjectTaskError('PROJECT_STORE_CORRUPT', 503, 'Project data has broken references; migration was rolled back');
     }

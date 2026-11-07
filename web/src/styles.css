@@ -5299,8 +5299,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-review .project-basic-task-status { flex: none; }
 .project-basic-task-sheet .bind-error .fontbtn { display: block; margin-top: 8px; }
 
-.project-basic-task-outcome { display: block; margin-top: 4px; color: rgba(235,235,245,.42); font-size: 12px; }
-.project-basic-task-more svg { width: 14px; height: 14px; }
+.project-basic-task-outcome { display: block; margin-top: 4px; color: rgba(235,235,245,.42); font-size: 13px; }
+.project-basic-task-more svg { width: 16px; height: 16px; }
 .project-basic-task-progress .is-empty { color: rgba(235,235,245,.42); }
 .project-basic-task-confirm { bottom: var(--overlay-keyboard-inset, 0px); }
 
