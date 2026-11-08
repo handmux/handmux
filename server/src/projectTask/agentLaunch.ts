@@ -280,7 +280,11 @@ export function createProjectAgentLaunchService(options: {
     if(!launch)return {status:'unavailable',canStart:false,agentId:role.agentId,roleVersion:role.version,continuity:'new',error:'launch-unsupported'};
     if(recovery && (recovery.cwd!==project.rootPath || !launch.prepareResume))
      throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'The prior conversation cannot be restored in this project');
-    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??`${role.name}\n\n${role.responsibilities}`,sessionName:`hm-a-${operationId}`,phase:'prepared',
+    assertRequestAuthority();const beforePrepare=await config(projectId,roleId);assertRequestAuthority();
+    if(mode==='new' && (beforePrepare.project.version!==project.version || beforePrepare.role.version!==expectedVersion))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
+    const roleInstructions=`${role.name}\n\n${role.responsibilities}`;
+    const instructions=project.instructions.trim()?`${project.instructions.trim()}\n\n${roleInstructions}`:roleInstructions;
+    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??instructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
      ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
      ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),
      ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
@@ -292,11 +296,11 @@ export function createProjectAgentLaunchService(options: {
      return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
     }
     assertRequestAuthority();const fresh=await config(projectId,roleId);assertRequestAuthority();
-    if(fresh.role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before starting');
+    if(mode==='new' && (fresh.role.version!==expectedVersion || fresh.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
     intent.phase='dispatched';store().put(intent,operationId);
     try{await options.carrier.create(intent,prepared,async()=>{
      assertRequestAuthority();const checked=await config(projectId,roleId);assertRequestAuthority();
-     if(checked.role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before starting');
+     if(mode==='new' && (checked.role.version!==expectedVersion || checked.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
     })}catch(error){
      assertRequestAuthority();
      if(error instanceof ProjectTaskError){intent.phase='prepared';if(store().get(roleId)?.operationId===operationId)store().put(intent,operationId);throw error;}

@@ -55,7 +55,7 @@ function data(db: import('node:sqlite').DatabaseSync): Record<string, unknown[]>
 
 // Every historical field remains exact; only additive current fields/tables get defaults.
 function upgradedData(before:Record<string,unknown[]>):Record<string,unknown[]>{return {
- ...before,projects:before.projects!.map(project=>({description:'',...(project as object)})),
+ ...before,projects:before.projects!.map(project=>({description:'',...(project as object),instructions:''})),
  tasks:before.tasks!.map(task=>({...task as object,type:'task',assignee_role_id:null,result:'',return_reason:'',progress_note:'',continuation_pending:0})),
  project_agent_roles:before.project_agent_roles??[],project_agent_launches:before.project_agent_launches??[],project_terminals:before.project_terminals??[],
  project_task_executions:[],project_task_execution_requests:[],
@@ -166,7 +166,7 @@ describe('known worktree Project database compatibility', () => {
         expect(afterWrites[table]).toEqual(before[table]);
       }
       expect(db.prepare("SELECT * FROM projects WHERE id = 'project'").get()).toEqual({
-        ...(before.projects?.[0] as object), name: 'Renamed on master', version: 3,
+        ...(upgradedData(before).projects?.[0] as object), name: 'Renamed on master', version: 3,
         archived_at: expect.any(String), updated_at: expect.any(String),
       });
       expect(db.prepare("SELECT * FROM task_events WHERE id = 'event'").all()).toEqual(before.task_events);

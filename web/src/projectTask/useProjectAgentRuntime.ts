@@ -41,7 +41,7 @@ export function useProjectAgentRuntime() {
   let failed=false;
   const active=()=>!failed && epoch===generation.current && seq===request.current;
   try{
-   if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(p);setError(null);}return;}
+   if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setError(null);}return;}
    const [p,r]=await Promise.all([
     getProject(selected.projectId),getProjectAgent(selected.projectId,selected.roleId),
     getProjectAgentRuntime(selected.projectId,selected.roleId).then(state=>{
@@ -53,7 +53,7 @@ export function useProjectAgentRuntime() {
     }),
    ]);
    if(!active())return;
-   setProject(p);setRole(r);
+   setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setRole(r);
   }catch(cause){
    failed=true;
    if(epoch!==generation.current || seq!==request.current)return;
@@ -107,7 +107,10 @@ export function useProjectAgentRuntime() {
    }).catch(()=>{if(epoch===generation.current)setError(t('project.agent.runtimeReadFailed'));});
   }
  }),[change,project,isRemoved]);
- return {selection,project,role,runtime,verified,error,loading,starting,launchStartedAt,refresh,start,isRemoved,
+ const recordProject=useCallback((saved:Project)=>{
+  if(current.current?.projectId===saved.id)setProject(previous=>previous?.id===saved.id && previous.version>saved.version?previous:saved);
+ },[]);
+ return {recordProject,selection,project,role,runtime,verified,error,loading,starting,launchStartedAt,refresh,start,isRemoved,
   hold:useCallback((projectId:string,roleId:string)=>{
    if(current.current?.projectId!==projectId || current.current.roleId!==roleId)return()=>{};
    const token=Symbol();held.current=token;request.current++;

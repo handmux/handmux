@@ -1,7 +1,7 @@
 import { recordProjectTerminal } from './projectTask/useProjectTerminals.js';
 import { applyAuthStatus } from './authSession.js';
 import { StrictMode, type ComponentProps } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TerminalProps } from './components/Terminal.jsx';
 import type { WindowBarProps, WorkspaceWindow } from './components/WindowBar.jsx';
@@ -142,7 +142,7 @@ vi.mock('./hooks/useConversationRestart.js', () => ({
   },
 }));
 const push = vi.hoisted(() => ({ getNotifications: vi.fn(), clearPaneNotification: vi.fn() }));
-const windowBar = vi.hoisted((): { props: WindowBarProps | null; renderNavigation: boolean } => ({ props: null, renderNavigation: false }));
+const windowBar = vi.hoisted((): { props: WindowBarProps | null; lastProps:WindowBarProps|null; renderNavigation: boolean } => ({ props: null,lastProps:null,renderNavigation: false }));
 const terminal = vi.hoisted(() => ({
   props: null as TerminalProps | null,
   flash: vi.fn(),
@@ -151,7 +151,7 @@ const terminal = vi.hoisted(() => ({
   forwardPageKey: vi.fn(),
 }));
 const bottomDock = vi.hoisted(() => ({ focusComposer: vi.fn() }));
-const backButtons = vi.hoisted(() => ({ active: [] as Array<() => void> }));
+const backButtons = vi.hoisted(() => ({ entries: [] as Array<{page:boolean;close:()=>void}> }));
 const overlayActivity = vi.hoisted(() => {
   const state = {
     active: false,
@@ -196,11 +196,22 @@ vi.mock('./hooks/usePreviews.js', () => ({
   }),
 }));
 vi.mock('./useClaudeHooks.js', () => ({ useClaudeHooks: () => ({ status: 'installed', enable: vi.fn() }) }));
-vi.mock('./hooks/useBackButton.js', () => ({
-  useBackButton: (active: boolean, onClose: () => void) => { if (active) backButtons.active.push(onClose); },
-  useHistoryLayer: () => ({ push: (commit: () => void) => commit(), unwind: () => {} }),
-  unwindHistory: () => {},
-}));
+vi.mock('./hooks/useBackButton.js', async () => {
+  const {useLayoutEffect,useRef}=await import('react');
+  return {
+    useBackButton:(active:boolean,onClose:()=>void,page=false)=>{
+      const callback=useRef(onClose);callback.current=onClose;
+      useLayoutEffect(()=>{
+        if(!active)return;
+        const entry={page,close:()=>callback.current()};
+        const firstOverlay=backButtons.entries.findIndex(row=>!row.page);
+        if(page&&firstOverlay>=0)backButtons.entries.splice(firstOverlay,0,entry);else backButtons.entries.push(entry);
+        return()=>{backButtons.entries=backButtons.entries.filter(row=>row!==entry);};
+      },[active,page]);
+    },
+    useHistoryLayer:()=>({push:(commit:()=>void)=>commit(),unwind:()=>{}}),unwindHistory:()=>{},
+  };
+});
 vi.mock('./hooks/useExitConfirm.js', () => ({ useExitConfirm: () => {} }));
 vi.mock('./hooks/useKeyboardInset.js', () => ({ useKeyboardInset: () => 0 }));
 vi.mock('./hooks/useOverlayActivity.js', async () => {
@@ -227,7 +238,11 @@ vi.mock('./desktopInput.js', () => ({
 
 vi.mock('./components/WindowBar.jsx', async original => {
   const real = await original<typeof import('./components/WindowBar.js')>();
-  return {default: (props: WindowBarProps) => { windowBar.props = props; return windowBar.renderNavigation ? <real.default {...props} /> : null; }};
+  const {useLayoutEffect}=await import('react');
+  return {default:(props:WindowBarProps)=>{
+    useLayoutEffect(()=>{windowBar.props=props;windowBar.lastProps=props;return()=>{if(windowBar.props===props)windowBar.props=null;};},[props]);
+    return windowBar.renderNavigation?<real.default {...props}/>:null;
+  }};
 });
 vi.mock('./components/BottomDock.jsx', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
@@ -380,14 +395,14 @@ beforeEach(() => {
   storage.applyWorkspaceRestoreMapping.mockReset();
   push.getNotifications.mockReset();
   push.clearPaneNotification.mockReset();
-  windowBar.props = null;
+  windowBar.props = null;windowBar.lastProps=null;
   terminal.props = null;
   terminal.focusInput.mockReset();
   terminal.flash.mockReset();
   terminal.blurInput.mockReset();
   terminal.forwardPageKey.mockReset();
   bottomDock.focusComposer.mockReset();
-  backButtons.active = [];
+  backButtons.entries = [];
   overlayActivity.active = false;
   overlayActivity.listeners.clear();
   localStorage.clear();
@@ -874,7 +889,7 @@ describe('App document-link transition', () => {
   const finishConfirmationPop = () => {
     // useBackButton owns the real popstate listener; this focused App test mocks it and invokes the
     // active confirmation layer callback to model that pop completing.
-    const closeConfirmation = backButtons.active.at(-1);
+    const closeConfirmation = backButtons.entries.at(-1)?.close;
     expect(closeConfirmation).toBeTruthy();
     act(() => closeConfirmation?.());
   };
@@ -1155,14 +1170,15 @@ describe('App automatic navigation identities', () => {
     expect(windowBarProps().currentWindowId).toBe('@1');
   });
 
-  it('keeps confirmed background identity while the next automatic probe is pending', async () => {
+  it('keeps confirmed background identity until an offline/online invalidation and while its probe is pending', async () => {
     configure();
     const pending = deferred();let reads = 0;
     api.getPanes.mockImplementation(async id => id === '@2'
       ? (++reads === 1 ? [{...otherPane,agent:null}] : pending.promise) : [{...firstPane,agent:null}]);
     const view = await renderApp();
     expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
-    await flush(5_000);
+    await flush(5_000);expect(reads).toBe(1);
+    act(()=>{window.dispatchEvent(new Event('offline'));window.dispatchEvent(new Event('online'));});await flush();
     expect(reads).toBe(2);
     expect(view.container.querySelector('[data-win="@2"] .terminal-mark')).not.toBeNull();
     await act(async () => {pending.resolve([{...otherPane,agent:'future-agent'}]);});
@@ -2050,7 +2066,8 @@ describe('App perspective restore request stages',()=>{
     api.getSessionTopology.mockImplementation(async ids=>variant==='recreated'&&ids.includes(session.id)
       ?[{session:next,windows:[]}]:[{session:next,windows:[variant==='incomplete'?{...win,panes:2}:win]}]);
     if(variant==='incomplete')api.getPanes.mockReturnValue(panes.promise);
-    await switchTo(container,1);
+    // This case counts only the perspective recovery owner. The open Drawer has its own catalog owner.
+    act(()=>{fireEvent.click(container.querySelectorAll('.project-root-switch button')[1]!);roleEntry.drawer!.onClose();});await flush();
     expect(api.getSessionTopology).toHaveBeenCalledWith([session.id]);
     if(variant==='incomplete'){
       expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -2060,6 +2077,22 @@ describe('App perspective restore request stages',()=>{
     expect(api.getSessionTopology).toHaveBeenCalledTimes(variant==='recreated'?2:1);
     if(variant==='recreated')expect(api.getSessionTopology).toHaveBeenLastCalledWith([next.id]);
     await act(async()=>{directory.resolve([next]);});await flush();
+  });
+
+  it('keeps recovery and the open Drawer as separate owners when incomplete topology becomes complete',async()=>{
+    const {container}=await ordinary();await switchTo(container,0);
+    const directory=deferred(),panes=deferred();api.getSessions.mockReturnValue(directory.promise);
+    const complete={...win,panes:2,paneList:[pane,{...pane,id:'%802'}]};let repaired=false;
+    api.getSessionTopology.mockClear();api.getSessionTopology.mockImplementation(async()=>[{session,windows:[repaired?complete:{...win,panes:2}]}]);api.getPanes.mockReturnValue(panes.promise);
+    await switchTo(container,1);expect(api.getSessionTopology).toHaveBeenCalledTimes(1);expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    repaired=true;api.getWindows.mockResolvedValue([complete]);
+    await act(async()=>panes.resolve(complete.paneList));await flush();
+    expect(api.getSessionTopology).toHaveBeenCalledTimes(2);expect(api.getSessionTopology.mock.calls.every(([ids])=>JSON.stringify(ids)==='["$801"]')).toBe(true);
+    expect(roleEntry.drawer!.open).toBe(true);expect(terminalProps().pane).toBe(pane.id);expect(screen.getByTestId('terminal-pane')).toBeTruthy();
+    await act(async()=>directory.resolve([session]));await flush();expect(api.getSessionTopology).toHaveBeenCalledTimes(2);
+    // Recovery and Drawer have settled; the next five-second tick belongs to the active Session poll.
+    await flush(5000);expect(api.getSessionTopology).toHaveBeenCalledTimes(3);expect(api.getSessionTopology).toHaveBeenLastCalledWith([session.id]);
+    expect(windowBarProps().currentWindowId).toBe(win.id);expect(terminalProps().pane).toBe(pane.id);expect(windowBarProps().windows[0]?.paneList).toEqual(complete.paneList);
   });
 
   it.each((['agent','terminal'] as const).flatMap(kind=>(['missing','failed'] as const).map(failure=>({kind,failure}))))(
@@ -3154,7 +3187,7 @@ describe('App project Agent shared entry',()=>{
  });
 
  it.each([false,true])('restores a role into Conversation with delayed provider=%s after atomic topology preparation',async(delayedProvider)=>{
-  const project:Project={id:'project-1',name:'Product',description:'',rootPath:'/work',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
+  const project:Project={id:'project-1',name:'Product',description:'',instructions:'',rootPath:'/work',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
   const role:ProjectAgentRole={id:'role-1',projectId:project.id,name:'Builder',agentId:'codex',version:1,responsibilities:'Build',createdAt:'now',updatedAt:'now'};
   const session={id:'$71',name:'hm-a-private'};const pane={id:'%73',active:true,width:80,height:24,command:'codex',cwd:'/work',agent:'codex'};
   const win={id:'@71',name:'private',active:true,panes:1,paneList:[pane]};const run={agentId:'codex',paneId:pane.id,runId:'role-run',sessionId:'role-session'};
@@ -3542,6 +3575,20 @@ describe('project role Window prepare and atomic publication',()=>{
 
 
 describe('project ordinary terminal composition',()=>{
+ function projectResourcePanel(){
+  expect(windowBar.props).toBeNull();
+  return screen.getByRole('tabpanel',{name:'Agent 与终端'});
+ }
+ function expectClosedOnProjectPage(resource:{id:string;name:string}){
+  const panel=projectResourcePanel();
+  expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(resource.id);
+  expect(within(panel).queryByText(resource.name,{selector:'.project-resource-name'})).toBeNull();
+ }
+ function expectUnboundProjectEmpty(){
+  expect(windowBar.props).toBeNull();expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
+  expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
+ }
  async function terminalFixture(){
   const project={id:'terminal-project',name:'Terminal project',rootPath:'/work',version:1} as Project;
   const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
@@ -3565,7 +3612,7 @@ describe('project ordinary terminal composition',()=>{
   projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{...f.snapshot.runtime,status:'dead'}});await flush(2000);
   expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(terminalProps()).toMatchObject({readEnabled:true,writeEnabled:false});expect(projectGuideProbe.render).not.toHaveBeenCalled();
   projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{status:'exited',operationId:'terminal-op'}});projectTerminalApi.listProjectTerminals.mockResolvedValue([{...f.snapshot,runtime:{status:'exited',operationId:'terminal-op'}}]);await flush(2000);await flush();
-  expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBarProps().windows).toEqual([]);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();expectClosedOnProjectPage(f.terminalResource);expect(within(projectResourcePanel()).getByText('尚无终端')).toBeTruthy();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
  it('keeps an unknown terminal visible but blocks remote input without remounting its existing surface',async()=>{
   const f=await terminalFixture();const surface=screen.getByTestId('terminal-pane');
@@ -3600,7 +3647,7 @@ describe('project ordinary terminal composition',()=>{
   act(()=>windowBarProps().onManageWindow({id:f.terminalResource.id,name:'debug',panes:0}));
   const action=requiredElement(document,'.sheet-action.danger');fireEvent.click(action);await flush();fireEvent.click(screen.getByRole('button',{name:'确认关闭此终端？终端内正在运行的程序将结束。'}));await flush();
   expect(terminalProps().writeEnabled).toBe(false);expect(projectTerminalApi.closeProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminalResource.id,1);
-  await act(async()=>{closed.resolve(undefined)});await flush();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBarProps().windows).toEqual([]);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  await act(async()=>{closed.resolve(undefined)});await flush();expect(screen.queryByTestId('terminal-pane')).toBeNull();expectClosedOnProjectPage(f.terminalResource);expect(within(projectResourcePanel()).getByText('尚无终端')).toBeTruthy();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
  it('preserves the terminal input surface while switching through a project role and back',async()=>{
   const f=await terminalFixture(),role={id:'role-between',projectId:f.project.id,name:'Builder',agentId:'codex',version:1} as ProjectAgentRole;
@@ -3613,7 +3660,7 @@ describe('project ordinary terminal composition',()=>{
   const next={...f.snapshot,terminal:{...f.terminalResource,id:'pending-terminal',name:'pending'}};
   act(()=>{roleEntry.drawer!.onSelectProjectTerminal!(f.project,next as any)});await flush();
   act(()=>{localStorage.setItem('handmux.drawer.bound-projects','[]');roleEntry.drawer!.onUnbindProject!(f.project.id);if(rebind)localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id]));});
-  await act(async()=>{pending.resolve(next)});await flush();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().pane).toBe(f.pane.id);
+  await act(async()=>{pending.resolve(next)});await flush();expectUnboundProjectEmpty();
  });
  it('allows real Agent conversation capabilities inside a terminal but revokes them when its carrier is dead',async()=>{
   const f=await terminalFixture();const run={agentId:'pi',paneId:f.pane.id,runId:'pi-run',sessionId:'pi-session'};
@@ -3663,11 +3710,11 @@ describe('project ordinary terminal composition',()=>{
  it('creates and opens a terminal from a selected empty project without an Agent role',async()=>{
   const project={id:'empty-terminal-project',name:'Empty project',rootPath:'/work',version:1} as Project;
   projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockResolvedValue([]);projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
-  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));await renderApp();expect(windowBarProps().windows).toEqual([]);
+  localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));await renderApp();expect(within(projectResourcePanel()).getByText('尚无终端')).toBeTruthy();
   const session={id:'$811',name:'hm-t-empty',projectOwned:true},pane={id:'%811',agent:null,active:true,width:80,height:24},win={id:'@811',name:'private',panes:1,active:true,paneList:[pane]};
   const snapshot={terminal:{id:'empty-terminal',projectId:project.id,name:'Terminal',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'empty-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}};
   api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);projectTerminalApi.createProjectTerminal.mockResolvedValue(snapshot);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
-  act(()=>windowBarProps().onNewWindow());fireEvent.click(screen.getByRole('button',{name:'添加终端'}));fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'添加终端'}));expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
 
  function openTerminalRename(f: Awaited<ReturnType<typeof terminalFixture>>, snapshot = f.snapshot) {
@@ -3723,8 +3770,15 @@ describe('project ordinary terminal composition',()=>{
   projectTerminalApi.getProjectTerminal.mockResolvedValue(created);
   await act(async () => pending.resolve(created));
   await flush();
-  expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
-  expect(windowBarProps().windows.some(row => row.id === created.terminal.id)).toBe(true);
+  expectUnboundProjectEmpty();
+  // The shared list contains the successful creation, but only explicit project entry may reveal it.
+  projectTerminalApi.listProjectTerminals.mockResolvedValue([f.snapshot,created]);
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id]));
+  await act(async()=>roleEntry.drawer!.onSelectProject!(f.project));await flush();
+  const resources=projectResourcePanel();
+  expect(within(resources).getByText(created.terminal.name,{selector:'.project-resource-name'})).toBeTruthy();
+  expect(within(resources).getByText(f.terminalResource.name,{selector:'.project-resource-name'})).toBeTruthy();
+  expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();expect(screen.queryByTestId('terminal-pane')).toBeNull();
  });
  it.each(['get', 'prepare'])('settles a successful close even when adjacent terminal %s fails', async failure => {
   const f = await terminalFixture();
@@ -3740,8 +3794,7 @@ describe('project ordinary terminal composition',()=>{
   confirmTerminalClose();
   await flush(); await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
-  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
-  expect(windowBarProps().currentWindowId).not.toBe(f.terminalResource.id);
+  expectClosedOnProjectPage(f.terminalResource);
   expect(screen.getByText('adjacent unavailable')).toBeTruthy();
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);
  });
@@ -3758,7 +3811,7 @@ describe('project ordinary terminal composition',()=>{
   await act(async () => opening.reject(Error('new intent unavailable')));
   await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
-  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
+  expectClosedOnProjectPage(f.terminalResource);
   expect(screen.getByText('new intent unavailable')).toBeTruthy();
   projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
   fireEvent.click(screen.getByText('new intent unavailable').parentElement!.querySelector('button')!);
@@ -3780,7 +3833,7 @@ describe('project ordinary terminal composition',()=>{
   await act(async () => opening.resolve(f.snapshot));
   await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
-  expect(windowBarProps().windows).toEqual([]);
+  expectClosedOnProjectPage(f.terminalResource);expect(within(projectResourcePanel()).getByText('尚无终端')).toBeTruthy();
  });
  it('discards a terminal GET that was pending when its background close succeeded', async () => {
   const f = await terminalFixture(), closing = deferred(), opening = deferred();
@@ -3812,7 +3865,7 @@ describe('project ordinary terminal composition',()=>{
   });
   await flush(2000); await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
-  expect(windowBarProps().windows.some(row => row.id === f.terminalResource.id)).toBe(false);
+  expectClosedOnProjectPage(f.terminalResource);
   expect(screen.getByText('external neighbor offline')).toBeTruthy();
  });
  it('keeps a newer rename form and its draft when an older save completes', async () => {
@@ -3870,11 +3923,11 @@ describe('project ordinary terminal composition',()=>{
    expect(roleEntry.drawer!.open).toBe(true);
   }
   openTerminalRename(f);
-  backButtons.active = [];
+  // Stable Back registrations survive this metadata-only rerender.
   fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'back-draft'}});
   // Force an App render without adding another layer so the mock records the currently active stack.
   act(() => recordProjectTerminal({...f.snapshot, terminal: {...f.terminalResource, version: 2}} as any));
-  act(() => backButtons.active.at(-1)?.());
+  act(() => backButtons.entries.at(-1)?.close?.());
   await flush();
   expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
   expect(roleEntry.drawer!.open).toBe(entry === 'drawer');

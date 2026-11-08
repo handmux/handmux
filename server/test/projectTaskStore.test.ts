@@ -60,7 +60,7 @@ describe('Project Task schema', () => {
     try {
       expect(second.status()).toMatchObject({status:'ready',schemaVersion:PROJECT_TASK_SCHEMA_VERSION});
       const db=second.requireDatabase();
-      expect(db.prepare('SELECT * FROM projects').get()).toEqual(project);
+      expect(db.prepare('SELECT * FROM projects').get()).toEqual({...project,instructions:''});
       expect(db.prepare('SELECT * FROM tasks').get()).toEqual({...task,type:'task',assignee_role_id:null,result:'',return_reason:'',progress_note:'',continuation_pending:0});
       expect(db.prepare('SELECT * FROM task_events').all()).toEqual(events);expect(db.prepare('SELECT * FROM auth_meta').all()).toEqual(auth);
       expect(await second.requireStore().getProject('project')).toMatchObject({description:'Keep'});expect(await second.requireStore().getTask('task')).toMatchObject({title:'Existing task',status:'draft'});

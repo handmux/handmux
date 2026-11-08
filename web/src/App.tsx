@@ -11,7 +11,7 @@ import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAg
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
-import ProjectTasks from './projectTask/ProjectTasks.js';
+import ProjectSettings from './projectTask/ProjectSettings.js';
 import type {ProjectTab, ProjectScrollPositions} from './projectTask/ProjectPage.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
@@ -453,6 +453,7 @@ export default function App() {
       persistProjectPagePreferences();
     };
   }, [persistProjectPagePreferences]);
+  const [savedProject,setSavedProject]=useState<Project|null>(null);
   const projectAgent = useProjectAgentRuntime();
   const projectTerminal=useProjectTerminalRuntime();
   const selectedProject=projectTerminal.selection?projectTerminal.project:projectAgent.project;
@@ -4616,6 +4617,7 @@ export default function App() {
         open={drawerOpen}
         onOpen={openDrawer}
         currentSessionName={current?.session?.name ?? null}
+        savedProject={savedProject}
         currentProjectId={selectedProjectId ?? null}
         currentProjectTerminalId={projectTerminal.selection?.terminalId??null}
         currentProjectRoleId={projectAgent.selection?.roleId ?? null}
@@ -5033,13 +5035,10 @@ export default function App() {
         <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject && <ProjectPage key={selectedProjectItem.projectId} items={projectTabItems}
-          tasksContent={onLoaded => <ProjectTasks projectId={selectedProject.id}
-            active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab) === 'tasks'}
-            roles={projectTabRoles} rolesError={projectRoleState?.error ?? null}
-            rolesLoaded={projectRoleState?.loaded ?? false} rolesLoading={projectRoleState?.loading ?? false}
-            onRetryRoles={()=>void projectRoles.refresh(selectedProject.id)} onLoaded={onLoaded}
-            onNotice={text=>setBindToast({text,perspective:'project'})}
-            onViewExecution={(roleId,verifiedRole)=>{const role=verifiedRole ?? projectTabRoles.find(row=>row.id===roleId);if(role)void enterProjectAgent(selectedProject,role,{requireBound:true}).then(opened=>{if(!opened)setBindToast({text:t('project.tasks.executionUnavailable'),perspective:'project'});});else setBindToast({text:t('project.tasks.executionRoleRemoved'),perspective:'project'});}}/>}
+          settingsContent={onContentReady=><ProjectSettings project={selectedProject} onContentReady={onContentReady}
+            active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab)==='settings'}
+            onSaved={project=>{projectAgent.recordProject(project);projectTerminal.recordProject(project);setSavedProject(project);}}
+            onNotice={text=>setBindToast({text,perspective:'project'})}/>}
           tab={projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab}
           scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
           onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}

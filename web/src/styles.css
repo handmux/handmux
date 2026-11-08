@@ -5330,3 +5330,23 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-task-filter-types .fontbtn { flex: 1; min-width: 0; min-height: 44px; padding: 8px; }
 .project-task-filter-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; font-size: 16px; }
 .project-task-filter-actions { flex: none; display: flex; justify-content: flex-end; padding-top: 8px; border-top: .5px solid rgba(84,84,88,.5); }
+
+/* Project settings share the original panel scroll owner and form controls. */
+.project-settings { flex: none; box-sizing: border-box; width: 100%; min-width: 0; padding: 4px 16px 24px; font-size: 16px; }
+.project-settings-section { min-width: 0; padding: 16px 0; border-bottom: .5px solid rgba(84,84,88,.5); }
+.project-settings-section:last-child { border-bottom: 0; }
+.project-settings-section > h2 { margin: 0 0 16px; font-size: 16px; font-weight: 600; }
+.project-settings .opt { margin-top: 14px; }
+.project-settings .bind-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; border: .5px solid var(--project-line); background: var(--project-field); color: #e6e6e6; font-size: 16px; }
+.project-settings .settings-label { display: block; margin-bottom: 8px; font-size: 13px; color: var(--project-muted); }
+.project-settings textarea.bind-input { resize: vertical; line-height: 1.5; }
+.project-settings-path { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.project-settings-note { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: rgba(235,235,245,.58); overflow-wrap: anywhere; }
+.project-ui .project-settings-save { width: 100%; min-height: 44px; margin-top: 16px; border-radius: 8px; background: rgba(88,126,172,.48); color: #fff; }
+.project-settings-guideline { min-width: 0; margin-top: 20px; }
+.project-settings-guideline > h3 { margin: 0 0 10px; color: rgba(235,235,245,.62); font-size: 13px; font-weight: 500; }
+.project-settings-markdown.doc-md { min-width: 0; max-width: 100%; padding: 0; margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.project-settings-markdown.doc-md :is(h1,h2,h3,h4,h5,h6) { font-size: 16px; line-height: 1.5; border: 0; padding: 0; margin: 16px 0 8px; }
+.project-settings-markdown.doc-md pre { max-width: 100%; overflow-x: auto; font-size: 13px; }
+.project-settings-markdown.doc-md .md-table-scroll { max-width: 100%; overflow-x: auto; }
+.project-settings-markdown.doc-md code { overflow-wrap: anywhere; }

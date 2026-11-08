@@ -88,11 +88,8 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }
   router.patch('/projects/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = bodyRecord(req.body);
-      onlyFields(body, ['name', 'expectedVersion']);
-      res.json(await runtime.requireStore().updateProject(req.params.id ?? '', {
-        name: body.name,
-        expectedVersion: body.expectedVersion,
-      }));
+      onlyFields(body, ['name', 'description', 'instructions', 'expectedVersion']);
+      res.json(await runtime.requireStore().updateProject(req.params.id ?? '', body));
     } catch (error) { forward(error, next); }
   });
 

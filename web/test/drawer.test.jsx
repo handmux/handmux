@@ -87,6 +87,14 @@ const render = async (props, Component = Drawer) => {
   await act(async () => { root.render(<Component {...base} {...props} />); });
 };
 
+const shellWindow=(id,name,paneId=`%${id.slice(1)}`)=>({id,name,panes:1,activePaneId:paneId,paneList:[{id:paneId,command:'zsh',agent:null,active:true}]});
+// Topology and fresh pane reads describe the same persistent server, unless a case
+// explicitly supplies a deferred/unknown transition below.
+const persistentTopology=rows=>{
+  getSessionTopology.mockImplementation(async ids=>rows.filter(row=>!ids||ids.includes(row.session.id)));
+  getPanes.mockImplementation(async id=>rows.flatMap(row=>row.windows).find(window=>window.id===id)?.paneList??[]);
+};
+
 const waitForSessions = async () => {
   await vi.waitFor(() => expect(container.querySelectorAll('.session-section')).toHaveLength(2));
 };
@@ -155,8 +163,9 @@ describe('Drawer (bound sessions)', () => {
     getSessionTopology.mockClear();
     getSessionTopology.mockImplementation(async (ids) => ids.map((id) => ({
       session: { id, name: id === '$1' ? 'main' : 'server' },
-      windows: [{ id: id === '$1' ? '@1' : '@2', name: id === '$1' ? 'main-window' : 'server-window', panes: 1 }],
+      windows: [shellWindow(id === '$1' ? '@1' : '@2',id === '$1' ? 'main-window' : 'server-window')],
     })));
+    getPanes.mockImplementation(async id=>shellWindow(id,'').paneList);
     localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({ main: false, server: true }));
     await render();
     await waitForSessions();
@@ -173,9 +182,10 @@ describe('Drawer (bound sessions)', () => {
     let now = 1_000;
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let finishMain;
+    persistentTopology([{session:{id:'$1',name:'main'},windows:[shellWindow('@1','main-window')]},{session:{id:'$2',name:'server'},windows:[shellWindow('@2','server-window')]}]);
     getSessionTopology.mockImplementationOnce(async () => [{
       session: { id: '$2', name: 'server' },
-      windows: [{ id: '@2', name: 'server-window', panes: 1 }],
+      windows: [shellWindow('@2','server-window')],
     }]);
     getSessionTopology.mockImplementationOnce(() => new Promise((resolve) => { finishMain = resolve; }));
     localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({ main: false, server: true }));
@@ -192,7 +202,7 @@ describe('Drawer (bound sessions)', () => {
 
     await act(async () => finishMain([{
       session: { id: '$1', name: 'main' },
-      windows: [{ id: '@1', name: 'main-window', panes: 1 }],
+      windows: [shellWindow('@1','main-window')],
     }]));
     expect(container.querySelector('[data-window-id="@1"]')).not.toBeNull();
     expect(container.querySelector('[data-window-id="@2"]')).not.toBeNull();
@@ -238,8 +248,9 @@ describe('Drawer (bound sessions)', () => {
     stylesheet.textContent = readFileSync('src/styles.css', 'utf8');
     document.head.appendChild(stylesheet);
     try {
-      getSessionTopology.mockResolvedValueOnce([{session: {id:'$1',name:'main'}, windows: [
-        {id:'@1',name:'shell',panes:1}, {id:'@2',name:'Builder',panes:1}, {id:'@3',name:'Unknown',panes:1},
+      persistentTopology([{session: {id:'$1',name:'main'}, windows: [
+        shellWindow('@1','shell'),{...shellWindow('@2','Builder'),paneList:[{id:'%2',command:'codex',agent:'codex'}]},
+        {...shellWindow('@3','Unknown'),paneList:[{id:'%3',command:'custom',agent:'third-party'}]},
       ]}]);
       await render({currentSessionName:'main', currentWindowId, windowAgents:{'@1':null,'@2':'codex','@3':'third-party'}});
       await waitForSessions();
@@ -297,11 +308,11 @@ describe('Drawer (bound sessions)', () => {
   });
 
   it('shows the Agent mark and puts non-default pane Inbox activity on the switcher', async () => {
-    getSessionTopology.mockResolvedValueOnce([
+    persistentTopology([
       { session: { id: '$1', name: 'main' }, windows: [{ id: '@1', name: 'main', panes: 2, activePaneId: '%10', paneList: [
-        { id: '%10', index: 0, active: true, command: 'zsh' },
-        { id: '%11', index: 1, command: 'node' },
-      ] }, { id: '@2', name: 'shell', panes: 1 }] },
+        { id: '%10', index: 0, active: true, command: 'zsh',agent:'codex' },
+        { id: '%11', index: 1, command: 'node',agent:null },
+      ] }, shellWindow('@2','shell')] },
       { session: { id: '$2', name: 'server' }, windows: [] },
     ]);
     await render({
@@ -325,10 +336,10 @@ describe('Drawer (bound sessions)', () => {
 
   it('keeps the selected pane Inbox activity on the Window row', async () => {
     getSessions.mockResolvedValueOnce([{ id: '$1', name: 'handmux' }]);
-    getSessionTopology.mockResolvedValueOnce([
+    persistentTopology([
       { session: { id: '$1', name: 'handmux' }, windows: [{ id: '@1', name: 'main', panes: 2, activePaneId: '%1', paneList: [
-        { id: '%1', command: 'zsh' },
-        { id: '%2', command: 'node' },
+        { id: '%1', command: 'zsh',agent:null },
+        { id: '%2', command: 'node',agent:null },
       ] }] },
     ]);
     await render({
@@ -376,7 +387,7 @@ describe('Drawer (bound sessions)', () => {
     document.head.appendChild(stylesheet);
     try {
       const panes = [{id:'%1',command:'zsh',agent:null}, {id:'%2',command:'custom',agent:'future-agent'}];
-      getSessionTopology.mockResolvedValueOnce([
+      persistentTopology([
         {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:2,activePaneId:'%1',paneList:panes}]},
         {session:{id:'$2',name:'server'},windows:[]},
       ]);
@@ -492,12 +503,13 @@ describe('Drawer (bound sessions)', () => {
     vi.useFakeTimers();
     try {
       const pane={id:'%1',command:'zsh'};
-      getSessionTopology.mockResolvedValueOnce([
+      persistentTopology([
         {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1',paneList:[pane]}]},
         {session:{id:'$2',name:'server'},windows:[]},
       ]);
+      let finishAgent;const pendingAgent=new Promise(resolve=>{finishAgent=resolve});
       getPanes.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([pane])
-        .mockResolvedValueOnce([{...pane,agent:null}]).mockResolvedValueOnce([{...pane,agent:'future-agent'}])
+        .mockResolvedValueOnce([{...pane,agent:null}]).mockReturnValueOnce(pendingAgent)
         .mockResolvedValue([{...pane,agent:null}]);
       await render({});await waitForSessions();
       expect(container.querySelector('.session-window-row > .terminal-mark')).toBeNull();
@@ -505,20 +517,24 @@ describe('Drawer (bound sessions)', () => {
       expect(container.querySelector('.session-window-row > .terminal-mark')).toBeNull();
       await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
       expect(container.querySelector('.session-window-row > .terminal-mark')).not.toBeNull();
-      await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
+      await act(async()=>{await vi.advanceTimersByTimeAsync(5_000);});expect(getPanes).toHaveBeenCalledTimes(3);
+      await act(async()=>{window.dispatchEvent(new Event('offline'));window.dispatchEvent(new Event('online'));await vi.advanceTimersByTimeAsync(0);});expect(getPanes).toHaveBeenCalledTimes(4);
+      expect(container.querySelector('.session-window-row > .terminal-mark')).not.toBeNull();
+      await act(async()=>{finishAgent([{...pane,agent:'future-agent'}]);});
       expect(container.querySelector('.session-window-row > .agent-mark')?.getAttribute('aria-label')).toBe('future-agent');
-      await act(async () => {await vi.advanceTimersByTimeAsync(5_000);});
+      await act(async()=>{await vi.advanceTimersByTimeAsync(5_000);});expect(getPanes).toHaveBeenCalledTimes(4);
+      await act(async()=>{window.dispatchEvent(new Event('offline'));window.dispatchEvent(new Event('online'));await vi.advanceTimersByTimeAsync(0);});
       expect(container.querySelector('.session-window-row > .terminal-mark')).not.toBeNull();
     } finally {vi.useRealTimers();}
   });
 
   it('hides the single-pane count and opens a switcher for multi-pane Windows', async () => {
     const onSelectSession = vi.fn();
-    getSessionTopology.mockResolvedValueOnce([
+    persistentTopology([
       { session: { id: '$1', name: 'main' }, windows: [{ id: '@1', name: 'main', panes: 2, paneList: [
         { id: '%1', command: 'zsh', agent: null },
         { id: '%2', command: 'node', agent: 'codex' },
-      ] }, { id: '@2', name: 'shell', panes: 1 }] },
+      ] }, shellWindow('@2','shell','%3')] },
       { session: { id: '$2', name: 'server' }, windows: [] },
     ]);
     await render({ onSelectSession, currentSessionName: 'main', currentWindowId: '@1', currentPaneId: '%2', currentPanes: [
@@ -547,8 +563,8 @@ describe('Drawer (bound sessions)', () => {
 
   it('selects the active pane on a Window row instead of an Inbox pane', async () => {
     const onSelectSession = vi.fn();
-    getSessionTopology.mockResolvedValueOnce([
-      { session: { id: '$1', name: 'main' }, windows: [{ id: '@1', name: 'main', panes: 2, activePaneId: '%1' }] },
+    persistentTopology([
+      { session: { id: '$1', name: 'main' }, windows: [{ id: '@1', name: 'main', panes: 2, activePaneId: '%1',paneList:[{id:'%1',command:'zsh',agent:null,active:true},{id:'%2',command:'sh',agent:null}] }] },
       { session: { id: '$2', name: 'server' }, windows: [] },
     ]);
     await render({ onSelectSession });

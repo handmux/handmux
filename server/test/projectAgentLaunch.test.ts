@@ -8,7 +8,7 @@ async function fixture() {
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex',responsibilities:'Keep "quotes"\n职责'});
  let observed:any={kind:'missing'};
- const carrier={destroy:vi.fn(async()=>({kind:'unknown' as const})),read:vi.fn(async()=>observed),create:vi.fn(async(intent:any)=>{observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
+ const carrier={destroy:vi.fn(async()=>({kind:'unknown' as const})),read:vi.fn(async()=>observed),create:vi.fn(async(intent:any,_prepared?:unknown,validate?:()=>Promise<void>)=>{if(validate)await validate();observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
  const prepare=vi.fn(async()=>({executable:'/fixed/runner',args:['arg']}));
  const deps={runtime,carrier,lock:{withLock:async(_owner:any,fn:any)=>fn()},launchFor:()=>({apiVersion:1 as const,prepare}),currentRun:()=>null};
  return {runtime,project,role,carrier,prepare,deps,setObserved:(value:any)=>{observed=value},service:createProjectAgentLaunchService(deps)};
@@ -162,5 +162,41 @@ it('classifies notifications by exact carrier session, ignoring stale reused pan
   const second=await f.service.start(f.project.id,secondRole.id,{expectedVersion:1,requestId:'b'});
   expect(second.target!.paneId).toBe(first.target!.paneId);
   expect(await f.service.notificationLocation('%1',second.target!.sessionName)).toEqual({projectId:f.project.id,roleId:secondRole.id,projectName:'Project',roleName:'Reviewer'});
+ }finally{await f.runtime.close()}
+});
+
+it('freezes project instructions before role instructions for new sessions and keeps same-request idempotency',async()=>{
+ const f=await fixture();try{
+  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'  Global\nRules  ',expectedVersion:1});
+  await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'new'});
+  expect(f.prepare).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:'Global\nRules\n\nBuilder\n\nKeep "quotes"\n职责'},expect.any(AbortSignal));
+  const intent=JSON.parse(String(f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches').get()!.record_json));expect(intent.instructions).toBe('Global\nRules\n\nBuilder\n\nKeep "quotes"\n职责');
+  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'Next',expectedVersion:2});
+  await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'new'});expect(f.carrier.create).toHaveBeenCalledTimes(1);expect(f.prepare).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
+});
+it.each(['reconcile','prepare','carrier'])('refuses a new launch when project config changes during %s',async stage=>{
+ const f=await fixture();try{
+  const change=()=>f.runtime.requireStore().updateProject(f.project.id,{name:'Changed',expectedVersion:1});
+  if(stage==='reconcile'){
+   await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'previous'});f.prepare.mockClear();f.carrier.create.mockClear();f.setObserved({kind:'missing'});
+   f.carrier.read.mockImplementationOnce(async()=>{await change();return {kind:'missing'}});
+  }else if(stage==='prepare')f.prepare.mockImplementationOnce(async()=>{await change();return {executable:'/runner',args:[]}});
+  else f.carrier.create.mockImplementationOnce(async(_intent,_prepared,validate)=>{await change();await validate!();throw new Error('must not create')});
+  await expect(f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'new'})).rejects.toMatchObject({code:'VERSION_CONFLICT'});
+  if(stage!=='carrier')expect(f.carrier.create).not.toHaveBeenCalled();if(stage==='reconcile')expect(f.prepare).not.toHaveBeenCalled();
+ }finally{await f.runtime.close()}
+});
+it('resumes a trusted session with frozen original instructions after project and role edits',async()=>{
+ const f=await fixture();try{
+  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'Original global',expectedVersion:1});
+  let lease:any={ref:{agentId:'codex',paneId:'%1',runId:'run',sessionId:'native'},signal:new AbortController().signal,process:{pid:1,startedAt:1,tty:'tty'}};
+  const prepareResume=vi.fn(async()=>({executable:'/resume',args:[]}));
+  const service=createProjectAgentLaunchService({...f.deps,currentRun:()=>lease,launchFor:agentId=>agentId==='codex'?{apiVersion:1,prepare:f.prepare,prepareResume}:null});
+  const first=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'Replacement',expectedVersion:2});await f.runtime.requireStore().updateProjectAgent(f.project.id,f.role.id,{name:'Other',agentId:'pi',responsibilities:'Other duty',expectedVersion:1});
+  lease=null;f.setObserved({kind:'missing'});
+  await service.start(f.project.id,f.role.id,{expectedVersion:2,requestId:'resume',mode:'resume',expectedOperationId:first.operationId});
+  expect(prepareResume).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:'Original global\n\nBuilder\n\nKeep "quotes"\n职责',sessionId:'native'},expect.any(AbortSignal));
  }finally{await f.runtime.close()}
 });

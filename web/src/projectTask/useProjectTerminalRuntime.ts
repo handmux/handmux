@@ -55,7 +55,7 @@ export function useProjectTerminalRuntime() {
       if (epoch !== owner.current || sequence !== request.current) return;
       setSnapshot(previous => previous && previous.terminal.version > snapshot.terminal.version
         ? {...snapshot, terminal: previous.terminal} : snapshot);
-      setProject(project);
+      setProject(previous=>previous?.id===project.id && previous.version>project.version?previous:project);
       setVerified(true);
       setError(null);
     } catch (error) {
@@ -117,5 +117,8 @@ export function useProjectTerminalRuntime() {
     };
   }, [refresh]);
 
-  return {selection, project, snapshot, verified, error, clear, select, refresh, hold};
+  const recordProject=useCallback((saved:Project)=>{
+    if(current.current?.projectId===saved.id)setProject(previous=>previous?.id===saved.id && previous.version>saved.version?previous:saved);
+  },[]);
+  return {recordProject, selection, project, snapshot, verified, error, clear, select, refresh, hold};
 }

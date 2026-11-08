@@ -272,6 +272,7 @@ export function migrateProjectDatabase(db: DatabaseSync): number {
       WHERE closed_at IS NULL AND phase='accepted'
         AND task_id IN (SELECT id FROM tasks WHERE continuation_pending=1);
     `);
+    if (current < 14) db.exec("ALTER TABLE projects ADD COLUMN instructions TEXT NOT NULL DEFAULT ''");
     if (db.prepare('PRAGMA foreign_key_check').all().length) {
       throw new ProjectTaskError('PROJECT_STORE_CORRUPT', 503, 'Project data has broken references; migration was rolled back');
     }

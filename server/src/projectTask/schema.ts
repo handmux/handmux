@@ -1,4 +1,4 @@
-export const PROJECT_TASK_SCHEMA_VERSION = 13;
+export const PROJECT_TASK_SCHEMA_VERSION = 14;
 
 export type ProjectAgent = 'codex' | 'claude';
 export type ProjectExecutionMode = 'project-root' | 'worktree';
@@ -11,6 +11,7 @@ export interface Project {
   id: string;
   name: string;
   description: string;
+  instructions: string;
   rootPath: string;
   repositoryRoot: string | null;
   defaultAgent: ProjectAgent | null;

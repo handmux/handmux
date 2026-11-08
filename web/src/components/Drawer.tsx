@@ -145,6 +145,7 @@ export interface DrawerOrphan {
 }
 
 interface DrawerProps {
+  savedProject?:Project|null;
   open: boolean;
   onOpen?: () => void;
   currentSessionName?: string | null;
@@ -215,7 +216,7 @@ export interface DrawerSelection {
 }
 
 export default function Drawer({
-  open, onOpen = () => {}, currentSessionName, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
+  savedProject, open, onOpen = () => {}, currentSessionName, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
   recoveryPlan = null, recoveryOperation = null, onOpenRecovery = () => {},
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
@@ -276,11 +277,14 @@ export default function Drawer({
     setAddingProject(false);
   };
   const recordProjectMutation = (id: string, project: Project | null): void => {
+    const previous=projectMutations.current.get(id)?.project;
+    if(project && previous && previous.version>project.version)return;
     projectMutationRevision.current += 1;
     projectMutations.current.set(id, {revision: projectMutationRevision.current, project});
     setProjects(rows => project ? rows.some(row => row.id === id)
-      ? rows.map(row => row.id === id ? project : row) : [...rows, project] : rows.filter(row => row.id !== id));
+      ? rows.map(row => row.id === id && row.version<=project.version ? project : row) : [...rows, project] : rows.filter(row => row.id !== id));
   };
+  useEffect(()=>{if(savedProject)recordProjectMutation(savedProject.id,savedProject);},[savedProject]);
   const refreshConflict = async (project: Project, error: unknown): Promise<void> => {
     if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'VERSION_CONFLICT') return;
     try {
@@ -337,7 +341,7 @@ export default function Drawer({
       // Overlay only mutations newer than this snapshot; accept unrelated rows.
       const merged = new Map(rows.map(project => [project.id, project]));
       for (const [id, mutation] of projectMutations.current) {
-        if (mutation.revision <= revision) continue;
+        if (mutation.revision <= revision && !(mutation.project && (merged.get(id)?.version ?? 0)<mutation.project.version)) continue;
         if (mutation.project) merged.set(id, mutation.project); else merged.delete(id);
       }
       setProjects([...merged.values()]);

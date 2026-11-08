@@ -19,7 +19,7 @@ interface ResourceListState {
 }
 
 interface ProjectPageProps {
-  tasksContent?: (onLoaded: () => void) => ReactNode;
+  settingsContent?: (onLoaded:()=>void)=>ReactNode;
   tab: ProjectTab;
   scrollPositions: ProjectScrollPositions;
   onTabChange: (tab: ProjectTab) => void;
@@ -100,11 +100,11 @@ function TerminalCard({item, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({tasksContent, tab, scrollPositions, onTabChange, onScrollChange,
+export default function ProjectPage({settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
   items, agentsState, terminalsState, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
-  const [tasksLoaded,setTasksLoaded] = useState(false);
-  const onTasksLoaded = useCallback(() => setTasksLoaded(true),[]);
+  const [settingsLoaded,setSettingsLoaded]=useState(false);
+  const onSettingsLoaded=useCallback(()=>setSettingsLoaded(true),[]);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const panels = useRef<Partial<Record<ProjectTab, HTMLDivElement>>>({});
   const restoring = useRef<{tab: ProjectTab; top: number; applied: number} | null>(null);
@@ -120,8 +120,8 @@ export default function ProjectPage({tasksContent, tab, scrollPositions, onTabCh
     panel.scrollTop = pending.top;
     pending.applied = panel.scrollTop;
     if (Math.abs(panel.scrollTop - pending.top) < 1
-      || (tab === 'tasks' ? (!tasksContent || tasksLoaded) : tab !== 'resources' || (agentsState?.loaded && terminalsState?.loaded))) restoring.current = null;
-  }, [tab, items, agentsState?.loaded, terminalsState?.loaded, tasksLoaded, tasksContent]);
+      || (tab==='settings' ? (!settingsContent||settingsLoaded) : tab !== 'resources' || (agentsState?.loaded && terminalsState?.loaded))) restoring.current = null;
+  }, [tab, items, agentsState?.loaded, terminalsState?.loaded, settingsContent, settingsLoaded]);
   const agents = items.filter(item => item.kind === 'agent');
   const terminals = items.filter(item => item.kind === 'terminal');
   const changeTab = (next: ProjectTab): void => {
@@ -164,7 +164,7 @@ export default function ProjectPage({tasksContent, tab, scrollPositions, onTabCh
           restoring.current = null;
           onScrollChange(item.id, top);
         }}
-        className={`project-content-panel${item.id === 'tasks' ? ' project-task-list-panel' : ''}`} role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
+        className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
         hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
         {item.id === 'resources' ? <div className="project-resources">
           <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
@@ -183,7 +183,7 @@ export default function ProjectPage({tasksContent, tab, scrollPositions, onTabCh
                 onSelectItem(resource);
               }} onManage={() => onManageItem(resource)} />)}
           </ResourceSection>
-        </div> : item.id === 'tasks' && tasksContent ? tasksContent(onTasksLoaded) : <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>}
+        </div> : item.id === 'settings' && settingsContent ? settingsContent(onSettingsLoaded) : <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>}
       </div>)}
     </div>
   );

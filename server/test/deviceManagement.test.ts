@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import express from 'express';
@@ -55,24 +57,19 @@ describe('phase two shared device management', () => {
     expect(() => service.authorizeWeb(actor, c2.id, { name: 'Laptop', expire: '7d' })).toThrow(/canceled/);
   });
   it('a real schema2 database upgrades without changing old device identity, expiry or session hashes', async () => {
-    const home = tmpHome('hm-device-v2-upgrade-'); let runtime = await createProjectTaskRuntime({ home });
-    let service = new DeviceAuthService({ db: runtime.requireDatabase() });
-    const p = service.createPairing(null, origin, 'Safari'); const c = service.claim(p.pairing.code, 'cli'); const oldDevice = service.authorize(c.id, 'cli', { name: 'First phase phone', expire: '30d' });
-    const oldSession = runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get(); service.close(); await runtime.close();
-    const v2 = new DatabaseSync(path.join(home, '.handmux', 'handmux.sqlite'));
-    v2.exec(`
-      DROP TABLE project_terminals;
-      DROP TABLE project_agent_launches;
-      DROP TABLE project_agent_roles;
-      ALTER TABLE projects DROP COLUMN description;
-      ALTER TABLE auth_devices DROP COLUMN version;
-      PRAGMA user_version = 2;
-    `); v2.close();
-    runtime = await createProjectTaskRuntime({ home });
-    service = new DeviceAuthService({ db: runtime.requireDatabase() });
-    expect(runtime.status().schemaVersion).toBe(PROJECT_TASK_SCHEMA_VERSION);
-    expect(service.list()[0]).toEqual(oldDevice); expect(runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get()).toEqual(oldSession);
-    expect(service.authenticateSecret(p.secret!, origin)?.deviceId).toBe(oldDevice.id);
-    service.close(); await runtime.close();
+    const home=tmpHome('hm-device-v2-upgrade-'),directory=path.join(home,'.handmux');fs.mkdirSync(directory);
+    const v2=new DatabaseSync(path.join(directory,'handmux.sqlite'));v2.exec(fs.readFileSync(new URL('./fixtures/project-task/schema-v2.sql',import.meta.url),'utf8'));
+    const secret='schema2-existing-browser-secret',now=Date.now(),authorized=now-1000,expires=now+30*86400_000;
+    const oldDevice={id:'dev_legacy',name:'First phase phone',browser_summary:'Safari',authorized_at:authorized,expires_at:expires,last_used_at:authorized,revoked_at:null,version:1,status:'active'};
+    v2.prepare('INSERT INTO auth_devices(id,pairing_request_id,name,browser_summary,authorized_at,expires_at,last_used_at) VALUES(?,?,?,?,?,?,?)').run(oldDevice.id,'pair_legacy',oldDevice.name,'Safari',authorized,expires,authorized);
+    v2.prepare('INSERT INTO auth_sessions(id,device_id,secret_hash,origin,transport,created_at,last_used_at) VALUES(?,?,?,?,?,?,?)').run('ses_legacy',oldDevice.id,createHash('sha256').update(secret).digest('hex'),origin,'http',authorized,authorized);
+    const oldDeviceRow=v2.prepare('SELECT * FROM auth_devices').get(),oldSession=v2.prepare('SELECT * FROM auth_sessions').get();expect(v2.prepare('PRAGMA user_version').get()).toEqual({user_version:2});v2.close();
+    const runtime=await createProjectTaskRuntime({home});const service=new DeviceAuthService({db:runtime.requireDatabase()});
+    try{
+     expect(runtime.status().schemaVersion).toBe(PROJECT_TASK_SCHEMA_VERSION);
+     expect(service.list()[0]).toEqual(oldDevice);expect(runtime.requireDatabase().prepare('SELECT * FROM auth_devices').get()).toEqual({...oldDeviceRow,version:1});
+     expect(runtime.requireDatabase().prepare('SELECT * FROM auth_sessions').get()).toEqual(oldSession);
+     expect(service.authenticateSecret(secret,origin)?.deviceId).toBe(oldDevice.id);expect(runtime.requireDatabase().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    }finally{service.close();await runtime.close();}
   });
 });
