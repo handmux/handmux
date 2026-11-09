@@ -5343,8 +5343,18 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-settings-path { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-settings-note { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: rgba(235,235,245,.58); overflow-wrap: anywhere; }
 .project-ui .project-settings-save { width: 100%; min-height: 44px; margin-top: 16px; border-radius: 8px; background: rgba(88,126,172,.48); color: #fff; }
-.project-settings-guideline { min-width: 0; margin-top: 20px; }
-.project-settings-guideline > h3 { margin: 0 0 10px; color: rgba(235,235,245,.62); font-size: 13px; font-weight: 500; }
+.project-settings-guideline-list { overflow: hidden; border: .5px solid var(--project-line); border-radius: 8px; }
+.project-settings-guideline-row { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 44px;
+  padding: 10px 12px; border: 0; background: var(--project-fill); color: inherit; font: inherit; font-size: 16px; text-align: left; touch-action: manipulation; }
+.project-settings-guideline-row + .project-settings-guideline-row { border-top: .5px solid var(--project-line); }
+.project-settings-guideline-row span { flex: 1; min-width: 0; }
+.project-settings-guideline-row svg { flex: none; width: 16px; height: 16px; color: var(--project-muted); }
+.project-settings-guideline-row:active { background: var(--project-selected); }
+.project-settings-guideline-backdrop { bottom: var(--overlay-keyboard-inset, 0px); }
+.project-settings-guideline-sheet { box-sizing: border-box; bottom: var(--overlay-keyboard-inset, 0px); height: 66.6667dvh;
+  max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - max(12px, env(safe-area-inset-top))); padding-bottom: 0; }
+.project-settings-guideline-sheet .settings-head { flex: none; }
+.project-settings-guideline-body { overscroll-behavior: contain; overflow-x: hidden; padding-bottom: max(20px, env(safe-area-inset-bottom, 0px)); }
 .project-settings-markdown.doc-md { min-width: 0; max-width: 100%; padding: 0; margin: 0; font-size: 16px; overflow-wrap: anywhere; }
 .project-settings-markdown.doc-md :is(h1,h2,h3,h4,h5,h6) { font-size: 16px; line-height: 1.5; border: 0; padding: 0; margin: 16px 0 8px; }
 .project-settings-markdown.doc-md pre { max-width: 100%; overflow-x: auto; font-size: 13px; }

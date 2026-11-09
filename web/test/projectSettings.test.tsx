@@ -1,3 +1,4 @@
+import {useBackButton} from '../src/hooks/useBackButton.js';
 import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Project} from '../src/projectTask/contracts.js';
@@ -11,7 +12,10 @@ const project:Project={id:'p',name:'Project',description:'Description',instructi
 const deferred=<T,>()=>{let resolve!:(x:T)=>void,reject!:(e:Error)=>void;return {promise:new Promise<T>((yes,no)=>{resolve=yes;reject=no}),resolve,reject}};
 const textbox=(name:string)=>screen.getByRole('textbox',{name}) as HTMLInputElement;
 beforeEach(()=>{vi.clearAllMocks();api.fetchDoc.mockImplementation(()=>new Promise(()=>{}));api.getProject.mockResolvedValue({...project,name:'Latest',version:3});api.updateProject.mockResolvedValue({...project,name:'Saved',version:2})});
-afterEach(cleanup);
+afterEach(async()=>{cleanup();await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});});
+const guideline=(name='AGENTS.md')=>screen.getByRole('button',{name});
+const openGuideline=(name='AGENTS.md')=>{fireEvent.click(guideline(name));return screen.getByRole('dialog',{name});};
+const closeGuideline=async()=>{fireEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'关闭'}));await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});};
 
 describe('project settings',()=>{
  it('saves explicit fields, prevents duplicate writes and preserves empty optional text',async()=>{
@@ -36,51 +40,73 @@ describe('project settings',()=>{
   await act(async()=>pending.resolve({...project,name:'Late',version:2}));expect(textbox('名称').value).toBe('Other project');expect(props.onSaved).not.toHaveBeenCalled();expect(props.onNotice).not.toHaveBeenCalled();
   api.updateProject.mockRejectedValueOnce(new Error('Disk unavailable; retry'));fireEvent.change(textbox('名称'),{target:{value:'Keep draft'}});fireEvent.click(screen.getByRole('button',{name:'保存'}));await screen.findByText('Disk unavailable; retry');expect(textbox('名称').value).toBe('Keep draft');
  });
- it('loads inline safe guidelines only on activation and keeps drafts across capsule switches',async()=>{
-  api.fetchDoc.mockResolvedValue({type:'text',name:'AGENTS.md',content:'# Guidance\nSafe **rules**'});
+ it('shows compact filenames without prefetching and reads only the selected file on every open',async()=>{
   const props={project,active:false,onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);expect(api.fetchDoc).not.toHaveBeenCalled();
   fireEvent.change(textbox('描述'),{target:{value:'Draft\nText'}});view.rerender(<ProjectSettings {...props} active/>);
-  await waitFor(()=>expect(screen.getAllByRole('heading',{name:'Guidance'})).toHaveLength(2));expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md','/repo/CLAUDE.md']);expect(screen.getAllByText('rules').every(node=>node.tagName==='STRONG')).toBe(true);
-  view.rerender(<ProjectSettings {...props}/>);expect(api.fetchDoc).toHaveBeenCalledTimes(2);api.fetchDoc.mockResolvedValue({type:'text',name:'AGENTS.md',content:'# Updated guidance'});view.rerender(<ProjectSettings {...props} active/>);await waitFor(()=>expect(screen.getAllByRole('heading',{name:'Updated guidance'})).toHaveLength(2));expect(textbox('描述').value).toBe('Draft\nText');expect(api.fetchDoc).toHaveBeenCalledTimes(4);
+  expect(guideline('AGENTS.md')).toBeTruthy();expect(guideline('CLAUDE.md')).toBeTruthy();expect(api.fetchDoc).not.toHaveBeenCalled();expect(screen.queryByRole('heading',{name:'Guidance'})).toBeNull();
+  api.fetchDoc.mockResolvedValue({type:'text',name:'Rules',content:'# Guidance\nSafe **rules**'});
+  const agents=openGuideline();await within(agents).findByRole('heading',{name:'Guidance'});expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md']);expect(within(agents).getByText('rules').tagName).toBe('STRONG');
+  await closeGuideline();expect(screen.queryByRole('heading',{name:'Guidance'})).toBeNull();
+  openGuideline('CLAUDE.md');await screen.findByRole('heading',{name:'Guidance'});expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md','/repo/CLAUDE.md']);await closeGuideline();
+  api.fetchDoc.mockResolvedValue({type:'text',name:'Rules',content:'# Updated guidance'});openGuideline();await screen.findByRole('heading',{name:'Updated guidance'});expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md','/repo/CLAUDE.md','/repo/AGENTS.md']);
+  view.rerender(<ProjectSettings {...props}/>);expect(screen.queryByRole('dialog')).toBeNull();view.rerender(<ProjectSettings {...props} active/>);expect(screen.queryByRole('dialog')).toBeNull();expect(api.fetchDoc).toHaveBeenCalledTimes(3);expect(textbox('描述').value).toBe('Draft\nText');
  });
- it('keeps guideline HTTP and relative link labels as plain text without navigating away from dirty drafts',async()=>{
-  api.fetchDoc.mockResolvedValue({type:'text',name:'AGENTS.md',content:'[HTTP docs](https://example.com)\n\n[README](README.md)\n\n[Email](mailto:team@example.com)'});
-  const onSaved=vi.fn();const view=render(<ProjectSettings project={project} active onSaved={onSaved} onNotice={()=>{}}/>);
-  const agents=screen.getByRole('region',{name:'AGENTS.md'});await within(agents).findByText('HTTP docs');
-  fireEvent.change(textbox('描述'),{target:{value:'Unsaved changes'}});
-  expect(view.container.querySelectorAll('a,[href],[xlink\\:href]')).toHaveLength(0);expect(screen.queryByRole('link')).toBeNull();
+ it('keeps safe Markdown and all link labels inert inside the selected file Sheet',async()=>{
+  api.fetchDoc.mockResolvedValue({type:'text',name:'AGENTS.md',content:'[HTTP docs](https://example.com)\n\n[README](README.md)\n\n[Email](mailto:team@example.com)\n\n<script>bad()</script><img src=x onerror=bad()>'});
+  const onSaved=vi.fn();render(<ProjectSettings project={project} active onSaved={onSaved} onNotice={()=>{}}/>);fireEvent.change(textbox('描述'),{target:{value:'Unsaved changes'}});
+  const agents=openGuideline();await within(agents).findByText('HTTP docs');
+  expect(agents.querySelectorAll('a,[href],[xlink\\:href],script,[onerror]')).toHaveLength(0);expect(within(agents).queryByRole('link')).toBeNull();expect(within(agents).getByText('Email')).toBeTruthy();
   const location=window.location.href;fireEvent.click(within(agents).getByText('HTTP docs'));fireEvent.click(within(agents).getByText('README'));
   expect(window.location.href).toBe(location);expect(textbox('描述').value).toBe('Unsaved changes');expect(onSaved).not.toHaveBeenCalled();expect(api.updateProject).not.toHaveBeenCalled();
  });
- it('distinguishes missing, denied and empty guidelines and retries each file independently',async()=>{
-  api.fetchDoc.mockImplementation((path:string)=>path.endsWith('AGENTS.md')?Promise.reject(new ApiError('Missing',404)):Promise.reject(new ApiError('Access denied',403)));
+ it('distinguishes loading, missing, denied and empty files and retries only the open file',async()=>{
+  const pending=deferred<any>();api.fetchDoc.mockReturnValueOnce(pending.promise);
   render(<ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}}/>);
-  const agents=screen.getByRole('region',{name:'AGENTS.md'}),claude=screen.getByRole('region',{name:'CLAUDE.md'});
-  await within(agents).findByText('未找到此文件');expect(within(agents).queryByRole('alert')).toBeNull();await within(claude).findByText('Access denied');
-  api.fetchDoc.mockResolvedValueOnce({type:'text',name:'CLAUDE.md',content:''});fireEvent.click(within(claude).getByRole('button',{name:'重试'}));await within(claude).findByText('文件暂无内容');expect(api.fetchDoc).toHaveBeenCalledTimes(3);
+  const agents=openGuideline();expect(within(agents).getByRole('status')).toBeTruthy();expect(agents.getAttribute('aria-busy')).toBe('true');
+  await act(async()=>pending.reject(new ApiError('Missing',404)));expect(within(agents).getByText('未找到此文件')).toBeTruthy();expect(within(agents).queryByRole('alert')).toBeNull();await closeGuideline();
+  api.fetchDoc.mockRejectedValueOnce(new ApiError('Access denied',403));const claude=openGuideline('CLAUDE.md');await within(claude).findByText('Access denied');
+  api.fetchDoc.mockResolvedValueOnce({type:'text',name:'CLAUDE.md',content:''});fireEvent.click(within(claude).getByRole('button',{name:'重试'}));await within(claude).findByText('文件暂无内容');expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md','/repo/CLAUDE.md','/repo/CLAUDE.md']);
  });
- it('reads a previously missing guideline again on re-entry and retains existing content while refreshing',async()=>{
-  api.fetchDoc.mockImplementation((path:string)=>path.endsWith('AGENTS.md')?Promise.reject(new ApiError('Missing',404)):Promise.resolve({type:'text',name:'CLAUDE.md',content:'# Existing content'}));
-  const props={project,active:true,onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);await screen.findByText('未找到此文件');await screen.findByRole('heading',{name:'Existing content'});
-  view.rerender(<ProjectSettings {...props} active={false}/>);const pending=deferred<any>();api.fetchDoc.mockReturnValue(pending.promise);view.rerender(<ProjectSettings {...props}/>);
-  expect(screen.getByRole('heading',{name:'Existing content'})).toBeTruthy();expect(api.fetchDoc).toHaveBeenCalledTimes(4);
-  await act(async()=>pending.resolve({type:'text',name:'Rules',content:'# Added file'}));expect(screen.queryByText('未找到此文件')).toBeNull();expect(screen.getAllByRole('heading',{name:'Added file'})).toHaveLength(2);
+ it('reads a previously missing file again on reopen instead of keeping stale content',async()=>{
+  api.fetchDoc.mockRejectedValueOnce(new ApiError('Missing',404));render(<ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}}/>);openGuideline();await screen.findByText('未找到此文件');await closeGuideline();
+  const pending=deferred<any>();api.fetchDoc.mockReturnValueOnce(pending.promise);const sheet=openGuideline();expect(within(sheet).getByRole('status')).toBeTruthy();expect(screen.queryByText('未找到此文件')).toBeNull();
+  await act(async()=>pending.resolve({type:'text',name:'AGENTS.md',content:'# Added file'}));expect(within(sheet).getByRole('heading',{name:'Added file'})).toBeTruthy();expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md','/repo/AGENTS.md']);
  });
- it('fences late guideline reads from another project and sanitizes inline HTML',async()=>{
-  const pending=deferred<any>();api.fetchDoc.mockReturnValueOnce(pending.promise).mockResolvedValue({type:'text',name:'Rules',content:'New safe <script>bad()</script><img src=x onerror=bad()>'});
-  const props={project,active:true,onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);view.rerender(<ProjectSettings {...props} project={{...project,id:'next',rootPath:'/next'}}/>);
-  await act(async()=>pending.resolve({type:'text',name:'AGENTS.md',content:'OLD PROJECT CONTENT'}));expect(screen.queryByText('OLD PROJECT CONTENT')).toBeNull();expect(view.container.querySelector('script,[onerror]')).toBeNull();expect(screen.getAllByText(/New safe/)).toHaveLength(2);
+ it('rejects an unreadable response and retries with a fresh selected-file read',async()=>{
+  api.fetchDoc.mockResolvedValueOnce({notModified:true});render(<ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}}/>);const sheet=openGuideline();await within(sheet).findByRole('alert');
+  api.fetchDoc.mockResolvedValueOnce({type:'text',name:'AGENTS.md',content:'Fresh rules'});fireEvent.click(within(sheet).getByRole('button',{name:'重试'}));await within(sheet).findByText('Fresh rules');expect(api.fetchDoc.mock.calls.map(row=>row[0])).toEqual(['/repo/AGENTS.md','/repo/AGENTS.md']);
  });
- it('restores saved settings scroll after asynchronous guidelines settle without recording the initial clamp',async()=>{
-  const original=Object.getOwnPropertyDescriptor(HTMLElement.prototype,'scrollTop'),positions=new WeakMap<HTMLElement,number>();
-  Object.defineProperty(HTMLElement.prototype,'scrollTop',{configurable:true,get(){return positions.get(this)??0},set(value:number){positions.set(this,this.getAttribute('role')==='tabpanel'&&this.querySelector('[aria-busy="true"]')?0:value)}});
-  const agents=deferred<any>(),claude=deferred<any>();api.fetchDoc.mockImplementation((path:string)=>path.endsWith('AGENTS.md')?agents.promise:claude.promise);
-  try{
-   const changed=vi.fn();const view=render(<ProjectPage tab="settings" scrollPositions={{tasks:0,resources:0,settings:500}} onTabChange={()=>{}} onScrollChange={changed} items={[]} agentsState={undefined} terminalsState={undefined} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}} settingsContent={onContentReady=><ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}} onContentReady={onContentReady}/>}/>);
-   const panel=screen.getByRole('tabpanel',{name:'项目设置'});expect(panel.scrollTop).toBe(0);fireEvent.scroll(panel);expect(changed).not.toHaveBeenCalled();
-   await act(async()=>agents.reject(new ApiError('Missing',404)));expect(panel.scrollTop).toBe(0);
-   await act(async()=>claude.resolve({type:'text',name:'CLAUDE.md',content:'# Loaded content'}));await waitFor(()=>expect(panel.scrollTop).toBe(500));view.unmount();
-  }finally{if(original)Object.defineProperty(HTMLElement.prototype,'scrollTop',original);else delete (HTMLElement.prototype as any).scrollTop;}
+ it.each(['resolve','404'] as const)('fences late %s after closing a file and opening another',async outcome=>{
+  const pending=deferred<any>();api.fetchDoc.mockReturnValueOnce(pending.promise);render(<ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}}/>);openGuideline();await closeGuideline();
+  api.fetchDoc.mockResolvedValueOnce({type:'text',name:'CLAUDE.md',content:'Current Claude rules'});const sheet=openGuideline('CLAUDE.md');await within(sheet).findByText('Current Claude rules');
+  await act(async()=>{if(outcome==='resolve')pending.resolve({type:'text',name:'AGENTS.md',content:'OLD FILE CONTENT'});else pending.reject(new ApiError('Missing',404));});
+  expect(within(sheet).getByText('Current Claude rules')).toBeTruthy();expect(screen.queryByText('OLD FILE CONTENT')).toBeNull();expect(within(sheet).queryByText('未找到此文件')).toBeNull();
+ });
+ it('closes on project change and fences its old read from the next project',async()=>{
+  const pending=deferred<any>();api.fetchDoc.mockReturnValueOnce(pending.promise);const props={project,active:true,onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);openGuideline();
+  view.rerender(<ProjectSettings {...props} project={{...project,id:'next',rootPath:'/next'}}/>);expect(screen.queryByRole('dialog')).toBeNull();expect(api.fetchDoc).toHaveBeenCalledTimes(1);
+  api.fetchDoc.mockResolvedValueOnce({type:'text',name:'AGENTS.md',content:'Next project rules'});const sheet=openGuideline();await within(sheet).findByText('Next project rules');await act(async()=>pending.resolve({type:'text',name:'AGENTS.md',content:'OLD PROJECT CONTENT'}));
+  expect(screen.queryByText('OLD PROJECT CONTENT')).toBeNull();expect(within(sheet).getByText('Next project rules')).toBeTruthy();expect(api.fetchDoc).toHaveBeenLastCalledWith('/next/AGENTS.md');
+ });
+ it.each(['Back','Escape','backdrop','X'] as const)('closes only the file Sheet with %s and returns focus without losing settings',async action=>{
+  const parentClose=vi.fn();function Parent(){useBackButton(true,parentClose,true);return <ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}}/>;}
+  render(<Parent/>);const editor=textbox('项目通用提示词');fireEvent.change(editor,{target:{value:'Unsaved instructions'}});editor.focus();const trigger=guideline('CLAUDE.md');const sheet=openGuideline('CLAUDE.md');
+  expect(document.activeElement).not.toBe(editor);const close=within(sheet).getByRole('button',{name:'关闭'});await waitFor(()=>expect(document.activeElement).toBe(close));
+  editor.focus();fireEvent.keyDown(window,{key:'Tab'});expect(sheet.contains(document.activeElement)).toBe(true);
+  editor.focus();fireEvent.keyDown(window,{key:'Tab',shiftKey:true});expect(sheet.contains(document.activeElement)).toBe(true);
+  await act(async()=>{if(action==='Back')window.history.back();else if(action==='Escape')fireEvent.keyDown(window,{key:'Escape'});else if(action==='backdrop')fireEvent.click(sheet.previousElementSibling!);else fireEvent.click(close);await new Promise(resolve=>setTimeout(resolve,40));});
+  expect(screen.queryByRole('dialog')).toBeNull();expect(parentClose).not.toHaveBeenCalled();expect(textbox('项目通用提示词').value).toBe('Unsaved instructions');expect(document.activeElement).toBe(trigger);
+ });
+ it('reports synchronous settings content ready without waiting for guideline reads',()=>{
+  const ready=vi.fn();const props={project,active:false,onSaved:vi.fn(),onNotice:vi.fn(),onContentReady:ready};const view=render(<ProjectSettings {...props}/>);expect(ready).not.toHaveBeenCalled();
+  view.rerender(<ProjectSettings {...props} active/>);expect(ready).toHaveBeenCalledTimes(1);expect(api.fetchDoc).not.toHaveBeenCalled();
+ });
+ it('restores settings scroll immediately and keeps its position while a file loads and closes',async()=>{
+  const pending=deferred<any>();api.fetchDoc.mockReturnValue(pending.promise);const changed=vi.fn();
+  render(<ProjectPage tab="settings" scrollPositions={{tasks:0,resources:0,settings:500}} onTabChange={()=>{}} onScrollChange={changed} items={[]} agentsState={undefined} terminalsState={undefined} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}} settingsContent={onContentReady=><ProjectSettings project={project} active onSaved={()=>{}} onNotice={()=>{}} onContentReady={onContentReady}/>}/>);
+  const panel=screen.getByRole('tabpanel',{name:'项目设置'});expect(panel.scrollTop).toBe(500);expect(api.fetchDoc).not.toHaveBeenCalled();panel.scrollTop=320;fireEvent.scroll(panel);expect(changed).toHaveBeenLastCalledWith('settings',320);
+  const sheet=openGuideline();expect(panel.contains(sheet)).toBe(false);expect(within(sheet).getByRole('status')).toBeTruthy();expect(panel.scrollTop).toBe(320);await closeGuideline();expect(panel.scrollTop).toBe(320);
+  await act(async()=>pending.resolve({type:'text',name:'AGENTS.md',content:'# Late content'}));expect(screen.queryByRole('heading',{name:'Late content'})).toBeNull();expect(panel.scrollTop).toBe(320);
  });
  it('keeps tasks as a placeholder without mounting the previous task producer',()=>{
   const produce=vi.fn(()=> <button>Old task CRUD</button>);const props={tab:'tasks' as const,scrollPositions:{tasks:0,resources:0,settings:0},onTabChange:vi.fn(),onScrollChange:vi.fn(),items:[],agentsState:undefined,terminalsState:undefined,onSelectItem:vi.fn(),onManageItem:vi.fn(),onAddAgent:vi.fn(),onAddTerminal:vi.fn()};
