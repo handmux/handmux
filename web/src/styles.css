@@ -78,6 +78,8 @@ html, body, #root {
 #overlay-root { position: relative; }
 .overlay-layer { --overlay-keyboard-inset: 0px; }
 body { font-family: -apple-system, system-ui, sans-serif; background: #1a1b1e; color: #e6e6e6; }
+/* Multiline editors keep native scrolling and programmatic growth, without a browser resize corner. */
+textarea { resize: none; }
 .app { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
 .pane-surface-page {
   flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
@@ -1356,7 +1358,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .project-quick-task-hint { margin: -8px 2px 0; color: rgba(235,235,245,.42); font-size: 13px; line-height: 1.45; }
 .project-form input, .project-form textarea, .project-management input {
   width: 100%; min-height: 44px; padding: 11px 12px; border: .5px solid rgba(84,84,88,.62); border-radius: 10px;
-  background: #232427; color: #f2f2f7; font: 16px/1.4 -apple-system, system-ui, sans-serif; resize: vertical;
+  background: #232427; color: #f2f2f7; font: 16px/1.4 -apple-system, system-ui, sans-serif;
 }
 .project-form input:focus, .project-form textarea:focus, .project-management input:focus { outline: 2px solid rgba(var(--blue-rgb),.55); outline-offset: 0; }
 .project-priority { margin: 0; padding: 0; border: none; }
@@ -4313,12 +4315,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .agent-interaction-field + .agent-interaction-field {
   margin-top: 12px; padding-top: 12px; border-top: .5px solid var(--ct-chip-line);
 }
-.agent-interaction-input {
+.agent-interaction-input, .chat-gate-input {
   display: block; width: 100%; min-height: 44px; margin: 0 0 10px; padding: 9px 11px;
   border: 1px solid var(--ct-chip-line); border-radius: 10px; outline: none;
   background: var(--ct-chip); color: var(--ct-ink); font: inherit;
 }
-.agent-interaction-input:focus { border-color: var(--ct-accent); }
+.agent-interaction-input:focus, .chat-gate-input:focus { border-color: var(--ct-accent); }
 .codex-input-gate { max-height: min(78dvh, 680px); overflow-y: auto; overscroll-behavior: contain; }
 .codex-input-question + .codex-input-question {
   margin-top: 12px; padding-top: 12px; border-top: .5px solid var(--ct-chip-line);
@@ -4598,7 +4600,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .cc-queue-edit-dialog textarea {
   width: 100%; min-height: 120px; max-height: min(42dvh, 360px); margin-top: 12px; padding: 9px 10px;
   overflow-y: auto; resize: none; border: 1px solid var(--ct-chip-line); border-radius: 10px; outline: none;
-  background: var(--ct-field); color: var(--ct-ink); font: 16px/21px -apple-system, system-ui, sans-serif;
+  background: var(--ct-field); color: var(--ct-ink); font: 16px/1.5 -apple-system, system-ui, sans-serif;
 }
 .cc-queue-edit-dialog textarea:focus { border-color: var(--ct-accent); }
 .cc-queue-dialog-error { margin-top: 7px !important; color: var(--danger, #d34b45) !important; text-align: left; }
@@ -4957,7 +4959,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   display: flex; flex-direction: column; gap: 10px; padding: 14px;
 }
 .conversation-goal-body textarea {
-  width: 100%; min-height: 92px; max-height: 190px; resize: vertical; padding: 9px 10px;
+  width: 100%; min-height: 92px; max-height: 190px; padding: 9px 10px;
   border: 1px solid var(--ct-chip-line); border-radius: 10px; outline: none;
   background: var(--ct-field); color: var(--ct-ink); font: inherit; font-size: 16px; line-height: 21px;
 }
@@ -5339,7 +5341,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-settings .opt { margin-top: 14px; }
 .project-settings .bind-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; border: .5px solid var(--project-line); background: var(--project-field); color: #e6e6e6; font-size: 16px; }
 .project-settings .settings-label { display: block; margin-bottom: 8px; font-size: 13px; color: var(--project-muted); }
-.project-settings textarea.bind-input { resize: vertical; line-height: 1.5; }
+.project-settings textarea.bind-input { line-height: 1.5; }
 .project-settings-path { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-settings-note { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: rgba(235,235,245,.58); overflow-wrap: anywhere; }
 .project-ui .project-settings-save { width: 100%; min-height: 44px; margin-top: 16px; border-radius: 8px; background: rgba(88,126,172,.48); color: #fff; }
@@ -5360,3 +5362,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-settings-markdown.doc-md pre { max-width: 100%; overflow-x: auto; font-size: 13px; }
 .project-settings-markdown.doc-md .md-table-scroll { max-width: 100%; overflow-x: auto; }
 .project-settings-markdown.doc-md code { overflow-wrap: anywhere; }
+
+/* Standard multiline forms share the existing field typography; dedicated composers keep their metrics. */
+textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog textarea, .chat-gate-input {
+  font-family: -apple-system, system-ui, sans-serif; font-size: 16px; line-height: 1.5; border-radius: 8px;
+}

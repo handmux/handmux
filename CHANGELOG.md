@@ -13,6 +13,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
+- 多行输入框去掉浏览器原生拖拽角，普通表单统一系统字体、行距与轻量字段样式。
+
 - 默认生成的认证 token 改为 16 位字母和数字；已有 token 保持不变。
 
 - 网页预览器主页输入网址后可点击箭头前往，加载时使用 X 表示停止。
@@ -20,7 +22,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
-- 修复手机浏览器工具栏改变页面高度后，弹起键盘时页面被过度抬高的问题。
+- 修正手机浏览器工具栏或键盘改变视口高度时的布局计算，避免页面过度上移或缩短。
 - 修复代理网页中的 WebSocket 连接被误拦截、导致 noVNC 等页面能打开却无法连接的问题。
 - 修复 Codex 恢复请求超时后继续重复提交、导致原生请求堆积的问题。
 - 修复页面初始化时，当前窗口页签在可视范围外却没有自动滚动到可见位置的问题。
