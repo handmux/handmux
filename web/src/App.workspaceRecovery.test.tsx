@@ -65,6 +65,7 @@ const api = vi.hoisted(() => ({
   restoreWindowSize: vi.fn(),
   markAgentTerminalNotificationsRead: vi.fn(),
   fetchDoc: vi.fn(),
+  fetchImageUrl: vi.fn(),
   renameSession: vi.fn(),
   renameWindow: vi.fn(),
   swapWindows: vi.fn(),
@@ -209,7 +210,14 @@ vi.mock('./hooks/useBackButton.js', async () => {
         return()=>{backButtons.entries=backButtons.entries.filter(row=>row!==entry);};
       },[active,page]);
     },
-    useHistoryLayer:()=>({push:(commit:()=>void)=>commit(),unwind:()=>{}}),unwindHistory:()=>{},
+    useHistoryLayer:(active:boolean,onBack:()=>void)=>{
+      const callback=useRef(onBack);callback.current=onBack;
+      useLayoutEffect(()=>{
+        if(!active)return;const entry={page:false,close:()=>callback.current()};backButtons.entries.push(entry);
+        return()=>{backButtons.entries=backButtons.entries.filter(row=>row!==entry);};
+      },[active]);
+      return {push:(commit:()=>void)=>commit(),unwind:()=>{}};
+    },unwindHistory:()=>{},
   };
 });
 vi.mock('./hooks/useExitConfirm.js', () => ({ useExitConfirm: () => {} }));
@@ -928,6 +936,167 @@ describe('App document-link transition', () => {
     expect(api.fetchDoc).toHaveBeenCalledWith('/work/数据现状.md');
     expect(document.querySelector('.dirpick-card')).toBeTruthy();
     expect(document.body.textContent).toContain('./数据现状.md');
+  });
+});
+
+describe('App project guideline file viewer',()=>{
+  const project:Project={id:'guideline-project',name:'Guideline project',description:'Saved description',instructions:'Saved instructions',rootPath:'/project-root',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
+  async function openSettings(){
+    projectRoleApi.getProject.mockResolvedValue(project);
+    localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:null}));
+    localStorage.setItem('handmux.project-page-ui.v1',JSON.stringify({[project.id]:{tab:'settings',scrollPositions:{tasks:0,resources:0,settings:320}}}));
+    await renderApp();
+    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'项目通用提示词'}) as HTMLTextAreaElement;
+    fireEvent.change(draft,{target:{value:'Keep this unsaved instruction'}});panel.scrollTop=280;fireEvent.scroll(panel);
+    return {panel,draft};
+  }
+  async function reopenViewer(){
+    await act(async()=>roleEntry.drawer!.onSwitchSession!());await flush();
+    fireEvent.click(screen.getByRole('button',{name:'文件'}));await flush();
+  }
+  it.each(['minimize','Back'])('opens a project-root guideline without any terminal and returns by %s with draft and scroll intact',async mode=>{
+    const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
+    expect(api.fetchDoc).not.toHaveBeenCalled();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBar.props).toBeNull();
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/AGENTS.md');expect(document.querySelector('.file-sheet.open .doc-loading')).toBeTruthy();
+    expect(document.querySelector('.project-settings-guideline-sheet')).toBeNull();
+    await act(async()=>pending.resolve({type:'markdown',name:'AGENTS.md',content:'# Project guidelines\n\nRead **carefully**.'}));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(within(viewer).getByRole('heading',{name:'Project guidelines'})).toBeTruthy();expect(viewer.querySelector('textarea')).toBeNull();expect(within(viewer).getByRole('button',{name:'放大字体'})).toBeTruthy();
+    if(mode==='minimize')fireEvent.click(within(viewer).getByRole('button',{name:'最小化'}));
+    else act(()=>backButtons.entries.at(-1)?.close()); // The shared harness invokes the active history boundary; FileManager tests use real popstate.
+    await flush();expect(document.querySelector('.file-sheet.open')).toBeNull();expect(screen.getByRole('tabpanel',{name:'项目设置'})).toBe(f.panel);expect(f.panel.scrollTop).toBe(280);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  });
+  it('opens linked project files in the same managed viewer without changing the dirty project settings',async()=>{
+    const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'[Related](docs/readme.md#details)'}).mockResolvedValueOnce({type:'markdown',name:'readme.md',content:'# Details'});
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByRole('link',{name:'Related'}));await flush();
+    expect(api.fetchDoc.mock.calls.map(([path])=>path)).toEqual(['/project-root/AGENTS.md','/project-root/docs/readme.md']);expect(within(requiredElement(document,'.file-sheet.open')).getByRole('heading',{name:'Details'})).toBeTruthy();expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+  });
+  it.each([[404,'文件不存在'],[403,'打开失败，请重试']] as const)('uses the standard file failure feedback for %s and never leaves a loading tab',async(status,message)=>{
+    const f=await openSettings();api.fetchDoc.mockRejectedValueOnce(new Error(`/api/file -> ${status}`));fireEvent.click(within(f.panel).getByRole('button',{name:'CLAUDE.md'}));await flush();await flush();
+    expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/CLAUDE.md');expect(document.querySelector('.file-sheet.open')).toBeNull();expect(document.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.file-tab-name')?.textContent).not.toBe('CLAUDE.md');expect(requiredElement(document,'.doc-toast').textContent).toBe(message);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+  });
+  it('does not reopen the viewer or navigate back when a read arrives after minimizing and switching projects',async()=>{
+    const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    const next={...project,id:'next-guidelines',name:'Next project',rootPath:'/next'};projectRoleApi.getProject.mockResolvedValue(next);localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id,next.id]));await act(async()=>roleEntry.drawer!.onSelectProject!(next));await flush();
+    await act(async()=>pending.resolve({type:'markdown',name:'AGENTS.md',content:'# Late old content'}));await flush();
+    expect(document.querySelector('.file-sheet.open')).toBeNull();expect(roleEntry.drawer!.currentProjectId).toBe(next.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  });
+  it.each([404,403])('keeps the newer project viewer and settings when an older read fails with %s',async status=>{
+    const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    const next={...project,id:'next-guidelines',name:'Next project',rootPath:'/next'};
+    projectRoleApi.getProject.mockResolvedValue(next);localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id,next.id]));
+    await act(async()=>roleEntry.drawer!.onSelectProject!(next));await flush();
+    fireEvent.click(screen.getByRole('tab',{name:'项目设置'}));await flush();
+    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'项目通用提示词'}) as HTMLTextAreaElement;
+    fireEvent.change(draft,{target:{value:'Unsaved next project instructions'}});panel.scrollTop=190;fireEvent.scroll(panel);
+    api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'CLAUDE.md',content:'# Current B guide'});
+    fireEvent.click(within(panel).getByRole('button',{name:'CLAUDE.md'}));await flush();
+    expect(within(requiredElement(document,'.file-sheet.open')).getByRole('heading',{name:'Current B guide'})).toBeTruthy();
+    await act(async()=>pending.reject(new Error(`/api/file -> ${status}`)));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');
+    expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('CLAUDE.md');
+    expect(within(viewer).getByRole('heading',{name:'Current B guide'})).toBeTruthy();
+    expect(roleEntry.drawer!.currentProjectId).toBe(next.id);expect(draft.value).toBe('Unsaved next project instructions');expect(panel.scrollTop).toBe(190);
+    expect(document.querySelector('.doc-toast')).toBeNull();expect(viewer.querySelector('.doc-loading')).toBeNull();
+    expect([...viewer.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');
+  });
+  it.each(['pending','ready'] as const)('does not close a newer %s read of the same path after the old read fails',async state=>{
+    const f=await openSettings(),old=deferred(),current=deferred();api.fetchDoc.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    const finishCurrent=async()=>{await act(async()=>current.resolve({type:'markdown',name:'AGENTS.md',content:'# New same-path guide'}));await flush();};
+    if(state==='ready')await finishCurrent();
+    await act(async()=>old.reject(new Error('/api/file -> 404')));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
+    if(state==='pending'){expect(viewer.querySelector('.doc-loading')).toBeTruthy();await finishCurrent();}
+    expect(within(viewer).getByRole('heading',{name:'New same-path guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+  });
+  it('does not overwrite a newer same-path read with an older successful response',async()=>{
+    const f=await openSettings(),old=deferred();api.fetchDoc.mockReturnValueOnce(old.promise).mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# New same-path guide'});
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    await act(async()=>old.resolve({type:'markdown',name:'AGENTS.md',content:'# Old same-path guide'}));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
+    expect(within(viewer).getByRole('heading',{name:'New same-path guide'})).toBeTruthy();expect(within(viewer).queryByRole('heading',{name:'Old same-path guide'})).toBeNull();
+  });
+  it('keeps an existing tab selected after switching away from a pending read that later fails',async()=>{
+    const f=await openSettings(),pending=deferred(),current={type:'markdown',name:'CLAUDE.md',content:'# Existing current guide'};
+    api.fetchDoc.mockResolvedValueOnce(current);fireEvent.click(within(f.panel).getByRole('button',{name:'CLAUDE.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    api.fetchDoc.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(current);
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByText('CLAUDE.md',{selector:'.file-tab-name'}));await flush();
+    await act(async()=>pending.reject(new Error('/api/file -> 404')));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('CLAUDE.md');
+    expect(within(viewer).getByRole('heading',{name:'Existing current guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+  });
+  it.each((['activate','reopen'] as const).flatMap(entry=>(['failure','success'] as const).map(late=>({entry,late}))))('keeps $entry refresh ownership when the initial read settles with $late',async({entry,late})=>{
+    const f=await openSettings(),old=deferred();api.fetchDoc.mockReturnValueOnce(old.promise);
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    if(entry==='activate'){
+      fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+      api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'CLAUDE.md',content:'# B guide'});
+      fireEvent.click(within(f.panel).getByRole('button',{name:'CLAUDE.md'}));await flush();
+    }else{fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();}
+    api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# Refreshed current guide'});
+    if(entry==='activate')fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByText('AGENTS.md',{selector:'.file-tab-name'}));
+    else await reopenViewer();
+    await flush();expect(within(requiredElement(document,'.file-sheet.open')).getByRole('heading',{name:'Refreshed current guide'})).toBeTruthy();
+    const currentProjectId=roleEntry.drawer!.currentProjectId;
+    await act(async()=>late==='failure'?old.reject(new Error('/api/file -> 404')):old.resolve({type:'markdown',name:'AGENTS.md',content:'# Obsolete initial guide'}));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
+    expect(within(viewer).getByRole('heading',{name:'Refreshed current guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(roleEntry.drawer!.currentProjectId).toBe(currentProjectId);
+    if(entry==='activate'){expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);}
+  });
+  it('cleans a loading tab when its takeover refresh fails before the initial read settles',async()=>{
+    const f=await openSettings(),old=deferred();api.fetchDoc.mockReturnValueOnce(old.promise);
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 403'));await reopenViewer();
+    try{expect(document.querySelector('.doc-loading')).toBeNull();expect([...document.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');}
+    finally{await act(async()=>old.reject(new Error('/api/file -> 404')));await flush();}
+    expect(document.querySelector('.doc-toast')).toBeNull();expect(f.draft.value).toBe('Keep this unsaved instruction');
+  });
+  it('retains ready last-good content when a refresh fails',async()=>{
+    const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# Last-good guide'});
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 403'));await reopenViewer();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
+    expect(within(viewer).getByRole('heading',{name:'Last-good guide'})).toBeTruthy();expect(viewer.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.doc-toast')).toBeNull();
+  });
+  it.each(['open','refresh'] as const)('keeps the latest image URL after stale %s bytes and a not-modified refresh',async source=>{
+    const revoke=vi.fn();vi.stubGlobal('URL',class extends URL{static revokeObjectURL=revoke;});
+    const f=await openSettings(),old=deferred();api.fetchDoc.mockResolvedValue({type:'markdown',name:'AGENTS.md',content:'[Image](guide.png)'});
+    fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
+    const select=async(name:string)=>{fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByText(name,{selector:'.file-tab-name'}));await flush();};
+    if(source==='open')api.fetchImageUrl.mockReturnValueOnce(old.promise);
+    else api.fetchImageUrl.mockResolvedValueOnce({url:'blob:initial',mtimeMs:1});
+    fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByRole('link',{name:'Image'}));await flush();
+    await select('AGENTS.md');
+    if(source==='refresh'){
+      api.fetchImageUrl.mockReturnValueOnce(old.promise);await select('guide.png');await select('AGENTS.md');
+    }
+    api.fetchImageUrl.mockResolvedValueOnce({url:'blob:current',mtimeMs:2});await select('guide.png');
+    await act(async()=>old.resolve({url:'blob:stale',mtimeMs:0}));await flush();
+    const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('guide.png');
+    expect(viewer.querySelector('img')?.getAttribute('src')).toBe('blob:current');expect(revoke).toHaveBeenCalledWith('blob:stale');expect(revoke).not.toHaveBeenCalledWith('blob:current');
+    if(source==='refresh')expect(revoke).toHaveBeenCalledWith('blob:initial');
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
+    api.fetchImageUrl.mockResolvedValueOnce({notModified:true});await reopenViewer();
+    expect(api.fetchImageUrl).toHaveBeenLastCalledWith('/project-root/guide.png',2);expect(viewer.querySelector('img')?.getAttribute('src')).toBe('blob:current');expect(revoke).not.toHaveBeenCalledWith('blob:current');
+    fireEvent.click(requiredElement(viewer,'.file-tab.active .file-tab-x'));await flush();expect(revoke.mock.calls.filter(([url])=>url==='blob:current')).toHaveLength(1);
   });
 });
 

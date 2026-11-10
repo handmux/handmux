@@ -36,7 +36,7 @@ export interface FileManagerProps {
   onActivate: (key: string) => void;
   onCloseTab: (key: string) => void;
   onMinimize: () => void;
-  onOpenDoc: (path: string) => void | Promise<void>;
+  onOpenDoc: (path: string, anchor?: string) => void | Promise<void>;
   /** Re-read the active doc from disk (App's conditional GET) — the file may have been rewritten. */
   onReloadDoc?: (key: string) => void | Promise<void>;
   onSavedDoc?: (key: string, document: EditableDoc) => void;
@@ -343,6 +343,7 @@ export default function FileManager({
           : <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
           <DocView type={cur.type} name={cur.name} path={cur.path ?? null}
             size={cur.size ?? null} mtimeMs={cur.mtime ?? null} birthtimeMs={cur.birthtimeMs ?? null}
+            onOpenDoc={onOpenDoc}
             anchorRequest={cur.anchorRequest ?? null}
             loading={cur.loading ?? false}
             toolbarActions={editActions}

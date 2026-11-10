@@ -262,6 +262,13 @@ describe('FileManager', () => {
     await render({ ...base });
     expect(q('.doc-md')?.querySelector('h1')?.textContent).toBe('a');
   });
+  it('forwards document file links to the existing opener with an absolute target and anchor',async()=>{
+    const onOpenDoc=vi.fn();await render({...base,onOpenDoc,tabs:[HOME_TAB,{...docTab,content:'[Read](docs/next.md#intro)'}]});
+    let prevented;document.addEventListener('click',event=>{prevented=event.defaultPrevented;event.preventDefault();},{once:true});
+    await act(()=>q('.doc-md a').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));
+    expect(onOpenDoc).toHaveBeenCalledWith('/home/u/docs/next.md','intro');expect(prevented).toBe(true);
+  });
+
   it('home tab opens on the 目录 segment (session dir) by default', async () => {
     await render({ ...base, active: 'home' });
     await settle();

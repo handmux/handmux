@@ -491,6 +491,49 @@ describe('DocView P1 document features', () => {
     expect(opened).toEqual(['https://example.com/x']);
   });
 
+  it.each([
+    ['notes/start.md#intro','/repo/AGENTS.md','/repo/notes/start.md','intro'],
+    ['/other/README.md#intro','/repo/AGENTS.md','/other/README.md','intro'],
+    ['../a%23b%3Fc.md?view=1#part%20two','/repo/docs/AGENTS.md','/repo/a#b?c.md','part%20two'],
+    ['./100%.md#100%','/repo/AGENTS.md','/repo/100%.md','100%'],
+    ['/absolute.md',null,'/absolute.md',undefined],
+  ])('opens file href %s through the managed file callback',async(href,path,target,anchor)=>{
+    const onOpenDoc=vi.fn();await render({type:'markdown',name:'AGENTS.md',path,content:`[Read](${href})`,onOpenDoc});
+    const link=container.querySelector('.doc-md a');let prevented;
+    // Observe the component's preventDefault, then suppress jsdom's unsupported native navigation
+    // even on RED. The safeguard is not the assertion and cannot make the callback pass.
+    document.addEventListener('click',event=>{prevented=event.defaultPrevented;event.preventDefault();},{once:true});
+    await act(()=>link.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));
+    expect(onOpenDoc).toHaveBeenCalledWith(target,anchor);expect(prevented).toBe(true);
+  });
+
+  it.each([
+    {path:'/repo/AGENTS.md'},
+    {onOpenDoc:vi.fn()},
+  ])('keeps unavailable file and unsupported scheme links as readable plain labels',async props=>{
+    await render({type:'markdown',name:'AGENTS.md',content:'[Other file](notes.md) [Email](mailto:team@example.com) [Website](https://example.com)',...props});
+    const md=container.querySelector('.doc-md');expect(md.textContent).toContain('Other file');expect(md.textContent).toContain('Email');expect(md.textContent).toContain('Website');expect(md.querySelector('a')).toBeNull();
+  });
+
+  it('shows sanitized href-less anchors as ordinary text without dead link styling',async()=>{
+    await render({type:'markdown',name:'a.md',path:'/repo/a.md',content:'[Unsafe](javascript:alert(1))',onOpenDoc:vi.fn(),onOpenUrl:vi.fn()});
+    expect(container.querySelector('.doc-md').textContent).toContain('Unsafe');expect(container.querySelector('.doc-md a')).toBeNull();
+  });
+
+  it('keeps the reading DOM and position when managed opener callbacks change identity',async()=>{
+    const props={type:'markdown',name:'a.md',path:'/repo/a.md',content:'# Heading\n\n[Read](next.md)'};
+    await render({...props,onOpenDoc:vi.fn(),onOpenUrl:vi.fn()});const heading=container.querySelector('.doc-md h1'),wrap=container.querySelector('.doc-md-wrap');wrap.scrollTop=140;
+    const onOpenDoc=vi.fn();await render({...props,onOpenDoc,onOpenUrl:vi.fn()});expect(container.querySelector('.doc-md h1')).toBe(heading);expect(wrap.scrollTop).toBe(140);
+    await act(()=>container.querySelector('.doc-md a').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));expect(onOpenDoc).toHaveBeenCalledWith('/repo/next.md',undefined);
+  });
+
+  it('opens protocol-relative web links as complete URLs in the existing browser callback',async()=>{
+    const onOpenUrl=vi.fn();await render({type:'markdown',name:'a.md',path:'/a.md',content:'[Web](//example.com/notes)',onOpenUrl});
+    let prevented;document.addEventListener('click',event=>{prevented=event.defaultPrevented;event.preventDefault();},{once:true});
+    await act(()=>container.querySelector('.doc-md a').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:12,clientY:34})));
+    expect(onOpenUrl).toHaveBeenCalledWith(`${window.location.protocol}//example.com/notes`,{x:12,y:34});expect(prevented).toBe(true);
+  });
+
   it('restores the remembered reading position for a document', async () => {
     localStorage.setItem('tw_doc_scroll', JSON.stringify({ '/a.md': 0.5 }));
     // jsdom has no layout, so give the container a scrollable size BEFORE the restore effect runs.

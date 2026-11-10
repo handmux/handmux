@@ -1,71 +1,17 @@
-import {useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type RefObject} from 'react';
-import {OverlayPortal} from '../overlays/OverlayHost.js';
-import {useBackButton} from '../hooks/useBackButton.js';
-import {useModalFocusTrap} from '../hooks/useModalFocusTrap.js';
-import {ChevronRightIcon,FileTextIcon,XIcon} from '../components/icons.jsx';
-import {fetchDoc} from '../api.js';
+import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
+import {ChevronRightIcon,FileTextIcon} from '../components/icons.jsx';
+import {joinPath} from '../docPath.js';
 import {ApiError} from '../apiErrors.js';
-import {renderMarkdown} from '../markdown.js';
 import {t} from '../i18n';
 import {getProject,updateProject} from './api.js';
 import type {Project} from './contracts.js';
 
-interface Props {project:Project;active:boolean;onSaved:(project:Project)=>void;onNotice:(text:string)=>void;onContentReady?:()=>void}
+interface Props {project:Project;active:boolean;onSaved:(project:Project)=>void;onNotice:(text:string)=>void;onOpenDoc:(path:string)=>void|Promise<void>;onContentReady?:()=>void}
 const draftOf=(project:Project)=>({name:project.name,description:project.description,instructions:project.instructions});
 const errorText=(error:unknown)=>error instanceof ApiError?error.serverError||error.message:error instanceof Error?error.message:String(error);
-type GuidelineName='AGENTS.md'|'CLAUDE.md';
-type GuidelineState={status:'loading'|'missing'}|{status:'ready';content:string}|{status:'error';error:string};
-function GuidelineSheet({rootPath,name,onClose,returnFocusRef}:{rootPath:string;name:GuidelineName;onClose:()=>void;returnFocusRef:RefObject<HTMLButtonElement>}){
- const [state,setState]=useState<GuidelineState>({status:'loading'}),[retry,setRetry]=useState(0);
- const dialogRef=useRef<HTMLDivElement>(null),closeRef=useRef<HTMLButtonElement>(null);
- useBackButton(true,onClose);
- useModalFocusTrap({active:true,dialogRef,initialFocusRef:closeRef,returnFocusRef,onClose});
- const content=state.status==='ready'?state.content:'';
- const html=useMemo(()=>{
-  if(!content)return '';
-  const body=document.createElement('div');body.innerHTML=renderMarkdown(content);
-  // Guidelines are read-only prose. Keep labels without navigation or link styling.
-  for(const link of body.querySelectorAll('a'))link.replaceWith(document.createTextNode(link.textContent??''));
-  return body.innerHTML;
- },[content]);
- useEffect(()=>{
-  let alive=true;setState({status:'loading'});
-  void fetchDoc(`${rootPath.replace(/\/+$/,'')}/${name}`).then(result=>{
-   if(!alive)return;
-   if('notModified' in result || typeof result.content!=='string')throw new Error(t('project.settings.fileInvalid'));
-   setState({status:'ready',content:result.content});
-  }).catch(error=>{
-   if(!alive)return;
-   if(error instanceof ApiError && error.status===404)setState({status:'missing'});
-   else setState({status:'error',error:errorText(error)});
-  });
-  return()=>{alive=false;};
- },[rootPath,name,retry]);
- return <OverlayPortal className="project-ui">
-  <div className="settings-backdrop bind-session-backdrop project-settings-guideline-backdrop" onClick={onClose}/>
-  <div ref={dialogRef} className="settings-card bind-session-sheet project-management-dialog project-settings-guideline-sheet" role="dialog" aria-label={name} aria-modal="true" aria-busy={state.status==='loading'||undefined}>
-   <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
-   <div className="settings-head">
-    <span className="bind-sheet-back is-hidden" aria-hidden="true"/>
-    <span className="settings-title">{name}</span>
-    <button ref={closeRef} type="button" className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon/></button>
-   </div>
-   <div className="bind-sheet-body project-settings-guideline-body">
-    {state.status==='loading'&&<p className="project-settings-note" role="status">{t('common.loading')}</p>}
-    {state.status==='missing'&&<p className="project-settings-note">{t('project.settings.fileMissing')}</p>}
-    {state.status==='error'&&<div className="workspace-load-error" role="alert"><span>{state.error}</span><button type="button" onClick={()=>setRetry(value=>value+1)}>{t('common.retry')}</button></div>}
-    {state.status==='ready'&&(state.content.trim()?<div className="doc-md project-settings-markdown" dangerouslySetInnerHTML={{__html:html}}/>:<p className="project-settings-note">{t('project.settings.fileEmpty')}</p>)}
-   </div>
-  </div>
- </OverlayPortal>;
-}
-
-function SettingsForm({project,active,onSaved,onNotice,onContentReady}:Props){
+function SettingsForm({project,active,onSaved,onNotice,onOpenDoc,onContentReady}:Props){
  const id=useId();
- const [guideline,setGuideline]=useState<GuidelineName|null>(null);
- const guidelineReturnFocus=useRef<HTMLButtonElement|null>(null);
  useLayoutEffect(()=>{if(active)onContentReady?.();},[active,onContentReady]);
- useEffect(()=>{if(!active)setGuideline(null);},[active]);
  const [baseline,setBaseline]=useState(project),[draft,setDraft]=useState(()=>draftOf(project));
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[conflict,setConflict]=useState(false);
  const alive=useRef(true),busyRef=useRef(false);
@@ -111,14 +57,12 @@ function SettingsForm({project,active,onSaved,onNotice,onContentReady}:Props){
   <section className="project-settings-section" aria-labelledby={`${id}-guidelines`}>
    <h2 id={`${id}-guidelines`}>{t('project.settings.guidelines')}</h2>
    <div className="project-settings-guideline-list">
-    {(['AGENTS.md','CLAUDE.md'] as const).map(name=><button key={name} type="button" className="project-settings-guideline-row" disabled={!active} aria-haspopup="dialog" onClick={event=>{
-     guidelineReturnFocus.current=event.currentTarget;
+    {(['AGENTS.md','CLAUDE.md'] as const).map(name=><button key={name} type="button" className="project-settings-guideline-row" disabled={!active} onClick={()=>{
      if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
-     setGuideline(name);
+     void onOpenDoc(joinPath(project.rootPath,name));
     }}><FileTextIcon/><span>{name}</span><ChevronRightIcon/></button>)}
    </div>
   </section>
-  {active&&guideline&&<GuidelineSheet key={`${project.rootPath}/${guideline}`} rootPath={project.rootPath} name={guideline} onClose={()=>setGuideline(null)} returnFocusRef={guidelineReturnFocus}/>}
  </div>;
 }
 export default function ProjectSettings(props:Props){return <SettingsForm key={props.project.id} {...props}/>;}

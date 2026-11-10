@@ -11,6 +11,7 @@ import { useDocScrollMemory } from '../hooks/useDocScrollMemory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { copyText } from '../clipboard.js';
 import { renderMarkdown } from '../markdown.js';
+import {isAbsolute,joinPath} from '../docPath.js';
 import { clearFind, focusMatch, runFind } from '../docFind.js';
 import { installHeadingFolding } from '../docFolding.js';
 import { useDocMermaid, warmMermaid } from '../docMermaid.js';
@@ -41,6 +42,8 @@ export interface DocViewProps {
   loading?: boolean;
   /** Open a tapped http(s) link in the app's built-in browser instead of leaving the page. */
   onOpenUrl?: (url: string, point: { x: number; y: number }) => void;
+  /** Open a local file link through the same managed viewer, without replacing the app. */
+  onOpenDoc?: (path: string, anchor?: string) => void | Promise<void>;
   /** A `file.md#heading` open request (terminal/chat link): jump to that heading once rendered. */
   anchorRequest?: { anchor: string; at: number } | null;
   toolbarActions?: ReactNode;
@@ -108,6 +111,29 @@ const dirnameOf = (path: string): string => {
   return i <= 0 ? '/' : path.slice(0, i);
 };
 
+// URL syntax is split before decoding so encoded #/? remain part of the filename.
+const fileLinkTarget = (href: string, source: string | null): {path:string;anchor?:string} | null => {
+  if (!href || href.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return null;
+  const hash = href.indexOf('#');
+  const pathname = (hash < 0 ? href : href.slice(0,hash)).split('?')[0] ?? '';
+  if (!pathname) return null;
+  const decoded = safeDecode(pathname);
+  if (!isAbsolute(decoded) && (!source || !isAbsolute(source))) return null;
+  // The existing target DocView decodes anchorRequest after the file opens.
+  const anchor = hash < 0 ? '' : href.slice(hash+1);
+  return {path:joinPath(source ? dirnameOf(source) : '/',decoded),...(anchor ? {anchor} : {})};
+};
+const webLinkTarget = (href: string): string | null => {
+  if (/^https?:\/\//i.test(href)) return href;
+  if (href.startsWith('//')) {
+    try {
+      const url=new URL(href,window.location.href);
+      return /^https?:$/.test(url.protocol) ? url.href : null;
+    } catch {return null;}
+  }
+  return null;
+};
+
 // File-info popover formatting. Times use the active UI locale (the app is bilingual/multi-locale),
 // and sizes come from the shared formatter so the popover and the file listing never disagree.
 const formatStamp = (ms: number | null | undefined): string => {
@@ -145,7 +171,7 @@ const slugifyHeading = (text: string): string => (
 // keeps the spoken sentence in view until the reader scrolls away, then a pill offers to come back.
 export default function DocView({
   type, name, path = null, content = '', size = null, mtimeMs = null, birthtimeMs = null,
-  onReload, onOpenUrl, anchorRequest = null, loading = false, toolbarActions, onEdit, htmlViewport,
+  onReload, onOpenUrl, onOpenDoc, anchorRequest = null, loading = false, toolbarActions, onEdit, htmlViewport,
 }: DocViewProps) {
   const [fontIdx, setFontIdx] = useState<number>(readFontIndex);
   const [followPaused, setFollowPaused] = useState(false);
@@ -192,12 +218,21 @@ export default function DocView({
   };
   useScreenWakeLock(speech.playing && !speech.paused); // screen sleep kills TTS — hold it awake while reading
 
-  const html = useMemo(
-    () => (type === 'markdown'
-      ? renderMarkdown(content || '', { baseDir: path ? dirnameOf(path) : null })
-      : ''),
-    [type, content, path],
-  );
+  const canOpenDoc = !!onOpenDoc, canOpenUrl = !!onOpenUrl;
+  const html = useMemo(() => {
+    if (type !== 'markdown') return '';
+    const body=document.createElement('div');
+    body.innerHTML=renderMarkdown(content || '',{baseDir:path ? dirnameOf(path) : null});
+    for (const link of body.querySelectorAll('a')) {
+      const href=link.getAttribute('href') || '';
+      const available = (href.startsWith('#') && href.length > 1)
+        || (canOpenUrl && !!webLinkTarget(href)) || (canOpenDoc && !!fileLinkTarget(href,path));
+      if (available) continue;
+      // Unsupported targets stay readable, without a dead link or native navigation that loses drafts.
+      link.replaceWith(...Array.from(link.childNodes));
+    }
+    return body.innerHTML;
+  },[type,content,path,canOpenDoc,canOpenUrl]);
   // Authenticated inline images: placeholders → blob URLs; tap → fullscreen viewer.
   const [imageView, closeImageView] = useMarkdownImages(mdRef, html, type === 'markdown');
   // One-tap copy on every code block (markdown and plain-text docs alike).
@@ -350,7 +385,7 @@ export default function DocView({
 
   // Clicks inside the document, in priority order:
   //   1. a tapped link — `#anchor` jumps within the doc, http(s) opens in the built-in browser (leaving
-  //      the page would throw away the reader's place), anything else is left to the browser;
+  //      the page would throw away the reader's place), local files use the managed file opener;
   //   2. while read-aloud is running, a tapped sentence restarts the read from there. Tapping an idle
   //      document must stay a normal reading gesture (selection, scrolling), never a surprise start.
   const onMarkdownClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
@@ -359,18 +394,16 @@ export default function DocView({
     const anchor = target?.closest<HTMLAnchorElement>('a[href]');
     if (anchor) {
       const href = anchor.getAttribute('href') || '';
+      event.preventDefault();
       if (href.startsWith('#')) {
-        event.preventDefault();
         const id = safeDecode(href.slice(1));
         if (id) scrollToElement(findDocTarget(mdRef.current ?? textRef.current, id), TOC_TOP_OFFSET);
         return;
       }
-      if (/^https?:\/\//i.test(href)) {
-        if (!onOpenUrl) return; // no in-app browser available → let the platform handle it
-        event.preventDefault();
-        onOpenUrl(href, { x: event.clientX, y: event.clientY });
-        return;
-      }
+      const url=webLinkTarget(href);
+      if (url) {onOpenUrl?.(url,{x:event.clientX,y:event.clientY});return;}
+      const file=fileLinkTarget(href,path);
+      if (file) void onOpenDoc?.(file.path,file.anchor);
       return;
     }
 
