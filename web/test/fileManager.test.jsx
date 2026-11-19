@@ -14,6 +14,7 @@ vi.mock('../src/api.js', () => ({
   }),
   // No pane passed in these tests → cwd null, so the open-seed leaves the browser at $HOME.
   fetchPaneCwd: vi.fn(async () => ({ cwd: null })),
+  fetchEditableDoc: vi.fn(), saveEditableDoc: vi.fn(),
 }));
 vi.mock('../src/storage.js', () => ({
   getRecentDocs: vi.fn(() => []), removeRecentDoc: vi.fn(),
@@ -26,7 +27,8 @@ vi.mock('../src/storage.js', () => ({
 }));
 
 import FileManager from '../src/components/FileManager.jsx';
-import { fetchPaneCwd, fetchDir } from '../src/api.js';
+import { fetchPaneCwd, fetchDir, fetchEditableDoc, saveEditableDoc } from '../src/api.js';
+import { t } from '../src/i18n';
 import { setBrowseDir } from '../src/storage.js';
 import { HOME_TAB } from '../src/hooks/useDocTabs.js';
 
@@ -50,6 +52,77 @@ const base = {
 };
 
 describe('FileManager', () => {
+  it('edits rendered text in place, retains a draft across tabs and saves once explicitly', async () => {
+    const snapshot = { type: 'markdown', name: 'a.md', revision: 'before', content: '# a' };
+    fetchEditableDoc.mockResolvedValue(snapshot);
+    saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: '# updated' });
+    const onSavedDoc = vi.fn();
+    await render({ ...base, onSavedDoc });
+    const button = (key) => qa('button').find((element) => element.textContent === t(key));
+    await click(button('doc.edit'));
+    expect(button('common.save').disabled).toBe(true);
+    await click(q('h1 [data-doc-edit-target]'));
+    const target = q('h1 [contenteditable]');
+    expect(target.textContent).toBe('a');
+    await act(async () => {
+      target.textContent = 'updated';
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(saveEditableDoc).not.toHaveBeenCalled();
+    await render({ ...base, active: 'home', onSavedDoc });
+    await render({ ...base, onSavedDoc });
+    expect(q('h1 [data-doc-edit-target]').textContent).toBe('updated');
+    saveEditableDoc.mockRejectedValueOnce({ status: 409 });
+    await click(button('common.save'));
+    expect(q('h1 [data-doc-edit-target]').textContent).toBe('updated');
+    expect(q('[role="alert"]').textContent).toBe(t('doc.editConflict'));
+    await click(button('common.save'));
+    expect(saveEditableDoc).toHaveBeenLastCalledWith(docTab.path, 'before', '# updated');
+    expect(onSavedDoc).toHaveBeenCalledWith(docTab.key, expect.objectContaining({ content: '# updated' }));
+  });
+
+  it('accepts HTML text changes only from its isolated editor and writes back one text range', async () => {
+    await import('../src/htmlDocEdit.js');
+    const raw = '<!doctype html><p>Same</p><button class="pill">Same</button>';
+    const htmlTab = { key: '/home/u/a.html', path: '/home/u/a.html', type: 'html', name: 'a.html', content: raw };
+    const snapshot = { type: 'html', name: 'a.html', revision: 'before', content: raw };
+    const saved = raw.replace('>Same</button>', '>New &amp; different</button>');
+    fetchEditableDoc.mockResolvedValue(snapshot);
+    saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: saved });
+    const onSavedDoc = vi.fn();
+    await render({ ...base, tabs: [HOME_TAB, htmlTab], active: htmlTab.key, onSavedDoc });
+    const button = (key) => qa('button').find((element) => element.textContent === t(key));
+    await click(button('doc.edit'));
+    await settle();
+    expect(q(`iframe[title="${t('doc.editHtmlTitle')}"]`)).not.toBeNull();
+    const frame = q('iframe');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    const document = new DOMParser().parseFromString(frame.getAttribute('srcdoc'), 'text/html');
+    const channel = JSON.parse(document.querySelector('script[data-channel]').getAttribute('data-channel'));
+    const id = document.querySelectorAll('[data-html-doc-edit]')[1].getAttribute('data-html-doc-edit');
+    const send = (source, origin, text) => act(async () => window.dispatchEvent(new MessageEvent('message', {
+      source, origin, data: { channel, id, text },
+    })));
+    await send(window, 'null', 'Ignore');
+    await send(frame.contentWindow, 'https://example.test', 'Ignore');
+    expect(button('common.save').disabled).toBe(true);
+    await render({ ...base, tabs: [HOME_TAB, htmlTab], active: HOME_TAB.key, onSavedDoc });
+    expect(frame.closest('.doc-text-edit-frame').hidden).toBe(true);
+    await send(frame.contentWindow, 'null', 'New');
+    await render({ ...base, tabs: [HOME_TAB, htmlTab], active: htmlTab.key, onSavedDoc });
+    expect(q('iframe')).toBe(frame);
+    expect(button('common.save').disabled).toBe(false);
+    vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(({ request, requestId, freeze }) => {
+      if (request !== 'snapshot') return;
+      expect(freeze).toBe(true);
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow, origin: 'null', data: { channel, requestId, changes: { [id]: 'New & different' } },
+      }));
+    });
+    await click(button('common.save'));
+    expect(saveEditableDoc).toHaveBeenCalledWith(htmlTab.path, 'before', saved);
+    expect(onSavedDoc).toHaveBeenCalledWith(htmlTab.key, expect.objectContaining({ content: saved }));
+  });
   it('gets the .open class when open and renders a tab per entry', async () => {
     await render({ ...base });
     expect(q('.file-sheet').classList.contains('open')).toBe(true);

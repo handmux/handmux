@@ -2,12 +2,15 @@
 // layer realpaths + enforces the under-$HOME containment; these routes only map {error,status} to HTTP
 // and own the multipart upload plumbing. Mounted under /api by createApiRouter.
 import express from 'express';
+import { AsyncResource } from 'node:async_hooks';
 import busboy from 'busboy';
 import { promises as fsp, createWriteStream } from 'node:fs';
 import { join as joinPath } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { safeUploadName } from '../docPath.js';
 import { isAllowedUploadExt } from '../uploadTypes.js';
+import { PublicApiError } from '../apiErrors.js';
+import { MAX_EDIT_BYTES } from '../fileEdit.js';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { WriteStream } from 'node:fs';
 import type { createDocs } from '../docs.js';
@@ -28,6 +31,29 @@ function errorCode(error: unknown): string | undefined {
   return typeof error.code === 'string' ? error.code : undefined;
 }
 
+const editJson = express.json({ limit: MAX_EDIT_BYTES * 6 + 64 * 1024, inflate: false });
+
+export function mountFileEditSave(router: Router, docs: DocsService) {
+  router.put('/file', (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (!req.is('application/json')) return next(new PublicApiError(415, 'invalid_content_type', 'expected application/json'));
+    return editJson(req, res, AsyncResource.bind((error: unknown) => {
+      const status = isRecord(error) ? error.status : undefined;
+      if (status === 413) return next(new PublicApiError(413, 'request_too_large', 'file edit request is too large'));
+      if (status === 415) return next(new PublicApiError(415, 'invalid_encoding', 'unsupported JSON encoding'));
+      return next(error);
+    }));
+  }, async (req, res, next) => {
+    const body: unknown = req.body;
+    if (!isRecord(body) || typeof body.path !== 'string' || !body.path || typeof body.revision !== 'string'
+      || !body.revision || typeof body.content !== 'string') {
+      return next(new PublicApiError(400, 'invalid_request', 'expected path, revision and content'));
+    }
+    try { return res.json(await docs.saveEditableDoc(body.path, body.revision, body.content)); }
+    catch (error) { return next(error); }
+  });
+}
+
 export function fileRoutes({ docs, uploadExts, maxUploadBytes }: FileRouteOptions): Router {
   const r = express.Router();
 
@@ -36,11 +62,17 @@ export function fileRoutes({ docs, uploadExts, maxUploadBytes }: FileRouteOption
   // the route only maps its {error,status} to an HTTP status.
   r.get('/file', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const path = typeof req.query.path === 'string' ? req.query.path : '';
+      if (req.query.edit === '1') {
+        res.set('Cache-Control', 'no-store');
+        if (!path) throw new PublicApiError(400, 'invalid_path', 'expected a file path');
+        return res.json(await docs.readEditableDoc(path));
+      }
       // Conditional read: `?mtime=<ms>` (the client's last-known mtime) lets the server answer
       // `{ notModified: true }` without re-reading/re-sending an unchanged doc.
       const m = Number(req.query.mtime);
       const knownMtime = Number.isFinite(m) ? m : null;
-      const out = await docs.readDoc(typeof req.query.path === 'string' ? req.query.path : '', knownMtime);
+      const out = await docs.readDoc(path, knownMtime);
       if ('error' in out) return res.status(out.status).json({ error: out.error });
       if (out.notModified) return res.json({ name: out.name, type: out.type, mtimeMs: out.mtimeMs, notModified: true });
       return res.json({

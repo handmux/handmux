@@ -470,6 +470,34 @@ export const fetchDoc = async (path: string, sinceMtime: number | null = null): 
         ? { birthtimeMs: value.birthtimeMs } : {}),
   };
 };
+export interface EditableDoc {
+  type: 'markdown' | 'html';
+  name: string;
+  content: string;
+  revision: string;
+  mtimeMs?: number;
+  size?: number;
+  birthtimeMs?: number | null;
+}
+function parseEditableDoc(raw: unknown): EditableDoc {
+  const value = recordOf(raw);
+  if (!value || (value.type !== 'markdown' && value.type !== 'html') || typeof value.name !== 'string'
+    || typeof value.content !== 'string' || typeof value.revision !== 'string' || !value.revision) {
+    throw new Error('editable file response is invalid');
+  }
+  return {
+    type: value.type, name: value.name, content: value.content, revision: value.revision,
+    ...(typeof value.mtimeMs === 'number' ? { mtimeMs: value.mtimeMs } : {}),
+    ...(typeof value.size === 'number' ? { size: value.size } : {}),
+    ...(typeof value.birthtimeMs === 'number' || value.birthtimeMs === null ? { birthtimeMs: value.birthtimeMs } : {}),
+  };
+}
+export const fetchEditableDoc = async (path: string): Promise<EditableDoc> => parseEditableDoc(await req(
+  `/api/file?path=${encodeURIComponent(path)}&edit=1`, { timeoutMs: 8_000 },
+));
+export const saveEditableDoc = async (path: string, revision: string, content: string): Promise<EditableDoc> => (
+  parseEditableDoc(await req('/api/file', { method: 'PUT', body: JSON.stringify({ path, revision, content }) }))
+);
 export const fetchDir = (path?: string): Promise<unknown> =>
   req(`/api/dir${path ? `?path=${encodeURIComponent(path)}` : ''}`, { timeoutMs: 8_000 });
 // A pane's current working directory (absolute) — used to land the file browser on the session's dir.

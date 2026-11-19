@@ -3019,6 +3019,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
    on a phone (the wrap keeps overflow-x:hidden of doc-md-wrap from clipping). */
 .doc-text { margin: 0; padding: 16px; color: #e6edf3; line-height: 1.5; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .doc-iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+.doc-text-edit-bar { background: #0b0f14; border-bottom: 1px solid #1d2630; padding: 0 12px; }
+.doc-text-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.doc-text-edit-actions button { min-height: 44px; padding: 0 8px; border: 0; background: transparent; color: #ccd4dd; font: inherit; }
+.doc-text-edit-actions .doc-text-edit-primary { color: var(--blue); font-weight: 600; }
+.doc-text-edit-actions button:disabled { opacity: .42; }
+.doc-text-edit-hint { margin-right: auto; color: #9fb0c0; font-size: 13px; }
+.doc-text-edit-error { padding: 3px 0 8px; color: #f0b0a8; font-size: 13px; }
+.doc-text-edit-frame { flex: 1; min-width: 0; }
+.doc-text-edit-markdown [data-doc-edit-target] { background: #68a9ff20; border-radius: 3px; cursor: text; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.doc-text-edit-markdown [data-doc-edit-target]:focus { outline: 1px solid var(--blue); }
 /* Crash containment (ErrorBoundary). Never a blank page with no way out: the message is shown
    (selectable, so it can be reported) and there is always an action to leave. */
 .crash-card { display: flex; flex-direction: column; gap: 10px; padding: 18px 16px;

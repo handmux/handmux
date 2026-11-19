@@ -16,7 +16,7 @@ import { claudeStatePath } from './cli/state.js';
 import { sessionRoutes } from './routes/sessions.js';
 import { terminalRoutes } from './routes/terminal.js';
 import { gitRoutes } from './routes/git.js';
-import { fileRoutes } from './routes/files.js';
+import { fileRoutes, mountFileEditSave } from './routes/files.js';
 import { pushRoutes } from './routes/push.js';
 import { systemRoutes } from './routes/system.js';
 import { previewRoutes } from './routes/previews.js';
@@ -116,6 +116,7 @@ export function createApiRouter({
     });
   }
   r.use(authentication ?? expressAuth(token));
+  mountFileEditSave(r, docs);
   r.use(express.json());
   const eventOptions: Parameters<typeof createClaudeEvents>[0] & {
     commands: typeof defaultCommands;

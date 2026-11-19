@@ -16,6 +16,7 @@ import {
   applyWorkspaceRestoreMapping, removeRestoredSessionBindings, getRootView, setRootView,
 } from './storage.js';
 import type { ChatTone, ConversationFontSize, RootView } from './storage.js';
+import type { EditableDoc } from './api.js';
 import { LATEST_RELEASE } from './changelog.js';
 import {
   getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, getWindowLayout,
@@ -394,6 +395,7 @@ export default function App() {
   const pendingDocLinkRef = useRef<{ path: string; anchor?: string } | null>(null);
   const [localUrlPrompt, setLocalUrlPrompt] = useState<LocalUrlPrompt | null>(null); // { raw, x, y } for a tapped web URL
   const docTabs = useDocTabs(); // file-viewer tab state, kept across sheet open/close
+  const docSavedVersions = useRef(new Map<string, string>());
   const browser = useBrowser({ enabled: !needToken, browserProxy: !!serverConfig?.browserProxy });
   const [bound, setBound] = useState(getBoundSessions); // session names pinned on this device
   const [drawerWindowOrderVersion, setDrawerWindowOrderVersion] = useState(0);
@@ -2746,10 +2748,12 @@ export default function App() {
     // closing only the tab left them on a file listing they never asked for, with the recovery prompt
     // (base-dir picker / error toast) stacked on top of it.
     const sheetWasOpen = fileManagerOpen;
+    const alreadyLoaded = docTabs.tabs.some((tab) => tab.key === abs && !tab.loading && typeof tab.content === 'string');
+    const savedVersion = docSavedVersions.current.get(abs);
     docTabs.openDoc(abs, {
       type: image ? 'image' : guessDocType(abs),
       name,
-      loading: true,
+      loading: !alreadyLoaded,
       anchorRequest,
     });
     setFileManagerOpen(true);
@@ -2762,6 +2766,7 @@ export default function App() {
         return;
       }
       const res = await fetchDoc(abs); // throws on non-2xx (404/400/…)
+      if (docSavedVersions.current.get(abs) !== savedVersion) return;
       if ('notModified' in res) { docTabs.refreshDoc(abs, { loading: false }); return; }
       docTabs.refreshDoc(abs, {
         type: res.type,
@@ -2774,6 +2779,7 @@ export default function App() {
       });
       pushRecentDoc({ path: abs, name: res.name, type: res.type, ts: Date.now() });
     } catch (error) {
+      if (alreadyLoaded) throw error;
       docTabs.closeTab(abs); // never leave a dead loading tab behind
       if (!sheetWasOpen) setFileManagerOpen(false); // and never leave the sheet open on a doc that failed
       throw error;
@@ -2802,6 +2808,7 @@ export default function App() {
   const refreshDocTab = async (key: string, force = false): Promise<void> => {
     const tab = docTabs.tabs.find((t) => t.key === key);
     if (!tab || tab.type === 'home') return;
+    const savedVersion = docSavedVersions.current.get(key);
     try {
       if (tab.type === 'image') {
         const res = await fetchImageUrl(key, force ? null : tab.mtime ?? null);
@@ -2814,6 +2821,7 @@ export default function App() {
         return;
       }
       const res = await fetchDoc(key, force ? null : tab.mtime ?? null);
+      if (docSavedVersions.current.get(key) !== savedVersion) return;
       if ('notModified' in res) { // unchanged on disk → leave the content (and its scroll/TTS) alone
         if (tab.loading) docTabs.refreshDoc(key, { loading: false });
         return;
@@ -2830,6 +2838,16 @@ export default function App() {
     } catch {
       /* keep the last-good content (and, for a still-loading tab, the caller's error path closes it) */
     }
+  };
+
+  const applySavedDoc = (key: string, document: EditableDoc) => {
+    docSavedVersions.current.set(key, document.revision);
+    docTabs.refreshDoc(key, {
+      type: document.type, name: document.name, content: document.content, loading: false,
+      ...(document.mtimeMs !== undefined ? { mtime: document.mtimeMs } : {}),
+      ...(document.size !== undefined ? { size: document.size } : {}),
+      ...(document.birthtimeMs !== undefined ? { birthtimeMs: document.birthtimeMs } : {}),
+    });
   };
 
   // Switching to a doc tab is instant (activate), then its content refreshes in the background.
@@ -3621,6 +3639,7 @@ export default function App() {
         onMinimize={() => setFileManagerOpen(false)}
         onOpenDoc={onOpenDoc}
         onReloadDoc={(key) => refreshDocTab(key, true)}
+        onSavedDoc={applySavedDoc}
         onOpenUrl={(url, point) => setLocalUrlPrompt({ raw: url, x: point.x, y: point.y })}
         pendingShare={pendingShare}
         onPendingConsumed={() => setPendingShare(null)}

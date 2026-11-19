@@ -4,6 +4,10 @@ import { getBrowseDir, setBrowseDir } from '../storage.js';
 import HomeView from './HomeView.jsx';
 import FileBrowser from './FileBrowser.jsx';
 import DocView from './DocView.jsx';
+import DocTextEditor from './DocTextEditor.js';
+import { draftIsDirty, draftIsValid, updatedDocSource, useDocTextEditing } from '../hooks/useDocTextEditing.js';
+import { copyText } from '../clipboard.js';
+import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import ErrorBoundary from './ErrorBoundary.js';
 import { FolderIcon, ClockIcon, ChevronDownIcon } from './icons.jsx';
 import { t as tr } from '../i18n';
@@ -11,6 +15,8 @@ import { useHistoryLayer, unwindHistory } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { HOME_TAB } from '../hooks/useDocTabs.js';
 import type { DocTab } from '../hooks/useDocTabs.js';
+import type { EditableDoc } from '../api.js';
+import type { HtmlEditorHandle } from './DocTextEditor.js';
 
 type HomeMode = 'recent' | 'browse';
 
@@ -30,6 +36,7 @@ export interface FileManagerProps {
   onOpenDoc: (path: string) => void | Promise<void>;
   /** Re-read the active doc from disk (App's conditional GET) — the file may have been rewritten. */
   onReloadDoc?: (key: string) => void | Promise<void>;
+  onSavedDoc?: (key: string, document: EditableDoc) => void;
   /** Open a tapped http(s) link in the app's built-in browser. */
   onOpenUrl?: (url: string, point: { x: number; y: number }) => void;
   pendingShare?: File | null;
@@ -66,11 +73,30 @@ export default function FileManager({
   onMinimize,
   onOpenDoc,
   onReloadDoc,
+  onSavedDoc,
   onOpenUrl,
   pendingShare,
   onPendingConsumed,
 }: FileManagerProps) {
   const cur = tabs.find((tab) => tab.key === active) ?? tabs[0] ?? HOME_TAB;
+  const editing = useDocTextEditing((key, document) => onSavedDoc?.(key, document));
+  const editState = editing.states[cur.key];
+  const draft = editState?.draft;
+  const pendingEdit = !!editState?.pending;
+  const fileBody = useRef<HTMLDivElement>(null);
+  const htmlEditor = useRef<HtmlEditorHandle>(null);
+  const keyboardInset = useKeyboardInset();
+  const [confirmEdit, setConfirmEdit] = useState<{ key: string; action: 'discard' | 'close' | 'reload'; path?: string } | null>(null);
+  const [copiedDraft, setCopiedDraft] = useState<string | null>(null);
+  const closeFile = (key: string) => {
+    const state = editing.states[key];
+    if (state?.pending) return;
+    if (draftIsDirty(state?.draft) || state?.draft?.model.kind === 'html') setConfirmEdit({ key, action: 'close' });
+    else {
+      editing.discard(key);
+      onCloseTab(key);
+    }
+  };
   const [homeMode, setHomeMode] = useState<HomeMode>('recent');
   const [browsePath, setBrowsePath] = useState<string | null>(null); // browser dir to show (null → $HOME)
   // Bumped on every (re)open so the directory listing / recents re-fetch even when nothing changed. The
@@ -199,14 +225,58 @@ export default function FileManager({
                   : <span className="file-tab-name">{t.name}</span>}
               </button>
               {t.key !== 'home' && (
-                <button className="file-tab-x" aria-label={tr('filemanager.closeTab')} onClick={() => onCloseTab(t.key)}>✕</button>
+                <button className="file-tab-x" disabled={!!editing.states[t.key]?.pending}
+                  aria-label={tr('filemanager.closeTab')} onClick={() => closeFile(t.key)}>✕</button>
               )}
             </div>
           ))}
         </div>
         <button className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>
       </div>
-      <div className="file-body">
+      {onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') && (() => {
+        const key = cur.key;
+        const path = cur.path;
+        const valid = !draft || draftIsValid(draft);
+        const error = editState?.error || (!valid ? 'doc.editInvalidText' : '');
+        return <div className="doc-text-edit-bar">
+          <div className="doc-text-edit-actions">
+            {draft ? <>
+              <span className="doc-text-edit-hint">{tr('doc.editHint')}</span>
+              <button type="button" disabled={pendingEdit} onClick={() => {
+                if (draftIsDirty(draft)) setConfirmEdit({ key, action: 'discard' });
+                else editing.discard(key);
+              }}>{tr('common.cancel')}</button>
+              <button type="button" className="doc-text-edit-primary" disabled={pendingEdit || !valid || !draftIsDirty(draft)}
+                onClick={() => {
+                  const frame = htmlEditor.current;
+                  void editing.save(key, path, frame ? () => frame.snapshot(true) : undefined);
+                }}>{tr(pendingEdit ? 'doc.editWorking' : 'common.save')}</button>
+            </> : <button type="button" className="doc-text-edit-primary" disabled={pendingEdit} onClick={() => {
+              setCopiedDraft(null);
+              const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
+              void editing.start(key, path, scrollTop);
+            }}>{tr(pendingEdit ? 'doc.editWorking' : 'doc.edit')}</button>}
+          </div>
+          {error && <div className="doc-text-edit-error" role="alert">{tr(error)}</div>}
+          {draft && error === 'doc.editConflict' && <div className="doc-text-edit-actions">
+            <button type="button" onClick={() => {
+              void copyText(updatedDocSource(draft)).then((copied) => { if (copied) setCopiedDraft(key); });
+            }}>{tr(copiedDraft === key ? 'common.copied' : 'doc.editCopyDraft')}</button>
+            <button type="button" onClick={() => setConfirmEdit({ key, path, action: 'reload' })}>{tr('doc.reload')}</button>
+          </div>}
+        </div>;
+      })()}
+      <div className="file-body" ref={fileBody} style={draft && keyboardInset ? { paddingBottom: keyboardInset } : undefined}>
+        {tabs.map((tab) => {
+          const state = editing.states[tab.key];
+          const htmlDraft = state?.draft;
+          if (htmlDraft?.model.kind !== 'html') return null;
+          const isActive = tab.key === cur.key;
+          return <div className="doc-text-edit-frame" key={`${tab.key}:${htmlDraft.id}`} hidden={!isActive}>
+            <DocTextEditor ref={isActive ? htmlEditor : null} draft={htmlDraft} pending={!!state?.pending}
+              onChange={(id, text) => editing.change(tab.key, id, text)} />
+          </div>;
+        })}
         {isHome ? (
           <div className="home-pane">
             <div className="file-seg" role="tablist">
@@ -226,7 +296,10 @@ export default function FileManager({
                   pendingFile={pendingShare ?? null} overlayActive={open}
                   {...(onPendingConsumed ? { onPendingConsumed } : {})} />}
           </div>
-        ) : <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
+        ) : draft ? draft.model.kind === 'markdown'
+          ? <DocTextEditor key={`${cur.key}:${draft.id}`} draft={draft} pending={pendingEdit}
+            onChange={(id, text) => editing.change(cur.key, id, text)} /> : null
+          : <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
           <DocView type={cur.type} name={cur.name} path={cur.path ?? null}
             size={cur.size ?? null} mtimeMs={cur.mtime ?? null} birthtimeMs={cur.birthtimeMs ?? null}
             anchorRequest={cur.anchorRequest ?? null}
@@ -236,6 +309,23 @@ export default function FileManager({
             content={typeof cur.content === 'string' ? cur.content : ''} />
         </ErrorBoundary>}
       </div>
+      {open && confirmEdit && <div className="settings-confirm-backdrop" onClick={() => setConfirmEdit(null)}>
+        <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={tr('doc.editDiscard')}
+          onClick={(event) => event.stopPropagation()}>
+          <h2>{tr('doc.editDiscard')}</h2>
+          <div className="settings-confirm-actions">
+            <button type="button" autoFocus onClick={() => setConfirmEdit(null)}>{tr('common.cancel')}</button>
+            <button type="button" className="danger" onClick={() => {
+              if (confirmEdit.action === 'reload' && confirmEdit.path) void editing.start(confirmEdit.key, confirmEdit.path);
+              else {
+                editing.discard(confirmEdit.key);
+                if (confirmEdit.action === 'close') onCloseTab(confirmEdit.key);
+              }
+              setConfirmEdit(null);
+            }}>{tr(confirmEdit.action === 'reload' ? 'doc.reload' : 'doc.editDiscardAction')}</button>
+          </div>
+        </div>
+      </div>}
     </div>
     </OverlayPortal>
   );

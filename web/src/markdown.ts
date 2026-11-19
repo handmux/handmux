@@ -51,7 +51,7 @@ export function outputLinkFromAnchor(anchor: HTMLAnchorElement): ConversationOut
 // Strip a YAML frontmatter block (opening `---` line … closing `---` or `...` line). Line-based on
 // purpose: a lazy multiline regex can run past an invalid closer and swallow real document content.
 // No valid closer → not frontmatter → source returned untouched.
-function stripFrontmatter(source: string): string {
+export function stripFrontmatter(source: string): string {
   if (!source.startsWith('---\n') && !source.startsWith('---\r\n')) return source;
   const lines = source.split('\n');
   for (let i = 1; i < lines.length; i++) {

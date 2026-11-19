@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { delimiter, join, basename } from 'node:path';
 import { TextDecoder } from 'node:util';
 import { docTypeFor, imageTypeFor, isUnder, hasHiddenSegment } from './docPath.js';
+import { createFileEditor } from './fileEdit.js';
 import type { Dirent } from 'node:fs';
 import type { DocType } from './docPath.js';
 
@@ -314,7 +315,8 @@ export function createDocs({ home, extraRoots = [], maxDownloadBytes = MAX_TRANS
     return { real: target };
   }
 
-  return { readDoc, listDir, statForDownload, resolveUploadDir, resolveStashDir, resolveCwd, makeDir };
+  return { readDoc, listDir, statForDownload, resolveUploadDir, resolveStashDir, resolveCwd, makeDir,
+    ...createFileEditor(home, realHomeP) };
 }
 
 // The extra (outside-$HOME) roots the file browser may reach: the system temp dir, the per-user

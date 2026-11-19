@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- Markdown 和 HTML 文件预览支持点选可编辑的文字，原位修改后手动保存回原文件。
+
 ### Changed
 
 - 默认生成的认证 token 改为 16 位字母和数字；已有 token 保持不变。
