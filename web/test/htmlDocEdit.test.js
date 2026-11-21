@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildHtmlDocEdit, encodeHtmlDocEdit } from '../src/htmlDocEdit';
 
 const marker = '[data-html-doc-edit]';
+const inlineInput = 'input[data-doc-inline-input]';
 const parseDoc = (srcDoc) => new DOMParser().parseFromString(srcDoc, 'text/html');
 
 function runBridge(doc, frame = new EventTarget(), host = { postMessage: vi.fn() }) {
@@ -15,6 +16,36 @@ function runBridge(doc, frame = new EventTarget(), host = { postMessage: vi.fn()
 }
 
 describe('HTML document inline edit', () => {
+  it('keeps the original button and text in flow while editing in a growing single-line input', () => {
+    const doc = parseDoc(buildHtmlDocEdit('<button>Send</button><p>Below</p>', 'session').srcDoc);
+    runBridge(doc);
+    const button = doc.querySelector('button');
+    const target = button.querySelector(marker);
+    Object.defineProperty(doc.documentElement, 'clientWidth', { value: 160 });
+    vi.spyOn(target, 'getClientRects').mockReturnValue([{ left: 25, top: 10, height: 16 }, { left: 5, top: 26, height: 16 }]);
+    target.click();
+    const input = doc.querySelector(inlineInput);
+    expect(input?.value).toBe('Send');
+    expect(input.style.position).toBe('fixed');
+    expect(input.closest('button')).toBeNull();
+    expect(target.parentElement).toBe(button);
+    expect(target.textContent).toBe('Send');
+    expect(input.style.left).toBe('25px');
+    expect(input.style.top).toBe('10px');
+    expect(input.style.height).toBe('16px');
+    const measure = input.previousElementSibling;
+    vi.spyOn(measure, 'getBoundingClientRect').mockImplementation(() => ({ width: measure.textContent.length * 10 }));
+    input.value = 'Sending';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.width).toBe('73px');
+    input.value = 'Send a much longer message';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.width).toBe('135px');
+    expect(target.textContent).toBe('Send');
+    input.dispatchEvent(new Event('blur'));
+    expect(target.textContent).toBe('Send a much longer message');
+  });
+
   it('maps duplicate and nested text to distinct UTF-16 source spans without reserializing the file', () => {
     const source = '<!DOCTYPE html>\r\n<p class="a">🧪 &amp; text <b>same</b> same</p><p>same</p>';
     const { srcDoc, targets } = buildHtmlDocEdit(source, 'session');
@@ -102,24 +133,24 @@ describe('HTML document inline edit', () => {
     const postMessage = runBridge(doc);
     const [first, second, hidden] = doc.querySelectorAll(marker);
     hidden?.click();
-    expect(doc.querySelector('textarea')).toBeNull();
+    expect(doc.querySelector(inlineInput)).toBeNull();
     second?.click();
-    const editor = second?.querySelector('textarea');
+    const editor = doc.querySelector(inlineInput);
     expect(editor?.value).toBe('Second');
     expect(first?.textContent).toBe('First');
     expect(postMessage).not.toHaveBeenCalled();
-    editor.value = '<b>Draft</b>\nnext';
+    editor.value = '<b>Draft</b> next';
     editor.dispatchEvent(new Event('input', { bubbles: true }));
     const id = [...targets.keys()][1];
-    expect(postMessage.mock.calls).toEqual([[{ channel, id, text: '<b>Draft</b>\nnext' }, '*']]);
+    expect(postMessage.mock.calls).toEqual([[{ channel, id, text: '<b>Draft</b> next', revision: 0 }, '*']]);
     editor.dispatchEvent(new Event('blur'));
-    expect(second?.textContent).toBe('<b>Draft</b>\nnext');
-    expect(second?.querySelector('b, textarea')).toBeNull();
+    expect(second?.textContent).toBe('<b>Draft</b> next');
+    expect(second?.querySelector('b')).toBeNull();
     second?.click();
-    expect(second?.querySelector('textarea')?.value).toBe('<b>Draft</b>\nnext');
+    expect(doc.querySelector(inlineInput)?.value).toBe('<b>Draft</b> next');
     first?.click();
-    expect(second?.textContent).toBe('<b>Draft</b>\nnext');
-    expect(first?.querySelector('textarea')?.value).toBe('First');
+    expect(second?.textContent).toBe('<b>Draft</b> next');
+    expect(doc.querySelector(inlineInput)?.value).toBe('First');
   });
 
   it.each(['caretPositionFromPoint', 'caretRangeFromPoint'])('uses %s for in-range taps and ignores clicks outside the text', (method) => {
@@ -142,10 +173,10 @@ describe('HTML document inline edit', () => {
     }));
     doc.querySelector('hr')?.click();
     clickAt(20);
-    expect(doc.querySelector('textarea')).toBeNull();
+    expect(doc.querySelector(inlineInput)).toBeNull();
     clickAt(35);
-    expect(doc.querySelector('textarea')?.value).toBe('Actual text');
-    expect(doc.querySelector('textarea')?.selectionStart).toBe(2);
+    expect(doc.querySelector(inlineInput)?.value).toBe('Actual text');
+    expect(doc.querySelector(inlineInput)?.selectionStart).toBe(2);
     expect(postMessage).not.toHaveBeenCalled();
   });
 
@@ -163,18 +194,18 @@ describe('HTML document inline edit', () => {
     };
     const [first, second, third] = doc.querySelectorAll(marker);
     first.click();
-    const firstInput = first.querySelector('textarea');
+    const firstInput = doc.querySelector(inlineInput);
     firstInput.value = 'Streamed';
     firstInput.dispatchEvent(new Event('input', { bubbles: true }));
     second.click();
-    const secondInput = second.querySelector('textarea');
+    const secondInput = doc.querySelector(inlineInput);
     secondInput.value = 'Pending';
 
     const request = { channel: 'session', request: 'snapshot', requestId: 'save-1', freeze: true };
     send(request, {});
     send({ ...request, channel: 'other' });
     expect(doc.body.hasAttribute('inert')).toBe(false);
-    expect(postMessage.mock.calls).toEqual([[{ channel: 'session', id: firstId, text: 'Streamed' }, '*']]);
+    expect(postMessage.mock.calls).toEqual([[{ channel: 'session', id: firstId, text: 'Streamed', revision: 0 }, '*']]);
     send(request);
     expect(postMessage.mock.calls[1]).toEqual([{
       channel: 'session', requestId: 'save-1', changes: { [firstId]: 'Streamed', [secondId]: 'Pending' },
@@ -185,19 +216,19 @@ describe('HTML document inline edit', () => {
     send({ channel: 'session', request: 'resume' }, {});
     send({ channel: 'other', request: 'resume' });
     second.click();
-    expect(doc.querySelector('textarea')).toBeNull();
+    expect(doc.querySelector(inlineInput)).toBeNull();
 
     send({ channel: 'session', request: 'resume' });
     expect(doc.body.hasAttribute('inert')).toBe(false);
     second.click();
-    const resumedInput = second.querySelector('textarea');
+    const resumedInput = doc.querySelector(inlineInput);
     expect(resumedInput?.value).toBe('Pending');
     resumedInput.value = 'Pending again';
     send({ ...request, requestId: 'check', freeze: false });
     expect(postMessage.mock.calls[2]).toEqual([{
       channel: 'session', requestId: 'check', changes: { [firstId]: 'Streamed', [secondId]: 'Pending again' },
     }, '*']);
-    expect(second.querySelector('textarea')).toBe(resumedInput);
+    expect(doc.querySelector(inlineInput)).toBe(resumedInput);
   });
 
   it('opens with keyboard activation and uses Enter to leave without inserting a line break', () => {
@@ -209,7 +240,7 @@ describe('HTML document inline edit', () => {
       key, bubbles: true, cancelable: true,
     }));
     expect(press(first, ' ')).toBe(false);
-    const input = first.querySelector('textarea');
+    const input = doc.querySelector(inlineInput);
     expect(input?.value).toBe('First');
     expect(input.dispatchEvent(new InputEvent('beforeinput', {
       inputType: 'insertLineBreak', bubbles: true, cancelable: true,
@@ -218,12 +249,44 @@ describe('HTML document inline edit', () => {
     expect(first.textContent).toBe('First');
     const button = second.closest('button');
     button.click();
-    const buttonInput = second.querySelector('textarea');
+    const buttonInput = doc.querySelector(inlineInput);
     expect(buttonInput?.value).toBe('Send');
     expect(buttonInput?.closest('button')).toBeNull();
     expect(press(buttonInput, 'Enter')).toBe(false);
     expect(second.closest('button')).toBe(button);
     expect(postMessage).not.toHaveBeenCalled();
+  });
+
+  it('restores text from the validated parent and includes it in the next save snapshot', () => {
+    const { srcDoc, targets } = buildHtmlDocEdit('<button>Send</button>', 'session');
+    const [id] = targets.keys();
+    const doc = parseDoc(srcDoc);
+    const frame = new EventTarget();
+    const host = { postMessage: vi.fn() };
+    const postMessage = runBridge(doc, frame, host);
+    const send = (data, source = host) => frame.dispatchEvent(new MessageEvent('message', {
+      data: { channel: 'session', ...data }, source,
+    }));
+    const target = doc.querySelector(marker);
+    target.click();
+    const input = doc.querySelector(inlineInput);
+    input.value = '发';
+    input.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    expect(postMessage).not.toHaveBeenCalled();
+    input.value = '发送';
+    input.dispatchEvent(new CompositionEvent('compositionend'));
+    expect(postMessage).toHaveBeenLastCalledWith({ channel: 'session', id, text: '发送', revision: 0 }, '*');
+    const undo = { request: 'restore', id, text: 'Send', revision: 1 };
+    send(undo, window);
+    expect(doc.querySelector(inlineInput)).toBe(input);
+    send(undo);
+    expect(doc.querySelector(inlineInput)).toBeNull();
+    send({ ...undo, text: 'Stale restore' });
+    expect(target.textContent).toBe('Send');
+    send({ ...undo, text: '发送', revision: 2 });
+    expect(target.textContent).toBe('发送');
+    send({ request: 'snapshot', requestId: 1, freeze: true });
+    expect(postMessage).toHaveBeenLastCalledWith({ channel: 'session', requestId: 1, changes: { [id]: '发送' } }, '*');
   });
 
   it('rehydrates only known IDs as plain text, including empty drafts', () => {
@@ -238,7 +301,7 @@ describe('HTML document inline edit', () => {
     expect(first?.textContent).toBe('</span><strong>draft</strong>');
     runBridge(doc);
     second?.click();
-    expect(second?.querySelector('textarea')?.value).toBe('');
+    expect(doc.querySelector(inlineInput)?.value).toBe('');
     expect([...targets.values()].map(({ text }) => text)).toEqual(['First', 'Second']);
     expect(srcDoc).not.toContain('ignored');
   });

@@ -1,10 +1,11 @@
 import { defaultTreeAdapter, html, parse, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
+import inlineInput from './docInlineInput.js?raw';
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Target = { start: number; end: number; text: string };
 
 const marker = 'data-html-doc-edit';
-const bridgeHash = 'sha256-eSrElCvjRdXr0kGKwcp8a/mMYg5O8S7Uc5TcWOLyCtQ=';
+const bridgeHash = 'sha256-S7atj+a8/1OUS/ZS6eEa80t4kUWf7rjJFz3tXS6Ze38=';
 const globalAttrs = new Set(['class', 'id', 'style', 'title', 'lang', 'dir', 'hidden']);
 const tagAttrs: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['td', new Set(['colspan', 'rowspan'])], ['th', new Set(['colspan', 'rowspan', 'scope'])],
@@ -39,12 +40,15 @@ function childElement(parent: DefaultTreeAdapterTypes.ParentNode, tag: string): 
 }
 
 const bridge = `(() => {
+${inlineInput.replace('export function', 'function')}
   const channel = JSON.parse(document.currentScript.getAttribute('data-channel'));
   const selector = '[${marker}]';
   const targets = new Set(document.querySelectorAll(selector));
+  const byId = new Map(Array.from(targets, node => [node.getAttribute('${marker}'), node]));
   const changes = new Map();
   let frozen = false;
   let active;
+  let revision = Number(document.currentScript.getAttribute('data-revision'));
 
   function makeFocusable(node) {
     node.tabIndex = 0;
@@ -89,70 +93,16 @@ const bridge = `(() => {
     event.preventDefault();
     active?.close();
     const id = node.getAttribute('${marker}');
-    const bounds = node.getBoundingClientRect();
-    const input = document.createElement('textarea');
     let text = node.textContent;
     const offset = caretOffset(event, node, text);
-    const button = node.closest('button');
-    let shell;
-    if (button) {
-      shell = document.createElement('span');
-      for (const { name, value } of button.attributes) {
-        if (name !== 'type') shell.setAttribute(name, value);
-      }
-      const style = getComputedStyle(button);
-      for (const property of Array.from(style)) shell.style.setProperty(property, style.getPropertyValue(property));
-      while (button.firstChild) shell.append(button.firstChild);
-      button.replaceWith(shell);
-    } else {
-      node.removeAttribute('role');
-      node.removeAttribute('tabindex');
-    }
-    input.rows = 1;
-    input.value = text;
-    let lastValue = input.value;
-    input.enterKeyHint = 'done';
-    input.setAttribute('aria-label', '编辑文字');
-    input.style.cssText = 'box-sizing:border-box;font:inherit;color:inherit;resize:none;' +
-      'vertical-align:baseline;max-width:100%;min-width:2em;padding:0;' +
-      (bounds.width ? 'width:' + bounds.width + 'px;' : '') +
-      (bounds.height ? 'height:' + bounds.height + 'px;' : '');
-    const capture = () => {
-      if (input.value === lastValue) return false;
-      text = lastValue = input.value;
+    active = openDocInlineInput(node, document.body, offset, (value, stream) => {
+      text = value;
       changes.set(id, text);
-      return true;
-    };
-    const publish = () => parent.postMessage({ channel, id, text }, '*');
-    const close = () => {
-      if (capture() && !frozen) publish();
+      if (stream && !frozen) parent.postMessage({ channel, id, text, revision }, '*');
+    }, () => {
       active = undefined;
-      input.removeEventListener('blur', close);
       node.textContent = text;
-      if (button) {
-        while (shell.firstChild) button.append(shell.firstChild);
-        shell.replaceWith(button);
-      } else {
-        makeFocusable(node);
-      }
-    };
-    input.addEventListener('blur', close);
-    input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      close();
-      (button ?? node).focus({ preventScroll: true });
-    });
-    input.addEventListener('beforeinput', event => {
-      if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') event.preventDefault();
-    });
-    input.addEventListener('input', () => {
-      if (!frozen && active?.node === node && input.parentNode === node && capture()) publish();
-    });
-    node.replaceChildren(input);
-    active = { node, capture, close };
-    input.focus({ preventScroll: true });
-    input.setSelectionRange(offset, offset);
+    }, '编辑文字');
   }
 
   document.addEventListener('click', event => {
@@ -169,6 +119,16 @@ const bridge = `(() => {
   window.addEventListener('message', event => {
     const data = event.data;
     if (event.source !== parent || !data || typeof data !== 'object' || data.channel !== channel) return;
+    if (data.request === 'restore') {
+      const node = byId.get(data.id);
+      if (frozen || !node || typeof data.text !== 'string' ||
+          !Number.isSafeInteger(data.revision) || data.revision <= revision) return;
+      active?.close();
+      revision = data.revision;
+      node.textContent = data.text;
+      changes.set(data.id, data.text);
+      return;
+    }
     if (data.request === 'resume') {
       frozen = false;
       document.body.removeAttribute('inert');
@@ -177,12 +137,11 @@ const bridge = `(() => {
     const requestId = data.requestId;
     if (data.request !== 'snapshot' || typeof data.freeze !== 'boolean' ||
         (typeof requestId !== 'string' && !Number.isFinite(requestId))) return;
-    active?.capture();
     if (data.freeze) {
       frozen = true;
       active?.close();
       document.body.setAttribute('inert', '');
-    }
+    } else active?.capture(false);
     parent.postMessage({ channel, requestId, changes: Object.fromEntries(changes) }, '*');
   });
 })();`;
@@ -191,6 +150,7 @@ export function buildHtmlDocEdit(
   source: string,
   channel: string,
   draft?: Readonly<Record<string, string>>,
+  revision = 0,
 ): { srcDoc: string; targets: ReadonlyMap<string, Target> } {
   const root = childElement(parse(source, { sourceCodeLocationInfo: true }), 'html')!;
   const head = childElement(root, 'head')!;
@@ -260,6 +220,6 @@ export function buildHtmlDocEdit(
     `[${marker}]:empty{display:inline-block;min-width:1ch;min-height:1em}`;
   const srcDoc = `<!DOCTYPE html><html${attrs(root)}><head><meta http-equiv="Content-Security-Policy" content="${policy}">` +
     `${styles}</head><body${body ? attrs(body) : ''}>${content}<style>${editorStyle}</style>` +
-    `<script data-channel="${encodeAttr(JSON.stringify(channel))}">${bridge}</script></body></html>`;
+    `<script data-channel="${encodeAttr(JSON.stringify(channel))}" data-revision="${encodeAttr(String(revision))}">${bridge}</script></body></html>`;
   return { srcDoc, targets: new Map([...targets].sort(([, left], [, right]) => left.start - right.start)) };
 }

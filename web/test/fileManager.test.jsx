@@ -52,6 +52,42 @@ const base = {
 };
 
 describe('FileManager', () => {
+  it('undoes and redoes preview edits without saving and clears redo after a new edit', async () => {
+    fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a\n\nb' });
+    const onSavedDoc = vi.fn();
+    await render({ ...base, onSavedDoc });
+    const button = (key) => qa('button').find((element) => element.textContent === t(key));
+    await click(button('doc.edit'));
+    const heading = q('h1 [data-doc-edit-target]');
+    const paragraph = q('p [data-doc-edit-target]');
+    const edit = async (target, text) => {
+      await click(target);
+      const input = q('input[data-doc-inline-input]');
+      await act(async () => {
+        input.value = text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.blur();
+      });
+    };
+    expect(button('common.undo')?.disabled).toBe(true);
+    await edit(heading, 'longer title');
+    await edit(paragraph, 'new paragraph');
+    await click(button('common.undo'));
+    expect(paragraph.textContent).toBe('b');
+    expect(heading.textContent).toBe('longer title');
+    await click(button('common.undo'));
+    expect(heading.textContent).toBe('a');
+    expect(button('common.save').disabled).toBe(true);
+    await click(button('common.redo'));
+    expect(heading.textContent).toBe('longer title');
+    await edit(paragraph, 'different paragraph');
+    expect(button('common.redo').disabled).toBe(true);
+    await render({ ...base, active: 'home', onSavedDoc });
+    await render({ ...base, onSavedDoc });
+    expect(q('p [data-doc-edit-target]').textContent).toBe('different paragraph');
+    expect(saveEditableDoc).not.toHaveBeenCalled();
+  });
+
   it('edits rendered text in place, retains a draft across tabs and saves once explicitly', async () => {
     const snapshot = { type: 'markdown', name: 'a.md', revision: 'before', content: '# a' };
     fetchEditableDoc.mockResolvedValue(snapshot);
@@ -62,10 +98,10 @@ describe('FileManager', () => {
     await click(button('doc.edit'));
     expect(button('common.save').disabled).toBe(true);
     await click(q('h1 [data-doc-edit-target]'));
-    const target = q('h1 [contenteditable]');
-    expect(target.textContent).toBe('a');
+    const target = q('input[data-doc-inline-input]');
+    expect(target.value).toBe('a');
     await act(async () => {
-      target.textContent = 'updated';
+      target.value = 'updated';
       target.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(saveEditableDoc).not.toHaveBeenCalled();
@@ -100,8 +136,8 @@ describe('FileManager', () => {
     const document = new DOMParser().parseFromString(frame.getAttribute('srcdoc'), 'text/html');
     const channel = JSON.parse(document.querySelector('script[data-channel]').getAttribute('data-channel'));
     const id = document.querySelectorAll('[data-html-doc-edit]')[1].getAttribute('data-html-doc-edit');
-    const send = (source, origin, text) => act(async () => window.dispatchEvent(new MessageEvent('message', {
-      source, origin, data: { channel, id, text },
+    const send = (source, origin, text, revision = 0) => act(async () => window.dispatchEvent(new MessageEvent('message', {
+      source, origin, data: { channel, id, text, revision },
     })));
     await send(window, 'null', 'Ignore');
     await send(frame.contentWindow, 'https://example.test', 'Ignore');
@@ -112,13 +148,19 @@ describe('FileManager', () => {
     await render({ ...base, tabs: [HOME_TAB, htmlTab], active: htmlTab.key, onSavedDoc });
     expect(q('iframe')).toBe(frame);
     expect(button('common.save').disabled).toBe(false);
-    vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(({ request, requestId, freeze }) => {
+    const post = vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(({ request, requestId, freeze }) => {
       if (request !== 'snapshot') return;
       expect(freeze).toBe(true);
       window.dispatchEvent(new MessageEvent('message', {
         source: frame.contentWindow, origin: 'null', data: { channel, requestId, changes: { [id]: 'New & different' } },
       }));
     });
+    await click(button('common.undo'));
+    expect(post).toHaveBeenLastCalledWith({ channel, request: 'restore', id, text: 'Same', revision: 1 }, '*');
+    await send(frame.contentWindow, 'null', 'Stale input');
+    expect(button('common.save').disabled).toBe(true);
+    await click(button('common.redo'));
+    expect(post).toHaveBeenLastCalledWith({ channel, request: 'restore', id, text: 'New', revision: 2 }, '*');
     await click(button('common.save'));
     expect(saveEditableDoc).toHaveBeenCalledWith(htmlTab.path, 'before', saved);
     expect(onSavedDoc).toHaveBeenCalledWith(htmlTab.key, expect.objectContaining({ content: saved }));

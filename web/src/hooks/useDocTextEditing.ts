@@ -8,12 +8,16 @@ import type { buildHtmlDocEdit } from '../htmlDocEdit.js';
 type BuildHtml = typeof buildHtmlDocEdit;
 type Model = { kind: 'markdown'; html: string; baseDir: string; targets: ReadonlyMap<string, DocTextRange> }
   | { kind: 'html'; channel: string; build: BuildHtml; srcDoc: string; targets: ReadonlyMap<string, DocTextRange> };
+type HistoryEdit = { id: string; before: string; after: string };
 export interface DocTextDraft {
   id: number;
   document: EditableDoc;
   model: Model;
   scrollTop: number;
   changes: Readonly<Record<string, string>>;
+  undo: readonly HistoryEdit[];
+  redo: readonly HistoryEdit[];
+  restore?: { id: string; text: string; revision: number };
   encode: (value: string) => string;
 }
 interface EditState { draft?: DocTextDraft; pending?: boolean; error?: string }
@@ -81,7 +85,7 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
       }
       if (model.targets.size) {
         const id = ++nextDraftId.current;
-        update(key, () => ({ draft: { id, document, model, scrollTop, changes: {}, encode } }));
+        update(key, () => ({ draft: { id, document, model, scrollTop, changes: {}, undo: [], redo: [], encode } }));
       }
       else update(key, (state) => ({ ...state, pending: false, error: 'doc.editNoText' }));
     } catch (error) {
@@ -95,12 +99,26 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
       const { draft } = state;
       const target = draft?.model.targets.get(id);
       if (!draft || !target || state.pending) return state;
-      const changes = { ...draft.changes };
-      if (value === target.text) delete changes[id];
-      else changes[id] = value;
-      return { ...state, draft: { ...draft, changes } };
+      const before = draft.changes[id] ?? target.text;
+      if (value === before) return state;
+      const undo = [...draft.undo.slice(-29), { id, before, after: value }];
+      return { ...state, draft: { ...mergeDocTextChanges(draft, { [id]: value }), undo, redo: [] } };
     });
   };
+
+  const restore = (key: string, direction: 'undo' | 'redo') => update(key, (state) => {
+    const { draft } = state;
+    const entry = draft?.[direction].at(-1);
+    if (!draft || !entry || state.pending) return state;
+    const { id } = entry;
+    const text = direction === 'undo' ? entry.before : entry.after;
+    return { ...state, draft: {
+      ...mergeDocTextChanges(draft, { [id]: text }),
+      undo: direction === 'undo' ? draft.undo.slice(0, -1) : [...draft.undo, entry],
+      redo: direction === 'redo' ? draft.redo.slice(0, -1) : [...draft.redo, entry],
+      restore: { id, text, revision: (draft.restore?.revision ?? 0) + 1 },
+    } };
+  });
 
   const save = async (key: string, path: string, collect?: () => Promise<Readonly<Record<string, string>>>) => {
     const state = states[key];
@@ -130,7 +148,7 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
       update(key, (current) => ({ ...current, pending: false, error: errorKey(error, true) }));
     }
   };
-  return { states, start, change, save, discard: (key: string) => update(key, () => undefined) };
+  return { states, start, change, restore, save, discard: (key: string) => update(key, () => undefined) };
 }
 
 function mergeDocTextChanges(draft: DocTextDraft, values: Readonly<Record<string, string>>): DocTextDraft {

@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import { useMarkdownImages } from '../hooks/useMarkdownImages.js';
 import { useDocMermaid } from '../docMermaid.js';
 import { DOC_FONT_SIZES, getDocFontIndex } from '../storage.js';
+import { openDocInlineInput } from '../docInlineInput.js';
 import { t } from '../i18n';
 import type { CSSProperties } from 'react';
 import type { DocTextDraft } from '../hooks/useDocTextEditing.js';
@@ -20,23 +21,14 @@ function editableTarget(from: EventTarget | null): HTMLElement | null {
   return from instanceof Element ? from.closest<HTMLElement>('[data-doc-edit-target]') : null;
 }
 
-function startInlineEditing(target: HTMLElement, point?: { x: number; y: number }) {
-  if (target.hasAttribute('contenteditable')) return;
-  const picked = point && document.caretRangeFromPoint?.(point.x, point.y);
-  const text = target.firstChild;
-  const offset = picked && picked.startContainer === text ? picked.startOffset : target.textContent?.length ?? 0;
-  target.contentEditable = 'plaintext-only';
-  target.setAttribute('contenteditable', 'plaintext-only');
-  target.focus({ preventScroll: true });
-  if (text) window.getSelection()?.collapse(text, offset);
-}
-
 function MarkdownTextEditor({ draft, pending, onChange }: EditorProps) {
   const html = draft.model.kind === 'markdown' ? draft.model.html : '';
   const body = useRef<HTMLDivElement>(null);
   const latest = useRef(draft); latest.current = draft;
   const [fontSize] = useState(() => DOC_FONT_SIZES[getDocFontIndex()]);
   const wrap = useRef<HTMLDivElement>(null);
+  const active = useRef<ReturnType<typeof openDocInlineInput>>();
+  const change = useRef(onChange); change.current = onChange;
   useLayoutEffect(() => {
     if (wrap.current) wrap.current.scrollTop = latest.current.scrollTop;
     for (const element of body.current?.querySelectorAll<HTMLElement>('[data-doc-edit-target]') ?? []) {
@@ -44,50 +36,52 @@ function MarkdownTextEditor({ draft, pending, onChange }: EditorProps) {
       if (Object.hasOwn(latest.current.changes, id)) element.textContent = latest.current.changes[id] ?? '';
     }
   }, [draft.model]);
+  const restore = draft.restore;
+  const restored = useRef(restore);
+  useLayoutEffect(() => {
+    if (!restore || restored.current === restore) return;
+    restored.current = restore;
+    active.current?.close();
+    for (const node of body.current?.querySelectorAll<HTMLElement>('[data-doc-edit-target]') ?? []) {
+      if (node.dataset.docEditTarget === restore.id) node.textContent = restore.text;
+    }
+  }, [restore]);
+  useLayoutEffect(() => () => active.current?.close(), []);
+  useLayoutEffect(() => { if (pending) active.current?.close(); }, [pending]);
   useMarkdownImages(body, html, true);
   useDocMermaid(body, html, true);
+  const start = (target: HTMLElement | null, point?: { x: number; y: number }) => {
+    const id = target?.dataset.docEditTarget;
+    if (pending || !wrap.current || !target || !id || !draft.model.targets.has(id) || active.current?.node === target) return;
+    active.current?.close();
+    const position = point && document.caretPositionFromPoint?.(point.x, point.y);
+    const range = point && document.caretRangeFromPoint?.(point.x, point.y);
+    const offset = position && position.offsetNode === target.firstChild ? position.offset
+      : range && range.startContainer === target.firstChild ? range.startOffset : target.textContent?.length ?? 0;
+    let text = target.textContent ?? '';
+    active.current = openDocInlineInput(target, wrap.current, offset, (value) => {
+      text = value;
+      change.current(id, value);
+    }, () => {
+      target.textContent = text;
+      active.current = undefined;
+    }, t('doc.editText'));
+  };
   const style: CSSProperties = { fontSize: `${fontSize}px` };
-  return <div className="doc-md-wrap" ref={wrap}>
+  return <div className="doc-md-wrap doc-text-edit-wrap" ref={wrap}>
     <div ref={body} className="doc-md doc-text-edit-markdown" style={style} dangerouslySetInnerHTML={{ __html: html }}
       onClick={(event) => {
         if (event.target instanceof Element && event.target.closest('a')) event.preventDefault();
-        const target = editableTarget(event.target);
-        if (!pending && target && draft.model.targets.has(target.dataset.docEditTarget ?? '')) {
-          startInlineEditing(target, { x: event.clientX, y: event.clientY });
-        }
+        start(editableTarget(event.target), event.detail ? { x: event.clientX, y: event.clientY } : undefined);
       }}
       onKeyDown={(event) => {
-        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+        if (!['Enter', ' '].includes(event.key) || event.nativeEvent.isComposing) return;
         const target = editableTarget(event.target);
         if (!target) return;
         event.preventDefault();
-        if (target.hasAttribute('contenteditable')) target.blur();
-        else if (!pending && draft.model.targets.has(target.dataset.docEditTarget ?? '')) startInlineEditing(target);
-      }}
-      onBeforeInput={(event) => {
-        const input = event.nativeEvent as InputEvent;
-        if (pending || ['insertParagraph', 'insertLineBreak'].includes(input.inputType)) event.preventDefault();
+        start(target);
       }}
       onDrop={(event) => event.preventDefault()}
-      onPaste={(event) => {
-        const target = editableTarget(event.target);
-        if (!target?.hasAttribute('contenteditable')) return;
-        event.preventDefault();
-        const selection = window.getSelection();
-        if (pending || !selection?.rangeCount) return;
-        const range = selection.getRangeAt(0);
-        if (!target.contains(range.commonAncestorContainer)) return;
-        const text = document.createTextNode(event.clipboardData.getData('text/plain').replace(/[\r\n\t]+/g, ' '));
-        range.deleteContents();
-        range.insertNode(text);
-        selection.collapse(text, text.length);
-        onChange(target.dataset.docEditTarget ?? '', target.textContent ?? '');
-      }}
-      onInput={(event) => {
-        const target = editableTarget(event.target);
-        if (target?.hasAttribute('contenteditable')) onChange(target.dataset.docEditTarget ?? '', target.textContent ?? '');
-      }}
-      onBlur={(event) => editableTarget(event.target)?.removeAttribute('contenteditable')}
     />
   </div>;
 }
@@ -95,8 +89,9 @@ function MarkdownTextEditor({ draft, pending, onChange }: EditorProps) {
 const HtmlTextEditor = forwardRef<HtmlEditorHandle, EditorProps>(function HtmlTextEditor({ draft, pending, onChange }, ref) {
   const [frameDocument] = useState(() => {
     if (draft.model.kind !== 'html') return '';
-    return Object.keys(draft.changes).length
-      ? draft.model.build(draft.document.content, draft.model.channel, draft.changes).srcDoc : draft.model.srcDoc;
+    return draft.restore || Object.keys(draft.changes).length
+      ? draft.model.build(draft.document.content, draft.model.channel, draft.changes, draft.restore?.revision).srcDoc
+      : draft.model.srcDoc;
   });
   const frame = useRef<HTMLIFrameElement>(null);
   const sequence = useRef(0);
@@ -106,6 +101,16 @@ const HtmlTextEditor = forwardRef<HtmlEditorHandle, EditorProps>(function HtmlTe
     timer: ReturnType<typeof setTimeout>;
   }>());
   const live = useRef({ draft, pending, onChange }); live.current = { draft, pending, onChange };
+  const restore = draft.restore;
+  const restored = useRef(restore);
+  const restoreRevisions = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    if (restore && restored.current !== restore && draft.model.kind === 'html') {
+      restored.current = restore;
+      restoreRevisions.current.set(restore.id, restore.revision);
+      frame.current?.contentWindow?.postMessage({ channel: draft.model.channel, request: 'restore', ...restore }, '*');
+    }
+  }, [restore, draft.model]);
   useImperativeHandle(ref, () => ({
     snapshot: (freeze) => new Promise((resolve, reject) => {
       const target = frame.current?.contentWindow;
@@ -146,6 +151,8 @@ const HtmlTextEditor = forwardRef<HtmlEditorHandle, EditorProps>(function HtmlTe
         queue.delete(data.requestId);
         request.resolve(changes);
       } else if (!active.pending && typeof data.id === 'string' && typeof data.text === 'string'
+        && typeof data.revision === 'number' && Number.isSafeInteger(data.revision)
+        && data.revision >= (restoreRevisions.current.get(data.id) ?? 0)
         && model.targets.has(data.id)) active.onChange(data.id, data.text);
     };
     window.addEventListener('message', update);

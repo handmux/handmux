@@ -242,6 +242,10 @@ export default function FileManager({
           <div className="doc-text-edit-actions">
             {draft ? <>
               <span className="doc-text-edit-hint">{tr('doc.editHint')}</span>
+              <button type="button" disabled={pendingEdit || !draft.undo.length}
+                onClick={() => editing.restore(key, 'undo')}>{tr('common.undo')}</button>
+              <button type="button" disabled={pendingEdit || !draft.redo.length}
+                onClick={() => editing.restore(key, 'redo')}>{tr('common.redo')}</button>
               <button type="button" disabled={pendingEdit} onClick={() => {
                 if (draftIsDirty(draft)) setConfirmEdit({ key, action: 'discard' });
                 else editing.discard(key);
