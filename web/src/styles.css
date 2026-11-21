@@ -5228,7 +5228,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; }
-.project-resource-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.62); font-size: 13px; }
+.project-agent-card .project-resource-open > .agent-mark { flex: none; }
+.project-agent-headline { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.project-agent-headline .project-resource-name { flex: 1; }
+.project-agent-meta { flex: 0 1 auto; min-width: 0; max-width: 60%; display: flex; align-items: center; gap: 4px; }
+.project-agent-tag { flex: 0 1 auto; }
+.project-agent-meta .project-agent-type { max-width: 50%; }
 .project-resource-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.45); font-size: 13px; }
 .project-resource-responsibilities { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; color: rgba(235,235,245,.72); font-size: 13px; line-height: 1.5; }
@@ -5317,7 +5322,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-basic-task-filter-summary button { flex: none; min-width: 44px; min-height: 44px; padding: 8px 0; border: 0; background: none; color: var(--blue); font: inherit; touch-action: manipulation; }
 .project-basic-task-count { min-width: 22px; justify-content: center; margin-left: 5px; font-variant-numeric: tabular-nums; }
 .project-basic-task-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
-.project-basic-task-tag { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.project-basic-task-tag, .project-agent-tag { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 3px 8px; border-radius: 999px; background: rgba(118,118,128,.12); color: rgba(235,235,245,.58); font-size: 13px; line-height: 1.25; }
 .project-task-filter-popover { position: fixed; right: auto; display: flex; flex-direction: column; overflow: hidden;
   max-height: calc(100dvh - var(--overlay-keyboard-inset, 0px) - 16px); }

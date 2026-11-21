@@ -68,12 +68,19 @@ function AgentCard({item, onOpen, onManage}: {
 }) {
   const {descriptor} = useAgentCatalogDescriptor(item.role.agentId);
   const responsibilities = item.role.responsibilities.trim();
+  const typeLabel = descriptor?.label ?? t('project.page.unknownType');
+  const directoryLabel = t('project.page.rootDirectory');
   return <article className="project-resource-card project-agent-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <AgentMark agent={item.role.agentId} />
       <span className="project-resource-copy">
-        <span className="project-resource-name" title={item.name}>{item.name}</span>
-        <span className="project-resource-type">{descriptor?.label ?? t('project.page.unknownType')} · {t('project.page.rootDirectory')}</span>
+        <span className="project-agent-headline">
+          <span className="project-resource-name" title={item.name}>{item.name}</span>
+          <span className="project-agent-meta">
+            <span className="project-agent-tag project-agent-type" title={typeLabel}>{typeLabel}</span>
+            <span className="project-agent-tag" title={directoryLabel}>{directoryLabel}</span>
+          </span>
+        </span>
         {responsibilities && <span className="project-resource-responsibilities">{responsibilities}</span>}
       </span>
     </button>
