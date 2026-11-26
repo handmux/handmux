@@ -45,3 +45,39 @@ it('does not claim a rename succeeded when tmux rejected the final atomic guard'
  const carrier=createProjectTerminalTmux(run),intent:any={terminal:{id:'terminal',name:'debug'},operationId:'operation',ownerToken:'token',sessionName:'hm-t-operation',cwd:'/tmp',phase:'observed'};
  await expect(carrier.rename(intent,'renamed',async()=>{})).rejects.toThrow();
 });
+
+const observedIntent:ProjectAgentLaunchIntent={...intent,phase:'observed',target:{epoch:'12:100',sessionId:'$1',sessionName:'hm-a-operation',windowId:'@1',paneId:'%1',runnerPid:20}};
+it.each([
+ ['new IDs','30|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation'],
+ ['reused IDs','30|200|$1|unrelated|@1|%1|0|20|1|1|0|other|other-role|other-operation'],
+])('proves an observed carrier disappeared after an epoch change with %s without granting an old target',async(_label,row)=>{
+ const run=vi.fn(async(_args:string[])=>row);const carrier=createOwnedAgentTmux(run);
+ expect(await carrier.read(observedIntent)).toEqual({kind:'missing',reason:'epoch-changed'});
+ expect(await carrier.destroy(observedIntent,async()=>{throw Error('must not mutate')})).toEqual({kind:'missing',reason:'epoch-changed'});
+ expect(run.mock.calls.every(([args])=>args[0]==='list-panes')).toBe(true);
+});
+it.each([
+ ['same epoch reused IDs','12|100|$1|unrelated|@1|%1|0|20|1|1|0|other|other-role|other-operation','mismatch'],
+ ['new epoch same name','30|200|$9|hm-a-operation|@9|%9|0|90|1|1|0|secret|role|operation','mismatch'],
+ ['same epoch changed owner','12|100|$1|hm-a-operation|@1|%1|0|20|1|1|0|other|role|operation','mismatch'],
+ ['invalid epoch','invalid|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation','unknown'],
+ ['zero epoch PID','0|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation','unknown'],
+ ['zero epoch start','30|0|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation','unknown'],
+ ['unsafe epoch','9007199254740992|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation','unknown'],
+ ['inconsistent epochs','30|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation\n12|100|$2|other|@2|%2|0|40|1|1|0|other|other-role|other-operation','unknown'],
+])('keeps %s fail closed instead of classifying the carrier as lost',async(_label,row,kind)=>{
+ const run=vi.fn(async(_args:string[])=>row);const carrier=createOwnedAgentTmux(run);
+ expect(await carrier.read(observedIntent)).toEqual({kind});
+ expect(await carrier.destroy(observedIntent,async()=>{throw Error('must not mutate')})).toEqual({kind});
+ expect(run.mock.calls.every(([args])=>args[0]==='list-panes')).toBe(true);
+});
+it.each([
+ {epoch:'invalid'}, {epoch:'0:100'}, {epoch:'12:0'}, {epoch:'12:9007199254740992'},
+ {sessionName:'different'}, {sessionId:'1'}, {windowId:'1'}, {paneId:'1'},
+ {sessionId:'$9007199254740992'}, {runnerPid:undefined}, {runnerPid:0}, {runnerPid:-1}, {runnerPid:9007199254740992},
+])('does not infer an epoch change from an incomplete or invalid saved target %j',async(change)=>{
+ const run=vi.fn(async(_args:string[])=>'30|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation');
+ const carrier=createOwnedAgentTmux(run);
+ const invalidRecord={...observedIntent,target:{...observedIntent.target!,...change}} as ProjectAgentLaunchIntent;
+ expect(await carrier.read(invalidRecord)).toEqual({kind:'unknown'});
+});

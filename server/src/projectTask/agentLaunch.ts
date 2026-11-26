@@ -7,7 +7,7 @@ import { createProjectAgentLaunchStore } from './agentLaunchStore.js';
 import type { OwnedAgentTarget, ProjectAgentLaunchIntent } from './agentLaunchStore.js';
 import type { ProjectTaskRuntime } from './runtime.js';
 import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
-export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean} | {kind: 'missing'} | {kind: 'unknown'} | {kind: 'mismatch'};
+export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean} | {kind: 'missing'; reason?: 'epoch-changed'} | {kind: 'unknown'} | {kind: 'mismatch'};
 export interface ProjectAgentCarrier {
  read(intent: ProjectAgentLaunchIntent): Promise<CarrierObservation>;
  destroy(intent: ProjectAgentLaunchIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
@@ -156,6 +156,13 @@ export function createProjectAgentLaunchService(options: {
     if(intent.target?.paneId===ref.paneId && saved
       && (saved.agentId!==ref.agentId || saved.sessionId!==ref.sessionId
        || (saved.operationId===intent.operationId && !!intent.process && !sameProcess(intent.process,process))) && current()){
+     // A numeric pane ID is only a candidate across tmux generations. The frozen process
+     // proves a same-process session replacement; otherwise ownership must be fresh before
+     // even this negative metadata write. Do not wait for the workspace lock to revoke it.
+     if(!sameProcess(intent.process,process)){
+      const observed=await options.carrier.read(intent);
+      if(!current() || observed.kind!=='owned' || observed.dead || observed.target.paneId!==ref.paneId)continue;
+     }
      try{store().revokeNativeSession(intent.roleId,intent.operationId,saved)}
      catch(error){failedRevocations.add(intent.operationId);throw error}
     }

@@ -14,6 +14,9 @@ export interface OwnedProjectIntent {
     target?: OwnedAgentTarget;
 }
 const safe = (value: string) => /^[a-zA-Z0-9-]+$/.test(value);
+const positiveInteger = (value: string) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+const validEpoch = (value: string) => value.split(':').length === 2 && value.split(':').every(positiveInteger);
+const validId = (value: string, prefix: string) => value.startsWith(prefix) && /^\d+$/.test(value.slice(1)) && Number.isSafeInteger(Number(value.slice(1)));
 /** Shared carrier facts, independent of Agent lifecycle or the process running in a shell. */
 export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-') {
     async function readMany(intents: readonly OwnedProjectIntent[]): Promise<CarrierObservation[]> {
@@ -24,10 +27,21 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             return intents.map(intent => {
                 const matches = rows.filter(row => row[3] === intent.sessionName);
                 if (!matches.length) {
+                    if (intent.target && rows.length) {
+                        const target = intent.target;
+                        if (!validEpoch(target.epoch) || target.sessionName !== intent.sessionName
+                            || !validId(target.sessionId, '$') || !validId(target.windowId, '@') || !validId(target.paneId, '%')
+                            || !Number.isSafeInteger(target.runnerPid) || !target.runnerPid || target.runnerPid <= 0)
+                            return { kind: 'unknown' };
+                        const epoch = `${rows[0]![0]}:${rows[0]![1]}`;
+                        if (!validEpoch(epoch) || rows.some(row => `${row[0]}:${row[1]}` !== epoch))
+                            return { kind: 'unknown' };
+                        // IDs may be reused in a new server. Its complete observation proves the
+                        // old carrier is gone; it never grants access to any target in that server.
+                        if (epoch !== intent.target.epoch)
+                            return { kind: 'missing', reason: 'epoch-changed' };
+                    }
                     if (intent.target && rows.some(row => row[2] === intent.target!.sessionId || row[5] === intent.target!.paneId || row[7] === String(intent.target!.runnerPid)))
-                        return { kind: 'mismatch' };
-                    // A different live tmux epoch must not authorize old IDs, even when the name is absent.
-                    if (intent.target && rows.some(row => `${row[0]}:${row[1]}` !== intent.target!.epoch))
                         return { kind: 'mismatch' };
                     return { kind: 'missing' };
                 }
