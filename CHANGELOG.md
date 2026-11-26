@@ -6,7 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Added
 
-- Markdown 和 HTML 文件预览支持点选文字原位单行编辑、撤销和重做，最后手动保存回原文件。
+- 文件预览工具栏支持编辑和手动保存：Markdown 边写边预览，HTML 原位修改文字；两者均支持撤销和重做。
 
 ### Changed
 

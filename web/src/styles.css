@@ -3019,17 +3019,40 @@ button.cmd-text { background: none; border: none; text-align: left; }
    on a phone (the wrap keeps overflow-x:hidden of doc-md-wrap from clipping). */
 .doc-text { margin: 0; padding: 16px; color: #e6edf3; line-height: 1.5; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .doc-iframe { width: 100%; height: 100%; border: 0; background: #fff; }
-.doc-text-edit-bar { background: #0b0f14; border-bottom: 1px solid #1d2630; padding: 0 12px; }
-.doc-text-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
-.doc-text-edit-actions button { min-height: 44px; min-width: 44px; padding: 0 8px; border: 0; background: transparent; color: #ccd4dd; font: inherit; white-space: nowrap; }
+.doc-text-edit-actions { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; }
+.doc-toolbar-editable, .doc-toolbar-editing { min-height: 43px; }
+.doc-toolbar-editing .doc-text-edit-actions { margin-left: auto; }
+.doc-text-edit-actions > .doc-zoom-btn { padding-inline: 8px; }
+.file-tabs > .doc-text-edit-actions { padding-inline: 4px; z-index: 2; }
+.file-tabs .doc-text-edit-actions > .doc-zoom-btn { align-self: stretch; min-width: 36px; border-color: transparent; }
 .doc-text-edit-actions .doc-text-edit-primary { color: var(--blue); font-weight: 600; }
-.doc-text-edit-actions button:disabled { opacity: .42; }
-.doc-text-edit-hint { margin-right: auto; color: #9fb0c0; font-size: 13px; }
-.doc-text-edit-error { padding: 3px 0 8px; color: #f0b0a8; font-size: 13px; }
+.doc-text-edit-pop { white-space: normal; }
+.doc-text-edit-error { color: #f0b0a8; font-size: 13px; }
 .doc-text-edit-frame { flex: 1; min-width: 0; }
-.doc-text-edit-wrap { --doc-inline-background: #0b0f14; }
-.doc-text-edit-markdown [data-doc-edit-target] { background: #68a9ff20; border-radius: 3px; cursor: text; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.doc-text-edit-markdown [data-doc-edit-target]:focus { outline: 1px solid var(--blue); }
+.doc-live-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.doc-live-panel[hidden] { display: none; }
+.doc-live-host { flex: 1; min-height: 0; min-width: 0; color: #e6edf3; }
+.doc-live-host .cm-editor { height: 100%; }
+.doc-live-host .cm-scroller { overflow: auto; font-family: inherit; line-height: 1.65; }
+.doc-live-host .cm-content { box-sizing: border-box; width: 100%; max-width: 78ch; margin-inline: auto; padding: 16px; caret-color: #e6edf3; }
+.doc-live-host .cm-editor.cm-focused { outline: none; }
+.doc-live-host .cm-line { padding: 0; }
+.doc-live-h1, .doc-live-h2, .doc-live-h3, .doc-live-h4, .doc-live-h5, .doc-live-h6 { font-weight: 650; }
+.doc-live-h1 { font-size: 1.7em; }
+.doc-live-h2 { font-size: 1.35em; }
+.doc-live-h3 { font-size: 1.15em; }
+.doc-live-link { color: #68a9ff; text-decoration: underline; }
+.doc-live-table, .doc-live-code { cursor: text; overflow: auto; }
+.doc-live-code pre { margin: 0; padding: 8px; background: #11161d; white-space: pre-wrap; }
+.doc-live-table table { border-collapse: collapse; }
+.doc-live-table :is(th, td) { padding: 4px 8px; border: 1px solid #344252; }
+.doc-live-table th { background: #161e28; }
+@media (max-width: 420px) {
+  .doc-toolbar-editable { gap: 4px; padding-inline: 8px; }
+  .doc-toolbar-editable .doc-zoom-btn { padding-inline: 5px; }
+  .doc-toolbar-editable :is(.doc-player, .doc-fonts) { gap: 3px; }
+  .file-tabs .doc-text-edit-actions > .doc-zoom-btn { padding-inline: 5px; font-size: 12px; }
+}
 /* Crash containment (ErrorBoundary). Never a blank page with no way out: the message is shown
    (selectable, so it can be reported) and there is always an action to leave. */
 .crash-card { display: flex; flex-direction: column; gap: 10px; padding: 18px 16px;

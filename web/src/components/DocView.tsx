@@ -22,7 +22,7 @@ import ImageViewer from './ImageViewer.jsx';
 import DocToc from './DocToc.jsx';
 import type { DocTocItem } from './DocToc.jsx';
 import { t, getLangCode } from '../i18n';
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 
 export interface DocViewProps {
   type: string;
@@ -43,6 +43,7 @@ export interface DocViewProps {
   onOpenUrl?: (url: string, point: { x: number; y: number }) => void;
   /** A `file.md#heading` open request (terminal/chat link): jump to that heading once rendered. */
   anchorRequest?: { anchor: string; at: number } | null;
+  toolbarActions?: ReactNode;
 }
 
 // Shown while the file's bytes are on their way — for a fresh open AND for a reload. One component so
@@ -142,7 +143,7 @@ const slugifyHeading = (text: string): string => (
 // keeps the spoken sentence in view until the reader scrolls away, then a pill offers to come back.
 export default function DocView({
   type, name, path = null, content = '', size = null, mtimeMs = null, birthtimeMs = null,
-  onReload, onOpenUrl, anchorRequest = null, loading = false,
+  onReload, onOpenUrl, anchorRequest = null, loading = false, toolbarActions,
 }: DocViewProps) {
   const [fontIdx, setFontIdx] = useState<number>(readFontIndex);
   const [followPaused, setFollowPaused] = useState(false);
@@ -471,7 +472,7 @@ export default function DocView({
   return (
     <div className="doc-md-wrap" ref={wrapRef}
       style={findOpen && keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}>
-      <div className="doc-toolbar">
+      <div className={`doc-toolbar${toolbarActions ? ' doc-toolbar-editable' : ''}`}>
         {findOpen ? (
           <div className="doc-find">
             <SearchIcon />
@@ -517,6 +518,7 @@ export default function DocView({
             </div>
             <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setFindOpen(true)}
               aria-label={t('doc.find')}><SearchIcon /></button>
+            {toolbarActions}
             <div className="doc-info" ref={infoRef}>
               <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setInfoOpen((open) => !open)}
                 aria-label={t('doc.fileInfo')} aria-expanded={infoOpen} aria-haspopup="dialog">

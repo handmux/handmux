@@ -2,6 +2,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { EditorView } from '@codemirror/view';
+import { isolateHistory } from '@codemirror/commands';
 
 // fetchDir tracks the requested dir so we can assert the browser restores it across a tab switch.
 vi.mock('../src/api.js', () => ({
@@ -43,6 +45,14 @@ const settle = async () => { await act(async () => {}); await act(async () => {}
 const click = (node) => act(async () => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const q = (sel) => document.querySelector(sel);
 const qa = (sel) => [...document.querySelectorAll(sel)];
+const markdownEditor = () => EditorView.findFromDOM(q('.doc-live-panel:not([hidden]) .cm-editor'));
+const enterMarkdownEdit = (button) => act(async () => {
+  button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await import('../src/components/MarkdownLiveEditor.js');
+});
+const replaceMarkdown = (from, to, insert) => act(async () => {
+  markdownEditor().dispatch({ changes: { from, to, insert }, annotations: isolateHistory.of('full') });
+});
 const seg = (label) => qa('.file-seg-btn').find((b) => b.textContent.includes(label));
 
 const docTab = { key: '/home/u/a.md', type: 'markdown', name: 'a.md', content: '# a', path: '/home/u/a.md' };
@@ -52,69 +62,83 @@ const base = {
 };
 
 describe('FileManager', () => {
+  it('keeps Markdown read-only until Edit and reuses one toolbar row for editing', async () => {
+    fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a' });
+    await render({ ...base, onSavedDoc: vi.fn() });
+    expect(q('.cm-editor')).toBeNull();
+    expect(q('.doc-text-edit-bar')).toBeNull();
+    const edit = qa('.doc-toolbar button').find((element) => element.textContent === t('doc.edit'));
+    expect(edit).toBeDefined();
+    await enterMarkdownEdit(edit);
+    expect(qa('.doc-toolbar')).toHaveLength(1);
+    await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
+    expect(q('.doc-text-edit-bar')).toBeNull();
+    expect(qa('.doc-toolbar button').some((element) => element.textContent === t('common.save'))).toBe(true);
+    const editor = markdownEditor();
+    editor.focus();
+    await render({ ...base, open: false, onSavedDoc: vi.fn() });
+    expect(editor.state.readOnly).toBe(true);
+    expect(editor.contentDOM.getAttribute('contenteditable')).toBe('false');
+    expect(editor.hasFocus).toBe(false);
+    await render({ ...base, onSavedDoc: vi.fn() });
+    expect(markdownEditor()).toBe(editor);
+    expect(editor.state.readOnly).toBe(false);
+  });
+
   it('undoes and redoes preview edits without saving and clears redo after a new edit', async () => {
     fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a\n\nb' });
     const onSavedDoc = vi.fn();
     await render({ ...base, onSavedDoc });
     const button = (key) => qa('button').find((element) => element.textContent === t(key));
-    await click(button('doc.edit'));
-    const heading = q('h1 [data-doc-edit-target]');
-    const paragraph = q('p [data-doc-edit-target]');
-    const edit = async (target, text) => {
-      await click(target);
-      const input = q('input[data-doc-inline-input]');
-      await act(async () => {
-        input.value = text;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.blur();
-      });
-    };
+    await enterMarkdownEdit(button('doc.edit'));
+    await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
     expect(button('common.undo')?.disabled).toBe(true);
-    await edit(heading, 'longer title');
-    await edit(paragraph, 'new paragraph');
+    await replaceMarkdown(2, 3, 'longer title');
+    const paragraph = markdownEditor().state.doc.line(3);
+    await replaceMarkdown(paragraph.from, paragraph.to, 'new paragraph');
     await click(button('common.undo'));
-    expect(paragraph.textContent).toBe('b');
-    expect(heading.textContent).toBe('longer title');
+    expect(markdownEditor().state.doc.toString()).toBe('# longer title\n\nb');
     await click(button('common.undo'));
-    expect(heading.textContent).toBe('a');
+    expect(markdownEditor().state.doc.toString()).toBe('# a\n\nb');
     expect(button('common.save').disabled).toBe(true);
     await click(button('common.redo'));
-    expect(heading.textContent).toBe('longer title');
-    await edit(paragraph, 'different paragraph');
+    expect(markdownEditor().state.doc.toString()).toBe('# longer title\n\nb');
+    await replaceMarkdown(paragraph.from, paragraph.to, 'different paragraph');
     expect(button('common.redo').disabled).toBe(true);
+    const editor = markdownEditor();
     await render({ ...base, active: 'home', onSavedDoc });
     await render({ ...base, onSavedDoc });
-    expect(q('p [data-doc-edit-target]').textContent).toBe('different paragraph');
+    expect(markdownEditor()).toBe(editor);
+    expect(editor.state.doc.line(3).text).toBe('different paragraph');
     expect(saveEditableDoc).not.toHaveBeenCalled();
   });
 
-  it('edits rendered text in place, retains a draft across tabs and saves once explicitly', async () => {
+  it('saves Markdown syntax edits explicitly, retaining the draft after a conflict', async () => {
     const snapshot = { type: 'markdown', name: 'a.md', revision: 'before', content: '# a' };
     fetchEditableDoc.mockResolvedValue(snapshot);
-    saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: '# updated' });
+    const changed = '## **updated**\n\n- item';
+    saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: changed });
     const onSavedDoc = vi.fn();
     await render({ ...base, onSavedDoc });
     const button = (key) => qa('button').find((element) => element.textContent === t(key));
-    await click(button('doc.edit'));
+    await enterMarkdownEdit(button('doc.edit'));
+    await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
     expect(button('common.save').disabled).toBe(true);
-    await click(q('h1 [data-doc-edit-target]'));
-    const target = q('input[data-doc-inline-input]');
-    expect(target.value).toBe('a');
-    await act(async () => {
-      target.value = 'updated';
-      target.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    await replaceMarkdown(0, snapshot.content.length, changed);
+    expect(q('.cm-line strong').textContent).toBe('updated');
     expect(saveEditableDoc).not.toHaveBeenCalled();
     await render({ ...base, active: 'home', onSavedDoc });
     await render({ ...base, onSavedDoc });
-    expect(q('h1 [data-doc-edit-target]').textContent).toBe('updated');
+    expect(markdownEditor().state.doc.toString()).toBe(changed);
     saveEditableDoc.mockRejectedValueOnce({ status: 409 });
     await click(button('common.save'));
-    expect(q('h1 [data-doc-edit-target]').textContent).toBe('updated');
+    expect(markdownEditor().state.doc.toString()).toBe(changed);
     expect(q('[role="alert"]').textContent).toBe(t('doc.editConflict'));
     await click(button('common.save'));
-    expect(saveEditableDoc).toHaveBeenLastCalledWith(docTab.path, 'before', '# updated');
-    expect(onSavedDoc).toHaveBeenCalledWith(docTab.key, expect.objectContaining({ content: '# updated' }));
+    expect(saveEditableDoc).toHaveBeenLastCalledWith(docTab.path, 'before', changed);
+    expect(onSavedDoc).toHaveBeenCalledWith(docTab.key, expect.objectContaining({ content: changed }));
+    expect(q('.cm-editor')).toBeNull();
+    expect(qa('.doc-toolbar')).toHaveLength(1);
   });
 
   it('accepts HTML text changes only from its isolated editor and writes back one text range', async () => {
@@ -128,8 +152,11 @@ describe('FileManager', () => {
     const onSavedDoc = vi.fn();
     await render({ ...base, tabs: [HOME_TAB, htmlTab], active: htmlTab.key, onSavedDoc });
     const button = (key) => qa('button').find((element) => element.textContent === t(key));
+    expect(button('doc.edit').closest('.file-tabs')).not.toBeNull();
     await click(button('doc.edit'));
     await settle();
+    expect(button('common.save').closest('.file-tabs')).not.toBeNull();
+    expect(q('.doc-text-edit-bar')).toBeNull();
     expect(q(`iframe[title="${t('doc.editHtmlTitle')}"]`)).not.toBeNull();
     const frame = q('iframe');
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');

@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchEditableDoc, saveEditableDoc } from '../api.js';
 import type { EditableDoc } from '../api.js';
-import { buildMarkdownDocEdit, encodeMarkdownDocEdit, markdownEditMatchesPreview } from '../markdownDocEdit.js';
-import type { DocTextRange } from '../markdownDocEdit.js';
 import type { buildHtmlDocEdit } from '../htmlDocEdit.js';
 
 type BuildHtml = typeof buildHtmlDocEdit;
-type Model = { kind: 'markdown'; html: string; baseDir: string; targets: ReadonlyMap<string, DocTextRange> }
-  | { kind: 'html'; channel: string; build: BuildHtml; srcDoc: string; targets: ReadonlyMap<string, DocTextRange> };
+type Model = { kind: 'markdown' } | ({ kind: 'html'; channel: string; build: BuildHtml } & ReturnType<BuildHtml>);
 type HistoryEdit = { id: string; before: string; after: string };
 export interface DocTextDraft {
   id: number;
@@ -17,15 +14,18 @@ export interface DocTextDraft {
   changes: Readonly<Record<string, string>>;
   undo: readonly HistoryEdit[];
   redo: readonly HistoryEdit[];
+  markdown?: { source: string; canUndo: boolean; canRedo: boolean };
   restore?: { id: string; text: string; revision: number };
   encode: (value: string) => string;
 }
 interface EditState { draft?: DocTextDraft; pending?: boolean; error?: string }
 type EditStates = Partial<Record<string, EditState>>;
 
-export function updatedDocSource({ document, model, changes, encode }: DocTextDraft): string {
+export function updatedDocSource({ document, model, changes, encode, markdown }: DocTextDraft): string {
+  if (model.kind === 'markdown') return markdown?.source ?? document.content;
+  const targets = model.targets;
   const replacements = Object.entries(changes).flatMap(([id, text]) => {
-    const range = model.targets.get(id);
+    const range = targets.get(id);
     return range ? [{ ...range, text }] : [];
   }).sort((left, right) => left.start - right.start);
   let content = '';
@@ -74,16 +74,15 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
       let model: Model;
       let encode: DocTextDraft['encode'];
       if (document.type === 'markdown') {
-        const baseDir = path.slice(0, path.lastIndexOf('/')) || '/';
-        model = { kind: 'markdown', baseDir, ...buildMarkdownDocEdit(document.content, baseDir) };
-        encode = encodeMarkdownDocEdit;
+        model = { kind: 'markdown' };
+        encode = (text) => text;
       } else {
         const { buildHtmlDocEdit, encodeHtmlDocEdit } = await import('../htmlDocEdit.js');
         const channel = [...crypto.getRandomValues(new Uint32Array(4))].map((word) => word.toString(16).padStart(8, '0')).join('');
         model = { kind: 'html', channel, build: buildHtmlDocEdit, ...buildHtmlDocEdit(document.content, channel) };
         encode = encodeHtmlDocEdit;
       }
-      if (model.targets.size) {
+      if (model.kind === 'markdown' || model.targets.size) {
         const id = ++nextDraftId.current;
         update(key, () => ({ draft: { id, document, model, scrollTop, changes: {}, undo: [], redo: [], encode } }));
       }
@@ -97,7 +96,7 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
     if (value.length > 2 * 1024 * 1024) return;
     update(key, (state) => {
       const { draft } = state;
-      const target = draft?.model.targets.get(id);
+      const target = draft?.model.kind === 'html' ? draft.model.targets.get(id) : undefined;
       if (!draft || !target || state.pending) return state;
       const before = draft.changes[id] ?? target.text;
       if (value === before) return state;
@@ -105,6 +104,11 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
       return { ...state, draft: { ...mergeDocTextChanges(draft, { [id]: value }), undo, redo: [] } };
     });
   };
+
+  const changeMarkdown = (key: string, value: NonNullable<DocTextDraft['markdown']>) => update(key, (state) => {
+    if (!state.draft || state.draft.model.kind !== 'markdown' || state.pending) return state;
+    return { ...state, draft: { ...state.draft, markdown: value } };
+  });
 
   const restore = (key: string, direction: 'undo' | 'redo') => update(key, (state) => {
     const { draft } = state;
@@ -136,11 +140,6 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
         }
       }
       const content = updatedDocSource(draft);
-      if (draft.model.kind === 'markdown'
-        && !markdownEditMatchesPreview(content, draft.model.baseDir, draft.model.html, draft.model.targets, draft.changes)) {
-        update(key, (current) => ({ ...current, pending: false, error: 'doc.editChangesStructure' }));
-        return;
-      }
       const document = await saveEditableDoc(path, draft.document.revision, content);
       onSaved(key, document);
       update(key, () => undefined);
@@ -148,10 +147,11 @@ export function useDocTextEditing(onSaved: (key: string, document: EditableDoc) 
       update(key, (current) => ({ ...current, pending: false, error: errorKey(error, true) }));
     }
   };
-  return { states, start, change, restore, save, discard: (key: string) => update(key, () => undefined) };
+  return { states, start, change, changeMarkdown, restore, save, discard: (key: string) => update(key, () => undefined) };
 }
 
 function mergeDocTextChanges(draft: DocTextDraft, values: Readonly<Record<string, string>>): DocTextDraft {
+  if (draft.model.kind !== 'html') return draft;
   const changes = { ...draft.changes };
   for (const [id, value] of Object.entries(values)) {
     const target = draft.model.targets.get(id);
@@ -163,7 +163,7 @@ function mergeDocTextChanges(draft: DocTextDraft, values: Readonly<Record<string
 }
 
 export function draftIsDirty(draft: DocTextDraft | undefined): boolean {
-  return !!draft && Object.keys(draft.changes).length > 0;
+  return !!draft && (draft.markdown ? draft.markdown.source !== draft.document.content : Object.keys(draft.changes).length > 0);
 }
 export function draftIsValid(draft: DocTextDraft): boolean {
   return Object.values(draft.changes).every((value) => value.length > 0 && value.trim() === value && !/[\r\n\t\0]/.test(value));

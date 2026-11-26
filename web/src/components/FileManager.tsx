@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { fetchDir, fetchPaneCwd } from '../api.js';
 import { getBrowseDir, setBrowseDir } from '../storage.js';
 import HomeView from './HomeView.jsx';
@@ -17,6 +17,9 @@ import { HOME_TAB } from '../hooks/useDocTabs.js';
 import type { DocTab } from '../hooks/useDocTabs.js';
 import type { EditableDoc } from '../api.js';
 import type { HtmlEditorHandle } from './DocTextEditor.js';
+import type { MarkdownEditorHandle } from './MarkdownLiveEditor.js';
+
+const MarkdownLiveEditor = lazy(() => import('./MarkdownLiveEditor.js'));
 
 type HomeMode = 'recent' | 'browse';
 
@@ -85,6 +88,7 @@ export default function FileManager({
   const pendingEdit = !!editState?.pending;
   const fileBody = useRef<HTMLDivElement>(null);
   const htmlEditor = useRef<HtmlEditorHandle>(null);
+  const markdownEditor = useRef<MarkdownEditorHandle>(null);
   const keyboardInset = useKeyboardInset();
   const [confirmEdit, setConfirmEdit] = useState<{ key: string; action: 'discard' | 'close' | 'reload'; path?: string } | null>(null);
   const [copiedDraft, setCopiedDraft] = useState<string | null>(null);
@@ -212,6 +216,47 @@ export default function FileManager({
     return () => { cancelled = true; };
   }, [open, windowId, pane]);
 
+  const editActions = onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') && (() => {
+    const { key, path } = cur;
+    const valid = !draft || draftIsValid(draft);
+    const error = editState?.error || (!valid ? 'doc.editInvalidText' : '');
+    const restore = (direction: 'undo' | 'redo') => {
+      if (draft?.model.kind === 'markdown') markdownEditor.current?.restore(direction);
+      else editing.restore(key, direction);
+    };
+    return <div className="doc-text-edit-actions">
+      {draft ? <>
+        <button type="button" className="doc-zoom-btn" disabled={pendingEdit} onClick={() => {
+          if (draftIsDirty(draft)) setConfirmEdit({ key, action: 'discard' });
+          else editing.discard(key);
+        }}>{tr('common.cancel')}</button>
+        <button type="button" className="doc-zoom-btn" disabled={pendingEdit || !(draft.markdown?.canUndo ?? draft.undo.length)}
+          onClick={() => restore('undo')}>{tr('common.undo')}</button>
+        <button type="button" className="doc-zoom-btn" disabled={pendingEdit || !(draft.markdown?.canRedo ?? draft.redo.length)}
+          onClick={() => restore('redo')}>{tr('common.redo')}</button>
+        <button type="button" className="doc-zoom-btn doc-text-edit-primary" aria-busy={pendingEdit}
+          disabled={pendingEdit || !valid || !draftIsDirty(draft)} onClick={() => {
+            const frame = htmlEditor.current;
+            void editing.save(key, path, frame ? () => frame.snapshot(true) : undefined);
+          }}>{tr('common.save')}</button>
+      </> : <button type="button" className="doc-zoom-btn doc-text-edit-primary" disabled={pendingEdit} aria-busy={pendingEdit}
+        onClick={() => {
+          setCopiedDraft(null);
+          const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
+          void editing.start(key, path, scrollTop);
+        }}>{tr('doc.edit')}</button>}
+      {error && <div className="doc-info-pop doc-text-edit-pop">
+        <div className="doc-text-edit-error" role="alert">{tr(error)}</div>
+        {draft && error === 'doc.editConflict' && <div className="doc-info-actions">
+          <button type="button" className="doc-info-action" onClick={() => {
+            void copyText(updatedDocSource(draft)).then((copied) => { if (copied) setCopiedDraft(key); });
+          }}>{tr(copiedDraft === key ? 'common.copied' : 'doc.editCopyDraft')}</button>
+          <button type="button" className="doc-info-action" onClick={() => setConfirmEdit({ key, path, action: 'reload' })}>{tr('doc.reload')}</button>
+        </div>}
+      </div>}
+    </div>;
+  })();
+
   return (
     <OverlayPortal>
       <div className={`file-sheet ${open ? 'open' : ''}`} aria-hidden={!open}>
@@ -231,53 +276,26 @@ export default function FileManager({
             </div>
           ))}
         </div>
+        {cur.type === 'html' && editActions}
         <button className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>
       </div>
-      {onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') && (() => {
-        const key = cur.key;
-        const path = cur.path;
-        const valid = !draft || draftIsValid(draft);
-        const error = editState?.error || (!valid ? 'doc.editInvalidText' : '');
-        return <div className="doc-text-edit-bar">
-          <div className="doc-text-edit-actions">
-            {draft ? <>
-              <span className="doc-text-edit-hint">{tr('doc.editHint')}</span>
-              <button type="button" disabled={pendingEdit || !draft.undo.length}
-                onClick={() => editing.restore(key, 'undo')}>{tr('common.undo')}</button>
-              <button type="button" disabled={pendingEdit || !draft.redo.length}
-                onClick={() => editing.restore(key, 'redo')}>{tr('common.redo')}</button>
-              <button type="button" disabled={pendingEdit} onClick={() => {
-                if (draftIsDirty(draft)) setConfirmEdit({ key, action: 'discard' });
-                else editing.discard(key);
-              }}>{tr('common.cancel')}</button>
-              <button type="button" className="doc-text-edit-primary" disabled={pendingEdit || !valid || !draftIsDirty(draft)}
-                onClick={() => {
-                  const frame = htmlEditor.current;
-                  void editing.save(key, path, frame ? () => frame.snapshot(true) : undefined);
-                }}>{tr(pendingEdit ? 'doc.editWorking' : 'common.save')}</button>
-            </> : <button type="button" className="doc-text-edit-primary" disabled={pendingEdit} onClick={() => {
-              setCopiedDraft(null);
-              const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
-              void editing.start(key, path, scrollTop);
-            }}>{tr(pendingEdit ? 'doc.editWorking' : 'doc.edit')}</button>}
-          </div>
-          {error && <div className="doc-text-edit-error" role="alert">{tr(error)}</div>}
-          {draft && error === 'doc.editConflict' && <div className="doc-text-edit-actions">
-            <button type="button" onClick={() => {
-              void copyText(updatedDocSource(draft)).then((copied) => { if (copied) setCopiedDraft(key); });
-            }}>{tr(copiedDraft === key ? 'common.copied' : 'doc.editCopyDraft')}</button>
-            <button type="button" onClick={() => setConfirmEdit({ key, path, action: 'reload' })}>{tr('doc.reload')}</button>
-          </div>}
-        </div>;
-      })()}
       <div className="file-body" ref={fileBody} style={draft && keyboardInset ? { paddingBottom: keyboardInset } : undefined}>
         {tabs.map((tab) => {
           const state = editing.states[tab.key];
-          const htmlDraft = state?.draft;
-          if (htmlDraft?.model.kind !== 'html') return null;
+          const tabDraft = state?.draft;
+          if (!tabDraft) return null;
           const isActive = tab.key === cur.key;
-          return <div className="doc-text-edit-frame" key={`${tab.key}:${htmlDraft.id}`} hidden={!isActive}>
-            <DocTextEditor ref={isActive ? htmlEditor : null} draft={htmlDraft} pending={!!state?.pending}
+          if (tabDraft.model.kind === 'markdown') return <div className="doc-live-panel" key={`${tab.key}:${tabDraft.id}`} hidden={!isActive}>
+            <div className="doc-toolbar doc-toolbar-editing">{isActive && editActions}</div>
+            <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
+              <Suspense fallback={<div className="doc-loading" role="status">{tr('common.loading')}</div>}>
+                <MarkdownLiveEditor ref={isActive ? markdownEditor : null} draft={tabDraft}
+                  readOnly={!open || !isActive || !!state?.pending} onChange={(value) => editing.changeMarkdown(tab.key, value)} />
+              </Suspense>
+            </ErrorBoundary>
+          </div>;
+          return <div className="doc-text-edit-frame" key={`${tab.key}:${tabDraft.id}`} hidden={!isActive}>
+            <DocTextEditor ref={isActive ? htmlEditor : null} draft={tabDraft} pending={!!state?.pending}
               onChange={(id, text) => editing.change(tab.key, id, text)} />
           </div>;
         })}
@@ -300,14 +318,13 @@ export default function FileManager({
                   pendingFile={pendingShare ?? null} overlayActive={open}
                   {...(onPendingConsumed ? { onPendingConsumed } : {})} />}
           </div>
-        ) : draft ? draft.model.kind === 'markdown'
-          ? <DocTextEditor key={`${cur.key}:${draft.id}`} draft={draft} pending={pendingEdit}
-            onChange={(id, text) => editing.change(cur.key, id, text)} /> : null
+        ) : draft ? null
           : <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
           <DocView type={cur.type} name={cur.name} path={cur.path ?? null}
             size={cur.size ?? null} mtimeMs={cur.mtime ?? null} birthtimeMs={cur.birthtimeMs ?? null}
             anchorRequest={cur.anchorRequest ?? null}
             loading={cur.loading ?? false}
+            toolbarActions={cur.type === 'markdown' ? editActions || undefined : undefined}
             {...(onReloadDoc ? { onReload: () => onReloadDoc(cur.key) } : {})}
             {...(onOpenUrl ? { onOpenUrl } : {})}
             content={typeof cur.content === 'string' ? cur.content : ''} />

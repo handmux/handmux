@@ -30,3 +30,8 @@ if (typeof Element !== 'undefined') {
     Element.prototype.scrollTo = function scrollTo() { /* no-op in tests */ };
   }
 }
+
+if (typeof Range !== 'undefined') {
+  Range.prototype.getClientRects ??= () => [];
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+}
