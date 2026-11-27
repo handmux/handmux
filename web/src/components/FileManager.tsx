@@ -9,7 +9,7 @@ import { draftIsDirty, draftIsValid, updatedDocSource, useDocTextEditing } from 
 import { copyText } from '../clipboard.js';
 import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import ErrorBoundary from './ErrorBoundary.js';
-import { FolderIcon, ClockIcon, ChevronDownIcon } from './icons.jsx';
+import { CheckIcon, ClockIcon, ChevronDownIcon, FolderIcon, MonitorIcon, PencilIcon, RedoIcon, SmartphoneIcon, UndoIcon, XIcon } from './icons.jsx';
 import { t as tr } from '../i18n';
 import { useHistoryLayer, unwindHistory } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
@@ -92,6 +92,7 @@ export default function FileManager({
   const keyboardInset = useKeyboardInset();
   const [confirmEdit, setConfirmEdit] = useState<{ key: string; action: 'discard' | 'close' | 'reload'; path?: string } | null>(null);
   const [copiedDraft, setCopiedDraft] = useState<string | null>(null);
+  const [htmlMode, setHtmlMode] = useState<'mobile' | 'desktop'>(() => window.innerWidth <= 600 ? 'mobile' : 'desktop');
   const closeFile = (key: string) => {
     const state = editing.states[key];
     if (state?.pending) return;
@@ -216,7 +217,16 @@ export default function FileManager({
     return () => { cancelled = true; };
   }, [open, windowId, pane]);
 
-  const editActions = onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') && (() => {
+  const startEdit = onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') ? (() => {
+    const { key, path } = cur;
+    return () => {
+      setCopiedDraft(null);
+      const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
+      void editing.start(key, path, scrollTop);
+    };
+  })() : undefined;
+
+  const editActions = startEdit && cur.path && (() => {
     const { key, path } = cur;
     const valid = !draft || draftIsValid(draft);
     const error = editState?.error || (!valid ? 'doc.editInvalidText' : '');
@@ -224,27 +234,25 @@ export default function FileManager({
       if (draft?.model.kind === 'markdown') markdownEditor.current?.restore(direction);
       else editing.restore(key, direction);
     };
-    return <div className="doc-text-edit-actions">
+    return <div className={`doc-text-edit-actions${draft ? '' : ' doc-text-edit-entry'}`}>
       {draft ? <>
-        <button type="button" className="doc-zoom-btn" disabled={pendingEdit} onClick={() => {
+        <button type="button" className="doc-zoom-btn doc-zoom-icon" disabled={pendingEdit}
+          aria-label={tr('common.cancel')} title={tr('common.cancel')} onClick={() => {
           if (draftIsDirty(draft)) setConfirmEdit({ key, action: 'discard' });
           else editing.discard(key);
-        }}>{tr('common.cancel')}</button>
-        <button type="button" className="doc-zoom-btn" disabled={pendingEdit || !(draft.markdown?.canUndo ?? draft.undo.length)}
-          onClick={() => restore('undo')}>{tr('common.undo')}</button>
-        <button type="button" className="doc-zoom-btn" disabled={pendingEdit || !(draft.markdown?.canRedo ?? draft.redo.length)}
-          onClick={() => restore('redo')}>{tr('common.redo')}</button>
-        <button type="button" className="doc-zoom-btn doc-text-edit-primary" aria-busy={pendingEdit}
+        }}><XIcon /></button>
+        <button type="button" className="doc-zoom-btn doc-zoom-icon" disabled={pendingEdit || !(draft.markdown?.canUndo ?? draft.undo.length)}
+          aria-label={tr('common.undo')} title={tr('common.undo')} onClick={() => restore('undo')}><UndoIcon /></button>
+        <button type="button" className="doc-zoom-btn doc-zoom-icon" disabled={pendingEdit || !(draft.markdown?.canRedo ?? draft.redo.length)}
+          aria-label={tr('common.redo')} title={tr('common.redo')} onClick={() => restore('redo')}><RedoIcon /></button>
+        <button type="button" className="doc-zoom-btn doc-zoom-icon doc-text-edit-primary" aria-busy={pendingEdit}
+          aria-label={tr('common.save')} title={tr('common.save')}
           disabled={pendingEdit || !valid || !draftIsDirty(draft)} onClick={() => {
             const frame = htmlEditor.current;
             void editing.save(key, path, frame ? () => frame.snapshot(true) : undefined);
-          }}>{tr('common.save')}</button>
-      </> : <button type="button" className="doc-zoom-btn doc-text-edit-primary" disabled={pendingEdit} aria-busy={pendingEdit}
-        onClick={() => {
-          setCopiedDraft(null);
-          const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
-          void editing.start(key, path, scrollTop);
-        }}>{tr('doc.edit')}</button>}
+          }}><CheckIcon /></button>
+      </> : <button type="button" className="doc-zoom-btn doc-zoom-icon" disabled={pendingEdit} aria-busy={pendingEdit}
+        aria-label={tr('doc.edit')} title={tr('doc.edit')} onClick={startEdit}><PencilIcon /></button>}
       {error && <div className="doc-info-pop doc-text-edit-pop">
         <div className="doc-text-edit-error" role="alert">{tr(error)}</div>
         {draft && error === 'doc.editConflict' && <div className="doc-info-actions">
@@ -256,6 +264,16 @@ export default function FileManager({
       </div>}
     </div>;
   })();
+
+  const htmlViewport = {
+    width: htmlMode === 'mobile' ? 390 : 1280,
+    controls: <div className="doc-html-modes">
+      <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-pressed={htmlMode === 'mobile'}
+        aria-label={tr('preview.mobileView')} title={tr('preview.mobileView')} onClick={() => setHtmlMode('mobile')}><SmartphoneIcon /></button>
+      <button type="button" className="doc-zoom-btn doc-zoom-icon" aria-pressed={htmlMode === 'desktop'}
+        aria-label={tr('preview.pcView')} title={tr('preview.pcView')} onClick={() => setHtmlMode('desktop')}><MonitorIcon /></button>
+    </div>,
+  };
 
   return (
     <OverlayPortal>
@@ -276,7 +294,6 @@ export default function FileManager({
             </div>
           ))}
         </div>
-        {cur.type === 'html' && editActions}
         <button className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>
       </div>
       <div className="file-body" ref={fileBody} style={draft && keyboardInset ? { paddingBottom: keyboardInset } : undefined}>
@@ -295,8 +312,12 @@ export default function FileManager({
             </ErrorBoundary>
           </div>;
           return <div className="doc-text-edit-frame" key={`${tab.key}:${tabDraft.id}`} hidden={!isActive}>
-            <DocTextEditor ref={isActive ? htmlEditor : null} draft={tabDraft} pending={!!state?.pending}
-              onChange={(id, text) => editing.change(tab.key, id, text)} />
+            <DocView type="html" name={tab.name} toolbarActions={isActive && editActions} htmlViewport={{
+              width: htmlViewport.width,
+              controls: isActive && htmlViewport.controls,
+              editor: <DocTextEditor ref={isActive ? htmlEditor : null} draft={tabDraft} pending={!!state?.pending}
+                onChange={(id, text) => editing.change(tab.key, id, text)} />,
+            }} />
           </div>;
         })}
         {isHome ? (
@@ -324,7 +345,9 @@ export default function FileManager({
             size={cur.size ?? null} mtimeMs={cur.mtime ?? null} birthtimeMs={cur.birthtimeMs ?? null}
             anchorRequest={cur.anchorRequest ?? null}
             loading={cur.loading ?? false}
-            toolbarActions={cur.type === 'markdown' ? editActions || undefined : undefined}
+            toolbarActions={editActions}
+            onEdit={cur.type === 'markdown' && !pendingEdit ? startEdit : undefined}
+            htmlViewport={cur.type === 'html' ? htmlViewport : undefined}
             {...(onReloadDoc ? { onReload: () => onReloadDoc(cur.key) } : {})}
             {...(onOpenUrl ? { onOpenUrl } : {})}
             content={typeof cur.content === 'string' ? cur.content : ''} />

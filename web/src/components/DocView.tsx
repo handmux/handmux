@@ -16,7 +16,7 @@ import { installHeadingFolding } from '../docFolding.js';
 import { useDocMermaid, warmMermaid } from '../docMermaid.js';
 import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import {
-  CheckIcon, CopyIcon, MoreHorizontalIcon, PauseIcon, PlayIcon, RefreshIcon, SearchIcon, StopIcon, TocIcon,
+  CheckIcon, CopyIcon, MoreHorizontalIcon, PauseIcon, PencilIcon, PlayIcon, RefreshIcon, SearchIcon, StopIcon, TocIcon,
 } from './icons.jsx';
 import ImageViewer from './ImageViewer.jsx';
 import DocToc from './DocToc.jsx';
@@ -44,6 +44,8 @@ export interface DocViewProps {
   /** A `file.md#heading` open request (terminal/chat link): jump to that heading once rendered. */
   anchorRequest?: { anchor: string; at: number } | null;
   toolbarActions?: ReactNode;
+  onEdit?: (() => void) | undefined;
+  htmlViewport?: { width: number; controls: ReactNode; editor?: ReactNode } | undefined;
 }
 
 // Shown while the file's bytes are on their way — for a fresh open AND for a reload. One component so
@@ -143,7 +145,7 @@ const slugifyHeading = (text: string): string => (
 // keeps the spoken sentence in view until the reader scrolls away, then a pill offers to come back.
 export default function DocView({
   type, name, path = null, content = '', size = null, mtimeMs = null, birthtimeMs = null,
-  onReload, onOpenUrl, anchorRequest = null, loading = false, toolbarActions,
+  onReload, onOpenUrl, anchorRequest = null, loading = false, toolbarActions, onEdit, htmlViewport,
 }: DocViewProps) {
   const [fontIdx, setFontIdx] = useState<number>(readFontIndex);
   const [followPaused, setFollowPaused] = useState(false);
@@ -465,15 +467,10 @@ export default function DocView({
     return <ImageViewer url={content} name={name} />;
   }
 
-  if (type === 'html') {
-    return <iframe className="doc-iframe" sandbox="allow-scripts" srcDoc={content || ''} title={name} />;
-  }
-
-  return (
-    <div className="doc-md-wrap" ref={wrapRef}
-      style={findOpen && keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}>
-      <div className={`doc-toolbar${toolbarActions ? ' doc-toolbar-editable' : ''}`}>
-        {findOpen ? (
+  const isHtml = type === 'html';
+  const toolbar = (
+      <div className="doc-toolbar">
+        {!isHtml && findOpen ? (
           <div className="doc-find">
             <SearchIcon />
             <input ref={searchRef} className="doc-find-input" type="search" value={query}
@@ -492,7 +489,7 @@ export default function DocView({
           </div>
         ) : (
           <>
-            {toc.length > 0 && (
+            {!isHtml && toc.length > 0 && (
               <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setTocOpen(true)}
                 aria-label={t('doc.toc')} aria-haspopup="dialog">
                 <TocIcon />
@@ -510,16 +507,18 @@ export default function DocView({
                   aria-label={t('doc.rate')}>{speech.rate}×</button>
               </div>
             )}
-            <div className="doc-fonts">
-              <button className="doc-zoom-btn" onClick={() => bump(-1)} disabled={fontIdx <= 0}
-                aria-label={t('doc.fontSmaller')}>A−</button>
-              <button className="doc-zoom-btn" onClick={() => bump(1)} disabled={fontIdx >= LAST}
-                aria-label={t('doc.fontLarger')}>A+</button>
-            </div>
-            <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setFindOpen(true)}
-              aria-label={t('doc.find')}><SearchIcon /></button>
+            {isHtml ? htmlViewport?.controls : <>
+              <div className="doc-fonts">
+                <button className="doc-zoom-btn" onClick={() => bump(-1)} disabled={fontIdx <= 0}
+                  aria-label={t('doc.fontSmaller')}>A−</button>
+                <button className="doc-zoom-btn" onClick={() => bump(1)} disabled={fontIdx >= LAST}
+                  aria-label={t('doc.fontLarger')}>A+</button>
+              </div>
+              <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setFindOpen(true)}
+                aria-label={t('doc.find')}><SearchIcon /></button>
+            </>}
             {toolbarActions}
-            <div className="doc-info" ref={infoRef}>
+            {!htmlViewport?.editor && <div className="doc-info" ref={infoRef}>
               <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setInfoOpen((open) => !open)}
                 aria-label={t('doc.fileInfo')} aria-expanded={infoOpen} aria-haspopup="dialog">
                 <MoreHorizontalIcon />
@@ -559,6 +558,10 @@ export default function DocView({
                     </span>
                   </div>
                   <div className="doc-info-actions">
+                    {onEdit && <button type="button" className="doc-info-action doc-info-edit" onClick={() => {
+                      setInfoOpen(false);
+                      onEdit();
+                    }}><PencilIcon />{t('doc.edit')}</button>}
                     {onReload && (
                       <button className="doc-info-action" onClick={onReloadFromDisk}>
                         <RefreshIcon />{t('doc.reload')}
@@ -571,10 +574,27 @@ export default function DocView({
                   </div>
                 </div>
               )}
-            </div>
+            </div>}
           </>
         )}
       </div>
+  );
+
+  if (isHtml) return (
+    <div className="doc-html-wrap">
+      {toolbar}
+      <div className="doc-html-scroll">
+        <div className="doc-html-viewport" style={{ width: htmlViewport?.width }}>
+          {htmlViewport?.editor ?? <iframe className="doc-iframe" sandbox="allow-scripts" srcDoc={content || ''} title={name} />}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="doc-md-wrap" ref={wrapRef}
+      style={findOpen && keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}>
+      {toolbar}
 
       {anchorNotice && <div className="doc-info-note" role="status">{anchorNotice}</div>}
 

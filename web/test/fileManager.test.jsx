@@ -45,6 +45,8 @@ const settle = async () => { await act(async () => {}); await act(async () => {}
 const click = (node) => act(async () => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const q = (sel) => document.querySelector(sel);
 const qa = (sel) => [...document.querySelectorAll(sel)];
+const editButton = (key) => qa('.doc-text-edit-actions > button').find((element) => element.getAttribute('aria-label') === t(key));
+const toolbarButton = (key) => qa('.doc-toolbar button').find((element) => element.getAttribute('aria-label') === t(key));
 const markdownEditor = () => EditorView.findFromDOM(q('.doc-live-panel:not([hidden]) .cm-editor'));
 const enterMarkdownEdit = (button) => act(async () => {
   button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -67,13 +69,19 @@ describe('FileManager', () => {
     await render({ ...base, onSavedDoc: vi.fn() });
     expect(q('.cm-editor')).toBeNull();
     expect(q('.doc-text-edit-bar')).toBeNull();
-    const edit = qa('.doc-toolbar button').find((element) => element.textContent === t('doc.edit'));
-    expect(edit).toBeDefined();
+    const edit = editButton('doc.edit');
+    expect(edit?.closest('.doc-toolbar')).not.toBeNull();
+    expect(edit?.matches('.doc-zoom-icon:has(svg)')).toBe(true);
+    expect(edit.textContent).toBe('');
+    expect(q('.doc-toolbar').classList.contains('doc-toolbar-editable')).toBe(false);
     await enterMarkdownEdit(edit);
     expect(qa('.doc-toolbar')).toHaveLength(1);
     await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
     expect(q('.doc-text-edit-bar')).toBeNull();
-    expect(qa('.doc-toolbar button').some((element) => element.textContent === t('common.save'))).toBe(true);
+    for (const key of ['common.save', 'common.undo', 'common.redo', 'common.cancel']) {
+      expect(editButton(key)?.matches('.doc-zoom-icon:has(svg)')).toBe(true);
+      expect(editButton(key).textContent).toBe('');
+    }
     const editor = markdownEditor();
     editor.focus();
     await render({ ...base, open: false, onSavedDoc: vi.fn() });
@@ -85,11 +93,22 @@ describe('FileManager', () => {
     expect(editor.state.readOnly).toBe(false);
   });
 
+  it('can enter Markdown editing from the existing file info menu', async () => {
+    fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a' });
+    await render({ ...base, onSavedDoc: vi.fn() });
+    await click(q(`.doc-toolbar button[aria-label="${t('doc.fileInfo')}"]`));
+    const menuEdit = qa('.doc-info-action').find((element) => element.textContent === t('doc.edit'));
+    expect(menuEdit?.querySelector('svg')).not.toBeNull();
+    await enterMarkdownEdit(menuEdit);
+    await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
+    expect(q('.doc-info-pop')).toBeNull();
+  });
+
   it('undoes and redoes preview edits without saving and clears redo after a new edit', async () => {
     fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a\n\nb' });
     const onSavedDoc = vi.fn();
     await render({ ...base, onSavedDoc });
-    const button = (key) => qa('button').find((element) => element.textContent === t(key));
+    const button = editButton;
     await enterMarkdownEdit(button('doc.edit'));
     await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
     expect(button('common.undo')?.disabled).toBe(true);
@@ -120,7 +139,7 @@ describe('FileManager', () => {
     saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: changed });
     const onSavedDoc = vi.fn();
     await render({ ...base, onSavedDoc });
-    const button = (key) => qa('button').find((element) => element.textContent === t(key));
+    const button = (key) => editButton(key) ?? qa('button').find((element) => element.textContent === t(key));
     await enterMarkdownEdit(button('doc.edit'));
     await vi.waitFor(() => expect(q('.cm-editor')).not.toBeNull());
     expect(button('common.save').disabled).toBe(true);
@@ -151,14 +170,28 @@ describe('FileManager', () => {
     saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: saved });
     const onSavedDoc = vi.fn();
     await render({ ...base, tabs: [HOME_TAB, htmlTab], active: htmlTab.key, onSavedDoc });
-    const button = (key) => qa('button').find((element) => element.textContent === t(key));
-    expect(button('doc.edit').closest('.file-tabs')).not.toBeNull();
+    const button = editButton;
+    expect(q('.file-tabs .doc-text-edit-actions')).toBeNull();
+    expect(button('doc.edit').closest('.doc-toolbar')).not.toBeNull();
+    expect(toolbarButton('doc.fileInfo')).toBeDefined();
+    for (const key of ['doc.toc', 'doc.read', 'doc.find', 'doc.fontSmaller', 'doc.fontLarger']) {
+      expect(toolbarButton(key)).toBeUndefined();
+    }
+    const previewFrame = q('iframe');
+    await click(toolbarButton('preview.pcView'));
+    expect(previewFrame.closest('.doc-html-viewport').style.width).toBe('1280px');
+    await click(toolbarButton('preview.mobileView'));
+    expect(toolbarButton('preview.mobileView').getAttribute('aria-pressed')).toBe('true');
+    expect(previewFrame.closest('.doc-html-viewport').style.width).toBe('390px');
+    expect(q('iframe')).toBe(previewFrame);
     await click(button('doc.edit'));
     await settle();
-    expect(button('common.save').closest('.file-tabs')).not.toBeNull();
+    expect(button('common.save').closest('.doc-toolbar')).not.toBeNull();
+    expect(qa('.doc-toolbar')).toHaveLength(1);
     expect(q('.doc-text-edit-bar')).toBeNull();
     expect(q(`iframe[title="${t('doc.editHtmlTitle')}"]`)).not.toBeNull();
     const frame = q('iframe');
+    expect(frame.closest('.doc-html-viewport').style.width).toBe('390px');
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     const document = new DOMParser().parseFromString(frame.getAttribute('srcdoc'), 'text/html');
     const channel = JSON.parse(document.querySelector('script[data-channel]').getAttribute('data-channel'));
@@ -175,6 +208,11 @@ describe('FileManager', () => {
     await render({ ...base, tabs: [HOME_TAB, htmlTab], active: htmlTab.key, onSavedDoc });
     expect(q('iframe')).toBe(frame);
     expect(button('common.save').disabled).toBe(false);
+    await click(toolbarButton('preview.pcView'));
+    expect(frame.closest('.doc-html-viewport').style.width).toBe('1280px');
+    expect(q('iframe')).toBe(frame);
+    expect(button('common.save').disabled).toBe(false);
+    expect(saveEditableDoc).not.toHaveBeenCalled();
     const post = vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(({ request, requestId, freeze }) => {
       if (request !== 'snapshot') return;
       expect(freeze).toBe(true);

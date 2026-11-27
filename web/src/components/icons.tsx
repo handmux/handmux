@@ -391,6 +391,14 @@ export function PencilIcon() {
   );
 }
 
+export function UndoIcon() {
+  return <svg {...base}><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg>;
+}
+
+export function RedoIcon() {
+  return <svg {...base}><path d="m15 14 5-5-5-5m5 5H10a6 6 0 0 0 0 12h3" /></svg>;
+}
+
 // ☆/★ 收藏星(Lucide star);填充由 CSS 控制(.cmd-star.on svg { fill: currentColor })。
 export function StarIcon() {
   return (

@@ -3019,16 +3019,20 @@ button.cmd-text { background: none; border: none; text-align: left; }
    on a phone (the wrap keeps overflow-x:hidden of doc-md-wrap from clipping). */
 .doc-text { margin: 0; padding: 16px; color: #e6edf3; line-height: 1.5; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .doc-iframe { width: 100%; height: 100%; border: 0; background: #fff; }
-.doc-text-edit-actions { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; }
-.doc-toolbar-editable, .doc-toolbar-editing { min-height: 43px; }
+.doc-html-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.doc-html-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; }
+.doc-html-viewport { height: 100%; margin-inline: auto; }
+.doc-html-viewport > .doc-iframe { display: block; }
+.doc-html-modes { display: flex; gap: 6px; margin-inline-end: auto; }
+.doc-html-modes .doc-zoom-btn[aria-pressed="true"] { background: #2a4060; color: #7ab4f5; }
+.doc-text-edit-actions { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.doc-toolbar-editing { min-height: 43px; }
 .doc-toolbar-editing .doc-text-edit-actions { margin-left: auto; }
-.doc-text-edit-actions > .doc-zoom-btn { padding-inline: 8px; }
-.file-tabs > .doc-text-edit-actions { padding-inline: 4px; z-index: 2; }
-.file-tabs .doc-text-edit-actions > .doc-zoom-btn { align-self: stretch; min-width: 36px; border-color: transparent; }
-.doc-text-edit-actions .doc-text-edit-primary { color: var(--blue); font-weight: 600; }
-.doc-text-edit-pop { white-space: normal; }
+.doc-text-edit-actions .doc-text-edit-primary { color: var(--blue); }
+.doc-info-action.doc-info-edit { display: none; }
 .doc-text-edit-error { color: #f0b0a8; font-size: 13px; }
-.doc-text-edit-frame { flex: 1; min-width: 0; }
+.doc-text-edit-frame { flex: 1; display: flex; min-width: 0; min-height: 0; }
+.doc-text-edit-frame[hidden] { display: none; }
 .doc-live-panel { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .doc-live-panel[hidden] { display: none; }
 .doc-live-host { flex: 1; min-height: 0; min-width: 0; color: #e6edf3; }
@@ -3048,10 +3052,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .doc-live-table :is(th, td) { padding: 4px 8px; border: 1px solid #344252; }
 .doc-live-table th { background: #161e28; }
 @media (max-width: 420px) {
-  .doc-toolbar-editable { gap: 4px; padding-inline: 8px; }
-  .doc-toolbar-editable .doc-zoom-btn { padding-inline: 5px; }
-  .doc-toolbar-editable :is(.doc-player, .doc-fonts) { gap: 3px; }
-  .file-tabs .doc-text-edit-actions > .doc-zoom-btn { padding-inline: 5px; font-size: 12px; }
+  .doc-md-wrap > .doc-toolbar > .doc-text-edit-entry { display: contents; }
+  .doc-md-wrap > .doc-toolbar > .doc-text-edit-entry > .doc-zoom-btn { display: none; }
+  .doc-md-wrap > .doc-toolbar > .doc-text-edit-entry > .doc-text-edit-pop { right: 12px; }
+  .doc-info-action.doc-info-edit { display: flex; }
 }
 /* Crash containment (ErrorBoundary). Never a blank page with no way out: the message is shown
    (selectable, so it can be reported) and there is always an action to leave. */

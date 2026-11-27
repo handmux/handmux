@@ -115,9 +115,11 @@ describe('DocView', () => {
     expect(container.querySelector('[aria-label="放大字体"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="朗读"]')).toBeNull();
   });
-  it('has no toolbar for an html doc', async () => {
+  it('reuses the file info toolbar without Markdown controls for HTML', async () => {
     await render({ type: 'html', name: 'r.html', content: '<h1>hi</h1>' });
-    expect(container.querySelector('.doc-toolbar')).toBeNull();
+    const toolbar = container.querySelector('.doc-html-wrap > .doc-toolbar');
+    expect(toolbar.querySelector('.doc-info > button')).not.toBeNull();
+    expect(toolbar.querySelector('.doc-fonts, .doc-player')).toBeNull();
   });
   it('renders single-file html into a sandboxed iframe (no allow-same-origin)', async () => {
     await render({ type: 'html', name: 'r.html', content: '<h1>hi</h1>' });
