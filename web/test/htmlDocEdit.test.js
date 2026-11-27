@@ -109,7 +109,7 @@ describe('HTML document inline edit', () => {
     const hash = createHash('sha256').update(scripts[0].textContent).digest('base64');
     expect(policy).toContain(`script-src 'sha256-${hash}';`);
     expect(buildHtmlDocEdit(source, 'session').srcDoc).toBe(srcDoc);
-    expect(doc.querySelector('base, link, form, input, img, iframe, [href], [target], [ping], [onclick], [formaction]'))
+    expect(doc.querySelector('base, link, form, input, img[src], iframe, [href], [target], [ping], [onclick], [formaction]'))
       .toBeNull();
     expect(doc.querySelector('style')?.textContent).toBe('.notice { color: red }');
     expect(doc.querySelector('a')?.outerHTML).toContain('class="notice" style="font-weight: bold"');
@@ -123,6 +123,34 @@ describe('HTML document inline edit', () => {
     expect([...targets.values()].map(({ text }) => text)).toEqual(['Read', 'Send']);
     expect([...doc.querySelectorAll(marker)].map(node => node.getAttribute('data-html-doc-edit')))
       .toEqual([...targets.keys()]);
+  });
+
+  it('retains the viewport, embedded artwork, and layout selectors without granting network access', () => {
+    const embedded = 'data:image/png;base64,iVBORw0KGgo=';
+    const { srcDoc, targets } = buildHtmlDocEdit(`<head>
+      <meta name="viewport" content="width=device-width,initial-scale=1" onclick="ignored()">
+      <style>@media (max-width: 600px) { [data-layout="grid"] { width: 100% } }</style>
+      </head><body><main data-layout="grid" aria-label="Report" data-doc-inline-input="forged">
+      <img src="${embedded}" srcset="https://example.test/image.png 2x" alt="Cover" width="160" height="90">
+      <img src="https://example.test/image.png" width="20" height="10">
+      <svg width="24" height="24" viewBox="0 0 24 24" onload="ignored()">
+        <defs><path id="icon" d="M0 0h24v24z"/></defs><use href="#icon"/><use href="https://example.test/icon.svg#icon"/>
+        <text>Chart label</text><script>ignored()</script><foreignObject><div>Excluded</div></foreignObject>
+      </svg><details open><summary>Notes</summary><p>Editable text</p></details></main></body>`, 'session');
+    const doc = parseDoc(srcDoc);
+    expect(doc.querySelector('meta[name="viewport"]')?.getAttribute('content')).toBe('width=device-width,initial-scale=1');
+    expect(doc.querySelector('meta[http-equiv]')?.getAttribute('content')).toContain('img-src data:');
+    expect(doc.querySelector('main[data-layout="grid"][aria-label="Report"]')).not.toBeNull();
+    expect(doc.querySelector('main[data-doc-inline-input], [onclick], [onload], [srcset], foreignObject')).toBeNull();
+    expect(doc.querySelector('img')?.getAttribute('src')).toBe(embedded);
+    expect(doc.querySelector('img[width="20"][height="10"]')?.hasAttribute('src')).toBe(false);
+    expect(doc.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(doc.querySelector('svg use')?.getAttribute('href')).toBe('#icon');
+    expect(doc.querySelectorAll('svg use')[1]?.hasAttribute('href')).toBe(false);
+    expect(doc.querySelector('svg text')?.textContent).toBe('Chart label');
+    expect(doc.querySelector('details[open] > summary')).not.toBeNull();
+    expect(doc.querySelectorAll('script')).toHaveLength(1);
+    expect([...targets.values()].map(({ text }) => text)).toEqual(['Notes', 'Editable text']);
   });
 
   it('edits only the clicked text, emits plain updates, and preserves drafts on blur and reopen', () => {

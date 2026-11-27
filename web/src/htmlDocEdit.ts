@@ -6,19 +6,30 @@ type Target = { start: number; end: number; text: string };
 
 const marker = 'data-html-doc-edit';
 const bridgeHash = 'sha256-S7atj+a8/1OUS/ZS6eEa80t4kUWf7rjJFz3tXS6Ze38=';
-const globalAttrs = new Set(['class', 'id', 'style', 'title', 'lang', 'dir', 'hidden']);
+const globalAttrs = new Set(['class', 'id', 'style', 'title', 'lang', 'dir', 'hidden', 'role']);
+const editorAttrs = new Set([marker, 'data-doc-inline-input']);
 const tagAttrs: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['td', new Set(['colspan', 'rowspan'])], ['th', new Set(['colspan', 'rowspan', 'scope'])],
   ['col', new Set(['span'])], ['colgroup', new Set(['span'])], ['ol', new Set(['start', 'reversed', 'type'])],
   ['li', new Set(['value'])], ['style', new Set(['media'])],
+  ['details', new Set(['open'])], ['img', new Set(['alt', 'width', 'height'])],
 ]);
 const safeTags = new Set(`a abbr address article aside b bdi bdo blockquote br button caption cite code col colgroup
-  dd del dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i ins kbd li main
-  mark nav ol p pre q s samp section small span strong sub sup table tbody td tfoot th thead tr u ul var wbr`
+  dd del details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main
+  mark nav ol p pre q s samp section small span strong sub summary sup table tbody td tfoot th thead tr u ul var wbr`
   .split(/\s+/));
 const inertTags = new Map([['form', 'div'], ['label', 'span']]);
-const voidTags = new Set(['br', 'col', 'hr', 'wbr']);
+const voidTags = new Set(['br', 'col', 'hr', 'img', 'wbr']);
 const structuralTags = new Set(['colgroup', 'dl', 'ol', 'table', 'tbody', 'tfoot', 'thead', 'tr', 'ul']);
+const svgTags = new Set(`svg a g defs desc title symbol use path rect circle ellipse line polyline polygon
+  clipPath mask pattern linearGradient radialGradient stop text tspan`.split(/\s+/));
+const svgAttrs = new Set(`width height viewBox preserveAspectRatio x x1 x2 y y1 y2 dx dy cx cy r rx ry
+  d points pathLength transform fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin
+  stroke-dasharray stroke-dashoffset stroke-opacity stroke-miterlimit clip-path clip-rule clipPathUnits mask
+  maskUnits maskContentUnits patternUnits patternContentUnits patternTransform gradientUnits gradientTransform
+  spreadMethod fx fy fr offset stop-color stop-opacity opacity color vector-effect text-anchor dominant-baseline
+  font-family font-size font-weight textLength lengthAdjust`.split(/\s+/));
+const embeddedImage = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon);base64,[a-z\d+/=\s]+$/i;
 
 export function encodeHtmlDocEdit(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('\r', '&#13;');
@@ -29,9 +40,14 @@ function encodeAttr(text: string): string {
 }
 
 function attrs(node: Element): string {
-  return node.attrs.filter(({ namespace, name }) =>
-    !namespace && (globalAttrs.has(name) || tagAttrs.get(node.tagName)?.has(name)),
-  ).map(({ name, value }) => ` ${name}="${encodeAttr(value)}"`).join('');
+  const svg = node.namespaceURI === html.NS.SVG;
+  return node.attrs.filter(({ namespace, name, value }) => {
+    if (namespace || editorAttrs.has(name)) return false;
+    if (globalAttrs.has(name) || name.startsWith('aria-') || /^data-[a-z0-9_.-]+$/.test(name)) return true;
+    if (svg) return svgAttrs.has(name) || (name === 'href' && node.tagName === 'use' && /^#[\w:.-]+$/.test(value));
+    if (node.tagName === 'img' && name === 'src') return embeddedImage.test(value);
+    return tagAttrs.get(node.tagName)?.has(name);
+  }).map(({ name, value }) => ` ${name}="${encodeAttr(value)}"`).join('');
 }
 
 function childElement(parent: DefaultTreeAdapterTypes.ParentNode, tag: string): Element | undefined {
@@ -196,6 +212,7 @@ export function buildHtmlDocEdit(
   }
 
   function renderElement(node: Element, hidden: boolean, depth: number): string {
+    if (node.namespaceURI === html.NS.SVG) return renderSvg(node, depth);
     if (node.namespaceURI !== html.NS.HTML) return '';
     const tag = node.tagName;
     if (tag === 'style') {
@@ -210,7 +227,19 @@ export function buildHtmlDocEdit(
     return `${open}${children}</${safeTag}>`;
   }
 
-  const policy = `default-src 'none'; script-src '${bridgeHash}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`;
+  function renderSvg(node: Element, depth: number): string {
+    if (depth > 256 || node.namespaceURI !== html.NS.SVG || !svgTags.has(node.tagName)) return '';
+    const children = node.childNodes.map(child => defaultTreeAdapter.isTextNode(child)
+      ? encodeHtmlDocEdit(child.value)
+      : defaultTreeAdapter.isElementNode(child) ? renderSvg(child, depth + 1) : '').join('');
+    return `<${node.tagName}${attrs(node)}>${children}</${node.tagName}>`;
+  }
+
+  const policy = `default-src 'none'; script-src '${bridgeHash}'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`;
+  const viewport = head.childNodes.find((child): child is Element => defaultTreeAdapter.isElementNode(child)
+    && child.tagName === 'meta' && child.attrs.some(attr => attr.name === 'name' && attr.value.toLowerCase() === 'viewport'));
+  const viewportContent = viewport?.attrs.find(attr => attr.name === 'content')?.value;
+  const viewportTag = viewportContent === undefined ? '' : `<meta name="viewport" content="${encodeAttr(viewportContent)}">`;
   const styles = head.childNodes.filter((child): child is Element =>
     defaultTreeAdapter.isElementNode(child) && child.tagName === 'style').map(child => renderElement(child, true, 0)).join('');
   const hidden = [root, body].some(node => node?.attrs.some(attr => attr.name === 'hidden'));
@@ -219,7 +248,7 @@ export function buildHtmlDocEdit(
     `-webkit-box-decoration-break:clone;box-decoration-break:clone}[${marker}]:focus-visible{outline:1px solid #68a9ff}` +
     `[${marker}]:empty{display:inline-block;min-width:1ch;min-height:1em}`;
   const srcDoc = `<!DOCTYPE html><html${attrs(root)}><head><meta http-equiv="Content-Security-Policy" content="${policy}">` +
-    `${styles}</head><body${body ? attrs(body) : ''}>${content}<style>${editorStyle}</style>` +
+    `${viewportTag}${styles}</head><body${body ? attrs(body) : ''}>${content}<style>${editorStyle}</style>` +
     `<script data-channel="${encodeAttr(JSON.stringify(channel))}" data-revision="${encodeAttr(String(revision))}">${bridge}</script></body></html>`;
   return { srcDoc, targets: new Map([...targets].sort(([, left], [, right]) => left.start - right.start)) };
 }
