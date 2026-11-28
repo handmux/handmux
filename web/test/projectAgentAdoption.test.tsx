@@ -1,12 +1,12 @@
 import {useState} from 'react';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import AdoptProjectAgentSheet from '../src/components/AdoptProjectAgentSheet.js';
+import AdoptProjectItemSheet from '../src/components/AdoptProjectItemSheet.js';
 import {AgentCatalogProvider} from '../src/agentCatalog.js';
-import {adoptProjectAgent,listProjectAgentCandidates} from '../src/projectTask/api.js';
+import {adoptProjectAgent,listProjectAgentCandidates,adoptProjectTerminal,listProjectTerminalCandidates} from '../src/projectTask/api.js';
 import type {Project,ProjectAgentCandidate,ProjectAgentRole} from '../src/projectTask/contracts.js';
 import {useBackButton} from '../src/hooks/useBackButton.js';
-vi.mock('../src/projectTask/api.js',()=>({adoptProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn()}));
+vi.mock('../src/projectTask/api.js',()=>({adoptProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn()}));
 const project={id:'p1',name:'Product'} as Project;
 const role={id:'r1',projectId:'p1',name:'Review',agentId:'new-provider'} as ProjectAgentRole;
 const candidate={paneId:'%12',runId:'run-12',sourceToken:'source-token',agentId:'new-provider',sessionName:'work',windowName:'review',windowIndex:2,paneIndex:0} satisfies ProjectAgentCandidate;
@@ -15,8 +15,8 @@ const catalog=[{id:'new-provider',label:'New Provider',capabilities}];
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;let reject!:(error:Error)=>void;return {promise:new Promise<T>((a,b)=>{resolve=a;reject=b;}),resolve,reject};};
 afterEach(async()=>{cleanup();vi.unstubAllGlobals();await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));});});
 beforeEach(()=>{vi.resetAllMocks();vi.mocked(listProjectAgentCandidates).mockResolvedValue([candidate]);vi.mocked(adoptProjectAgent).mockResolvedValue(role);});
-function sheet(props:Partial<Parameters<typeof AdoptProjectAgentSheet>[0]>={}) {
- return <AgentCatalogProvider descriptors={catalog} loaded><AdoptProjectAgentSheet project={project} onClose={()=>{}} onAdopted={()=>{}} {...props}/></AgentCatalogProvider>;
+function sheet(props:Partial<Extract<Parameters<typeof AdoptProjectItemSheet>[0],{kind?:'agent'}>>={}) {
+ return <AgentCatalogProvider descriptors={catalog} loaded><AdoptProjectItemSheet project={project} onClose={()=>{}} onAdopted={()=>{}} {...props}/></AgentCatalogProvider>;
 }
 describe('Project Agent adoption picker',()=>{
  it('loads with the existing skeleton and distinguishes two agents in one window by pane',async()=>{
@@ -87,5 +87,40 @@ describe('Project Agent adoption picker',()=>{
   await act(async()=>{history.back();await new Promise(resolve=>setTimeout(resolve,50));});
   expect(screen.queryByRole('dialog')).toBeNull();expect(screen.getByTestId('drawer')).toBeTruthy();
   await act(async()=>pending.resolve(role));expect(onAdopted).not.toHaveBeenCalled();
+ });
+});
+
+describe('Project plain terminal adoption picker',()=>{
+ const terminalCandidate={paneId:'%22',sourceToken:'terminal-source',sessionName:'desktop',windowName:'开发 服务',windowIndex:3,paneIndex:1,currentCommand:'zsh'};
+ const snapshot={terminal:{id:'terminal-22',projectId:'p1',name:'开发 服务',description:'',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running' as const,operationId:'op'}};
+ function terminalSheet(onAdopted=vi.fn(),onRecorded=vi.fn(),onClose=vi.fn()){
+  return <AdoptProjectItemSheet kind="terminal" project={project} onClose={onClose} onAdopted={onAdopted} onRecorded={onRecorded}/>;
+ }
+ beforeEach(()=>{vi.mocked(listProjectTerminalCandidates).mockResolvedValue([terminalCandidate]);vi.mocked(adoptProjectTerminal).mockResolvedValue(snapshot);});
+ it('uses the same pane picker for ordinary terminals and submits no synthetic Agent identity',async()=>{
+  const onAdopted=vi.fn();render(terminalSheet(onAdopted));
+  fireEvent.click(await screen.findByRole('button',{name:/zsh.*开发 服务.*分屏 1/}));await waitFor(()=>expect(onAdopted).toHaveBeenCalledWith(snapshot));
+  expect(adoptProjectTerminal).toHaveBeenCalledWith(project.id,{paneId:'%22',sourceToken:'terminal-source',requestId:expect.any(String)});
+  expect(adoptProjectAgent).not.toHaveBeenCalled();
+ });
+ it('retries an uncertain terminal move with the original requestId',async()=>{
+  vi.mocked(adoptProjectTerminal).mockRejectedValueOnce(new Error('Lost response'));
+  render(terminalSheet());fireEvent.click(await screen.findByRole('button',{name:/zsh.*分屏 1/}));await screen.findByRole('alert');
+  const request=vi.mocked(adoptProjectTerminal).mock.calls[0]![1];fireEvent.click(screen.getByRole('button',{name:'重试'}));
+  await waitFor(()=>expect(adoptProjectTerminal).toHaveBeenCalledTimes(2));expect(adoptProjectTerminal).toHaveBeenLastCalledWith(project.id,request);
+ });
+ it('records a late terminal success after closing without opening an editor',async()=>{
+  const pending=deferred<typeof snapshot>();vi.mocked(adoptProjectTerminal).mockReturnValueOnce(pending.promise);
+  const onAdopted=vi.fn(),onRecorded=vi.fn();render(terminalSheet(onAdopted,onRecorded));
+  fireEvent.click(await screen.findByRole('button',{name:/zsh.*分屏 1/}));fireEvent.click(screen.getByRole('button',{name:'关闭'}));
+  await act(async()=>pending.resolve(snapshot));expect(onRecorded).toHaveBeenCalledWith(snapshot);expect(onAdopted).not.toHaveBeenCalled();
+ });
+ it('retires a closed adoption request and waits for an explicit selection after refreshing',async()=>{
+  vi.mocked(adoptProjectTerminal).mockRejectedValueOnce(Object.assign(new Error('Closed elsewhere'),{status:404,code:'PROJECT_TERMINAL_NOT_FOUND'}));
+  render(terminalSheet());fireEvent.click(await screen.findByRole('button',{name:/zsh.*分屏 1/}));await screen.findByRole('alert');
+  const previous=vi.mocked(adoptProjectTerminal).mock.calls[0]![1].requestId;
+  fireEvent.click(screen.getByRole('button',{name:'刷新列表'}));await waitFor(()=>expect(screen.queryByRole('alert')).toBeNull());expect(adoptProjectTerminal).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button',{name:/zsh.*分屏 1/}));await waitFor(()=>expect(adoptProjectTerminal).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(adoptProjectTerminal).mock.calls[1]![1].requestId).not.toBe(previous);
  });
 });

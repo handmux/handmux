@@ -113,10 +113,12 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
 export async function listSessions(releasedCarriers?: ReleasedProjectCarriers, run = runTmux): Promise<TmuxSession[]> {
   try {
     const fields = ['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL',
-      'HANDMUX_AGENT_PROJECT', 'HANDMUX_PROJECT_OPERATION'];
-    const rows = parseTmuxRows(await run(['list-sessions', '-F', tmuxFormat(fields)]), 6, 'session');
-    const claims = rows.flatMap(([sessionId, , roleId, terminal, projectId, operationId]) =>
-      roleId && !terminal && projectId && operationId ? [{sessionId, projectId, roleId, operationId}] : []);
+      'HANDMUX_AGENT_PROJECT', 'HANDMUX_PROJECT_OPERATION', 'HANDMUX_TERMINAL_PROJECT'];
+    const rows = parseTmuxRows(await run(['list-sessions', '-F', tmuxFormat(fields)]), 7, 'session');
+    const claims = rows.flatMap(([sessionId, , roleId, terminalId, agentProject, operationId, terminalProject]) => {
+      const projectId = terminalId ? terminalProject : agentProject;
+      return (!!roleId !== !!terminalId) && projectId && operationId ? [{sessionId,projectId,roleId,terminalId,operationId}] : [];
+    });
     const released = claims.length ? releasedCarriers?.(claims) : undefined;
     return rows.map(([id, name, role, terminal]) => ({
       id, name, ...((role || terminal) && !released?.has(id) ? {projectOwned:true} : {}),

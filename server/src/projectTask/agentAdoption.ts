@@ -1,4 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { createProjectTerminalStore } from './terminals.js';
+import { adoptedDisplayName, adoptedSessionName, sourceToken } from '../agent-runtime/adoptPane.js';
 import type { ProcessGenerationStatus } from '../agent-runtime/adapter.js';
 import type { AgentRunLease } from '../agent-runtime/run.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
@@ -9,16 +11,7 @@ import { ProjectTaskError, requireTrimmedString } from './schema.js';
 
 type Process = NonNullable<AgentRunLease['process']>;
 export type ProbeGeneration = (process: Process) => Promise<ProcessGenerationStatus>;
-export interface PaneAdoption {
-  list(released?: ReleasedProjectCarriers): Promise<AdoptionSource[]>;
-  move(intent: ProjectAgentLaunchIntent, source: AdoptionSource, beforeMove: () => Promise<void>): Promise<void>;
-  discardStaging(intent: ProjectAgentLaunchIntent): Promise<boolean>;
-}
 const changed = () => new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH', 409, 'Agent or terminal changed. Refresh the list and select it again.');
-function sourceToken(source: AdoptedPaneIdentity) {
-  const { epoch, sessionId, windowId, paneId, runnerPid, tty } = source;
-  return createHash('sha256').update(JSON.stringify([epoch, sessionId, windowId, paneId, runnerPid, tty])).digest('base64url');
-}
 const sameSource = (a: AdoptedPaneIdentity, b: AdoptedPaneIdentity) => a.epoch === b.epoch && a.sessionId === b.sessionId && a.windowId === b.windowId
   && a.paneId === b.paneId && a.runnerPid === b.runnerPid && a.tty === b.tty;
 const sameProcess = (a: Process | undefined, b: Process | undefined) => !!a && !!b && a.pid === b.pid && a.startedAt === b.startedAt && a.tty === b.tty;
@@ -96,6 +89,8 @@ export function createAgentAdoption(options: {
         }
         const source = (await carrier.list(releasedCarriers)).find(candidate => candidate.paneId === paneId);
         if (!source || sourceToken(source) !== selectedSource) throw changed();
+        const terminal = createProjectTerminalStore(options.runtime.requireDatabase(), () => { }).adoptionFor(selectedSource);
+        if (terminal && !terminal.target) throw changed();
         const lease = current(source);
         if (!lease?.process || lease.ref.runId !== runId) throw changed();
         const process = { ...lease.process };
@@ -113,14 +108,10 @@ export function createAgentAdoption(options: {
         if (!intent) {
           const operationId = randomUUID();
           const { epoch, sessionId, windowId, runnerPid, tty } = source;
-          const sourceName = source.formerOwner ? source.windowName : [source.sessionName, source.windowName].join('-');
-          const slug = sourceName.normalize('NFKC')
-            .replace(/[^\p{L}\p{N}-]+/gu, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '');
-          const label = Array.from(slug).slice(0, 48).join('');
           const draft = {
             projectId, operationId, requestId, ownerToken: randomUUID(), agentId: lease.ref.agentId, roleVersion: 1,
             cwd: source.cwd, projectRoot: targetProject.rootPath, instructions: '', nativeInstructions: true as const,
-            sessionName: ['hm-a', label || lease.ref.agentId, operationId.slice(0, 8)].join('-'), phase: 'dispatched' as const, process,
+            sessionName: adoptedSessionName('hm-a', source, lease.ref.agentId, operationId), phase: 'dispatched' as const, process,
             ...(lease.ref.sessionId ? {
               nativeSession: {
                 agentId: lease.ref.agentId, sessionId: lease.ref.sessionId,
@@ -129,8 +120,8 @@ export function createAgentAdoption(options: {
             } : {}),
             adoption: { operationId, requestId, runId, source: { epoch, sessionId, windowId, paneId, runnerPid, tty } }
           };
-          const name = (source.windowName.trim() || lease.ref.agentId) + ' · ' + source.paneIndex;
-          const role = roles.reserveAgentAdoption(projectId, name.slice(0, 120), draft);
+          const name = adoptedDisplayName(source.windowName, lease.ref.agentId);
+          const role = roles.reserveAgentAdoption(projectId, name, draft);
           intent = { ...draft, roleId: role.id };
         }
         const pinned = intent;

@@ -1,6 +1,6 @@
 import {afterEach,expect,it,vi} from 'vitest';
-import {listProjectTerminals,getProjectTerminal,createProjectTerminal,renameProjectTerminal,closeProjectTerminal} from '../src/projectTask/api.js';
-const terminal={id:'t /',projectId:'p /',name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
+import {listProjectTerminals,getProjectTerminal,createProjectTerminal,renameProjectTerminal,closeProjectTerminal,listProjectTerminalCandidates,adoptProjectTerminal} from '../src/projectTask/api.js';
+const terminal={id:'t /',projectId:'p /',name:'debug',description:'',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
 const snapshot={terminal,runtime:{status:'running',operationId:'op',target:{sessionId:'$1',sessionName:'hm-t-op',windowId:'@1',paneId:'%1'}}};
 afterEach(()=>{vi.unstubAllGlobals()});
 it('uses encoded stable terminal routes with only public metadata and versioned mutations',async()=>{
@@ -9,6 +9,29 @@ it('uses encoded stable terminal routes with only public metadata and versioned 
  expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/terminals/t%20%2F',expect.anything());
  await createProjectTerminal('p /',{name:'debug',cwd:'/work',requestId:'one'});expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/terminals',expect.objectContaining({method:'POST',body:'{"name":"debug","cwd":"/work","requestId":"one"}'}));
  await renameProjectTerminal('p /','t /','other',1);expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/terminals/t%20%2F',expect.objectContaining({method:'PATCH',body:'{"name":"other","expectedVersion":1}'}));await closeProjectTerminal('p /','t /',1);expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/terminals/t%20%2F',expect.objectContaining({method:'DELETE',body:'{"expectedVersion":1}'}));
+});
+it('preserves real terminal descriptions, normalizes an older missing description, and updates both fields',async()=>{
+ const {description:_,...old}=terminal;
+ const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>({...snapshot,terminal:old})})
+  .mockResolvedValueOnce({status:200,ok:true,json:async()=>({...terminal,name:'构建终端',description:'运行开发服务',version:2})});vi.stubGlobal('fetch',fetch);
+ expect((await getProjectTerminal('p /','t /')).terminal.description).toBe('');
+ expect(await renameProjectTerminal('p /','t /','构建终端',1,'运行开发服务')).toMatchObject({name:'构建终端',description:'运行开发服务'});
+ expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/terminals/t%20%2F',expect.objectContaining({method:'PATCH',body:'{"name":"构建终端","expectedVersion":1,"description":"运行开发服务"}'}));
+});
+it('lists plain terminal panes and adopts the exact selected source without automatic retries',async()=>{
+ const candidate={paneId:'%12',sourceToken:'source',sessionName:'desktop',windowName:'开发 服务',windowIndex:2,paneIndex:1,currentCommand:'zsh'};
+ const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>[candidate]})
+  .mockResolvedValueOnce({status:200,ok:true,json:async()=>snapshot}).mockRejectedValueOnce(new Error('Lost response'));vi.stubGlobal('fetch',fetch);
+ expect(await listProjectTerminalCandidates('p /')).toEqual([candidate]);
+ expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/terminal-candidates',expect.anything());
+ const input={paneId:candidate.paneId,sourceToken:candidate.sourceToken,requestId:'retry-one'};
+ expect(await adoptProjectTerminal('p /',input)).toEqual(snapshot);
+ expect(fetch).toHaveBeenLastCalledWith('/api/projects/p%20%2F/adopt-terminal',expect.objectContaining({method:'POST',body:JSON.stringify(input)}));
+ await expect(adoptProjectTerminal('p /',input)).rejects.toThrow();expect(fetch).toHaveBeenCalledTimes(3);
+});
+it('rejects malformed terminal candidates before they become selectable',async()=>{
+ vi.stubGlobal('fetch',vi.fn().mockResolvedValue({status:200,ok:true,json:async()=>[{paneId:'%1',sourceToken:'source',sessionName:'s',windowName:'w',windowIndex:0,paneIndex:0}]}));
+ await expect(listProjectTerminalCandidates('p')).rejects.toThrow('Invalid Project Terminal candidate');
 });
 it('rejects malformed terminal targets and does not replay a lost creation response',async()=>{
  const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>({...snapshot,runtime:{...snapshot.runtime,target:{paneId:'%1'}}})}).mockRejectedValueOnce(Error('response lost'));vi.stubGlobal('fetch',fetch);

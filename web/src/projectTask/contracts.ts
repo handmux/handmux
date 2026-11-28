@@ -94,7 +94,10 @@ export interface ProjectAgentRuntimeState {
 }
 
 export interface ProjectTerminal {
- id:string;projectId:string;name:string;cwd:string;version:number;createdAt:string;updatedAt:string;
+ id:string;projectId:string;name:string;description?:string;cwd:string;version:number;createdAt:string;updatedAt:string;
+}
+export interface ProjectTerminalCandidate {
+ paneId:string;sourceToken:string;sessionName:string;windowName:string;windowIndex:number;paneIndex:number;currentCommand:string;
 }
 export interface ProjectTerminalSnapshot {
  terminal:ProjectTerminal;

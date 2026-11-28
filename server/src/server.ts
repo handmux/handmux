@@ -342,7 +342,7 @@ const projectAgentLaunch = createProjectAgentLaunchService({
     launchFor: id => agentRuntime.cliLaunchFor(id), currentRun: pane => agentRuntime.runs.currentForPane(pane),
   });
 const projectTaskExecution=createProjectTaskExecutionService({runtime:projectTask,agentLaunch:projectAgentLaunch,agentRuntime});
-const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,carrier:createProjectTerminalTmux(commands.runTmux),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
+const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,currentRun:pane=>agentRuntime.runs.currentForPane(pane),carrier:createProjectTerminalTmux(commands.runTmux),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
 const inboxPush = new InboxPushProjection({
   inbox: agentRuntime.inbox,
   runs: agentRuntime.runs,

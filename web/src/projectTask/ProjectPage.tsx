@@ -69,7 +69,6 @@ function AgentCard({item, onOpen, onManage}: {
   const {descriptor} = useAgentCatalogDescriptor(item.role.agentId);
   const responsibilities = item.role.responsibilities.trim();
   const typeLabel = descriptor?.label ?? t('project.page.unknownType');
-  const directoryLabel = t('project.page.rootDirectory');
   return <article className="project-resource-card project-agent-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <AgentMark agent={item.role.agentId} />
@@ -78,10 +77,9 @@ function AgentCard({item, onOpen, onManage}: {
           <span className="project-resource-name" title={item.name}>{item.name}</span>
           <span className="project-agent-meta">
             <span className="project-agent-tag project-agent-type" title={typeLabel}>{typeLabel}</span>
-            <span className="project-agent-tag" title={directoryLabel}>{directoryLabel}</span>
           </span>
         </span>
-        {responsibilities && <span className="project-resource-responsibilities">{responsibilities}</span>}
+        <span className={`project-resource-description${responsibilities?'':' is-empty'}`} title={responsibilities||undefined}>{responsibilities||t('project.resource.noDescription')}</span>
       </span>
     </button>
     <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}
@@ -94,12 +92,13 @@ function TerminalCard({item, onOpen, onManage}: {
   onOpen: () => void;
   onManage: () => void;
 }) {
+  const description=item.snapshot.terminal.description?.trim()??'';
   return <article className="project-resource-card project-terminal-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <TerminalMark />
       <span className="project-resource-copy project-terminal-copy">
         <span className="project-resource-name" title={item.name}>{item.name}</span>
-        <span className="project-resource-path" title={item.snapshot.terminal.cwd}>{item.snapshot.terminal.cwd}</span>
+        <span className={`project-resource-description${description?'':' is-empty'}`} title={description||undefined}>{description||t('project.resource.noDescription')}</span>
       </span>
     </button>
     <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}

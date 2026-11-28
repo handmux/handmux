@@ -420,6 +420,9 @@ export function createProjectTaskStore(
           JOIN project_agent_roles r ON r.id=l.role_id WHERE r.project_id=?
           AND json_extract(l.record_json,'$.adoption.operationId')=l.operation_id
           AND json_extract(l.record_json,'$.target') IS NULL LIMIT 1`).get(id);
+        const pendingTerminal=db.prepare(`SELECT 1 FROM project_terminals WHERE project_id=? AND closed_at IS NULL
+          AND json_extract(record_json,'$.adoption') IS NOT NULL AND json_extract(record_json,'$.target') IS NULL LIMIT 1`).get(id);
+        if(pendingTerminal)throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending terminal move before deleting this project');
         if(pendingMove) throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending Agent move before deleting this project');
         db.prepare('DELETE FROM project_agent_roles WHERE project_id = ?').run(id);
         const result = db.prepare(`

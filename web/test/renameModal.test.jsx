@@ -21,7 +21,7 @@ const fire = (node, type) => act(async () => { node.dispatchEvent(new MouseEvent
 const settle = async () => { await act(async () => {}); await act(async () => {}); };
 // React tracks the controlled value via the native setter; set then fire `input` so onChange runs.
 const typeInto = (node, text) => act(() => {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  const setter = Object.getOwnPropertyDescriptor(node.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype, 'value').set;
   setter.call(node, text);
   node.dispatchEvent(new Event('input', { bubbles: true }));
 });
@@ -77,6 +77,14 @@ describe('RenameModal', () => {
     await render({ ...base, open: false });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
+  it('edits an optional terminal description and Chinese name in the existing form',async()=>{
+    const onSubmit=vi.fn();await render({...base,currentName:'开发 服务',currentDescription:'旧描述',nameLabel:'名称',onSubmit,validateName:name=>name.length>0&&name.length<=120,nameRule:'名称不能为空',footer:<div>/real/cwd</div>});
+    expect(container.querySelector('textarea').value).toBe('旧描述');expect(container.textContent).toContain('/real/cwd');
+    expect(container.querySelector('[role="dialog"]').classList.contains('bind-session-sheet')).toBe(true);
+    expect(container.querySelector('.bind-sheet-body textarea')).toBeTruthy();expect(container.querySelector('.settings-head').children).toHaveLength(3);
+    await typeInto(container.querySelector('input'),'构建终端');await typeInto(container.querySelector('textarea'),'');
+    await fire(container.querySelector('.bind-confirm'),'click');expect(onSubmit).toHaveBeenCalledWith('构建终端','');
+  });
 
   it('clicking 取消 calls onClose', async () => {
     const onClose = vi.fn();
@@ -94,5 +102,14 @@ describe('RenameModal', () => {
     });
     await settle();
     expect(onSubmit).toHaveBeenCalledWith('build-9');
+  });
+  it('does not save while Enter confirms a composed CJK name',async()=>{
+    const onSubmit=vi.fn();await render({...base,currentName:'开发服务',currentDescription:'',onSubmit,validateName:name=>!!name});
+    const input=container.querySelector('input');
+    await act(async()=>{input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));});
+    await act(async()=>{input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:229,bubbles:true}));});
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async()=>{input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});
+    expect(onSubmit).toHaveBeenCalledWith('开发服务','');
   });
 });

@@ -113,7 +113,7 @@ export const getProjectAgent = async (projectId: string, id: string): Promise<Pr
 export const createProjectAgent = async (projectId: string, input: ProjectAgentDraft): Promise<ProjectAgentRole> => (
   projectAgent(await requestJson(projectAgentsUrl(projectId), json('POST', input)))
 );
-export const updateProjectAgent = async (projectId: string, id: string, input: ProjectAgentDraft & {expectedVersion: number}): Promise<ProjectAgentRole> => (
+export const updateProjectAgent = async (projectId: string, id: string, input: Partial<ProjectAgentDraft> & {expectedVersion: number}): Promise<ProjectAgentRole> => (
   projectAgent(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(id)}`, json('PATCH', input)))
 );
 
@@ -156,7 +156,8 @@ export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVer
 
 function terminalResource(value:unknown):import('./contracts.js').ProjectTerminal {
  const row=record(value);if(typeof row.id!=='string'||typeof row.projectId!=='string'||typeof row.name!=='string'||typeof row.cwd!=='string'||!Number.isSafeInteger(row.version)||typeof row.createdAt!=='string'||typeof row.updatedAt!=='string')throw Error('Invalid Project Terminal response');
- return row as unknown as import('./contracts.js').ProjectTerminal;
+ if(row.description!==undefined&&typeof row.description!=='string')throw Error('Invalid Project Terminal response');
+ return {...row,description:row.description??''} as unknown as import('./contracts.js').ProjectTerminal;
 }
 function terminalSnapshot(value:unknown):import('./contracts.js').ProjectTerminalSnapshot {
  const row=record(value),runtime=record(row.runtime);const terminal=terminalResource(row.terminal);
@@ -168,8 +169,24 @@ const terminalsPath=(projectId:string,id?:string)=>`/api/projects/${encodeURICom
 export async function listProjectTerminals(projectId:string){const value=await requestJson(terminalsPath(projectId));if(!Array.isArray(value))throw Error('Invalid Project Terminal list');return value.map(terminalSnapshot);}
 export async function getProjectTerminal(projectId:string,id:string){return terminalSnapshot(await requestJson(terminalsPath(projectId,id)));}
 export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
-export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion})));}
+export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number,description?:string){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion,...(description===undefined?{}:{description})})));}
 export async function closeProjectTerminal(projectId:string,id:string,expectedVersion:number){await requestJson(terminalsPath(projectId,id),json('DELETE',{expectedVersion}));}
+
+export async function listProjectTerminalCandidates(projectId:string):Promise<import('./contracts.js').ProjectTerminalCandidate[]> {
+ const value=await requestJson(`/api/projects/${encodeURIComponent(projectId)}/terminal-candidates`);
+ if(!Array.isArray(value))throw Error('Invalid Project Terminal candidate list');
+ return value.map(value=>{const row=record(value);
+  if(typeof row.paneId!=='string'||!/^%\d+$/.test(row.paneId)||typeof row.sourceToken!=='string'||!row.sourceToken
+   ||typeof row.sessionName!=='string'||typeof row.windowName!=='string'||typeof row.currentCommand!=='string'
+   ||!Number.isSafeInteger(row.windowIndex)||(row.windowIndex as number)<0||!Number.isSafeInteger(row.paneIndex)||(row.paneIndex as number)<0)throw Error('Invalid Project Terminal candidate');
+  return row as unknown as import('./contracts.js').ProjectTerminalCandidate;
+ });
+}
+export async function adoptProjectTerminal(projectId:string,input:{paneId:string;sourceToken:string;requestId:string}):Promise<import('./contracts.js').ProjectTerminalSnapshot> {
+ const snapshot=terminalSnapshot(await requestJson(`/api/projects/${encodeURIComponent(projectId)}/adopt-terminal`,{...json('POST',input),timeoutMs:15000}));
+ if(snapshot.terminal.projectId!==projectId)throw Error('Invalid Project Terminal response');
+ return snapshot;
+}
 
 function projectTask(value: unknown): import('./contracts.js').ProjectTaskRecord {
   const row = record(value);

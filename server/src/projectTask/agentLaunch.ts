@@ -1,5 +1,6 @@
+import type {PaneAdoption} from '../agent-runtime/adoptPane.js';
 import {AgentLaunchNotCreatedError} from '../agent-runtime/cliLaunch.js';
-import {createAgentAdoption, type PaneAdoption, type ProbeGeneration} from './agentAdoption.js';
+import {createAgentAdoption, type ProbeGeneration} from './agentAdoption.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentCliLaunchAdapterV1, PreparedAgentLaunch } from '../agent-runtime/cliLaunch.js';
 import type { AgentRunLease, AgentRunRef } from '../agent-runtime/run.js';
@@ -10,7 +11,7 @@ import type { ProjectTaskRuntime } from './runtime.js';
 import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
 export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean} | {kind: 'missing'; reason?: 'epoch-changed'} | {kind: 'unknown'} | {kind: 'mismatch'};
 export interface ProjectAgentCarrier {
- adoption?: PaneAdoption;
+ adoption?: PaneAdoption<ProjectAgentLaunchIntent>;
  read(intent: ProjectAgentLaunchIntent): Promise<CarrierObservation>;
  destroy(intent: ProjectAgentLaunchIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
  create(intent: ProjectAgentLaunchIntent, launch: PreparedAgentLaunch, beforeCreate?: () => Promise<void>): Promise<CarrierObservation>;
@@ -144,7 +145,7 @@ export function createProjectAgentLaunchService(options: {
  }
  return {
   ...createAgentAdoption(options,reconcile),
-  async archiveProject(projectId:string,input:{expectedVersion?:unknown}) {
+  async archiveProject(projectId:string,input:{expectedVersion?:unknown},confirmTerminals?:(projectId:string)=>Promise<void>) {
    return options.lock.withLock({operationId:'archive-project-'+projectId},async()=>{
     const projects=options.runtime.requireStore();
     const launches=store();
@@ -162,6 +163,7 @@ export function createProjectAgentLaunchService(options: {
      if(latest?.operationId===intent.operationId && !latest.target)
       launches.put({...latest,target:observed.target,phase:'observed'},intent.operationId);
     }
+    await confirmTerminals?.(projectId);
     assertRequestAuthority();
     return projects.archiveProject(projectId,input);
    });

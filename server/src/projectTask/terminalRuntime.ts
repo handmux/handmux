@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { PublicApiError } from '../apiErrors.js';
+import { createTerminalAdoption } from './terminalAdoption.js';
+import type { PaneAdoption } from '../agent-runtime/adoptPane.js';
+import type { AgentRunLease } from '../agent-runtime/run.js';
 import { isValidSessionName, isValidStartupCmd } from '../tmux/commands.js';
-import { createProjectTerminalStore, type ProjectTerminal, type ProjectTerminalIntent } from './terminals.js';
+import { createProjectTerminalStore, isValidTerminalName, type ProjectTerminal, type ProjectTerminalIntent } from './terminals.js';
 import type { ProjectTaskRuntime } from './runtime.js';
 import type { CarrierObservation } from './agentLaunch.js';
 import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
@@ -19,6 +22,7 @@ export interface ProjectTerminalSnapshot {
     };
 }
 export interface ProjectTerminalCarrier {
+    adoption?: PaneAdoption<ProjectTerminalIntent>;
     read(intent: ProjectTerminalIntent): Promise<CarrierObservation>;
     readMany(intents: ProjectTerminalIntent[]): Promise<CarrierObservation[]>;
     create(intent: ProjectTerminalIntent, beforeCreate: () => Promise<void>): Promise<CarrierObservation>;
@@ -28,6 +32,7 @@ export interface ProjectTerminalCarrier {
 }
 export function createProjectTerminalRuntime(options: {
     runtime: ProjectTaskRuntime;
+    currentRun?: (paneId: string) => AgentRunLease | null;
     carrier: ProjectTerminalCarrier;
     lock: {
         withLock<T>(owner: {
@@ -61,13 +66,15 @@ export function createProjectTerminalRuntime(options: {
     }
     async function read(projectId: string, id: string) { await active(projectId); const intent = requireIntent(projectId, id); return snapshot(intent, await options.carrier.read(intent)); }
     return {
+        ...createTerminalAdoption(options, active, snapshot),
         read,
         async notificationLocation(paneId: string, sessionName: string) {
             const intent = store().all().find(row => row.sessionName === sessionName);
             if (!intent)
                 return undefined;
             try {
-                const project = await active(intent.terminal.projectId);
+                const project = await options.runtime.requireStore().getProject(intent.terminal.projectId);
+                if (project.archivedAt) return undefined;
                 const state = snapshot(intent, await options.carrier.read(intent));
                 if (state.runtime.status !== 'running' || state.runtime.target?.paneId !== paneId)
                     return null;
@@ -102,31 +109,40 @@ export function createProjectTerminalRuntime(options: {
         },
         async rename(projectId: string, id: string, input: Record<string, unknown>): Promise<ProjectTerminal> {
             const expected = requireExpectedVersion(input.expectedVersion);
-            const name = requireTrimmedString(input.name, 'name', 16, 'PROJECT_VALIDATION');
-            if (!isValidSessionName(name))
-                throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Use letters, numbers or hyphens for the terminal name');
+            const name = input.name === undefined ? undefined : requireTrimmedString(input.name, 'name', 120, 'PROJECT_VALIDATION');
+            if ((name !== undefined && !isValidTerminalName(name)) || (input.description !== undefined && typeof input.description !== 'string'))
+                throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Use a single-line name and text description');
+            const description = input.description as string | undefined;
+            if (name === undefined && description === undefined)
+                throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Provide a terminal name or description');
             return options.lock.withLock({ operationId: `project-terminal-${id}` }, async () => {
                 const check = async () => { await active(projectId); assertRequestAuthority(); const current = requireIntent(projectId, id); if (current.closedAt)
                     throw new PublicApiError(404, 'PROJECT_TERMINAL_NOT_FOUND', 'Terminal was closed'); if (current.terminal.version !== expected)
                     throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal changed; refresh before renaming'); };
                 await check();
                 const intent = requireIntent(projectId, id);
-                const observation = await options.carrier.read(intent);
-                if (observation.kind !== 'owned')
-                    throw new PublicApiError(409, 'PROJECT_TERMINAL_IDENTITY_MISMATCH', 'Terminal identity could not be confirmed; refresh its status');
-                const pinned = { ...intent, target: observation.target };
-                store().put(pinned);
-                try {
-                    await options.carrier.rename(pinned, name, check);
-                }
-                catch (error) {
-                    assertRequestAuthority();
-                    if (error instanceof PublicApiError || error instanceof ProjectTaskError)
-                        throw error;
-                    throw new PublicApiError(409, 'PROJECT_TERMINAL_UPDATE_UNCONFIRMED', 'Terminal rename could not be confirmed; refresh its status and retry');
+                // Project labels can be any readable single line. Keep the physical-window rename for existing short tmux names.
+                if (name && name !== intent.terminal.name && isValidSessionName(name)) {
+                    const observed = await options.carrier.read(intent);
+                    if (observed.kind === 'owned') {
+                        intent.target = observed.target;
+                        store().put(intent);
+                        try { await options.carrier.rename(intent, name, check); }
+                        catch (error) {
+                            assertRequestAuthority();
+                            if (error instanceof PublicApiError || error instanceof ProjectTaskError) throw error;
+                            throw new PublicApiError(409, 'PROJECT_TERMINAL_UPDATE_UNCONFIRMED', 'Terminal rename could not be confirmed; refresh its status and retry');
+                        }
+                    } else if (observed.kind !== 'missing' || !intent.target) {
+                        throw new PublicApiError(409, 'PROJECT_TERMINAL_IDENTITY_MISMATCH', 'Terminal identity could not be confirmed; refresh its status');
+                    }
                 }
                 await check();
-                pinned.terminal = { ...pinned.terminal, name, version: expected + 1, updatedAt: new Date().toISOString() };
+                const pinned = requireIntent(projectId, id);
+                pinned.terminal = {
+                    ...pinned.terminal, name: name ?? pinned.terminal.name, description: description ?? pinned.terminal.description,
+                    version: expected + 1, updatedAt: new Date().toISOString(),
+                };
                 store().put(pinned);
                 return { ...pinned.terminal };
             });
@@ -142,6 +158,13 @@ export function createProjectTerminalRuntime(options: {
                     return;
                 let observation = await options.carrier.read(intent);
                 assertRequestAuthority();
+                if (intent.adoption && !intent.target && observation.kind !== 'owned' && await options.carrier.adoption?.discardStaging(intent)) {
+                    await check();
+                    // Retain the request receipt so a queued retry cannot move the original shell after closure.
+                    intent.closedAt = new Date().toISOString();
+                    store().put(intent);
+                    return;
+                }
                 if (observation.kind === 'owned') {
                     intent.target = observation.target;
                     intent.phase = 'observed';
@@ -173,6 +196,7 @@ export function createProjectTerminalRuntime(options: {
                     throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Directory must be a path');
                 const frozen = { name, cwd: typeof input.cwd === 'string' ? input.cwd : null, cmd };
                 if (previous) {
+                    if (previous.adoption) throw new PublicApiError(409, 'VERSION_CONFLICT', 'This request was used to move an existing terminal');
                     if (previous.input && JSON.stringify(previous.input) !== JSON.stringify(frozen))
                         throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal creation request changed; start a new request');
                     const observation = await options.carrier.read(previous);
@@ -190,7 +214,7 @@ export function createProjectTerminalRuntime(options: {
                 if ('error' in cwd)
                     throw new PublicApiError(cwd.status, 'PROJECT_TERMINAL_VALIDATION', cwd.error);
                 const id = randomUUID(), operationId = randomUUID(), now = new Date().toISOString();
-                const intent: ProjectTerminalIntent = { terminal: { id, projectId, name: name || 'Terminal', cwd: cwd.real, version: 1, createdAt: now, updatedAt: now }, requestId, ownerToken: randomUUID(), operationId, sessionName: `hm-t-${operationId}`, cwd: cwd.real, cmd, input: frozen, phase: 'prepared', cmdPhase: 'prepared' };
+                const intent: ProjectTerminalIntent = { terminal: { id, projectId, name: name || 'Terminal', description: '', cwd: cwd.real, version: 1, createdAt: now, updatedAt: now }, requestId, ownerToken: randomUUID(), operationId, sessionName: `hm-t-${operationId}`, cwd: cwd.real, cmd, input: frozen, phase: 'prepared', cmdPhase: 'prepared' };
                 await active(projectId);
                 assertRequestAuthority();
                 store().put(intent);

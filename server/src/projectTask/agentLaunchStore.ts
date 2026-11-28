@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AgentRunLease } from '../agent-runtime/run.js';
 export interface OwnedAgentTarget { epoch: string; sessionId: string; sessionName: string; windowId: string; paneId: string; runnerPid?: number }
 export interface ProjectCarrierClaim {
-  sessionId: string; projectId: string; roleId: string; operationId: string;
+  sessionId: string; projectId: string; roleId: string; terminalId?:string; operationId: string;
 }
 export type ReleasedProjectCarriers = (claims: ProjectCarrierClaim[]) => Set<string>;
 export interface AdoptionSource extends OwnedAgentTarget {
@@ -39,7 +39,7 @@ export function createProjectAgentLaunchStore(db: DatabaseSync, notifyWrite: () 
         FROM json_each(?) AS item
         JOIN projects p ON p.id = item.value ->> 'projectId'
         LEFT JOIN project_agent_launches l ON l.role_id = item.value ->> 'roleId'
-        WHERE p.archived_at IS NOT NULL OR l.role_id IS NULL OR l.operation_id <> item.value ->> 'operationId'`)
+        WHERE p.archived_at IS NOT NULL OR (coalesce(item.value ->> 'terminalId','') = '' AND (l.role_id IS NULL OR l.operation_id <> item.value ->> 'operationId'))`)
         .all(JSON.stringify(claims));
       return new Set(rows.map(row => String(row.session_id)));
     },

@@ -9,7 +9,7 @@ import {getProject, getProjectAgent, getProjectAgentRuntime, deleteProjectAgent,
 import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTask/useProjectAgentRuntime.js';
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
-import AdoptProjectAgentSheet from './components/AdoptProjectAgentSheet.js';
+import AdoptProjectItemSheet from './components/AdoptProjectItemSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
 import ProjectSettings from './projectTask/ProjectSettings.js';
@@ -224,6 +224,12 @@ interface NewWindowTarget {
   session: HostSession;
   paneId: string;
 }
+
+interface ProjectAdoptionTarget {
+  id: string; kind: 'agent'|'terminal'; project: Project; navigationEpoch: number; bindingGeneration: number; account: number;
+  edit?: {kind:'agent';role:ProjectAgentRole}|{kind:'terminal';snapshot:ProjectTerminalSnapshot;initialName:string;initialDescription:string};
+}
+const validProjectResourceName=(name:string):boolean=>name.length>0&&name.length<=120;
 
 interface RenameTarget {
   kind: 'session' | 'window';
@@ -542,10 +548,10 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [bindOpen, setBindOpen] = useState(false);
   const [newWinOpen, setNewWinOpen] = useState(false);
-  const [projectAddTarget, setProjectAddTarget] = useState<{project: Project; agentsOnly: boolean} | null>(null);
-  const openProjectAddMenu = (project: Project, agentsOnly = false): void => {
+  const [projectAddTarget, setProjectAddTarget] = useState<{project: Project; kind: 'agent'|'terminal'|'all'} | null>(null);
+  const openProjectAddMenu = (project: Project, kind:'agent'|'terminal'|'all' = 'all'): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    setProjectAddTarget({project, agentsOnly});
+    setProjectAddTarget({project, kind});
   };
   const projectBindingGenerationRef = useRef(new Map<string, number>());
   const projectAdoptionContextRef = useRef({account: 0, live: true});
@@ -553,9 +559,7 @@ export default function App() {
     projectAdoptionContextRef.current.live = true;
     return () => { projectAdoptionContextRef.current.live = false; };
   }, []);
-  const [projectAdoption, setProjectAdoption] = useState<{
-    id: string; project: Project; navigationEpoch: number; bindingGeneration: number; account: number;
-  } | null>(null);
+  const [projectAdoption, setProjectAdoption] = useState<ProjectAdoptionTarget | null>(null);
   const projectAdoptionRef = useRef(projectAdoption);
   projectAdoptionRef.current = projectAdoption;
   const closeProjectAdoption = (): void => { projectAdoptionRef.current = null; setProjectAdoption(null); };
@@ -569,7 +573,7 @@ export default function App() {
     project: Project; snapshot: ProjectTerminalSnapshot; items: ProjectItem[];
   } | null>(null);
   const [projectTerminalRename, setProjectTerminalRename] = useState<{
-    project: Project; terminal: ProjectTerminal; formId: number; initialName: string;
+    project: Project; terminal: ProjectTerminal; formId: number; initialName: string; initialDescription: string;
   } | null>(null);
   const projectTerminalRenameOwnerRef = useRef<number | null>(null);
   const projectTerminalRenameSequenceRef = useRef(0);
@@ -1227,6 +1231,7 @@ export default function App() {
     }
   });
   useBackButton(!!projectTerminalRename, closeProjectTerminalRename);
+  useBackButton(!!projectAdoption?.edit&&projectAdoption.edit.kind==='terminal',closeProjectAdoption);
   useBackButton(ideaOpen, () => setIdeaOpen(false));
   useBackButton(!!takeoverTarget, () => setTakeoverTarget(null));
   useBackButton(!!docLinkPrompt || !!localUrlPrompt, () => {
@@ -2354,28 +2359,71 @@ export default function App() {
     setProjectRoleSheet({project, role: null});
     setProjectAddTarget(null);
   };
-  const openProjectAdoption = (project: Project): void => {
+  const openProjectAdoption = (project: Project, kind:'agent'|'terminal'): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    const target = {id: globalThis.crypto?.randomUUID?.() ?? `adoption-${Date.now()}-${Math.random().toString(36).slice(2)}`, project, navigationEpoch: sessionSelectionRef.current,
+    const target = {id: globalThis.crypto?.randomUUID?.() ?? `adoption-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind, project, navigationEpoch: sessionSelectionRef.current,
       bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0, account: projectAdoptionContextRef.current.account};
     projectAdoptionRef.current = target; setProjectAdoption(target); setProjectAddTarget(null);
   };
-  const recordAdoptedProjectAgent = (target: NonNullable<typeof projectAdoption>, role: ProjectAgentRole): void => {
+  const canRecordProjectAdoption = (target:ProjectAdoptionTarget):boolean => projectAdoptionContextRef.current.live
+    && target.account===projectAdoptionContextRef.current.account
+    && target.bindingGeneration===(projectBindingGenerationRef.current.get(target.project.id)??0)
+    && getBoundProjects().includes(target.project.id);
+  const ownsProjectAdoption = (target:ProjectAdoptionTarget):boolean => projectAdoptionRef.current?.id===target.id
+    && target.navigationEpoch===sessionSelectionRef.current && canRecordProjectAdoption(target);
+  const recordAdoptedProjectAgent = (target: ProjectAdoptionTarget, role: ProjectAgentRole): void => {
     if (!projectAdoptionContextRef.current.live || target.account !== projectAdoptionContextRef.current.account
       || role.projectId !== target.project.id || projectAgent.isRemoved(role.projectId, role.id)
       || target.bindingGeneration !== (projectBindingGenerationRef.current.get(target.project.id) ?? 0)
       || !getBoundProjects().includes(target.project.id)) return;
     recordProjectRole(role);
   };
-  const enterAdoptedProjectAgent = (id: string, role: ProjectAgentRole): void => {
+  const recordAdoptedProjectTerminal = (target:ProjectAdoptionTarget,snapshot:ProjectTerminalSnapshot):void => {
+    if(!canRecordProjectAdoption(target)||snapshot.terminal.projectId!==target.project.id||projectTerminals.isRemoved(snapshot.terminal.id))return;
+    projectTerminals.record(snapshot);
+  };
+  const editAdoptedProjectAgent = (id: string, role: ProjectAgentRole): void => {
     const target = projectAdoptionRef.current;
-    if (!target || target.id !== id || role.projectId !== target.project.id
-      || target.navigationEpoch !== sessionSelectionRef.current
-      || target.account !== projectAdoptionContextRef.current.account
-      || target.bindingGeneration !== (projectBindingGenerationRef.current.get(target.project.id) ?? 0)
-      || !getBoundProjects().includes(target.project.id)) return;
+    if(!target||target.id!==id||target.kind!=='agent'||!ownsProjectAdoption(target)
+      ||role.projectId!==target.project.id||projectAgent.isRemoved(role.projectId,role.id))return;
+    const next:ProjectAdoptionTarget={...target,edit:{kind:'agent',role}};
+    projectAdoptionRef.current=next;setProjectAdoption(next);
+  };
+  const finishAdoptedProjectAgent = (target:ProjectAdoptionTarget,role:ProjectAgentRole):void => {
+    recordAdoptedProjectAgent(target,role);
+    if(!ownsProjectAdoption(target)||role.projectId!==target.project.id||projectAgent.isRemoved(role.projectId,role.id))return;
     closeProjectAdoption();
     void enterProjectAgent(target.project, role, {requireBound: true});
+  };
+  const editAdoptedProjectTerminal = (id:string,snapshot:ProjectTerminalSnapshot):void => {
+    const target=projectAdoptionRef.current;
+    if(!target||target.id!==id||target.kind!=='terminal'||!ownsProjectAdoption(target)
+      ||snapshot.terminal.projectId!==target.project.id||projectTerminals.isRemoved(snapshot.terminal.id))return;
+    const next:ProjectAdoptionTarget={...target,edit:{kind:'terminal',snapshot,initialName:snapshot.terminal.name,initialDescription:snapshot.terminal.description??''}};
+    projectAdoptionRef.current=next;setProjectAdoption(next);
+  };
+  const saveAdoptedProjectTerminal = async (target:ProjectAdoptionTarget,name:string,description=''):Promise<void> => {
+    const edit=target.edit;
+    if(edit?.kind!=='terminal'||!ownsProjectAdoption(target)||projectTerminals.isRemoved(edit.snapshot.terminal.id))return;
+    try{
+      const terminal=await renameProjectTerminal(target.project.id,edit.snapshot.terminal.id,name,edit.snapshot.terminal.version,description);
+      if(canRecordProjectAdoption(target)&&!projectTerminals.isRemoved(terminal.id))projectTerminals.recordMetadata(terminal);
+      if(!ownsProjectAdoption(target)||projectTerminals.isRemoved(terminal.id))return;
+      closeProjectAdoption();
+      void enterProjectTerminal(target.project,{...edit.snapshot,terminal},{requireBound:true});
+    }catch(error){
+      if(error instanceof ApiError&&error.code==='VERSION_CONFLICT'&&ownsProjectAdoption(target)){
+        try{
+          const snapshot=await getProjectTerminal(target.project.id,edit.snapshot.terminal.id);
+          if(ownsProjectAdoption(target)&&!projectTerminals.isRemoved(snapshot.terminal.id)){
+            projectTerminals.recordMetadata(snapshot.terminal);
+            const next:ProjectAdoptionTarget={...target,edit:{...edit,snapshot}};
+            projectAdoptionRef.current=next;setProjectAdoption(next);
+          }
+        }catch{/* Preserve the draft and original conflict when version refresh fails. */}
+      }
+      throw error;
+    }
   };
   const openNewProjectTerminal = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -2459,15 +2507,15 @@ export default function App() {
     const {project, snapshot} = projectTerminalMenu;
     const formId = ++projectTerminalRenameSequenceRef.current;
     projectTerminalRenameOwnerRef.current = formId;
-    setProjectTerminalRename({project, terminal: snapshot.terminal, initialName: snapshot.terminal.name, formId});
+    setProjectTerminalRename({project, terminal: snapshot.terminal, initialName: snapshot.terminal.name, initialDescription: snapshot.terminal.description??'', formId});
     setProjectTerminalMenu(null);
   };
 
-  const submitProjectTerminalRename = async (name: string): Promise<void> => {
+  const submitProjectTerminalRename = async (name: string, description=''): Promise<void> => {
     const target = projectTerminalRename;
     if (!target) return;
     try {
-      const terminal = await renameProjectTerminal(target.project.id, target.terminal.id, name, target.terminal.version);
+      const terminal = await renameProjectTerminal(target.project.id, target.terminal.id, name, target.terminal.version, description);
       projectTerminals.recordMetadata(terminal);
       void projectTerminals.refresh(target.project.id);
       if (projectTerminalRenameOwnerRef.current === target.formId) closeProjectTerminalRename();
@@ -4837,16 +4885,18 @@ export default function App() {
         onClose={() => setTakeoverTarget(null)}
         inset={inset}
       />
-      <ActionSheet className="project-management-dialog" open={!!projectAddTarget} title={t(projectAddTarget?.agentsOnly ? 'project.agent.add' : 'project.item.add')} subtitle={projectAddTarget?.project.name ?? ''}
+      <ActionSheet className="project-management-dialog" open={!!projectAddTarget} title={t(projectAddTarget?.kind==='agent'?'project.agent.add':projectAddTarget?.kind==='terminal'?'project.terminal.add':'project.item.add')} subtitle={projectAddTarget?.project.name ?? ''}
         onClose={() => setProjectAddTarget(null)} actions={projectAddTarget ? [
-          {key: 'add-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.create'), onClick: () => {
+          ...(projectAddTarget.kind!=='terminal'?[{key: 'add-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.create'), onClick: () => {
             openNewProjectAgent(projectAddTarget.project);
           }},
           {key: 'adopt-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.adopt'), onClick: () => {
-            openProjectAdoption(projectAddTarget.project);
-          }},
-          ...(!projectAddTarget.agentsOnly ? [{key: 'add-terminal', icon: <CommandIcon/>, label: t('project.terminal.add'), onClick: () => {
+            openProjectAdoption(projectAddTarget.project,'agent');
+          }}]:[]),
+          ...(projectAddTarget.kind!=='agent' ? [{key: 'add-terminal', icon: <CommandIcon/>, label: t('project.terminal.add'), onClick: () => {
             openNewProjectTerminal(projectAddTarget.project);
+          }},{key:'adopt-terminal',icon:<TerminalMark/>,label:t('project.terminal.adopt'),onClick:()=>{
+            openProjectAdoption(projectAddTarget.project,'terminal');
           }}] : []),
         ] : []}/>
       <ActionSheet className="project-management-dialog" key={projectTerminalMenu?.snapshot.terminal.id ?? 'no-project-terminal'} open={!!projectTerminalMenu}
@@ -4864,21 +4914,34 @@ export default function App() {
               disabled: projectTerminalBusy || !moveTarget(projectTerminalMenu.items, projectTerminalMenu.snapshot.terminal.id, 'right'),
               onClick: () => moveManagedProjectTerminal('right')},
           ]] : []),
-          {key: 'rename', icon: <PencilIcon/>, label: t('common.rename'), disabled: projectTerminalBusy,
+          {key: 'rename', icon: <PencilIcon/>, label: t('project.terminal.edit'), disabled: projectTerminalBusy,
             onClick: openProjectTerminalRename},
           {key: 'close', icon: <XIcon/>, label: t('common.close'), danger: true, confirm: true,
             confirmLabel: t('project.terminal.closeConfirm'), disabled: projectTerminalBusy, onClick: closeManagedProjectTerminal},
         ] : []}>
         {projectTerminalError && <p className="sheet-error" role="alert">{projectTerminalError}</p>}
       </ActionSheet>
-      {projectTerminalRename && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={projectTerminalRename.formId} open title={t('common.rename')}
-        currentName={projectTerminalRename.initialName} onClose={closeProjectTerminalRename} onSubmit={submitProjectTerminalRename}/>}
+      {projectTerminalRename && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={projectTerminalRename.formId} open title={t('project.terminal.edit')}
+        currentName={projectTerminalRename.initialName} currentDescription={projectTerminalRename.initialDescription} nameLabel={t('project.name')}
+        validateName={validProjectResourceName} nameRule={t('project.resource.nameRule')}
+        footer={<div className="settings-hint sheet-meta"><div>{t('project.directory')}</div><div>{projectTerminalRename.terminal.cwd}</div></div>}
+        onClose={closeProjectTerminalRename} onSubmit={submitProjectTerminalRename}/>}
       {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
         project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
         onSaved={role => { recordProjectRole(role); setProjectRoleSheet(null); }} />}
-      {projectAdoption && <AdoptProjectAgentSheet key={projectAdoption.id} project={projectAdoption.project}
-        onClose={closeProjectAdoption} onRecorded={role => recordAdoptedProjectAgent(projectAdoption, role)}
-        onAdopted={role => enterAdoptedProjectAgent(projectAdoption.id, role)}/>}
+      {projectAdoption&&!projectAdoption.edit&&(projectAdoption.kind==='agent'
+        ?<AdoptProjectItemSheet key={projectAdoption.id} project={projectAdoption.project} kind="agent" onClose={closeProjectAdoption}
+          onRecorded={role=>recordAdoptedProjectAgent(projectAdoption,role)} onAdopted={role=>editAdoptedProjectAgent(projectAdoption.id,role)}/>
+        :<AdoptProjectItemSheet key={projectAdoption.id} project={projectAdoption.project} kind="terminal" onClose={closeProjectAdoption}
+          onRecorded={snapshot=>recordAdoptedProjectTerminal(projectAdoption,snapshot)} onAdopted={snapshot=>editAdoptedProjectTerminal(projectAdoption.id,snapshot)}/>)}
+      {projectAdoption?.edit?.kind==='agent'&&<ProjectAgentSheet key={`${projectAdoption.id}:edit`} project={projectAdoption.project}
+        role={projectAdoption.edit.role} confirmAdoption responsibilitiesLabel={t('project.description')} onClose={closeProjectAdoption}
+        onSaved={role=>finishAdoptedProjectAgent(projectAdoption,role)}/>}
+      {projectAdoption?.edit?.kind==='terminal'&&<RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={`${projectAdoption.id}:edit`} open title={t('project.terminal.edit')}
+        currentName={projectAdoption.edit.initialName} currentDescription={projectAdoption.edit.initialDescription} nameLabel={t('project.name')}
+        validateName={validProjectResourceName} nameRule={t('project.resource.nameRule')}
+        footer={<div className="settings-hint sheet-meta"><div>{t('project.directory')}</div><div>{projectAdoption.edit.snapshot.terminal.cwd}</div></div>}
+        onClose={closeProjectAdoption} onSubmit={(name,description)=>saveAdoptedProjectTerminal(projectAdoption,name,description)}/>}
       <ActionSheet className="project-management-dialog" key={projectRoleMenu ? `${projectRoleMenu.project.id}:${projectRoleMenu.role.id}` : 'no-project-role'}
         open={!!projectRoleMenu} title={projectRoleMenu?.role.name || ''} onClose={() => {if(!projectDeleteBusyRef.current){setProjectRoleMenu(null);setProjectDeleteError(null);}}}
         actions={projectRoleMenu ? [
@@ -5140,7 +5203,7 @@ export default function App() {
           onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
           onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
             else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
-          onAddAgent={()=>openProjectAddMenu(selectedProject,true)} onAddTerminal={()=>openNewProjectTerminal(selectedProject)} />
+          onAddAgent={()=>openProjectAddMenu(selectedProject,'agent')} onAddTerminal={()=>openProjectAddMenu(selectedProject,'terminal')} />
       ) : rootView==='project' && !selectedProjectItem ? (
         <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
           <p>{navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>

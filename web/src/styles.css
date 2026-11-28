@@ -1112,7 +1112,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
 .project-agent-candidate-row { padding-top: 10px; padding-bottom: 10px; }
-.project-agent-candidate-row > .agent-mark { flex: none; font-size: 20px; }
+.project-agent-candidate-row > :is(.agent-mark,.terminal-mark) { flex: none; font-size: 20px; }
 .project-agent-candidate-copy { display: flex; flex-direction: column; gap: 4px; }
 .project-agent-candidate-copy strong { font: inherit; }
 .project-agent-candidate-copy small { display: flex; gap: 4px; min-width: 0; color: rgba(235,235,245,.5); font-size: 12px; line-height: 1.4; }
@@ -5240,10 +5240,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-agent-headline .project-resource-name { flex: 1; }
 .project-agent-meta { flex: 0 1 auto; min-width: 0; max-width: 60%; display: flex; align-items: center; gap: 4px; }
 .project-agent-tag { flex: 0 1 auto; }
-.project-agent-meta .project-agent-type { max-width: 50%; }
-.project-resource-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgba(235,235,245,.45); font-size: 13px; }
-.project-resource-responsibilities { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-  overflow: hidden; overflow-wrap: anywhere; color: rgba(235,235,245,.72); font-size: 13px; line-height: 1.5; }
+.project-agent-meta .project-agent-type { max-width: 100%; }
+.project-resource-description { min-width: 0; min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: rgba(235,235,245,.72); font-size: 13px; line-height: 1.5; }
+.project-resource-description.is-empty { color: rgba(235,235,245,.45); }
 .project-resource-menu { position: absolute; top: 50%; transform: translateY(-50%); right: 2px; width: 44px; height: 44px; display: grid; place-items: center;
   padding: 0; border: 0; background: none; color: rgba(235,235,245,.62); touch-action: manipulation; }
 .project-resource-menu svg { width: 16px; height: 16px; }

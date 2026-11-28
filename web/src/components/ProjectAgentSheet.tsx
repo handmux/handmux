@@ -13,15 +13,17 @@ interface Props {
   role: ProjectAgentRole | null;
   onClose: () => void;
   onSaved: (role: ProjectAgentRole) => void;
+  responsibilitiesLabel?: string;
+  confirmAdoption?: boolean;
 }
 const message = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
-export default function ProjectAgentSheet({project, role, onClose, onSaved}: Props) {
+export default function ProjectAgentSheet({project, role, onClose, onSaved, responsibilitiesLabel=t('project.agent.responsibilities'),confirmAdoption=false}: Props) {
   const [name, setName] = useState(role?.name ?? '');
   const [agentId, setAgentId] = useState(role?.agentId ?? '');
   const [responsibilities, setResponsibilities] = useState(role?.responsibilities ?? '');
   const version = useRef(role?.version ?? 0);
   const [catalog, setCatalog] = useState<AgentCatalogDescriptor[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogLoading, setCatalogLoading] = useState(!confirmAdoption);
   const [catalogError, setCatalogError] = useState('');
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState('');
@@ -32,13 +34,14 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved}: Pro
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // The parent keys the Sheet by project/role identity. Late requests cannot write into another draft.
   useEffect(() => {
+    if(confirmAdoption)return;
     let current = true;
     setCatalogLoading(true); setCatalogError('');
     void getAgentCatalog().then(rows => { if (current) { setCatalog(rows); if (!rows.length) setCatalogError(t('project.agent.noTypes')); } })
       .catch(cause => { if (current) setCatalogError(message(cause)); })
       .finally(() => { if (current) setCatalogLoading(false); });
     return () => { current = false; };
-  }, [retry]);
+  }, [retry,confirmAdoption]);
   const close = () => { if (!busyRef.current) onClose(); };
   useBackButton(true, () => {
     if (restoringHistory.current) { restoringHistory.current = false; return; }
@@ -52,9 +55,10 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved}: Pro
     if (busyRef.current || !valid) return;
     busyRef.current = true; setBusy(true); setError('');
     try {
-      const draft = {name: name.trim(), agentId, responsibilities};
-      const saved = role ? await updateProjectAgent(project.id, role.id, {...draft, expectedVersion: version.current})
-        : await createProjectAgent(project.id, draft);
+      const draft = {name: name.trim(), responsibilities};
+      const saved = role ? await updateProjectAgent(project.id, role.id, {
+        ...draft, ...(!confirmAdoption ? {agentId} : {}), expectedVersion: version.current,
+      }) : await createProjectAgent(project.id, {...draft, agentId});
       if (alive.current) onSaved(saved);
     } catch (cause) {
       if (!alive.current) return;
@@ -89,16 +93,16 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved}: Pro
       <div className="bind-sheet-body bind-sheet-page bind-sheet-form-body">
         <div className="opt"><label className="settings-label" htmlFor="project-agent-name">{t('project.name')}</label>
           <input id="project-agent-name" className="bind-input" maxLength={120} value={name} disabled={busy} onChange={event=>setName(event.target.value)}/></div>
-        <div className="opt"><div className="settings-label">{t('project.agent.type')}</div>
+        {!confirmAdoption&&<div className="opt"><div className="settings-label">{t('project.agent.type')}</div>
           {catalogLoading ? <div className="settings-hint" role="status">{t('common.loading')}</div> : <>
             {catalogError && <div className="workspace-load-error" role="alert"><span>{catalogError}</span><button type="button" disabled={busy} onClick={()=>setRetry(value=>value+1)}>{t('common.retry')}</button></div>}
             {(!catalogError || role) && <Dropdown disabled={busy} value={agentId} options={options} onChange={setAgentId} ariaLabel={t('project.agent.type')}/>}
             {unavailable && <div className="settings-hint">{t('project.agent.unavailableHint')}</div>}
           </>}
-        </div>
-        <div className="opt"><label className="settings-label" htmlFor="project-agent-responsibilities">{t('project.agent.responsibilities')}</label>
+        </div>}
+        <div className="opt"><label className="settings-label" htmlFor="project-agent-responsibilities">{responsibilitiesLabel}</label>
           <textarea id="project-agent-responsibilities" className="bind-input" rows={3} value={responsibilities} disabled={busy} onChange={event=>setResponsibilities(event.target.value)}/></div>
-        <div className="settings-hint sheet-meta"><div>{t('project.directory')}</div><div>{project.rootPath}</div></div>
+        {!confirmAdoption&&<div className="settings-hint sheet-meta"><div>{t('project.directory')}</div><div>{project.rootPath}</div></div>}
         {error && <div className="bind-error" role="alert">{error}</div>}
         <div className="settings-btns bind-actions">
           <button type="button" className="fontbtn" disabled={busy} onClick={close}>{t('common.cancel')}</button>

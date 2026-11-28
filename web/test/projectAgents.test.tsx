@@ -21,6 +21,21 @@ const name=()=>screen.getByRole('textbox',{name:'名称'}) as HTMLInputElement;
 const duties=()=>screen.getByRole('textbox',{name:'职责'}) as HTMLTextAreaElement;
 const save=()=>fireEvent.click(screen.getByRole('button',{name:'保存'}));
 describe('Project Agent configuration',()=>{
+ it('confirms an adopted Agent with only name and description, retaining its type without fetching catalog',async()=>{
+  vi.mocked(getAgentCatalog).mockRejectedValue(new Error('Catalog offline'));
+  vi.mocked(updateProjectAgent).mockResolvedValue({...role,name:'代码审查',responsibilities:'检查改动',version:2});
+  const onSaved=vi.fn();render(<ProjectAgentSheet project={project} role={role} confirmAdoption responsibilitiesLabel="描述" onClose={()=>{}} onSaved={onSaved}/>);
+  expect(getAgentCatalog).not.toHaveBeenCalled();expect(screen.queryByRole('button',{name:'Agent 类型'})).toBeNull();expect(screen.queryByText(project.rootPath)).toBeNull();
+  fireEvent.change(name(),{target:{value:'代码审查'}});fireEvent.change(screen.getByRole('textbox',{name:'描述'}),{target:{value:'检查改动'}});
+  await act(async()=>save());expect(updateProjectAgent).toHaveBeenCalledWith(project.id,role.id,{name:'代码审查',responsibilities:'检查改动',expectedVersion:1});expect(onSaved).toHaveBeenCalledOnce();
+ });
+ it('does not overwrite a provider changed elsewhere when retrying adoption confirmation',async()=>{
+  vi.mocked(updateProjectAgent).mockRejectedValueOnce(Object.assign(new Error('Changed elsewhere'),{status:409})).mockResolvedValueOnce({...role,agentId:'new-provider',version:4});
+  vi.mocked(getProjectAgent).mockResolvedValueOnce({...role,agentId:'new-provider',version:3});
+  render(<ProjectAgentSheet project={project} role={role} confirmAdoption onClose={()=>{}} onSaved={()=>{}}/>);
+  fireEvent.change(name(),{target:{value:'My name'}});await act(async()=>save());await act(async()=>save());
+  expect(updateProjectAgent).toHaveBeenLastCalledWith(project.id,role.id,{name:'My name',responsibilities:role.responsibilities,expectedVersion:3});
+ });
  it.each([
   {mode:'create',initialRole:null,title:'添加 Agent'},
   {mode:'edit',initialRole:role,title:'Agent 配置'},

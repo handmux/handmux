@@ -1,18 +1,13 @@
 import {createOwnedProjectTmux} from './ownedProjectTmux.js';
-import {createPaneAdoption} from './adoptPane.js';
+import {createPaneAdoption,originalPaneObservation} from './adoptPane.js';
 import type {ProjectAgentCarrier} from '../projectTask/agentLaunch.js';
 import type {ProjectAgentLaunchIntent} from '../projectTask/agentLaunchStore.js';
 export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):ProjectAgentCarrier {
  const shared=createOwnedProjectTmux(run,'HANDMUX_PROJECT_ROLE','hm-a-');
- const owned=(intent:ProjectAgentLaunchIntent)=>({...intent,identityId:intent.roleId});
+ const owned=(intent:ProjectAgentLaunchIntent)=>({...intent,identityId:intent.roleId,source:intent.adoption?.operationId===intent.operationId ? intent.adoption.source : undefined});
  return {
-  async read(intent){
-   const result=await shared.read(owned(intent));
-   const source=intent.adoption?.operationId===intent.operationId ? intent.adoption.source : undefined;
-   if(source && result.kind==='owned' && (source.paneId!==result.target.paneId || source.epoch!==result.target.epoch || source.runnerPid!==result.target.runnerPid))return {kind:'unknown'};
-   return result;
-  },
-  adoption:createPaneAdoption(run,shared),
+  read:async intent=>originalPaneObservation(owned(intent).source,await shared.read(owned(intent))),
+  adoption:createPaneAdoption(run,shared,owned),
   destroy:(intent,before)=>shared.destroy(owned(intent),before),create:(intent,launch,before)=>shared.create(owned(intent),before,launch),
  };
 }

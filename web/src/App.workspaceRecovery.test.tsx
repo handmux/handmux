@@ -24,8 +24,8 @@ type MockTerminalProps = TerminalProps & {
   onInputFocusChange: (focused: boolean) => void;
 };
 
-const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn()}));
+const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -53,6 +53,7 @@ const api = vi.hoisted(() => ({
   getPanes: vi.fn(),
   getStates: vi.fn(),
   getAgentDiscovery: vi.fn(),
+  getAgentCatalog: vi.fn(),
   getOrphans: vi.fn(),
   getServerVersion: vi.fn(),
   getWorkspaceProtectionStatus: vi.fn(),
@@ -433,6 +434,7 @@ beforeEach(() => {
   api.getPanes.mockResolvedValue([]);
   api.getStates.mockResolvedValue({});
   api.getAgentDiscovery.mockResolvedValue({ descriptors: [], runs: [], health: [] });
+  api.getAgentCatalog.mockResolvedValue([]);
   api.getOrphans.mockResolvedValue([]);
   api.getServerVersion.mockResolvedValue({ current: '0.0.0', latest: '0.0.0', updateAvailable: false });
   api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', errorCode: null });
@@ -3996,12 +3998,12 @@ describe('project ordinary terminal composition',()=>{
   const session={id:'$811',name:'hm-t-empty',projectOwned:true},pane={id:'%811',agent:null,active:true,width:80,height:24},win={id:'@811',name:'private',panes:1,active:true,paneList:[pane]};
   const snapshot={terminal:{id:'empty-terminal',projectId:project.id,name:'Terminal',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'empty-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}};
   api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);projectTerminalApi.createProjectTerminal.mockResolvedValue(snapshot);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
-  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'添加终端'}));expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'添加终端'}));fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
 
  function openTerminalRename(f: Awaited<ReturnType<typeof terminalFixture>>, snapshot = f.snapshot) {
   act(() => roleEntry.drawer!.onManageProjectTerminal!(f.project, snapshot as any, [{kind: 'terminal', id: snapshot.terminal.id, name: snapshot.terminal.name, snapshot: snapshot as any}]));
-  fireEvent.click(screen.getByRole('button', {name: '重命名'}));
+  fireEvent.click(screen.getByRole('button', {name: '终端配置'}));
  }
  function confirmTerminalClose() {
   fireEvent.click(requiredElement(document, '.sheet-action.danger'));
@@ -4172,14 +4174,14 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'saved'}});
   fireEvent.click(screen.getByRole('button', {name: '保存'}));
   await flush();
-  expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
+  expect(screen.queryByRole('dialog', {name: '终端配置'})).toBeNull();
   expect(windowBarProps().windows.find(row => row.id === f.terminalResource.id)?.name).toBe('saved');
   openTerminalRename(f, {...f.snapshot, terminal: {...f.terminalResource, name: 'saved', version: 2}});
   fireEvent.change(requiredElement(document, '.settings-card .bind-input'), {target: {value: 'saved-again'}});
   projectTerminalApi.renameProjectTerminal.mockResolvedValue({...f.terminalResource, name: 'saved-again', version: 3});
   fireEvent.click(screen.getByRole('button', {name: '保存'}));
   await flush();
-  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id, f.terminalResource.id, 'saved-again', 2);
+  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id, f.terminalResource.id, 'saved-again', 2, '');
  });
  it('refreshes conflict version without replacing the rename draft, then retries only on explicit save', async () => {
   const f = await terminalFixture();
@@ -4194,8 +4196,8 @@ describe('project ordinary terminal composition',()=>{
   projectTerminalApi.renameProjectTerminal.mockResolvedValue({...f.terminalResource, name: 'keep-draft', version: 4});
   fireEvent.click(screen.getByRole('button', {name: '保存'}));
   await flush();
-  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id, f.terminalResource.id, 'keep-draft', 3);
-  expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
+  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id, f.terminalResource.id, 'keep-draft', 3, '');
+  expect(screen.queryByRole('dialog', {name: '终端配置'})).toBeNull();
  });
  it.each(['tab', 'drawer'])('closes only the top terminal rename layer on Back from %s', async entry => {
   const f = await terminalFixture();
@@ -4211,7 +4213,7 @@ describe('project ordinary terminal composition',()=>{
   act(() => recordProjectTerminal({...f.snapshot, terminal: {...f.terminalResource, version: 2}} as any));
   act(() => backButtons.entries.at(-1)?.close?.());
   await flush();
-  expect(screen.queryByRole('dialog', {name: '重命名'})).toBeNull();
+  expect(screen.queryByRole('dialog', {name: '终端配置'})).toBeNull();
   expect(roleEntry.drawer!.open).toBe(entry === 'drawer');
   expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
  });
@@ -4237,12 +4239,12 @@ describe('project existing Agent adoption composition',()=>{
  async function fixture(conversationEnabled=true){
   const project={id:'adoption-project',name:'Product',rootPath:'/repo',instructions:'',description:'',version:1,createdAt:'now',updatedAt:'now',archivedAt:null,repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} satisfies Project;
   const initial={id:'initial-role',projectId:project.id,name:'Builder',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'};
-  const adopted={...initial,id:'adopted-role',name:'Review'};
+  const adopted={...initial,id:'adopted-role',name:'代码审查'};
   const session={id:'$701',name:'hm-a-adopted',projectOwned:true};
   const pane={id:'%701',active:true,width:80,height:24,command:'agent',agent:'new-provider',cwd:'/repo'};
   const win={id:'@701',name:'private',panes:1,active:true,paneList:[pane]};
   const run={agentId:adopted.agentId,paneId:pane.id,runId:'existing-run',sessionId:'existing-native-session'};
-  const candidate={paneId:pane.id,runId:run.runId,sourceToken:'source-token',agentId:adopted.agentId,sessionName:'desktop',windowName:'review',windowIndex:2,paneIndex:1};
+  const candidate={paneId:pane.id,runId:run.runId,sourceToken:'source-token',agentId:adopted.agentId,sessionName:'desktop',windowName:adopted.name,windowIndex:2,paneIndex:1};
   localStorage.setItem('hm_project_task_beta','1');localStorage.setItem('hm_root_view','project');
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
   localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:initial.id}));
@@ -4252,6 +4254,8 @@ describe('project existing Agent adoption composition',()=>{
    :{status:'stopped',canStart:false,agentId:initial.agentId,roleVersion:1,continuity:'new'});
   projectRoleApi.listProjectAgentCandidates.mockResolvedValue([candidate]);
   projectRoleApi.adoptProjectAgent.mockImplementation(async()=>{projectRoleApi.listProjectAgents.mockResolvedValue([initial,adopted]);return adopted;});
+  projectRoleApi.updateProjectAgent.mockImplementation(async(_projectId,_roleId,input)=>{const saved={...adopted,name:input.name,agentId:input.agentId??adopted.agentId,responsibilities:input.responsibilities,version:2};projectRoleApi.listProjectAgents.mockResolvedValue([initial,saved]);return saved;});
+  api.getAgentCatalog.mockResolvedValue([{id:adopted.agentId,label:'New Provider',capabilities:{conversation:conversationEnabled,inbox:true,interaction:false,subscriptionUsage:false}}]);
   api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
   api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:adopted.agentId,label:'New Provider',capabilities:{conversation:conversationEnabled}}],runs:[run],health:[]});
   conversationApi.discoverAgentConversation.mockResolvedValue({session:{agentId:run.agentId,sessionId:run.sessionId},run,viewId:'existing-view',historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}});
@@ -4265,19 +4269,45 @@ describe('project existing Agent adoption composition',()=>{
   if(!roleEntry.drawer!.open){fireEvent.click(requiredElement(document,'.hamburger'));await flush();}
   fireEvent.click(screen.getByRole('button',{name:'Product 添加'}));await flush();
   fireEvent.click(screen.getByRole('button',{name:'接管已有 Agent'}));await flush();
-  return {view,project,initial,adopted,run,pane,candidate};
+  return {view,project,initial,adopted,run,pane,candidate,session,win};
+ }
+ async function terminalFixture(entry:'project'|'group'='project'){
+  const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  const candidate={paneId:f.pane.id,sourceToken:'terminal-source',sessionName:'desktop',windowName:'开发 服务',windowIndex:3,paneIndex:1,currentCommand:'zsh'};
+  const terminal={id:'adopted-terminal',projectId:f.project.id,name:candidate.windowName,description:'',cwd:'/actual/terminal/cwd',version:1,createdAt:'now',updatedAt:'now'};
+  const snapshot={terminal,runtime:{status:'running' as const,operationId:'terminal-adopt-op',target:{sessionId:f.session.id,sessionName:f.session.name,windowId:f.win.id,paneId:f.pane.id}}};
+  let current=snapshot;
+  projectTerminalApi.listProjectTerminalCandidates.mockResolvedValue([candidate]);
+  projectTerminalApi.adoptProjectTerminal.mockImplementation(async()=>{projectTerminalApi.listProjectTerminals.mockResolvedValue([current]);return current;});
+  projectTerminalApi.getProjectTerminal.mockImplementation(async()=>current);
+  projectTerminalApi.renameProjectTerminal.mockImplementation(async(_projectId,_id,name,version,description)=>{
+   current={...current,terminal:{...current.terminal,name,description,version:version+1}};projectTerminalApi.listProjectTerminals.mockResolvedValue([current]);return current.terminal;
+  });
+  api.getPanes.mockResolvedValue([{...f.pane,agent:null,command:'zsh'}]);api.getAgentDiscovery.mockResolvedValue({descriptors:[],runs:[],health:[]});
+  if(entry==='group'){
+   fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
+   fireEvent.click(screen.getByRole('tab',{name:'Agent 与终端'}));await flush();
+   fireEvent.click(within(screen.getByRole('tabpanel',{name:'Agent 与终端'})).getByRole('button',{name:'添加终端'}));await flush();
+  }else{fireEvent.click(screen.getByRole('button',{name:'Product 添加'}));await flush();}
+  fireEvent.click(screen.getByRole('button',{name:'接管已有终端'}));await flush();
+  return {...f,terminalCandidate:candidate,snapshot,terminal};
  }
  it.each([true,false])('uses the project plus picker and enters the original Agent with conversation=%s',async enabled=>{
   const f=await fixture(enabled);expect(screen.getByRole('dialog',{name:'接管已有 Agent'})).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();await flush();
   expect(projectRoleApi.adoptProjectAgent).toHaveBeenCalledWith(f.project.id,expect.objectContaining({paneId:f.pane.id,runId:f.run.runId,sourceToken:f.candidate.sourceToken,requestId:expect.any(String)}));
-  expect(screen.queryByRole('dialog',{name:'接管已有 Agent'})).toBeNull();expect(roleEntry.drawer!.open).toBe(false);
-  expect(windowBarProps().currentWindowId).toBe(f.adopted.id);
+  expect(screen.queryByRole('dialog',{name:'接管已有 Agent'})).toBeNull();expect(roleEntry.drawer!.open).toBe(true);
+  const editor=screen.getByRole('dialog',{name:'Agent 配置'});expect((within(editor).getByRole('textbox',{name:'名称'}) as HTMLInputElement).value).toBe(f.candidate.windowName);
+  expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.initial.id);expect(projectRoleApi.updateProjectAgent).not.toHaveBeenCalled();
+  fireEvent.change(within(editor).getByRole('textbox',{name:'名称'}),{target:{value:'评审负责人'}});fireEvent.change(within(editor).getByRole('textbox',{name:'描述'}),{target:{value:'检查改动和测试'}});
+  fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();await flush();
+  expect(projectRoleApi.updateProjectAgent).toHaveBeenCalledWith(f.project.id,f.adopted.id,expect.objectContaining({name:'评审负责人',responsibilities:'检查改动和测试',expectedVersion:1}));
+  expect(roleEntry.drawer!.open).toBe(false);expect(windowBarProps().currentWindowId).toBe(f.adopted.id);
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.createProjectTerminal).not.toHaveBeenCalled();
   if(enabled){expect(screen.getByText('Original Agent answer')).toBeTruthy();expect(conversationApi.discoverAgentConversation).toHaveBeenCalledWith(expect.objectContaining(f.run));}
   else {expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});expect(windowBarProps().chatLensEnabled).toBe(false);expect(conversationApi.discoverAgentConversation).not.toHaveBeenCalled();}
  });
- it('offers new or existing Agent from the project resource plus, keeping terminal creation direct',async()=>{
+ it('offers class-specific new or existing resources from each project resource plus',async()=>{
   const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
   fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
   fireEvent.click(screen.getByRole('tab',{name:'Agent 与终端'}));await flush();
@@ -4288,7 +4318,8 @@ describe('project existing Agent adoption composition',()=>{
   fireEvent.click(screen.getByRole('button',{name:'接管已有 Agent'}));await flush();expect(projectRoleApi.listProjectAgentCandidates).toHaveBeenCalledTimes(2);
   fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
   fireEvent.click(within(panel).getByRole('button',{name:'添加终端'}));await flush();
-  expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();expect(screen.queryByRole('button',{name:'接管已有 Agent'})).toBeNull();
+  expect(screen.getByRole('button',{name:'接管已有终端'})).toBeTruthy();expect(screen.queryByRole('button',{name:'接管已有 Agent'})).toBeNull();
+  fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));await flush();expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();
  });
  it('opens and selects an existing Agent on LAN HTTP without crypto.randomUUID',async()=>{
   vi.stubGlobal('crypto',{});await fixture();fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();
@@ -4302,6 +4333,55 @@ describe('project existing Agent adoption composition',()=>{
   expect(roleEntry.drawer!.open).toBe(true);expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.initial.id);
   expect(within(requiredElement(document,'#session-drawer')).getByText(f.adopted.name)).toBeTruthy();
   expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([,roleId])=>roleId===f.adopted.id)).toBe(false);
+ });
+ it.each(['cancel','back','close'] as const)('keeps the adopted Agent and original name after editor %s',async action=>{
+  const f=await fixture();fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();
+  const editor=screen.getByRole('dialog',{name:'Agent 配置'});fireEvent.change(within(editor).getByRole('textbox',{name:'名称'}),{target:{value:'未保存名称'}});
+  if(action==='back')act(()=>backButtons.entries.at(-1)?.close());else fireEvent.click(within(editor).getByRole('button',{name:action==='cancel'?'取消':'关闭'}));
+  await flush();expect(screen.queryByRole('dialog',{name:'Agent 配置'})).toBeNull();expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.initial.id);
+  expect(within(requiredElement(document,'#session-drawer')).getByText(f.adopted.name)).toBeTruthy();expect(projectRoleApi.updateProjectAgent).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it.each(['project','group'] as const)('adopts a plain terminal from %s, confirms Chinese metadata, then enters the original pane',async entry=>{
+  const f=await terminalFixture(entry);fireEvent.click(screen.getByRole('button',{name:/zsh.*开发 服务.*分屏 1/}));await flush();
+  expect(projectTerminalApi.adoptProjectTerminal).toHaveBeenCalledWith(f.project.id,expect.objectContaining({paneId:f.pane.id,sourceToken:f.terminalCandidate.sourceToken,requestId:expect.any(String)}));
+  const editor=screen.getByRole('dialog',{name:'终端配置'});expect((within(editor).getByRole('textbox',{name:'名称'}) as HTMLInputElement).value).toBe(f.terminalCandidate.windowName);expect(within(editor).getByText(f.terminal.cwd)).toBeTruthy();
+  expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(f.terminal.id);expect(projectTerminalApi.renameProjectTerminal).not.toHaveBeenCalled();
+  fireEvent.change(within(editor).getByRole('textbox',{name:'名称'}),{target:{value:'前端服务'}});fireEvent.change(within(editor).getByRole('textbox',{name:'描述'}),{target:{value:'运行开发服务器'}});
+  fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();await flush();
+  expect(projectTerminalApi.renameProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminal.id,'前端服务',1,'运行开发服务器');
+  expect(windowBarProps().currentWindowId).toBe(f.terminal.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});expect(projectTerminalApi.createProjectTerminal).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  act(()=>windowBarProps().onManageWindow({id:f.terminal.id,name:'前端服务',panes:0}));await flush();fireEvent.click(screen.getByRole('button',{name:'终端配置'}));await flush();
+  const editAgain=screen.getByRole('dialog',{name:'终端配置'});expect((within(editAgain).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement).value).toBe('运行开发服务器');
+ });
+ it.each(['cancel','back','close'] as const)('keeps the adopted plain terminal and original name after editor %s',async action=>{
+  const f=await terminalFixture();fireEvent.click(screen.getByRole('button',{name:/zsh.*分屏 1/}));await flush();
+  const editor=screen.getByRole('dialog',{name:'终端配置'});fireEvent.change(within(editor).getByRole('textbox',{name:'名称'}),{target:{value:'未保存名称'}});
+  if(action==='back')act(()=>backButtons.entries.at(-1)?.close());else fireEvent.click(within(editor).getByRole('button',{name:action==='cancel'?'取消':'关闭'}));
+  await flush();expect(screen.queryByRole('dialog',{name:'终端配置'})).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(f.terminal.id);
+  expect(within(requiredElement(document,'#session-drawer')).getByText(f.terminal.name)).toBeTruthy();expect(projectTerminalApi.renameProjectTerminal).not.toHaveBeenCalled();expect(projectTerminalApi.closeProjectTerminal).not.toHaveBeenCalled();
+ });
+ it('keeps both terminal drafts after a conflict and retries with the refreshed version',async()=>{
+  const f=await terminalFixture();fireEvent.click(screen.getByRole('button',{name:/zsh.*分屏 1/}));await flush();
+  const editor=screen.getByRole('dialog',{name:'终端配置'});fireEvent.change(within(editor).getByRole('textbox',{name:'名称'}),{target:{value:'我的终端'}});fireEvent.change(within(editor).getByRole('textbox',{name:'描述'}),{target:{value:'我的描述'}});
+  projectTerminalApi.renameProjectTerminal.mockRejectedValueOnce(new ApiError('Changed elsewhere',409,null,'VERSION_CONFLICT'));
+  projectTerminalApi.getProjectTerminal.mockResolvedValueOnce({...f.snapshot,terminal:{...f.terminal,name:'其他名称',description:'其他描述',version:3}});
+  fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();
+  expect((within(editor).getByRole('textbox',{name:'名称'}) as HTMLInputElement).value).toBe('我的终端');expect((within(editor).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement).value).toBe('我的描述');
+  fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();await flush();expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id,f.terminal.id,'我的终端',3,'我的描述');
+ });
+ it.each(['close','navigate','unbind','logout'] as const)('does not open a terminal editor from a late adoption after %s',async action=>{
+  const f=await terminalFixture(),pending=deferred<typeof f.snapshot>();projectTerminalApi.adoptProjectTerminal.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole('button',{name:/zsh.*分屏 1/}));await flush();
+  if(action==='close')fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有终端'})).getByRole('button',{name:'关闭'}));
+  else if(action==='navigate')act(()=>roleEntry.drawer!.onSelectProject!({...f.project,id:'another-project',name:'Another'}));
+  else if(action==='unbind')act(()=>roleEntry.drawer!.onUnbindProject!(f.project.id));else await triggerLogout();
+  await flush();await act(async()=>pending.resolve(f.snapshot));await flush();expect(screen.queryByRole('dialog',{name:'终端配置'})).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(f.terminal.id);expect(projectTerminalApi.renameProjectTerminal).not.toHaveBeenCalled();
+ });
+ it.each(['close','navigate','unbind'] as const)('does not navigate on a late terminal save after %s',async action=>{
+  const f=await terminalFixture(),pending=deferred<typeof f.terminal>();fireEvent.click(screen.getByRole('button',{name:/zsh.*分屏 1/}));await flush();
+  projectTerminalApi.renameProjectTerminal.mockReturnValueOnce(pending.promise);const editor=screen.getByRole('dialog',{name:'终端配置'});fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();
+  if(action==='close')fireEvent.click(within(editor).getByRole('button',{name:'关闭'}));else if(action==='navigate')act(()=>roleEntry.drawer!.onSelectProject!({...f.project,id:'another-project',name:'Another'}));else act(()=>roleEntry.drawer!.onUnbindProject!(f.project.id));
+  await flush();await act(async()=>pending.resolve({...f.terminal,name:'保存成功',description:'晚到结果',version:2}));await flush();expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(f.terminal.id);expect(screen.queryByRole('dialog',{name:'终端配置'})).toBeNull();
  });
  it.each(['close','navigate','unbind','removed','logout'] as const)('ignores navigation from a pending adoption after %s',async action=>{
   const f=await fixture(),pending=deferred<ProjectAgentRole>();projectRoleApi.adoptProjectAgent.mockReturnValueOnce(pending.promise);

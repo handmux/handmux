@@ -13,6 +13,10 @@ import { createOwnedAgentTmux } from '../src/agent-runtime/ownedTmux.js';
 import { createLocalAgentProcessContext } from '../src/agent-runtime/tmuxRuntime.js';
 import type { AdoptionSource } from '../src/projectTask/agentLaunchStore.js';
 import type { AgentRunLease } from '../src/agent-runtime/run.js';
+import { createProjectTerminalRuntime } from '../src/projectTask/terminalRuntime.js';
+import { createProjectTerminalTmux } from '../src/projectTask/terminalTmux.js';
+import { withRequestAuthority } from '../src/requestAuthority.js';
+import { adoptedDisplayName } from '../src/agent-runtime/adoptPane.js';
 import * as commands from '../src/tmux/commands.js';
 import { tmpHome } from './tmphome.js';
 
@@ -45,9 +49,13 @@ async function fixture() {
     currentRun: paneId => leases.get(paneId) ?? null, processGeneration: async () => generation, verifyAdoptionProcess: verify,
   });
   const launch = makeLaunch();
+  const terminalCarrier = createProjectTerminalTmux(run);
+  const terminals = createProjectTerminalRuntime({    runtime, carrier: terminalCarrier,
+    lock: createWorkspaceLock({ dir: path.join(scratch, 'mutation-lock'), retryMs: 5 }),
+    currentRun: (paneId: string) => leases.get(paneId) ?? null, resolveCwd: async cwd => ({ real: cwd })  });
   const app = express();
   app.use('/api', createApiRouter({
-    token: 'test', projectTask: runtime, projectAgentLaunch: launch,
+    token: 'test', projectTask: runtime, projectAgentLaunch: launch, projectTerminals: terminals,
     commands: { ...commands, listSessions: released => commands.listSessions(released, run) }
   }));
   const base = '/api/projects/' + projectId;
@@ -74,7 +82,7 @@ async function fixture() {
     return lease;
   }
   const sessions = async () => (await auth(request(app).get('/api/sessions')).expect(200)).body as commands.TmuxSession[];
-  return { makeLaunch, processes, sessions, tokens, run, runtime, projectId, roles, leases, launch, adopt, list, pane, scratch, launcher, verify, carrier, app, setGeneration: (value: typeof generation) => { generation = value; } };
+  return { auth, base, terminals, terminalCarrier, makeLaunch, processes, sessions, tokens, run, runtime, projectId, roles, leases, launch, adopt, list, pane, scratch, launcher, verify, carrier, app, setGeneration: (value: typeof generation) => { generation = value; } };
 }
 
 it('moves only the selected original pane, keeps the same run, and replays a request without moving twice', async () => {
@@ -94,7 +102,7 @@ it('moves only the selected original pane, keeps the same run, and replays a req
   await f.adopt(first.ref.paneId, 'stale', 'invalid').expect(409);
   const responses = await Promise.all([1, 2].map(() => f.adopt(first.ref.paneId, first.ref.runId, 'one').expect(200)));
   const role = responses[0]!.body; expect(responses[1]!.body.id).toBe(role.id);
-  expect(role).toMatchObject({ projectId: f.projectId, agentId: 'codex' });
+  expect(role).toMatchObject({ projectId: f.projectId, agentId: 'codex', name: 'Work' });
   expect((await f.adopt(first.ref.paneId, first.ref.runId, 'one').expect(200)).body.id).toBe(role.id);
   expect(await f.roles.listProjectAgents(f.projectId)).toHaveLength(1);
   expect((await f.run(['list-panes', '-t', 'source:Work', '-F', '#{pane_id}'])).trim()).toBe(second.ref.paneId);
@@ -270,4 +278,148 @@ it('recovers a completed move on reopening the role after losing the acknowledge
   expect(writes).not.toHaveBeenCalled();
   await request(f.app).post('/api/projects/'+f.projectId+'/archive').set('Authorization','Bearer test').send({expectedVersion:1}).expect(200);
   expect((await f.sessions())[0]?.projectOwned).toBeUndefined();
+});
+
+it('moves an ordinary terminal directly, retains its process and edits its original window title and description', async () => {
+  const f = await fixture();
+  const agent = await f.pane(['new-session', '-d', '-s', '开发', '-n', '调试 窗口'], 'agent');
+  const [paneId, pid] = (await f.run(['split-window', '-h', '-d', '-t', agent.ref.paneId, '-P', '-F', '#{pane_id}|#{pane_pid}', '/bin/cat', '-u'])).trim().split('|');
+  const candidates = await f.auth(request(f.app).get(f.base + '/terminal-candidates')).expect(200);
+  expect(candidates.body).toEqual([expect.objectContaining({ paneId, windowName: '调试 窗口', paneIndex: 1, currentCommand: 'cat' })]);
+  const { sourceToken } = candidates.body[0];
+  const adopt = () => f.auth(request(f.app).post(f.base + '/adopt-terminal')).send({ paneId, sourceToken, requestId: 'take' });
+  const [one, two] = await Promise.all([adopt().expect(200), adopt().expect(200)]);
+  const { terminal } = one.body;
+  expect(two.body.terminal.id).toBe(terminal.id);
+  expect(terminal).toMatchObject({ name: '调试 窗口', description: '', projectId: f.projectId });
+  expect((await f.run(['display-message', '-p', '-t', paneId!, '#{pane_pid}'])).trim()).toBe(pid);
+  expect((await f.run(['list-panes', '-t', agent.ref.paneId, '-F', '#{pane_id}'])).trim()).toBe(agent.ref.paneId);
+  const title = "发布 O'Brien ; 终端";
+  const edit = await f.auth(request(f.app).patch(f.base + '/terminals/' + terminal.id))
+    .send({ expectedVersion: 1, name: title, description: '检查输出' }).expect(200);
+  expect(edit.body).toMatchObject({ name: title, description: '检查输出', version: 2 });
+  expect((await f.run(['display-message', '-t', paneId!, '-p', '#{window_name}'])).trim()).toBe('调试 窗口');
+  const saved = (await f.terminals.list(f.projectId))[0]!.terminal;
+  expect(saved).toMatchObject({ name: title, description: '检查输出' });
+  await f.auth(request(f.app).patch(f.base + '/terminals/' + terminal.id))
+    .send({ expectedVersion: 2, description: '仅更新说明' }).expect(200);
+  expect((await f.run(['display-message', '-p', '-t', paneId!, '#{pane_pid}|#{window_name}'])).trim()).toBe(pid + '|调试 窗口');
+  const short = await f.terminals.rename(f.projectId, terminal.id, { expectedVersion: 3, name: 'Review' });
+  expect(short).toMatchObject({ name: 'Review', description: '仅更新说明' });
+  expect((await f.run(['display-message', '-p', '-t', paneId!, '#{window_name}'])).trim()).toBe('Review');
+  await f.auth(request(f.app).delete(f.base + '/terminals/' + terminal.id)).send({ expectedVersion: 4 }).expect(200);
+  expect((await f.run(['list-panes', '-a', '-F', '#{pane_id}'])).trim()).toBe(agent.ref.paneId);
+});
+
+it('keeps a terminal reachable after archiving the project and permits re-adopting the same shell', async () => {
+  const f = await fixture();
+  const source = (await f.run(['new-session', '-d', '-s', 'work', '-n', 'Console', '-P', '-F', '#{pane_id}', '/bin/sh', '-i'])).trim();
+  const [choice] = await f.terminals.candidates(f.projectId);
+  const first = await f.terminals.adopt(f.projectId, { ...choice, requestId: 'once' });
+  expect(first.runtime.target?.paneId).toBe(source);
+  expect((await f.sessions())[0]?.projectOwned).toBe(true);
+  expect(await f.terminals.candidates(f.projectId)).toEqual([]);
+  await f.auth(request(f.app).post(f.base + '/archive')).send({ expectedVersion: 1 }).expect(200);
+  expect((await f.sessions())[0]?.projectOwned).toBeUndefined();
+  const other = await fixture();
+  expect((await commands.listSessions(other.launch.releasedCarriers, f.run))[0]?.projectOwned).toBe(true);
+  const next = await f.roles.createProject({ name: 'Next', rootPath: tmpHome('hm-adopt-shell-next-') });
+  const [again] = await f.terminals.candidates(next.id);
+  const moved = await f.terminals.adopt(next.id, { ...again, requestId: 'again' });
+  expect(moved.runtime.target?.paneId).toBe(source);
+  expect((await f.run(['list-panes', '-a', '-F', '#{pane_id}'])).trim()).toBe(source);
+});
+
+it('rejects a terminal selection when its Agent is recognized during preparation, preserving the source and cleaning the reservation', async () => {
+  const f = await fixture();
+  const recognized = await f.pane(['new-session', '-d', '-s', 'source'], 'late');
+  const { paneId } = recognized.ref;
+  f.leases.clear();
+  const [choice] = await f.terminals.candidates(f.projectId);
+  const adapter = f.terminalCarrier.adoption!;
+  const move = adapter.move.bind(adapter);
+  vi.spyOn(adapter, 'move').mockImplementationOnce(async (intent, source, check) => {
+    let checks = 0;
+    await move(intent, source, async () => {
+      if (++checks === 2) f.leases.set(paneId, recognized);
+      await check();
+    });
+  });
+  await expect(f.terminals.adopt(f.projectId, { ...choice, requestId: 'late' })).rejects.toMatchObject({ status: 409 });
+  expect(await f.terminals.list(f.projectId)).toEqual([]);
+  expect((await f.run(['list-panes', '-a', '-F', '#{session_name}|#{pane_id}'])).trim()).toBe('source|' + paneId);
+  expect(await f.terminals.candidates(f.projectId)).toEqual([]);
+  expect((await f.list()).body[0]?.paneId).toBe(paneId);
+});
+
+it('reconciles a moved terminal after acknowledgement loss and rejects stale locations or another project claiming the reservation', async () => {
+  const f = await fixture();
+  const paneId = (await f.run(['new-session', '-d', '-s', 'main', '-n', 'Debug', '-P', '-F', '#{pane_id}', '/bin/cat', '-u'])).trim();
+  const otherPane = (await f.run(['new-session', '-d', '-s', 'second', '-n', 'Other', '-P', '-F', '#{pane_id}', '/bin/cat', '-u'])).trim();
+  const old = (await f.terminals.candidates(f.projectId)).find(row => row.paneId === paneId)!;
+  await f.run(['swap-pane', '-d', '-s', paneId, '-t', otherPane]);
+  await expect(f.terminals.adopt(f.projectId, { ...old, requestId: 'stale' })).rejects.toMatchObject({ status: 409 });
+  const choice = (await f.terminals.candidates(f.projectId)).find(row => row.paneId === paneId)!;
+  const adapter = f.terminalCarrier.adoption!, move = adapter.move.bind(adapter);
+  vi.spyOn(adapter, 'move').mockImplementationOnce(async (intent, source, check) => {
+    let count = 0;
+    await move(intent, source, async () => {
+      if (++count === 2) throw new Error('transport lost before moving');
+      await check();
+    });
+  });
+  vi.spyOn(adapter, 'discardStaging').mockResolvedValueOnce(false);
+  await expect(f.terminals.adopt(f.projectId, { ...choice, requestId: 'pending' })).rejects.toMatchObject({ status: 503 });
+  expect((await f.terminals.list(f.projectId))[0]?.runtime.target).toBeUndefined();
+  await f.auth(request(f.app).post(f.base + '/archive')).send({ expectedVersion: 1 }).expect(409);
+  const next = await f.roles.createProject({ name: 'Next', rootPath: tmpHome('hm-terminal-other-') });
+  await expect(f.terminals.adopt(next.id, { ...choice, requestId: 'competing' })).rejects.toMatchObject({ status: 409 });
+  vi.spyOn(adapter, 'move').mockImplementationOnce(async (...args) => { await move(...args); throw Error('lost success response'); });
+  const moved = await f.terminals.adopt(f.projectId, { ...choice, requestId: 'retry' });
+  expect(moved.runtime.target?.paneId).toBe(paneId);
+  expect((await f.terminals.list(f.projectId)).map(row => row.terminal.id)).toEqual([moved.terminal.id]);
+});
+
+it('prefills names that the project editor accepts and reads terminal descriptions written by earlier versions', async () => {
+  expect(adoptedDisplayName('研发 日志', 'Terminal')).toBe('研发 日志');
+  expect(adoptedDisplayName('第一行\n第二行', 'Terminal')).toBe('第一行 第二行');
+  expect(adoptedDisplayName('x'.repeat(119) + '𠮷', 'Terminal')).toBe('x'.repeat(119));
+  expect(adoptedDisplayName('\n', 'Terminal')).toBe('Terminal');
+  const f = await fixture();
+  const prior = await f.terminals.create(f.projectId, { requestId: 'old-format' });
+  f.runtime.requireDatabase().prepare("UPDATE project_terminals SET record_json=json_remove(record_json,'$.terminal.description') WHERE id=?").run(prior.terminal.id);
+  const previous = await f.terminals.read(f.projectId, prior.terminal.id);
+  expect(previous.terminal.description).toBe('');
+  const edited = await f.terminals.rename(f.projectId, prior.terminal.id, { expectedVersion: 1, description: '兼容已有终端' });
+  expect(edited).toMatchObject({ description: '兼容已有终端', name: 'Terminal' });
+});
+
+it('keeps the original shell in place when authorization is revoked before the final move', async () => {
+  const f = await fixture();
+  const paneId = (await f.run(['new-session','-d','-s','source','-P','-F','#{pane_id}','/bin/sh','-i'])).trim();
+  const [choice] = await f.terminals.candidates(f.projectId);
+  const adapter = f.terminalCarrier.adoption!;
+  const move = adapter.move.bind(adapter);
+  let authorized = true;
+  vi.spyOn(adapter,'move').mockImplementationOnce(async(intent,source,check) => {
+    let checks = 0;
+    await move(intent,source,async () => {
+      await check();
+      if (++checks === 2) authorized = false;
+    });
+  });
+  await expect(withRequestAuthority(() => { if (!authorized) throw new Error('revoked'); },
+    () => f.terminals.adopt(f.projectId,{...choice,requestId:'revoked'}))).rejects.toThrow('revoked');
+  const writes = vi.spyOn(f.runtime,'successfulWrite');
+  const [pending] = await f.terminals.list(f.projectId);
+  expect(pending?.runtime.target).toBeUndefined();
+  expect((await f.terminals.read(f.projectId,pending!.terminal.id)).runtime.target).toBeUndefined();
+  expect(await f.terminals.roster([f.projectId])).toEqual([]);
+  expect(writes).not.toHaveBeenCalled();
+  await f.terminals.close(f.projectId,pending!.terminal.id,{expectedVersion:1});
+  await expect(f.terminals.adopt(f.projectId,{...choice,requestId:'revoked'})).rejects.toMatchObject({
+    status:404,code:'PROJECT_TERMINAL_NOT_FOUND',
+  });
+  expect(await f.terminals.list(f.projectId)).toEqual([]);
+  expect((await f.run(['list-panes','-a','-F','#{session_name}|#{pane_id}'])).trim()).toBe('source|'+paneId);
 });

@@ -83,7 +83,8 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             throw Error('Owned carrier identity changed');
         return observation;
     }
-    return { read, readMany, guard,
+    const projectKey = identityKey==='HANDMUX_PROJECT_ROLE' ? 'HANDMUX_AGENT_PROJECT' : 'HANDMUX_TERMINAL_PROJECT';
+    return { read, readMany, guard, identityKey, projectKey,
         async create(intent: OwnedProjectIntent, beforeCreate?: () => Promise<void>, launch?: {
             executable: string;
             args: string[];
@@ -99,8 +100,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             await beforeCreate?.();
             assertRequestAuthority();
             const args = ['new-session', '-d', '-s', intent.sessionName, '-c', intent.cwd, '-e', `HANDMUX_PROJECT_OWNER=${intent.ownerToken}`, '-e', `${identityKey}=${intent.identityId}`, '-e', `HANDMUX_PROJECT_OPERATION=${intent.operationId}`];
-            if (intent.projectId && identityKey === 'HANDMUX_PROJECT_ROLE')
-                args.push('-e', `HANDMUX_AGENT_PROJECT=${intent.projectId}`);
+            if (intent.projectId) args.push('-e', projectKey+'='+intent.projectId);
             if (name)
                 args.push('-n', name);
             if (launch)
@@ -127,9 +127,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
         },
         async rename(intent: OwnedProjectIntent, name: string, beforeWrite: () => Promise<void>) {
             const observation = await exact(intent, beforeWrite, true);
-            // Names already use the existing alphanumeric/hyphen allowlist at the service boundary.
-            if (!/^[A-Za-z0-9-]{1,16}$/.test(name))
-                throw Error('Invalid window name');
+            if (!/^[A-Za-z0-9-]{1,16}$/.test(name)) throw Error('Invalid window name');
             const result = await run(['if-shell', '-F', '-t', observation.target.paneId, guard(intent, observation.target), `rename-window -t ${observation.target.windowId} ${name}`, 'display-message -p handmux-owned-identity-mismatch']);
             if (result.includes('handmux-owned-identity-mismatch'))
                 throw Error('Owned carrier identity changed');
