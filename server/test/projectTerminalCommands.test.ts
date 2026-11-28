@@ -7,7 +7,7 @@ vi.mock('node:child_process',()=>({execFile:(_bin:string,args:string[],_options:
 import {listSessions,runPaneCommand} from '../src/tmux/commands.js';
 beforeEach(()=>{tmux.commands=[];tmux.output='';tmux.afterLoad=()=>{}});
 it('marks terminal and Agent owned sessions without inventing a role for terminals',async()=>{
- tmux.output='\\$1|ordinary||\n\\$2|hm-a-op|role|\n\\$3|hm-t-op||terminal\n';
+ tmux.output='\\$1|ordinary||||\n\\$2|hm-a-op|role|||\n\\$3|hm-t-op||terminal||\n';
  expect(await listSessions()).toEqual([{id:'$1',name:'ordinary'},{id:'$2',name:'hm-a-op',projectOwned:true},{id:'$3',name:'hm-t-op',projectOwned:true}]);
 });
 it('rechecks owned authority after loading text and never pastes it into a replaced terminal',async()=>{

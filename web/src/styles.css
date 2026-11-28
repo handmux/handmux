@@ -1111,6 +1111,13 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row > svg:last-child { flex: none; width: 16px; height: 16px; color: rgba(235,235,245,.4); }
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
+.project-agent-candidate-row { padding-top: 10px; padding-bottom: 10px; }
+.project-agent-candidate-row > .agent-mark { flex: none; font-size: 20px; }
+.project-agent-candidate-copy { display: flex; flex-direction: column; gap: 4px; }
+.project-agent-candidate-copy strong { font: inherit; }
+.project-agent-candidate-copy small { display: flex; gap: 4px; min-width: 0; color: rgba(235,235,245,.5); font-size: 12px; line-height: 1.4; }
+.project-agent-candidate-location { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.project-agent-candidate-pane { flex: none; }
 .bind-session-create { border-radius: 11px; background: rgba(120,118,128,.1); }
 .bind-session-create > svg:first-child { color: var(--green); }
 .bind-session-empty { min-height: 76px; margin: 0; padding: 13px 12px; display: flex; align-items: center; gap: 11px; border-radius: 11px; background: rgba(120,118,128,.1); color: rgba(235,235,245,.5); }

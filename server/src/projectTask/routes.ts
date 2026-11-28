@@ -97,7 +97,8 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }
     try {
       const body = bodyRecord(req.body);
       onlyFields(body, ['expectedVersion']);
-      res.json(await runtime.requireStore().archiveProject(req.params.id ?? '', {
+      const service=agentLaunch ?? runtime.requireStore();
+      res.json(await service.archiveProject(req.params.id ?? '', {
         expectedVersion: body.expectedVersion,
       }));
     } catch (error) { forward(error, next); }
@@ -111,6 +112,21 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }
   router.patch('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','expectedVersion']);res.json(await terminalService().rename(req.params.projectId,req.params.id,body));}catch(error){forward(error,next)}});
   router.delete('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['expectedVersion']);await terminalService().close(req.params.projectId,req.params.id,body);res.json({closed:true});}catch(error){forward(error,next)}});
 
+
+  router.get('/projects/:projectId/agent-candidates', async (req,res,next) => {
+    try {
+      if (!agentLaunch) throw new PublicApiError(503,'PROJECT_AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable');
+      res.json(await agentLaunch.candidates(req.params.projectId ?? ''));
+    } catch(error) { forward(error,next); }
+  });
+  router.post('/projects/:projectId/adopt-agent', async (req,res,next) => {
+    try {
+      if (!agentLaunch) throw new PublicApiError(503,'PROJECT_AGENT_RUNTIME_UNAVAILABLE','Agent runtime is unavailable');
+      const body=bodyRecord(req.body,'PROJECT_AGENT_VALIDATION');
+      onlyFields(body,['paneId','runId','requestId','sourceToken'],'PROJECT_AGENT_VALIDATION');
+      res.json(await agentLaunch.adopt(req.params.projectId ?? '',body));
+    } catch(error) { forward(error,next); }
+  });
 
   router.get('/projects/:projectId/agents', async (req, res, next) => {
     try { res.json(await runtime.requireStore().listProjectAgents(req.params.projectId)); }

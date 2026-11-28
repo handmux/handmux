@@ -9,6 +9,7 @@ import {getProject, getProjectAgent, getProjectAgentRuntime, deleteProjectAgent,
 import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTask/useProjectAgentRuntime.js';
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
+import AdoptProjectAgentSheet from './components/AdoptProjectAgentSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
 import ProjectSettings from './projectTask/ProjectSettings.js';
@@ -541,8 +542,23 @@ export default function App() {
   const [usageOpen, setUsageOpen] = useState(false);
   const [bindOpen, setBindOpen] = useState(false);
   const [newWinOpen, setNewWinOpen] = useState(false);
-  const [projectAddTarget, setProjectAddTarget] = useState<Project | null>(null);
+  const [projectAddTarget, setProjectAddTarget] = useState<{project: Project; agentsOnly: boolean} | null>(null);
+  const openProjectAddMenu = (project: Project, agentsOnly = false): void => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setProjectAddTarget({project, agentsOnly});
+  };
   const projectBindingGenerationRef = useRef(new Map<string, number>());
+  const projectAdoptionContextRef = useRef({account: 0, live: true});
+  useEffect(() => {
+    projectAdoptionContextRef.current.live = true;
+    return () => { projectAdoptionContextRef.current.live = false; };
+  }, []);
+  const [projectAdoption, setProjectAdoption] = useState<{
+    id: string; project: Project; navigationEpoch: number; bindingGeneration: number; account: number;
+  } | null>(null);
+  const projectAdoptionRef = useRef(projectAdoption);
+  projectAdoptionRef.current = projectAdoption;
+  const closeProjectAdoption = (): void => { projectAdoptionRef.current = null; setProjectAdoption(null); };
   const projectTerminalNavigationRef = useRef<{id: string; epoch: number} | null>(null);
   const [projectNewTerminal, setProjectNewTerminal] = useState<{
     project: Project; requestId: string; navigationEpoch: number; bindingGeneration: number;
@@ -657,6 +673,7 @@ export default function App() {
   const beginNavigation=useCallback((view?:RootView,reset=false,preserveSurface=false):number=>{
     if(drawerCloseTimerRef.current!==null){clearTimeout(drawerCloseTimerRef.current);drawerCloseTimerRef.current=null;}
     const epoch=++sessionSelectionRef.current;++windowSwitchRef.current;++projectTargetRequestRef.current;
+    projectAdoptionRef.current=null;setProjectAdoption(null);
     pendingDrawerSelectionRef.current=null;pendingBoundProjectRef.current=null;bindingRetryOwnerRef.current=null;
     if(!preserveSurface)setNavigationRevision(epoch);
     pendingWindowPaneRef.current=null;setNavigationError(null);roleOpeningErrorEpochRef.current=null;setBooting(false);
@@ -937,6 +954,8 @@ export default function App() {
   const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
 
   const onAuthFail = useCallback((error?: unknown) => {
+    ++projectAdoptionContextRef.current.account;
+    projectAdoptionRef.current = null; setProjectAdoption(null);
     projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     ++sessionSelectionRef.current;++windowSwitchRef.current;
@@ -1166,6 +1185,8 @@ export default function App() {
     projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     clearToken();
+    ++projectAdoptionContextRef.current.account;
+    projectAdoptionRef.current = null; setProjectAdoption(null);
     clearRecoveryOperation();
     setSettingsOpen(false);
     setBindOpen(false);
@@ -2333,6 +2354,29 @@ export default function App() {
     setProjectRoleSheet({project, role: null});
     setProjectAddTarget(null);
   };
+  const openProjectAdoption = (project: Project): void => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const target = {id: globalThis.crypto?.randomUUID?.() ?? `adoption-${Date.now()}-${Math.random().toString(36).slice(2)}`, project, navigationEpoch: sessionSelectionRef.current,
+      bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0, account: projectAdoptionContextRef.current.account};
+    projectAdoptionRef.current = target; setProjectAdoption(target); setProjectAddTarget(null);
+  };
+  const recordAdoptedProjectAgent = (target: NonNullable<typeof projectAdoption>, role: ProjectAgentRole): void => {
+    if (!projectAdoptionContextRef.current.live || target.account !== projectAdoptionContextRef.current.account
+      || role.projectId !== target.project.id || projectAgent.isRemoved(role.projectId, role.id)
+      || target.bindingGeneration !== (projectBindingGenerationRef.current.get(target.project.id) ?? 0)
+      || !getBoundProjects().includes(target.project.id)) return;
+    recordProjectRole(role);
+  };
+  const enterAdoptedProjectAgent = (id: string, role: ProjectAgentRole): void => {
+    const target = projectAdoptionRef.current;
+    if (!target || target.id !== id || role.projectId !== target.project.id
+      || target.navigationEpoch !== sessionSelectionRef.current
+      || target.account !== projectAdoptionContextRef.current.account
+      || target.bindingGeneration !== (projectBindingGenerationRef.current.get(target.project.id) ?? 0)
+      || !getBoundProjects().includes(target.project.id)) return;
+    closeProjectAdoption();
+    void enterProjectAgent(target.project, role, {requireBound: true});
+  };
   const openNewProjectTerminal = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setProjectNewTerminal({project, requestId: crypto.randomUUID(),
@@ -2759,6 +2803,7 @@ export default function App() {
 
   const unbindProject = useCallback((projectId:string):void=>{
     projectBindingGenerationRef.current.set(projectId, (projectBindingGenerationRef.current.get(projectId) ?? 0) + 1);
+    if(projectAdoptionRef.current?.project.id===projectId){projectAdoptionRef.current=null;setProjectAdoption(null);}
     if (perspectiveRef.current === 'project' && projectSelectionRef.current?.projectId === projectId) {
       projectAccessRef.current.ready = false;
       projectAccessRef.current.terminalReady = false;
@@ -4672,7 +4717,7 @@ export default function App() {
         boundRevealRevision={drawerBoundRevealRevision}
         onSelectProject={project=>{enterProjectPage(project);setDrawerOpen(false);}}
         onSelectProjectAgent={(project,role)=>{void enterProjectAgent(project,role,{requireBound:true});}}
-        onAddProjectItem={setProjectAddTarget}
+        onAddProjectItem={project => openProjectAddMenu(project)}
         onSelectProjectTerminal={(project,snapshot)=>{void enterProjectTerminal(project,snapshot,{requireBound:true});}}
         onManageProjectTerminal={openProjectTerminalMenu}
         onUnbindProject={unbindProject}
@@ -4792,14 +4837,17 @@ export default function App() {
         onClose={() => setTakeoverTarget(null)}
         inset={inset}
       />
-      <ActionSheet className="project-management-dialog" open={!!projectAddTarget} title={t('project.item.add')} subtitle={projectAddTarget?.name ?? ''}
+      <ActionSheet className="project-management-dialog" open={!!projectAddTarget} title={t(projectAddTarget?.agentsOnly ? 'project.agent.add' : 'project.item.add')} subtitle={projectAddTarget?.project.name ?? ''}
         onClose={() => setProjectAddTarget(null)} actions={projectAddTarget ? [
-          {key: 'add-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.add'), onClick: () => {
-            openNewProjectAgent(projectAddTarget);
+          {key: 'add-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.create'), onClick: () => {
+            openNewProjectAgent(projectAddTarget.project);
           }},
-          {key: 'add-terminal', icon: <CommandIcon/>, label: t('project.terminal.add'), onClick: () => {
-            openNewProjectTerminal(projectAddTarget);
+          {key: 'adopt-agent', icon: <AgentMark agent={null}/>, label: t('project.agent.adopt'), onClick: () => {
+            openProjectAdoption(projectAddTarget.project);
           }},
+          ...(!projectAddTarget.agentsOnly ? [{key: 'add-terminal', icon: <CommandIcon/>, label: t('project.terminal.add'), onClick: () => {
+            openNewProjectTerminal(projectAddTarget.project);
+          }}] : []),
         ] : []}/>
       <ActionSheet className="project-management-dialog" key={projectTerminalMenu?.snapshot.terminal.id ?? 'no-project-terminal'} open={!!projectTerminalMenu}
         title={projectTerminalMenu?.snapshot.terminal.name ?? ''} onClose={() => {
@@ -4828,6 +4876,9 @@ export default function App() {
       {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
         project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
         onSaved={role => { recordProjectRole(role); setProjectRoleSheet(null); }} />}
+      {projectAdoption && <AdoptProjectAgentSheet key={projectAdoption.id} project={projectAdoption.project}
+        onClose={closeProjectAdoption} onRecorded={role => recordAdoptedProjectAgent(projectAdoption, role)}
+        onAdopted={role => enterAdoptedProjectAgent(projectAdoption.id, role)}/>}
       <ActionSheet className="project-management-dialog" key={projectRoleMenu ? `${projectRoleMenu.project.id}:${projectRoleMenu.role.id}` : 'no-project-role'}
         open={!!projectRoleMenu} title={projectRoleMenu?.role.name || ''} onClose={() => {if(!projectDeleteBusyRef.current){setProjectRoleMenu(null);setProjectDeleteError(null);}}}
         actions={projectRoleMenu ? [
@@ -5064,7 +5115,7 @@ export default function App() {
           currentWindowId={selectedProjectItem.kind==='agent'?selectedProjectItem.roleId:selectedProjectItem.kind==='terminal'?selectedProjectItem.terminalId:''}
           panes={[]} currentPaneId={current?.paneId??''}
           onSelectWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(selectedProject&&item)void selectProjectItem(selectedProject,item);}}
-          onSelectPane={selectPane} onNewWindow={()=>{if(selectedProject){if(document.activeElement instanceof HTMLElement)document.activeElement.blur();setProjectAddTarget(selectedProject);}}}
+          onSelectPane={selectPane} onNewWindow={()=>{if(selectedProject)openProjectAddMenu(selectedProject);}}
           newWindowLabel={t('project.item.add')} newWindowDisabled={!selectedProject}
           onManageWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(!selectedProject||!item)return;if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
           lens={lens} chatLensEnabled={projectTerminal.selection?conversationEnabled && currentAgentDescriptor?.capabilities.conversation === true:projectChatLensEnabled}
@@ -5089,7 +5140,7 @@ export default function App() {
           onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
           onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
             else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
-          onAddAgent={()=>openNewProjectAgent(selectedProject)} onAddTerminal={()=>openNewProjectTerminal(selectedProject)} />
+          onAddAgent={()=>openProjectAddMenu(selectedProject,true)} onAddTerminal={()=>openNewProjectTerminal(selectedProject)} />
       ) : rootView==='project' && !selectedProjectItem ? (
         <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
           <p>{navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>

@@ -1,5 +1,5 @@
 import { requestJson } from '../apiRequest.js';
-import type { ProjectAgentDraft, ProjectAgentRole, Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
+import type { ProjectAgentCandidate, ProjectAgentDraft, ProjectAgentRole, Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Project response');
@@ -116,6 +116,25 @@ export const createProjectAgent = async (projectId: string, input: ProjectAgentD
 export const updateProjectAgent = async (projectId: string, id: string, input: ProjectAgentDraft & {expectedVersion: number}): Promise<ProjectAgentRole> => (
   projectAgent(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(id)}`, json('PATCH', input)))
 );
+
+export async function listProjectAgentCandidates(projectId: string): Promise<ProjectAgentCandidate[]> {
+  const value = await requestJson(`/api/projects/${encodeURIComponent(projectId)}/agent-candidates`);
+  if (!Array.isArray(value)) throw new Error('Invalid Project Agent candidate list');
+  return value.map(value => {
+    const row = record(value);
+    if (typeof row.paneId !== 'string' || !/^%\d+$/.test(row.paneId) || typeof row.runId !== 'string' || !row.runId
+      || typeof row.sourceToken !== 'string' || !row.sourceToken
+      || typeof row.agentId !== 'string' || !row.agentId || typeof row.sessionName !== 'string'
+      || typeof row.windowName !== 'string' || !Number.isSafeInteger(row.windowIndex) || (row.windowIndex as number) < 0
+      || !Number.isSafeInteger(row.paneIndex) || (row.paneIndex as number) < 0) throw new Error('Invalid Project Agent candidate');
+    return row as unknown as ProjectAgentCandidate;
+  });
+}
+export async function adoptProjectAgent(projectId: string, input: {paneId: string; runId: string; sourceToken: string; requestId: string}): Promise<ProjectAgentRole> {
+  const role = projectAgent(await requestJson(`/api/projects/${encodeURIComponent(projectId)}/adopt-agent`, {...json('POST', input), timeoutMs: 15000}));
+  if (role.projectId !== projectId) throw new Error('Invalid Project Agent response');
+  return role;
+}
 
 function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRuntimeState {
   const row=record(value);

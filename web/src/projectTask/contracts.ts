@@ -71,6 +71,17 @@ export interface ProjectAgentRole extends ProjectAgentDraft {
   updatedAt: string;
 }
 
+export interface ProjectAgentCandidate {
+  paneId: string;
+  runId: string;
+  sourceToken: string;
+  agentId: string;
+  sessionName: string;
+  windowName: string;
+  windowIndex: number;
+  paneIndex: number;
+}
+
 export interface ProjectAgentRuntimeState {
   status: 'stopped' | 'starting' | 'running' | 'unavailable' | 'interrupted';
   canStart: boolean; operationId?: string; agentId: string; roleVersion: number;

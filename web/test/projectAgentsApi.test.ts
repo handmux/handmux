@@ -1,6 +1,6 @@
 import {getSessions,getSessionTopology} from '../src/api.js';
 import {afterEach,expect,it,vi} from 'vitest';
-import {createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent} from '../src/projectTask/api.js';
+import {createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
 const role={id:'role /1',projectId:'project /1',name:'Dev',agentId:'pi',responsibilities:'Build',version:1,createdAt:'now',updatedAt:'now'};
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 it('uses nested encoded project routes and preserves the versioned configuration payload',async()=>{
@@ -33,4 +33,28 @@ it('uses real runtime routes, rejects malformed targets and never retries a lost
 it('retains ownership markers in session and internal topology transport',async()=>{
  const session={id:'$1',name:'private',projectOwned:true};const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>[session]}).mockResolvedValueOnce({status:200,ok:true,json:async()=>[{session,windows:[]}]});vi.stubGlobal('fetch',fetch);
  expect(await getSessions()).toEqual([session]);expect(await getSessionTopology()).toEqual([{session,windows:[]}]);
+});
+
+it('lists exact running panes and adopts one with the caller-owned retry identity',async()=>{
+ const candidate={paneId:'%12',runId:'run-12',sourceToken:'source-token',agentId:'new-provider',sessionName:'work',windowName:'review',windowIndex:2,paneIndex:1};
+ const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>[candidate]})
+  .mockResolvedValueOnce({status:200,ok:true,json:async()=>role});vi.stubGlobal('fetch',fetch);
+ await expect(listProjectAgentCandidates('project /1')).resolves.toEqual([candidate]);
+ expect(fetch).toHaveBeenLastCalledWith('/api/projects/project%20%2F1/agent-candidates',expect.anything());
+ await expect(adoptProjectAgent('project /1',{paneId:candidate.paneId,runId:candidate.runId,sourceToken:candidate.sourceToken,requestId:'retry-one'})).resolves.toEqual(role);
+ expect(fetch).toHaveBeenLastCalledWith('/api/projects/project%20%2F1/adopt-agent',expect.objectContaining({method:'POST',body:'{"paneId":"%12","runId":"run-12","sourceToken":"source-token","requestId":"retry-one"}'}));
+});
+it.each([
+ {},{paneId:'12',runId:'r',sourceToken:'source',agentId:'a',sessionName:'s',windowName:'w',windowIndex:0,paneIndex:0},
+ {paneId:'%12',runId:'r',sourceToken:'source',agentId:'a',sessionName:'s',windowName:'w',windowIndex:0,paneIndex:-1},
+ {paneId:'%12',runId:'r',sourceToken:'source',agentId:'a',sessionName:'s',windowName:'w',windowIndex:1.5,paneIndex:0},
+ {paneId:'%12',runId:'r',agentId:'a',sessionName:'s',windowName:'w',windowIndex:0,paneIndex:0},
+])('rejects malformed adoption candidates %#',async candidate=>{
+ vi.stubGlobal('fetch',vi.fn(async()=>({status:200,ok:true,json:async()=>[candidate]})));
+ await expect(listProjectAgentCandidates('p1')).rejects.toThrow('Invalid Project Agent candidate');
+});
+it('never retries an uncertain adoption automatically',async()=>{
+ const fetch=vi.fn().mockRejectedValueOnce(new Error('Lost response'));vi.stubGlobal('fetch',fetch);
+ await expect(adoptProjectAgent('p1',{paneId:'%1',runId:'run',sourceToken:'source',requestId:'same-request'})).rejects.toThrow();
+ expect(fetch).toHaveBeenCalledOnce();
 });

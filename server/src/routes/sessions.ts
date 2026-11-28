@@ -1,5 +1,6 @@
 // Session / window / pane management routes. Each validates its tmux ids/names at the boundary, then
 // delegates to the tmux command layer (which self-guards too). Mounted under /api by createApiRouter.
+import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js';
 import express from 'express';
 import { isPaneId, isWindowId, isSessionId, isValidSessionName, isValidStartupCmd } from '../tmux/commands.js';
 import type { NextFunction, Request, Response, Router } from 'express';
@@ -8,7 +9,7 @@ import type { RealPathResult } from '../docs.js';
 import type { LivePane } from '../agent-runtime/adapter.js';
 
 interface SessionCommands {
-  listSessions(): Promise<TmuxSession[]>;
+  listSessions(released?: ReleasedProjectCarriers): Promise<TmuxSession[]>;
   newSession(name: string, cwd?: string | null, command?: string | null): Promise<string>;
   listWindows(sessionId: string): Promise<TmuxWindow[]>;
   newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null): Promise<string>;
@@ -33,6 +34,7 @@ interface AgentIdentity {
   identifyPanes?(panes: readonly LivePane[]): Promise<unknown> | unknown;
 }
 interface SessionRouteOptions {
+  projectAgentLaunch?: {releasedCarriers: ReleasedProjectCarriers} | null;
   commands: SessionCommands;
   docs: SessionDocs;
   workspace?: WorkspaceNotifier | null;
@@ -46,7 +48,7 @@ const missingTmuxTarget = (error: unknown, kind: 'session' | 'window'): boolean 
   error instanceof Error && error.message.includes(`can't find ${kind}:`)
 );
 
-export function sessionRoutes({ commands, docs, workspace, agentIdentity }: SessionRouteOptions): Router {
+export function sessionRoutes({ commands, docs, workspace, agentIdentity, projectAgentLaunch }: SessionRouteOptions): Router {
   const r = express.Router();
 
   function notify(method: keyof WorkspaceNotifier): void {
@@ -54,12 +56,12 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity }: Sess
   }
 
   r.get('/sessions', async (_req: Request, res: Response, next: NextFunction) => {
-    try { return res.json(await commands.listSessions()); } catch (e) { return next(e); }
+    try { return res.json(await commands.listSessions(projectAgentLaunch?.releasedCarriers)); } catch (e) { return next(e); }
   });
 
   r.get('/sessions/topology', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const sessions = await commands.listSessions();
+      const sessions = await commands.listSessions(projectAgentLaunch?.releasedCarriers);
       if (!sessions.length) return res.json([]);
       // A topology response always carries the complete session roster so the
       // drawer can reconcile renamed/deleted sessions. When `session` is

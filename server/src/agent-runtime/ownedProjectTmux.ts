@@ -6,6 +6,7 @@ import type { CarrierObservation } from '../projectTask/agentLaunch.js';
 import type { OwnedAgentTarget } from '../projectTask/agentLaunchStore.js';
 export interface OwnedProjectIntent {
     identityId: string;
+    projectId?: string;
     ownerToken: string;
     operationId: string;
     sessionName: string;
@@ -65,7 +66,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
     }
     const read = async (intent: OwnedProjectIntent): Promise<CarrierObservation> => (await readMany([intent]))[0] ?? { kind: 'unknown' };
     function guard(intent: OwnedProjectIntent, target: OwnedAgentTarget): string {
-        if (!safe(intent.ownerToken) || !safe(intent.identityId) || !safe(intent.operationId) || !intent.sessionName.startsWith(prefix) || !safe(intent.sessionName) || !target.runnerPid)
+        if (!safe(intent.ownerToken) || !safe(intent.identityId) || !safe(intent.operationId) || !intent.sessionName.startsWith(prefix) || !/^[\p{L}\p{N}-]+$/u.test(intent.sessionName) || !target.runnerPid)
             throw Error('Owned carrier identity unavailable');
         const facts: Array<[
             string,
@@ -82,7 +83,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             throw Error('Owned carrier identity changed');
         return observation;
     }
-    return { read, readMany,
+    return { read, readMany, guard,
         async create(intent: OwnedProjectIntent, beforeCreate?: () => Promise<void>, launch?: {
             executable: string;
             args: string[];
@@ -98,6 +99,8 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             await beforeCreate?.();
             assertRequestAuthority();
             const args = ['new-session', '-d', '-s', intent.sessionName, '-c', intent.cwd, '-e', `HANDMUX_PROJECT_OWNER=${intent.ownerToken}`, '-e', `${identityKey}=${intent.identityId}`, '-e', `HANDMUX_PROJECT_OPERATION=${intent.operationId}`];
+            if (intent.projectId && identityKey === 'HANDMUX_PROJECT_ROLE')
+                args.push('-e', `HANDMUX_AGENT_PROJECT=${intent.projectId}`);
             if (name)
                 args.push('-n', name);
             if (launch)

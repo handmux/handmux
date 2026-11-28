@@ -1,4 +1,5 @@
 import { recordProjectTerminal } from './projectTask/useProjectTerminals.js';
+import {removeProjectAgentRecord, PROJECT_AGENT_CHANGE_EVENT} from './projectTask/useProjectAgents.js';
 import { applyAuthStatus } from './authSession.js';
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -24,7 +25,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -4229,4 +4230,93 @@ describe('project ordinary terminal composition',()=>{
   } finally { storageFailure.mockRestore(); }
  });
 
+});
+
+
+describe('project existing Agent adoption composition',()=>{
+ async function fixture(conversationEnabled=true){
+  const project={id:'adoption-project',name:'Product',rootPath:'/repo',instructions:'',description:'',version:1,createdAt:'now',updatedAt:'now',archivedAt:null,repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} satisfies Project;
+  const initial={id:'initial-role',projectId:project.id,name:'Builder',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'};
+  const adopted={...initial,id:'adopted-role',name:'Review'};
+  const session={id:'$701',name:'hm-a-adopted',projectOwned:true};
+  const pane={id:'%701',active:true,width:80,height:24,command:'agent',agent:'new-provider',cwd:'/repo'};
+  const win={id:'@701',name:'private',panes:1,active:true,paneList:[pane]};
+  const run={agentId:adopted.agentId,paneId:pane.id,runId:'existing-run',sessionId:'existing-native-session'};
+  const candidate={paneId:pane.id,runId:run.runId,sourceToken:'source-token',agentId:adopted.agentId,sessionName:'desktop',windowName:'review',windowIndex:2,paneIndex:1};
+  localStorage.setItem('hm_project_task_beta','1');localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:initial.id}));
+  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockResolvedValue([initial]);
+  projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_projectId,roleId)=>roleId===adopted.id
+   ?{status:'running',canStart:false,agentId:adopted.agentId,roleVersion:1,continuity:'existing',operationId:'adopt-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id},run}
+   :{status:'stopped',canStart:false,agentId:initial.agentId,roleVersion:1,continuity:'new'});
+  projectRoleApi.listProjectAgentCandidates.mockResolvedValue([candidate]);
+  projectRoleApi.adoptProjectAgent.mockImplementation(async()=>{projectRoleApi.listProjectAgents.mockResolvedValue([initial,adopted]);return adopted;});
+  api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:adopted.agentId,label:'New Provider',capabilities:{conversation:conversationEnabled}}],runs:[run],health:[]});
+  conversationApi.discoverAgentConversation.mockResolvedValue({session:{agentId:run.agentId,sessionId:run.sessionId},run,viewId:'existing-view',historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}});
+  conversationApi.readAgentConversationPage.mockResolvedValue({status:'ok',page:{sessionId:run.sessionId,viewId:'existing-view',historyVersion:'1',hasMore:false,items:[{id:'old-answer',kind:'message',role:'assistant',content:[{type:'text',text:'Original Agent answer'}]}]}});
+  Object.defineProperty(navigator,'serviceWorker',{value:new EventTarget(),configurable:true});
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>{
+   if(url==='/api/projects?archived=false')return {ok:true,status:200,json:async()=>[project]};
+   throw new Error('Unexpected request: '+url);
+  }));
+  const view=await renderApp();await flush();
+  if(!roleEntry.drawer!.open){fireEvent.click(requiredElement(document,'.hamburger'));await flush();}
+  fireEvent.click(screen.getByRole('button',{name:'Product 添加'}));await flush();
+  fireEvent.click(screen.getByRole('button',{name:'接管已有 Agent'}));await flush();
+  return {view,project,initial,adopted,run,pane,candidate};
+ }
+ it.each([true,false])('uses the project plus picker and enters the original Agent with conversation=%s',async enabled=>{
+  const f=await fixture(enabled);expect(screen.getByRole('dialog',{name:'接管已有 Agent'})).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();await flush();
+  expect(projectRoleApi.adoptProjectAgent).toHaveBeenCalledWith(f.project.id,expect.objectContaining({paneId:f.pane.id,runId:f.run.runId,sourceToken:f.candidate.sourceToken,requestId:expect.any(String)}));
+  expect(screen.queryByRole('dialog',{name:'接管已有 Agent'})).toBeNull();expect(roleEntry.drawer!.open).toBe(false);
+  expect(windowBarProps().currentWindowId).toBe(f.adopted.id);
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.createProjectTerminal).not.toHaveBeenCalled();
+  if(enabled){expect(screen.getByText('Original Agent answer')).toBeTruthy();expect(conversationApi.discoverAgentConversation).toHaveBeenCalledWith(expect.objectContaining(f.run));}
+  else {expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});expect(windowBarProps().chatLensEnabled).toBe(false);expect(conversationApi.discoverAgentConversation).not.toHaveBeenCalled();}
+ });
+ it('offers new or existing Agent from the project resource plus, keeping terminal creation direct',async()=>{
+  const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
+  fireEvent.click(screen.getByRole('tab',{name:'Agent 与终端'}));await flush();
+  const panel=screen.getByRole('tabpanel',{name:'Agent 与终端'});fireEvent.click(within(panel).getByRole('button',{name:'添加 Agent'}));await flush();
+  expect(screen.getByRole('button',{name:'新建 Agent'})).toBeTruthy();expect(screen.getByRole('button',{name:'接管已有 Agent'})).toBeTruthy();
+  expect(screen.queryByRole('dialog',{name:'添加 Agent'})).toBeNull();
+  expect(document.querySelector('.action-sheet')?.textContent).not.toContain('添加终端');
+  fireEvent.click(screen.getByRole('button',{name:'接管已有 Agent'}));await flush();expect(projectRoleApi.listProjectAgentCandidates).toHaveBeenCalledTimes(2);
+  fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  fireEvent.click(within(panel).getByRole('button',{name:'添加终端'}));await flush();
+  expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();expect(screen.queryByRole('button',{name:'接管已有 Agent'})).toBeNull();
+ });
+ it('opens and selects an existing Agent on LAN HTTP without crypto.randomUUID',async()=>{
+  vi.stubGlobal('crypto',{});await fixture();fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();
+  expect(projectRoleApi.adoptProjectAgent).toHaveBeenCalledWith('adoption-project',expect.objectContaining({requestId:expect.stringMatching(/^adopt-/)}));
+ });
+ it('records a late successful adoption after Back without changing the visible role',async()=>{
+  const f=await fixture(),pending=deferred<ProjectAgentRole>();projectRoleApi.adoptProjectAgent.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();
+  act(()=>backButtons.entries.at(-1)?.close());await flush();expect(screen.queryByRole('dialog',{name:'接管已有 Agent'})).toBeNull();
+  await act(async()=>pending.resolve(f.adopted));await flush();
+  expect(roleEntry.drawer!.open).toBe(true);expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.initial.id);
+  expect(within(requiredElement(document,'#session-drawer')).getByText(f.adopted.name)).toBeTruthy();
+  expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([,roleId])=>roleId===f.adopted.id)).toBe(false);
+ });
+ it.each(['close','navigate','unbind','removed','logout'] as const)('ignores navigation from a pending adoption after %s',async action=>{
+  const f=await fixture(),pending=deferred<ProjectAgentRole>();projectRoleApi.adoptProjectAgent.mockReturnValueOnce(pending.promise);
+  const changes=vi.fn();window.addEventListener(PROJECT_AGENT_CHANGE_EVENT,changes);
+  fireEvent.click(screen.getByRole('button',{name:/New Provider.*desktop.*分屏 1/}));await flush();
+  if(action==='close')fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  else if(action==='navigate')act(()=>roleEntry.drawer!.onSelectProject!({...f.project,id:'another-project',name:'Another'}));
+  else if(action==='unbind')act(()=>roleEntry.drawer!.onUnbindProject!(f.project.id));
+  else if(action==='removed')act(()=>removeProjectAgentRecord(f.project.id,f.adopted.id));
+  else await triggerLogout();
+  await flush();await act(async()=>pending.resolve(f.adopted));await flush();await flush();
+  expect(roleEntry.drawer!.currentProjectRoleId).not.toBe(f.adopted.id);
+  expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([,roleId])=>roleId===f.adopted.id)).toBe(false);
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  if(['unbind','removed','logout'].includes(action))expect(changes.mock.calls.some(([event])=>(event as CustomEvent).detail.kind==='saved')).toBe(false);
+  window.removeEventListener(PROJECT_AGENT_CHANGE_EVENT,changes);
+ });
 });

@@ -1,0 +1,123 @@
+import { assertRequestAuthority } from '../requestAuthority.js';
+import type {
+  AdoptionSource, OwnedAgentTarget, ProjectAgentLaunchIntent, ReleasedProjectCarriers,
+} from '../projectTask/agentLaunchStore.js';
+import { ProjectTaskError } from '../projectTask/schema.js';
+import { tmuxFormat, parseTmuxRows } from '../tmux/format.js';
+import type { createOwnedProjectTmux } from './ownedProjectTmux.js';
+
+type Run = (args: string[]) => Promise<string>;
+const changed = () => new ProjectTaskError(
+  'PROJECT_AGENT_IDENTITY_MISMATCH', 409, 'Agent or terminal changed. Refresh the list and select it again.',
+);
+const fields = [
+  'pid', 'start_time', 'session_id', 'session_name', 'window_id', 'window_name', 'window_index', 'pane_index',
+  'pane_id', 'pane_pid', 'pane_tty', 'pane_current_path', 'pane_dead', 'window_linked', 'HANDMUX_PROJECT_OWNER',
+  'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL', 'pane_width', 'pane_height', 'pane_current_command',
+  'HANDMUX_AGENT_PROJECT', 'HANDMUX_PROJECT_OPERATION',
+];
+const positive = (value: string) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+
+async function ordinaryPanes(run: Run, releasedCarriers?: ReleasedProjectCarriers): Promise<AdoptionSource[]> {
+  let output: string;
+  try {
+    output = await run(['list-panes', '-a', '-F', tmuxFormat(fields)]);
+  } catch (error) {
+    if (/no server running|no sessions|error connecting to .*No such file/.test(String(error))) return [];
+    throw error;
+  }
+  const candidates: AdoptionSource[] = [];
+  for (const row of parseTmuxRows(output, 22, 'adoptable panes')) {
+    const [pid, started, sessionId, sessionName, windowId, windowName, wi, pi, paneId, rootPid, tty, cwd,
+      dead, linked, ownerToken, roleId, terminalId, width, height, currentCommand, projectId, operationId] = row;
+    if (dead !== '0' || linked !== '0' || terminalId || !tty || !cwd
+      || ![pid, started, rootPid, width, height].every(positive) || !/^\$\d+$/.test(sessionId)
+      || !/^@\d+$/.test(windowId) || !/^%\d+$/.test(paneId) || !/^\d+$/.test(wi) || !/^\d+$/.test(pi)) continue;
+
+    let formerOwner: AdoptionSource['formerOwner'];
+    if (ownerToken || roleId) {
+      if (![ownerToken, roleId, projectId, operationId].every(value => /^[a-zA-Z0-9-]+$/.test(value))) continue;
+      formerOwner = { sessionId, ownerToken, roleId, projectId, operationId };
+    }
+    candidates.push({
+      epoch: pid + ':' + started, sessionId, sessionName, windowId, windowName, windowIndex: Number(wi),
+      paneIndex: Number(pi), paneId, runnerPid: Number(rootPid), tty, cwd, width: Number(width), height: Number(height),
+      currentCommand, ...(formerOwner ? { formerOwner } : {}),
+    });
+  }
+  const claims = candidates.flatMap(source => source.formerOwner ? [source.formerOwner] : []);
+  const released = claims.length ? releasedCarriers?.(claims) : undefined;
+  return candidates.filter(source => !source.formerOwner || released?.has(source.sessionId));
+}
+
+function sourceGuard(source: AdoptionSource): string {
+  const [pid, started] = source.epoch.split(':');
+  const { formerOwner } = source;
+  const facts = [
+    ['pid', pid], ['start_time', started], ['session_id', source.sessionId], ['window_id', source.windowId],
+    ['pane_id', source.paneId], ['pane_pid', source.runnerPid], ['pane_dead', '0'], ['window_linked', '0'],
+    ['HANDMUX_PROJECT_OWNER', formerOwner?.ownerToken ?? ''], ['HANDMUX_PROJECT_ROLE', formerOwner?.roleId ?? ''],
+    ['HANDMUX_PROJECT_TERMINAL', ''],
+  ];
+  if (formerOwner) {
+    facts.push(['HANDMUX_AGENT_PROJECT', formerOwner.projectId], ['HANDMUX_PROJECT_OPERATION', formerOwner.operationId]);
+  }
+  return facts.map(([key, value]) => '#{==:#{' + key + '},' + value + '}')
+    .reduce((left, right) => '#{&&:' + left + ',' + right + '}');
+}
+
+export function createPaneAdoption(run: Run, shared: ReturnType<typeof createOwnedProjectTmux>) {
+  const mismatch = 'display-message -p handmux-adoption-changed';
+  const stagingGuard = (intent: ProjectAgentLaunchIntent, target: OwnedAgentTarget) =>
+    '#{&&:' + shared.guard({ ...intent, identityId: intent.roleId }, target) + ',#{==:#{pane_start_command},/bin/sleep 60}}';
+
+  return {
+    list: (released?: ReleasedProjectCarriers) => ordinaryPanes(run, released),
+
+    async discardStaging(intent: ProjectAgentLaunchIntent) {
+      const owned = { ...intent, identityId: intent.roleId, phase: 'prepared' as const };
+      const observed = await shared.read(owned);
+      if (observed.kind === 'missing') return true;
+      if (observed.kind !== 'owned' || observed.target.paneId === intent.adoption?.source.paneId) return false;
+      assertRequestAuthority();
+      await run(['if-shell', '-F', '-t', observed.target.paneId, stagingGuard(intent, observed.target),
+        'kill-pane -t ' + observed.target.paneId, mismatch]);
+      return (await shared.read(owned)).kind === 'missing';
+    },
+
+    async move(intent: ProjectAgentLaunchIntent, source: AdoptionSource, beforeMove: () => Promise<void>) {
+      const owned = { ...intent, identityId: intent.roleId };
+      let destination = await shared.read(owned);
+      if (destination.kind === 'missing') {
+        await beforeMove();
+        assertRequestAuthority();
+        // A short-lived process reserves the destination. Recheck its pane ID, owner, epoch, PID and
+        // original command immediately before replacing it with the live source.
+        await run([
+          'new-session', '-d', '-s', intent.sessionName, '-n', source.windowName, '-c', source.cwd,
+          '-x', String(source.width), '-y', String(source.height),
+          '-e', 'HANDMUX_PROJECT_OWNER=' + intent.ownerToken, '-e', 'HANDMUX_PROJECT_ROLE=' + intent.roleId,
+          '-e', 'HANDMUX_PROJECT_OPERATION=' + intent.operationId, '-e', 'HANDMUX_AGENT_PROJECT=' + intent.projectId,
+          '/bin/sleep', '60',
+        ]);
+        destination = await shared.read(owned);
+      }
+      if (destination.kind !== 'owned') throw changed();
+      const temporary = destination.target;
+      if (temporary.epoch !== source.epoch) throw changed();
+      if (temporary.paneId === source.paneId) {
+        if (temporary.runnerPid === source.runnerPid) return;
+        throw changed();
+      }
+
+      // Both guards and the swap/removal execute in one tmux command queue. Command strings include
+      // only validated numeric IDs, alphanumeric identifiers and fixed syntax.
+      const swap = 'swap-pane -d -s ' + source.paneId + ' -t ' + temporary.paneId + ' ; kill-pane -t ' + temporary.paneId;
+      const checkedSwap = "if-shell -F -t " + temporary.paneId + " '" + stagingGuard(intent, temporary) + "' '" + swap + "' '" + mismatch + "'";
+      await beforeMove();
+      assertRequestAuthority();
+      const result = await run(['if-shell', '-F', '-t', source.paneId, sourceGuard(source), checkedSwap, mismatch]);
+      if (result.includes('handmux-adoption-changed')) throw changed();
+    },
+  };
+}

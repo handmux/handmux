@@ -1,9 +1,19 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { AgentRunLease } from '../agent-runtime/run.js';
 export interface OwnedAgentTarget { epoch: string; sessionId: string; sessionName: string; windowId: string; paneId: string; runnerPid?: number }
+export interface ProjectCarrierClaim {
+  sessionId: string; projectId: string; roleId: string; operationId: string;
+}
+export type ReleasedProjectCarriers = (claims: ProjectCarrierClaim[]) => Set<string>;
+export interface AdoptionSource extends OwnedAgentTarget {
+  runnerPid: number; tty: string; cwd: string; windowName: string; windowIndex: number; paneIndex: number;
+  width:number; height:number; currentCommand:string; formerOwner?: ProjectCarrierClaim & {ownerToken:string};
+}
+export type AdoptedPaneIdentity = Pick<AdoptionSource,'epoch'|'sessionId'|'windowId'|'paneId'|'runnerPid'|'tty'>;
 export interface ProjectAgentNativeSession {
   agentId: string; sessionId: string; operationId: string; runId: string;
   cwd: string; instructions: string;
+  nativeInstructions?: true;
 }
 export interface ProjectAgentLaunchIntent {
   roleId: string; operationId: string; requestId: string; ownerToken: string;
@@ -14,11 +24,29 @@ export interface ProjectAgentLaunchIntent {
   nativeSession?: ProjectAgentNativeSession;
   expectedSession?: {agentId: string; sessionId: string};
   excludedSession?: {agentId: string; sessionId: string};
+  projectRoot?: string;
+  projectId?: string;
+  nativeInstructions?: true;
+  adoption?: {operationId:string; requestId:string; runId:string; source:AdoptedPaneIdentity};
 }
 export function createProjectAgentLaunchStore(db: DatabaseSync, notifyWrite: () => void) {
   return {
-    list(): Array<ProjectAgentLaunchIntent & {projectId:string}> {
-      return db.prepare('SELECT launches.record_json, roles.project_id FROM project_agent_launches launches JOIN project_agent_roles roles ON roles.id = launches.role_id').all().map(row=>({...JSON.parse(row.record_json as string) as ProjectAgentLaunchIntent,projectId:row.project_id as string}));
+    releasedCarriers(claims: ProjectCarrierClaim[]): Set<string> {
+      // Each candidate probes the project's and role's indexed IDs. An unfamiliar project
+      // might belong to another HandMux instance on the same tmux server.
+      if (!claims.length) return new Set();
+      const rows = db.prepare(`SELECT item.value ->> 'sessionId' AS session_id
+        FROM json_each(?) AS item
+        JOIN projects p ON p.id = item.value ->> 'projectId'
+        LEFT JOIN project_agent_launches l ON l.role_id = item.value ->> 'roleId'
+        WHERE p.archived_at IS NOT NULL OR l.role_id IS NULL OR l.operation_id <> item.value ->> 'operationId'`)
+        .all(JSON.stringify(claims));
+      return new Set(rows.map(row => String(row.session_id)));
+    },
+    list(projectId?:string): Array<ProjectAgentLaunchIntent & {projectId:string}> {
+      const sql='SELECT launches.record_json, roles.project_id FROM project_agent_launches launches JOIN project_agent_roles roles ON roles.id = launches.role_id';
+      const rows=projectId===undefined ? db.prepare(sql).all() : db.prepare(sql+' WHERE roles.project_id = ?').all(projectId);
+      return rows.map(row=>({...JSON.parse(row.record_json as string) as ProjectAgentLaunchIntent,projectId:row.project_id as string}));
     },
     get(roleId: string): ProjectAgentLaunchIntent | null {
       const row=db.prepare('SELECT record_json FROM project_agent_launches WHERE role_id = ?').get(roleId);

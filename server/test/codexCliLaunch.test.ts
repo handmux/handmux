@@ -2,6 +2,24 @@ import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {expect,it,vi} from 'vitest';
 import {createCodexCliLaunch,readCodexDeveloperInstructions,tomlInstructionString,runProjectCodex} from '../src/agents/codexCliLaunch.js';
+
+it('resumes an adopted thread by its exact ID without supplying project instructions', async () => {
+  const sessionId = '925aaabf-e71f-41c5-8d4c-6d26a0765b86';
+  const cwd = '/original worktree';
+  const signal = new AbortController().signal;
+  const binding = createCodexCliLaunch();
+  const launch = await binding.prepareNativeResume!({cwd, sessionId}, signal);
+  expect(launch.args.slice(1)).toEqual(['--native-resume', sessionId]);
+  const readInstructions = vi.fn(async () => 'current project configuration');
+  const run = vi.fn(async () => ({code: 0, signal: null}));
+  await runProjectCodex(null, {cwd, sessionId, readInstructions, run, signal});
+  expect(readInstructions).toHaveBeenCalledWith(cwd, signal, {sessionId});
+  expect(run).toHaveBeenCalledWith(['resume', sessionId], {cwd, signal});
+  run.mockClear();
+  readInstructions.mockRejectedValueOnce(new Error('Native conversation cannot be restored'));
+  await expect(runProjectCodex(null, {cwd, sessionId, readInstructions, run, signal})).rejects.toThrow();
+  expect(run).not.toHaveBeenCalled();
+});
 it('preserves configured instructions, encodes control characters, and prepares only the fixed runner',async()=>{
  const input={cwd:'/repo with spaces',instructions:'role "quoted"\nline\u0000\u007f'};
  const read=vi.fn(async()=> 'Baseline');const run=vi.fn(async()=>({code:0,signal:null}));const binding=createCodexCliLaunch();

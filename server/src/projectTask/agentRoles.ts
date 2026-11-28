@@ -2,11 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getAgentAdapter } from '../agents/index.js';
 import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
 import type { Project, ProjectAgentRole } from './schema.js';
+import {createProjectAgentLaunchStore, type ProjectAgentLaunchIntent} from './agentLaunchStore.js';
 
 export interface ProjectAgentStore {
   listProjectAgents(projectId: string): Promise<ProjectAgentRole[]>;
   getProjectAgent(projectId: string, id: string): Promise<ProjectAgentRole>;
   createProjectAgent(projectId: string, input: Record<string, unknown>): Promise<ProjectAgentRole>;
+  reserveAgentAdoption(projectId: string, name: string, intent: Omit<ProjectAgentLaunchIntent,'roleId'>): ProjectAgentRole;
   deleteProjectAgent(projectId: string, id: string, expectedVersion: number): Promise<void>;
   updateProjectAgent(projectId: string, id: string, input: Record<string, unknown>): Promise<ProjectAgentRole>;
 }
@@ -43,6 +45,13 @@ export function createProjectAgentStore(db: DatabaseSync, options: {
     if (typeof responsibilities !== 'string') throw new ProjectTaskError('PROJECT_AGENT_VALIDATION', 400, 'responsibilities must be text');
     return {name, agentId, responsibilities};
   };
+  const insert = (projectId:string,input:Record<string,unknown>) => {
+    active(projectId);
+    const draft = fields(input); const id = options.randomUUID(); const timestamp = options.now().toISOString();
+    db.prepare(`INSERT INTO project_agent_roles (id, project_id, name, agent_id, responsibilities, version, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, ?, ?)`).run(id, projectId, draft.name, draft.agentId, draft.responsibilities, timestamp, timestamp);
+    return get(projectId,id);
+  };
   return {
     async listProjectAgents(projectId) {
       active(projectId);
@@ -50,11 +59,17 @@ export function createProjectAgentStore(db: DatabaseSync, options: {
     },
     async getProjectAgent(projectId, id) { return get(projectId, id); },
     async createProjectAgent(projectId, input) {
-      active(projectId);
-      const draft = fields(input); const id = options.randomUUID(); const timestamp = options.now().toISOString();
-      db.prepare(`INSERT INTO project_agent_roles (id, project_id, name, agent_id, responsibilities, version, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)`).run(id, projectId, draft.name, draft.agentId, draft.responsibilities, timestamp, timestamp);
-      options.notifyWrite(); return get(projectId, id);
+      const role=insert(projectId,input); options.notifyWrite(); return role;
+    },
+    reserveAgentAdoption(projectId,name,intent) {
+      db.exec('BEGIN IMMEDIATE');
+      let role:ProjectAgentRole;
+      try {
+        role=insert(projectId,{name,agentId:intent.agentId});
+        createProjectAgentLaunchStore(db,()=>{}).put({...intent,roleId:role.id},null);
+        db.exec('COMMIT');
+      } catch(error) { db.exec('ROLLBACK'); throw error; }
+      options.notifyWrite(); return role;
     },
     async deleteProjectAgent(projectId, id, expectedVersion) {
       const current = get(projectId, id);

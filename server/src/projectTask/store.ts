@@ -416,6 +416,11 @@ export function createProjectTaskStore(
           throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project changed; refresh before archiving');
         }
         if(db.prepare("SELECT e.id FROM project_task_executions e JOIN tasks t ON t.id=e.task_id WHERE e.project_id=? AND e.closed_at IS NULL AND e.phase IN ('queued','dispatching','unknown') LIMIT 1").get(id))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before archiving this project');
+        const pendingMove=db.prepare(`SELECT 1 FROM project_agent_launches l
+          JOIN project_agent_roles r ON r.id=l.role_id WHERE r.project_id=?
+          AND json_extract(l.record_json,'$.adoption.operationId')=l.operation_id
+          AND json_extract(l.record_json,'$.target') IS NULL LIMIT 1`).get(id);
+        if(pendingMove) throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending Agent move before deleting this project');
         db.prepare('DELETE FROM project_agent_roles WHERE project_id = ?').run(id);
         const result = db.prepare(`
           UPDATE projects SET archived_at = ?, version = version + 1, updated_at = ?

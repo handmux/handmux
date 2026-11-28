@@ -333,6 +333,11 @@ const codebuddyInboxBridge = new CodeBuddyHookBridgeConnector({
   },
 });
 const projectAgentLaunch = createProjectAgentLaunchService({
+    processGeneration: identity=>agentProcess.inspectProcessGenerationFresh!(identity),
+    verifyAdoptionProcess: async (source,identity) => {
+      const group=await agentProcess.inspectForegroundGroupFresh!(source);
+      return group.some(row=>row.pid===identity.pid && row.startedAt===identity.startedAt && row.tty===identity.tty);
+    },
     runtime: projectTask, carrier: createOwnedAgentTmux(commands.runTmux), lock: workspaceLock,
     launchFor: id => agentRuntime.cliLaunchFor(id), currentRun: pane => agentRuntime.runs.currentForPane(pane),
   });

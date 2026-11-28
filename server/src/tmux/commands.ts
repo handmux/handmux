@@ -1,3 +1,4 @@
+import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { parseTmuxRows, tmuxFormat } from './format.js';
@@ -109,10 +110,17 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
   return row;
 };
 
-export async function listSessions(): Promise<TmuxSession[]> {
+export async function listSessions(releasedCarriers?: ReleasedProjectCarriers, run = runTmux): Promise<TmuxSession[]> {
   try {
-    const out = await runTmux(['list-sessions', '-F', tmuxFormat(['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL'])]);
-    return parseTmuxRows(out, 4, 'session').map(([id, name, role, terminal]) => ({ id, name, ...(role || terminal ? { projectOwned: true } : {}) }));
+    const fields = ['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL',
+      'HANDMUX_AGENT_PROJECT', 'HANDMUX_PROJECT_OPERATION'];
+    const rows = parseTmuxRows(await run(['list-sessions', '-F', tmuxFormat(fields)]), 6, 'session');
+    const claims = rows.flatMap(([sessionId, , roleId, terminal, projectId, operationId]) =>
+      roleId && !terminal && projectId && operationId ? [{sessionId, projectId, roleId, operationId}] : []);
+    const released = claims.length ? releasedCarriers?.(claims) : undefined;
+    return rows.map(([id, name, role, terminal]) => ({
+      id, name, ...((role || terminal) && !released?.has(id) ? {projectOwned:true} : {}),
+    }));
   } catch (error) {
     // tmux exits non-zero with "no server running" or "no sessions" when nothing is up yet.
     const msg = error instanceof Error ? error.message : '';

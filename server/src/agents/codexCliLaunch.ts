@@ -61,26 +61,33 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
   send({id:1,method:'initialize',params:{clientInfo:{name:'handmux',title:'handmux',version:'1'},capabilities:{experimentalApi:true}}});
  });
 }
+export const NATIVE_RESUME_ARG = '--native-resume';
+
 export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
- const prepare=(instructions:string,signal:AbortSignal,sessionId?:string)=>{
+ const prepare=(instructions:string | null,signal:AbortSignal,sessionId?:string)=>{
   signal.throwIfAborted();
-  if(sessionId!==undefined && !isSessionUuid(sessionId))throw new Error('Invalid native session');
-  return {executable:process.execPath,args:[fileURLToPath(new URL('./codexProjectRunner.js',import.meta.url)),Buffer.from(instructions).toString('base64'),...(sessionId?[sessionId]:[])]};
+  if((instructions===null && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
+  const promptArg = instructions === null ? NATIVE_RESUME_ARG : Buffer.from(instructions).toString('base64');
+  return {executable:process.execPath,args:[fileURLToPath(new URL('./codexProjectRunner.js',import.meta.url)),promptArg,...(sessionId?[sessionId]:[])]};
  };
  return {apiVersion:1,async prepare({instructions},signal){
   return prepare(instructions,signal);
  },async prepareResume({instructions,sessionId},signal){
   return prepare(instructions,signal,sessionId);
+ },async prepareNativeResume({sessionId},signal){
+  return prepare(null,signal,sessionId);
  }};
 }
 
 // This runs inside the owned carrier: native config probe and final children inherit exactly the same
 // tmux environment and project cwd, including the user's existing PATH / HOME / CODEX_HOME.
-export async function runProjectCodex(instructions:string,{
+export async function runProjectCodex(instructions:string | null,{
  readInstructions=readCodexDeveloperInstructions,run=runManagedCodexProcess,cwd=process.cwd(),signal=new AbortController().signal,sessionId,
 }:{readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal;sessionId?:string}={}) {
- if(sessionId!==undefined && !isSessionUuid(sessionId))throw new Error('Invalid native session');
+ if((instructions===null && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
  const baseline=sessionId ? await readInstructions(cwd,signal,{sessionId}) : await readInstructions(cwd,signal);signal.throwIfAborted();
+ const args = sessionId ? ['resume', sessionId] : [];
+ if(instructions===null)return run(args,{cwd,signal});
  const combined=baseline ? `${baseline}\n\n${instructions}` : instructions;
- return run(sessionId?['resume',sessionId]:[],{cwd,signal,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
+ return run(args,{cwd,signal,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
 }
