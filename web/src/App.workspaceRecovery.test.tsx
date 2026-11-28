@@ -1,4 +1,4 @@
-import { recordProjectTerminal } from './projectTask/useProjectTerminals.js';
+import { recordProjectTerminal, removeProjectTerminal } from './projectTask/useProjectTerminals.js';
 import {removeProjectAgentRecord, PROJECT_AGENT_CHANGE_EVENT} from './projectTask/useProjectAgents.js';
 import { applyAuthStatus } from './authSession.js';
 import { StrictMode, type ComponentProps } from 'react';
@@ -4368,6 +4368,14 @@ describe('project existing Agent adoption composition',()=>{
   fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();
   expect((within(editor).getByRole('textbox',{name:'名称'}) as HTMLInputElement).value).toBe('我的终端');expect((within(editor).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement).value).toBe('我的描述');
   fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();await flush();expect(projectTerminalApi.renameProjectTerminal).toHaveBeenLastCalledWith(f.project.id,f.terminal.id,'我的终端',3,'我的描述');
+ });
+ it.each(['before','during'] as const)('dismisses an adoption editor whose terminal was closed elsewhere %s saving without navigating',async timing=>{
+  const f=await terminalFixture();fireEvent.click(screen.getByRole('button',{name:/zsh.*分屏 1/}));await flush();
+  const editor=screen.getByRole('dialog',{name:'终端配置'}),pending=deferred<typeof f.terminal>();
+  if(timing==='during'){projectTerminalApi.renameProjectTerminal.mockReturnValueOnce(pending.promise);fireEvent.click(within(editor).getByRole('button',{name:'保存'}));await flush();}
+  act(()=>removeProjectTerminal(f.project.id,f.terminal.id));await flush();
+  if(timing==='before')fireEvent.click(within(editor).getByRole('button',{name:'保存'}));else await act(async()=>pending.resolve({...f.terminal,version:2}));await flush();
+  expect(screen.queryByRole('dialog',{name:'终端配置'})).toBeNull();expect(projectTerminalApi.renameProjectTerminal).toHaveBeenCalledTimes(timing==='before'?0:1);expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(f.terminal.id);
  });
  it.each(['close','navigate','unbind','logout'] as const)('does not open a terminal editor from a late adoption after %s',async action=>{
   const f=await terminalFixture(),pending=deferred<typeof f.snapshot>();projectTerminalApi.adoptProjectTerminal.mockReturnValueOnce(pending.promise);

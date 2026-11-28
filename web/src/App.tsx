@@ -2404,11 +2404,13 @@ export default function App() {
   };
   const saveAdoptedProjectTerminal = async (target:ProjectAdoptionTarget,name:string,description=''):Promise<void> => {
     const edit=target.edit;
-    if(edit?.kind!=='terminal'||!ownsProjectAdoption(target)||projectTerminals.isRemoved(edit.snapshot.terminal.id))return;
+    if(edit?.kind!=='terminal'||!ownsProjectAdoption(target))return;
+    if(projectTerminals.isRemoved(edit.snapshot.terminal.id)){closeProjectAdoption();return;}
     try{
       const terminal=await renameProjectTerminal(target.project.id,edit.snapshot.terminal.id,name,edit.snapshot.terminal.version,description);
       if(canRecordProjectAdoption(target)&&!projectTerminals.isRemoved(terminal.id))projectTerminals.recordMetadata(terminal);
-      if(!ownsProjectAdoption(target)||projectTerminals.isRemoved(terminal.id))return;
+      if(!ownsProjectAdoption(target))return;
+      if(projectTerminals.isRemoved(terminal.id)){closeProjectAdoption();return;}
       closeProjectAdoption();
       void enterProjectTerminal(target.project,{...edit.snapshot,terminal},{requireBound:true});
     }catch(error){
