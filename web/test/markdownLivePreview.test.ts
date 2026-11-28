@@ -15,7 +15,7 @@ describe('Markdown live preview', () => {
   it('reveals the cursor line, not hovered text, and renders it again as the cursor moves', async () => {
     const view = setup('# **Title**\n- [label](https://example.test)\n*Italic*');
     const lines = () => Array.from(view.contentDOM.querySelectorAll('.cm-line'));
-    expect(lines().map(line => line.textContent)).toEqual(['Title', '• label', 'Italic']);
+    await vi.waitFor(() => expect(lines().map(line => line.textContent)).toEqual(['Title', '• label', 'Italic']));
     lines()[1]?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     expect(lines()[1]?.textContent).toBe('• label');
     view.focus();
