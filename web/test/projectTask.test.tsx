@@ -109,8 +109,8 @@ afterEach(async () => {
 
 describe('Project Task root', () => {
   it('keeps the task input top visible above the software keyboard', async () => {
-    render(root(312));
-    fireEvent.click(await screen.findByRole('button', { name: '新建任务' }));
+    await act(async () => { render(root(312)); });
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
 
     const dialog = screen.getByRole('dialog', { name: '新建任务' });
     expect(dialog.style.top).toBe('312px');

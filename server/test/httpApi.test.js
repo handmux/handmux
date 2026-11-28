@@ -1,7 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { tmpHome } from './tmphome.js';
 import request from 'supertest';
 import express from 'express';
+import * as agentScan from '../src/agents/scanUtils.js';
 import { expressAuth } from '../src/auth.js';
 import { createApiRouter } from '../src/httpApi.js';
 import { writeCache } from '../src/cli/updateCheck.js';
@@ -1572,27 +1573,37 @@ describe('Agent integration API', () => {
 });
 
 describe('orphans routes', () => {
-  // GET runs the real process scan (read-only, may be empty) — assert only shape. The takeover
-  // bad-input paths reject BEFORE any tmux spawn/kill, so they're safe to exercise on a live host.
   const app = appWith(baseCommands);
+  let run;
+
+  beforeEach(() => {
+    // Keep the scan and takeover logic real while supplying a fixed host process list.
+    run = vi.spyOn(agentScan, 'defaultRun').mockImplementation(async (command) => (
+      command === 'ps' ? '4717 4200 S+ 01:00 ttys010 claude' : ''
+    ));
+  });
+
+  afterEach(() => run.mockRestore());
 
   it('GET /api/orphans returns an array', async () => {
     const res = await auth(request(app).get('/api/orphans')).expect(200);
-    expect(Array.isArray(res.body)).toBe(true);
+    expect(res.body).toEqual([expect.objectContaining({ pid: 4717 })]);
   });
 
   it('GET /api/orphans requires auth', async () => {
     await request(app).get('/api/orphans').expect(401);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('POST /api/orphans/takeover rejects a non-UUID sessionId (injection guard)', async () => {
     await auth(request(app).post('/api/orphans/takeover'))
       .send({ pid: 4717, sessionId: 'x; rm -rf ~' }).expect(400);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('POST /api/orphans/takeover 409s for a pid that is not a live orphan', async () => {
     await auth(request(app).post('/api/orphans/takeover'))
-      .send({ pid: 2147483000, sessionId: '4442e3d0-8d46-4cce-9822-b86558f69922' }).expect(409);
+      .send({ pid: 2147483000, sessionId: '4442e3d0-8d46-4cce-9822-b86558f69922' }).expect(409, { error: 'gone' });
   });
 });
 
