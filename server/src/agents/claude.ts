@@ -22,6 +22,9 @@ import type {
   ResolveExecutableOptions,
 } from './processIdentity.js';
 import type { LivePane, ProcessContext } from '../agent-runtime/adapter.js';
+import { createNativeProjectCliLaunch } from './nativeProjectLaunch.js';
+
+export const createClaudeCliLaunch = () => createNativeProjectCliLaunch('claude');
 
 type IdentityOptions = Partial<Omit<ResolveExecutableOptions, 'candidate' | 'normalized' | 'matches'>>;
 type ClaudeBody = Record<string, unknown>;
@@ -168,6 +171,7 @@ export const claude = {
     },
   },
   capabilities: {
+    cliLaunch: { apiVersion: 1 as const },
     inbox: { apiVersion: 1 as const },
     conversation: { apiVersion: 1 as const, experimental: true },
     interaction: { apiVersion: 1 as const },

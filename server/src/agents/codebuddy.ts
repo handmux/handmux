@@ -18,6 +18,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AgentAdapter } from '../agent-runtime/adapter.js';
 import type { ForegroundProcessIdentity, LivePane, ProcessContext } from '../agent-runtime/adapter.js';
+import { createNativeProjectCliLaunch } from './nativeProjectLaunch.js';
+
+export const createCodeBuddyCliLaunch = () => createNativeProjectCliLaunch('codebuddy');
 
 // The three entries the CodeBuddy CLI installs, plus the package that owns the npm layout.
 const LAUNCH_NAMES = new Set(['codebuddy', 'codebuddy-code', 'cbc']);
@@ -102,6 +105,7 @@ export const codebuddy: AgentAdapter = {
   // The classification of its `src`→kind events lives in ../../codebuddyEvents.ts, next to the shared
   // Hook vocabulary, because that is the module the Connector consumes.
   capabilities: {
+    cliLaunch: { apiVersion: 1 as const },
     inbox: { apiVersion: 1 as const },
     conversation: { apiVersion: 1 as const, experimental: true },
     interaction: { apiVersion: 1 as const },

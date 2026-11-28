@@ -3427,6 +3427,69 @@ describe('App project Agent shared entry',()=>{
  });
 });
 
+describe.each(['claude', 'codebuddy'])('Project %s native launch entry', agentId => {
+ it.each(['before-first-message', 'bridge-not-configured'])('keeps the owned terminal usable while %s', async phase => {
+  const project = {id: 'native-project', name: 'Native project', rootPath: '/work', version: 1};
+  const role = {id: 'native-role', projectId: project.id, name: 'Reviewer', agentId, version: 1};
+  const session = {id: '$181', name: 'hm-a-private-native', projectOwned: true};
+  const pane = {id: '%183', active: true, width: 80, height: 24, command: agentId, agent: agentId, cwd: '/work'};
+  const win = {id: '@181', name: 'private', active: true, panes: 1, paneList: [pane]};
+  const pending = {status: 'starting', canStart: false, operationId: 'native-op', agentId, roleVersion: 1, continuity: 'new', target: {sessionId: session.id, sessionName: session.name, windowId: win.id, paneId: pane.id}};
+  localStorage.setItem('hm_root_view', 'project');
+  localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection', JSON.stringify({projectId: project.id, roleId: role.id}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.getProjectAgent.mockResolvedValue(role);
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status: 'stopped', canStart: true, agentId, roleVersion: 1, continuity: 'new'});
+  projectRoleApi.startProjectAgent.mockImplementation(async () => {
+    projectRoleApi.getProjectAgentRuntime.mockResolvedValue(pending);
+    return pending;
+  });
+  api.getSessions.mockResolvedValue([session]); api.getWindows.mockResolvedValue([win]); api.getPanes.mockResolvedValue([pane]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: agentId, label: agentId, capabilities: {cliLaunch: true, conversation: true}}],
+    runs: phase === 'before-first-message' ? [{agentId, paneId: pane.id, runId: 'native-process'}] : [], health: []});
+  const view = await renderApp();
+  fireEvent.click(screen.getByRole('button', {name: '新建会话'})); await flush(); await flush();
+  expect(view.container.querySelector('.cc-text')).toBeNull();
+  expect(conversationApi.sendAgentConversationMessage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: '前往终端'})); await flush();
+  expect(terminalProps()).toMatchObject({pane: pane.id, readEnabled: true, writeEnabled: true});
+  expect(view.container.querySelector('.topbar')?.textContent).not.toContain('hm-a-');
+  expect(windowBarProps().currentWindowId).toBe(role.id);
+  expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(1);
+  await flush(4_000);
+  expect(terminalProps()).toMatchObject({pane: pane.id, readEnabled: true, writeEnabled: true});
+  expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(1);
+ });
+
+ it('enters the existing conversation once the exact native session is published', async () => {
+  const project = {id: 'native-chat-project', name: 'Native project', rootPath: '/work', version: 1};
+  const role = {id: 'native-chat-role', projectId: project.id, name: 'Reviewer', agentId, version: 1};
+  const session = {id: '$191', name: 'hm-a-native-chat', projectOwned: true};
+  const pane = {id: '%193', active: true, width: 80, height: 24, command: agentId, agent: agentId, cwd: '/work'};
+  const win = {id: '@191', name: 'private', active: true, panes: 1, paneList: [pane]};
+  const run = {agentId, paneId: pane.id, runId: 'native-chat-run', sessionId: 'native-session'};
+  localStorage.setItem('hm_root_view', 'project');
+  localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection', JSON.stringify({projectId: project.id, roleId: role.id}));
+  projectRoleApi.getProject.mockResolvedValue(project); projectRoleApi.getProjectAgent.mockResolvedValue(role); projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status: 'running', canStart: false, operationId: 'native-chat-op', agentId, roleVersion: 1, continuity: 'existing', run,
+    target: {sessionId: session.id, sessionName: session.name, windowId: win.id, paneId: pane.id}});
+  api.getSessions.mockResolvedValue([session]); api.getWindows.mockResolvedValue([win]); api.getPanes.mockResolvedValue([pane]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: agentId, label: agentId, capabilities: {cliLaunch: true, conversation: true}}], runs: [run], health: []});
+  conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId, sessionId: run.sessionId}, run, viewId: 'native-chat-view', historyVersion: '1', capabilities: {history: true, live: 'poll', send: ['prompt']}});
+  conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: run.sessionId, viewId: 'native-chat-view', historyVersion: '1', hasMore: false,
+    items: [{id: 'native-answer', kind: 'message', role: 'assistant', content: [{type: 'text', text: 'Native role answer'}]}]}});
+  const view = await renderApp(); await flush();
+  expect(screen.getByText('Native role answer')).toBeTruthy();
+  expect(view.container.querySelector('.cc-text')).not.toBeNull();
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  await act(async () => { windowBarProps().onLensChange!('terminal'); }); await flush();
+  expect(terminalProps()).toMatchObject({pane: pane.id, readEnabled: true, writeEnabled: true});
+ });
+});
+
 it.each([true,false])('keeps an owned failed launch reachable with new-launch support=%s',async(supported)=>{
  const project={id:'p-failed',name:'Product'};const role={id:'r-failed',projectId:project.id,name:'Builder',agentId:'codex',version:1};
  const session={id:'$81',name:'hm-a-failed'};const pane={id:'%83',active:true,width:80,height:24,command:'node',cwd:'/work',agent:null};
@@ -3758,23 +3821,72 @@ describe('project ordinary terminal composition',()=>{
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
   expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
  }
- async function terminalFixture(){
+ async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean} = {}){
   const project={id:'terminal-project',name:'Terminal project',rootPath:'/work',version:1} as Project;
   const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
   const session={id:'$601',name:'hm-t-hidden',projectOwned:true};
-  const pane={id:'%601',active:true,width:80,height:24,command:'zsh',agent:null,cwd:'/work'};
+  const pane={id:'%601',active:true,width:80,height:24,command:options.conversation===undefined?'zsh':'pi',agent:options.conversation===undefined?null:'pi',cwd:'/work'};
   const win={id:'@601',name:'hidden-window',panes:1,active:true,paneList:[pane]};
   const snapshot={terminal:terminalResource,runtime:{status:'running',operationId:'terminal-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}};
   projectRoleApi.getProject.mockResolvedValue(project);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
   api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);
   localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
   localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:terminalResource.id}));
+  if (options.savedChat) localStorage.setItem(`tw_lens_${pane.id}`, 'chat');
+  if (options.conversation !== undefined) {
+    const run = {agentId: 'pi', paneId: pane.id, runId: 'terminal-conversation-run', sessionId: 'terminal-conversation-session'};
+    api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: 'pi', label: 'Pi', capabilities: {conversation: options.conversation}}], runs: [run], health: []});
+    conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', capabilities: {history: true, live: 'poll', send: ['prompt']}});
+    conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: run.sessionId, viewId: 'terminal-view', historyVersion: '1', hasMore: false,
+      items: [{id: 'terminal-answer', kind: 'message', role: 'assistant', content: [{type: 'text', text: 'Existing terminal conversation'}]}]}});
+  }
   Object.defineProperty(navigator,'serviceWorker',{value:new EventTarget(),configurable:true});
   const view=await renderApp();await flush();return {view,project,terminalResource,session,pane,win,snapshot};
  }
  it('restores a stable terminal selection in the shared WindowBar and Terminal without a role guide',async()=>{
   const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
+ });
+ it('keeps a provider without Conversation fully usable in the ordinary project terminal', async () => {
+  const f = await terminalFixture();
+  api.getPanes.mockResolvedValue([{...f.pane, command: 'pi', agent: 'pi'}]);
+  api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: 'pi', label: 'Pi', capabilities: {conversation: false}}], runs: [{agentId: 'pi', paneId: f.pane.id, runId: 'terminal-only-run'}], health: []});
+  await flush(5_000);
+  expect(windowBarProps().chatLensEnabled).toBe(false);
+  expect(terminalProps()).toMatchObject({pane: f.pane.id, readEnabled: true, writeEnabled: true});
+  expect(projectGuideProbe.render).not.toHaveBeenCalled();
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  expect(conversationApi.discoverAgentConversation).not.toHaveBeenCalled();
+ });
+ it('restores the native terminal instead of LensBoot when saved chat is explicitly unsupported', async () => {
+  const f = await terminalFixture({savedChat: true, conversation: false});
+  await flush(5_000);
+  expect(terminalProps()).toMatchObject({pane: f.pane.id, readEnabled: true, writeEnabled: true});
+  expect(windowBarProps().lens).toBe('terminal');
+  expect(windowBarProps().chatLensEnabled).toBe(false);
+  expect(localStorage.getItem(`tw_lens_${f.pane.id}`)).toBe('terminal');
+  expect(conversationApi.discoverAgentConversation).not.toHaveBeenCalled();
+ });
+ it.each(['unsupported', 'unknown'] as const)('handles selected chat capability becoming %s without losing the ordinary terminal', async state => {
+  const f = await terminalFixture({savedChat: true, conversation: true});
+  await flush(5_000);
+  expect(screen.getByText('Existing terminal conversation')).toBeTruthy();
+  const composer = requiredElement(f.view.container, '.cc-text');
+  api.getAgentDiscovery.mockResolvedValue({descriptors: state === 'unsupported' ? [{id: 'pi', label: 'Pi', capabilities: {conversation: false}}] : [],
+    runs: [{agentId: 'pi', paneId: f.pane.id, runId: 'terminal-conversation-run', sessionId: 'terminal-conversation-session'}], health: []});
+  await flush(5_000);
+  if (state === 'unsupported') {
+    expect(windowBarProps().lens).toBe('terminal');
+    expect(windowBarProps().chatLensEnabled).toBe(false);
+    expect(terminalProps()).toMatchObject({pane: f.pane.id, readEnabled: true, writeEnabled: true});
+    expect(screen.queryByText('Existing terminal conversation')).toBeNull();
+    expect(localStorage.getItem(`tw_lens_${f.pane.id}`)).toBe('terminal');
+  } else {
+    expect(windowBarProps().lens).toBe('chat');
+    expect(screen.getByText('Existing terminal conversation')).toBeTruthy();
+    expect(f.view.container.querySelector('.cc-text')).toBe(composer);
+    expect(localStorage.getItem(`tw_lens_${f.pane.id}`)).toBe('chat');
+  }
  });
  it('keeps a dead real pane read-only without an Agent restart guide and removes only confirmed exits',async()=>{
   const f=await terminalFixture();const surface=screen.getByTestId('terminal-pane');

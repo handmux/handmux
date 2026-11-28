@@ -3580,6 +3580,10 @@ export default function App() {
   const currentAgentDescriptor = agentDiscovery?.descriptors.find((descriptor) => (
     descriptor.id === chatAgent
   )) ?? null;
+  // A missing descriptor is still unknown. An explicit false cannot own a
+  // saved chat lens in an otherwise usable ordinary project terminal.
+  const projectTerminalChatUnsupported = !!projectTerminal.selection
+    && currentAgentDescriptor?.capabilities.conversation === false;
   const conversationEnabled = chatAgent
     ? isAgentConversationEnabled(chatAgent) : false;
   const composerSurfaceKey = current?.session?.id && current?.window?.id
@@ -3611,7 +3615,7 @@ export default function App() {
   const projectChatLensEnabled = !!projectAgent.selection && projectChatAllowed && !!roleTarget
     && displayWorkspace?.session.id === roleTarget.sessionId && displayWorkspace.session.name === roleTarget.sessionName
     && displayWorkspace.window.id === roleTarget.windowId && displayWorkspace.paneId === roleTarget.paneId;
-  const chatLens = lens === 'chat'
+  const chatLens = lens === 'chat' && !projectTerminalChatUnsupported
     && (projectAgent.selection ? projectChatAllowed
       : (currentPaneIdentityPending || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
         || composerRetainedForSurface || composerSurfaceTransitionPending));
@@ -3725,15 +3729,15 @@ export default function App() {
   useEffect(() => {
     if (
       lens !== 'chat'
-      || (projectAgent.selection ? projectChatAllowed
+      || (!projectTerminalChatUnsupported && (projectAgent.selection ? projectChatAllowed
         : (conversationEnabled || currentPaneIdentityPending || recoveryLookupUncertain
-          || composerRetainedForSurface || composerSurfaceTransitionPending))
+          || composerRetainedForSurface || composerSurfaceTransitionPending)))
       || !current?.paneId
     ) return;
     setLens('terminal');
     localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
   }, [composerRetainedForSurface, composerSurfaceTransitionPending, conversationEnabled,
-    current?.paneId, lens, recoveryLookupUncertain, projectAgent.selection, projectChatAllowed, currentPaneIdentityPending, setLens]);
+    current?.paneId, lens, recoveryLookupUncertain, projectAgent.selection, projectChatAllowed, projectTerminalChatUnsupported, currentPaneIdentityPending, setLens]);
   const conversationAgents = (agentDiscovery?.descriptors ?? [])
     .filter((descriptor) => descriptor.capabilities.conversation)
     .map((descriptor) => ({
@@ -5063,7 +5067,7 @@ export default function App() {
           onSelectPane={selectPane} onNewWindow={()=>{if(selectedProject){if(document.activeElement instanceof HTMLElement)document.activeElement.blur();setProjectAddTarget(selectedProject);}}}
           newWindowLabel={t('project.item.add')} newWindowDisabled={!selectedProject}
           onManageWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(!selectedProject||!item)return;if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
-          lens={lens} chatLensEnabled={projectTerminal.selection?conversationEnabled:projectChatLensEnabled}
+          lens={lens} chatLensEnabled={projectTerminal.selection?conversationEnabled && currentAgentDescriptor?.capabilities.conversation === true:projectChatLensEnabled}
           onLensChange={value=>{const target=projectTerminal.selection?terminalTarget:roleTarget;if(!target||displayWorkspace?.paneId!==target.paneId)return;setLens(value);localStorage.setItem('tw_lens_'+target.paneId,value);}}/>}
         {projectRoleState?.error && <div className="workspace-load-error" role="alert"><span>{projectRoleState.error}</span><button type="button" onClick={()=>void projectRoles.refresh(selectedProjectId!)}>{t('common.retry')}</button></div>}
         {selectedProjectId&&projectTerminals.states[selectedProjectId]?.error&&<div className="workspace-load-error" role="alert"><span>{projectTerminals.states[selectedProjectId]?.error}</span><button type="button" onClick={()=>void projectTerminals.refresh(selectedProjectId)}>{t('common.retry')}</button></div>}

@@ -260,7 +260,8 @@ describe('CodeBuddy capability gating', () => {
     // all three parse with the shared parser, with the option digit as the key that drives them.
     expect(adapter?.capabilities.interaction).toEqual({ apiVersion: 1 });
     // Subscription usage stays absent: CodeBuddy exposes no quota source at all.
-    expect(Object.keys(adapter?.capabilities ?? {})).toEqual(['inbox', 'conversation', 'interaction']);
+    expect(adapter?.capabilities.cliLaunch).toEqual({ apiVersion: 1 });
+    expect(Object.keys(adapter?.capabilities ?? {})).toEqual(['cliLaunch', 'inbox', 'conversation', 'interaction']);
     expect(agentName('codebuddy')).toBe('codebuddy');
   });
 

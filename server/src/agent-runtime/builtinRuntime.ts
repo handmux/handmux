@@ -1,4 +1,6 @@
 import {createCodexCliLaunch} from '../agents/codexCliLaunch.js';
+import { createClaudeCliLaunch } from '../agents/claude.js';
+import { createCodeBuddyCliLaunch } from '../agents/codebuddy.js';
 import { BUILTIN_AGENT_ADAPTERS } from '../agents/index.js';
 import { createClaudeConversationAdapter } from '../agents/claudeConversation.js';
 import type { ClaudeConversationControl } from '../agents/claudeConversation.js';
@@ -220,6 +222,7 @@ export function createBuiltinAgentRuntime({
         : undefined;
       return {
         inbox: true,
+        cliLaunch: createClaudeCliLaunch(),
         conversation: createClaudeConversationAdapter({
           ...(conversationSessions === undefined ? {} : { sessions: conversationSessions }),
           ...(claudeProjectsRoot === undefined ? {} : { projectsRoot: claudeProjectsRoot }),
@@ -285,6 +288,7 @@ export function createBuiltinAgentRuntime({
         : undefined;
       return {
         inbox: true,
+        cliLaunch: createCodeBuddyCliLaunch(),
         conversation: createCodeBuddyConversationAdapter({
           ...(conversationSessions === undefined ? {} : { sessions: conversationSessions }),
           ...(codebuddyProjectsRoot === undefined ? {} : { projectsRoot: codebuddyProjectsRoot }),
