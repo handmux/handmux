@@ -1,11 +1,11 @@
 import { defaultTreeAdapter, html, parse, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
-import inlineInput from './docInlineInput.js?raw';
+import inlineInput from './docInlineInput.ts?raw';
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Target = { start: number; end: number; text: string };
 
 const marker = 'data-html-doc-edit';
-const bridgeHash = 'sha256-b/OwqqBjulDi0Lx/V/Ic8qR/xBIwp/YxRK/H+VphiuQ=';
+const bridgeHash = 'sha256-gL4L1jJgYuymEHSAqCk0CNo/6e3ZUhozGjb1m+Uoenk=';
 const globalAttrs = new Set(['class', 'id', 'style', 'title', 'lang', 'dir', 'hidden', 'role']);
 const editorAttrs = new Set([marker, 'data-doc-inline-input']);
 const tagAttrs: ReadonlyMap<string, ReadonlySet<string>> = new Map([

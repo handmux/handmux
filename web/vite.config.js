@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath, transformWithEsbuild } from 'vite';
 import react from '@vitejs/plugin-react';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +46,25 @@ function resolveMigratedTypeScript() {
   };
 }
 
+function compileDocInlineInput() {
+  const file = normalizePath(path.resolve(here, 'src/docInlineInput.ts'));
+  return {
+    name: 'compile-doc-inline-input',
+    enforce: 'pre',
+    async load(id) {
+      if (id !== `${file}?raw`) return null;
+      this.addWatchFile(file);
+      // The iframe CSP hashes these bytes. Compile before the enclosing bundle can rewrite the script.
+      const { code } = await transformWithEsbuild(readFileSync(file, 'utf8'), file, {
+        target: 'es2022',
+        tsconfigRaw: '{}',
+        sourcemap: false,
+      });
+      return `export default ${JSON.stringify(code)}`;
+    },
+  };
+}
+
 // Make the bundled app stylesheet non-render-blocking. By default Vite emits a plain
 // <link rel="stylesheet"> in <head>, which blocks the FIRST paint until that ~48KB CSS finishes
 // downloading — over the tunnel that delay is long enough that Android dismisses its native PWA splash
@@ -74,7 +93,7 @@ export default defineConfig({
   define: {
     __HANDMUX_CLIENT_VERSION__: JSON.stringify(clientServerVersion),
   },
-  plugins: [resolveMigratedTypeScript(), react(), asyncAppCss()],
+  plugins: [resolveMigratedTypeScript(), compileDocInlineInput(), react(), asyncAppCss()],
   server: {
     host: true,
     port: devWebPort, // 开发前端(vite dev)监听端口；API 端口可由 HANDMUX_DEV_API_PORT 覆盖

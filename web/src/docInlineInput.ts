@@ -1,9 +1,17 @@
-export function openDocInlineInput(node, mount, offset, onChange, onClose, label, getScale) {
+export function openDocInlineInput(
+  node: HTMLElement,
+  mount: HTMLElement,
+  offset: number,
+  onChange: (value: string, stream: boolean) => void,
+  onClose: () => void,
+  label: string,
+  getScale?: () => number,
+) {
   const document = node.ownerDocument;
   const input = document.createElement('input');
   const measure = document.createElement('span');
   const style = getComputedStyle(node);
-  const singleLine = (text) => text.replace(/[\r\n\t]+/g, ' ');
+  const singleLine = (text: string) => text.replace(/[\r\n\t]+/g, ' ');
   const original = node.textContent ?? '';
   const visibility = node.style.visibility;
   input.type = 'text';
