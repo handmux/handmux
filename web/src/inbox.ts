@@ -168,6 +168,29 @@ export function sessionInboxViews(rows: readonly InboxRow[]): Record<string, Inb
   return result;
 }
 
+export interface ProjectInboxStatus {
+  view: InboxView;
+  agents: Record<string, InboxView>;
+  terminals: Record<string, InboxView>;
+}
+
+// Reuse the already-filtered roster so project, member and Inbox dots share one read lifecycle.
+// Ownership comes from the server mapping, never from a carrier name or a displayed project/member name.
+export function projectInboxViews(rows: readonly InboxRow[]): Record<string, ProjectInboxStatus> {
+  const result: Record<string, ProjectInboxStatus> = {};
+  for (const row of rows) {
+    const owner = row.projectAgent ?? row.projectTerminal;
+    if (!owner) continue;
+    const project = result[owner.projectId] ??= {view: row.view, agents: {}, terminals: {}};
+    if (VIEW_RANK[row.view] > VIEW_RANK[project.view]) project.view = row.view;
+    const members = 'roleId' in owner ? project.agents : project.terminals;
+    const id = 'roleId' in owner ? owner.roleId : owner.terminalId;
+    const previous = members[id];
+    if (!previous || VIEW_RANK[row.view] > VIEW_RANK[previous]) members[id] = row.view;
+  }
+  return result;
+}
+
 // Pane-level status used by the active Window's split map. This keeps the map useful when one Window has
 // more than one inbox row; the drawer still remains a two-level Session → Window outline.
 export function paneInboxViews(rows: readonly InboxRow[]): Record<string, InboxView> {

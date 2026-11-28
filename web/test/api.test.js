@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { getHistory, getPanes, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
+import { getHistory, getPanes, getStates, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
 import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -73,6 +73,20 @@ describe('Agent capability catalog', () => {
 });
 
 describe('Agent Inbox read ledger', () => {
+  it('preserves both project ownership identities through the real states decoder and rejects incomplete terminal identity',async()=>{
+    const projectAgent={projectId:'p1',roleId:'same-id',projectName:'Same name',roleName:'Same member'};
+    const projectTerminal={projectId:'p2',terminalId:'same-id',projectName:'Same name',terminalName:'Same member'};
+    const fetch=vi.fn(async()=>jsonRes(200,{
+      '%1':{session:'private-a',kind:'error',terminalUnread:true,terminalNotificationId:'n1',projectAgent},
+      '%2':{session:'private-t',kind:'done',terminalUnread:true,terminalNotificationId:'n2',projectTerminal},
+      '%3':{kind:'working',projectTerminal:{projectId:'p2',terminalId:'missing-labels'}},
+    }));vi.stubGlobal('fetch',fetch);
+    const states=await getStates(['ordinary'],['p1','p2']);
+    expect(fetch).toHaveBeenLastCalledWith('/api/states?sessions=ordinary&projects=p1%2Cp2',expect.anything());
+    expect(states['%1']).toMatchObject({projectAgent,terminalNotificationId:'n1'});
+    expect(states['%2']).toMatchObject({projectTerminal,terminalUnread:true,terminalNotificationId:'n2'});
+    expect(states['%3']).not.toHaveProperty('projectTerminal');
+  });
   it('marks bounded canonical terminal notification ids and parses the receipt', async () => {
     const fetch = vi.fn(async () => jsonRes(200, {
       serviceEpoch: 'epoch', revision: 2, markedIds: ['notification-1'], readAt: 2_000,

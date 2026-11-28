@@ -20,7 +20,7 @@ import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { claimTouchGesture } from '../touchGestureClaim.js';
 import { relTime, VIEW_LABEL } from '../inbox.js';
-import type { InboxView } from '../inbox.js';
+import type { InboxView, ProjectInboxStatus } from '../inbox.js';
 import WorkspaceRecoveryCard from './WorkspaceRecoveryCard.jsx';
 import { getPanes, getSessions, getSessionTopology } from '../api.js';
 import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, type NavigationIdentityConfirmation} from '../hooks/useNavigationIdentityRefresh.js';
@@ -38,6 +38,7 @@ import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, 
 const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
 const EMPTY_SESSION_INBOX: Readonly<Record<string, InboxView | null | undefined>> = {};
+const EMPTY_PROJECT_INBOX: Readonly<Record<string, ProjectInboxStatus | undefined>> = {};
 const EMPTY_PANES: readonly TmuxPane[] = [];
 const CIRCLED_PANES = '①②③④⑤⑥⑦⑧⑨';
 const paneSeq = (index: number): string => CIRCLED_PANES[index] ?? String(index + 1);
@@ -119,6 +120,10 @@ function WindowSkeleton() {
   </div>;
 }
 
+function DrawerInboxDot({view, className}: {view: InboxView | null | undefined; className: string}) {
+  return view ? <span className={`${className} ${view}`} role="img" aria-label={VIEW_LABEL[view]}/> : null;
+}
+
 function SectionHeader({name, expanded, current, icon, onToggle, children}: {
   name: string; expanded: boolean; current?: boolean; icon: ReactNode; onToggle: () => void; children?: ReactNode;
 }) {
@@ -189,6 +194,7 @@ interface DrawerProps {
   boundRevealRevision?: number;
   rootView?: 'session' | 'project';
   sessionInboxViews?: Readonly<Record<string, InboxView | null | undefined>>;
+  projectInboxViews?: Readonly<Record<string, ProjectInboxStatus | undefined>>;
   paneInboxViews?: Readonly<Record<string, InboxView | null | undefined>>;
   windowAgents?: Readonly<Record<string, string | null | undefined>>;
   navigationRuns?: readonly AgentRunRef[];
@@ -220,7 +226,7 @@ export default function Drawer({
   orphans = [], onTakeoverRequest,
   recoveryPlan = null, recoveryOperation = null, onOpenRecovery = () => {},
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
-  revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX,
+  revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX, projectInboxViews = EMPTY_PROJECT_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
   navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
   onProjectAgentSaved, onManageProjectAgent, currentProjectId = null, currentProjectRoleId = null,currentProjectTerminalId=null,onSelectProject,onAddProjectItem,onSelectProjectTerminal,onManageProjectTerminal,
@@ -1027,7 +1033,8 @@ export default function Drawer({
               {projectsReady && orderedProjects.length === 0 && !projectError && <div className="drawer-empty">{t('project.empty')}</div>}
               {projectsReady && <div className="session-sections" role="tree" aria-label={t('project.root.projects')}>
                 {orderedProjects.map(project => <section key={project.id} data-project-id={project.id} className="session-section">
-                  <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<FolderIcon />}
+                  <SectionHeader name={project.name} expanded={expandedProjects[project.id] !== false} icon={<><FolderIcon />
+                    <DrawerInboxDot view={projectInboxViews[project.id]?.view} className="session-inbox-dot"/></>}
                     current={rootView==='project' && project.id===currentProjectId}
                     onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
                     {onSelectProject && <button type="button" className="session-section-new"
@@ -1046,6 +1053,7 @@ export default function Drawer({
                         <button type="button" tabIndex={expandedProjects[project.id] === false ? -1 : 0} onClick={() => void projectAgents.refresh(project.id)}>{t('common.retry')}</button></div>}
                       {terminals.states[project.id]?.error && <div className="workspace-load-error" role="alert"><span>{terminals.states[project.id]?.error}</span><button type="button" onClick={()=>void terminals.refresh(project.id)}>{t('common.retry')}</button></div>}
                       {projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]).map(item=><ProjectItemRow key={item.id} item={item}
+                        inboxView={item.kind==='agent'?projectInboxViews[project.id]?.agents[item.id]:projectInboxViews[project.id]?.terminals[item.id]}
                         current={rootView==='project'&&project.id===currentProjectId&&(item.kind==='agent'?item.id===currentProjectRoleId:item.id===currentProjectTerminalId)} hidden={expandedProjects[project.id]===false}
                         onSelect={()=>item.kind==='agent'?onSelectProjectAgent(project,item.role):onSelectProjectTerminal?.(project,item.snapshot)}
                         onManage={()=>item.kind==='agent'?onManageProjectAgent?.(project,item.role,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]):onManageProjectTerminal?.(project,item.snapshot,projectItems(project.id,projectAgents.states[project.id]?.roles??[],terminals.states[project.id]?.snapshots??[]))} />)}
@@ -1074,8 +1082,7 @@ export default function Drawer({
           {bound.filter(name => !ownedSessionNames.has(name)).map((name) => (
             <section key={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
               <SectionHeader name={name} expanded={expandedSessions.has(name)} current={name === currentSessionName}
-                onToggle={() => toggleSession(name)} icon={<><CommandIcon />{sessionInboxViews[name] && <span
-                  className={`session-inbox-dot ${sessionInboxViews[name]}`} role="img" aria-label={VIEW_LABEL[sessionInboxViews[name] as InboxView]} />}</>}>
+                onToggle={() => toggleSession(name)} icon={<><CommandIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
               <button
                 type="button"
                 className="session-section-new"
@@ -1142,11 +1149,7 @@ export default function Drawer({
                             }
                           }}
                         >
-                          {selectedPaneInboxView && <span
-                            className={`session-window-inbox-dot ${selectedPaneInboxView}`}
-                            role="img"
-                            aria-label={VIEW_LABEL[selectedPaneInboxView]}
-                          />}
+                          <DrawerInboxDot view={selectedPaneInboxView} className="session-window-inbox-dot"/>
                           <NavigationMark agent={navigationPaneAgent(panes.find(pane => pane.id === paneTargetId), windowAgents[window.id])} />
                           <span className="session-window-label">{window.name || window.id}</span>
                           <span className="session-window-actions">
@@ -1344,9 +1347,10 @@ export default function Drawer({
   );
 }
 
-function ProjectItemRow({item,hidden,current,onSelect,onManage}:{item:ProjectItem;hidden:boolean;current:boolean;onSelect:()=>void;onManage:()=>void}) {
+function ProjectItemRow({item,hidden,current,inboxView,onSelect,onManage}:{item:ProjectItem;hidden:boolean;current:boolean;inboxView:InboxView|null|undefined;onSelect:()=>void;onManage:()=>void}) {
   return <div data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
     onClick={onSelect} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter'||event.key===' ')){event.preventDefault();onSelect();}}}>
+    <DrawerInboxDot view={inboxView} className="session-window-inbox-dot"/>
     <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<TerminalMark/>}</><span className="session-window-label">{item.name}</span>
     <div className="session-window-actions"><button type="button" className="session-window-menu" tabIndex={hidden?-1:0}
       aria-label={`${item.name} ${t('common.more')}`} title={t('common.more')}

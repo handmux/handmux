@@ -46,7 +46,7 @@ import {
 } from './api.js';
 import { runSplitPane, runClosePane } from './paneActions.js';
 import BrowserSheet from './components/BrowserSheet.jsx';
-import { applyTerminalReads, inboxRows, topView, sessionInboxViews, paneInboxViews, maxTs, visibleCurrentPaneState } from './inbox.js';
+import { applyTerminalReads, inboxRows, topView, sessionInboxViews, projectInboxViews, paneInboxViews, maxTs, visibleCurrentPaneState } from './inbox.js';
 import type { PaneInboxState } from './inbox.js';
 import { moveTarget } from './windowOrder.js';
 import { reportBound, clearPaneNotification, getNotifications, deleteNotification } from './push.js';
@@ -4538,6 +4538,7 @@ export default function App() {
   const inboxList = inboxRows(states, seen, readTs == null ? Infinity : readTs);
   const inboxTop = topView(inboxList);
   const sessionInbox = sessionInboxViews(inboxList);
+  const projectInbox = projectInboxViews(inboxList);
   const paneInbox = paneInboxViews(inboxList);
   const inboxReconnecting = inboxReconnectNeeded(agentDiscovery);
   // windowId → agent id, for the per-window agent logo on a collapsed WindowTab (a single-pane window, or an
@@ -4830,6 +4831,7 @@ export default function App() {
         windowOrderVersion={drawerWindowOrderVersion}
         rootView={rootView}
         sessionInboxViews={sessionInbox}
+        projectInboxViews={projectInbox}
         paneInboxViews={paneInbox}
         windowAgents={windowAgents}
         navigationRuns={agentDiscovery?.runs ?? []}

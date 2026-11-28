@@ -4408,3 +4408,40 @@ describe('project existing Agent adoption composition',()=>{
   window.removeEventListener(PROJECT_AGENT_CHANGE_EVENT,changes);
  });
 });
+
+
+describe('project drawer Inbox status composition',()=>{
+ it.each(['project','session'] as const)('projects the shared filtered Inbox onto multiple bound projects after booting in %s view',async initialView=>{
+  const ids=['inbox-project-a','inbox-project-b'];
+  const projects=ids.map(id=>({id,name:'Same project',description:'',instructions:'',rootPath:'/repo',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'}));
+  const roles=projects.map(project=>({id:'same-role',projectId:project.id,name:'Same member',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'}));
+  const terminals=projects.map(project=>({terminal:{id:'same-terminal',projectId:project.id,name:'Same member',cwd:'/repo',description:'',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'op-'+project.id}}));
+  const session={id:'$901',name:'ordinary'},pane={id:'%901',active:true,width:80,height:24,agent:null},win={id:'@901',name:'Same member',active:true,panes:1,paneList:[pane]};
+  const identity=(index:number)=>({projectId:ids[index],projectName:'Same project'});
+  api.getStates.mockResolvedValue({
+   '%911':{kind:'error',terminalUnread:true,terminalNotificationId:'project-error',projectAgent:{...identity(0),roleId:'same-role',roleName:'Same member'}},
+   '%912':{kind:'done',terminalUnread:true,terminalNotificationId:'project-done',projectTerminal:{...identity(0),terminalId:'same-terminal',terminalName:'Same member'}},
+   '%921':{kind:'permission',projectAgent:{...identity(1),roleId:'same-role',roleName:'Same member'}},
+   '%922':{kind:'working',projectTerminal:{...identity(1),terminalId:'same-terminal',terminalName:'Same member'}},
+   '%999':{kind:'error',terminalUnread:true,session:'Same project',windowName:'Same member'},
+  });
+  localStorage.setItem('hm_project_task_beta','1');localStorage.setItem('hm_root_view',initialView);localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(ids));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:ids[0],roleId:null}));
+  projectRoleApi.getProject.mockImplementation(async id=>projects.find(project=>project.id===id));
+  projectRoleApi.listProjectAgents.mockImplementation(async id=>roles.filter(role=>role.projectId===id));
+  projectTerminalApi.listProjectTerminals.mockImplementation(async id=>terminals.filter(row=>row.terminal.projectId===id));
+  api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>{if(url==='/api/projects?archived=false')return {ok:true,status:200,json:async()=>projects};throw new Error('Unexpected request: '+url);}));
+  await renderApp();await flush();expect(api.getStates).toHaveBeenCalledWith([session.name],ids);
+  if(!roleEntry.drawer!.open){fireEvent.click(requiredElement(document,'.hamburger'));await flush();}
+  if(initialView==='session'){fireEvent.click(within(requiredElement(document,'.project-root-switch')).getByRole('button',{name:'项目'}));await flush();}
+  const first=requiredElement(document,'[data-project-id="inbox-project-a"]'),second=requiredElement(document,'[data-project-id="inbox-project-b"]');
+  expect(first.querySelector('.session-section-icon .session-inbox-dot.error')).toBeTruthy();expect(second.querySelector('.session-section-icon .session-inbox-dot.needs')).toBeTruthy();
+  expect(first.querySelector('[data-project-agent-id="same-role"] .session-window-inbox-dot.error')).toBeTruthy();expect(first.querySelector('[data-project-terminal-id="same-terminal"] .session-window-inbox-dot.done')).toBeTruthy();
+  expect(second.querySelector('[data-project-agent-id="same-role"] .session-window-inbox-dot.needs')).toBeTruthy();expect(second.querySelector('[data-project-terminal-id="same-terminal"] .session-window-inbox-dot.working')).toBeTruthy();
+  const reads=api.getStates.mock.calls.length;fireEvent.click(first.querySelector('.session-section-title')!);await flush();expect(first.querySelector('.session-section-icon .session-inbox-dot.error')).toBeTruthy();expect(api.getStates).toHaveBeenCalledTimes(reads);
+  act(()=>roleEntry.inbox!.onMarkAllRead());await flush();
+  expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledWith(expect.arrayContaining(['project-error','project-done']));
+  expect(first.querySelector('.session-inbox-dot')).toBeNull();expect(first.querySelector('.session-window-inbox-dot')).toBeNull();expect(second.querySelector('.session-inbox-dot.needs')).toBeTruthy();expect(second.querySelector('.session-window-inbox-dot.working')).toBeTruthy();
+ });
+});

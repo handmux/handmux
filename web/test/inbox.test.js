@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyTerminalReads, inboxRows, topView, windowInboxViews, windowInboxTargets, sessionInboxViews, paneInboxViews, pendingInboxSessions, maxTs, relTime, VIEW_LABEL, viewCounts, visibleCurrentPaneState } from '../src/inbox.js';
+import { applyTerminalReads, inboxRows, topView, windowInboxViews, windowInboxTargets, sessionInboxViews, paneInboxViews, projectInboxViews, pendingInboxSessions, maxTs, relTime, VIEW_LABEL, viewCounts, visibleCurrentPaneState } from '../src/inbox.js';
 
 const states = {
   '%1': { session: 'a', window: '@1', windowName: 'edit', kind: 'permission', msg: '', ts: 100 },
@@ -172,6 +172,35 @@ describe('sessionInboxViews and paneInboxViews', () => {
     expect(sessionInboxViews(rows)).toEqual({ a: 'error', b: 'done' });
     expect(paneInboxViews(rows)).toEqual({ '%1': 'working', '%2': 'error', '%3': 'done' });
   });
+});
+
+describe('project Inbox projection',()=>{
+ const role={projectId:'p1',roleId:'same-id',projectName:'Same name',roleName:'Same member'};
+ const terminal={projectId:'p1',terminalId:'same-id',projectName:'Same name',terminalName:'Same member'};
+ it('uses project and member identities plus member kind, keeping the existing urgency priority',()=>{
+  const rows=inboxRows({
+   '%1':{kind:'working',projectAgent:role},'%2':{kind:'permission',projectAgent:role},
+   '%3':{kind:'done',ts:10,terminalUnread:true,projectTerminal:terminal},
+   '%4':{kind:'error',ts:11,terminalUnread:true,projectTerminal:terminal},
+   '%5':{kind:'working',projectAgent:{...role,projectId:'p2'}},
+   '%6':{kind:'error',terminalUnread:true,session:'Same name',windowName:'Same member'},
+  });
+  expect(projectInboxViews(rows)).toEqual({
+   p1:{view:'error',agents:{'same-id':'needs'},terminals:{'same-id':'error'}},
+   p2:{view:'working',agents:{'same-id':'working'},terminals:{}},
+  });
+ });
+ it('derives member and collapsed-project dots from the same filtered read lifecycle',()=>{
+  const states={
+   '%1':{kind:'done',ts:10,terminalUnread:true,terminalNotificationId:'n1',projectAgent:role},
+   '%2':{kind:'error',ts:11,terminalUnread:true,terminalNotificationId:'n2',projectTerminal:terminal},
+  };
+  expect(projectInboxViews(inboxRows(states)).p1.view).toBe('error');
+  const agentRead=projectInboxViews(inboxRows(applyTerminalReads(states,new Set(['n1']))));
+  expect(agentRead.p1).toEqual({view:'error',agents:{},terminals:{'same-id':'error'}});
+  expect(projectInboxViews(inboxRows(applyTerminalReads(states,new Set(['n1','n2']))))).toEqual({});
+  expect(projectInboxViews(inboxRows({'%3':{kind:'done',ts:10,projectAgent:role}},{'%3':10},0))).toEqual({});
+ });
 });
 
 describe('maxTs', () => {

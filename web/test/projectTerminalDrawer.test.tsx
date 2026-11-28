@@ -7,11 +7,29 @@ vi.mock('../src/api.js',async original=>({...await original<typeof import('../sr
 vi.mock('../src/push.js',async original=>({...await original<typeof import('../src/push.js')>(),reportBound:vi.fn(async()=>{})}));
 import Drawer from '../src/components/Drawer.js';
 import {moveProjectItem} from '../src/projectTask/useProjectAgents.js';
+import {inboxRows,projectInboxViews,applyTerminalReads} from '../src/inbox.js';
 const project:any={id:'p',name:'Product',rootPath:'/work',version:1};
 const roles:any[]=[{id:'r1',projectId:'p',name:'Builder',agentId:'pi',version:1},{id:'r2',projectId:'p',name:'Reviewer',agentId:'claude',version:1}];
 const terminal:any={terminal:{id:'t',projectId:'p',name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'op'}};
 const props={open:true,rootView:'project' as const,bound:[],onSelectSession:vi.fn(),onUnbind:vi.fn(),onBind:vi.fn(),onClose:vi.fn(),currentProjectId:'p',currentProjectTerminalId:'t'};
 beforeEach(()=>{localStorage.clear();localStorage.setItem('tw_lang','zh');localStorage.setItem('handmux.drawer.bound-projects','["p"]');api.listProjects.mockReset().mockResolvedValue([project]);api.listProjectAgents.mockReset().mockResolvedValue(roles);api.listProjectTerminals.mockReset().mockResolvedValue([terminal])});afterEach(cleanup);
+it('shows existing Inbox dots on project and mixed members, retaining aggregate status when collapsed and clearing after reading',async()=>{
+ const identity={projectId:project.id,projectName:project.name};
+ const states={
+  '%1':{kind:'error',terminalUnread:true,terminalNotificationId:'n-agent',projectAgent:{...identity,roleId:'r1',roleName:'Builder'}},
+  '%2':{kind:'done',terminalUnread:true,terminalNotificationId:'n-terminal',projectTerminal:{...identity,terminalId:'t',terminalName:'debug'}},
+  '%3':{kind:'permission',projectAgent:{projectId:'other',projectName:project.name,roleId:'r2',roleName:'Reviewer'}},
+ };
+ const view=render(<Drawer {...props} projectInboxViews={projectInboxViews(inboxRows(states))}/>);await screen.findByText('debug');
+ const section=view.container.querySelector('[data-project-id="p"]')!;
+ expect(section.querySelector('.session-section-icon .session-inbox-dot.error')?.getAttribute('aria-label')).toBe('出错');
+ expect(section.querySelector('[data-project-agent-id="r1"] .session-window-inbox-dot.error')?.getAttribute('aria-label')).toBe('出错');
+ expect(section.querySelector('[data-project-terminal-id="t"] .session-window-inbox-dot.done')?.getAttribute('aria-label')).toBe('已完成');
+ expect(section.querySelector('[data-project-agent-id="r2"] .session-window-inbox-dot')).toBeNull();
+ fireEvent.click(section.querySelector('.session-section-title')!);expect(section.querySelector('.session-section-body')?.getAttribute('aria-hidden')).toBe('true');expect(section.querySelector('.session-section-icon .session-inbox-dot.error')).toBeTruthy();
+ view.rerender(<Drawer {...props} projectInboxViews={projectInboxViews(inboxRows(applyTerminalReads(states,new Set(['n-agent','n-terminal']))))}/>);
+ expect(section.querySelector('.session-inbox-dot')).toBeNull();expect(section.querySelector('.session-window-inbox-dot')).toBeNull();
+});
 it('renders one ordered mixed list, preserving existing role order and terminal selection',async()=>{
  localStorage.setItem('handmux.project-agent-order.p','["r2","r1"]');const select=vi.fn(),manage=vi.fn();const {container}=render(<Drawer {...props} onSelectProjectTerminal={select} onManageProjectTerminal={manage}/>);
  await screen.findByText('debug');expect(Array.from(container.querySelectorAll('.session-window-label')).map(row=>row.textContent)).toEqual(['Reviewer','Builder','debug']);const row=container.querySelector('[data-project-terminal-id="t"]')!;expect(row.getAttribute('aria-current')).toBe('page');

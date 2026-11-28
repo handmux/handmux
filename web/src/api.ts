@@ -621,6 +621,7 @@ export const installClaudeHooks = (): Promise<unknown> => (
 // Scope the inbox roster to the sessions this device has bound — the server returns only those panes.
 export interface PaneStateResponse {
   projectAgent?: import('./inbox.js').ProjectAgentInboxIdentity;
+  projectTerminal?: import('./inbox.js').ProjectTerminalInboxIdentity;
   kind?: string | null;
   session?: string | null;
   window?: string | null;
@@ -642,9 +643,12 @@ export const getStates = async (sessions: string[] = [], projects: string[] = []
     const state = recordOf(candidate);
     if (!state) continue;
     const role=recordOf(state.projectAgent);
+    const terminal=recordOf(state.projectTerminal);
     result[pane] = {
       ...(role && typeof role.projectId==='string' && typeof role.roleId==='string' && typeof role.projectName==='string' && typeof role.roleName==='string'
         ? {projectAgent:{projectId:role.projectId,roleId:role.roleId,projectName:role.projectName,roleName:role.roleName}} : {}),
+      ...(terminal && typeof terminal.projectId==='string' && typeof terminal.terminalId==='string' && typeof terminal.projectName==='string' && typeof terminal.terminalName==='string'
+        ? {projectTerminal:{projectId:terminal.projectId,terminalId:terminal.terminalId,projectName:terminal.projectName,terminalName:terminal.terminalName}} : {}),
       ...(typeof state.kind === 'string' || state.kind === null ? { kind: state.kind } : {}),
       ...(typeof state.session === 'string' || state.session === null ? { session: state.session } : {}),
       ...(typeof state.window === 'string' || state.window === null ? { window: state.window } : {}),

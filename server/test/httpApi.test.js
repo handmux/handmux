@@ -892,6 +892,30 @@ describe('claude events + push bound', () => {
     expect(getStates).toHaveBeenLastCalledWith(null);
   });
 
+  it.each(['', 'ordinary'])('GET /states preserves both trusted project memberships with multiple subscriptions and sessions=%s',async sessions=>{
+    const projectAgent={projectId:'p1',roleId:'same-id',projectName:'Same project',roleName:'Same member'};
+    const projectTerminal={projectId:'p2',terminalId:'same-id',projectName:'Same project',terminalName:'Same member'};
+    const locations=[
+      {id:'%911',session:'private-agent',window:'@911',windowName:'Same member',cmd:'node',tty:'/dev/p911'},
+      {id:'%922',session:'private-terminal',window:'@922',windowName:'Same member',cmd:'node',tty:'/dev/p922'},
+      {id:'%901',session:'ordinary',window:'@901',windowName:'Same member',cmd:'node',tty:'/dev/p901'},
+      {id:'%999',session:'unsubscribed-project',window:'@999',windowName:'Same member',cmd:'node',tty:'/dev/p999'},
+    ];
+    const runs=locations.map(pane=>({agentId:'new-provider',paneId:pane.id,runId:'run-'+pane.id}));
+    const events={getStates:vi.fn(async()=>({}))};
+    const agentRuntime={activeRuns:()=>runs,inbox:{read:()=>({serviceEpoch:'epoch',revision:1,availability:{},terminalNotifications:[],records:runs.map(run=>({run,source:{sourceId:'native',cursor:'1'},state:'working',message:'Working',acceptedAt:1,receivedAt:1}))})}};
+    const roster=vi.fn(async ids=>ids.includes('p1')?[{paneId:'%911',sessionName:'private-agent',projectAgent}]:[]);
+    const terminalRoster=vi.fn(async ids=>ids.includes('p2')?[{paneId:'%922',sessionName:'private-terminal',projectTerminal}]:[]);
+    const app=express();app.use('/api',createApiRouter({token:'good',commands:{...baseCommands,listLivePanes:async()=>locations},events,agentRuntime,
+      projectAgentLaunch:{roster},projectTerminals:{roster:terminalRoster}}));
+    const response=await auth(request(app).get(`/api/states?sessions=${sessions}&projects=p1,p2`)).expect(200);
+    expect(response.body['%911']).toMatchObject({kind:'working',projectAgent});
+    expect(response.body['%922']).toMatchObject({kind:'working',projectTerminal});
+    expect(response.body['%911']).not.toHaveProperty('projectTerminal');expect(response.body['%922']).not.toHaveProperty('projectAgent');
+    expect(Object.hasOwn(response.body,'%901')).toBe(!!sessions);expect(response.body['%999']).toBeUndefined();
+    expect(roster).toHaveBeenCalledWith(['p1','p2']);expect(terminalRoster).toHaveBeenCalledWith(['p1','p2']);expect(events.getStates).not.toHaveBeenCalled();
+  });
+
   it('GET /states projects a ready Core Inbox snapshot instead of provider state', async () => {
     const getStates = vi.fn(async () => ({ legacy: { kind: 'done' } }));
     const ref = { agentId: 'claude', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
