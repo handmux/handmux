@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import AdoptProjectItemSheet from '../src/components/AdoptProjectItemSheet.js';
 import {AgentCatalogProvider} from '../src/agentCatalog.js';
@@ -24,14 +24,16 @@ describe('Project Agent adoption picker',()=>{
   render(sheet());expect(screen.getByRole('status',{name:'加载中…'}).className).toBe('bind-session-skeleton');
   await act(async()=>loading.resolve([candidate,{...candidate,paneId:'%13',runId:'run-13',paneIndex:1}]));
   expect(screen.getAllByText('New Provider')).toHaveLength(2);
-  expect(screen.getAllByText('work / 2: review')).toHaveLength(2);expect(screen.getByText('· 分屏 0')).toBeTruthy();expect(screen.getByText('· 分屏 1')).toBeTruthy();
+  expect(screen.getAllByText('2: review')).toHaveLength(2);expect(screen.getAllByText('work')).toHaveLength(1);expect(screen.getByRole('region',{name:'work'})).toBeTruthy();expect(screen.getByText('· 分屏 0')).toBeTruthy();expect(screen.getByText('· 分屏 1')).toBeTruthy();
   expect(screen.getAllByRole('img',{name:'New Provider'})).toHaveLength(2);
  });
  it('keeps pane identifiers separate from long source names that can truncate',async()=>{
   const long={...candidate,sessionName:'very-long-session-name'.repeat(8),windowName:'very-long-window-name'.repeat(8)};
   vi.mocked(listProjectAgentCandidates).mockResolvedValueOnce([long,{...long,paneId:'%13',runId:'run-13',paneIndex:1}]);
   render(sheet());const first=await screen.findByRole('button',{name:/New Provider.*分屏 0/}),second=screen.getByRole('button',{name:/New Provider.*分屏 1/});
-  expect(first.querySelector('.project-agent-candidate-location')?.textContent).toBe(`${long.sessionName} / 2: ${long.windowName}`);
+  expect(screen.getAllByText(long.sessionName)).toHaveLength(1);expect(screen.getByRole('region',{name:long.sessionName})).toBeTruthy();
+  const heading=screen.getByRole('heading',{name:long.sessionName,level:3});expect(heading.tagName).toBe('H3');expect(heading.getAttribute('title')).toBe(long.sessionName);
+  expect(first.querySelector('.project-agent-candidate-location')?.textContent).toBe(`2: ${long.windowName}`);
   expect(first.querySelector('.project-agent-candidate-pane')?.textContent).toBe('· 分屏 0');expect(second.querySelector('.project-agent-candidate-pane')?.textContent).toBe('· 分屏 1');
  });
  it('shows quiet empty content, and retries a failed read',async()=>{
@@ -73,7 +75,7 @@ describe('Project Agent adoption picker',()=>{
  });
  it('does not publish an old project read or adoption into a new picker',async()=>{
   const old=deferred<ProjectAgentCandidate[]>();vi.mocked(listProjectAgentCandidates).mockReturnValueOnce(old.promise);
-  const view=render(sheet());view.rerender(sheet({project:{...project,id:'p2'}}));await screen.findByText('work / 2: review');
+  const view=render(sheet());view.rerender(sheet({project:{...project,id:'p2'}}));await screen.findByText('2: review');
   await act(async()=>old.resolve([{...candidate,windowName:'OLD'}]));expect(screen.queryByText(/OLD/)).toBeNull();
   const pending=deferred<ProjectAgentRole>();vi.mocked(adoptProjectAgent).mockReturnValueOnce(pending.promise);const onAdopted=vi.fn();
   view.rerender(sheet({project:{...project,id:'p2'},onAdopted}));fireEvent.click(screen.getByRole('button',{name:/New Provider.*分屏 0/}));
@@ -88,6 +90,38 @@ describe('Project Agent adoption picker',()=>{
   expect(screen.queryByRole('dialog')).toBeNull();expect(screen.getByTestId('drawer')).toBeTruthy();
   await act(async()=>pending.resolve(role));expect(onAdopted).not.toHaveBeenCalled();
  });
+});
+
+it.each(['agent','terminal'] as const)('groups %s candidates by first-seen session and sorts numeric window and pane indexes without changing selection identity',async kind=>{
+ const sources=[
+  {paneId:'%42',sourceToken:'source-42',sessionName:'zeta',windowName:'窗口 10',windowIndex:10,paneIndex:2,currentCommand:'zsh'},
+  {paneId:'%51',sourceToken:'source-51',sessionName:'alpha',windowName:'窗口 1',windowIndex:1,paneIndex:0,currentCommand:'zsh'},
+  {paneId:'%40',sourceToken:'source-40',sessionName:'zeta',windowName:'窗口 2',windowIndex:2,paneIndex:10,currentCommand:'zsh'},
+  {paneId:'%32',sourceToken:'source-32',sessionName:'zeta',windowName:'窗口 2',windowIndex:2,paneIndex:2,currentCommand:'zsh'},
+  {paneId:'%50',sourceToken:'source-50',sessionName:'alpha',windowName:'窗口 0',windowIndex:0,paneIndex:3,currentCommand:'zsh'},
+  {paneId:'%41',sourceToken:'source-41',sessionName:'zeta',windowName:'窗口 10',windowIndex:10,paneIndex:0,currentCommand:'zsh'},
+ ];
+ if(kind==='agent'){
+  vi.mocked(listProjectAgentCandidates).mockResolvedValueOnce(sources.map(({currentCommand:_,...source})=>({...source,agentId:candidate.agentId,runId:'run-'+source.paneId})));
+  render(sheet());
+ }else{
+  vi.mocked(listProjectTerminalCandidates).mockResolvedValueOnce(sources);
+  vi.mocked(adoptProjectTerminal).mockResolvedValueOnce({terminal:{id:'t',projectId:project.id,name:'窗口 2',description:'',cwd:'/repo',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'op'}});
+  render(<AdoptProjectItemSheet project={project} kind="terminal" onClose={()=>{}} onAdopted={()=>{}}/>);
+ }
+ const first=await screen.findByRole('region',{name:'zeta'}),second=screen.getByRole('region',{name:'alpha'});
+ expect(screen.getAllByRole('heading',{level:3}).map(node=>node.textContent)).toEqual(['zeta','alpha']);
+ expect(screen.getAllByText('zeta')).toHaveLength(1);expect(screen.getAllByText('alpha')).toHaveLength(1);
+ const locations=(region:HTMLElement)=>within(region).getAllByRole('button').map(button=>button.querySelector('.project-agent-candidate-location')?.textContent);
+ const panes=(region:HTMLElement)=>within(region).getAllByRole('button').map(button=>button.querySelector('.project-agent-candidate-pane')?.textContent);
+ expect(locations(first)).toEqual(['2: 窗口 2','2: 窗口 2','10: 窗口 10','10: 窗口 10']);
+ expect(panes(first)).toEqual(['· 分屏 2','· 分屏 10','· 分屏 0','· 分屏 2']);
+ expect(locations(second)).toEqual(['0: 窗口 0','1: 窗口 1']);
+ fireEvent.click(within(first).getAllByRole('button')[0]!);
+ await waitFor(()=>expect(kind==='agent'?adoptProjectAgent:adoptProjectTerminal).toHaveBeenCalledOnce());
+ const expected={paneId:'%32',sourceToken:'source-32',requestId:expect.any(String)};
+ if(kind==='agent')expect(adoptProjectAgent).toHaveBeenCalledWith(project.id,{...expected,runId:'run-%32'});
+ else expect(adoptProjectTerminal).toHaveBeenCalledWith(project.id,expected);
 });
 
 describe('Project plain terminal adoption picker',()=>{

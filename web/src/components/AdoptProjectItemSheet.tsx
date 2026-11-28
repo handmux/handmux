@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useId, useRef, useState} from 'react';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
 import {useBackButton} from '../hooks/useBackButton.js';
 import {t} from '../i18n';
@@ -20,6 +20,18 @@ type Props = BaseProps & ({
   onRecorded?: (snapshot: ProjectTerminalSnapshot) => void;
 });
 type Candidate = ProjectAgentCandidate | ProjectTerminalCandidate;
+function groupCandidates(rows: readonly Candidate[]): {sessionName:string; rows:Candidate[]}[] {
+  const sessions = new Map<string, Candidate[]>();
+  for (const candidate of rows) {
+    const session = sessions.get(candidate.sessionName);
+    if (session) session.push(candidate);
+    else sessions.set(candidate.sessionName, [candidate]);
+  }
+  return [...sessions].map(([sessionName, candidates]) => ({
+    sessionName,
+    rows: candidates.sort((a, b) => a.windowIndex - b.windowIndex || a.paneIndex - b.paneIndex),
+  }));
+}
 function message(cause: unknown, reading: boolean, kind: 'agent'|'terminal'): string {
   const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;
   if (code === 'PROJECT_AGENT_IDENTITY_MISMATCH' || code === 'PROJECT_AGENT_VALIDATION'
@@ -40,12 +52,13 @@ function CandidateRow({candidate, busy, onSelect}: {candidate: Candidate; busy: 
   return <button type="button" className="bind-session-row project-agent-candidate-row" disabled={busy} onClick={onSelect}>
     {agentId?<AgentMark agent={agentId}/>:<TerminalMark/>}
     <span className="project-agent-candidate-copy"><strong>{label}</strong>
-      <small><span className="project-agent-candidate-location">{candidate.sessionName} / {candidate.windowIndex}: {candidate.windowName}</span>
+      <small><span className="project-agent-candidate-location">{candidate.windowIndex}: {candidate.windowName}</span>
         <span className="project-agent-candidate-pane">· {t('project.agent.adoptPane', {index: candidate.paneIndex})}</span></small></span>
     <ChevronRightIcon/>
   </button>;
 }
 export default function AdoptProjectItemSheet(props: Props) {
+  const id = useId();
   const {project, onClose} = props;
   const kind = props.kind ?? 'agent';
   const scope = JSON.stringify([project.id, kind]);
@@ -112,6 +125,7 @@ export default function AdoptProjectItemSheet(props: Props) {
     }
   };
   const rows = list?.scope === scope ? list.rows : [];
+  const sessions = groupCandidates(rows);
   return <>
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
     <div className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-label={t(`project.${kind}.adopt`)} aria-modal="true" aria-busy={busy || undefined}>
@@ -128,9 +142,12 @@ export default function AdoptProjectItemSheet(props: Props) {
             {[0,1,2].map(row => <div className="bind-session-skeleton-row" key={row}><i/><i/><i/></div>)}
           </div> : loadError ? <div className="workspace-load-error" role="alert"><span>{loadError}</span>
             <button type="button" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></div>
-          : rows.length ? <ul className="bind-session-list">{rows.map(candidate => <li key={`${candidate.paneId}:${candidate.sourceToken}`}>
-            <CandidateRow candidate={candidate} busy={busy || failure?.refresh === true} onSelect={() => void adopt(candidate)}/>
-          </li>)}</ul> : <div className="bind-session-empty" role="status">{kind==='agent'?<AgentMark agent={null}/>:<TerminalMark/>}
+          : rows.length ? sessions.map((session, index) => <section key={session.sessionName} className="bind-sheet-section" aria-labelledby={`${id}-session-${index}`}>
+            <h3 id={`${id}-session-${index}`} className="settings-label project-adoption-session-title" title={session.sessionName}>{session.sessionName}</h3>
+            <ul className="bind-session-list">{session.rows.map(candidate => <li key={`${candidate.paneId}:${candidate.sourceToken}`}>
+              <CandidateRow candidate={candidate} busy={busy || failure?.refresh === true} onSelect={() => void adopt(candidate)}/>
+            </li>)}</ul>
+          </section>) : <div className="bind-session-empty" role="status">{kind==='agent'?<AgentMark agent={null}/>:<TerminalMark/>}
             <div><strong>{t(`project.${kind}.adoptEmpty`)}</strong><span>{t(`project.${kind}.adoptEmptyHint`)}</span></div></div>}
           {!loading && !loadError && rows.length > 0 && <div className="settings-hint">{t('project.agent.adoptHint')}</div>}
         </div>

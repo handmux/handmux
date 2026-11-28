@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {act,cleanup,fireEvent,render,screen} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import AdoptProjectItemSheet from '../src/components/AdoptProjectItemSheet.js';
 import ProjectAgentSheet from '../src/components/ProjectAgentSheet.js';
@@ -28,7 +28,7 @@ function Harness({kind}:{kind:'agent'|'terminal'}){
  </>;
 }
 it.each(['agent','terminal'] as const)('hands real Back history from the %s picker to its editor, retaining the original page and adopted item',async kind=>{
- render(<Harness kind={kind}/>);const main=screen.getByTestId('main');fireEvent.click(await screen.findByRole('button',{name:/分屏 0/}));
+ render(<Harness kind={kind}/>);const main=screen.getByTestId('main');const session=await screen.findByRole('region',{name:'desktop'});fireEvent.click(within(session).getByRole('button',{name:/分屏 0/}));
  await screen.findByRole('textbox',{name:kind==='agent'?'名称':'新名称'});
  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));history.back();await new Promise(resolve=>setTimeout(resolve,50));});
  expect(screen.queryByRole('dialog')).toBeNull();expect(screen.getByTestId('drawer').textContent).toBe(kind==='agent'?role.name:terminal.name);expect(screen.getByTestId('main')).toBe(main);

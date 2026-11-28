@@ -1111,6 +1111,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row > svg:last-child { flex: none; width: 16px; height: 16px; color: rgba(235,235,245,.4); }
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
+.project-adoption-session-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .project-agent-candidate-row { padding-top: 10px; padding-bottom: 10px; }
 .project-agent-candidate-row > :is(.agent-mark,.terminal-mark) { flex: none; font-size: 20px; }
 .project-agent-candidate-copy { display: flex; flex-direction: column; gap: 4px; }
