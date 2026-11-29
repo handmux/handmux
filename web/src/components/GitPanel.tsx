@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import type { CSSProperties, ReactNode, RefObject, UIEvent as ReactUIEvent } from 'react';
-import { fetchPaneCwd, gitRepos as apiRepos, gitStatus, gitLog, gitBranches, gitDiff, gitCommit } from '../api.js';
+import type { CSSProperties, MutableRefObject, ReactNode, RefObject, UIEvent as ReactUIEvent } from 'react';
+import { fetchPaneCwd, gitWorktree, gitRepos as apiRepos, gitStatus, gitLog, gitBranches, gitDiff, gitCommit } from '../api.js';
 import { getGitRepos, addGitRepos, removeGitRepo, getDiffFontIndex, setDiffFontIndex, DOC_FONT_SIZES } from '../storage.js';
 import { parseDiff } from '../gitDiff.js';
 import DirPicker from './DirPicker.jsx';
@@ -18,12 +18,18 @@ import {
 } from '../gitContracts.js';
 import type { GitBranch, GitChange, GitCommitDetail, GitCommitSummary } from '../gitContracts.js';
 import type { GitDiffFile } from '../gitDiff.js';
+import type { ProjectToolDirectory } from '../projectTask/useProjectDirectoryTool.js';
 
 type DrillFrame =
   | { kind: 'diff'; path: string; commit?: string; staged?: boolean }
   | { kind: 'commit'; hash: string };
 
 type ExpandedSection = 'changes' | 'commits';
+const initialSections = { changes: true, commits: true };
+interface SessionGitView {
+  repo: string | null;
+  expanded: Record<ExpandedSection, boolean>;
+}
 
 interface DiffPayload {
   kind: 'diff';
@@ -44,6 +50,7 @@ interface DrillData {
 
 export interface GitPanelProps {
   open: boolean;
+  projectDirectory?: ProjectToolDirectory | null;
   pane?: string | null;
   windowId?: string | null;
   inset?: number;
@@ -80,7 +87,23 @@ function statusBadge(x: string | null | undefined, y: string | null | undefined)
 // middle, paged 20-at-a-time on scroll) — plus a top-right branch dropdown; it drills into per-file
 // diffs / commit details. Picking a branch only re-points 提交 at that branch's log (git log <ref>);
 // it never checks out, so the shared work tree is safe.
-export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: GitPanelProps) {
+export default function GitPanel(props: GitPanelProps) {
+  const sessionView = useRef<SessionGitView>({repo: null, expanded: initialSections});
+  const inset = props.inset ?? 0;
+  const style: CSSProperties & { '--kb-inset': string } = { '--kb-inset': `${inset}px` };
+  // The sheet owns the slide transition. Only the contents (including pending
+  // directory picks and drill history) belong to the project that opened it.
+  return (
+    <OverlayPortal keyboardInset={inset}>
+      <div className={`file-sheet git-sheet ${props.open ? 'open' : ''}`} aria-hidden={!props.open} style={style}>
+        <GitPanelContents key={props.projectDirectory?.owner ?? 'session'} {...props} sessionView={sessionView} />
+      </div>
+    </OverlayPortal>
+  );
+}
+
+function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset = 0, onClose, sessionView }:
+  GitPanelProps & {sessionView: MutableRefObject<SessionGitView>}) {
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -88,6 +111,7 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
   }, []);
 
   const [repos, setRepos] = useState<string[]>([]);
+  const [projectReposLoaded, setProjectReposLoaded] = useState(false);
   const [active, setActive] = useState<string | null>(null);
   // Drill-down navigation stack: each frame is {kind:'diff',path,commit?,staged?} | {kind:'commit',hash}.
   // The top frame is the page on screen; [] is the repo home (the combined sections page).
@@ -111,7 +135,7 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
   const [loadingMore, setLoadingMore] = useState(false);
   // Home zones (both collapsible): 变更 = top, 提交 = elastic middle. 分支 isn't a zone — it's a
   // top-right dropdown that re-points 提交 at the picked branch (read-only).
-  const [expanded, setExpanded] = useState<Record<ExpandedSection, boolean>>({ changes: true, commits: true });
+  const [expanded, setExpanded] = useState(projectDirectory ? initialSections : sessionView.current.expanded);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const commitsBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,24 +182,29 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
     if (!open) return undefined;
     let cancelled = false;
     setStack([]); setViewedBranch(null); setError(null); setNotice(null);
+    if (projectDirectory && !projectDirectory.path) return;
     const stored = stringList(getGitRepos(windowId));
-    if (stored.length) {
+    if (!projectDirectory && stored.length) {
       setRepos(stored);
-      setActive((current) => (current && stored.includes(current) ? current : stored[0] ?? null));
+      const previous = sessionView.current.repo;
+      setActive(previous && stored.includes(previous) ? previous : stored[0] ?? null);
       return () => { cancelled = true; };
     }
     setRepos([]); setActive(null);
     (async () => {
       try {
-        if (!pane) return;
-        const cwd = cwdOf(await fetchPaneCwd(pane));
-        if (!cwd) return;
-        const found = parseGitRepos(await apiRepos(cwd));
-        if (cancelled || !found.length) return;
-        const next = stringList(addGitRepos(windowId, found.map((repo) => repo.path)));
+        const cwd = projectDirectory?.path ?? (pane ? cwdOf(await fetchPaneCwd(pane)) : null);
+        if (cancelled || !cwd) return;
+        // A project member may be several directories below its linked worktree.
+        // Status, diff and commit paths all need that worktree's actual root.
+        const worktree = projectDirectory ? await gitWorktree(cwd) : null;
         if (cancelled) return;
+        const found = worktree ? [worktree.path] : parseGitRepos(await apiRepos(cwd)).map(repo => repo.path);
+        if (cancelled) return;
+        const next = found.length ? stringList(addGitRepos(windowId, found)) : stored;
         setRepos(next);
-        setActive(next[0] ?? null);
+        setActive((projectDirectory ? found[0] : next[0]) ?? null);
+        if (projectDirectory) setProjectReposLoaded(true);
       } catch (caught) {
         if (cancelled) return;
         // "outside home" isn't a failure — the repo just sits outside the area handmux can browse.
@@ -185,7 +214,7 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
       }
     })();
     return () => { cancelled = true; };
-  }, [open, pane, windowId]);
+  }, [open, pane, windowId, projectDirectory]);
 
   // Seed the bind-repo picker at the pane's LIVE cwd whenever the panel is open. The discovery effect
   // above only learns the cwd when NO repos are bound yet; once a window has repos it returns early, so
@@ -280,7 +309,10 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
   // Both the on-screen ‹ and hardware Back go through history so they share the one back path above.
   const goBack = useCallback(() => { window.history.back(); }, []);
 
-  const switchRepo = (path: string): void => { setActive(path); setStack([]); setViewedBranch(null); };
+  const switchRepo = (path: string): void => {
+    if (!projectDirectory) sessionView.current.repo = path;
+    setActive(path); setStack([]); setViewedBranch(null);
+  };
   const onPick = async (dir: string): Promise<void> => {
     setPickOpen(false);      // DirPicker cleanup balances the history entry it owns.
     setNotice(null);
@@ -322,7 +354,11 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
     setViewedBranch(next);
     setCommits(null); setCommitLimit(20);
   };
-  const toggle = (key: ExpandedSection): void => setExpanded((current) => ({ ...current, [key]: !current[key] }));
+  const toggle = (key: ExpandedSection): void => {
+    const next = {...expanded, [key]: !expanded[key]};
+    if (!projectDirectory) sessionView.current.expanded = next;
+    setExpanded(next);
+  };
 
   // 提交 is the middle zone with its own scroll: near the bottom, pull the next 20 (only while the
   // last page came back full — a short page means we've reached the end).
@@ -341,23 +377,18 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
   const viewingOther = !!viewedBranch && viewedBranch !== currentBranch?.name;
   const shownBranchInfo = viewedBranch ? (branches || []).find((b) => b.name === viewedBranch) : currentBranch;
 
-  // Stay mounted while closed (translated off-screen) so opening slides up via the .file-sheet
-  // transition, exactly like the file browser — returning null would mount already-open and skip it.
   // Only surface drill data that belongs to the page on screen (see viewKey).
   const shown: DrillPayload | null = data && data.key === viewKey ? data.payload : null;
   const drilledIn = !!drill;
   const title = drill?.kind === 'commit' ? t('git.commitDetail')
     : drill?.kind === 'diff' ? (drill.path || t('git.diff'))
     : '';
-  const sheetStyle: CSSProperties & { '--kb-inset': string } = { '--kb-inset': `${inset}px` };
+  const emptyMessage = !projectDirectory ? 'git.noRepoBound'
+    : projectDirectory.failed ? 'git.errReadDir'
+    : projectReposLoaded ? 'git.noRepoInDir' : 'common.loading';
 
   return (
-    <OverlayPortal keyboardInset={inset}>
-      <div
-        className={`file-sheet git-sheet ${open ? 'open' : ''}`}
-        aria-hidden={!open}
-        style={sheetStyle}
-      >
+    <>
       {/* Top row, FileManager-style: repo switching + 绑定 on the left (scrolls), collapse at top-right.
           When drilled into a diff/commit, the left area becomes a back button + the file/commit title. */}
       <div className="file-tabs git-head">
@@ -368,7 +399,7 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
           </div>
         ) : (
           <div className="git-tabs-scroll">
-            <button className="git-tab-add" aria-label={t('git.bindRepo')} title={t('git.bindRepo')} onClick={openPicker}>＋</button>
+            <button className="git-tab-add" disabled={!!projectDirectory && !projectDirectory.path} aria-label={t('git.bindRepo')} title={t('git.bindRepo')} onClick={openPicker}>＋</button>
             {repos.map((p) => (
               <div key={p} className={`git-tab ${p === active ? 'active' : ''}`}>
                 <button className="git-tab-label" onClick={() => switchRepo(p)}>{basename(p)}</button>
@@ -436,7 +467,7 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
         {error && <div className="git-error">{error}</div>}
         {notice && !error && !drilledIn && <div className="git-notice">{notice}</div>}
         {!active && !error && !notice && (
-          <div className="git-empty">{t('git.noRepoBound')}</div>
+          <div className="git-empty">{t(emptyMessage)}</div>
         )}
 
         {drilledIn && active && !error && (
@@ -479,15 +510,14 @@ export default function GitPanel({ open, pane, windowId, inset = 0, onClose }: G
 
       <DirPicker
         open={pickOpen}
-        seedCwd={seedCwd}
+        seedCwd={projectDirectory?.path ?? seedCwd}
         pane={pane ?? null}
         inset={inset}
         hint={t('git.pickerHint')}
         onPick={onPick}
         onClose={() => setPickOpen(false)}
       />
-    </div>
-    </OverlayPortal>
+    </>
   );
 }
 

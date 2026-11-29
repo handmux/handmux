@@ -1,3 +1,4 @@
+import { useProjectDirectoryTool } from './projectTask/useProjectDirectoryTool.js';
 import {useProjectTerminals} from './projectTask/useProjectTerminals.js';
 import {useProjectTerminalRuntime} from './projectTask/useProjectTerminalRuntime.js';
 import {projectItems,type ProjectItem} from './projectTask/projectItems.js';
@@ -602,7 +603,7 @@ export default function App() {
   const [paneResizePending, setPaneResizePending] = useState(0);
   const [openMapFor, setOpenMapFor] = useState<string | null>(null); // window id whose split map "管理分屏" asked to open
   const [paneMapOpen, setPaneMapOpen] = useState(false);
-  const [fileManagerOpen, setFileManagerOpen] = useState(false); // file-viewer bottom-sheet visibility
+  const [directFilesOpen, setFileManagerOpen] = useState(false); // ordinary viewer entries (document links, share, Session toolbar)
   const [gitOpen, setGitOpen] = useState(false);
   const [pendingShare, setPendingShare] = useState<File | null>(null); // a File shared in via Web Share Target, awaiting a destination
   const [basePrompt, setBasePrompt] = useState<BasePrompt | null>(null); // { rawPath } while asking for a relative path's base dir
@@ -720,6 +721,17 @@ export default function App() {
       || projectAgent.runtime?.error === 'launch-unsupported')
     && current.session.id === liveProjectTarget.sessionId && current.session.name === liveProjectTarget.sessionName
     && current.window.id === liveProjectTarget.windowId && current.paneId === liveProjectTarget.paneId));
+  const toolbarHomePath = selectedProjectItem?.kind === 'project' && selectedProject?.id === selectedProjectItem.projectId
+    ? selectedProject.rootPath : null;
+  const toolbarPane = selectedProjectItem && selectedProjectItem.kind !== 'project' && projectCarrierReady ? current : null;
+  const toolbarOwner = !needToken && rootView === 'project' && (toolbarHomePath || toolbarPane)
+    ? JSON.stringify([selectedProjectItem, toolbarHomePath, toolbarPane?.session.id, toolbarPane?.session.name,
+      toolbarPane?.window.id, toolbarPane?.paneId, projectTerminal.snapshot?.runtime.operationId ?? projectAgent.runtime?.operationId])
+    : null;
+  const directoryTool = useProjectDirectoryTool(toolbarOwner, toolbarHomePath, toolbarPane?.paneId ?? null);
+  const projectFiles = directoryTool.active?.kind === 'files' ? directoryTool.active : null;
+  const projectGit = directoryTool.active?.kind === 'git' ? directoryTool.active : null;
+  const fileManagerOpen = directFilesOpen || !!projectFiles;
   // An owned dead carrier still supplies real output, but cannot accept terminal input.
   const projectCarrierEnded = projectCarrierReady && ((!!projectAgent.selection && projectAgent.runtime?.carrierDead === true)|| (!!projectTerminal.selection&&projectTerminal.snapshot?.runtime.status==='dead'));
   const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded;
@@ -4040,7 +4052,12 @@ export default function App() {
     if (image) {
       // Re-tapping an already-open image re-activates it and refreshes (conditional — re-downloads only
       // if the file changed on disk); a first open fetches the bytes and records the mtime for later.
-      if (docTabs.tabs.some((t) => t.key === abs && !t.loading)) { docTabs.activate(abs); void refreshDocTab(abs); setFileManagerOpen(true); return; }
+      if (docTabs.tabs.some((tab) => tab.key === abs && !tab.loading)) {
+        docTabs.activate(abs);
+        void refreshDocTab(abs);
+        if (!fileManagerOpen) setFileManagerOpen(true);
+        return;
+      }
     }
     const ownsTab = beginDocRead(abs);
     // Revealing the sheet is what shows the viewer's loading page, so it happens before the bytes arrive.
@@ -4056,7 +4073,7 @@ export default function App() {
       loading: !alreadyLoaded,
       anchorRequest,
     });
-    setFileManagerOpen(true);
+    if (!sheetWasOpen) setFileManagerOpen(true);
     try {
       if (image) {
         const fetched = await fetchImageUrl(abs); // throws on 404/401 → caller's recovery
@@ -4178,8 +4195,16 @@ export default function App() {
   // Switching to a doc tab is instant (activate), then its content refreshes in the background.
   const activateDocTab = (key: string) => { ++docOpenSequenceRef.current; docTabs.activate(key); void refreshDocTab(key); };
 
-  // Topbar file button: reveal the sheet and refresh whatever doc it lands on ("switch away & back").
-  const reopenFiles = () => { ++docOpenSequenceRef.current; setFileManagerOpen(true); void refreshDocTab(docTabs.active); };
+  const reopenFiles = () => {
+    ++docOpenSequenceRef.current;
+    if (rootView === 'project') {
+      docTabs.activate('home');
+      directoryTool.open('files');
+    } else {
+      setFileManagerOpen(true);
+      void refreshDocTab(docTabs.active);
+    }
+  };
 
   // req() throws Error("/api/... -> 404"); map the trailing status to a readable reason.
   const friendlyDocError = (error: unknown): string => {
@@ -4648,38 +4673,40 @@ export default function App() {
         style={inset > 0 ? rootView === 'project' && selectedProjectItem?.kind === 'project'
           ? { height: `calc(100% - ${inset}px)` }
           : { transform: `translateY(-${inset}px)` } : undefined}>
-      {rootView === 'project' && <header className="topbar">
-        <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer} aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
-        <button type="button" className="session-name" onClick={openDrawer}
-          aria-expanded={drawerOpen} aria-controls="session-drawer">{selectedProject?.name || t('project.root.projects')}</button>
-        {inboxControl}
-      </header>}
-      {rootView === 'session' && <header className="topbar">
+      <header className="topbar">
         <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer}
           aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
-        <button type="button" className="session-name" {...sessionNameLongPress}
-          onClick={(event) => {
-            sessionNameLongPress.onClick(event);
-            if (!event.defaultPrevented) openDrawer();
-          }}
-          aria-label={current?.session?.name ?? t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
-          {current?.session?.name ?? '—'}
-        </button>
-        {/* Always render so it doesn't pop in late once `current` loads — just disable until ready. */}
-        <button className="topbar-icon" onClick={() => setIdeaOpen(true)} aria-label={t('app.ideas')} title={t('app.ideas')}
-          disabled={!current}>
-          <BulbIcon />
-          {ideaCount > 0 && <span className="idea-badge">{ideaCount}</span>}
-        </button>
+        {rootView === 'project' ? (
+          <button type="button" className="session-name" onClick={openDrawer}
+            aria-expanded={drawerOpen} aria-controls="session-drawer">{selectedProject?.name || t('project.root.projects')}</button>
+        ) : (
+          <button type="button" className="session-name" {...sessionNameLongPress}
+            onClick={(event) => {
+              sessionNameLongPress.onClick(event);
+              if (!event.defaultPrevented) openDrawer();
+            }}
+            aria-label={current?.session?.name ?? t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
+            {current?.session?.name ?? '—'}
+          </button>
+        )}
+        {rootView === 'session' && (
+          <button className="topbar-icon" onClick={() => setIdeaOpen(true)} aria-label={t('app.ideas')} title={t('app.ideas')}
+            disabled={!current}>
+            <BulbIcon />
+            {ideaCount > 0 && <span className="idea-badge">{ideaCount}</span>}
+          </button>
+        )}
         {inboxControl}
         <button className="topbar-icon" onClick={() => setUsageOpen(true)} aria-label={t('usage.title')} title={t('usage.title')}><GaugeIcon /></button>
         <button className={`topbar-icon browser-entry${browserStatus ? ` ${browserStatus}` : ''}`}
           onClick={() => browser.setOpen(true)} aria-label={t('app.browser')} title={t('app.browser')}>
           <GlobeIcon />
         </button>
-        <button className="topbar-icon" onClick={() => setGitOpen(true)} aria-label="Git" title="Git"><GitIcon /></button>
-        <button className="topbar-icon" onClick={reopenFiles} aria-label={t('app.files')} title={t('app.files')}><FolderIcon /></button>
-      </header>}
+        <button className="topbar-icon" disabled={rootView === 'project' && !toolbarOwner}
+          onClick={() => rootView === 'project' ? directoryTool.open('git') : setGitOpen(true)} aria-label="Git" title="Git"><GitIcon /></button>
+        <button className="topbar-icon" disabled={rootView === 'project' && !toolbarOwner}
+          onClick={reopenFiles} aria-label={t('app.files')} title={t('app.files')}><FolderIcon /></button>
+      </header>
       <UsagePage
         open={usageOpen}
         onClose={() => setUsageOpen(false)}
@@ -5088,13 +5115,15 @@ export default function App() {
       </ActionSheet>
       <FileManager
         open={fileManagerOpen}
-        pane={current?.paneId ?? null}
-        windowId={current?.window?.id ?? null}
+        projectDirectory={projectFiles}
+        pane={rootView === 'session' ? current?.paneId ?? null : toolbarPane?.paneId ?? null}
+        windowId={rootView === 'session' ? current?.window.id ?? null
+          : projectFiles ? null : toolbarPane?.window.id ?? null}
         tabs={docTabs.tabs}
         active={docTabs.active}
         onActivate={activateDocTab}
         onCloseTab={closeDocTab}
-        onMinimize={() => { ++docOpenSequenceRef.current; setFileManagerOpen(false); }}
+        onMinimize={() => { ++docOpenSequenceRef.current; setFileManagerOpen(false); if (projectFiles) directoryTool.close(); }}
         onOpenDoc={onOpenDoc}
         onReloadDoc={(key) => refreshDocTab(key, true)}
         onSavedDoc={applySavedDoc}
@@ -5102,8 +5131,11 @@ export default function App() {
         pendingShare={pendingShare}
         onPendingConsumed={() => setPendingShare(null)}
       />
-      <GitPanel open={gitOpen} pane={current?.paneId ?? null} windowId={current?.window?.id ?? null}
-        inset={inset} onClose={() => setGitOpen(false)} />
+      <GitPanel open={gitOpen || !!projectGit} projectDirectory={projectGit}
+        pane={rootView === 'session' ? current?.paneId ?? null : null}
+        windowId={rootView === 'session' ? current?.window.id ?? null
+          : projectGit?.path ? JSON.stringify([selectedProjectItem, projectGit.path]) : null}
+        inset={inset} onClose={() => { setGitOpen(false); if (projectGit) directoryTool.close(); }} />
       {/* App-wide upload lock (portal on <body>) — driven by the shared uploadJob store from either the
           chat ＋ or the file browser; blocks interaction during a transfer, Cancel is the only control. */}
       <UploadOverlay />

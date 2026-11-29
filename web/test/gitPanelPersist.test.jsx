@@ -13,6 +13,7 @@ vi.mock('../src/api.js', () => ({
     if (dir === '/home/u/proj/other') return { repos: [{ name: 'other', path: '/home/u/proj/other' }] };
     return { repos: [] };
   }),
+  gitWorktree: vi.fn(),
   gitStatus: vi.fn(async () => ({ changes: [] })),
   gitLog: vi.fn(async () => ({ commits: [] })),
   gitBranches: vi.fn(async () => ({ branches: [{ name: 'main', current: true }] })),
@@ -29,8 +30,8 @@ vi.mock('../src/api.js', () => ({
 }));
 
 import GitPanel from '../src/components/GitPanel.jsx';
-import { getGitRepos } from '../src/storage.js';
-import { gitRepos } from '../src/api.js';
+import { getGitRepos, addGitRepos } from '../src/storage.js';
+import { gitRepos, gitWorktree, gitStatus } from '../src/api.js';
 
 let container, root;
 beforeEach(() => { localStorage.clear(); container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
@@ -72,6 +73,36 @@ describe('GitPanel persistence across close→reopen', () => {
     await render({ open: true });
     await settle();
     expect(qa('.git-tab-label')).toEqual(['proj']);
+  });
+
+  it('retains the Session repository selection and collapsed sections across a project Git visit', async () => {
+    addGitRepos('@1', ['/home/u/proj', '/home/u/second']);
+    await render({open:true});
+    click([...document.querySelectorAll('.git-tab-label')].find(button => button.textContent === 'second'));
+    click(q('.git-section--top .git-section-head'));
+    await render({open:false});
+    const projectDirectory = {owner:'work', path:'/home/u/project-area', failed:false};
+    gitWorktree.mockResolvedValue({path:projectDirectory.path});
+    await render({open:true, pane:null, windowId:'project-area', projectDirectory});
+    expect(q('.git-tab.active').textContent).toContain('project-area');
+    await render({open:false});
+    await render({open:true});
+    expect(q('.git-tab.active').textContent).toContain('second');
+    expect(q('.git-section--top .git-section-head').getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps external bindings available without opening them for a project directory with no repositories', async () => {
+    addGitRepos('workspace', ['/home/u/other']);
+    gitWorktree.mockResolvedValue(null);
+    const projectDirectory = {owner:'workspace', path:'/home/u/empty', failed:false};
+    await render({open:true, pane:null, windowId:'workspace', projectDirectory});
+    expect(q('.git-empty')).not.toBeNull();
+    expect(gitStatus).not.toHaveBeenCalled();
+    const bound = q('.git-tab-label');
+    expect(bound.textContent).toBe('other');
+    click(bound);
+    await settle();
+    expect(gitStatus).toHaveBeenCalledWith('/home/u/other');
   });
 
   it('a repo added via the + picker APPENDS (not overwrite) and survives reopen', async () => {

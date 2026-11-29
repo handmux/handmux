@@ -66,6 +66,8 @@ const api = vi.hoisted(() => ({
   applyWindowLayout: vi.fn(),
   restoreWindowSize: vi.fn(),
   markAgentTerminalNotificationsRead: vi.fn(),
+  fetchDir: vi.fn(), fetchPaneCwd: vi.fn(), gitWorktree: vi.fn(),
+  gitRepos: vi.fn(), gitStatus: vi.fn(), gitLog: vi.fn(), gitBranches: vi.fn(),
   fetchDoc: vi.fn(),
   fetchImageUrl: vi.fn(),
   renameSession: vi.fn(),
@@ -447,6 +449,11 @@ beforeEach(() => {
   api.applyWindowLayout.mockResolvedValue({ ok: true });
   api.restoreWindowSize.mockResolvedValue({ ok: true });
   api.markAgentTerminalNotificationsRead.mockResolvedValue({ ok: true });
+  api.fetchDir.mockImplementation(async path => ({path: path || '/home', home:'/home', parent:null, entries:[]}));
+  api.gitRepos.mockResolvedValue({repos:[]});
+  api.gitStatus.mockResolvedValue({changes:[]});
+  api.gitLog.mockResolvedValue({commits:[]});
+  api.gitBranches.mockResolvedValue({branches:[]});
   api.fetchDoc.mockResolvedValue({ type: 'markdown', name: '数据现状.md', content: '# 数据现状' });
   push.getNotifications.mockResolvedValue([]);
 });
@@ -958,6 +965,52 @@ describe('App project guideline file viewer',()=>{
     await act(async()=>roleEntry.drawer!.onSwitchSession!());await flush();
     fireEvent.click(screen.getByRole('button',{name:'文件'}));await flush();
   }
+  it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
+    const {panel} = await openSettings();
+    const bar = within(requiredElement(document, '.topbar'));
+    const tools = ['收件箱', '用量', '网页预览器', 'Git', '文件'];
+    const gitShell = requiredElement(document, '.git-sheet');
+    expect(bar.getAllByRole('button').slice(2).map(button => button.title)).toEqual(tools);
+    expect(api.fetchDir).not.toHaveBeenCalled();
+    expect(api.gitWorktree).not.toHaveBeenCalled();
+    fireEvent.click(bar.getByRole('button', {name:'收件箱'}));
+    expect(screen.getByRole('dialog', {name:'收件箱'})).toBeTruthy();
+    fireEvent.click(bar.getByRole('button', {name:'收件箱'}));
+    fireEvent.click(bar.getByRole('button', {name:'用量'}));
+    fireEvent.click(within(screen.getByRole('dialog', {name:'用量'})).getByRole('button', {name:'关闭'}));
+    fireEvent.click(bar.getByRole('button', {name:'网页预览器'}));
+    expect(document.querySelector('.browser-sheet.open')).toBeTruthy();
+    act(() => backButtons.entries.at(-1)?.close());
+    await flush();
+
+    fireEvent.click(within(panel).getByRole('button', {name:'AGENTS.md'}));
+    await flush();
+    fireEvent.click(screen.getByRole('button', {name:'最小化'}));
+    await flush();
+    fireEvent.click(bar.getByRole('button', {name:'文件'}));
+    await flush();
+    const files = requiredElement(document,'.file-sheet.open');
+    expect(files.querySelector('.file-tab.active .file-tab-name')).toBeNull();
+    expect(within(files).getByRole('tab',{name:'目录'}).getAttribute('aria-selected')).toBe('true');
+    expect(api.fetchDir).toHaveBeenLastCalledWith(project.rootPath);
+    fireEvent.click(within(files).getByRole('button', {name:'最小化'}));
+    await flush();
+
+    api.gitWorktree.mockResolvedValue(null);
+    api.gitRepos.mockResolvedValue({repos:[{path:'/project-root/api',name:'api'}, {path:'/project-root/web',name:'web'}]});
+    fireEvent.click(bar.getByRole('button', {name:'Git'}));
+    await flush();
+    expect(requiredElement(document,'.git-sheet.open')).toBe(gitShell);
+    expect(api.gitRepos).toHaveBeenCalledWith(project.rootPath);
+    expect([...document.querySelectorAll('.git-tab-label')].map(label => label.textContent)).toEqual(['api','web']);
+    expect(api.fetchPaneCwd).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'收起'}));
+    await flush();
+    await act(async () => roleEntry.drawer!.onSwitchSession!());
+    await flush();
+    expect(within(requiredElement(document,'.topbar')).getAllByRole('button').slice(2).map(button => button.title))
+      .toEqual(['想法', ...tools]);
+  });
   it.each(['minimize','Back'])('opens a project-root guideline without any terminal and returns by %s with draft and scroll intact',async mode=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
     expect(api.fetchDoc).not.toHaveBeenCalled();expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(windowBar.props).toBeNull();
@@ -3710,6 +3763,26 @@ describe('project role Window prepare and atomic publication',()=>{
   };
   return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeB,topology,select};
  }
+ it('opens the project toolbar on the selected Agent and revokes directory access when its carrier is unverified', async () => {
+   const f = await setup('chat','terminal');
+   const bar = within(requiredElement(document,'.topbar'));
+   const files = bar.getByRole('button',{name:'文件'}) as HTMLButtonElement;
+   const git = bar.getByRole('button',{name:'Git'}) as HTMLButtonElement;
+   expect(screen.getByText('Answer A')).toBeTruthy();
+   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
+   api.fetchPaneCwd.mockResolvedValue({cwd:'/work/.worktrees/review'});
+   fireEvent.click(files);
+   await flush();
+   expect(api.fetchPaneCwd).toHaveBeenLastCalledWith(f.paneA.id);
+   expect(api.fetchDir).toHaveBeenLastCalledWith('/work/.worktrees/review');
+   projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
+   await flush(2000);
+   expect(document.querySelector('.file-sheet.open')).toBeNull();
+   expect(files.disabled).toBe(true);
+   expect(git.disabled).toBe(true);
+   expect((bar.getByRole('button',{name:'用量'}) as HTMLButtonElement).disabled).toBe(false);
+   expect((bar.getByRole('button',{name:'网页预览器'}) as HTMLButtonElement).disabled).toBe(false);
+ });
  it.each(['tab','drawer','notification'].flatMap(entry=>['chat','terminal'].flatMap(a=>['chat','terminal'].map(b=>({entry,a:a as 'chat'|'terminal',b:b as 'chat'|'terminal'})))))
  ('keeps A owned while preparing B then publishes directly for $entry $a → $b',async({entry,a,b})=>{
   const f=await setup(a,b);const original=a==='chat'?requiredElement(f.view.container,'.cc-text'):screen.getByTestId('terminal-pane');
@@ -3846,6 +3919,55 @@ describe('project ordinary terminal composition',()=>{
   Object.defineProperty(navigator,'serviceWorker',{value:new EventTarget(),configurable:true});
   const view=await renderApp();await flush();return {view,project,terminalResource,session,pane,win,snapshot};
  }
+ it('opens project toolbar tools from the verified terminal cwd and discards a late lookup after selection changes', async () => {
+   const f = await terminalFixture();
+   const bar = within(requiredElement(document, '.topbar'));
+   const nested = '/work/.worktrees/feature/src';
+   const root = '/work/.worktrees/feature';
+   const {addGitRepos, setBrowseDir} = await import('./storage.js');
+   addGitRepos(f.win.id, ['/ordinary-repo']);
+   setBrowseDir(f.win.id, '/ordinary-files');
+   api.fetchPaneCwd.mockResolvedValue({cwd:nested});
+   api.gitWorktree.mockResolvedValue({path:root});
+   fireEvent.click(bar.getByRole('button',{name:'Git'}));
+   await flush();
+   expect(api.fetchPaneCwd).toHaveBeenCalledWith(f.pane.id);
+   expect(api.gitWorktree).toHaveBeenCalledWith(nested);
+   expect(api.gitStatus).toHaveBeenCalledWith(root);
+   expect(api.gitStatus).not.toHaveBeenCalledWith('/ordinary-repo');
+   fireEvent.click(screen.getByRole('button',{name:'收起'}));
+   await flush();
+   fireEvent.click(bar.getByRole('button',{name:'文件'}));
+   await flush();
+   expect(api.fetchDir).toHaveBeenLastCalledWith(nested);
+   expect(api.fetchDir).not.toHaveBeenCalledWith('/ordinary-files');
+   fireEvent.click(screen.getByRole('button',{name:'最小化'}));
+   await flush();
+   const pending = deferred();
+   api.fetchPaneCwd.mockReturnValueOnce(pending.promise);
+   fireEvent.click(bar.getByRole('button',{name:'文件'}));
+   await flush();
+   await act(async () => roleEntry.drawer!.onSelectProject!(f.project));
+   await flush();
+   fireEvent.click(bar.getByRole('button',{name:'文件'}));
+   await flush();
+   await act(async () => pending.resolve({cwd:'/obsolete'}));
+   expect(api.fetchDir).not.toHaveBeenCalledWith('/obsolete');
+   expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
+ });
+ it('keeps the verified member window directory when its file viewer opens from a document link', async () => {
+   const f = await terminalFixture();
+   const {setBrowseDir} = await import('./storage.js');
+   setBrowseDir(f.win.id, '/work/member-docs');
+   act(() => terminalProps().onDocLinkTap?.({kind:'doc', path:'/work/readme.md'}, 20, 30));
+   fireEvent.click(requiredElement(document,'.doclink-open'));
+   act(() => backButtons.entries.at(-1)?.close());
+   await flush();
+   const viewer = requiredElement(document,'.file-sheet.open');
+   fireEvent.click(within(viewer).getByRole('button', {name:'文件'}));
+   await flush();
+   expect(api.fetchDir).toHaveBeenLastCalledWith('/work/member-docs');
+ });
  it('restores a stable terminal selection in the shared WindowBar and Terminal without a role guide',async()=>{
   const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');

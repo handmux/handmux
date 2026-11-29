@@ -104,6 +104,7 @@ a.settings-linkbtn { display: inline-flex; align-items: center; justify-content:
    level with the ☰ glyph. stroke=currentColor picks up this color. */
 .topbar-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: none; background: none; color: #e6e6e6; touch-action: manipulation; }
 .topbar-icon:active { color: var(--blue); }
+.topbar-icon:disabled { opacity: .4; }
 .topbar-icon svg { width: 21px; height: 21px; display: block; }
 /* Shared compact-dialog shell used by bind/rename/action sheets and other focused overlays. */
 .settings-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: var(--z-overlay-base-backdrop); }

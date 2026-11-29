@@ -33,7 +33,7 @@ describe('built-in browser App composition', () => {
   });
 
   it('keeps the selected chat lens mounted through transient capability failures', () => {
-    expect(source).toMatch(/const chatLens = lens === 'chat'\s*&& \(projectAgent\.selection \? projectChatAllowed\s*: \(currentPaneIdentityPending \|\| conversationEnabled \|\| recoveryLookupUncertain/);
+    expect(source).toMatch(/const chatLens = lens === 'chat' && !projectTerminalChatUnsupported\s*&& \(projectAgent\.selection \? projectChatAllowed\s*: \(currentPaneIdentityPending \|\| conversationEnabled \|\| recoveryLookupUncertain/);
     expect(source).not.toMatch(/const chatLens\s*=\s*chatLensAvailable\s*&&/);
     expect(source).toContain('currentAgentDescriptor?.capabilities.conversation === true');
     expect(source).toContain('normalizedConversationIdentity');

@@ -108,6 +108,18 @@ describe('FileBrowser', () => {
     expect(onNavigate).toHaveBeenCalledWith('/home/u/docs');
   });
 
+  it('discards a late folder click when a new project directory takes over the browser', async () => {
+    const onNavigate = vi.fn();
+    await render({ path: null, onNavigate });
+    let finish;
+    fetchDir.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await click([...container.querySelectorAll('.browse-entry')].find(button => button.textContent.includes('docs')));
+    await render({ path: '/home/u/second', onNavigate });
+    await act(async () => finish({ path:'/home/u/docs', home:'/home/u', parent:'/home/u', entries:[] }));
+    expect(input().value).toBe('second/');
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   it('typing a trailing fragment live-filters without refetching (above → below)', async () => {
     await render({ path: null });
     await settle();

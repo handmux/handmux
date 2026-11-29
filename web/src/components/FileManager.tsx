@@ -13,6 +13,7 @@ import { CheckIcon, ClockIcon, ChevronDownIcon, FolderIcon, MonitorIcon, PencilI
 import { t as tr } from '../i18n';
 import { useHistoryLayer } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
+import type { ProjectToolDirectory } from '../projectTask/useProjectDirectoryTool.js';
 import { HOME_TAB } from '../hooks/useDocTabs.js';
 import type { DocTab } from '../hooks/useDocTabs.js';
 import type { EditableDoc } from '../api.js';
@@ -29,6 +30,7 @@ type FileHistoryEntry =
 
 export interface FileManagerProps {
   open: boolean;
+  projectDirectory?: ProjectToolDirectory | null;
   pane?: string | null;
   windowId?: string | null;
   tabs: readonly DocTab[];
@@ -67,6 +69,7 @@ function cwdOf(value: unknown): string | null {
 // drops straight into the session's directory.
 export default function FileManager({
   open,
+  projectDirectory = null,
   pane,
   windowId,
   tabs,
@@ -104,6 +107,14 @@ export default function FileManager({
   };
   const [homeMode, setHomeMode] = useState<HomeMode>('recent');
   const [browsePath, setBrowsePath] = useState<string | null>(null); // browser dir to show (null → $HOME)
+  // A toolbar opening starts a new directory visit, including a second tap on the
+  // same member after it has changed cwd. Keep document tabs and edit drafts mounted.
+  const [directoryEntry, setDirectoryEntry] = useState(projectDirectory);
+  if (directoryEntry !== projectDirectory) {
+    setDirectoryEntry(projectDirectory);
+    setBrowsePath(projectDirectory?.path ?? null);
+    if (projectDirectory) setHomeMode('browse');
+  }
   // Bumped on every (re)open so the directory listing / recents re-fetch even when nothing changed. The
   // sheet is always mounted (portal) and FileBrowser/HomeView stay mounted while minimized, so without an
   // explicit signal a reopen to the SAME dir would keep showing the stale listing captured on first open.
@@ -179,11 +190,14 @@ export default function FileManager({
     };
   }, [open]);
   // Snap to the active pane's LIVE cwd (re-fetched each press, so a mid-session `cd` is honored).
+  const jumpOwner = useRef({open, pane, projectDirectory});
+  jumpOwner.current = {open, pane, projectDirectory};
   const jumpToCwd = async (): Promise<void> => {
     if (!pane) return;
     try {
       const cwd = cwdOf(await fetchPaneCwd(pane));
-      if (cwd) setBrowsePath(cwd);
+      const latest = jumpOwner.current;
+      if (cwd && latest.open && latest.pane === pane && latest.projectDirectory === projectDirectory) setBrowsePath(cwd);
     } catch { /* ignore */ }
   };
 
@@ -200,7 +214,7 @@ export default function FileManager({
   // lands on its own dir and onNavigate persists under the right windowId — not once-per-open, which
   // would strand the new window on the old one's dir.
   useEffect(() => {
-    if (!open) { seededForRef.current = null; return undefined; }
+    if (!open || projectDirectory) { seededForRef.current = null; return undefined; }
     if (seededForRef.current === windowId) return undefined; // already seeded for this window this open
     seededForRef.current = windowId;
     histRef.current = []; // a fresh window starts a fresh back history (the seed dir is the base)
@@ -215,7 +229,7 @@ export default function FileManager({
       if (!cancelled && target) setBrowsePath(target);
     })();
     return () => { cancelled = true; };
-  }, [open, windowId, pane]);
+  }, [open, windowId, pane, projectDirectory]);
 
   const startEdit = onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') ? (() => {
     const { key, path } = cur;
@@ -334,7 +348,11 @@ export default function FileManager({
             </div>
             {homeMode === 'recent'
               ? <HomeView onOpenDoc={onOpenDoc} refreshKey={refreshKey} />
-              : <FileBrowser path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}
+              : projectDirectory && !projectDirectory.path
+              ? <div className="doc-loading" role={projectDirectory.failed ? 'alert' : 'status'}>
+                  {tr(projectDirectory.failed ? 'filebrowser.openDirFailed' : 'common.loading')}
+                </div>
+              : <FileBrowser key={projectDirectory?.owner ?? 'window'} path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}
                   onJumpToCwd={pane ? jumpToCwd : null} refreshKey={refreshKey}
                   pendingFile={pendingShare ?? null} overlayActive={open}
                   {...(onPendingConsumed ? { onPendingConsumed } : {})} />}

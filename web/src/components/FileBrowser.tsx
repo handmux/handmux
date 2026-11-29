@@ -230,6 +230,7 @@ export default function FileBrowser({
   const [progress, setProgress] = useState<TransferState | null>(null); // active transfer, else null
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedRef = useRef<string | false>(false); // real path of the dir currently loaded (false = none yet)
+  const loadSequence = useRef(0);
   const refreshRef = useRef(refreshKey);    // last refreshKey acted on — a bump forces a re-fetch even if the path is unchanged
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -246,9 +247,11 @@ export default function FileBrowser({
     reqPath: string | null | undefined,
     { sync = false, notify = false, fallbackHome = false }: LoadOptions = {},
   ): Promise<void> => {
+    const sequence = ++loadSequence.current;
     setErr('');
     try {
       const d = parseDirectoryListing(await fetchDir(reqPath ?? undefined));
+      if (sequence !== loadSequence.current) return;
       loadedRef.current = d.path;
       setDir(d);
       if (sync) {
@@ -258,6 +261,7 @@ export default function FileBrowser({
       }
       if (notify) { onNavigate?.(d.path); setMkdirOpen(false); setMkdirName(''); } // leaving this dir → drop a half-typed new-folder row
     } catch {
+      if (sequence !== loadSequence.current) return;
       if (fallbackHome && reqPath != null) { await load(null, { sync: true }); return; } // seeded dir gone → $HOME
       setErr(t('filebrowser.openDirFailed'));
     }
@@ -268,6 +272,7 @@ export default function FileBrowser({
   useEffect(() => {
     // A refreshKey bump (panel reopened) forces a re-fetch even when `path` is unchanged — the sheet
     // stays mounted while minimized, so the guard below would otherwise keep the stale listing.
+    if (!overlayActive) return;
     const forced = refreshKey !== refreshRef.current;
     refreshRef.current = refreshKey;
     if (path === loadedRef.current && !forced) return;
@@ -276,8 +281,8 @@ export default function FileBrowser({
     // a just-seeded cwd via onNavigate, and persist $HOME over the window's real remembered dir.
     // Persistence happens only on USER navigation (enter/up/onType already pass notify:true).
     load(path, { sync: true, fallbackHome: pickMode });
-  }, [path, refreshKey]);
-  useEffect(() => () => { clearTimer(debounceRef); clearTimer(noticeTimerRef); }, []);
+  }, [path, refreshKey, overlayActive]);
+  useEffect(() => () => { ++loadSequence.current; clearTimer(debounceRef); clearTimer(noticeTimerRef); }, []);
   // A relative timestamp only stays honest if something re-renders: the sheet stays mounted while
   // minimized, so without this a row opened at 09:00 still says "刚刚" at 09:30. Once a minute is
   // plenty for minute-granularity text.
