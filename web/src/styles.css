@@ -645,9 +645,10 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* Nav strip: windows scroll horizontally; the active multi-pane window's tab carries an inline pane menu. */
 /* --win-row-h is the height of every control in this row. The lens switch takes the same height as a tab
    so turning it on cannot resize the row and shift the tabs sitting next to it. */
-.windowbar { --win-row-h: 23px; --win-row-padding: 6px; display: flex; gap: 8px; align-items: center; padding: var(--win-row-padding) 8px; background: #222; }
-.windowbar-leading { flex: none; display: flex; align-self: stretch; margin-block: calc(-1 * var(--win-row-padding)); }
-.win-tab.project-home-tab { width: 44px; justify-content: center; padding: 0; border-radius: 4px; background: transparent; }
+.windowbar { --win-row-h: 23px; --win-row-padding: 6px; --win-row-spacing: 8px; display: flex; gap: var(--win-row-spacing); align-items: center; padding: var(--win-row-padding) var(--win-row-spacing); background: #222; }
+/* Use the row gutter and gap as part of the back button's hit area. */
+.windowbar-leading { flex: none; display: flex; align-self: stretch; margin-block: calc(-1 * var(--win-row-padding)); margin-inline: calc(-1 * var(--win-row-spacing)); }
+.win-tab.project-home-tab { width: 44px; justify-content: center; padding: 0; padding-inline-start: 4px; border-radius: 4px; background: transparent; }
 .project-home-tab > span { display: grid; place-items: center; width: 26px; height: var(--win-row-h); border-radius: 4px; background: rgba(88,126,172,.24); }
 .project-home-tab:active > span { background: rgba(88,126,172,.38); }
 .project-home-tab svg { flex: none; width: 15px; height: 15px; transform: rotate(180deg); }
