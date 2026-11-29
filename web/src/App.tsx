@@ -5205,8 +5205,9 @@ export default function App() {
         {selectedProjectItem.kind !== 'project' && <WindowBar windows={projectWindows}
           leading={<button type="button"
             className="win-tab project-home-tab"
+            aria-label={t('project.page.back')} title={t('project.page.back')}
             onClick={returnToProject}>
-            <ChevronRightIcon />{t('project.page.back')}
+            <span><ChevronRightIcon /></span>
           </button>}
           trackWindowId={projectRoleMenu&&projectRoleMenu.project.id===selectedProjectId?projectRoleMenu.role.id:projectTerminalMenu&&projectTerminalMenu.project.id===selectedProjectId?projectTerminalMenu.snapshot.terminal.id:null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role=>[role.id,role.agentId]))}

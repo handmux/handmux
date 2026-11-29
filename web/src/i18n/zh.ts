@@ -1244,7 +1244,7 @@ export default {
   'project.tasks.reloadDiscard': '重新加载会放弃当前输入，载入最新任务。',
   'project.tasks': '任务',
   'project.page.title': '项目',
-  'project.page.back': '返回',
+  'project.page.back': '返回项目',
   'project.page.open': '打开项目主页',
   'project.page.board': '看板',
   'project.page.resources': 'Agent 与终端',

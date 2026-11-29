@@ -1247,7 +1247,7 @@ export default {
   'project.tasks.reloadDiscard': 'Reload the latest task and discard your current input?',
   'project.tasks': 'Tasks',
   'project.page.title': 'Project',
-  'project.page.back': 'Back',
+  'project.page.back': 'Back to project',
   'project.page.open': 'Open project home',
   'project.page.board': 'Board',
   'project.page.resources': 'Agents & terminals',

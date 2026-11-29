@@ -3972,6 +3972,22 @@ describe('project ordinary terminal composition',()=>{
   const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
  });
+ it('returns to the saved project section from the fixed icon-only back button', async () => {
+   windowBar.renderNavigation = true;
+   localStorage.setItem('handmux.project-page-ui.v1', JSON.stringify({
+     'terminal-project': {tab: 'settings', scrollPositions: {settings: 160}},
+   }));
+   const {view} = await terminalFixture();
+   const bar = requiredElement(view.container, '.windowbar');
+   const back = within(bar).getByRole('button', {name: '返回项目'});
+   expect(back.textContent).toBe('');
+   expect(back.querySelector('svg')).not.toBeNull();
+   expect(back.closest('.windowbar-scroll')).toBeNull();
+
+   fireEvent.click(back);
+   await flush();
+   expect(screen.getByRole('tabpanel', {name: '项目设置'}).scrollTop).toBe(160);
+ });
  it('keeps a provider without Conversation fully usable in the ordinary project terminal', async () => {
   const f = await terminalFixture();
   api.getPanes.mockResolvedValue([{...f.pane, command: 'pi', agent: 'pi'}]);
