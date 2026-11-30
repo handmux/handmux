@@ -12,6 +12,23 @@ const errorText=(error:unknown)=>error instanceof ApiError?error.serverError||er
 function SettingsForm({project,active,onSaved,onNotice,onOpenDoc,onContentReady}:Props){
  const id=useId();
  useLayoutEffect(()=>{if(active)onContentReady?.();},[active,onContentReady]);
+ useLayoutEffect(() => {
+  if (!active || !/Android/i.test(navigator.userAgent)) return;
+  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (!viewport) return;
+
+  // Let the browser resize the layout before bringing the focused field into view. The settings
+  // panel can then scroll to the field without panning the whole page over already-shrunken content.
+  const original = viewport.content;
+  const directives = original.split(',').map(part => part.trim())
+   .filter(part => part && !/^interactive-widget\s*=/i.test(part));
+  const content = [...directives, 'interactive-widget=resizes-content'].join(', ');
+  if (content === original) return;
+  viewport.content = content;
+  return () => {
+   if (viewport.content === content) viewport.content = original;
+  };
+ }, [active]);
  const [baseline,setBaseline]=useState(project),[draft,setDraft]=useState(()=>draftOf(project));
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[conflict,setConflict]=useState(false);
  const alive=useRef(true),busyRef=useRef(false);

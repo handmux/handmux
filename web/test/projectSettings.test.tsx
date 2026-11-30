@@ -15,6 +15,38 @@ afterEach(cleanup);
 const guideline=(name='AGENTS.md')=>screen.getByRole('button',{name});
 
 describe('project settings',()=>{
+ it.each([
+  ['Android', 'Mozilla/5.0 (Linux; Android 15) Chrome/135.0.0.0 Mobile', 'resizes-content'],
+  ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) Safari/604.1', 'resizes-visual'],
+ ])('uses the platform keyboard viewport policy while settings is active on %s', (_platform, userAgent, policy) => {
+  const userAgentMock = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+  const viewport = document.createElement('meta');
+  const original = 'width=device-width, initial-scale=1, interactive-widget=resizes-visual';
+  viewport.name = 'viewport';
+  viewport.content = original;
+  document.head.append(viewport);
+  const props = {project, onOpenDoc: vi.fn(), onSaved: vi.fn(), onNotice: vi.fn()};
+  const view = render(<ProjectSettings {...props} active={false}/>);
+  try {
+   expect(viewport.content).toBe(original);
+   view.rerender(<ProjectSettings {...props} active/>);
+   expect(viewport.content).toBe(`width=device-width, initial-scale=1, interactive-widget=${policy}`);
+   const prompt = textbox('项目通用提示词');
+   fireEvent.change(prompt, {target: {value: 'Unsaved prompt'}});
+   view.rerender(<ProjectSettings {...props} active={false}/>);
+   expect(viewport.content).toBe(original);
+   expect(textbox('项目通用提示词')).toBe(prompt);
+   expect(prompt.value).toBe('Unsaved prompt');
+   view.rerender(<ProjectSettings {...props} active/>);
+   view.unmount();
+   expect(viewport.content).toBe(original);
+  } finally {
+   view.unmount();
+   viewport.remove();
+   userAgentMock.mockRestore();
+  }
+ });
+
  it('saves explicit fields, prevents duplicate writes and preserves empty optional text',async()=>{
   const pending=deferred<Project>();api.updateProject.mockReturnValue(pending.promise);const onSaved=vi.fn(),onNotice=vi.fn();
   render(<ProjectSettings project={project} active onOpenDoc={()=>{}} onSaved={onSaved} onNotice={onNotice}/>);
