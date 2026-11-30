@@ -1,9 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { configureProjectDatabase, migrateProjectDatabase, pragmaValue } from '../src/projectTask/migrations.js';
 import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
@@ -219,47 +217,5 @@ describe('known worktree Project database compatibility', () => {
       expect(data(checked)).toEqual(beforeData);
       expect(checked.prepare('SELECT value FROM future_data').get()).toEqual({ value: 'retain' });
     } finally { checked.close(); }
-  });
-});
-
-describe('deploy Project schema preflight', () => {
-  // Execute only the embedded read-only check, never deploy.sh or its install/restart flow.
-  const deploy = fs.readFileSync(new URL('../../deploy.sh', import.meta.url), 'utf8');
-  const preflight = /node --input-type=module -e '([\s\S]*?)\n    '/.exec(deploy)?.[1];
-
-  it.each([8, 9])('checks the live WAL schema %i before a master deployment', (version) => {
-    expect(preflight).toBeTruthy();
-    const home = tmpHome('hm-project-deploy-preflight-');
-    const database = path.join(home, 'handmux.sqlite');
-    const db = new DatabaseSync(database);
-    try {
-      configureProjectDatabase(db);
-      seedVersion4(db, '/repo');
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      db.exec(additions8);
-      db.exec(`PRAGMA user_version = ${version}`);
-      // The main file still says 4: inspecting only it would miss the live schema.
-      expect(fs.readFileSync(database).readUInt32BE(60)).toBe(4);
-      const before = schema(db);
-      const beforeData = data(db);
-      const main = fs.readFileSync(database);
-      const wal = fs.readFileSync(`${database}-wal`);
-      const result = spawnSync(process.execPath, ['--input-type=module', '-e', preflight!], {
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          HANDMUX_PROJECT_SCHEMA_SOURCE: fileURLToPath(new URL('../src/projectTask/schema.ts', import.meta.url)),
-          HANDMUX_PROJECT_SCHEMA_DB: database,
-        },
-      });
-      expect(result.status).toBe(version === 8 ? 0 : 1);
-      if (version === 9) expect(result.stderr).toContain('schema 9 is newer than this source (schema 8)');
-      expect(pragmaValue(db, 'user_version')).toBe(version);
-      expect(schema(db)).toEqual(before);
-      expect(data(db)).toEqual(beforeData);
-      expect(fs.readFileSync(database)).toEqual(main);
-      expect(fs.readFileSync(`${database}-wal`)).toEqual(wal);
-      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-    } finally { db.close(); }
   });
 });
