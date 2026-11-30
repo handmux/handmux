@@ -80,6 +80,35 @@ describe('useKeyboardInset', () => {
     expect(container.textContent).toBe('inset:0');
   });
 
+  it('uses the current layout height for lift after the browser chrome resizes', () => {
+    Object.defineProperty(window, 'innerHeight', { value: 820, writable: true, configurable: true });
+    const viewport = Object.assign(new EventTarget(), { width: 390, height: 820, offsetTop: 0 });
+    Object.defineProperty(window, 'visualViewport', { value: viewport, configurable: true });
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root.render(<Probe />));
+
+    act(() => {
+      window.innerHeight = 768;
+      viewport.height = 768;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    expect(container.textContent).toBe('inset:0');
+
+    act(() => {
+      viewport.height = 400;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    expect(container.textContent).toBe('inset:368');
+
+    act(() => {
+      window.innerHeight = 740;
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(container.textContent).toBe('inset:340');
+  });
+
   it('does not double-lift Android when both layout and visual viewports resize', () => {
     Object.defineProperty(window, 'innerHeight', { value: 768, writable: true, configurable: true });
     const listeners = new Set();

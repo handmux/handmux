@@ -29,26 +29,33 @@ export function useKeyboardInset(): number {
       fullHeight: Math.max(window.innerHeight, viewport.height),
     };
     const update = (): void => {
+      const layoutHeight = window.innerHeight;
+      const visibleHeight = viewport.height;
       if (Math.abs(viewport.width - baseline.width) > 40) {
         baseline.width = viewport.width;
-        baseline.fullHeight = Math.max(window.innerHeight, viewport.height);
+        baseline.fullHeight = Math.max(layoutHeight, visibleHeight);
       } else {
-        baseline.fullHeight = Math.max(baseline.fullHeight, window.innerHeight, viewport.height);
+        baseline.fullHeight = Math.max(baseline.fullHeight, layoutHeight, visibleHeight);
       }
-      const keyboardHeight = baseline.fullHeight - viewport.height;
+      const keyboardHeight = baseline.fullHeight - visibleHeight;
+      // Browser chrome can leave the keyboard-down baseline taller than the current layout. Use
+      // the baseline to detect the keyboard, and the current overlap to position the app.
+      const overlap = layoutHeight - visibleHeight;
       // Android commonly shrinks both the layout and visual viewports together. In that case the page
       // already fits above the keyboard and applying the same height as a transform would double-lift it.
-      const layoutAlreadyFits = baseline.fullHeight - window.innerHeight > 120
-        && Math.abs((baseline.fullHeight - window.innerHeight) - keyboardHeight) < 80;
-      const next = keyboardHeight > 120 && !layoutAlreadyFits ? Math.round(keyboardHeight) : 0;
+      const layoutAlreadyFits = baseline.fullHeight - layoutHeight > 120 && Math.abs(overlap) < 80;
+      const next = keyboardHeight > 120 && !layoutAlreadyFits ? Math.max(0, Math.round(overlap)) : 0;
       setInset((current) => current === next ? current : next);
     };
     update();
     viewport.addEventListener('resize', update);
+    // The layout viewport can resize after the visual viewport sends its final resize event.
+    window.addEventListener('resize', update);
     // Deliberately do not subscribe to visualViewport.scroll. offsetTop churn during focus scrolling
     // must not move the whole app or change keyboard geometry.
     return () => {
       viewport.removeEventListener('resize', update);
+      window.removeEventListener('resize', update);
     };
   }, []);
   return inset;
