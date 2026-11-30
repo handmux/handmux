@@ -48,9 +48,9 @@ export function createProjectTerminalStore(db: DatabaseSync, notifyWrite: () => 
         },
         discardReservation(intent: ProjectTerminalIntent) {
             const result = db.prepare(`DELETE FROM project_terminals WHERE id=? AND project_id=? AND request_id=?
-              AND json_extract(record_json,'$.operationId')=? AND json_extract(record_json,'$.adoption.sourceToken')=?
-              AND json_extract(record_json,'$.target') IS NULL`)
-                .run(intent.terminal.id, intent.terminal.projectId, intent.requestId, intent.operationId, intent.adoption!.sourceToken);
+              AND json_extract(record_json,'$.operationId')=? AND json_extract(record_json,'$.adoption.sourceToken') IS ?
+              AND json_extract(record_json,'$.target') IS NULL AND closed_at IS NULL`)
+                .run(intent.terminal.id, intent.terminal.projectId, intent.requestId, intent.operationId, intent.adoption?.sourceToken ?? null);
             if (result.changes === 1) notifyWrite();
         },
         put(intent: ProjectTerminalIntent): void {

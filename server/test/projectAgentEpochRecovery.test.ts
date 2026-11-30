@@ -2,13 +2,14 @@ import { expect, it, vi } from 'vitest';
 import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
 import { createProjectAgentLaunchService } from '../src/projectTask/agentLaunch.js';
 import { createOwnedAgentTmux } from '../src/agent-runtime/ownedTmux.js';
+import { withRequestAuthority } from '../src/requestAuthority.js';
 import { tmpHome } from './tmphome.js';
 
 async function fixture(nativeSession = true) {
  const home=tmpHome('hm-epoch-recovery-');const runtime=await createProjectTaskRuntime({home});
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex',responsibilities:'Original duty'});
- let rows='',epoch='12:100',creations=0,lockWait:Promise<void>|undefined;
+ let rows='',epoch='12:100',creations=0,dead=false,lockWait:Promise<void>|undefined;
  let lease:any=nativeSession?{ref:{agentId:'codex',paneId:'%1',runId:'original-run',sessionId:'trusted-native'},signal:new AbortController().signal,process:{pid:100,startedAt:200,tty:'tty1'}}:null;
  const run=vi.fn(async(args:string[])=>{
   if(args[0]==='list-panes')return rows;
@@ -17,7 +18,7 @@ async function fixture(nativeSession = true) {
   const env=args.filter((value,index)=>args[index-1]==='-e');
   const marker=(name:string)=>env.find(value=>value.startsWith(`${name}=`))!.slice(name.length+1);
   const name=args[args.indexOf('-s')+1]!;
-  rows=[...epoch.split(':'),`$${creations}`,name,`@${creations}`,`%${creations}`,'0',String(creations*20),'1','1','0',marker('HANDMUX_PROJECT_OWNER'),marker('HANDMUX_PROJECT_ROLE'),marker('HANDMUX_PROJECT_OPERATION')].join('|');
+  rows=[...epoch.split(':'),`$${creations}`,name,`@${creations}`,`%${creations}`,dead?'1':'0',String(creations*20),'1','1','0',marker('HANDMUX_PROJECT_OWNER'),marker('HANDMUX_PROJECT_ROLE'),marker('HANDMUX_PROJECT_OPERATION')].join('|');
   return '';
  });
  const prepare=vi.fn(async()=>({executable:'/fixed/runner',args:['new']}));
@@ -26,12 +27,13 @@ async function fixture(nativeSession = true) {
   launchFor:id=>id==='codex'?{apiVersion:1,prepare,prepareResume}:null,currentRun:pane=>lease?.ref.paneId===pane?lease:null});
  const record=()=>JSON.parse(String(runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches WHERE role_id=?').get(role.id)!.record_json));
  return {runtime,project,role,run,prepare,prepareResume,service,record,rows:()=>rows,
+  createDead:(value=true)=>{dead=value;},
   forgetProcess:()=>{const intent=record();delete intent.process;runtime.requireDatabase().prepare('UPDATE project_agent_launches SET record_json=? WHERE role_id=?').run(JSON.stringify(intent),role.id);},
   associate:(sessionId:string,process={pid:100,startedAt:200,tty:'tty1'},paneId='%1')=>{
    lease={ref:{agentId:'codex',paneId,runId:`run-${sessionId}`,sessionId},signal:new AbortController().signal,process};return lease;
   },
   holdLock:()=>{let release!:()=>void;lockWait=new Promise<void>(resolve=>{release=resolve});return()=>{lockWait=undefined;release()};},
-  replace:(value='30|200|$1|unrelated|@1|%1|0|20|1|1|0|other|other-role|other-operation')=>{epoch='30:200';rows=value;lease=null;}};
+  replace:(value='30|200|$1|unrelated|@1|%1|0|20|1|1|0|other|other-role|other-operation',nextEpoch='30:200')=>{epoch=nextEpoch;rows=value;lease=null;}};
 }
 
 it('restores only the trusted native session in a new owned carrier after the old epoch disappears',async()=>{
@@ -55,6 +57,83 @@ it('restores only the trusted native session in a new owned carrier after the ol
   expect(writes[1]).toContain(`HANDMUX_PROJECT_OWNER=${current.ownerToken}`);
   expect(writes[1]).toContain(`HANDMUX_PROJECT_OPERATION=${current.operationId}`);
   expect(writes[1]?.slice(-2)).toEqual(['/fixed/runner','resume']);
+ }finally{await f.runtime.close()}
+});
+
+it.each(['new','delete','resume'] as const)('pins the first owned dead carrier and permits %s after an epoch change',async(action)=>{
+ const f=await fixture(action==='resume');try{
+  if(action==='resume'){
+   await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'trusted'});
+   f.replace();
+  }
+  f.createDead();
+  const input={expectedVersion:1,requestId:'dead'};
+  const first=await f.service.start(f.project.id,f.role.id,input);
+  expect(first).toMatchObject({status:'interrupted',carrierDead:true});
+  expect(f.record()).toMatchObject({phase:'observed',target:first.target});
+  f.replace('50|300|$1|unrelated|@1|%1|0|20|1|1|0|other|other-role|other-operation','50:300');
+  expect(await f.service.read(f.project.id,f.role.id)).toMatchObject({status:'interrupted',canStart:true,canResume:action==='resume'});
+  const writes=()=>f.run.mock.calls.map(([args])=>args[0]).filter(command=>command!=='list-panes');
+  if(action==='delete'){
+   await f.service.remove(f.project.id,f.role.id,{expectedVersion:1});
+   expect(await f.runtime.requireStore().listProjectAgents(f.project.id)).toEqual([]);
+   expect(writes()).toEqual(['new-session']);
+  }else{
+   expect((await f.service.start(f.project.id,f.role.id,input)).operationId).toBe(first.operationId);
+   f.createDead(false);
+   const next=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'next',
+    ...(action==='resume'?{mode:'resume',expectedOperationId:first.operationId}:{mode:'new'})});
+   expect(next.operationId).not.toBe(first.operationId);
+   expect(next.target?.epoch).toBe('50:300');
+   expect(writes()).toEqual(action==='resume'?['new-session','new-session','new-session']:['new-session','new-session']);
+   if(action==='resume')expect(f.prepareResume).toHaveBeenCalledWith(expect.objectContaining({sessionId:'trusted-native'}),expect.any(AbortSignal));
+  }
+ }finally{await f.runtime.close()}
+});
+
+it.each([false,true])('keeps the dead target returned by create when reconciliation races a restart (read fails: %s)',async(readFails)=>{
+ const f=await fixture(false);try{
+  f.createDead();
+  let reads=0;
+  const readTmux=f.run.getMockImplementation()!;
+  f.run.mockImplementation(async(args)=>{
+   if(args[0]==='list-panes' && ++reads===2){
+    f.replace();
+    if(readFails)throw Error('tmux read unavailable');
+   }
+   return readTmux(args);
+  });
+  const first=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'dead'});
+  expect(first.status).toBe(readFails?'unavailable':'interrupted');
+  expect(first.target).toBeUndefined();
+  expect(f.record()).toMatchObject({phase:'observed',target:{epoch:'12:100',paneId:'%1'}});
+  expect(await f.service.read(f.project.id,f.role.id)).toMatchObject({status:'interrupted',canStart:true});
+  f.createDead(false);
+  const next=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'next'});
+  expect(next.target?.epoch).toBe('30:200');
+  expect(f.run.mock.calls.map(([args])=>args[0]).filter(command=>command!=='list-panes')).toEqual(['new-session','new-session']);
+ }finally{await f.runtime.close()}
+});
+
+it('leaves a first dead observation read-only on GET and after write authority is revoked',async()=>{
+ const f=await fixture(false);try{
+  f.createDead();
+  const readTmux=f.run.getMockImplementation()!;
+  f.run.mockImplementation(async(args)=>{if(args[0]==='list-panes')throw Error('read unavailable');return readTmux(args);});
+  const input={expectedVersion:1,requestId:'dead'};
+  const first=await f.service.start(f.project.id,f.role.id,input);
+  expect(first.status).toBe('unavailable');
+  const original=f.record();expect(original.target).toBeUndefined();
+  f.run.mockImplementation(readTmux);
+  const state=await f.service.read(f.project.id,f.role.id);
+  expect(state).toMatchObject({status:'interrupted',carrierDead:true});
+  expect(f.record()).toEqual(original);
+  let authorized=true;
+  f.run.mockImplementationOnce(async(args)=>{authorized=false;return readTmux(args);});
+  await expect(withRequestAuthority(()=>{if(!authorized)throw Error('revoked');},()=>f.service.start(f.project.id,f.role.id,input))).rejects.toThrow('revoked');
+  expect(f.record()).toEqual(original);
+  expect(await f.service.start(f.project.id,f.role.id,input)).toEqual(state);
+  expect(f.record()).toMatchObject({phase:'observed',target:state.target});
  }finally{await f.runtime.close()}
 });
 

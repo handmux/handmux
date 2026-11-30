@@ -76,14 +76,25 @@ export function createProjectAgentLaunchService(options: {
   if(project.archivedAt)throw new ProjectTaskError('PROJECT_NOT_FOUND',404,'Project is archived');
   return {role,project};
  }
+ function rememberObservedTarget(intent:ProjectAgentLaunchIntent,target:OwnedAgentTarget):void {
+  assertRequestAuthority();
+  const launches=store();
+  const latest=launches.get(intent.roleId);
+  if(!latest || latest.operationId!==intent.operationId)throw new Error('Project Agent launch changed');
+  launches.put({...latest,phase:'observed',target},intent.operationId);
+ }
  async function reconcile(intent: ProjectAgentLaunchIntent, persist: boolean): Promise<ProjectAgentRuntimeState> {
   const base={operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'existing' as const,canStart:false};
   let observed:CarrierObservation;try{observed=await options.carrier.read(intent)}catch{observed={kind:'unknown'}}
   if(observed.kind==='mismatch')return {...base,status:'interrupted',error:'identity-mismatch'};
   if(observed.kind==='unknown')return {...base,status:'unavailable',error:'launch-unknown'};
   if(observed.kind==='missing')return {...base,status:intent.target || intent.phase==='prepared'?'interrupted':'unavailable',canStart:!!intent.target || intent.phase==='prepared',...(intent.target || intent.phase==='prepared'?{}:{error:'launch-unknown' as const})};
-  if(observed.dead)return {...base,status:'interrupted',canStart:true,target:observed.target,carrierDead:true};
-  const target=observed.target;const lease=options.currentRun(target.paneId);
+  const target=observed.target;
+  if(observed.dead){
+   if(persist && !intent.target)rememberObservedTarget(intent,target);
+   return {...base,status:'interrupted',canStart:true,target,carrierDead:true};
+  }
+  const lease=options.currentRun(target.paneId);
   if (intent.adoption?.operationId===intent.operationId && intent.process && !sameProcess(lease?.process,intent.process)) {
    const status=await options.processGeneration?.(intent.process);
    if(status==='exited' || status==='replaced')return {...base,status:'interrupted',canStart:true,carrierDead:true,...(!lease?{target}:{})};
@@ -101,10 +112,7 @@ export function createProjectAgentLaunchService(options: {
   if(persist && running) {
    if(!persistSession(intent,target,running))return {...base,status:'interrupted',error:'identity-mismatch'};
   } else if(persist && !intent.target) {
-   const latest=store().get(intent.roleId);
-   if(!latest || latest.operationId!==intent.operationId)throw new Error('Project Agent launch changed');
-   const next={...latest,phase:'observed' as const,target};
-   store().put(next,intent.operationId);
+   rememberObservedTarget(intent,target);
   }
   return {...base,target,status:running?'running':'starting',...(running?{run:{...running.ref}}:{})};
  }
@@ -351,7 +359,8 @@ export function createProjectAgentLaunchService(options: {
     assertRequestAuthority();const fresh=await config(projectId,roleId);assertRequestAuthority();
     if(mode==='new' && (fresh.role.version!==expectedVersion || fresh.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
     intent.phase='dispatched';store().put(intent,operationId);
-    try{await options.carrier.create(intent,prepared,async()=>{
+    let creation:CarrierObservation|undefined;
+    try{creation=await options.carrier.create(intent,prepared,async()=>{
      assertRequestAuthority();const checked=await config(projectId,roleId);assertRequestAuthority();
      if(mode==='new' && (checked.role.version!==expectedVersion || checked.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
     })}catch(error){
@@ -362,6 +371,7 @@ export function createProjectAgentLaunchService(options: {
      }
      // Unknown outcome must be reconciled; never blindly replay create.
     }
+    if(creation?.kind==='owned' && creation.dead)rememberObservedTarget(intent,creation.target);
     const latest=store().get(roleId)??intent;
     const state=nextLaunchEligibility(await reconcile(latest,true),role,latest);return {...state,continuity:'new'};
    }));

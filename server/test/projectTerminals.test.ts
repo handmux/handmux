@@ -1,8 +1,11 @@
 import express from 'express';
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
 import request from 'supertest';
 import {expect,it,vi} from 'vitest';
 import {createProjectTaskRuntime} from '../src/projectTask/runtime.js';
 import {createApiRouter} from '../src/httpApi.js';
+import {createProjectTerminalTmux} from '../src/projectTask/terminalTmux.js';
 import {tmpHome} from './tmphome.js';
 
 it('creates and reconnects an independent project terminal through the authenticated API',async()=>{
@@ -47,6 +50,39 @@ async function fixture(){
 it('converges simultaneous retries and rejects changed create parameters',async()=>{
  const f=await fixture();try{const input={requestId:'same',name:'debug'};const [a,b]=await Promise.all([f.service.create(f.project.id,input),f.service.create(f.project.id,input)]);expect(a.terminal.id).toBe(b.terminal.id);expect(f.carrier.create).toHaveBeenCalledTimes(1);
  await expect(f.service.create(f.project.id,{...input,name:'other'})).rejects.toMatchObject({status:409});
+ }finally{await f.runtime.close()}
+});
+it('reports a directory lost before tmux dispatch and creates exactly once when the same request is retried',async()=>{
+ const f=await fixture();try{
+  const cwd=join(f.project.rootPath,'restored-cwd');
+  const foreign='12|100|$1|foreign|@1|%1|0|20|1|1|0|||';
+  let rows=foreign;
+  const run=vi.fn(async(args:string[])=>{
+   if(args[0]==='list-panes')return rows;
+   if(args[0]!=='new-session')throw Error(`Unexpected mutation: ${args[0]}`);
+   const env=args.filter((_arg,index)=>args[index-1]==='-e');
+   const marker=(name:string)=>env.find(arg=>arg.startsWith(`${name}=`))!.slice(name.length+1);
+   rows+=`\n12|100|$2|${args[args.indexOf('-s')+1]}|@2|%2|0|40|1|1|0|${marker('HANDMUX_PROJECT_OWNER')}|${marker('HANDMUX_PROJECT_TERMINAL')}|${marker('HANDMUX_PROJECT_OPERATION')}`;
+   return '';
+  });
+  const command=vi.fn(async(_pane:string,_cmd:string,before?:()=>Promise<void>)=>{await before?.();});
+  const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
+  const service=createProjectTerminalRuntime({...f.deps,carrier:createProjectTerminalTmux(run,command)});
+  const app=express();app.use('/api',createApiRouter({token:'good',projectTask:f.runtime,projectTerminals:service}));
+  const url=`/api/projects/${f.project.id}/terminals`;
+  const post=()=>request(app).post(url).set('Authorization','Bearer good').send({requestId:'retry',name:'debug',cwd,cmd:'printf hello'});
+  const failure=await post().expect(400);
+  expect(failure.body).toMatchObject({code:'PROJECT_TERMINAL_VALIDATION',error:expect.stringMatching(/directory.*(choose|restore).*retry/i)});
+  await request(app).get(url).set('Authorization','Bearer good').expect(200,[]);
+  expect(run).not.toHaveBeenCalled();expect(command).not.toHaveBeenCalled();
+  await mkdir(cwd);
+  const [first,second]=await Promise.all([post().expect(201),post().expect(201)]);
+  expect(first.body).toEqual(second.body);
+  expect(first.body).toMatchObject({terminal:{name:'debug',cwd},runtime:{status:'running',target:{paneId:'%2'}}});
+  expect(run.mock.calls.map(([args])=>args[0]).filter(cmd=>cmd!=='list-panes')).toEqual(['new-session']);
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(command).toHaveBeenCalledWith('%2','printf hello',expect.any(Function));
+  expect(rows.split('\n')[0]).toBe(foreign);
  }finally{await f.runtime.close()}
 });
 it('never replays unknown creation after restart and does not write observations from GET',async()=>{

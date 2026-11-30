@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AgentLaunchNotCreatedError } from '../agent-runtime/cliLaunch.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { PublicApiError } from '../apiErrors.js';
 import { createTerminalAdoption } from './terminalAdoption.js';
@@ -227,6 +228,10 @@ export function createProjectTerminalRuntime(options: {
                 }
                 catch (error) {
                     assertRequestAuthority();
+                    if (error instanceof AgentLaunchNotCreatedError) {
+                        store().discardReservation(intent);
+                        throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'The terminal directory is unavailable. Choose or restore the directory and retry.');
+                    }
                     if (error instanceof PublicApiError || error instanceof ProjectTaskError)
                         throw error;
                     observed = { kind: 'unknown' };
