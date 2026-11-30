@@ -38,7 +38,7 @@ export interface FileManagerProps {
   onActivate: (key: string) => void;
   onCloseTab: (key: string) => void;
   onMinimize: () => void;
-  onOpenDoc: (path: string, anchor?: string) => void | Promise<void>;
+  onOpenDoc: (path: string, anchor?: string, readOnlyPaths?: readonly string[]) => void | Promise<void>;
   /** Re-read the active doc from disk (App's conditional GET) — the file may have been rewritten. */
   onReloadDoc?: (key: string) => void | Promise<void>;
   onSavedDoc?: (key: string, document: EditableDoc) => void;
@@ -86,7 +86,7 @@ export default function FileManager({
 }: FileManagerProps) {
   const cur = tabs.find((tab) => tab.key === active) ?? tabs[0] ?? HOME_TAB;
   const editing = useDocTextEditing((key, document) => onSavedDoc?.(key, document));
-  const editState = editing.states[cur.key];
+  const editState = cur.readOnlyPaths ? undefined : editing.states[cur.key];
   const draft = editState?.draft;
   const pendingEdit = !!editState?.pending;
   const fileBody = useRef<HTMLDivElement>(null);
@@ -231,7 +231,7 @@ export default function FileManager({
     return () => { cancelled = true; };
   }, [open, windowId, pane, projectDirectory]);
 
-  const startEdit = onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') ? (() => {
+  const startEdit = !cur.readOnlyPaths && onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') ? (() => {
     const { key, path } = cur;
     return () => {
       setCopiedDraft(null);
@@ -315,7 +315,7 @@ export default function FileManager({
           const state = editing.states[tab.key];
           const tabDraft = state?.draft;
           if (!tabDraft) return null;
-          const isActive = tab.key === cur.key;
+          const isActive = tab.key === cur.key && !tab.readOnlyPaths;
           if (tabDraft.model.kind === 'markdown') return <div className="doc-live-panel" key={`${tab.key}:${tabDraft.id}`} hidden={!isActive}>
             <div className="doc-toolbar doc-toolbar-editing">{isActive && editActions}</div>
             <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
@@ -361,7 +361,8 @@ export default function FileManager({
           : <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
           <DocView type={cur.type} name={cur.name} path={cur.path ?? null}
             size={cur.size ?? null} mtimeMs={cur.mtime ?? null} birthtimeMs={cur.birthtimeMs ?? null}
-            onOpenDoc={onOpenDoc}
+            onOpenDoc={cur.readOnlyPaths ? (path, anchor) => onOpenDoc(path, anchor,
+              cur.readOnlyPaths?.includes(path) ? cur.readOnlyPaths : undefined) : onOpenDoc}
             anchorRequest={cur.anchorRequest ?? null}
             loading={cur.loading ?? false}
             toolbarActions={editActions}

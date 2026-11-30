@@ -1023,11 +1023,54 @@ describe('App project guideline file viewer',()=>{
     else act(()=>backButtons.entries.at(-1)?.close()); // The shared harness invokes the active history boundary; FileManager tests use real popstate.
     await flush();expect(document.querySelector('.file-sheet.open')).toBeNull();expect(screen.getByRole('tabpanel',{name:'项目设置'})).toBe(f.panel);expect(f.panel.scrollTop).toBe(280);expect(f.draft.value).toBe('Keep this unsaved description');expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
   });
+  it.each(['AGENTS.md', 'CLAUDE.md'])('keeps %s read-only through refresh and self-links until reopened from Files', async name => {
+    const {panel} = await openSettings();
+    const path = `/project-root/${name}`;
+    api.fetchDoc.mockResolvedValue({
+      type: 'markdown', name, content: `# Details\n\n[Anchor](#details) [Self](./${name}#details)`,
+    });
+    api.fetchDir.mockResolvedValue({path: project.rootPath, home: '/home', parent: null, entries: [{name, type: 'doc'}]});
+    fireEvent.click(within(panel).getByRole('button', {name})); await flush();
+    const viewer = within(requiredElement(document, '.file-sheet.open'));
+    expect(viewer.queryByRole('button', {name: '编辑'})).toBeNull();
+
+    fireEvent.click(viewer.getByRole('button', {name: '文件信息'}));
+    expect(viewer.queryByRole('button', {name: '编辑'})).toBeNull();
+    fireEvent.click(viewer.getByRole('button', {name: '重新加载'})); await flush(300);
+    expect(api.fetchDoc).toHaveBeenLastCalledWith(path, null);
+    expect(viewer.queryByRole('button', {name: '编辑'})).toBeNull();
+
+    fireEvent.click(viewer.getByRole('link', {name: 'Anchor'}));
+    expect(api.fetchDoc).toHaveBeenCalledTimes(2);
+    expect(viewer.queryByRole('button', {name: '编辑'})).toBeNull();
+    fireEvent.click(viewer.getByRole('link', {name: 'Self'})); await flush();
+    expect(api.fetchDoc).toHaveBeenCalledTimes(3);
+    expect(api.fetchDoc).toHaveBeenLastCalledWith(path);
+    expect(viewer.getByRole('heading', {name: 'Details'})).toBeTruthy();
+    expect(viewer.queryByRole('button', {name: '编辑'})).toBeNull();
+
+    fireEvent.click(viewer.getByRole('button', {name: '最小化'})); await flush();
+    fireEvent.click(within(requiredElement(document, '.topbar')).getByRole('button', {name: '文件'})); await flush();
+    fireEvent.click(within(requiredElement(document, '.file-sheet.open .home-pane')).getByRole('button', {name})); await flush();
+    expect(viewer.getByRole('button', {name: '编辑'})).toBeTruthy();
+  });
+  it('keeps the sibling project guideline read-only when followed from a guideline', async () => {
+    const {panel} = await openSettings();
+    api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'[Other guideline](./CLAUDE.md)'});
+    api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'CLAUDE.md',content:'# Other guideline'});
+    fireEvent.click(within(panel).getByRole('button',{name:'AGENTS.md'})); await flush();
+    const viewer=within(requiredElement(document,'.file-sheet.open'));
+    fireEvent.click(viewer.getByRole('link',{name:'Other guideline'})); await flush();
+    expect(api.fetchDoc).toHaveBeenLastCalledWith('/project-root/CLAUDE.md');
+    expect(viewer.getByRole('heading',{name:'Other guideline'})).toBeTruthy();
+    expect(viewer.queryByRole('button',{name:'编辑'})).toBeNull();
+  });
   it('opens linked project files in the same managed viewer without changing the dirty project settings',async()=>{
     const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'[Related](docs/readme.md#details)'}).mockResolvedValueOnce({type:'markdown',name:'readme.md',content:'# Details'});
     fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
     fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByRole('link',{name:'Related'}));await flush();
     expect(api.fetchDoc.mock.calls.map(([path])=>path)).toEqual(['/project-root/AGENTS.md','/project-root/docs/readme.md']);expect(within(requiredElement(document,'.file-sheet.open')).getByRole('heading',{name:'Details'})).toBeTruthy();expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(within(requiredElement(document,'.file-sheet.open')).getByRole('button',{name:'编辑'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it.each([[404,'文件不存在'],[403,'打开失败，请重试']] as const)('uses the standard file failure feedback for %s and never leaves a loading tab',async(status,message)=>{

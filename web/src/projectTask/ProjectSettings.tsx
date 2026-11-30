@@ -6,6 +6,8 @@ import {t} from '../i18n';
 import {getProject,updateProject} from './api.js';
 import type {Project} from './contracts.js';
 
+export const PROJECT_GUIDELINE_FILES = ['AGENTS.md','CLAUDE.md'] as const;
+
 interface Props {project:Project;active:boolean;onSaved:(project:Project)=>void;onNotice:(text:string)=>void;onOpenDoc:(path:string)=>void|Promise<void>;onContentReady?:()=>void}
 const draftOf=(project:Project)=>({name:project.name,description:project.description});
 const errorText=(error:unknown)=>error instanceof ApiError?error.serverError||error.message:error instanceof Error?error.message:String(error);
@@ -69,7 +71,7 @@ function SettingsForm({project,active,onSaved,onNotice,onOpenDoc,onContentReady}
   <section className="project-settings-section" aria-labelledby={`${id}-guidelines`}>
    <h2 id={`${id}-guidelines`}>{t('project.settings.guidelines')}</h2>
    <div className="project-settings-guideline-list">
-    {(['AGENTS.md','CLAUDE.md'] as const).map(name=><button key={name} type="button" className="project-settings-guideline-row" disabled={!active} onClick={()=>{
+    {PROJECT_GUIDELINE_FILES.map(name=><button key={name} type="button" className="project-settings-guideline-row" disabled={!active} onClick={()=>{
      if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
      void onOpenDoc(joinPath(project.rootPath,name));
     }}><FileTextIcon/><span>{name}</span><ChevronRightIcon/></button>)}

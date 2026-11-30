@@ -13,7 +13,7 @@ import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import AdoptProjectItemSheet from './components/AdoptProjectItemSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
-import ProjectSettings from './projectTask/ProjectSettings.js';
+import ProjectSettings, { PROJECT_GUIDELINE_FILES } from './projectTask/ProjectSettings.js';
 import type {ProjectTab, ProjectScrollPositions} from './projectTask/ProjectPage.js';
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
@@ -4038,7 +4038,7 @@ export default function App() {
   // meant a big file left the screen frozen on the file list with no feedback at all. The type is
   // guessed from the extension for that first paint and corrected by the server's answer.
   // On failure the tab is closed again so callers can recover exactly as before (throws to them).
-  const openAbsDoc = async (abs: string, anchor?: string): Promise<void> => {
+  const openAbsDoc = async (abs: string, anchor?: string, readOnlyPaths: readonly string[] | null = null): Promise<void> => {
     const request = ++docOpenSequenceRef.current;
     // A requested `#heading` rides on the tab as { anchor, at }: a NEW object every time, so re-tapping
     // the same terminal link (same path, same anchor) still triggers a fresh jump in DocView.
@@ -4071,6 +4071,7 @@ export default function App() {
       type: image ? 'image' : guessDocType(abs),
       name,
       loading: !alreadyLoaded,
+      readOnlyPaths,
       anchorRequest,
     });
     if (!sheetWasOpen) setFileManagerOpen(true);
@@ -4219,10 +4220,10 @@ export default function App() {
 
   // Entry from a terminal tap or the home path box. Absolute → open directly. Relative → resolve
   // against the pane's stored base (or its cwd); if that doesn't open, prompt for the base dir.
-  const onOpenDoc = async (rawPath: string, anchor?: string): Promise<void> => {
+  const onOpenDoc = async (rawPath: string, anchor?: string, readOnlyPaths?: readonly string[]): Promise<void> => {
     if (isAbsolute(rawPath)) {
       // No base to fill for an absolute path → surface the reason as a transient toast.
-      try { await openAbsDoc(rawPath, anchor); } catch (e) { setDocToast(friendlyDocError(e)); }
+      try { await openAbsDoc(rawPath, anchor, readOnlyPaths); } catch (e) { setDocToast(friendlyDocError(e)); }
       return;
     }
     const base = current?.paneId ? getPaneBase(current.paneId) ?? currentPaneCwd : currentPaneCwd;
@@ -5228,7 +5229,8 @@ export default function App() {
         <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject && <ProjectPage key={selectedProjectItem.projectId} items={projectTabItems}
-          settingsContent={onContentReady=><ProjectSettings project={selectedProject} onContentReady={onContentReady} onOpenDoc={onOpenDoc}
+          settingsContent={onContentReady=><ProjectSettings project={selectedProject} onContentReady={onContentReady}
+            onOpenDoc={path=>onOpenDoc(path, undefined, PROJECT_GUIDELINE_FILES.map(name=>joinPath(selectedProject.rootPath,name)))}
             active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab)==='settings'}
             onSaved={project=>{projectAgent.recordProject(project);projectTerminal.recordProject(project);setSavedProject(project);}}
             onNotice={text=>setBindToast({text,perspective:'project'})}/>}

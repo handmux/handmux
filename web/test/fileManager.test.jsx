@@ -93,6 +93,33 @@ describe('FileManager', () => {
     expect(editor.state.readOnly).toBe(false);
   });
 
+  it('hides a dirty Markdown draft while its tab is read-only and restores it for saving', async () => {
+    const snapshot = { type: 'markdown', name: 'a.md', revision: 'before', content: '# a' };
+    const changed = '# Unsaved title';
+    fetchEditableDoc.mockResolvedValue(snapshot);
+    saveEditableDoc.mockResolvedValue({ ...snapshot, revision: 'after', content: changed });
+    const onSavedDoc = vi.fn();
+    await render({ ...base, onSavedDoc });
+    await enterMarkdownEdit(editButton('doc.edit'));
+    await vi.waitFor(() => expect(markdownEditor()).not.toBeNull());
+    await replaceMarkdown(0, snapshot.content.length, changed);
+    const editor = markdownEditor();
+
+    await render({ ...base, onSavedDoc, tabs: [HOME_TAB, { ...docTab, readOnlyPaths: [docTab.path] }] });
+    expect(q('.doc-live-panel:not([hidden]) .cm-editor')).toBeNull();
+    expect(editor.state.readOnly).toBe(true);
+    expect(q('.doc-md h1')?.textContent).toBe('a');
+    expect(editButton('doc.edit')).toBeUndefined();
+    expect(editButton('common.save')).toBeUndefined();
+    expect(saveEditableDoc).not.toHaveBeenCalled();
+
+    await render({ ...base, onSavedDoc });
+    expect(markdownEditor()).toBe(editor);
+    expect(editor.state.doc.toString()).toBe(changed);
+    await click(editButton('common.save'));
+    expect(saveEditableDoc).toHaveBeenCalledWith(docTab.path, snapshot.revision, changed);
+  });
+
   it('can enter Markdown editing from the existing file info menu', async () => {
     fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a' });
     await render({ ...base, onSavedDoc: vi.fn() });
