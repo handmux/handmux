@@ -526,7 +526,15 @@ function applyCustomOutput(messages: CodexTranscriptMessage[], value: unknown): 
   });
 }
 
-export function createCodexTranscriptParser(): CodexTranscriptParser {
+export function createCodexTranscriptParser({
+  onUnseededGoalContext,
+  onUnseededUserCorrelation,
+  onUnresolvedToolOutput,
+}: {
+  onUnseededGoalContext?: (lineIndex: number) => void;
+  onUnseededUserCorrelation?: (lineIndex: number) => void;
+  onUnresolvedToolOutput?: (lineIndex: number) => void;
+} = {}): CodexTranscriptParser {
   const messages: CodexTranscriptMessage[] = [];
   const pending = new Map<string, CodexTranscriptMessage[]>();
   const messageIndexes = new Map<CodexTranscriptMessage, number>();
@@ -535,6 +543,8 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
   let activeGoalObjective: string | null = null;
   let activeGoalTokensUsed: number | null = null;
   let adjacentUserClientId: string | undefined;
+  let knownGoalState = onUnseededGoalContext === undefined;
+  let firstValidRow = true;
 
   const toolMessage = (
     i: number,
@@ -564,6 +574,7 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
     const { turnId } = identity;
     const inputRecord = asRecord(input);
     if (name === 'create_goal' && typeof inputRecord.objective === 'string') {
+      knownGoalState = true;
       activeGoalObjective = inputRecord.objective.trim() || null;
       activeGoalTokensUsed = 0;
       return {
@@ -580,6 +591,7 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
     const goalStatus = inputRecord.status === 'complete' || inputRecord.status === 'blocked'
       ? inputRecord.status : null;
     if (name === 'update_goal' && goalStatus) {
+      knownGoalState = true;
       activeGoalObjective = null;
       activeGoalTokensUsed = null;
       return {
@@ -608,6 +620,8 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
       let parsed: unknown;
       try { parsed = JSON.parse(source); } catch { continue; }
       const row = asRecord(parsed);
+      const initialRow = firstValidRow;
+      firstValidRow = false;
       const ts = typeof row.timestamp === 'string' ? row.timestamp : undefined;
 
       if (row.type === 'event_msg') {
@@ -667,8 +681,11 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
         if (item.role === 'developer') continue;
         if ((item.role !== 'user' && item.role !== 'assistant') || !text.trim()) continue;
         if (item.role === 'user') {
+          if (initialRow) onUnseededUserCorrelation?.(i);
           const goal = goalFromInternalContext(text);
           if (goal) {
+            if (!knownGoalState) onUnseededGoalContext?.(i);
+            knownGoalState = true;
             const tokensUsed = typeof goal.tokensUsed === 'number' && Number.isFinite(goal.tokensUsed)
               ? goal.tokensUsed : null;
             // App Server clear→set does not always leave its own rollout record. A same-objective Goal
@@ -732,6 +749,7 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
         const callId = typeof item.call_id === 'string' ? item.call_id : null;
         if (!callId) continue;
         const targets = pending.get(callId);
+        if (!targets) onUnresolvedToolOutput?.(i);
         if (targets?.length === 1) {
           const target = targets[0];
           if (!target) continue;
@@ -768,6 +786,7 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
         const callId = typeof item.call_id === 'string' ? item.call_id : null;
         if (!callId) continue;
         const targets = pending.get(callId);
+        if (!targets) onUnresolvedToolOutput?.(i);
         if (targets?.length === 1) {
           const target = targets[0];
           if (!target?.tool) continue;
@@ -802,6 +821,7 @@ export function createCodexTranscriptParser(): CodexTranscriptParser {
         const callId = typeof item.call_id === 'string' ? item.call_id : null;
         if (!callId) continue;
         const targets = pending.get(callId);
+        if (!targets) onUnresolvedToolOutput?.(i);
         if (targets) {
           for (const target of targets) {
             const targetIndex = messageIndexes.get(target);

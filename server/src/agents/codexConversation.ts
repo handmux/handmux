@@ -28,6 +28,10 @@ import { parseCodexStreamEvent } from '../codexStreamProtocol.js';
 import type { CodexStreamEvent } from '../codexStreamProtocol.js';
 import { resolveCodexRollout, sessionsDir } from './codex.js';
 import {
+  MAX_WINDOW_BYTES, readCodexRolloutWindow, rolloutCutoff, sameRollout, verifyRolloutCutoff,
+} from './codexConversationRollout.js';
+import type { CodexRolloutCutoff, CodexRolloutWindow } from './codexConversationRollout.js';
+import {
   clipConversationText,
   safeProviderDiffPath,
   sanitizeToolInputWithMetadata,
@@ -61,6 +65,9 @@ const DEFAULT_DURABLE_SETTLE_TIMEOUT_MS = 15_000;
 const MAX_OPENING_NATIVE_EVENTS = 4_096;
 const MAX_SEEN_GOAL_LIFECYCLES = 2_048;
 const MAX_DURABLE_CHECKPOINTS = 64;
+// Core first requests one item for its read barrier; keep enough context for the imminent UI page.
+const RECENT_HISTORY_ITEMS = 50;
+const STARTING_WINDOW_BYTES = 1024 * 1024;
 const HISTORY_HASH_SEED = createHash('sha256').update('codex-conversation-v1').digest('hex');
 
 interface CodexConversationApp {
@@ -110,6 +117,7 @@ interface LiveProjection {
   closeNative: (() => unknown) | undefined;
   durableToken: string | undefined;
   durableItems: ConversationItem[];
+  durableFloorId?: string;
   durableCandidateToken: string | undefined;
   durableCandidateAt: number | undefined;
   pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -122,11 +130,18 @@ interface CodexDurableSnapshot {
   sourceViewId: string;
   sourceHistoryToken: string;
   items: ConversationItem[];
+  tail?: {
+    cutoff: CodexRolloutCutoff;
+    start: number;
+    completeEnd: number;
+    suppressedCompactorItems: ReadonlySet<string>;
+  };
 }
 
 interface CodexDurableCutoff {
   file: string | null;
   endExclusive: number;
+  rollout?: CodexRolloutCutoff;
 }
 
 interface CodexOpeningSnapshot {
@@ -221,9 +236,14 @@ function trustedCheckpointLength(
 ): number | null {
   if (!checkpoint || checkpoint.file !== cutoff.file
     || checkpoint.snapshot.items.length > baseline.items.length) return null;
-  return checkpoint.snapshot.items.every((item, index) => (
-    sameDurableItem(item, baseline.items[index]!)
-  )) ? checkpoint.snapshot.items.length : null;
+  if (checkpoint.snapshot.tail && baseline.tail
+    && !sameRollout(checkpoint.snapshot.tail.cutoff, baseline.tail.cutoff)) return null;
+  const known = checkpoint.snapshot.items;
+  const start = checkpoint.snapshot.tail && known.length
+    ? baseline.items.findIndex((item) => item.id === known[0]?.id) : 0;
+  return start >= 0 && start + known.length <= baseline.items.length && known.every((item, index) => (
+    sameDurableItem(item, baseline.items[start + index]!)
+  )) ? start + known.length : null;
 }
 
 function goalLifecycleKey(sessionId: string, messageId: string): string {
@@ -681,19 +701,80 @@ function finalItem(
   return { id: provisionalId, sessionId, status: 'complete', ...draft } as ConversationItem;
 }
 
+interface PageAnchor {
+  firstId: string;
+  precedingId?: string;
+}
+
+function readPageAnchor(cursor: string): PageAnchor {
+  const [firstId, precedingId, ...rest] = JSON.parse(cursor) as unknown[];
+  if (typeof firstId !== 'string' || (precedingId !== undefined && typeof precedingId !== 'string')
+    || rest.length) throw new Error('Invalid Codex source cursor');
+  return { firstId, ...(precedingId === undefined ? {} : { precedingId }) };
+}
+
+function pageEnd(items: readonly ConversationItem[], anchor?: PageAnchor): number {
+  if (!anchor) return items.length;
+  const index = items.findIndex((item) => item.id === anchor.firstId);
+  if (index >= 0) return index;
+  // A compaction can retract a precursor immediately after a one-item page was read.
+  const preceding = anchor.precedingId === undefined
+    ? -1 : items.findIndex((item) => item.id === anchor.precedingId);
+  return preceding < 0 ? -1 : preceding + 1;
+}
+
+function projectWindow(
+  window: CodexRolloutWindow,
+  cutoff: CodexRolloutCutoff,
+  session: AgentSessionRef,
+  suppressedCompactorItems: ReadonlySet<string>,
+  previousCompleteEnd?: number,
+): CodexDurableSnapshot | null {
+  let uncertainGoalLine = -1;
+  let uncertainUserLine = -1;
+  let updatedOlderCall = false;
+  const parser = createCodexTranscriptParser({
+    ...(window.start === 0 ? {} : {
+      onUnseededGoalContext: (line) => { uncertainGoalLine = line; },
+      onUnseededUserCorrelation: (line) => { uncertainUserLine = line; },
+      onUnresolvedToolOutput: (line) => {
+        if (previousCompleteEnd !== undefined && window.lineOffsets[line]! >= previousCompleteEnd) {
+          updatedOlderCall = true;
+        }
+      },
+    }),
+  });
+  parser.push(window.lines);
+  if (updatedOlderCall) return null;
+
+  const hash = createHash('sha256').update(`codex-rollout:${cutoff.dev}:${cutoff.ino}:${window.start}`);
+  const items: ConversationItem[] = [];
+  let canonicalStart = 0;
+  for (const message of parser.messages) {
+    const projected = projectDurableMessage(message, session.sessionId, suppressedCompactorItems);
+    if (!projected.length) continue;
+    hash.update('\0').update(JSON.stringify(projected));
+    items.push(...projected);
+    // Legacy IDs depend on the absolute line ordinal. A Goal context can duplicate an older Goal,
+    // and a first-row user prompt can need its preceding client receipt for canonical correlation.
+    if (window.start > 0 && (!message.id || message.i === uncertainGoalLine
+      || message.i === uncertainUserLine)) canonicalStart = items.length;
+  }
+  return {
+    sessionId: session.sessionId,
+    sourceViewId: viewId(session.sessionId),
+    sourceHistoryToken: hash.digest('hex'),
+    items: canonicalStart ? items.slice(canonicalStart) : items,
+    tail: { cutoff, start: window.start, completeEnd: window.completeEnd, suppressedCompactorItems },
+  };
+}
+
 export function createCodexConversationAdapter({
   app,
   sessionsRoot = sessionsDir(),
   reader = transcriptReader,
   findRollout = resolveCodexRollout,
-  rolloutSize = async (file: string) => {
-    try {
-      const snapshot = await stat(file);
-      return snapshot.isFile() ? snapshot.size : null;
-    } catch {
-      return null;
-    }
-  },
+  rolloutSize,
   durablePollMs = 500,
   durableSettleTimeoutMs = DEFAULT_DURABLE_SETTLE_TIMEOUT_MS,
 }: CodexConversationAdapterOptions): AgentConversationAdapterV1 {
@@ -710,6 +791,7 @@ export function createCodexConversationAdapter({
     throw new TypeError('Codex Conversation adapter requires immutable transcript prefix reads');
   }
   const readPrefix: NonNullable<TranscriptReader['readPrefix']> = reader.readPrefix.bind(reader);
+  const useRolloutWindows = reader === transcriptReader && rolloutSize === undefined;
   const durableCheckpoints = new Map<string, CodexDurableCheckpoint>();
   const durablyOwnedGoalLifecycleIds = new Set<string>();
   // Core reads its authoritative opening page immediately after observeNative returns. Freeze that one
@@ -717,6 +799,12 @@ export function createCodexConversationAdapter({
   // the page and the already-buffered native stream.
   const openingSnapshots = new Map<string, CodexOpeningSnapshot>();
   const suppressedCompactorItemsBySession = new Map<string, ReadonlySet<string>>();
+  let expandedHistory: {
+    sessionId: string;
+    cutoff: CodexRolloutCutoff;
+    suppressionKey: string;
+    read: Promise<CodexDurableSnapshot>;
+  } | undefined;
 
   function cloneCheckpoint(checkpoint: CodexDurableCheckpoint): CodexDurableCheckpoint {
     return {
@@ -744,6 +832,10 @@ export function createCodexConversationAdapter({
   }
 
   function rememberCheckpoint(sessionId: string, checkpoint: CodexDurableCheckpoint): void {
+    const current = durableCheckpoints.get(sessionId)?.snapshot.tail?.cutoff;
+    const next = checkpoint.snapshot.tail?.cutoff;
+    if (current && next && sameRollout(current, next)
+      && current.endExclusive > next.endExclusive) return;
     durableCheckpoints.delete(sessionId);
     durableCheckpoints.set(sessionId, checkpoint);
     while (durableCheckpoints.size > MAX_DURABLE_CHECKPOINTS) {
@@ -764,6 +856,82 @@ export function createCodexConversationAdapter({
     }
   }
 
+  async function selectWindow(
+    session: AgentSessionRef,
+    cutoff: CodexRolloutCutoff,
+    suppressedCompactorItems: ReadonlySet<string>,
+    limit: number,
+    anchor?: PageAnchor,
+    previous?: NonNullable<CodexDurableSnapshot['tail']>,
+  ): Promise<CodexDurableSnapshot | null> {
+    let bytes = previous ? cutoff.endExclusive - previous.start : STARTING_WINDOW_BYTES;
+    while (bytes <= MAX_WINDOW_BYTES) {
+      const start = Math.max(0, cutoff.endExclusive - bytes);
+      const window = await readCodexRolloutWindow(cutoff, start, Boolean(previous) || start === 0);
+      const snapshot = projectWindow(window, cutoff, session, suppressedCompactorItems,
+        previous?.completeEnd);
+      if (!snapshot) return null;
+      const end = pageEnd(snapshot.items, anchor);
+      if (end >= 0 && (window.start === 0 || end > limit)) return snapshot;
+      if (previous || start === 0) return null;
+      bytes *= 2;
+    }
+    return null;
+  }
+
+  async function readTailCheckpoint(
+    session: AgentSessionRef,
+    cutoff: CodexRolloutCutoff,
+    suppressedCompactorItems: ReadonlySet<string>,
+    known: CodexDurableCheckpoint | undefined,
+  ): Promise<CodexDurableCheckpoint | null> {
+    // Small rollouts are cheap to open and already have an incremental append parser.
+    if (cutoff.endExclusive <= STARTING_WINDOW_BYTES) return null;
+    const previous = known?.snapshot.tail;
+    const suppressionKey = suppressionKeyOf(suppressedCompactorItems);
+    if (known?.file && !previous) return null;
+    if (previous) {
+      if (!sameRollout(previous.cutoff, cutoff) || cutoff.endExclusive < previous.cutoff.endExclusive
+        || (previous.cutoff.endExclusive === cutoff.endExclusive
+          && previous.cutoff.mtimeMs !== cutoff.mtimeMs)) return null;
+      if (known!.suppressionKey === suppressionKey
+        && previous.cutoff.endExclusive === cutoff.endExclusive) return known!;
+      if (known!.suppressionKey === suppressionKey
+        && cutoff.endExclusive - previous.completeEnd <= MAX_WINDOW_BYTES) {
+        const appended = await readCodexRolloutWindow(cutoff, previous.completeEnd, true);
+        let mayUpdateEarlierTool = false;
+        const parser = createCodexTranscriptParser({
+          onUnresolvedToolOutput: () => { mayUpdateEarlierTool = true; },
+        });
+        if (!parser.push(appended.lines).length && !mayUpdateEarlierTool) {
+          return {
+            ...known!,
+            snapshot: {
+              ...known!.snapshot,
+              tail: { ...previous, cutoff, completeEnd: appended.completeEnd },
+            },
+          };
+        }
+      }
+    }
+    const snapshot = await selectWindow(session, cutoff, suppressedCompactorItems,
+      RECENT_HISTORY_ITEMS, undefined, previous);
+    if (!snapshot) return null;
+    // Keep the live comparison floor stable. If an append makes older partial context unsafe, the
+    // whole-rollout path supplies the missing history at that same cut.
+    if (previous && known!.snapshot.items.length && !snapshot.items.some((item) => (
+      item.id === known!.snapshot.items[0]?.id
+    )) && previous.start > 0) return null;
+    return {
+      file: cutoff.file,
+      suppressionKey,
+      messageCount: 0,
+      itemOffsets: [],
+      historyHashes: [],
+      snapshot,
+    };
+  }
+
   function snapshotFromMessages(
     session: AgentSessionRef,
     parsed: readonly CodexTranscriptMessage[],
@@ -777,7 +945,8 @@ export function createCodexConversationAdapter({
     const suppressionKey = suppressionKeyOf(suppressedCompactorItems);
     const sameReader = readerGeneration === undefined || checkpoint?.readerGeneration === undefined
       || checkpoint.readerGeneration === readerGeneration;
-    const reusable = checkpoint?.file === file && !checkpoint.deltaHintInvalid && sameReader && changedFrom !== null
+    const reusable = checkpoint?.file === file && !checkpoint.snapshot.tail
+      && !checkpoint.deltaHintInvalid && sameReader && changedFrom !== null
       && checkpoint.suppressionKey === suppressionKey
       && changedFrom >= 0 && changedFrom <= checkpoint.messageCount
       && changedFrom <= parsed.length;
@@ -837,7 +1006,19 @@ export function createCodexConversationAdapter({
     suppressionProvider?: () => Promise<ReadonlySet<string>>,
   ): Promise<CodexDurableSnapshot> {
     return guardDurableRead(session.sessionId, async () => {
-    const file = await findRollout(sessionsRoot, session.sessionId);
+    const cutoff = useRolloutWindows ? await captureDurableCutoff(session.sessionId) : undefined;
+    const file = cutoff ? cutoff.file : await findRollout(sessionsRoot, session.sessionId);
+    const known = durableCheckpoints.get(session.sessionId);
+    let suppressedCompactorItems = suppressedCompactorItemsBySession.get(session.sessionId)
+      ?? new Set<string>();
+    if (cutoff?.rollout) {
+      if (suppressionProvider) suppressedCompactorItems = await suppressionProvider();
+      const tail = await readTailCheckpoint(session, cutoff.rollout, suppressedCompactorItems, known);
+      if (tail) {
+        rememberCheckpoint(session.sessionId, tail);
+        return tail.snapshot;
+      }
+    }
     const read = file && reader.readSnapshot
       ? await reader.readSnapshot(file, createCodexTranscriptParser)
       : {
@@ -846,11 +1027,8 @@ export function createCodexConversationAdapter({
         changedFrom: 0,
         generation: undefined,
       };
-    const suppressedCompactorItems = suppressionProvider
-      ? await suppressionProvider()
-      : suppressedCompactorItemsBySession.get(session.sessionId) ?? new Set<string>();
+    if (!cutoff?.rollout && suppressionProvider) suppressedCompactorItems = await suppressionProvider();
     const suppressionKey = suppressionKeyOf(suppressedCompactorItems);
-    const known = durableCheckpoints.get(session.sessionId);
     if (known && !known.deltaHintInvalid && known.file === file && known.suppressionKey === suppressionKey
       && read.version !== undefined && known.version === read.version) {
       rememberCheckpoint(session.sessionId, known);
@@ -871,6 +1049,14 @@ export function createCodexConversationAdapter({
   async function captureDurableCutoff(sessionId: string): Promise<CodexDurableCutoff> {
     const file = await findRollout(sessionsRoot, sessionId);
     if (!file) return { file: null, endExclusive: 0 };
+    if (!rolloutSize) {
+      const snapshot = await stat(file).catch(() => null);
+      if (!snapshot?.isFile()) return { file: null, endExclusive: 0 };
+      return {
+        file, endExclusive: snapshot.size,
+        ...(useRolloutWindows ? { rollout: rolloutCutoff(file, snapshot) } : {}),
+      };
+    }
     const endExclusive = await rolloutSize(file);
     return typeof endExclusive === 'number' && Number.isSafeInteger(endExclusive) && endExclusive >= 0
       ? { file, endExclusive }
@@ -881,10 +1067,19 @@ export function createCodexConversationAdapter({
     session: AgentSessionRef,
     cutoff: CodexDurableCutoff,
     suppressionProvider?: () => Promise<ReadonlySet<string>>,
+    wholeSuppression?: ReadonlySet<string>,
   ): Promise<{ snapshot: CodexDurableSnapshot; checkpoint: CodexDurableCheckpoint }> {
     return guardDurableRead(session.sessionId, async () => {
     const known = durableCheckpoints.get(session.sessionId);
-    const working = known ? cloneCheckpoint(known) : undefined;
+    let suppressedCompactorItems = wholeSuppression
+      ?? suppressedCompactorItemsBySession.get(session.sessionId) ?? new Set<string>();
+    if (cutoff.rollout && !wholeSuppression) {
+      if (suppressionProvider) suppressedCompactorItems = await suppressionProvider();
+      const tail = await readTailCheckpoint(session, cutoff.rollout, suppressedCompactorItems, known);
+      if (tail) return { snapshot: tail.snapshot, checkpoint: tail };
+    }
+    const working = known && !(wholeSuppression && known.snapshot.tail) ? cloneCheckpoint(known) : undefined;
+    if (cutoff.rollout) await verifyRolloutCutoff(cutoff.rollout);
     const read = cutoff.file && reader.readPrefixSnapshot
       ? await reader.readPrefixSnapshot(
         cutoff.file, cutoff.endExclusive, createCodexTranscriptParser,
@@ -896,9 +1091,8 @@ export function createCodexConversationAdapter({
         changedFrom: 0,
         generation: undefined,
       };
-    const suppressedCompactorItems = suppressionProvider
-      ? await suppressionProvider()
-      : suppressedCompactorItemsBySession.get(session.sessionId) ?? new Set<string>();
+    if (cutoff.rollout) await verifyRolloutCutoff(cutoff.rollout);
+    if (!cutoff.rollout && suppressionProvider) suppressedCompactorItems = await suppressionProvider();
     const suppressionKey = suppressionKeyOf(suppressedCompactorItems);
     const checkpoint = working && !working.deltaHintInvalid && working.file === cutoff.file
       && working.suppressionKey === suppressionKey
@@ -915,6 +1109,25 @@ export function createCodexConversationAdapter({
     });
   }
 
+  async function expandedRollout(
+    session: AgentSessionRef,
+    cutoff: CodexRolloutCutoff,
+    suppression: ReadonlySet<string>,
+    suppressionKey: string,
+  ): Promise<CodexDurableSnapshot> {
+    const read = readDurablePrefix(session, { ...cutoff, rollout: cutoff }, undefined, suppression)
+      .then(({ snapshot }) => snapshot);
+    // Retain one immutable full projection so another upward page beyond the seek limit does not
+    // scan the same large rollout again.
+    expandedHistory = { sessionId: session.sessionId, cutoff, suppressionKey, read };
+    try {
+      return await read;
+    } catch (error) {
+      if (expandedHistory?.read === read) expandedHistory = undefined;
+      throw error;
+    }
+  }
+
   async function readPage(
     session: AgentSessionRef,
     request: { beforeSourceCursor?: string; limit: number },
@@ -922,20 +1135,39 @@ export function createCodexConversationAdapter({
     const opening = request.beforeSourceCursor === undefined
       ? openingSnapshots.get(session.sessionId) : undefined;
     const snapshot = opening?.snapshot ?? await readDurableSnapshot(session);
-    let end = snapshot.items.length;
-    if (request.beforeSourceCursor !== undefined) {
-      if (!/^\d+$/.test(request.beforeSourceCursor)) throw new Error('Invalid Codex source cursor');
-      const cursor = Number(request.beforeSourceCursor);
-      if (!Number.isSafeInteger(cursor)) throw new Error('Invalid Codex source cursor');
-      end = Math.min(cursor, snapshot.items.length);
+    const cursor = request.beforeSourceCursor;
+    const anchor = cursor !== undefined && !/^\d+$/.test(cursor) ? readPageAnchor(cursor) : undefined;
+    let items = snapshot.items;
+    const tail = snapshot.tail;
+    let end = anchor ? pageEnd(items, anchor) : items.length;
+    if (tail && tail.start > 0 && (end <= request.limit || (cursor !== undefined && !anchor))) {
+      const cutoff = tail.cutoff;
+      const suppression = tail.suppressedCompactorItems;
+      const key = suppressionKeyOf(suppression);
+      const cached = expandedHistory;
+      const reusable = cached?.sessionId === session.sessionId && cached.suppressionKey === key
+        && cached.cutoff.endExclusive === cutoff.endExclusive && cached.cutoff.mtimeMs === cutoff.mtimeMs
+        && sameRollout(cached.cutoff, cutoff);
+      const wider = reusable ? await cached.read : (cursor === undefined || anchor
+        ? await selectWindow(session, cutoff, suppression, request.limit, anchor) : null);
+      const expanded = wider ?? await expandedRollout(session, cutoff, suppression, key);
+      items = expanded.items;
+      end = pageEnd(items, anchor);
     }
+    if (cursor !== undefined && !anchor) {
+      const index = Number(cursor);
+      if (!Number.isSafeInteger(index)) throw new Error('Invalid Codex source cursor');
+      end = Math.min(index, items.length);
+    }
+    if (end < 0) throw new Error('Codex source cursor no longer matches the rollout');
     const start = Math.max(0, end - request.limit);
     const page = {
       sessionId: snapshot.sessionId,
       sourceViewId: snapshot.sourceViewId,
       sourceHistoryToken: snapshot.sourceHistoryToken,
-      items: snapshot.items.slice(start, end),
-      ...(start > 0 ? { previousSourceCursor: String(start) } : {}),
+      items: items.slice(start, end),
+      ...(start > 0 ? { previousSourceCursor: useRolloutWindows
+        ? JSON.stringify([items[start]!.id, items[start - 1]!.id]) : String(start) } : {}),
       hasMore: start > 0,
     };
     if (opening && openingSnapshots.get(session.sessionId) === opening) {
@@ -1044,10 +1276,16 @@ export function createCodexConversationAdapter({
           throw error;
         }
         if (live.closed) return;
+        const floor = live.durableFloorId === undefined ? 0
+          : page.items.findIndex((item) => item.id === live.durableFloorId);
+        if (floor < 0) throw new Error('Codex durable rollout lost the live comparison floor');
+        // A partial checkpoint can promote to the whole rollout. Older Goal occurrences in that
+        // newly loaded prefix cannot count toward a lifecycle settled against the opening window.
+        const durableItems = page.items.slice(floor);
         const now = Date.now();
         if (live.durableToken === undefined) {
           live.durableToken = page.sourceHistoryToken;
-          live.durableItems = [...page.items];
+          live.durableItems = durableItems;
           live.durableCandidateToken = undefined;
           live.durableCandidateAt = undefined;
           return;
@@ -1062,7 +1300,7 @@ export function createCodexConversationAdapter({
           }
         };
         if (live.pendingDurableItems.size > 0) {
-          coveredPendingIds = coveredPendingItemIds(live.pendingDurableItems, page.items);
+          coveredPendingIds = coveredPendingItemIds(live.pendingDurableItems, durableItems);
           // A settled live item remains part of the visible frontier until an equivalent durable item
           // is readable. Publishing an earlier user/tool-only token would erase that reply on page seed.
           if (coveredPendingIds.length !== live.pendingDurableItems.size) {
@@ -1073,7 +1311,7 @@ export function createCodexConversationAdapter({
               if (waitsForNextTurn(pending.item)) {
                 const nextTurnVisible = [...live.observedTurnIds].some((turnId) => (
                   !pending.baselineTurnIds.has(turnId)
-                )) || page.items.some((item) => (
+                )) || durableItems.some((item) => (
                   typeof item.groupingId === 'string' && item.groupingId
                   && !pending.baselineTurnIds.has(item.groupingId)
                 ));
@@ -1118,7 +1356,7 @@ export function createCodexConversationAdapter({
         if (live.durableCandidateAt === undefined
           || Date.now() - live.durableCandidateAt < DURABLE_QUIET_MS) return;
         live.durableToken = page.sourceHistoryToken;
-        live.durableItems = [...page.items];
+        live.durableItems = durableItems;
         rememberCoveredGoals(coveredPendingIds);
         for (const id of coveredPendingIds) live.pendingDurableItems.delete(id);
         live.durableCandidateToken = undefined;
@@ -1300,7 +1538,14 @@ export function createCodexConversationAdapter({
         );
         const baseline = openingRead.snapshot;
         live.durableToken = baseline.sourceHistoryToken;
-        live.durableItems = [...baseline.items];
+        let floor = 0;
+        if (baseline.tail && baseline.tail.start > 0 && baseline.items[0]) {
+          // A Goal's tool output can correct its durable ID in place. Prefer an ordinary stable
+          // row as the comparison floor and use the same floor for every occurrence count.
+          floor = Math.max(0, baseline.items.findIndex((item) => goalIdentity(item) === null));
+          live.durableFloorId = baseline.items[floor]!.id;
+        }
+        live.durableItems = baseline.items.slice(floor);
         if (openingOverflow) throw new Error('Codex Conversation opening event buffer overflowed');
         const knownLength = trustedCheckpointLength(knownCheckpoint, cutoff, baseline);
         const openingSuppression = suppressedOpeningEventIndexes(

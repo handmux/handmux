@@ -4,12 +4,12 @@ import { resolve } from 'node:path';
 import { mkdtemp, writeFile, appendFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { ConversationService } from '../src/agent-runtime/conversation.js';
-import type { ConversationEvent } from '../src/agent-runtime/conversationTypes.js';
+import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-runtime/conversationTypes.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
 import type { CodexTranscriptMessage } from '../src/codexTranscriptParse.js';
 import type { TranscriptReader } from '../src/transcriptReader.js';
-import { createTranscriptReader } from '../src/transcriptReader.js';
+import { createTranscriptReader, transcriptReader } from '../src/transcriptReader.js';
 
 function fakeReader(messages: CodexTranscriptMessage[]): TranscriptReader {
   return {
@@ -58,7 +58,7 @@ async function setup(
   durablePollMs = 10_000,
   reader: TranscriptReader = fakeReader(messages),
   durableSettleTimeoutMs = 15_000,
-  rolloutSize: (file: string) => Promise<number | null> = async () => Number.MAX_SAFE_INTEGER,
+  rolloutSize: ((file: string) => Promise<number | null>) | null = async () => Number.MAX_SAFE_INTEGER,
   findRollout: (root: string, sessionId: string) => Promise<string | null>
     = async (_root, sessionId) => sessionId === 'thread-1' ? '/rollout.jsonl' : null,
 ) {
@@ -73,7 +73,7 @@ async function setup(
     sessionsRoot: '/codex/sessions',
     reader,
     findRollout,
-    rolloutSize,
+    ...(rolloutSize ? { rolloutSize } : {}),
     durablePollMs,
     durableSettleTimeoutMs,
   });
@@ -87,6 +87,168 @@ async function setup(
 }
 
 describe('Codex Conversation adapter', () => {
+  it('opens the latest rollout page without a full read and fetches preceding items on demand', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-tail-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (index: number): string => `${JSON.stringify({
+      type: 'response_item', payload: {
+        type: 'message', id: `item-${index}`, role: 'assistant',
+        content: [{ type: 'output_text', text: `${index} ${'内容'.repeat(4_000)}` }],
+        internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
+      },
+    })}\n`;
+    const reader = transcriptReader as Required<TranscriptReader>;
+    const fullRead = vi.spyOn(reader, 'readSnapshot');
+    const fullPrefix = vi.spyOn(reader, 'readPrefixSnapshot');
+    let handle: Awaited<ReturnType<ConversationService['open']>> | undefined;
+    try {
+      await writeFile(file, Array.from({ length: 300 }, (_, index) => row(index)).join(''));
+      const { adapter, service, lease } = await setup([], 10_000, transcriptReader, 15_000,
+        null, async () => file);
+      handle = await service.open(lease, {}, () => {});
+      const opening = await service.readPage(lease.ref, {
+        limit: 50, expectedHistoryVersion: handle.checkpoint.historyVersion,
+      });
+      if (opening.status !== 'ok') throw new Error('expected opening page');
+      expect(opening.page.items.map((item) => item.id)).toEqual(Array.from(
+        { length: 50 }, (_, index) => `codex:turn:item-${250 + index}`,
+      ));
+      expect(opening.page.hasMore).toBe(true);
+      expect(fullRead).not.toHaveBeenCalled();
+      expect(fullPrefix).not.toHaveBeenCalled();
+
+      const session = { agentId: 'codex', sessionId: 'thread-1' };
+      const beforeAppend = await adapter.readNativePage(session, { limit: 50 });
+      await appendFile(file, '{"type":"event_msg","payload":{}}\n' + row(300).slice(0, -1));
+      const incomplete = await adapter.readNativePage(session, { limit: 50 });
+      expect(incomplete.sourceHistoryToken).toBe(beforeAppend.sourceHistoryToken);
+      expect(incomplete.items.at(-1)?.id).toBe('codex:turn:item-299');
+      await appendFile(file, '\n');
+      const previous = await adapter.readNativePage(session, {
+        limit: 50, beforeSourceCursor: beforeAppend.previousSourceCursor!,
+      });
+      const latest = await adapter.readNativePage(session, { limit: 50 });
+      expect(previous.items.map((item) => item.id)).toEqual(Array.from(
+        { length: 50 }, (_, index) => `codex:turn:item-${200 + index}`,
+      ));
+      expect(previous.sourceHistoryToken).toBe(latest.sourceHistoryToken);
+      expect(latest.sourceHistoryToken).not.toBe(beforeAppend.sourceHistoryToken);
+      expect(latest.items.at(-1)?.id).toBe('codex:turn:item-300');
+      expect(fullRead).not.toHaveBeenCalled();
+      expect(fullPrefix).not.toHaveBeenCalled();
+    } finally {
+      await handle?.close();
+      fullRead.mockRestore();
+      fullPrefix.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps older Goals outside live reconciliation after a tail checkpoint promotes to full history', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-tail-goal-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>): string => (
+      `${JSON.stringify({ type: 'response_item', payload })}\n`
+    );
+    const goal = (id: string): string => row({
+      type: 'function_call', id, call_id: id, name: 'create_goal', arguments: '{"objective":"Ship safely"}',
+      internal_chat_message_metadata_passthrough: { turn_id: id },
+    });
+    const fullRead = vi.spyOn(transcriptReader as Required<TranscriptReader>, 'readSnapshot');
+    const events: ConversationAdapterEvent[] = [];
+    let handle: Awaited<ReturnType<NonNullable<ReturnType<typeof createCodexConversationAdapter>['observeNative']>>>
+      | undefined;
+    try {
+      await writeFile(file, goal('earlier-goal') + Array.from({ length: 100 }, (_, index) => row({
+        type: 'message', id: `text-${index}`, role: 'assistant',
+        content: [{ type: 'output_text', text: '内容'.repeat(4_000) }],
+        internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
+      })).join(''));
+      const { adapter, harness, lease } = await setup([], 10, transcriptReader, 15_000,
+        null, async () => file);
+      handle = await adapter.observeNative!(lease, (event) => { events.push(event); });
+      const session = { agentId: 'codex', sessionId: 'thread-1' };
+      await adapter.readNativePage(session, { limit: 50 });
+      expect(fullRead).not.toHaveBeenCalled();
+
+      harness.emit({
+        type: 'goal', threadId: 'thread-1', turnId: 'new-goal-turn', event: 'set',
+        goal: { objective: 'Ship safely', status: 'active', createdAt: 123 },
+      });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'item.settled')).toBe(true));
+      // This row has no native identity and forces the parser to recover its full line ordinal.
+      await appendFile(file, row({
+        type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'forced full history' }],
+      }));
+      await vi.waitFor(() => expect(fullRead).toHaveBeenCalled());
+      const callsAfterPromotion = fullRead.mock.calls.length;
+      await vi.waitFor(() => expect(fullRead.mock.calls.length).toBeGreaterThan(callsAfterPromotion + 10));
+      expect(events.some((event) => event.type === 'history.committed')).toBe(false);
+
+      await appendFile(file, goal('durable-new-goal'));
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'history.committed')).toBe(true));
+      expect(events.some((event) => event.type === 'stream.gap')).toBe(false);
+    } finally {
+      await handle?.close();
+      fullRead.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps deep paging on one immutable revision and pairs a tool with its later output', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-deep-page-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>): string => (
+      `${JSON.stringify({ type: 'response_item', payload })}\n`
+    );
+    const message = (index: number): string => row({
+      type: 'message', id: `item-${index}`, role: 'assistant',
+      content: [{ type: 'output_text', text: String(index) }],
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
+    });
+    const fullPrefix = vi.spyOn(transcriptReader as Required<TranscriptReader>, 'readPrefixSnapshot');
+    try {
+      const earlier = Array.from({ length: 100 }, (_, index) => message(index));
+      earlier.splice(90, 0, row({
+        type: 'function_call', id: 'tool-item', call_id: 'tool-native', name: 'exec_command',
+        arguments: '{"cmd":"pwd"}',
+        internal_chat_message_metadata_passthrough: { turn_id: 'tool-turn' },
+      }));
+      await writeFile(file, earlier.join(''));
+      // Keep the older visible rows past the bounded seek window without producing visible items.
+      const padding = row({ type: 'unrecognized', padding: 'a'.repeat(256 * 1024) });
+      await appendFile(file, padding.repeat(68));
+      await appendFile(file, row({ type: 'function_call_output', call_id: 'tool-native', output: 'done' }));
+      await appendFile(file, Array.from({ length: 51 }, (_, index) => message(100 + index)).join(''));
+
+      const { adapter } = await setup([], 10_000, transcriptReader, 15_000, null, async () => file);
+      const session = { agentId: 'codex', sessionId: 'thread-1' };
+      const latest = await adapter.readNativePage(session, { limit: 50 });
+      expect(latest.items[0]?.id).toBe('codex:turn:item-101');
+      expect(fullPrefix).not.toHaveBeenCalled();
+      const preceding = await adapter.readNativePage(session, {
+        limit: 50, beforeSourceCursor: latest.previousSourceCursor!,
+      });
+      expect(preceding.sourceHistoryToken).toBe(latest.sourceHistoryToken);
+      expect(preceding.items.slice(36, 40).map((item) => item.id)).toEqual([
+        'codex:turn:item-89', 'codex:tool-turn:tool-item:call',
+        'codex:tool-turn:tool-item:result', 'codex:turn:item-90',
+      ]);
+      expect(preceding.items[38]).toMatchObject({
+        kind: 'tool_result', content: [{ type: 'text', text: 'done' }],
+      });
+      const older = await adapter.readNativePage(session, {
+        limit: 50, beforeSourceCursor: preceding.previousSourceCursor!,
+      });
+      expect(older.items.at(-1)?.id).toBe('codex:turn:item-52');
+      expect(older.sourceHistoryToken).toBe(latest.sourceHistoryToken);
+      expect(fullPrefix).toHaveBeenCalledOnce();
+    } finally {
+      fullPrefix.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('recovers failed history updates across unchanged reads and reopening (tool backfill: %s)', async (toolBackfill) => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-history-'));
     const file = resolve(dir, 'rollout.jsonl');
