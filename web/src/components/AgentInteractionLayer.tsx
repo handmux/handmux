@@ -77,11 +77,9 @@ function InteractionDetails({ interaction }: { interaction: PendingAgentInteract
 export default function AgentInteractionLayer({
   controller,
   onOpenTerminal,
-  waiting = false,
 }: {
   controller: AgentInteractionController;
   onOpenTerminal?: () => void;
-  waiting?: boolean;
 }) {
   const interaction = controller.pending[0] ?? null;
   const [selected, setSelected] = useState<string[]>([]);
@@ -105,21 +103,7 @@ export default function AgentInteractionLayer({
       || active instanceof HTMLElement && active.isContentEditable) return;
     textInputRef.current?.focus({ preventScroll: true });
   }, [interaction?.id, interaction?.type]);
-  if (!interaction) {
-    if (!waiting || (controller.status !== 'reconnecting' && controller.status !== 'error')) return null;
-    return (
-      <div className="chat-gate agent-interaction-layer chat-terminal-gate"
-        role="status" aria-live="polite">
-        <div className="chat-gate-prompt">{t('agentConversation.interactionUnavailable')}</div>
-        <div className="chat-gate-hint">{t('agentConversation.interactionTerminal')}</div>
-        {onOpenTerminal && <div className="chat-gate-actions">
-          <button type="button" className="chat-gate-btn primary" onClick={onOpenTerminal}>
-            {t('agentConversation.openTerminal')}
-          </button>
-        </div>}
-      </div>
-    );
-  }
+  if (!interaction) return null;
   const value = responseValue(interaction, selected, text, answers);
   const busy = controller.respondingId === interaction.id;
   const standaloneSelectField = interaction.type === 'form'

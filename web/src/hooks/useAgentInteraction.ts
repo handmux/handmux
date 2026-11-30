@@ -48,6 +48,7 @@ export function useAgentInteraction(
       revisionRunRef.current = runKey;
       revisionRef.current = -1;
       epochRef.current = null;
+      setPending([]);
     }
     let current = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -118,5 +119,7 @@ export function useAgentInteraction(
     } finally { setRespondingId(null); }
   }, [onAuthFail]);
 
-  return { pending, status, error, respondingId, respond };
+  const currentPending = enabled && run?.sessionId
+    ? pending.filter((item) => item.runId === run.runId) : [];
+  return { pending: currentPending, status, error, respondingId, respond };
 }

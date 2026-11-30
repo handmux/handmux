@@ -65,6 +65,13 @@ const realPermissionScreen = [
   "   3. No, and tell CodeBuddy what to do differently (escape)",
 ].join('\n');
 
+const normalEditor = [
+  '────────────────────────────────────────────────────────────────────────────────────────────────────────',
+  '>',
+  '────────────────────────────────────────────────────────────────────────────────────────────────────────',
+  '? for shortcuts  ← for agents',
+].join('\n');
+
 async function lease() {
   const runtime = new AgentRunRuntime({ newRunId: () => 'run-codebuddy' });
   return runtime.controller('codebuddy', async () => true).attach({
@@ -267,47 +274,57 @@ describe('CodeBuddy Interaction adapter', () => {
     await handle.close();
   });
 
-  // Measured on pane %211 (2026-09-22): `sleep 90` was approved through the gate, the tool ran for a minute —
-  // and the row still said 需要你授权, because CodeBuddy fires no Hook when a gate is answered. The fallback must
-  // not turn that into a 去终端 card: the screen itself says the pane is mid-turn, which a blocked gate cannot.
-  it('stays quiet while the pane is mid-turn, however stale its permission row is', async () => {
-    const run = await lease();
-    const busyScreen = [
+  // CodeBuddy fires no Hook when a gate is answered, so its permission row can outlive the menu.
+  it.each([
+    ['running with an interrupt hint', [
       '● Bash(sleep 90)',
       '  ⎿  ...running 49s ago(ctrl+b to background execution)',
       '✹ Mimicking… (esc to interrupt)',
-      '────────────────────────────────────────────────────────────────────────────────────────────────────────',
-      '>',
-      '────────────────────────────────────────────────────────────────────────────────────────────────────────',
-      '? for shortcuts  ← for agents',
-    ].join('\n');
-    const adapter = createCodeBuddyInteractionAdapter({
-      capturePlain: async () => busyScreen, pendingKind: () => 'permission', sendChoice: vi.fn(async () => {}),
-    }, 1_000);
+      normalEditor,
+    ].join('\n')],
+    ['running in Auto mode without having shown a permission menu', [
+      '● Bash(sleep 90)',
+      '  ⎿  ...running 49s ago(ctrl+b to background execution)',
+      normalEditor.replace('? for shortcuts', '⏵⏵ auto mode on'),
+    ].join('\n')],
+    ['asking an ordinary question in the conversation', [
+      '● 接下来要先检查日志吗？',
+      normalEditor,
+    ].join('\n')],
+    ['the screen capture is empty', ''],
+  ])('has no pending interaction with stale permission while %s', async (_label, screen) => {
+    const run = await lease();
+    const control = {
+      capturePlain: async () => screen,
+      pendingKind: () => 'permission',
+      sendChoice: async () => {},
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 1_000);
     const handle = await adapter.observeNative(run, () => {});
-    expect(handle.checkpoint.pending).toEqual([]);
-    await handle.close();
+    try {
+      expect(handle.checkpoint.pending).toEqual([]);
+    } finally { await handle.close(); }
   });
 
-  it('names its own provider when a gate has no readable decisions', async () => {
+  it('resolves a real permission menu when it leaves the screen while the permission row is stale', async () => {
     const run = await lease();
-    const sendChoice = vi.fn(async () => {});
-    const adapter = createCodeBuddyInteractionAdapter({
-      capturePlain: async () => '', pendingKind: () => 'permission', sendChoice,
-    }, 1_000);
-    const handle = await adapter.observeNative(run, () => {});
-    const pending = handle.checkpoint.pending[0];
-    // A gate whose screen yields nothing usable still surfaces, but only as a local notice: no buttons are
-    // invented, so nothing can be answered by accident.
-    expect(pending).toMatchObject({
-      type: 'local_only', prompt: 'CodeBuddy is waiting for permission in the terminal.',
-    });
-    expect(pending?.options).toBeUndefined();
-    await expect(adapter.dispatchResponse(run, {
-      interactionId: pending!.id, value: { type: 'approval', optionId: 'choice:1' },
-    })).resolves.toEqual({ status: 'rejected', reason: 'invalid_value' });
-    expect(sendChoice).not.toHaveBeenCalled();
-    await handle.close();
+    let screen = realPermissionScreen;
+    const control = {
+      capturePlain: async () => screen,
+      pendingKind: () => 'permission',
+      sendChoice: async () => {},
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 10);
+    const events = vi.fn();
+    const handle = await adapter.observeNative(run, events);
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      expect(pending.type).toBe('select');
+      screen = normalEditor;
+      await vi.waitFor(() => expect(events.mock.calls).toEqual([[{
+        type: 'resolved', interactionId: pending.id, sourceCursor: expect.any(String),
+      }]]));
+    } finally { await handle.close(); }
   });
 
   // The live sequence that left pane %5 stuck on its review screen (2026-09-21): the review card was up, the

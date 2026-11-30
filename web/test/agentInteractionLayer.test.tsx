@@ -1,8 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { streamAgentInteractions } from '../src/agentInteractionApi.js';
 import AgentInteractionLayer from '../src/components/AgentInteractionLayer.js';
-import type { AgentInteractionController } from '../src/hooks/useAgentInteraction.js';
+import { useAgentInteraction, type AgentInteractionController } from '../src/hooks/useAgentInteraction.js';
 import type { PendingAgentInteraction } from '../src/agentInteractionTypes.js';
+
+vi.mock('../src/agentInteractionApi.js', () => ({
+  streamAgentInteractions: vi.fn(),
+  respondAgentInteraction: vi.fn(),
+}));
 
 afterEach(cleanup);
 
@@ -68,15 +74,57 @@ describe('AgentInteractionLayer', () => {
     }));
   });
 
-  it('keeps terminal fallback discoverable while a waiting interaction stream is degraded', () => {
+  it.each(['reconnecting', 'error'] as const)(
+    'leaves chat controls visible with stale permission and an empty %s interaction stream',
+    (status) => {
+      const stalePermission = { waiting: true };
+      const { container } = render(<AgentInteractionLayer {...stalePermission}
+        controller={controller([], { status, error: 'unavailable' })} />);
+
+      expect(container.firstChild).toBeNull();
+    },
+  );
+
+  it('opens the terminal for a current native local-only interaction and clears when it resolves', () => {
+    const interaction: PendingAgentInteraction = {
+      id: 'interaction-local', runId: 'run-1', resolutionToken: 'resolution-local',
+      type: 'local_only', prompt: 'Continue in native UI',
+    };
     const onOpenTerminal = vi.fn();
-    render(<AgentInteractionLayer waiting onOpenTerminal={onOpenTerminal}
-      controller={controller([], {
-        status: 'reconnecting', error: 'unavailable',
-      })} />);
-    expect(screen.getByRole('status').textContent).toContain('暂时无法在对话中处理这个请求');
+    const { rerender } = render(<AgentInteractionLayer onOpenTerminal={onOpenTerminal}
+      controller={controller([interaction])} />);
+    expect(screen.getByRole('dialog').textContent).toContain('这个操作需要在终端中完成');
     fireEvent.click(screen.getByRole('button', { name: '打开终端' }));
     expect(onOpenTerminal).toHaveBeenCalledOnce();
+
+    rerender(<AgentInteractionLayer onOpenTerminal={onOpenTerminal} controller={controller([])} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('keeps native pending during reconnect for the same run only', async () => {
+    const run = { agentId: 'new-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const interaction: PendingAgentInteraction = {
+      id: 'interaction-local', runId: run.runId, resolutionToken: 'resolution-local',
+      type: 'local_only', prompt: 'Continue in native UI',
+    };
+    vi.mocked(streamAgentInteractions).mockImplementation(async (target, { onReady, signal }) => {
+      if (target.runId === run.runId) {
+        onReady({ epoch: 'epoch-1', revision: 0, pending: [interaction] });
+        throw new Error('Interaction stream unavailable');
+      }
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    });
+
+    const { result, rerender } = renderHook((target) => useAgentInteraction(target, true), {
+      initialProps: run,
+    });
+    await waitFor(() => expect(result.current.status).toBe('reconnecting'));
+    expect(result.current.pending).toEqual([interaction]);
+
+    rerender({ ...run, runId: 'run-2', sessionId: 'session-2' });
+    expect(result.current.pending).toEqual([]);
   });
 
   it('shows a stable localized error without leaking rejected response details or codes', async () => {

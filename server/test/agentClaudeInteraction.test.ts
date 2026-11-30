@@ -105,24 +105,18 @@ describe('Claude Interaction adapter', () => {
     expect(commands.keys).toEqual([]);
   });
 
-  it('fails closed when provider permission state has no reliable native decisions', async () => {
+  it('has no pending interaction when a stale permission row has no matching menu', async () => {
     const run = await lease();
-    const sendChoice = vi.fn(async () => {});
-    const adapter = createClaudeInteractionAdapter({
-      capturePlain: vi.fn(async () => 'Permission required'),
+    const control = {
+      capturePlain: async () => '❯\n  ? for shortcuts',
       pendingKind: () => 'permission',
-      sendChoice,
-    }, 1_000);
+      sendChoice: async () => {},
+    };
+    const adapter = createClaudeInteractionAdapter(control, 1_000);
     const handle = await adapter.observeNative(run, () => {});
-    const pending = handle.checkpoint.pending[0];
-    expect(pending).toMatchObject({ type: 'local_only', prompt: 'Permission required' });
-    expect(pending?.options).toBeUndefined();
-    await expect(adapter.dispatchResponse(run, {
-      interactionId: pending!.id,
-      value: { type: 'approval', optionId: 'choice:2' },
-    })).resolves.toEqual({ status: 'rejected', reason: 'invalid_value' });
-    expect(sendChoice).not.toHaveBeenCalled();
-    await handle.close();
+    try {
+      expect(handle.checkpoint.pending).toEqual([]);
+    } finally { await handle.close(); }
   });
 
   it('keeps last-good pending through one failure, then degrades and cancels stale state', async () => {

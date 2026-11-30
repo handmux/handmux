@@ -13,10 +13,8 @@
 //                    ran. It is also the safer key there — it names the row instead of stepping to it, so a
 //                    misread cursor cannot commit a different answer than the user tapped.
 //
-// A provider supplies its own naming (the ids the phone stores and the fallback wording a user reads);
-// everything else is the shared contract. Where a provider's wording is NOT verifiable — a permission gate
-// whose screen shows no options — the adapter emits a `local_only` prompt with no options rather than
-// guessing what the buttons mean.
+// Only a parsed menu from the current pane opens an interaction. A provider's permission Hook can remain
+// recorded after the user answers the menu.
 import { createHash } from 'node:crypto';
 import type { AgentRunLease } from '../agent-runtime/run.js';
 import type {
@@ -30,40 +28,11 @@ import { parsePendingPrompt } from '../pendingPrompt.js';
 export interface HookInteractionControl {
   capturePlain(paneId: string): Promise<string>;
   sendChoice(paneId: string, choice: string): Promise<unknown>;
-  pendingKind?(paneId: string): string | null;
 }
 
-export interface HookInteractionProvider {
-  /** Names the ids and cursors this adapter emits, e.g. 'claude' → `claude-prompt:…`. */
-  id: string;
-  /** Names the provider in a generated fallback line, e.g. 'Claude'. */
-  label: string;
-}
-
-// A pane that is mid-turn says so on its own screen: both providers print the interrupt hint while the model
-// or a tool is running — `✹ Buzzing… (esc to interrupt)`, measured on CodeBuddy 2.156.0, and Claude prints the
-// same hint. A gate that is really up cannot be mid-turn; the pane is blocked ON the gate. So this is what
-// keeps the no-options fallback quiet in the one window where its `permreq` row is stale by construction:
-// CodeBuddy fires no Hook when a gate is answered, so an approved tool keeps its row (and the roster at 需要你)
-// until the turn's next Hook — measured on pane %211, where an approved `sleep 90` said 需要你授权：Bash for the
-// whole minute while the tool ran, and the fallback turned that into a 去终端 card nothing was waiting for.
-const INTERRUPT_HINT_RE = /esc to interrupt/i;
-
-function normalizedPrompt(
-  text: string,
-  provider: HookInteractionProvider,
-  pendingKind?: string | null,
-): InteractionAdapterPending | null {
+function normalizedPrompt(text: string, providerId: string): InteractionAdapterPending | null {
   const prompt = parsePendingPrompt(text);
-  if (!prompt) {
-    if (pendingKind !== 'permission' || INTERRUPT_HINT_RE.test(text)) return null;
-    const tail = text.split('\n').map((line) => line.trim()).filter(Boolean).slice(-3).join('\n');
-    const promptText = tail.slice(0, 2_000) || `${provider.label} is waiting for permission in the terminal.`;
-    const id = `${provider.id}-permission:${createHash('sha256').update(promptText).digest('hex').slice(0, 24)}`;
-    return {
-      id, type: 'local_only', prompt: promptText,
-    };
-  }
+  if (!prompt) return null;
   // The card must survive a re-render. The parse carries two volatile pieces: `cursor`, which moves whenever
   // anyone navigates the menu, and the lead-in prose above the question, which the turn retypes as it streams.
   // Hashing the whole parse therefore minted a NEW card whenever either changed, retiring the live one as
@@ -82,7 +51,7 @@ function normalizedPrompt(
     options: prompt.options.map((option) => option.label),
     submit: prompt.submit === true,
   });
-  const id = `${provider.id}-prompt:${createHash('sha256').update(signature).digest('hex').slice(0, 24)}`;
+  const id = `${providerId}-prompt:${createHash('sha256').update(signature).digest('hex').slice(0, 24)}`;
   return {
     id,
     type: 'select',
@@ -96,7 +65,7 @@ function normalizedPrompt(
 
 export function createHookInteractionAdapter(
   control: HookInteractionControl,
-  provider: HookInteractionProvider,
+  providerId: string,
   pollMs = 750,
   reportHealth: (availability: 'ready' | 'degraded', message?: string) => void = () => {},
 ): AgentInteractionAdapterV1 {
@@ -110,9 +79,7 @@ export function createHookInteractionAdapter(
     async observeNative(run, sink: InteractionAdapterEventSink) {
       let closed = false;
       let cursor = 0;
-      let pending = normalizedPrompt(
-        await control.capturePlain(run.ref.paneId), provider, control.pendingKind?.(run.ref.paneId),
-      );
+      let pending = normalizedPrompt(await control.capturePlain(run.ref.paneId), providerId);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let tail = Promise.resolve();
       let failures = 0;
@@ -129,20 +96,18 @@ export function createHookInteractionAdapter(
         timer = setTimeout(() => {
           tail = tail.then(async () => {
             if (closed || run.signal.aborted) return;
-            const next = normalizedPrompt(
-              await control.capturePlain(run.ref.paneId), provider, control.pendingKind?.(run.ref.paneId),
-            );
+            const next = normalizedPrompt(await control.capturePlain(run.ref.paneId), providerId);
             if (failures > 0) reportHealth('ready');
             failures = 0;
             if (pending?.id === next?.id) return;
             if (pending) await sink({
-              type: 'resolved', sourceCursor: `${provider.id}-interaction:${++cursor}`,
+              type: 'resolved', sourceCursor: `${providerId}-interaction:${++cursor}`,
               interactionId: pending.id,
             });
             pending = next;
             binding.pending = next;
             if (next) await sink({
-              type: 'opened', sourceCursor: `${provider.id}-interaction:${++cursor}`, interaction: next,
+              type: 'opened', sourceCursor: `${providerId}-interaction:${++cursor}`, interaction: next,
             });
           }).catch(async () => {
             failures += 1;
@@ -153,7 +118,7 @@ export function createHookInteractionAdapter(
                 pending = null;
                 binding.pending = null;
                 await Promise.resolve(sink({
-                  type: 'cancelled', sourceCursor: `${provider.id}-interaction:${++cursor}`,
+                  type: 'cancelled', sourceCursor: `${providerId}-interaction:${++cursor}`,
                   interactionId: abandoned.id, reason: 'temporarily_unavailable',
                 })).catch(close);
               }
@@ -167,7 +132,7 @@ export function createHookInteractionAdapter(
       schedule();
       return {
         checkpoint: {
-          sourceCursor: `${provider.id}-interaction:${cursor}`,
+          sourceCursor: `${providerId}-interaction:${cursor}`,
           pending: pending ? [pending] : [],
         },
         close() {

@@ -105,7 +105,6 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('conversationIdentityForActivation(');
     expect(source).toContain('invalidateRememberedConversationOnTakeover(');
     expect(source).toContain("conversationActivation.status === 'ready'");
-    expect(source).toContain('waiting={currentKind === \'permission\'}');
   });
 
   it('creates a one-shot completed-answer entry only after a done inbox row opens successfully', () => {

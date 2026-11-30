@@ -5385,7 +5385,7 @@ export default function App() {
           )}
               controls={chatLens ? (
             composerIdentity ? (<>
-              <AgentInteractionLayer controller={agentInteraction} waiting={currentKind === 'permission'}
+              <AgentInteractionLayer controller={agentInteraction}
                 onOpenTerminal={() => {
                 setLens('terminal');
                 localStorage.setItem(`tw_lens_${displayWorkspace.paneId}`, 'terminal');

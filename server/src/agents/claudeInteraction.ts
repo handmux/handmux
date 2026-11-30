@@ -18,5 +18,5 @@ export function createClaudeInteractionAdapter(
   pollMs = 750,
   reportHealth: (availability: 'ready' | 'degraded', message?: string) => void = () => {},
 ): AgentInteractionAdapterV1 {
-  return createHookInteractionAdapter(control, { id: 'claude', label: 'Claude' }, pollMs, reportHealth);
+  return createHookInteractionAdapter(control, 'claude', pollMs, reportHealth);
 }

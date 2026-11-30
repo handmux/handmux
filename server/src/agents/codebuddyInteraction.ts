@@ -25,5 +25,5 @@ export function createCodeBuddyInteractionAdapter(
   pollMs = 750,
   reportHealth: (availability: 'ready' | 'degraded', message?: string) => void = () => {},
 ): AgentInteractionAdapterV1 {
-  return createHookInteractionAdapter(control, { id: 'codebuddy', label: 'CodeBuddy' }, pollMs, reportHealth);
+  return createHookInteractionAdapter(control, 'codebuddy', pollMs, reportHealth);
 }

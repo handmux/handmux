@@ -257,9 +257,6 @@ const agentRuntime = createBuiltinAgentRuntime({
   codebuddyInteractionControl: {
     capturePlain: (paneId) => commands.capturePlain(paneId),
     sendChoice: (paneId, choice) => sendPaneMenuChoice(commands, paneId, choice),
-    // A Hook `permreq` row is what lets a gate whose screen the parser cannot read still surface as a
-    // prompt with a reason instead of silence (same role it plays for Claude).
-    pendingKind: (paneId) => codebuddyEvents.paneKind(paneId) ?? null,
   },
   claudeConversationControl: {
     sendPrompt: (paneId, text, guard) => sendClaudePanePrompt(
@@ -271,7 +268,6 @@ const agentRuntime = createBuiltinAgentRuntime({
   claudeInteractionControl: {
     capturePlain: (paneId) => commands.capturePlain(paneId),
     sendChoice: (paneId, choice) => sendPaneMenuChoice(commands, paneId, choice),
-    pendingKind: (paneId) => events?.paneKind(paneId) ?? null,
   },
   codexApp,
   codexActivationReceipts,

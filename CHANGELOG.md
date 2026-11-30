@@ -24,6 +24,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复 Agent 继续工作或正常提问时，对话底部误报需要去终端处理的问题。
 - 长 Codex 会话优先加载最近的对话，向上滚动时再逐页读取较早的消息。
 - 修正手机浏览器工具栏或键盘改变视口高度时的布局计算，避免页面过度上移或缩短。
 - 修复代理网页中的 WebSocket 连接被误拦截、导致 noVNC 等页面能打开却无法连接的问题。

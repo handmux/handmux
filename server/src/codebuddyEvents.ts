@@ -131,11 +131,9 @@ export function createCodebuddyEvents({
     // process generation gets the row only when it is still that generation's.
     //
     // This MUST consult the transcript reconciler, not just the row. CodeBuddy fires no Hook when the user
-    // answers a gate, so a `permreq` row keeps answering 需要你 long after the pane moved on — and the
-    // Interaction adapter's fallback turns that stale answer into a card reading 这个操作需要在终端中完成 on a
-    // pane that is simply working (measured on %5, 2026-09-21: gate answered, Bash results landing at
-    // 00:17:38/42/50/54, a card raised at each of those same seconds with the idle editor as its body).
-    // Claude cannot drift this way because its own paneKind reads the native status first.
+    // answers a gate, so a `permreq` row can keep answering 需要你 after the pane has moved on. The transcript
+    // reconciler removes that stale activity once it sees a later tool result. Interaction cards use the
+    // current menu independently. Claude's paneKind can also consult its native session status.
     paneKind(paneId: string, process?: { pid: number; startedAt?: number }): AgentHookKind | null {
       const row = read().get(paneId);
       if (!row) return null;
