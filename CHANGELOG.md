@@ -21,6 +21,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 - 网页预览器主页输入网址后可点击箭头前往，加载时使用 X 表示停止。
 - 操作菜单和新建终端表单统一从底部滑出，与现有绑定、配置浮窗保持一致。
+- 本地重复构建和打包时复用 Mermaid 依赖产物，加快发布包构建。
 
 ### Fixed
 

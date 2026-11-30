@@ -70,6 +70,7 @@ for (const file of [
   path.join(root, 'LICENSE'),
   path.join(root, 'web', 'index.html'),
   path.join(root, 'web', 'vite.config.js'),
+  path.join(root, 'web', 'mermaid-build-cache.js'),
   path.join(root, 'web', 'package.json'),
   path.join(root, 'web', 'package-lock.json'),
   path.join(root, 'web', 'tsconfig.json'),
