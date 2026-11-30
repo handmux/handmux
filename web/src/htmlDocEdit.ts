@@ -5,7 +5,7 @@ type Element = DefaultTreeAdapterTypes.Element;
 type Target = { start: number; end: number; text: string };
 
 const marker = 'data-html-doc-edit';
-const bridgeHash = 'sha256-S7atj+a8/1OUS/ZS6eEa80t4kUWf7rjJFz3tXS6Ze38=';
+const bridgeHash = 'sha256-b/OwqqBjulDi0Lx/V/Ic8qR/xBIwp/YxRK/H+VphiuQ=';
 const globalAttrs = new Set(['class', 'id', 'style', 'title', 'lang', 'dir', 'hidden', 'role']);
 const editorAttrs = new Set([marker, 'data-doc-inline-input']);
 const tagAttrs: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -66,6 +66,51 @@ ${inlineInput.replace('export function', 'function')}
   let active;
   let revision = Number(document.currentScript.getAttribute('data-revision'));
 
+  const fittedCanvases = new Map();
+
+  function fitFixedCanvases() {
+    if (!window.CSS?.supports('transform', 'scale(tan(atan2(100cqw, 1px)))')) return;
+    const visited = new Set();
+    const stacks = new Set();
+    for (const target of targets) {
+      for (let canvas = target.parentElement; canvas && canvas !== document.body; canvas = canvas.parentElement) {
+        if (visited.has(canvas)) break;
+        visited.add(canvas);
+        const shell = canvas.parentElement;
+        if (shell.children.length !== 1 || !shell.offsetWidth || canvas.offsetWidth < shell.offsetWidth ||
+            !canvas.offsetHeight || shell.offsetHeight !== canvas.offsetHeight) continue;
+        const style = getComputedStyle(canvas);
+        if (style.transform !== 'matrix(1, 0, 0, 1, 0, 0)' || style.transformOrigin !== '0px 0px') continue;
+        let stack = shell.parentElement;
+        while (stack && stack !== document.body && getComputedStyle(stack).position !== 'absolute') {
+          stack = stack.parentElement;
+        }
+        if (!stack || stack === document.body) continue;
+        const extent = stack.parentElement;
+        const viewport = extent.parentElement;
+        const stackStyle = getComputedStyle(stack);
+        if (!viewport || extent.children.length !== 1 || extent.offsetHeight !== 0 ||
+            getComputedStyle(extent).position !== 'relative' || !/^(auto|scroll)$/.test(getComputedStyle(viewport).overflowY) ||
+            stackStyle.top !== '0px' || stackStyle.left !== '0px') continue;
+        stacks.add(stack);
+        fittedCanvases.set(canvas, { shell, width: canvas.offsetWidth, height: canvas.offsetHeight });
+      }
+    }
+    for (const stack of stacks) {
+      stack.style.position = 'relative';
+      stack.style.width = '100%';
+    }
+    for (const [canvas, { shell, width, height }] of fittedCanvases) {
+      shell.style.containerType = 'inline-size';
+      shell.style.aspectRatio = width + ' / ' + height;
+      shell.style.height = 'auto';
+      shell.style.overflow = 'hidden';
+      canvas.style.transform = 'scale(tan(atan2(min(100cqw, ' + width + 'px), ' + width + 'px)))';
+    }
+  }
+
+  fitFixedCanvases();
+
   function makeFocusable(node) {
     node.tabIndex = 0;
     node.setAttribute('role', 'button');
@@ -111,6 +156,9 @@ ${inlineInput.replace('export function', 'function')}
     const id = node.getAttribute('${marker}');
     let text = node.textContent;
     const offset = caretOffset(event, node, text);
+    let canvas = node.parentElement;
+    while (canvas && !fittedCanvases.has(canvas)) canvas = canvas.parentElement;
+    const scale = canvas ? () => canvas.getBoundingClientRect().width / fittedCanvases.get(canvas).width : undefined;
     active = openDocInlineInput(node, document.body, offset, (value, stream) => {
       text = value;
       changes.set(id, text);
@@ -118,7 +166,7 @@ ${inlineInput.replace('export function', 'function')}
     }, () => {
       active = undefined;
       node.textContent = text;
-    }, '编辑文字');
+    }, '编辑文字', scale);
   }
 
   document.addEventListener('click', event => {

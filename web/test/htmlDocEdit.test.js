@@ -16,6 +16,29 @@ function runBridge(doc, frame = new EventTarget(), host = { postMessage: vi.fn()
 }
 
 describe('HTML document inline edit', () => {
+  it.each([true, false])('fits a fixed canvas only in a collapsed absolute stack (collapsed: %s)', (collapsed) => {
+    const doc = parseDoc(buildHtmlDocEdit(`<header>Toolbar</header><main><section><article>
+      <div><figure>Editable text</figure></div>
+    </article></section></main><script>throw Error('Source script')</script>`, 'session').srcDoc);
+    const [viewport, extent, stack, shell, canvas] = ['main', 'section', 'article', 'div', 'figure']
+      .map(tag => doc.querySelector(tag));
+    Object.assign(viewport.style, { overflowY: 'auto' });
+    Object.assign(extent.style, { position: 'relative' });
+    Object.assign(stack.style, { position: 'absolute', top: '0px', left: '0px' });
+    Object.assign(shell.style, { position: 'relative' });
+    Object.assign(canvas.style, { transform: 'matrix(1, 0, 0, 1, 0, 0)', transformOrigin: '0px 0px' });
+    for (const [element, width, height] of [[extent, 390, collapsed ? 0 : 540], [shell, 374, 540], [canvas, 960, 540]]) {
+      Object.defineProperties(element, { offsetWidth: { value: width }, offsetHeight: { value: height } });
+    }
+    const frame = Object.assign(new EventTarget(), { CSS: { supports: () => true } });
+    runBridge(doc, frame);
+    expect(stack.style.position).toBe(collapsed ? 'relative' : 'absolute');
+    expect(shell.style.aspectRatio).toBe(collapsed ? '960 / 540' : '');
+    expect(canvas.style.transform).toContain(collapsed ? '100cqw' : 'matrix(1, 0, 0, 1, 0, 0)');
+    expect(doc.querySelector('header').style.cssText).toBe('');
+    expect(doc.querySelectorAll('script')).toHaveLength(1);
+  });
+
   it('keeps the original button and text in flow while editing in a growing single-line input', () => {
     const doc = parseDoc(buildHtmlDocEdit('<button>Send</button><p>Below</p>', 'session').srcDoc);
     runBridge(doc);

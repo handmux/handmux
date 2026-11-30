@@ -1,4 +1,4 @@
-export function openDocInlineInput(node, mount, offset, onChange, onClose, label) {
+export function openDocInlineInput(node, mount, offset, onChange, onClose, label, getScale) {
   const document = node.ownerDocument;
   const input = document.createElement('input');
   const measure = document.createElement('span');
@@ -27,6 +27,16 @@ export function openDocInlineInput(node, mount, offset, onChange, onClose, label
 
   const position = () => {
     const rect = node.getClientRects()[0] ?? node.getBoundingClientRect();
+    if (getScale) {
+      const scale = getScale() || 1;
+      for (const property of ['font-size', 'line-height', 'letter-spacing', 'word-spacing']) {
+        const value = style.getPropertyValue(property);
+        if (!value.endsWith('px')) continue;
+        const scaled = `${parseFloat(value) * scale}px`;
+        input.style.setProperty(property, scaled);
+        measure.style.setProperty(property, scaled);
+      }
+    }
     input.style.left = input.style.top = '0px';
     const origin = input.getBoundingClientRect();
     const left = Math.max(rect.left, 0);
