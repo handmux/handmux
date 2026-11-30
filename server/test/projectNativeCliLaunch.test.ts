@@ -142,15 +142,15 @@ describe.each(['claude', 'codebuddy'] as const)('%s project native launch', agen
     const auth = (call: request.Test) => call.set('Authorization', 'Bearer good');
     try {
       const project = (await auth(request(app).post('/api/projects')).send({ name: 'Product', rootPath: tmpHome('hm-native-project-cwd-') }).expect(201)).body;
-      await auth(request(app).patch(`/api/projects/${project.id}`)).send({ instructions: '  Project rules  ', expectedVersion: 1 }).expect(200);
+      projectRuntime.requireDatabase().prepare('UPDATE projects SET instructions = ? WHERE id = ?').run('  Project rules  ', project.id);
       const role = (await auth(request(app).post(`/api/projects/${project.id}/agents`)).send({ agentId, name: 'Builder', responsibilities: '--system-prompt="keep defaults"\nReview safely' }).expect(201)).body;
       const route = `/api/projects/${project.id}/agents/${role.id}`;
       await auth(request(app).get(`${route}/runtime`)).expect(200).expect(({ body }) => expect(body).toMatchObject({ status: 'stopped', canStart: true }));
       const started = (await auth(request(app).post(`${route}/start`)).send({ expectedVersion: 1, requestId: 'first' }).expect(200)).body;
       expect(started).toMatchObject({ status: 'starting', canStart: false, agentId, target: { paneId: '%1' } });
       expect(created).toHaveLength(1);
-      expect(created[0]!.intent.instructions).toBe('Project rules\n\nBuilder\n\n--system-prompt="keep defaults"\nReview safely');
-      expect(created[0]!.launch.args.at(-1)).toBe('--append-system-prompt=Project rules\n\nBuilder\n\n--system-prompt="keep defaults"\nReview safely');
+      expect(created[0]!.intent.instructions).toBe('Builder\n\n--system-prompt="keep defaults"\nReview safely');
+      expect(created[0]!.launch.args.at(-1)).toBe('--append-system-prompt=Builder\n\n--system-prompt="keep defaults"\nReview safely');
       expect(JSON.stringify(started)).not.toContain('instructions');
       await auth(request(app).post(`${route}/start`)).send({ expectedVersion: 1, requestId: 'again' }).expect(200);
       expect(created).toHaveLength(1);

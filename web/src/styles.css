@@ -5359,7 +5359,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-settings .settings-label { display: block; margin-bottom: 8px; font-size: 13px; color: var(--project-muted); }
 .project-settings textarea.bind-input { line-height: 1.5; }
 .project-settings-path { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.project-settings-note { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: rgba(235,235,245,.58); overflow-wrap: anywhere; }
 .project-ui .project-settings-save { width: 100%; min-height: 44px; margin-top: 16px; border-radius: 8px; background: rgba(88,126,172,.48); color: #fff; }
 .project-settings-guideline-list { overflow: hidden; border: .5px solid var(--project-line); border-radius: 8px; }
 .project-settings-guideline-row { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 44px;

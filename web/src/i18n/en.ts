@@ -1203,8 +1203,6 @@ export default {
   'project.tasks.reason': 'Return feedback',
   'project.settings.details': 'Project details',
   'project.settings.directory': 'Project directory',
-  'project.settings.instructions': 'Project instructions',
-  'project.settings.instructionsHint': 'Applies to new Agent sessions. Restored sessions keep their original instructions.',
   'project.settings.guidelines': 'Project guidelines',
   'project.settings.fileMissing': 'File not found',
   'project.settings.fileEmpty': 'This file is empty',

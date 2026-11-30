@@ -157,7 +157,7 @@ it('restores an adopted native session with its original directory and no projec
   const original = tmpHome('hm-adopt-original-cwd-');
   const source = await f.pane(['new-session', '-d', '-s', 'source', '-c', original], 'native');
   const role = (await f.adopt(source.ref.paneId, source.ref.runId, 'one').expect(200)).body;
-  await f.roles.updateProject(f.projectId, { expectedVersion: 1, instructions: 'new project rules' });
+  await f.roles.updateProject(f.projectId, { expectedVersion: 1, description: 'Updated project' });
   const edited = await f.roles.updateProjectAgent(f.projectId, role.id, { expectedVersion: 1, responsibilities: 'later role edits' });
   const old = await f.launch.read(f.projectId, role.id);
   // Kill only the opted-in test pane on this fixture's private socket.

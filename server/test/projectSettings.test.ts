@@ -14,18 +14,23 @@ const allData=(db:import('node:sqlite').DatabaseSync)=>Object.fromEntries(db.pre
 describe('project settings persistence',()=>{
  it('patches only supplied fields, keeps multiline bodies, clears optional text and preserves CAS',async()=>{
   const home=tmpHome('hm-settings-api-'),runtime=await createProjectTaskRuntime({home});try{
-   const project=await runtime.requireStore().createProject({name:'Project',rootPath:home,description:'Original\nDescription'});expect(project.instructions).toBe('');
+   const project=await runtime.requireStore().createProject({name:'Project',rootPath:home,description:'Original\nDescription'});const db=runtime.requireDatabase();
+   db.prepare('UPDATE projects SET instructions = ? WHERE id = ?').run('Legacy rules',project.id);
    const app=express();app.use('/api',createApiRouter({token:'good',projectTask:runtime}));const url='/api/projects/'+project.id;
    const patch=(body:Record<string,unknown>)=>request(app).patch(url).set('Authorization','Bearer good').send(body);
-   const text=await patch({description:' Line one\nLine two ',instructions:' Global\nRules ',expectedVersion:1}).expect(200);
-   expect(text.body).toMatchObject({name:'Project',description:' Line one\nLine two ',instructions:' Global\nRules ',version:2});
-   const renamed=await patch({name:'Renamed',expectedVersion:2}).expect(200);expect(renamed.body).toMatchObject({description:text.body.description,instructions:text.body.instructions,version:3});
-   await patch({instructions:'wrong',expectedVersion:2}).expect(409);
+   const text=await patch({description:' Line one\nLine two ',expectedVersion:1}).expect(200);
+   expect(text.body).toMatchObject({name:'Project',description:' Line one\nLine two ',version:2});
+   const renamed=await patch({name:'Renamed',expectedVersion:2}).expect(200);expect(renamed.body).toMatchObject({description:text.body.description,version:3});
+   await patch({description:'wrong',expectedVersion:2}).expect(409);
+   await patch({instructions:'obsolete',expectedVersion:3}).expect(400);
    await request(app).get(url).set('Authorization','Bearer good').expect(200,renamed.body);
-   const cleared=await patch({description:'',instructions:'',expectedVersion:3}).expect(200);expect(cleared.body).toMatchObject({name:'Renamed',description:'',instructions:'',version:4});
-   for(const field of ['description','instructions'])for(const value of [null,42,{}])await patch({[field]:value,expectedVersion:4}).expect(400);
+   const cleared=await patch({description:'',expectedVersion:3}).expect(200);expect(cleared.body).toMatchObject({name:'Renamed',description:'',version:4});
+   for(const description of [null,42,{}])await patch({description,expectedVersion:4}).expect(400);
    await patch({rootPath:'/changed',expectedVersion:4}).expect(400);
    await request(app).get('/api/projects').set('Authorization','Bearer good').expect(200,[cleared.body]);
+   expect(text.body).not.toHaveProperty('instructions');
+   expect(cleared.body).not.toHaveProperty('instructions');
+   expect(db.prepare('SELECT instructions FROM projects WHERE id = ?').get(project.id)?.instructions).toBe('Legacy rules');
   }finally{await runtime.close()}
  });
  it.each([4,13])('upgrades real schema %i with verified backup and preserves every existing row',async version=>{
@@ -39,7 +44,7 @@ describe('project settings persistence',()=>{
    const after=allData(db);expect(after.projects).toEqual(before.projects!.map(row=>({description:'',...row,instructions:''})));
    if(version===13)expect({...after,projects:before.projects}).toEqual(before);
    else {expect(after.tasks).toEqual(before.tasks!.map(row=>({...row,type:'task',assignee_role_id:null,result:'',return_reason:'',progress_note:'',continuation_pending:0})));for(const table of ['auth_devices','auth_sessions','auth_meta','task_events'])expect(after[table]).toEqual(before[table]);}
-   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);expect((await runtime.requireStore().getProject('p')).instructions).toBe('');
+   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);expect(await runtime.requireStore().getProject('p')).not.toHaveProperty('instructions');
    const backups=fs.readdirSync(path.join(directory,'backups','project-task')).filter(name=>name.startsWith('pre-v14-'));expect(backups).toHaveLength(1);const backupFile=path.join(directory,'backups','project-task',backups[0]!);expect(verifyProjectBackup(backupFile)).toBe(true);
    const backup=new DatabaseSync(backupFile,{readOnly:true});try{expect(Object.values(backup.prepare('PRAGMA user_version').get()!)[0]).toBe(version);expect(allData(backup)).toEqual(before)}finally{backup.close()}
   }finally{await runtime.close()}

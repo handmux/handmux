@@ -7,7 +7,7 @@ vi.mock('../src/projectTask/api.js',()=>({updateProject:api.updateProject,getPro
 vi.mock('../src/api.js',()=>({fetchDoc:api.fetchDoc}));
 import ProjectSettings from '../src/projectTask/ProjectSettings.js';
 import ProjectPage from '../src/projectTask/ProjectPage.js';
-const project:Project={id:'p',name:'Project',description:'Description',instructions:'Rules',rootPath:'/repo',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'then',updatedAt:'then'};
+const project:Project={id:'p',name:'Project',description:'Description',rootPath:'/repo',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'then',updatedAt:'then'};
 const deferred=<T,>()=>{let resolve!:(x:T)=>void,reject!:(e:Error)=>void;return {promise:new Promise<T>((yes,no)=>{resolve=yes;reject=no}),resolve,reject}};
 const textbox=(name:string)=>screen.getByRole('textbox',{name}) as HTMLInputElement;
 beforeEach(()=>{vi.clearAllMocks();api.fetchDoc.mockImplementation(()=>new Promise(()=>{}));api.getProject.mockResolvedValue({...project,name:'Latest',version:3});api.updateProject.mockResolvedValue({...project,name:'Saved',version:2})});
@@ -15,6 +15,11 @@ afterEach(cleanup);
 const guideline=(name='AGENTS.md')=>screen.getByRole('button',{name});
 
 describe('project settings',()=>{
+ it('shows only name and description as editable project fields',()=>{
+  render(<ProjectSettings project={project} active onOpenDoc={()=>{}} onSaved={()=>{}} onNotice={()=>{}}/>);
+  expect(screen.getAllByRole('textbox')).toEqual([textbox('名称'),textbox('描述')]);
+ });
+
  it.each([
   ['Android', 'Mozilla/5.0 (Linux; Android 15) Chrome/135.0.0.0 Mobile', 'resizes-content'],
   ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) Safari/604.1', 'resizes-visual'],
@@ -31,12 +36,12 @@ describe('project settings',()=>{
    expect(viewport.content).toBe(original);
    view.rerender(<ProjectSettings {...props} active/>);
    expect(viewport.content).toBe(`width=device-width, initial-scale=1, interactive-widget=${policy}`);
-   const prompt = textbox('项目通用提示词');
-   fireEvent.change(prompt, {target: {value: 'Unsaved prompt'}});
+   const description = textbox('描述');
+   fireEvent.change(description, {target: {value: 'Unsaved description'}});
    view.rerender(<ProjectSettings {...props} active={false}/>);
    expect(viewport.content).toBe(original);
-   expect(textbox('项目通用提示词')).toBe(prompt);
-   expect(prompt.value).toBe('Unsaved prompt');
+   expect(textbox('描述')).toBe(description);
+   expect(description.value).toBe('Unsaved description');
    view.rerender(<ProjectSettings {...props} active/>);
    view.unmount();
    expect(viewport.content).toBe(original);
@@ -50,10 +55,10 @@ describe('project settings',()=>{
  it('saves explicit fields, prevents duplicate writes and preserves empty optional text',async()=>{
   const pending=deferred<Project>();api.updateProject.mockReturnValue(pending.promise);const onSaved=vi.fn(),onNotice=vi.fn();
   render(<ProjectSettings project={project} active onOpenDoc={()=>{}} onSaved={onSaved} onNotice={onNotice}/>);
-  fireEvent.change(textbox('名称'),{target:{value:'Saved'}});fireEvent.change(textbox('描述'),{target:{value:''}});fireEvent.change(textbox('项目通用提示词'),{target:{value:''}});
+  fireEvent.change(textbox('名称'),{target:{value:'Saved'}});fireEvent.change(textbox('描述'),{target:{value:''}});
   const save=screen.getByRole('button',{name:'保存'});fireEvent.click(save);fireEvent.click(save);
-  expect(api.updateProject).toHaveBeenCalledTimes(1);expect(api.updateProject).toHaveBeenCalledWith('p',{name:'Saved',description:'',instructions:''},1);expect((save as HTMLButtonElement).disabled).toBe(true);
-  await act(async()=>pending.resolve({...project,name:'Saved',description:'',instructions:'',version:2}));expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({name:'Saved',instructions:''}));expect(onNotice).toHaveBeenCalledTimes(1);expect(textbox('名称').value).toBe('Saved');
+  expect(api.updateProject).toHaveBeenCalledTimes(1);expect(api.updateProject).toHaveBeenCalledWith('p',{name:'Saved',description:''},1);expect((save as HTMLButtonElement).disabled).toBe(true);
+  await act(async()=>pending.resolve({...project,name:'Saved',description:'',version:2}));expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({name:'Saved'}));expect(onNotice).toHaveBeenCalledTimes(1);expect(textbox('名称').value).toBe('Saved');
   expect(screen.getByText('/repo')).toBeTruthy();expect(screen.queryByRole('textbox',{name:'项目目录'})).toBeNull();
  });
  it('keeps a dirty draft across external updates and conflict until explicit reload',async()=>{
@@ -79,9 +84,9 @@ describe('project settings',()=>{
  it('never prefetches when settings activate or hide and keeps the edited draft',()=>{
   const props={project,active:false,onOpenDoc:vi.fn(),onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);
   fireEvent.click(guideline());expect(props.onOpenDoc).not.toHaveBeenCalled();
-  fireEvent.change(textbox('项目通用提示词'),{target:{value:'Local instructions'}});view.rerender(<ProjectSettings {...props} active/>);
+  fireEvent.change(textbox('描述'),{target:{value:'Local description'}});view.rerender(<ProjectSettings {...props} active/>);
   expect(api.fetchDoc).not.toHaveBeenCalled();fireEvent.click(guideline());expect(props.onOpenDoc).toHaveBeenCalledWith('/repo/AGENTS.md');
-  view.rerender(<ProjectSettings {...props}/>);expect(api.fetchDoc).not.toHaveBeenCalled();expect(textbox('项目通用提示词').value).toBe('Local instructions');
+  view.rerender(<ProjectSettings {...props}/>);expect(api.fetchDoc).not.toHaveBeenCalled();expect(textbox('描述').value).toBe('Local description');
  });
  it('uses the current project root when another project replaces the settings form',()=>{
   const props={project,active:true,onOpenDoc:vi.fn(),onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);

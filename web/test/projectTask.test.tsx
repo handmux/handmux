@@ -43,7 +43,7 @@ vi.mock('../src/api.js', () => ({
 import ProjectRoot from '../src/projectTask/ProjectRoot.js';
 import type { Project, Task, TaskDraftInput } from '../src/projectTask/contracts.js';
 
-const project: Project = {instructions:'',
+const project: Project = {
   description: '',
   id: 'project-1', name: 'handmux', rootPath: '/repo', repositoryRoot: '/repo',
   defaultAgent: null, executionMode: 'project-root', version: 1, archivedAt: null,

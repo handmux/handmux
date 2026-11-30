@@ -8,7 +8,7 @@ function record(value: unknown): Record<string, unknown> {
 
 function project(value: unknown): Project {
   const row = record(value);
-  if (typeof row.id !== 'string' || typeof row.name !== 'string' || typeof row.description !== 'string' || typeof row.instructions !== 'string' || typeof row.rootPath !== 'string'
+  if (typeof row.id !== 'string' || typeof row.name !== 'string' || typeof row.description !== 'string' || typeof row.rootPath !== 'string'
     || typeof row.version !== 'number' || typeof row.createdAt !== 'string' || typeof row.updatedAt !== 'string') {
     throw new Error('Invalid Project response');
   }
@@ -47,7 +47,7 @@ export const createProject = async (name: string, rootPath: string, options?: { 
   project(await requestJson('/api/projects', json('POST', { name, rootPath, ...options })))
 );
 
-export async function updateProject(id:string,input:{name?:string;description?:string;instructions?:string},expectedVersion:number):Promise<Project>{
+export async function updateProject(id:string,input:{name?:string;description?:string},expectedVersion:number):Promise<Project>{
   return project(await requestJson(`/api/projects/${encodeURIComponent(id)}`,json('PATCH',{...input,expectedVersion})));
 }
 export const renameProject = (id:string,name:string,expectedVersion:number):Promise<Project> => updateProject(id,{name},expectedVersion);

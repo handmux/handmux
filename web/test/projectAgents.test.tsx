@@ -10,7 +10,7 @@ import {getAgentCatalog} from '../src/api.js';
 import {createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent} from '../src/projectTask/api.js';
 vi.mock('../src/api.js',()=>({getAgentCatalog:vi.fn()}));
 vi.mock('../src/projectTask/api.js',()=>({createProjectAgent:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),updateProjectAgent:vi.fn()}));
-const project={instructions:'',id:'p1',name:'Project',rootPath:'/repo',description:'',version:1,archivedAt:null,createdAt:'now',updatedAt:'now',repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} as Project;
+const project={id:'p1',name:'Project',rootPath:'/repo',description:'',version:1,archivedAt:null,createdAt:'now',updatedAt:'now',repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} as Project;
 const role={id:'r1',projectId:'p1',name:'Dev',agentId:'pi',responsibilities:'Build it',version:1,createdAt:'now',updatedAt:'now'} as ProjectAgentRole;
 const capabilities={inbox:false,conversation:false,interaction:false,subscriptionUsage:false};
 const catalog=[{id:'pi',label:'Pi',capabilities},{id:'new-provider',label:'New Provider',capabilities}];

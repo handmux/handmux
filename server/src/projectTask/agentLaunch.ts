@@ -333,8 +333,7 @@ export function createProjectAgentLaunchService(options: {
     assertRequestAuthority();const beforePrepare=await config(projectId,roleId);assertRequestAuthority();
     if(mode==='new' && (beforePrepare.project.version!==project.version || beforePrepare.role.version!==expectedVersion))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
     const roleInstructions=`${role.name}\n\n${role.responsibilities}`;
-    const instructions=project.instructions.trim()?`${project.instructions.trim()}\n\n${roleInstructions}`:roleInstructions;
-    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,projectId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??instructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
+    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,projectId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??roleInstructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
      ...(previous?.adoption?{adoption:previous.adoption}:{}),
      ...(recovery?.nativeInstructions?{nativeInstructions:true,projectRoot:project.rootPath}:{}),
      ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),

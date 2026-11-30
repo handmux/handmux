@@ -86,7 +86,7 @@ it.each(['t', null])('bounds the Drawer terminal icon while preserving its name 
 
 it('updates saved project details while hidden and does not let an older catalog read roll them back',async()=>{
  let resolve!:(rows:any[])=>void;api.listProjects.mockReturnValueOnce(new Promise(r=>{resolve=r}));const view=render(<Drawer {...props}/>);await waitFor(()=>expect(api.listProjects).toHaveBeenCalled());
- const saved={...project,name:'Saved project',version:2,instructions:'New'};
+ const saved={...project,name:'Saved project',version:2};
  view.rerender(<Drawer {...props} open={false} savedProject={saved}/>);await act(async()=>{resolve([project])});view.rerender(<Drawer {...props} savedProject={saved}/>);
  await screen.findByRole('button',{name:/^Saved project 添加/});expect(screen.queryByRole('button',{name:/^Product 添加/})).toBeNull();
  view.rerender(<Drawer {...props} open={false} savedProject={project}/>);view.rerender(<Drawer {...props} savedProject={project}/>);await screen.findByRole('button',{name:/^Saved project 添加/});await act(async()=>{});expect(screen.queryByRole('button',{name:/^Product 添加/})).toBeNull();

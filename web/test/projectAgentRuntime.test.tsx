@@ -105,10 +105,10 @@ it('publishes prepared runtime and verified ownership with selection before the 
 });
 
 it('updates saved project metadata without resetting a selected role and rejects a stale metadata read',async()=>{
- const original={...project,version:1,instructions:''};vi.mocked(api.getProject).mockResolvedValue(original as any);
+ const original={...project,version:1};vi.mocked(api.getProject).mockResolvedValue(original as any);
  const hook=renderHook(()=>useProjectAgentRuntime());act(()=>hook.result.current.select(original as any,role as any));await waitFor(()=>expect(hook.result.current.runtime).not.toBeNull());
  const runtime=hook.result.current.runtime;const pending=deferred();vi.mocked(api.getProject).mockReturnValueOnce(pending.promise);let read!:Promise<void>;act(()=>{read=hook.result.current.refresh()});
- const saved={...original,name:'Saved project',instructions:'New',version:2};act(()=>hook.result.current.recordProject(saved as any));expect(hook.result.current.project?.name).toBe('Saved project');expect(hook.result.current.runtime).toBe(runtime);
+ const saved={...original,name:'Saved project',version:2};act(()=>hook.result.current.recordProject(saved as any));expect(hook.result.current.project?.name).toBe('Saved project');expect(hook.result.current.runtime).toBe(runtime);
  await act(async()=>{pending.resolve(original);await read});expect(hook.result.current.project?.name).toBe('Saved project');expect(api.startProjectAgent).not.toHaveBeenCalled();
  act(()=>hook.result.current.recordProject({...saved,id:'elsewhere'} as any));expect(hook.result.current.project?.id).toBe('p');
 });

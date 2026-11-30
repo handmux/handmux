@@ -43,7 +43,7 @@ it('keeps a failed read revoked when metadata is broadcast', async () => {
 });
 
 it('updates saved project metadata without changing terminal authority or accepting a stale project read',async()=>{
- const original={...project,version:1,instructions:''};api.getProject.mockResolvedValue(original);const hook=renderHook(()=>useProjectTerminalRuntime());act(()=>hook.result.current.select(original,first));await act(async()=>{});
+ const original={...project,version:1};api.getProject.mockResolvedValue(original);const hook=renderHook(()=>useProjectTerminalRuntime());act(()=>hook.result.current.select(original,first));await act(async()=>{});
  const snapshot=hook.result.current.snapshot,verified=hook.result.current.verified;let resolve!:(value:any)=>void;api.getProject.mockReturnValueOnce(new Promise(r=>{resolve=r}));let read!:Promise<void>;act(()=>{read=hook.result.current.refresh()});
  act(()=>hook.result.current.recordProject({...original,name:'Saved',version:2}));expect(hook.result.current.snapshot).toBe(snapshot);expect(hook.result.current.verified).toBe(verified);
  await act(async()=>{resolve(original);await read});expect(hook.result.current.project?.name).toBe('Saved');

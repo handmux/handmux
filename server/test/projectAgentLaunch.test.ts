@@ -165,13 +165,13 @@ it('classifies notifications by exact carrier session, ignoring stale reused pan
  }finally{await f.runtime.close()}
 });
 
-it('freezes project instructions before role instructions for new sessions and keeps same-request idempotency',async()=>{
+it('ignores legacy project instructions for new sessions and keeps same-request idempotency',async()=>{
  const f=await fixture();try{
-  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'  Global\nRules  ',expectedVersion:1});
+  f.runtime.requireDatabase().prepare('UPDATE projects SET instructions = ? WHERE id = ?').run('  Global\nRules  ',f.project.id);
   await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'new'});
-  expect(f.prepare).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:'Global\nRules\n\nBuilder\n\nKeep "quotes"\n职责'},expect.any(AbortSignal));
-  const intent=JSON.parse(String(f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches').get()!.record_json));expect(intent.instructions).toBe('Global\nRules\n\nBuilder\n\nKeep "quotes"\n职责');
-  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'Next',expectedVersion:2});
+  expect(f.prepare).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:'Builder\n\nKeep "quotes"\n职责'},expect.any(AbortSignal));
+  const intent=JSON.parse(String(f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches').get()!.record_json));expect(intent.instructions).toBe('Builder\n\nKeep "quotes"\n职责');
+  await f.runtime.requireStore().updateProject(f.project.id,{description:'Next',expectedVersion:1});
   await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'new'});expect(f.carrier.create).toHaveBeenCalledTimes(1);expect(f.prepare).toHaveBeenCalledTimes(1);
  }finally{await f.runtime.close()}
 });
@@ -187,16 +187,20 @@ it.each(['reconcile','prepare','carrier'])('refuses a new launch when project co
   if(stage!=='carrier')expect(f.carrier.create).not.toHaveBeenCalled();if(stage==='reconcile')expect(f.prepare).not.toHaveBeenCalled();
  }finally{await f.runtime.close()}
 });
-it('resumes a trusted session with frozen original instructions after project and role edits',async()=>{
+it('resumes a trusted session with frozen legacy instructions after project and role edits',async()=>{
  const f=await fixture();try{
-  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'Original global',expectedVersion:1});
   let lease:any={ref:{agentId:'codex',paneId:'%1',runId:'run',sessionId:'native'},signal:new AbortController().signal,process:{pid:1,startedAt:1,tty:'tty'}};
   const prepareResume=vi.fn(async()=>({executable:'/resume',args:[]}));
   const service=createProjectAgentLaunchService({...f.deps,currentRun:()=>lease,launchFor:agentId=>agentId==='codex'?{apiVersion:1,prepare:f.prepare,prepareResume}:null});
   const first=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
-  await f.runtime.requireStore().updateProject(f.project.id,{instructions:'Replacement',expectedVersion:2});await f.runtime.requireStore().updateProjectAgent(f.project.id,f.role.id,{name:'Other',agentId:'pi',responsibilities:'Other duty',expectedVersion:1});
+  const db=f.runtime.requireDatabase();
+  const legacyInstructions='Original global\n\nBuilder\n\nKeep "quotes"\n职责';
+  db.prepare("UPDATE project_agent_launches SET record_json = json_set(record_json, '$.instructions', ?, '$.nativeSession.instructions', ?) WHERE role_id = ?")
+   .run(legacyInstructions,legacyInstructions,f.role.id);
+  await f.runtime.requireStore().updateProject(f.project.id,{description:'Replacement',expectedVersion:1});
+  await f.runtime.requireStore().updateProjectAgent(f.project.id,f.role.id,{name:'Other',agentId:'pi',responsibilities:'Other duty',expectedVersion:1});
   lease=null;f.setObserved({kind:'missing'});
   await service.start(f.project.id,f.role.id,{expectedVersion:2,requestId:'resume',mode:'resume',expectedOperationId:first.operationId});
-  expect(prepareResume).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:'Original global\n\nBuilder\n\nKeep "quotes"\n职责',sessionId:'native'},expect.any(AbortSignal));
+  expect(prepareResume).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:legacyInstructions,sessionId:'native'},expect.any(AbortSignal));
  }finally{await f.runtime.close()}
 });

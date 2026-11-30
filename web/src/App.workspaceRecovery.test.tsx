@@ -950,15 +950,15 @@ describe('App document-link transition', () => {
 });
 
 describe('App project guideline file viewer',()=>{
-  const project:Project={id:'guideline-project',name:'Guideline project',description:'Saved description',instructions:'Saved instructions',rootPath:'/project-root',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
+  const project:Project={id:'guideline-project',name:'Guideline project',description:'Saved description',rootPath:'/project-root',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
   async function openSettings(){
     projectRoleApi.getProject.mockResolvedValue(project);
     localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
     localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:null}));
     localStorage.setItem('handmux.project-page-ui.v1',JSON.stringify({[project.id]:{tab:'settings',scrollPositions:{tasks:0,resources:0,settings:320}}}));
     await renderApp();
-    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'项目通用提示词'}) as HTMLTextAreaElement;
-    fireEvent.change(draft,{target:{value:'Keep this unsaved instruction'}});panel.scrollTop=280;fireEvent.scroll(panel);
+    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
+    fireEvent.change(draft,{target:{value:'Keep this unsaved description'}});panel.scrollTop=280;fireEvent.scroll(panel);
     return {panel,draft};
   }
   async function reopenViewer(){
@@ -1021,18 +1021,18 @@ describe('App project guideline file viewer',()=>{
     const viewer=requiredElement(document,'.file-sheet.open');expect(within(viewer).getByRole('heading',{name:'Project guidelines'})).toBeTruthy();expect(viewer.querySelector('textarea')).toBeNull();expect(within(viewer).getByRole('button',{name:'放大字体'})).toBeTruthy();
     if(mode==='minimize')fireEvent.click(within(viewer).getByRole('button',{name:'最小化'}));
     else act(()=>backButtons.entries.at(-1)?.close()); // The shared harness invokes the active history boundary; FileManager tests use real popstate.
-    await flush();expect(document.querySelector('.file-sheet.open')).toBeNull();expect(screen.getByRole('tabpanel',{name:'项目设置'})).toBe(f.panel);expect(f.panel.scrollTop).toBe(280);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    await flush();expect(document.querySelector('.file-sheet.open')).toBeNull();expect(screen.getByRole('tabpanel',{name:'项目设置'})).toBe(f.panel);expect(f.panel.scrollTop).toBe(280);expect(f.draft.value).toBe('Keep this unsaved description');expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
   });
   it('opens linked project files in the same managed viewer without changing the dirty project settings',async()=>{
     const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'[Related](docs/readme.md#details)'}).mockResolvedValueOnce({type:'markdown',name:'readme.md',content:'# Details'});
     fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
     fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByRole('link',{name:'Related'}));await flush();
     expect(api.fetchDoc.mock.calls.map(([path])=>path)).toEqual(['/project-root/AGENTS.md','/project-root/docs/readme.md']);expect(within(requiredElement(document,'.file-sheet.open')).getByRole('heading',{name:'Details'})).toBeTruthy();expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
-    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it.each([[404,'文件不存在'],[403,'打开失败，请重试']] as const)('uses the standard file failure feedback for %s and never leaves a loading tab',async(status,message)=>{
     const f=await openSettings();api.fetchDoc.mockRejectedValueOnce(new Error(`/api/file -> ${status}`));fireEvent.click(within(f.panel).getByRole('button',{name:'CLAUDE.md'}));await flush();await flush();
-    expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/CLAUDE.md');expect(document.querySelector('.file-sheet.open')).toBeNull();expect(document.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.file-tab-name')?.textContent).not.toBe('CLAUDE.md');expect(requiredElement(document,'.doc-toast').textContent).toBe(message);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+    expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/CLAUDE.md');expect(document.querySelector('.file-sheet.open')).toBeNull();expect(document.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.file-tab-name')?.textContent).not.toBe('CLAUDE.md');expect(requiredElement(document,'.doc-toast').textContent).toBe(message);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it('does not reopen the viewer or navigate back when a read arrives after minimizing and switching projects',async()=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
@@ -1049,8 +1049,8 @@ describe('App project guideline file viewer',()=>{
     projectRoleApi.getProject.mockResolvedValue(next);localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id,next.id]));
     await act(async()=>roleEntry.drawer!.onSelectProject!(next));await flush();
     fireEvent.click(screen.getByRole('tab',{name:'项目设置'}));await flush();
-    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'项目通用提示词'}) as HTMLTextAreaElement;
-    fireEvent.change(draft,{target:{value:'Unsaved next project instructions'}});panel.scrollTop=190;fireEvent.scroll(panel);
+    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
+    fireEvent.change(draft,{target:{value:'Unsaved next project description'}});panel.scrollTop=190;fireEvent.scroll(panel);
     api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'CLAUDE.md',content:'# Current B guide'});
     fireEvent.click(within(panel).getByRole('button',{name:'CLAUDE.md'}));await flush();
     expect(within(requiredElement(document,'.file-sheet.open')).getByRole('heading',{name:'Current B guide'})).toBeTruthy();
@@ -1058,7 +1058,7 @@ describe('App project guideline file viewer',()=>{
     const viewer=requiredElement(document,'.file-sheet.open');
     expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('CLAUDE.md');
     expect(within(viewer).getByRole('heading',{name:'Current B guide'})).toBeTruthy();
-    expect(roleEntry.drawer!.currentProjectId).toBe(next.id);expect(draft.value).toBe('Unsaved next project instructions');expect(panel.scrollTop).toBe(190);
+    expect(roleEntry.drawer!.currentProjectId).toBe(next.id);expect(draft.value).toBe('Unsaved next project description');expect(panel.scrollTop).toBe(190);
     expect(document.querySelector('.doc-toast')).toBeNull();expect(viewer.querySelector('.doc-loading')).toBeNull();
     expect([...viewer.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');
   });
@@ -1073,7 +1073,7 @@ describe('App project guideline file viewer',()=>{
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
     if(state==='pending'){expect(viewer.querySelector('.doc-loading')).toBeTruthy();await finishCurrent();}
     expect(within(viewer).getByRole('heading',{name:'New same-path guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
-    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it('does not overwrite a newer same-path read with an older successful response',async()=>{
     const f=await openSettings(),old=deferred();api.fetchDoc.mockReturnValueOnce(old.promise).mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# New same-path guide'});
@@ -1094,7 +1094,7 @@ describe('App project guideline file viewer',()=>{
     await act(async()=>pending.reject(new Error('/api/file -> 404')));await flush();
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('CLAUDE.md');
     expect(within(viewer).getByRole('heading',{name:'Existing current guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
-    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);
+    expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it.each((['activate','reopen'] as const).flatMap(entry=>(['failure','success'] as const).map(late=>({entry,late}))))('keeps $entry refresh ownership when the initial read settles with $late',async({entry,late})=>{
     const f=await openSettings(),old=deferred();api.fetchDoc.mockReturnValueOnce(old.promise);
@@ -1113,7 +1113,7 @@ describe('App project guideline file viewer',()=>{
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
     expect(within(viewer).getByRole('heading',{name:'Refreshed current guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
     expect(roleEntry.drawer!.currentProjectId).toBe(currentProjectId);
-    if(entry==='activate'){expect(f.draft.value).toBe('Keep this unsaved instruction');expect(f.panel.scrollTop).toBe(280);}
+    if(entry==='activate'){expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);}
   });
   it('cleans a loading tab when its takeover refresh fails before the initial read settles',async()=>{
     const f=await openSettings(),old=deferred();api.fetchDoc.mockReturnValueOnce(old.promise);
@@ -1122,7 +1122,7 @@ describe('App project guideline file viewer',()=>{
     api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 403'));await reopenViewer();
     try{expect(document.querySelector('.doc-loading')).toBeNull();expect([...document.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');}
     finally{await act(async()=>old.reject(new Error('/api/file -> 404')));await flush();}
-    expect(document.querySelector('.doc-toast')).toBeNull();expect(f.draft.value).toBe('Keep this unsaved instruction');
+    expect(document.querySelector('.doc-toast')).toBeNull();expect(f.draft.value).toBe('Keep this unsaved description');
   });
   it('retains ready last-good content when a refresh fails',async()=>{
     const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# Last-good guide'});
@@ -3412,7 +3412,7 @@ describe('App project Agent shared entry',()=>{
  });
 
  it.each([false,true])('restores a role into Conversation with delayed provider=%s after atomic topology preparation',async(delayedProvider)=>{
-  const project:Project={id:'project-1',name:'Product',description:'',instructions:'',rootPath:'/work',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
+  const project:Project={id:'project-1',name:'Product',description:'',rootPath:'/work',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
   const role:ProjectAgentRole={id:'role-1',projectId:project.id,name:'Builder',agentId:'codex',version:1,responsibilities:'Build',createdAt:'now',updatedAt:'now'};
   const session={id:'$71',name:'hm-a-private'};const pane={id:'%73',active:true,width:80,height:24,command:'codex',cwd:'/work',agent:'codex'};
   const win={id:'@71',name:'private',active:true,panes:1,paneList:[pane]};const run={agentId:'codex',paneId:pane.id,runId:'role-run',sessionId:'role-session'};
@@ -4375,7 +4375,7 @@ describe('project ordinary terminal composition',()=>{
 
 describe('project existing Agent adoption composition',()=>{
  async function fixture(conversationEnabled=true){
-  const project={id:'adoption-project',name:'Product',rootPath:'/repo',instructions:'',description:'',version:1,createdAt:'now',updatedAt:'now',archivedAt:null,repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} satisfies Project;
+  const project={id:'adoption-project',name:'Product',rootPath:'/repo',description:'',version:1,createdAt:'now',updatedAt:'now',archivedAt:null,repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} satisfies Project;
   const initial={id:'initial-role',projectId:project.id,name:'Builder',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'};
   const adopted={...initial,id:'adopted-role',name:'代码审查'};
   const session={id:'$701',name:'hm-a-adopted',projectOwned:true};
@@ -4551,7 +4551,7 @@ describe('project existing Agent adoption composition',()=>{
 describe('project drawer Inbox status composition',()=>{
  it.each(['project','session'] as const)('projects the shared filtered Inbox onto multiple bound projects after booting in %s view',async initialView=>{
   const ids=['inbox-project-a','inbox-project-b'];
-  const projects=ids.map(id=>({id,name:'Same project',description:'',instructions:'',rootPath:'/repo',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'}));
+  const projects=ids.map(id=>({id,name:'Same project',description:'',rootPath:'/repo',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'}));
   const roles=projects.map(project=>({id:'same-role',projectId:project.id,name:'Same member',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'}));
   const terminals=projects.map(project=>({terminal:{id:'same-terminal',projectId:project.id,name:'Same member',cwd:'/repo',description:'',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'op-'+project.id}}));
   const session={id:'$901',name:'ordinary'},pane={id:'%901',active:true,width:80,height:24,agent:null},win={id:'@901',name:'Same member',active:true,panes:1,paneList:[pane]};

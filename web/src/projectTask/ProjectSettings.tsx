@@ -7,7 +7,7 @@ import {getProject,updateProject} from './api.js';
 import type {Project} from './contracts.js';
 
 interface Props {project:Project;active:boolean;onSaved:(project:Project)=>void;onNotice:(text:string)=>void;onOpenDoc:(path:string)=>void|Promise<void>;onContentReady?:()=>void}
-const draftOf=(project:Project)=>({name:project.name,description:project.description,instructions:project.instructions});
+const draftOf=(project:Project)=>({name:project.name,description:project.description});
 const errorText=(error:unknown)=>error instanceof ApiError?error.serverError||error.message:error instanceof Error?error.message:String(error);
 function SettingsForm({project,active,onSaved,onNotice,onOpenDoc,onContentReady}:Props){
  const id=useId();
@@ -62,11 +62,6 @@ function SettingsForm({project,active,onSaved,onNotice,onOpenDoc,onContentReady}
     <div className="opt"><label className="settings-label" htmlFor={`${id}-name`}>{t('project.name')}</label><input id={`${id}-name`} className="bind-input" maxLength={120} value={draft.name} disabled={busy} onChange={event=>setDraft({...draft,name:event.target.value})}/></div>
     <div className="opt"><label className="settings-label" htmlFor={`${id}-description`}>{t('project.description')}</label><textarea id={`${id}-description`} className="bind-input" rows={3} value={draft.description} disabled={busy} onChange={event=>setDraft({...draft,description:event.target.value})}/></div>
     <div className="opt"><div className="settings-label">{t('project.settings.directory')}</div><p className="project-settings-path">{project.rootPath}</p></div>
-   </section>
-   <section className="project-settings-section" aria-labelledby={`${id}-prompt`}>
-    <h2 id={`${id}-prompt`}>{t('project.settings.instructions')}</h2>
-    <textarea id={`${id}-instructions`} aria-labelledby={`${id}-prompt`} className="bind-input" rows={5} value={draft.instructions} disabled={busy} onChange={event=>setDraft({...draft,instructions:event.target.value})}/>
-    <p className="project-settings-note">{t('project.settings.instructionsHint')}</p>
    </section>
    {error&&<div className="workspace-load-error" role="alert"><span>{error}</span>{conflict&&<button type="button" disabled={busy||!active} onClick={()=>void reload()}>{t('project.settings.reload')}</button>}</div>}
    <button type="submit" className="fontbtn bind-confirm project-settings-save" disabled={busy||!active||conflict||!dirty||!draft.name.trim()}>{t(busy?'project.tasks.saving':'common.save')}</button>

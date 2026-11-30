@@ -1200,8 +1200,6 @@ export default {
   'project.tasks.reason': '退回意见',
   'project.settings.details': '项目资料',
   'project.settings.directory': '项目目录',
-  'project.settings.instructions': '项目通用提示词',
-  'project.settings.instructionsHint': '用于之后新建的 Agent 会话；恢复会话保留原有指令。',
   'project.settings.guidelines': '项目规范',
   'project.settings.fileMissing': '未找到此文件',
   'project.settings.fileEmpty': '文件暂无内容',

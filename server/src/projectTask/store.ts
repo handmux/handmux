@@ -21,7 +21,6 @@ interface ProjectRow extends Record<string, unknown> {
   id: string;
   name: string;
   description: string;
-  instructions: string;
   root_path: string;
   repository_root: string | null;
   default_agent: 'codex' | 'claude' | null;
@@ -74,7 +73,7 @@ export interface ProjectTaskStore extends ProjectAgentStore, ProjectTasksStore {
   listProjects(options?: { archived?: boolean }): Promise<Project[]>;
   getProject(id: string): Promise<Project>;
   createProject(input: { name?: unknown; rootPath?: unknown; description?: unknown }): Promise<Project>;
-  updateProject(id: string, input: { name?: unknown; description?: unknown; instructions?: unknown; expectedVersion?: unknown }): Promise<Project>;
+  updateProject(id: string, input: { name?: unknown; description?: unknown; expectedVersion?: unknown }): Promise<Project>;
   archiveProject(id: string, input: { expectedVersion?: unknown }): Promise<Project>;
   listTasks(options: { projectId?: unknown; bucket?: unknown }): Promise<Task[]>;
   getTask(id: string): Promise<Task>;
@@ -92,7 +91,6 @@ function projectFromRow(row: ProjectRow): Project {
     id: row.id,
     name: row.name,
     description: row.description,
-    instructions: row.instructions,
     rootPath: row.root_path,
     repositoryRoot: row.repository_root,
     defaultAgent: row.default_agent,
@@ -243,7 +241,7 @@ export function createProjectTaskStore(
   }: ProjectTaskStoreOptions = {},
 ): ProjectTaskStore {
   const selectProject = db.prepare(`
-    SELECT id, name, description, instructions, root_path, repository_root, default_agent, execution_mode,
+    SELECT id, name, description, root_path, repository_root, default_agent, execution_mode,
            version, archived_at, created_at, updated_at
     FROM projects WHERE id = ?
   `);
@@ -329,7 +327,7 @@ export function createProjectTaskStore(
     ...createProjectTasksStore(db, {requireProject, randomUUID, now, notifyWrite}),
     async listProjects({ archived = false } = {}): Promise<Project[]> {
       const rows = db.prepare(`
-        SELECT id, name, description, instructions, root_path, repository_root, default_agent, execution_mode,
+        SELECT id, name, description, root_path, repository_root, default_agent, execution_mode,
                version, archived_at, created_at, updated_at
         FROM projects
         WHERE ${archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL'}
@@ -385,10 +383,9 @@ export function createProjectTaskStore(
       const expectedVersion = requireExpectedVersion(input.expectedVersion);
       const updates:Array<[string,string]>=[];
       if(Object.hasOwn(input,'name'))updates.push(['name',requireTrimmedString(input.name,'name',120,'PROJECT_VALIDATION')]);
-      for(const field of ['description','instructions'] as const){
-        if(!Object.hasOwn(input,field))continue;
-        if(typeof input[field]!=='string')throw new ProjectTaskError('PROJECT_VALIDATION',400,`${field} must be a string`);
-        updates.push([field,input[field]]);
+      if(Object.hasOwn(input,'description')){
+        if(typeof input.description!=='string')throw new ProjectTaskError('PROJECT_VALIDATION',400,'description must be a string');
+        updates.push(['description',input.description]);
       }
       const timestamp = now().toISOString();
       const result = db.prepare(`
