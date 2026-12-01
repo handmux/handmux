@@ -60,7 +60,7 @@ export interface BuiltinAgentRuntimeOptions
   home?: string;
   codebuddyEvents?: Partial<NonNullable<Parameters<typeof createCodeBuddyConversationAdapter>[0]>['sessions']>
     & {
-      paneKind?(paneId: string, process?: { pid: number; startedAt?: number }): string | null;
+      paneKind?(paneId: string, process?: { pid: number; startedAt?: number }, sessionId?: string): string | null;
     };
   codebuddyConversationControl?: CodeBuddyConversationControl;
   codebuddyInteractionControl?: CodeBuddyInteractionControl;
@@ -109,17 +109,16 @@ export function createClaudeConversationActivityReader(
   };
 }
 
-// The same table Claude's reader uses, from CodeBuddy's own classification: the wave the 对话 lens draws
-// and the roster row come from one source, so they cannot disagree about what the pane is doing.
+// The readiness and turn edges come from CodeBuddy's hook reader for the current session.
 export function createCodebuddyConversationActivityReader(
   events: NonNullable<BuiltinAgentRuntimeOptions['codebuddyEvents']> | undefined,
 ): AgentConversationActivityReader {
   return {
     async read(run) {
-      if (events?.paneSession && events.paneSession(run.ref.paneId)?.sessionId !== run.ref.sessionId) {
+      if (!run.ref.sessionId) {
         return { activity: 'unknown', activeTurn: { state: 'unknown' } };
       }
-      const kind = events?.paneKind?.(run.ref.paneId, run.process) ?? null;
+      const kind = events?.paneKind?.(run.ref.paneId, run.process, run.ref.sessionId) ?? null;
       const activity = kind === 'working' ? 'working'
         : kind === 'permission' ? 'waiting'
           : kind === 'compacting' ? 'compacting'

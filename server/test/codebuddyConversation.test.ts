@@ -3,6 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCodebuddyConversationActivityReader } from '../src/agent-runtime/builtinRuntime.js';
+import { ConversationService } from '../src/agent-runtime/conversation.js';
+import { RuntimeConversationActivitySource } from '../src/agent-runtime/conversationActivity.js';
+import { MemoryConversationStateStore } from '../src/agent-runtime/conversationStore.js';
+import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { createCodebuddyEvents } from '../src/codebuddyEvents.js';
 import {
   createCodeBuddyConversationAdapter,
@@ -76,6 +80,7 @@ function projectFile(contents: string[] = conversationLines()): { root: string; 
 
 const sessionRef = { agentId: 'codebuddy', sessionId: SESSION } as const;
 const runRef = { agentId: 'codebuddy', paneId: PANE, runId: 'run-1', sessionId: SESSION } as const;
+const PROCESS = { pid: 400, startedAt: 1_000, tty: '/dev/ttys001' };
 // The dispatch/interrupt and activity entries take a run LEASE (ref + process + abort signal), not the bare
 // ref that discovery takes.
 const lease = {
@@ -214,7 +219,7 @@ describe('CodeBuddy Conversation adapter', () => {
     const row = (src: string, payload: Record<string, unknown>) => ({
       [PANE]: {
         ts: 10, src, host: 'h', agent: 'codebuddy', sequence: 1,
-        process: { pid: 400, startedAt: 1_000, tty: '/dev/ttys001' }, payload,
+        process: PROCESS, payload,
       },
     });
     const write = (src: string, payload: Record<string, unknown>) =>
@@ -240,5 +245,38 @@ describe('CodeBuddy Conversation adapter', () => {
       .toMatchObject({ activity: 'unknown' });
     expect(events.paneSession('%404')).toBeNull();
     expect(events.paneSubmittedPrompt(PANE)).toBeNull();
+
+    write('start', { source: 'compact', session_id: SESSION });
+    expect(await reader.read(run)).toMatchObject({ activity: 'unknown' });
+    write('start', { source: 'startup', session_id: 'different-session' });
+    expect(await reader.read(run)).toMatchObject({ activity: 'unknown' });
+    write('start', { source: 'startup', session_id: SESSION });
+    expect(await reader.read({ ...run, process: { pid: 999, startedAt: 5 } }))
+      .toMatchObject({ activity: 'unknown' });
+  });
+
+  it.each(['startup', 'resume', 'clear'])('sends the first prompt after SessionStart(%s) without terminal input', async (source) => {
+    const { root, file } = projectFile([]);
+    const stateFile = path.join(directory(), 'codebuddy-state.json');
+    fs.writeFileSync(stateFile, JSON.stringify({ [PANE]: {
+      src: 'start', ts: 10, sequence: 1, agent: 'codebuddy', process: PROCESS,
+      payload: { hook_event_name: 'SessionStart', source, session_id: SESSION, transcript_path: file },
+    } }));
+    const events = createCodebuddyEvents({ stateFile });
+    const runs = new AgentRunRuntime({ newRunId: () => runRef.runId });
+    const run = await runs.controller('codebuddy', async () => true).attach({
+      paneId: PANE, sessionId: SESSION, attachmentId: 'codebuddy-started', process: PROCESS,
+    });
+    const sendPrompt = vi.fn(async () => ({ nativeMutation: true }));
+    const adapter = createCodeBuddyConversationAdapter({ projectsRoot: root, sessions: events,
+      control: { sendPrompt, interrupt: async () => {} } });
+    const service = new ConversationService({ runs, store: new MemoryConversationStateStore(),
+      adapters: { codebuddy: adapter }, activitySource: new RuntimeConversationActivitySource({
+        codebuddy: createCodebuddyConversationActivityReader(events),
+      }) });
+    expect(await service.send(run, { clientRequestId: 'first', text: 'hello', delivery: 'prompt' }))
+      .toEqual({ status: 'accepted' });
+    expect(sendPrompt).toHaveBeenCalledOnce();
+    expect(sendPrompt).toHaveBeenCalledWith(PANE, 'hello', expect.any(Object));
   });
 });

@@ -107,7 +107,7 @@ export function createCodebuddyEvents({
     cwd: string | null;
     agent: string | null;
   } | null;
-  paneKind(paneId: string, process?: { pid: number; startedAt?: number }): AgentHookKind | null;
+  paneKind(paneId: string, process?: { pid: number; startedAt?: number }, sessionId?: string): AgentHookKind | null;
   paneSubmittedPrompt(paneId: string): string | null;
 } {
   const read = () => readHookStateRows(stateFile, acceptsCodeBuddyAgent);
@@ -126,22 +126,24 @@ export function createCodebuddyEvents({
         agent: row?.agent ?? null,
       };
     },
-    // The activity the 对话 lens shows while a turn runs: the SAME classification the Inbox projects, so the
-    // typing wave and the roster row can never disagree about what the pane is doing. A caller holding a
-    // process generation gets the row only when it is still that generation's.
+    // Conversation uses the same turn edges as Inbox. It also needs a readiness baseline from a matching
+    // SessionStart, which carries no Inbox notification.
     //
     // This MUST consult the transcript reconciler, not just the row. CodeBuddy fires no Hook when the user
     // answers a gate, so a `permreq` row can keep answering 需要你 after the pane has moved on. The transcript
     // reconciler removes that stale activity once it sees a later tool result. Interaction cards use the
     // current menu independently. Claude's paneKind can also consult its native session status.
-    paneKind(paneId: string, process?: { pid: number; startedAt?: number }): AgentHookKind | null {
+    paneKind(paneId, process, sessionId) {
       const row = read().get(paneId);
       if (!row) return null;
+      if (sessionId !== undefined && row.payload.session_id !== sessionId) return null;
       if (process && row.process
         && (process.pid !== row.process.pid || process.startedAt !== row.process.startedAt)) return null;
       if (nativeTail.read(row.payload, row.ts, Date.now(), row.process, row.src).status === 'busy') {
         return 'working';
       }
+      const { source } = row.payload;
+      if (row.src === 'start' && (source === 'startup' || source === 'resume' || source === 'clear')) return 'idle';
       return classifyCodeBuddy(row.src, row.payload)?.kind ?? null;
     },
     // The prompt this pane last submitted, used only to recognize OUR OWN leftover in the native editor:
