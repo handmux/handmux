@@ -4084,6 +4084,58 @@ describe('project ordinary terminal composition',()=>{
   Object.defineProperty(navigator,'serviceWorker',{value:new EventTarget(),configurable:true});
   const view=await renderApp();await flush();return {view,project,terminalResource,session,pane,win,snapshot};
  }
+ it.each(['terminal', 'agent'] as const)('reuses window width, height and auto size for a project %s', async (kind) => {
+  const f = await terminalFixture();
+  const role = {id:'role-size',projectId:f.project.id,name:'Builder',agentId:'codex',version:1} as ProjectAgentRole;
+  const target = kind === 'terminal' ? f.snapshot.runtime.target
+   : {sessionId:'$602',sessionName:'hm-a-hidden',windowId:'@602',paneId:'%602'};
+  const size = { ...f.win, id: target.windowId, width: 100, height: 34 };
+  const reportWindow = (window: typeof size) => {
+   api.getWindows.mockImplementation(async sessionId => sessionId === target.sessionId ? [window] : [f.win]);
+  };
+  reportWindow(size);
+  if (kind === 'agent') {
+   projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'running', target});
+   act(() => roleEntry.drawer!.onManageProjectAgent!(f.project, role, [role]));
+  } else act(() => windowBarProps().onManageWindow({id:f.terminalResource.id,name:'debug',panes:0}));
+  await flush();
+  const sheet = within(screen.getByRole('dialog', {name:kind === 'agent' ? 'Builder' : 'debug'}));
+  expect(sheet.getByText('100 列')).toBeTruthy();
+  expect(sheet.getByText('34 行')).toBeTruthy();
+  reportWindow({ ...size, width: 101 });
+  fireEvent.click(sheet.getByRole('button', {name:'窗口宽度 +1'}));
+  await flush();
+  expect(api.resizeWindow).toHaveBeenLastCalledWith(target.windowId, 101, null);
+  reportWindow({ ...size, width: 101, height: 44 });
+  fireEvent.click(sheet.getByRole('button', {name:'窗口高度 +10'}));
+  await flush();
+  expect(api.resizeWindow).toHaveBeenLastCalledWith(target.windowId, null, 44);
+  reportWindow(size);
+  fireEvent.click(sheet.getAllByRole('button', {name:'恢复自动尺寸'})[0]!);
+  await flush();
+  expect(api.restoreWindowSize).toHaveBeenCalledWith(target.windowId);
+  expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  expect(sheet.getByText('100 列')).toBeTruthy();
+  expect(sheet.getByText('34 行')).toBeTruthy();
+ });
+ it('does not reuse window size from a previously opened project menu', async () => {
+  const f = await terminalFixture();
+  const firstRead = deferred();
+  api.getWindows.mockResolvedValue([{ ...f.win, width: 110, height: 40 }]);
+  projectTerminalApi.getProjectTerminal.mockReturnValueOnce(firstRead.promise);
+  act(() => windowBarProps().onManageWindow({id:f.terminalResource.id,name:'debug',panes:0}));
+  await flush();
+  fireEvent.click(within(screen.getByRole('dialog', {name:'debug'})).getByRole('button', {name:'取消'}));
+  const stopped = {id:'stopped-role',projectId:f.project.id,name:'Stopped',agentId:'codex',version:1} as ProjectAgentRole;
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'stopped'});
+  act(() => roleEntry.drawer!.onManageProjectAgent!(f.project, stopped, [stopped]));
+  await act(async () => { firstRead.resolve(f.snapshot); });
+  await flush();
+  const sheet = within(screen.getByRole('dialog', {name:'Stopped'}));
+  expect(sheet.queryByRole('button', {name:'窗口宽度 +1'})).toBeNull();
+  expect(sheet.getByRole('button', {name:'Agent 配置'})).toBeTruthy();
+ });
  it('opens project toolbar tools from the verified terminal cwd and discards a late lookup after selection changes', async () => {
    const f = await terminalFixture();
    const bar = within(requiredElement(document, '.topbar'));
@@ -4576,6 +4628,7 @@ describe('project ordinary terminal composition',()=>{
  it('reports terminal reorder storage failure without showing a false order', async () => {
   const f = await terminalFixture(), other = {...f.snapshot, terminal: {...f.terminalResource, id: 'other-order', name: 'other'}};
   act(() => roleEntry.drawer!.onManageProjectTerminal!(f.project, f.snapshot as any, [f.snapshot, other].map(snapshot => ({kind: 'terminal', id: snapshot.terminal.id, name: snapshot.terminal.name, snapshot: snapshot as any}))));
+  await flush();
   const original = Storage.prototype.setItem;
   const storageFailure = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key, value) {
    if (key === 'handmux.project-agent-order.' + f.project.id) throw Error('storage full');

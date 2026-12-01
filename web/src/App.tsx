@@ -204,6 +204,7 @@ interface HostWindow extends WorkspaceWindow {
   manageSessionId?: string;
   manageSessionName?: string;
   manageSessionWindows?: HostWindow[];
+  projectSizeOwner?: { menu: symbol; epoch: number };
 }
 
 interface HostPane extends WorkspacePane {
@@ -509,7 +510,7 @@ export default function App() {
   if (projectAgent.selection?.roleId && !projectAgent.isRemoved(projectAgent.selection.projectId,projectAgent.selection.roleId) && !projectWindows.some(tab => tab.id === projectAgent.selection?.roleId)) {
     projectWindows.push({id: projectAgent.selection.roleId, name: t('common.loading'), panes: 0});
   }
-  const [projectRoleMenu, setProjectRoleMenu] = useState<{project:Project;role:ProjectAgentRole;roles:ProjectAgentRole[];terminals?:ProjectTerminalSnapshot[]} | null>(null);
+  const [projectRoleMenu, setProjectRoleMenu] = useState<{project:Project;role:ProjectAgentRole;roles:ProjectAgentRole[];terminals?:ProjectTerminalSnapshot[];sizeMenu:symbol} | null>(null);
   const projectDeleteBusyRef = useRef(false);
   const [projectDeleteBusy,setProjectDeleteBusy] = useState(false);
   const [projectDeleteError,setProjectDeleteError] = useState<{projectId:string;roleId:string;message:string}|null>(null);
@@ -517,7 +518,7 @@ export default function App() {
   const openProjectRoleMenu = (project:Project,role:ProjectAgentRole,roles:ProjectAgentRole[],terminals:ProjectTerminalSnapshot[]=projectTabTerminals):void => {
     if(projectDeleteBusyRef.current)return;
     if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
-    setProjectDeleteError(null);setProjectRoleMenu({project,role,roles,terminals});
+    setProjectDeleteError(null);setProjectRoleMenu({project,role,roles,terminals,sizeMenu:Symbol()});
   };
   const [projectRoleSheet, setProjectRoleSheet] = useState<{project: Project; role: ProjectAgentRole | null} | null>(null);
   const restoringProjectRoleHistory=useRef(false);
@@ -588,7 +589,7 @@ export default function App() {
   const projectNewTerminalRef = useRef(projectNewTerminal);
   projectNewTerminalRef.current = projectNewTerminal;
   const [projectTerminalMenu, setProjectTerminalMenu] = useState<{
-    project: Project; snapshot: ProjectTerminalSnapshot; items: ProjectItem[];
+    project: Project; snapshot: ProjectTerminalSnapshot; items: ProjectItem[]; sizeMenu: symbol;
   } | null>(null);
   const [projectTerminalRename, setProjectTerminalRename] = useState<{
     project: Project; terminal: ProjectTerminal; formId: number; initialName: string; initialDescription: string;
@@ -611,7 +612,8 @@ export default function App() {
     projectNewTerminalRef.current = null;
   }, []);
   const [renameTarget, setRenameTarget] = useState<RenameTarget | null>(null); // { kind:'session'|'window', id, name } | null
-  const [manageWindow, setManageWindow] = useState<HostWindow | null>(null); // the window long-pressed for its action menu
+  const [windowInManagement, setManageWindow] = useState<HostWindow | null>(null);
+  const manageWindow = windowInManagement?.projectSizeOwner ? null : windowInManagement;
   const [managePane, setManagePane] = useState<string | null>(null); // pane id long-pressed in the map
   const [managedPaneWidth, setManagedPaneWidth] = useState<number | null>(null);
   const [managedPaneHeight, setManagedPaneHeight] = useState<number | null>(null);
@@ -2561,7 +2563,7 @@ export default function App() {
     if (projectTerminalBusyRef.current) return;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setProjectTerminalError(null);
-    setProjectTerminalMenu({project, snapshot, items});
+    setProjectTerminalMenu({project, snapshot, items, sizeMenu: Symbol()});
   };
 
   const moveManagedProjectTerminal = (direction: 'left' | 'right'): void => {
@@ -3103,6 +3105,34 @@ export default function App() {
     }
   }, [current?.session?.id, handledAuth]);
 
+  const projectSizeMenu = rootView === 'project' ? (projectTerminalMenu ?? projectRoleMenu) : null;
+  const projectSizeMenuId = projectSizeMenu?.sizeMenu;
+  const projectSizeProjectId = projectSizeMenu?.project.id;
+  const projectSizeResourceId = projectTerminalMenu?.snapshot.terminal.id ?? projectRoleMenu?.role.id;
+  const projectSizeIsTerminal = !!projectTerminalMenu;
+  const projectSizeEpoch = sessionSelectionRef.current;
+  const projectSizeWindow = projectSizeMenuId && windowInManagement?.projectSizeOwner?.menu === projectSizeMenuId
+    && windowInManagement.projectSizeOwner.epoch === projectSizeEpoch ? windowInManagement : null;
+  useEffect(() => {
+    if (needToken || !projectSizeMenuId || !projectSizeProjectId || !projectSizeResourceId) return;
+    const epoch = projectSizeEpoch;
+    let cancelled = false;
+    const ownsRead = () => !cancelled && sessionSelectionRef.current === epoch && perspectiveRef.current === 'project';
+    // A project tab ID is a resource ID. Resolve its owned tmux window even when another tab is selected.
+    const runtime = projectSizeIsTerminal
+      ? getProjectTerminal(projectSizeProjectId, projectSizeResourceId).then(snapshot => snapshot.runtime)
+      : getProjectAgentRuntime(projectSizeProjectId, projectSizeResourceId);
+    void runtime.then(async ({target}) => {
+      if (!target || !ownsRead()) return;
+      const windows = (await getWindows(target.sessionId)).map(hostWindow);
+      const window = windows.find(candidate => candidate.id === target.windowId);
+      if (!window || !ownsRead()) return;
+      setManageWindow({ ...managedWindow(window, {id: target.sessionId, name: target.sessionName}, windows),
+        projectSizeOwner: {menu: projectSizeMenuId, epoch} });
+    }).catch(error => { if (ownsRead()) handledAuth(error); });
+    return () => { cancelled = true; };
+  }, [needToken, projectSizeMenuId, projectSizeProjectId, projectSizeResourceId, projectSizeIsTerminal, projectSizeEpoch, handledAuth]);
+
   const openPaneManagement = useCallback(async (paneId: string, targetWindowId = current?.window?.id) => {
     if (!paneId) return;
     if (!targetWindowId) { setManagePane(paneId); return; }
@@ -3152,9 +3182,8 @@ export default function App() {
   }, []);
 
   // Window resizing changes the total grid; tmux redistributes the change through the current layout.
-  const resizeManagedWindowDimension = useCallback(async (axis: 'width' | 'height', delta: number, displayedSize: number) => {
-    const win = manageWindow;
-    if (!win || !Number.isFinite(displayedSize)) return;
+  const resizeManagedWindowDimension = async (win: HostWindow, axis: 'width' | 'height', delta: number, displayedSize: number) => {
+    if (!Number.isFinite(displayedSize) || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
     const size = axis === 'width' ? clampCols(displayedSize + delta) : clampRows(displayedSize + delta);
     setManagedWindowDimension(win.id, axis, size);
     setWindowResizePending((count) => count + 1);
@@ -3164,8 +3193,9 @@ export default function App() {
       const sessionId = win.manageSessionId ?? current?.session?.id;
       if (sessionId) {
         const { panes } = await refreshWindowGeometry(win.id, sessionId);
-        if (current?.window?.id === win.id) {
-          const pane = panes.find((item) => item.id === current.paneId);
+        const opened = currentRef.current;
+        if (opened?.session.id === sessionId && opened.window.id === win.id) {
+          const pane = panes.find((item) => item.id === opened.paneId);
           termRef.current?.flash?.(pane?.width != null && pane.height != null
             ? { cols: pane.width, rows: pane.height }
             : undefined);
@@ -3180,35 +3210,46 @@ export default function App() {
         if (fresh?.[axis] !== undefined) setManagedWindowDimension(win.id, axis, fresh[axis]!);
       } catch (refreshError) { handledAuth(refreshError); }
     } finally { setWindowResizePending((count) => Math.max(0, count - 1)); }
-  }, [manageWindow, current, handledAuth, refreshWindowGeometry, setManagedWindowDimension]);
+  };
 
-  const resizeManagedWindowCols = useCallback((delta: number, cols: number) =>
-    resizeManagedWindowDimension('width', delta, cols), [resizeManagedWindowDimension]);
-  const resizeManagedWindowRows = useCallback((delta: number, rows: number) =>
-    resizeManagedWindowDimension('height', delta, rows), [resizeManagedWindowDimension]);
-
-  const restoreManagedWindowSize = useCallback(async () => {
-    const win = manageWindow;
-    const sessionId = win?.manageSessionId ?? current?.session?.id;
-    const sessionName = win?.manageSessionName ?? current?.session?.name;
-    if (!win || !sessionId) return;
+  const restoreManagedWindowSize = async (win: HostWindow) => {
+    const sessionId = win.manageSessionId ?? current?.session?.id;
+    const sessionName = win.manageSessionName ?? current?.session?.name;
+    if (!sessionId || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
     try {
       await restoreWindowSize(win.id);
       windowGeometryRevisionRef.current.set(win.id, (windowGeometryRevisionRef.current.get(win.id) ?? 0) + 1);
       const { window: fresh, panes, windows } = await refreshWindowGeometry(win.id, sessionId);
       if (fresh && sessionName) {
-        setManageWindow(managedWindow({ ...hostWindow(fresh), panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) },
-          { id: sessionId, name: sessionName }, windows.map(hostWindow)));
+        setManageWindow(managed => managed?.id === win.id && managed.projectSizeOwner === win.projectSizeOwner
+          ? { ...managed, ...managedWindow({ ...hostWindow(fresh), panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) },
+            { id: sessionId, name: sessionName }, windows.map(hostWindow)) }
+          : managed);
       }
-      if (current?.window?.id === win.id) {
-        const pane = panes.find((item) => item.id === current.paneId);
+      const opened = currentRef.current;
+      if (opened?.session.id === sessionId && opened.window.id === win.id) {
+        const pane = panes.find((item) => item.id === opened.paneId);
         termRef.current?.flash?.(pane?.width != null && pane.height != null
           ? { cols: pane.width, rows: pane.height }
           : undefined);
       }
       setDrawerWindowOrderVersion((version) => version + 1);
     } catch (e) { handledAuth(e); }
-  }, [manageWindow, current, handledAuth, refreshWindowGeometry]);
+  };
+
+  const windowSizeControls = (win: HostWindow | null) => win && <>
+    {(['width', 'height'] as const).map(axis => {
+      const size = win[axis];
+      if (typeof size !== 'number' || !Number.isFinite(size)) return null;
+      return <ColumnStepper key={axis}
+        label={t(axis === 'width' ? 'resize.windowWidth' : 'resize.windowHeight')}
+        cols={size} unit={axis === 'width' ? 'resize.columns' : 'resize.rows'}
+        onAdjust={(delta, displayedSize) => void resizeManagedWindowDimension(win, axis, delta, displayedSize)}
+        onRestore={() => void restoreManagedWindowSize(win)}
+        restoreLabel={t('resize.restoreAutoSize')} restoreDisabled={windowResizePending > 0}
+      />;
+    })}
+  </>;
 
   const resizeManagedPaneDimension = useCallback(async (axis: 'width' | 'height', delta: number, displayedValue: number) => {
     const windowId = current?.window?.id;
@@ -5094,6 +5135,7 @@ export default function App() {
           {key: 'close', icon: <XIcon/>, label: t('common.close'), danger: true, confirm: true,
             confirmLabel: t('project.terminal.closeConfirm'), disabled: projectTerminalBusy, onClick: closeManagedProjectTerminal},
         ] : []}>
+        {projectSizeMenu === projectTerminalMenu && windowSizeControls(projectSizeWindow)}
         {projectTerminalError && <p className="sheet-error" role="alert">{projectTerminalError}</p>}
       </ActionSheet>
       {projectTerminalRename && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={projectTerminalRename.formId} open title={t('project.terminal.edit')}
@@ -5131,6 +5173,7 @@ export default function App() {
           {key:'delete-agent',icon:<XIcon />,label:t(projectDeleteBusy?'project.agent.deleting':'project.agent.delete'),danger:true,confirm:true,
             confirmLabel:t('project.agent.deleteConfirm'),disabled:projectDeleteBusy,onClick:deleteManagedProjectRole},
         ] : []}>
+        {projectSizeMenu === projectRoleMenu && windowSizeControls(projectSizeWindow)}
         {projectDeleteError && projectDeleteError.projectId===projectRoleMenu?.project.id && projectDeleteError.roleId===projectRoleMenu.role.id && <p className="sheet-error" role="alert">{projectDeleteError.message}</p>}
       </ActionSheet>
       <ActionSheet
@@ -5191,27 +5234,7 @@ export default function App() {
           },
         ] : []}
       >
-        {manageWindow && typeof manageWindow.width === 'number' && Number.isFinite(manageWindow.width) && (
-          <ColumnStepper
-            label={t('resize.windowWidth')}
-            cols={manageWindow.width}
-            onAdjust={resizeManagedWindowCols}
-            onRestore={restoreManagedWindowSize}
-            restoreLabel={t('resize.restoreAutoSize')}
-            restoreDisabled={windowResizePending > 0}
-          />
-        )}
-        {manageWindow && typeof manageWindow.height === 'number' && Number.isFinite(manageWindow.height) && (
-          <ColumnStepper
-            label={t('resize.windowHeight')}
-            cols={manageWindow.height}
-            unit="resize.rows"
-            onAdjust={resizeManagedWindowRows}
-            onRestore={restoreManagedWindowSize}
-            restoreLabel={t('resize.restoreAutoSize')}
-            restoreDisabled={windowResizePending > 0}
-          />
-        )}
+        {windowSizeControls(manageWindow)}
       </ActionSheet>
       <ActionSheet
         open={!!managePane}
