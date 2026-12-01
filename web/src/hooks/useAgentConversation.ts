@@ -115,7 +115,7 @@ export interface AgentConversationController {
   resendOutgoing?(clientRequestId: string): Promise<void>;
 }
 
-export type RefreshAgentRun = (stale: AgentRunRef) => Promise<AgentRunRef | null>;
+export type RefreshAgentRun = (stale: AgentRunRef, isCurrent?: () => boolean) => Promise<AgentRunRef | null>;
 export type AgentConversationIdentity = Pick<AgentRunRef, 'agentId' | 'paneId'> & { sessionId: string };
 export const MAX_AGENT_CONVERSATION_ITEMS = 1_000;
 const MAX_RETAINED_SEND_ATTEMPTS = 20;
@@ -315,16 +315,20 @@ export function useAgentConversation(
   identity?: AgentConversationIdentity | null,
   pageActive = true,
   access?: { key: string; allowed: boolean; displayKey?: string },
+  captureSendReadback?: (target: AgentRunRef) => (() => Promise<void>) | null,
 ): AgentConversationController {
   // Display continuity never substitutes for the exact write/submission owner.
   const displayAccessKey = access?.displayKey ?? access?.key;
   const activeIdentity = identity ?? (run?.sessionId ? {
     agentId: run.agentId, paneId: run.paneId, sessionId: run.sessionId,
   } : null);
+  const displayOwner = useMemo(() => ({}), [
+    pageActive, displayAccessKey, activeIdentity?.agentId, activeIdentity?.paneId, activeIdentity?.sessionId,
+  ]);
   const accessOwner = useMemo(() => ({}), [access?.key,access?.allowed,
     run?.agentId,run?.paneId,run?.runId,run?.sessionId]);
-  const accessRef = useRef({ access, run, owner:accessOwner });
-  accessRef.current = { access, run, owner:accessOwner };
+  const accessRef = useRef({ access, run, displayOwner, owner: accessOwner });
+  accessRef.current = { access, run, displayOwner, owner: accessOwner };
   const assertAccess = useCallback((): void => {
     const live = accessRef.current;
     if (!access && !live.access) return;
@@ -438,11 +442,14 @@ export function useAgentConversation(
     return () => clearTimeout(timer);
   }, [outgoing, submissionPage]);
 
-  const recoverRun = useCallback(async (stale: AgentRunRef): Promise<AgentRunRef | null> => {
+  const recoverRun = useCallback(async (stale: AgentRunRef, isCurrent?: () => boolean): Promise<AgentRunRef | null> => {
     try {
-      return safeReplacement(stale, await refreshRunRef.current?.(stale) ?? null);
+      if (isCurrent?.() === false) return null;
+      const refresh = refreshRunRef.current;
+      const fresh = isCurrent ? await refresh?.(stale, isCurrent) : await refresh?.(stale);
+      return isCurrent?.() === false ? null : safeReplacement(stale, fresh ?? null);
     } catch (cause) {
-      if (cause instanceof UnauthorizedError) authRef.current?.();
+      if (cause instanceof UnauthorizedError && isCurrent?.() !== false) authRef.current?.();
       return null;
     }
   }, []);
@@ -793,6 +800,51 @@ export function useAgentConversation(
     && connectionAccessKeyRef.current === displayAccessKey;
   const activeDescriptor = stateMatchesIdentity && access?.allowed !== false ? descriptor : null;
 
+  const submitPrompt = useCallback(async (
+    target: AgentRunRef, request: Parameters<typeof sendAgentConversationMessage>[1],
+  ) => {
+    assertAccess();
+    const ownsSubmissionPage = () => submissionPageRef.current === submissionPage;
+    // The initiating attachment owns the readback, including across leave and return.
+    const readback = captureSendReadback?.(target);
+    let replacement: AgentRunRef | null = null;
+    let mayReadback = true;
+    try {
+      let receipt;
+      try {
+        receipt = await sendAgentConversationMessage(target, request);
+      } catch (cause) {
+        if (!staleRun(cause)) throw cause;
+        mayReadback = false;
+        if (!ownsSubmissionPage()) return undefined;
+        const fresh = await recoverRun(target, ownsSubmissionPage);
+        if (!ownsSubmissionPage()) return undefined;
+        if (!fresh) throw cause;
+        assertAccess();
+        replacement = fresh;
+        mayReadback = true;
+        receipt = await sendAgentConversationMessage(fresh, request);
+      }
+      if (receipt.status === 'rejected' && receipt.nativeMutation === false) mayReadback = false;
+      return receipt;
+    } catch (cause) {
+      if (cause instanceof UnauthorizedError || staleRun(cause)) mayReadback = false;
+      throw cause;
+    } finally {
+      const live = accessRef.current;
+      if (mayReadback) {
+        if (replacement) {
+          // Project access may briefly be unavailable while binding the verified replacement.
+          if (submissionPageRef.current !== null && live.displayOwner === displayOwner && live.access?.allowed !== false) {
+            void captureSendReadback?.(replacement)?.();
+          }
+        } else if (ownsSubmissionPage() && live.owner === accessOwner) {
+          void readback?.();
+        }
+      }
+    }
+  }, [accessOwner, assertAccess, captureSendReadback, displayOwner, recoverRun, submissionPage]);
+
   const send = useCallback(async (
     text: string,
     options: { queueHint?: boolean; forceNewRequest?: boolean } = {},
@@ -844,19 +896,8 @@ export function useAgentConversation(
         text: attempt.text,
         delivery: attempt.delivery,
       };
-      let receipt;
-      try {
-        assertAccess();
-        receipt = await sendAgentConversationMessage(run, request);
-      } catch (cause) {
-        if (!staleRun(cause)) throw cause;
-        const fresh = await recoverRun(run);
-        if (submissionPageRef.current !== submissionPage) return;
-        if (!fresh) throw cause;
-        assertAccess();
-        receipt = await sendAgentConversationMessage(fresh, request);
-      }
-      if (submissionPageRef.current !== submissionPage) return;
+      const receipt = await submitPrompt(run, request);
+      if (!receipt || submissionPageRef.current !== submissionPage) return;
       if (receipt.status === 'rejected') {
         if (receipt.nativeMutation === false) {
           if (sendAttemptsRef.current.get(operationKey) === attempt) {
@@ -918,7 +959,7 @@ export function useAgentConversation(
         if (activeOperationKeyRef.current === operationKey) setSending(false);
       }
     }
-  }, [activeDescriptor, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess]);
+  }, [activeDescriptor, submitPrompt, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess]);
 
   const beginQueueSteer = useCallback((item: ConversationQueueItem): {
     submissionId: string;
@@ -1190,19 +1231,8 @@ export function useAgentConversation(
         text: attempt.text,
         delivery: 'prompt' as const,
       };
-      let receipt;
-      try {
-        assertAccess();
-        receipt = await sendAgentConversationMessage(run, request);
-      } catch (cause) {
-        if (!staleRun(cause)) throw cause;
-        const fresh = await recoverRun(run);
-        if (submissionPageRef.current !== submissionPage) return false;
-        if (!fresh) throw cause;
-        assertAccess();
-        receipt = await sendAgentConversationMessage(fresh, request);
-      }
-      if (submissionPageRef.current !== submissionPage) return false;
+      const receipt = await submitPrompt(run, request);
+      if (!receipt || submissionPageRef.current !== submissionPage) return false;
       if (receipt.status === 'accepted') rememberSubmissionReceipts([{ id: clientRequestId,
         ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) }]);
       if (receipt.submission) observeSubmissionSnapshot([receipt.submission]);
@@ -1267,7 +1297,7 @@ export function useAgentConversation(
     }
     return receipt.status === 'unknown' || receipt.status === 'rejected'
       || receipt.submission?.state === 'unknown';
-  }, [observeSubmissionSnapshot, outgoing, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess]);
+  }, [observeSubmissionSnapshot, outgoing, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess, submitPrompt]);
 
   const resendOutgoing = useCallback(async (clientRequestId: string): Promise<void> => {
     assertAccess();

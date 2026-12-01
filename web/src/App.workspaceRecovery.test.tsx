@@ -566,8 +566,10 @@ describe('App established conversation during server restart', () => {
 
   it('discards a temporary unknown on actual window navigation and return while retaining formal history', async () => {
     const view = await openConversation();
+    controlsApi.readConversationControls.mockClear();
     conversationApi.sendAgentConversationMessage.mockResolvedValue({ status: 'unknown' });
     await act(async () => { await conversation.controller!.send('temporary unknown').catch(() => {}); });
+    expect(controlsApi.readConversationControls).toHaveBeenCalledTimes(1);
     expect(screen.getByText('temporary unknown')).toBeTruthy();
     const first = { id: '@71', name: 'main', active: true, panes: 1, activePaneId: pane.id };
     const second = { id: '@72', name: 'other', active: false, panes: 1, activePaneId: '%74' };
@@ -589,21 +591,94 @@ describe('App established conversation during server restart', () => {
       queue: { items: [], settled: [{ id: 'historical', nativeId: 'historical-item' }],
         canSteer: false, canEdit: true, canRemove: true },
     });
-    await openConversation();
-    conversationApi.sendAgentConversationMessage.mockResolvedValue({ status: 'accepted' });
-    await act(async () => { await conversation.controller!.send('temporary accepted'); });
+    const view = await openConversation();
+    const input = requiredElement<HTMLTextAreaElement>(view.container, '.chat-composer textarea.cc-text');
+    controlsApi.readConversationControls.mockClear();
+    fireEvent.change(input, { target: { value: 'temporary' } });
+    fireEvent.change(input, { target: { value: 'temporary accepted' } });
+    await flush();
+    expect(controlsApi.readConversationControls).not.toHaveBeenCalled();
+
+    const send = deferred<{ status: 'accepted' }>();
+    conversationApi.sendAgentConversationMessage.mockReturnValue(send.promise);
+    await act(async () => { fireEvent.click(requiredElement(view.container, '.chat-composer .cc-send')); });
+    expect(conversationApi.sendAgentConversationMessage).toHaveBeenCalledTimes(1);
+    expect(controlsApi.readConversationControls).not.toHaveBeenCalled();
+    await act(async () => { send.resolve({ status: 'accepted' }); });
+    expect(controlsApi.readConversationControls).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector('.chat-composer textarea.cc-text')).toBe(input);
     expect(screen.getByText('temporary accepted')).toBeTruthy();
     await flush(10_000);
     expect(screen.getByText('temporary accepted')).toBeTruthy();
-    expect(controlsApi.readConversationControls.mock.calls.length).toBeLessThan(30);
+    expect(controlsApi.readConversationControls).toHaveBeenCalledTimes(4);
     await flush(110_000);
     expect(screen.queryByText('temporary accepted')).toBeNull();
     expect(screen.getByText('Saved answer session-1')).toBeTruthy();
     expect(conversation.controller?.submissionReceipts).toEqual(expect.arrayContaining([
       { id: 'historical', nativeId: 'historical-item' },
     ]));
-    // Normal 750ms polling across two minutes stays bounded despite settled-state rerenders.
-    expect(controlsApi.readConversationControls.mock.calls.length).toBeLessThan(180);
+    expect(controlsApi.readConversationControls).toHaveBeenCalledTimes(26);
+  });
+
+  it.each(['queued', 'stale', 'discovery'])('ignores a late %s send response after navigating away and back', async (outcome) => {
+    await openConversation();
+    const send = deferred<{ status: 'queued' }>();
+    const discovery = deferred<{ descriptors: typeof descriptors; runs: typeof run[]; health: [] }>();
+    conversationApi.sendAgentConversationMessage.mockReturnValue(send.promise);
+    let pending!: Promise<void>;
+    act(() => { pending = conversation.controller!.send('old pending send'); });
+    expect(conversationApi.sendAgentConversationMessage).toHaveBeenCalledTimes(1);
+    if (outcome === 'discovery') {
+      api.getAgentDiscovery.mockClear().mockReturnValueOnce(discovery.promise);
+      await act(async () => { send.reject(new ApiError('stale agent run', 409, 'stale agent run')); });
+      expect(api.getAgentDiscovery).toHaveBeenCalledTimes(1);
+    }
+
+    const first = { id: '@71', name: 'main', active: true, panes: 1, activePaneId: pane.id };
+    const second = { id: '@72', name: 'other', active: false, panes: 1, activePaneId: '%74' };
+    api.getWindows.mockResolvedValue([first, second]);
+    api.getPanes.mockResolvedValue([{ ...pane, id: '%74', agent: null, command: 'zsh' }]);
+    await act(async () => { await windowBarProps().onSelectWindow(second); });
+    api.getPanes.mockResolvedValue([pane]);
+    await act(async () => { await windowBarProps().onSelectWindow(first); });
+    await flush();
+    expect(screen.getByText('Saved answer session-1')).toBeTruthy();
+
+    controlsApi.readConversationControls.mockClear();
+    api.getAgentDiscovery.mockClear();
+    await act(async () => {
+      if (outcome === 'stale') send.reject(new ApiError('stale agent run', 409, 'stale agent run'));
+      else if (outcome === 'discovery') discovery.resolve({
+        descriptors, runs: [{ ...run, runId: 'obsolete-discovery' }], health: [],
+      });
+      else send.resolve({ status: 'queued' });
+      await pending;
+    });
+    expect(api.getAgentDiscovery).not.toHaveBeenCalled();
+    expect(controlsApi.readConversationControls).not.toHaveBeenCalled();
+    expect(controlsInput.run).toEqual(run);
+    expect(conversationApi.sendAgentConversationMessage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('old pending send')).toBeNull();
+  });
+
+  it('reads controls after an actual send retried on the verified replacement attachment', async () => {
+    await openConversation();
+    const replacement = { ...run, runId: 'after-restart' };
+    const send = deferred<{ status: 'queued' }>();
+    api.getAgentDiscovery.mockResolvedValue({ descriptors, runs: [replacement], health: [] });
+    conversationApi.sendAgentConversationMessage
+      .mockRejectedValueOnce(new ApiError('stale agent run', 409, 'stale agent run'))
+      .mockReturnValueOnce(send.promise);
+    let pending!: Promise<void>;
+    await act(async () => { pending = conversation.controller!.send('same-session retry'); });
+    await flush();
+    expect(conversationApi.sendAgentConversationMessage).toHaveBeenNthCalledWith(2, replacement, expect.any(Object));
+    expect(controlsApi.readConversationControls).toHaveBeenCalledWith(replacement, expect.any(AbortSignal));
+
+    controlsApi.readConversationControls.mockClear();
+    await act(async () => { send.resolve({ status: 'queued' }); await pending; });
+    expect(controlsApi.readConversationControls).toHaveBeenCalledTimes(1);
+    expect(controlsApi.readConversationControls).toHaveBeenCalledWith(replacement, expect.any(AbortSignal));
   });
 
   it.each(['request failure', 'empty discovery', 'missing descriptor', 'canonical null', 'null before discovery', 'sessionless run'])(

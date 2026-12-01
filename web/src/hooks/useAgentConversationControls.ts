@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   conversationPermissionAction,
   conversationGoalAction,
@@ -8,6 +8,7 @@ import {
 } from '../agentConversationControlsApi.js';
 import type {
   ConversationCommand,
+  ConversationActivity,
   ConversationPermissionSnapshot,
   ConversationControlsSnapshot,
   ConversationGoal,
@@ -47,176 +48,231 @@ const errorMessage = (error: unknown): string => (
   error instanceof Error && error.message ? error.message : 'Conversation controls unavailable'
 );
 
-const controlsIdentity = (run: AgentRunRef | null): string | null => (
-  run?.sessionId ? `${run.agentId}\0${run.sessionId}` : null
-);
+const POLL_INTERVAL = 5_000;
+const ACTIVE_POLL_DELAYS = [2_000, 3_000];
+const FOREGROUND_WAKE_WINDOW = 100;
+
+const emptyState = { status: 'idle', error: null, snapshot: null, busy: false } as const;
+
+type ControlsState = Pick<AgentConversationControlsController, keyof typeof emptyState>;
+
+interface ControlsOwner {
+  binding: AgentRunRef;
+  refresh(burst: boolean): Promise<void>;
+  mutate<T>(work: (run: AgentRunRef) => Promise<T>): Promise<T>;
+}
+
+function hasQueueChange(
+  previous: ConversationControlsSnapshot | null, next: ConversationControlsSnapshot,
+): boolean {
+  const items = next.queue?.items;
+  const priorItems = previous?.queue?.items ?? [];
+  return items?.some((item, index) => {
+    const prior = priorItems[index];
+    return item.id !== prior?.id || item.state !== prior.state
+      || item.autoDispatchBlockedReason !== prior.autoDispatchBlockedReason;
+  }) === true || (items !== undefined && items.length !== priorItems.length);
+}
+
+function mergeSnapshot(
+  previous: ConversationControlsSnapshot | null, next: ConversationControlsSnapshot,
+): ConversationControlsSnapshot {
+  if (!previous || !next.slotErrors) return next;
+  const merged = { ...next };
+  for (const slot of ['queue', 'goal', 'plan', 'context', 'permission', 'commands'] as const) {
+    if (!next.slotErrors[slot]) continue;
+    const keys = slot === 'goal' ? [slot, 'goalActions'] as const
+      : slot === 'permission' ? [slot, 'permissionCanUpdate'] as const : [slot];
+    for (const key of keys) {
+      if (key in previous) Object.assign(merged, { [key]: previous[key] });
+      else delete merged[key];
+    }
+  }
+  return merged;
+}
 
 export function useAgentConversationControls(
   run: AgentRunRef | null,
   enabled: boolean,
   onAuthFail?: () => void,
 ): AgentConversationControlsController {
-  const [status, setStatus] = useState<AgentConversationControlsController['status']>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<ConversationControlsSnapshot | null>(null);
-  const [busy, setBusy] = useState(false);
-  const runRef = useRef(run);
+  // Make each visit a distinct owner even when reopening the exact same run.
+  const binding = useMemo(() => enabled && run?.sessionId ? { ...run } : null,
+    [enabled, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
+  const bindingRef = useRef(binding);
+  const ownerRef = useRef<ControlsOwner | null>(null);
+  const [state, setState] = useState<ControlsState & { binding: AgentRunRef | null }>({
+    ...emptyState, binding: null,
+  });
   const authRef = useRef(onAuthFail);
-  const generation = useRef(0);
-  const snapshotRef = useRef<ConversationControlsSnapshot | null>(null);
-  const snapshotIdentityRef = useRef<string | null>(null);
-  const failures = useRef(0);
-  const operation = useRef<symbol | null>(null);
-  runRef.current = run;
+  bindingRef.current = binding;
   authRef.current = onAuthFail;
-  snapshotRef.current = snapshot;
-
-  const load = useCallback(async (signal?: AbortSignal, force = false): Promise<void> => {
-    const active = runRef.current;
-    if (!active || (operation.current !== null && !force)) return;
-    const requestGeneration = generation.current;
-    if (!snapshotRef.current) setStatus('loading');
-    try {
-      const next = await readConversationControls(active, signal);
-      if (signal?.aborted || generation.current !== requestGeneration || runRef.current?.runId !== active.runId
-        || (operation.current !== null && !force)) return;
-      failures.current = 0;
-      const previous = snapshotRef.current;
-      const merged: ConversationControlsSnapshot = { ...next };
-      if (previous && next.slotErrors) {
-        if (next.slotErrors.queue) {
-          if ('queue' in previous) merged.queue = previous.queue!;
-          else delete merged.queue;
-        }
-        if (next.slotErrors.goal) {
-          if ('goal' in previous) merged.goal = previous.goal!;
-          else delete merged.goal;
-          if ('goalActions' in previous) merged.goalActions = previous.goalActions!;
-          else delete merged.goalActions;
-        }
-        if (next.slotErrors.plan) {
-          if ('plan' in previous) merged.plan = previous.plan!;
-          else delete merged.plan;
-        }
-        if (next.slotErrors.context) {
-          if ('context' in previous) merged.context = previous.context!;
-          else delete merged.context;
-        }
-        if (next.slotErrors.permission) {
-          if ('permission' in previous) merged.permission = previous.permission!;
-          else delete merged.permission;
-          if ('permissionCanUpdate' in previous) {
-            merged.permissionCanUpdate = previous.permissionCanUpdate!;
-          } else delete merged.permissionCanUpdate;
-        }
-        if (next.slotErrors.commands) {
-          if ('commands' in previous) merged.commands = previous.commands!;
-          else delete merged.commands;
-        }
-      }
-      snapshotRef.current = merged;
-      snapshotIdentityRef.current = controlsIdentity(active);
-      setSnapshot(merged);
-      const slotMessages = Object.values(next.slotErrors ?? {});
-      setStatus(slotMessages.length ? 'degraded' : 'ready');
-      setError(slotMessages.length ? 'Conversation controls are partially unavailable' : null);
-    } catch (cause) {
-      if (signal?.aborted || generation.current !== requestGeneration
-        || runRef.current?.runId !== active.runId) return;
-      if (cause instanceof UnauthorizedError) authRef.current?.();
-      failures.current += 1;
-      setError(errorMessage(cause));
-      setStatus(snapshotRef.current && failures.current < 3 ? 'degraded' : 'error');
-    }
-  }, []);
 
   useEffect(() => {
-    generation.current += 1;
-    failures.current = 0;
-    operation.current = null;
-    snapshotRef.current = null;
-    snapshotIdentityRef.current = null;
-    setSnapshot(null);
-    setError(null);
-    setBusy(false);
-    if (!enabled || !run) {
-      setStatus('idle');
-      return undefined;
-    }
+    setState({ ...emptyState, binding });
+    if (!binding) return undefined;
     let active = true;
     let controller: AbortController | null = null;
     let timer: number | undefined;
-    const poll = async (requestController: AbortController): Promise<void> => {
-      if (!active || requestController.signal.aborted || document.hidden) return;
-      await load(requestController.signal);
-      if (active && controller === requestController && !requestController.signal.aborted && !document.hidden) {
-        timer = window.setTimeout(() => { void poll(requestController); }, 750);
-      }
-    };
+    let previous: ConversationControlsSnapshot | null = null;
+    let lastKnownActivity: Exclude<ConversationActivity, 'unknown'> = 'idle';
+    let failures = 0;
+    let nextActiveDelay = ACTIVE_POLL_DELAYS.length;
+    let operation: 'writing' | 'reading' | null = null;
+    let refreshAfterOperation: 'wake' | 'activity' | null = null;
+    let lastWakeAt = -Infinity;
+    const isCurrent = () => active && bindingRef.current === binding;
+    const isVisible = () => isCurrent() && !document.hidden;
+
     const suspend = (): void => {
-      if (timer !== undefined) window.clearTimeout(timer);
+      window.clearTimeout(timer);
       timer = undefined;
       controller?.abort();
       controller = null;
     };
-    const wake = (): void => {
-      if (!active || document.hidden) return;
-      suspend();
-      const next = new AbortController();
-      controller = next;
-      void poll(next);
+
+    const schedule = (): void => {
+      if (!isVisible() || operation || controller || timer !== undefined) return;
+      const delay = ACTIVE_POLL_DELAYS[nextActiveDelay] ?? POLL_INTERVAL;
+      if (nextActiveDelay < ACTIVE_POLL_DELAYS.length) nextActiveDelay += 1;
+      timer = window.setTimeout(() => { timer = undefined; void read(); }, delay);
     };
-    const onVisibility = (): void => { if (document.hidden) suspend(); else wake(); };
+
+    const read = async (): Promise<void> => {
+      if (!isVisible()) return;
+      const request = new AbortController();
+      controller = request;
+      if (!previous) setState((current) => ({ ...current, status: 'loading' }));
+      const canApply = () => isVisible() && controller === request;
+      try {
+        const next = await readConversationControls(binding, request.signal);
+        if (!canApply()) return;
+        const snapshot = mergeSnapshot(previous, next);
+        const activity = snapshot.activity ?? snapshot.context?.activity;
+        const knownActivity = activity && activity !== 'unknown' ? activity : lastKnownActivity;
+        if (knownActivity !== lastKnownActivity || hasQueueChange(previous, snapshot)) nextActiveDelay = 0;
+        lastKnownActivity = knownActivity;
+        previous = snapshot;
+        failures = 0;
+        const degraded = Object.keys(next.slotErrors ?? {}).length > 0;
+        setState((current) => ({
+          ...current, snapshot, status: degraded ? 'degraded' : 'ready',
+          error: degraded ? 'Conversation controls are partially unavailable' : null,
+        }));
+      } catch (cause) {
+        if (!canApply()) return;
+        if (cause instanceof UnauthorizedError) authRef.current?.();
+        failures += 1;
+        nextActiveDelay = ACTIVE_POLL_DELAYS.length;
+        setState((current) => ({
+          ...current, error: errorMessage(cause),
+          status: previous && failures < 3 ? 'degraded' : 'error',
+        }));
+      } finally {
+        if (controller === request) {
+          controller = null;
+          schedule();
+        }
+      }
+    };
+
+    const refresh = async (burst: boolean, reconnected = false): Promise<void> => {
+      if (!isCurrent()) return;
+      if (burst) nextActiveDelay = 0;
+      if (document.hidden) return;
+      if (operation) {
+        // Let the mutation finish its post-write read. A later send needs its own read afterward.
+        if (burst) refreshAfterOperation = 'activity';
+        else if (operation === 'writing' || reconnected || !controller) refreshAfterOperation ??= 'wake';
+        return;
+      }
+      suspend();
+      await read();
+    };
+
+    const mutate = async <T,>(work: (run: AgentRunRef) => Promise<T>): Promise<T> => {
+      if (!isCurrent() || operation !== null) throw new Error('Conversation controls unavailable');
+      // A pre-write read can never apply after a mutation or postpone its readback.
+      suspend();
+      operation = 'writing';
+      setState((current) => ({ ...current, busy: true, error: null }));
+      try {
+        const result = await work(binding);
+        if (isCurrent()) {
+          operation = 'reading';
+          refreshAfterOperation = null;
+          nextActiveDelay = 0;
+          await read();
+        }
+        return result;
+      } catch (cause) {
+        if (isCurrent()) {
+          if (cause instanceof UnauthorizedError) authRef.current?.();
+          setState((current) => ({ ...current, error: errorMessage(cause) }));
+        }
+        throw cause;
+      } finally {
+        if (isCurrent()) {
+          const needsReadback = refreshAfterOperation;
+          operation = null;
+          refreshAfterOperation = null;
+          setState((current) => ({ ...current, busy: false }));
+          if (needsReadback) void refresh(needsReadback === 'activity');
+          else schedule();
+        }
+      }
+    };
+
+    const wake = (online = false): void => {
+      if (!isVisible()) return;
+      const now = Date.now();
+      if (!online && now - lastWakeAt < FOREGROUND_WAKE_WINDOW) return;
+      lastWakeAt = now;
+      void refresh(false, online);
+    };
+    const onVisibility = (): void => {
+      if (document.hidden) {
+        lastWakeAt = -Infinity;
+        suspend();
+      } else wake();
+    };
+    const onForeground = (): void => wake();
+    const onOnline = (): void => wake(true);
+    ownerRef.current = { binding, refresh, mutate };
     document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pageshow', wake);
-    window.addEventListener('focus', wake);
-    window.addEventListener('online', wake);
+    window.addEventListener('pageshow', onForeground);
+    window.addEventListener('focus', onForeground);
+    window.addEventListener('online', onOnline);
     wake();
     return () => {
       active = false;
       suspend();
+      ownerRef.current = null;
       document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pageshow', wake);
-      window.removeEventListener('focus', wake);
-      window.removeEventListener('online', wake);
-      generation.current += 1;
+      window.removeEventListener('pageshow', onForeground);
+      window.removeEventListener('focus', onForeground);
+      window.removeEventListener('online', onOnline);
     };
-  }, [enabled, load, run?.runId]);
+  }, [binding]);
 
-  const mutate = useCallback(async <T,>(work: (active: AgentRunRef) => Promise<T>): Promise<T> => {
-    const active = runRef.current;
-    if (!active || operation.current !== null) throw new Error('Conversation controls unavailable');
-    // Reads started before this write cannot overwrite its authoritative fresh readback.
-    const requestGeneration = ++generation.current;
-    const operationToken = Symbol('conversation-control-operation');
-    operation.current = operationToken;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await work(active);
-      if (generation.current === requestGeneration && runRef.current?.runId === active.runId) {
-        await load(undefined, true);
-      }
-      return result;
-    } catch (cause) {
-      if (cause instanceof UnauthorizedError) authRef.current?.();
-      if (generation.current === requestGeneration && runRef.current?.runId === active.runId) {
-        setError(errorMessage(cause));
-      }
-      throw cause;
-    } finally {
-      if (operation.current === operationToken) operation.current = null;
-      if (generation.current === requestGeneration && runRef.current?.runId === active.runId) setBusy(false);
-    }
-  }, [load]);
+  const refresh = useCallback(async (): Promise<void> => {
+    const owner = ownerRef.current;
+    if (owner?.binding === binding) await owner.refresh(true);
+  }, [binding]);
 
-  const stateMatchesIdentity = snapshotIdentityRef.current === controlsIdentity(run);
+  const mutate = async <T,>(work: (run: AgentRunRef) => Promise<T>): Promise<T> => {
+    const owner = ownerRef.current;
+    if (!owner || owner.binding !== binding) throw new Error('Conversation controls unavailable');
+    return owner.mutate(work);
+  };
+  const current = state.binding === binding ? state
+    : { ...emptyState, status: binding ? 'loading' as const : 'idle' as const };
   return {
-    status: stateMatchesIdentity ? status : enabled && run ? 'loading' : 'idle',
-    error: stateMatchesIdentity ? error : null,
-    snapshot: stateMatchesIdentity ? snapshot : null,
-    busy: stateMatchesIdentity && busy,
-    refresh: () => load(),
+    status: current.status,
+    error: current.error,
+    snapshot: current.snapshot,
+    busy: current.busy,
+    refresh,
     queueAction: (action, itemId, options = {}) => mutate((active) => conversationQueueAction(active, {
       action, itemId, ...options,
     })),

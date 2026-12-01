@@ -289,7 +289,7 @@ describe('useAgentConversation', () => {
 
     await act(async () => { await result.current.send('继续'); });
 
-    expect(refreshRun).toHaveBeenCalledWith(stale);
+    expect(refreshRun).toHaveBeenCalledWith(stale, expect.any(Function));
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0]?.[0]).toEqual(stale);
     expect(send.mock.calls[1]?.[0]).toEqual(fresh);

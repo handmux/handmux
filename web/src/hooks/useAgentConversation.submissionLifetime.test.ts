@@ -4,6 +4,7 @@ import { discoverAgentConversation, readAgentConversationPage, sendAgentConversa
   streamAgentConversation, queryAgentConversationSubmission } from '../agentConversationApi.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import type { ConversationItem } from '../agentConversationTypes.js';
+import { ApiError } from '../apiErrors.js';
 import { useAgentConversation } from './useAgentConversation.js';
 
 vi.mock('../agentConversationApi.js', () => ({
@@ -178,6 +179,34 @@ describe('page-local outgoing lifetime', () => {
     await act(async () => { await result.current.send('new'); });
     await act(async () => { resolveSend({ status: 'unknown' }); await oldSend; });
     expect(result.current.localSubmissions).toEqual([expect.objectContaining({ text: 'new', status: 'accepted' })]);
+  });
+
+  it.each([true, false])('reads a verified replacement only if its project display stays current: %s', async (sameDisplay) => {
+    const replacement = { ...run, runId: 'run-2' };
+    let finishSend!: (receipt: Awaited<ReturnType<typeof sendAgentConversationMessage>>) => void;
+    vi.mocked(sendAgentConversationMessage)
+      .mockRejectedValueOnce(new ApiError('stale agent run', 409, 'stale agent run'))
+      .mockImplementationOnce(() => new Promise((resolve) => { finishSend = resolve; }));
+    let controlsRun: AgentRunRef | null = run;
+    const readback = vi.fn(async () => {});
+    const refreshRun = async () => replacement;
+    const capture = (target: AgentRunRef) => target.runId === controlsRun?.runId ? readback : null;
+    const initialProps: { current: AgentRunRef | null; displayKey: string } = { current: run, displayKey: 'project-role' };
+    const { result, rerender } = renderHook(({ current, displayKey }) => useAgentConversation(
+      current, undefined, refreshRun, identity, true, { key: current?.runId ?? 'unbound', displayKey, allowed: !!current }, capture,
+    ), { initialProps });
+    await act(async () => {});
+    let pending!: Promise<void>;
+    await act(async () => { pending = result.current.send('retry'); });
+    expect(sendAgentConversationMessage).toHaveBeenNthCalledWith(2, replacement, expect.any(Object));
+    controlsRun = null;
+    rerender({ current: null, displayKey: 'project-role' });
+    await act(async () => {});
+    controlsRun = replacement;
+    rerender({ current: replacement, displayKey: sameDisplay ? 'project-role' : 'other-project-role' });
+    await act(async () => { finishSend({ status: 'queued' }); await pending; });
+    expect(readback).toHaveBeenCalledTimes(sameDisplay ? 1 : 0);
+    expect(result.current.localSubmissions).toEqual([]);
   });
 
   it.each(['pane', 'session', 'leave'] as const)('discards temporary rows on %s switch and return', async (change) => {

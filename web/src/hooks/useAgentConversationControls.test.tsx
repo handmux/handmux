@@ -4,6 +4,7 @@ import {
   conversationQueueAction,
   readConversationControls,
 } from '../agentConversationControlsApi.js';
+import type { ConversationControlsSnapshot } from '../agentConversationControlsApi.js';
 import { useAgentConversationControls } from './useAgentConversationControls.js';
 
 vi.mock('../agentConversationControlsApi.js', () => ({
@@ -17,10 +18,209 @@ vi.mock('../agentConversationControlsApi.js', () => ({
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+  Reflect.deleteProperty(document, 'hidden');
 });
 
+const run = { agentId: 'future-agent', paneId: '%1', runId: 'run-1', sessionId: 's1' };
+const queue = (...ids: string[]): NonNullable<ConversationControlsSnapshot['queue']> => ({
+  items: ids.map((id) => ({ id, text: id, createdAt: 1, state: 'queued' })),
+  canSteer: false, canEdit: true, canRemove: true,
+});
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const flush = () => advance(0);
+const visibility = (hidden: boolean) => {
+  Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+  document.dispatchEvent(new Event('visibilitychange'));
+};
+
 describe('useAgentConversationControls', () => {
+  it('waits five seconds after each settled idle read', async () => {
+    vi.useFakeTimers();
+    let finishRead!: (snapshot: ConversationControlsSnapshot) => void;
+    vi.mocked(readConversationControls)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+      .mockResolvedValue({ activity: 'idle', queue: queue() });
+    renderHook(() => useAgentConversationControls(run, true));
+    expect(readConversationControls).toHaveBeenCalledTimes(1);
+    await advance(10_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(1);
+    await act(async () => { finishRead({ activity: 'idle', queue: queue() }); });
+    await advance(4_999);
+    expect(readConversationControls).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await advance(5_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { activity: 'working' as const, items: queue() },
+    { activity: 'idle' as const, items: queue('next') },
+  ])('uses a bounded burst when first observing $activity with queue $items.items', async ({ activity, items }) => {
+    vi.useFakeTimers();
+    let usedTokens = 0;
+    vi.mocked(readConversationControls).mockImplementation(async () => {
+      usedTokens += 1;
+      const observed = usedTokens === 2 && activity === 'working' ? 'unknown' : activity;
+      return { activity: observed, queue: items, context: { activity: observed, usedTokens } };
+    });
+    renderHook(() => useAgentConversationControls(run, true));
+    await flush();
+    for (const [delay, calls] of [[2_000, 2], [3_000, 3], [5_000, 4], [5_000, 5]] as const) {
+      await advance(delay - 1);
+      expect(readConversationControls).toHaveBeenCalledTimes(calls - 1);
+      await advance(1);
+      expect(readConversationControls).toHaveBeenCalledTimes(calls);
+    }
+  });
+
+  it('returns to a short cadence when pending queue work changes', async () => {
+    vi.useFakeTimers();
+    vi.mocked(readConversationControls)
+      .mockResolvedValueOnce({ activity: 'idle', queue: queue() })
+      .mockResolvedValueOnce({ activity: 'idle', queue: queue('next') })
+      .mockResolvedValue({ activity: 'idle', queue: queue('following') });
+    renderHook(() => useAgentConversationControls(run, true));
+    await flush();
+    await advance(5_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await advance(2_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+    await advance(2_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(4);
+    await advance(3_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(5);
+  });
+
+  it('aborts a suspended read, wakes on foreground and online, and stops when disabled or unmounted', async () => {
+    vi.useFakeTimers();
+    let finishRead!: (snapshot: ConversationControlsSnapshot) => void;
+    vi.mocked(readConversationControls)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+      .mockResolvedValue({ queue: queue('current') });
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }) => useAgentConversationControls(run, enabled), { initialProps: { enabled: true } },
+    );
+    act(() => visibility(true));
+    expect(vi.mocked(readConversationControls).mock.calls[0]?.[1]?.aborted).toBe(true);
+    window.dispatchEvent(new Event('online'));
+    await advance(30_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      visibility(false);
+      window.dispatchEvent(new Event('focus'));
+    });
+    await advance(40);
+    await act(async () => { window.dispatchEvent(new Event('pageshow')); });
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await act(async () => { finishRead({ queue: queue('stale') }); });
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('current');
+
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+    await act(async () => { visibility(true); visibility(false); });
+    expect(readConversationControls).toHaveBeenCalledTimes(4);
+    rerender({ enabled: false });
+    await advance(30_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(4);
+    rerender({ enabled: true });
+    await flush();
+    expect(readConversationControls).toHaveBeenCalledTimes(5);
+    unmount();
+    await advance(30_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(5);
+  });
+
+  it('aborts pre-mutation polling and never applies its late snapshot', async () => {
+    vi.useFakeTimers();
+    let finishRead!: (snapshot: ConversationControlsSnapshot) => void;
+    vi.mocked(readConversationControls)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+      .mockResolvedValue({ activity: 'idle', queue: queue() });
+    vi.mocked(conversationQueueAction).mockResolvedValue(null);
+    const { result } = renderHook(() => useAgentConversationControls(run, true));
+    await act(async () => { await result.current.queueAction('remove', 'older'); });
+    expect(vi.mocked(readConversationControls).mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await act(async () => { finishRead({ queue: queue('stale') }); });
+    expect(result.current.snapshot?.queue?.items).toEqual([]);
+    await advance(1_999);
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+  });
+
+  it('defers a hidden mutation readback until foreground and keeps its short follow-up', async () => {
+    vi.useFakeTimers();
+    let finishMutation!: () => void;
+    vi.mocked(conversationQueueAction).mockImplementation(() => new Promise((resolve) => {
+      finishMutation = () => resolve(null);
+    }));
+    vi.mocked(readConversationControls).mockResolvedValue({ activity: 'idle', queue: queue() });
+    const { result } = renderHook(() => useAgentConversationControls(run, true));
+    await flush();
+    let pending!: Promise<unknown>;
+    act(() => { pending = result.current.queueAction('remove', 'older'); });
+    act(() => visibility(true));
+    await act(async () => { finishMutation(); await pending; });
+    await advance(10_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(1);
+    await act(async () => { visibility(false); });
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await advance(2_000);
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['send', 'online'])('keeps a mutation busy during readback and follows it with a later %s read', async (trigger) => {
+    vi.useFakeTimers();
+    let finishReadback!: (snapshot: ConversationControlsSnapshot) => void;
+    vi.mocked(readConversationControls)
+      .mockResolvedValueOnce({ queue: queue('older') })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishReadback = resolve; }))
+      .mockResolvedValue({ queue: queue('latest') });
+    vi.mocked(conversationQueueAction).mockResolvedValue(null);
+    const { result } = renderHook(() => useAgentConversationControls(run, true));
+    await flush();
+    let pending!: Promise<unknown>;
+    await act(async () => { pending = result.current.queueAction('remove', 'older'); });
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    expect(result.current.busy).toBe(true);
+    await advance(101);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => {
+      if (trigger === 'send') await result.current.refresh();
+      else window.dispatchEvent(new Event('online'));
+    });
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(readConversationControls).mock.calls[1]?.[1]?.aborted).toBe(false);
+    expect(result.current.busy).toBe(true);
+    await act(async () => { finishReadback({ queue: queue() }); await pending; });
+    expect(result.current.busy).toBe(false);
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('latest');
+  });
+
+  it('uses the normal interval after a failed read and retains the last good snapshot', async () => {
+    vi.useFakeTimers();
+    const initial = { activity: 'working' as const, queue: queue('next') };
+    vi.mocked(readConversationControls)
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValue(new Error('offline'));
+    const { result } = renderHook(() => useAgentConversationControls(run, true));
+    await flush();
+    await advance(2_000);
+    expect(result.current.status).toBe('degraded');
+    expect(result.current.snapshot).toEqual(initial);
+    await advance(4_999);
+    expect(readConversationControls).toHaveBeenCalledTimes(2);
+    await advance(5_001);
+    expect(readConversationControls).toHaveBeenCalledTimes(4);
+    expect(result.current.status).toBe('error');
+    expect(result.current.snapshot).toEqual(initial);
+  });
+
   it('refreshes the snapshot immediately after a mutation completes', async () => {
     vi.useFakeTimers();
     vi.mocked(readConversationControls)
@@ -44,36 +244,38 @@ describe('useAgentConversationControls', () => {
     expect(result.current.snapshot?.queue?.items[0]?.id).toBe('q2');
   });
 
-  it('does not refresh the previous run when its mutation settles after a run switch', async () => {
+  it('does not refresh a new attachment or a revisited attachment when an older mutation settles', async () => {
     vi.useFakeTimers();
     let finishMutation!: () => void;
     vi.mocked(conversationQueueAction).mockImplementation(() => new Promise((resolve) => {
       finishMutation = () => resolve(null);
     }));
     vi.mocked(readConversationControls).mockImplementation(async (active) => ({
-      queue: { items: [{ id: active.runId, text: active.runId, createdAt: 1 }],
-        canSteer: true, canEdit: false, canRemove: true },
+      queue: queue(active.paneId),
     }));
-    const first = { agentId: 'future-agent', paneId: '%1', runId: 'run-1', sessionId: 's1' };
-    const second = { ...first, paneId: '%2', runId: 'run-2', sessionId: 's2' };
+    const first = run;
+    const second = { ...first, paneId: '%2' };
     const { result, rerender } = renderHook(
       ({ run }) => useAgentConversationControls(run, true),
       { initialProps: { run: first } },
     );
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('run-1');
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('%1');
 
     let pending!: Promise<unknown>;
-    act(() => { pending = result.current.queueAction('remove', 'run-1'); });
+    act(() => { pending = result.current.queueAction('remove', '%1'); });
     rerender({ run: second });
     expect(result.current.snapshot).toBeNull();
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('run-2');
+    await flush();
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('%2');
+    rerender({ run: first });
+    await flush();
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('%1');
 
     finishMutation();
     await act(async () => { await pending; });
-    expect(readConversationControls).toHaveBeenCalledTimes(2);
-    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('run-2');
+    expect(readConversationControls).toHaveBeenCalledTimes(3);
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('%1');
   });
 
   it('keeps the last good failed slot while healthy slots continue updating', async () => {
@@ -94,7 +296,7 @@ describe('useAgentConversationControls', () => {
     const { result } = renderHook(() => useAgentConversationControls(run, true));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(result.current.snapshot?.plan?.steps[0]?.step).toBe('first');
-    await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+    await advance(2_000);
     expect(result.current.status).toBe('degraded');
     expect(result.current.snapshot?.plan?.steps[0]?.step).toBe('first');
     expect(result.current.snapshot?.queue?.items[0]?.id).toBe('q2');

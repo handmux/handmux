@@ -23,6 +23,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 - 操作菜单和新建终端表单统一从底部滑出，与现有绑定、配置浮窗保持一致。
 - 本地重复构建和打包时复用 Mermaid 依赖产物，加快发布包构建。
 - 本地重复构建和打包时复用服务端 TypeScript 编译产物，保留类型检查。
+- 降低对话状态在空闲时的刷新频率，发送消息、操作待发队列或修改权限后立即更新。
 
 ### Fixed
 

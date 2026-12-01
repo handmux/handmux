@@ -3651,8 +3651,9 @@ export default function App() {
   // The current pane's cwd (from /panes), used as the default base when resolving a relative doc path.
   const currentPaneCwd = current?.panes?.find((p) => p.id === current.paneId)?.cwd || null;
 
-  const refreshAgentRun = useCallback(async (stale: AgentRunRef): Promise<AgentRunRef | null> => {
+  const refreshAgentRun = useCallback(async (stale: AgentRunRef, isCurrent?: () => boolean): Promise<AgentRunRef | null> => {
     const next = await getAgentDiscovery();
+    if (isCurrent?.() === false) return null;
     setAgentDiscovery(next);
     return next.runs.find((candidate) => (
       candidate.agentId === stale.agentId && candidate.paneId === stale.paneId
@@ -3863,6 +3864,13 @@ export default function App() {
       localStorage.setItem(`tw_lens_${current.paneId}`, 'terminal');
     }
   }, [chatAgent, current?.paneId, projectStartupAvailable, setLens]);
+  const controlsReadbackRef = useRef<{ run: AgentRunRef | null; refresh: () => Promise<void> } | null>(null);
+  const captureControlsReadback = useCallback((target: AgentRunRef) => {
+    const active = controlsReadbackRef.current;
+    if (!active?.run || active.run.agentId !== target.agentId || active.run.paneId !== target.paneId
+      || active.run.runId !== target.runId || active.run.sessionId !== target.sessionId) return null;
+    return active.refresh;
+  }, []);
   const genericConversation = useAgentConversation(
     chatLens && normalizedConversationRun ? normalizedConversationRun : null,
     onAuthFail,
@@ -3870,6 +3878,7 @@ export default function App() {
     chatLens ? normalizedConversationIdentity : null,
     !!displayWorkspace,
     projectAgent.selection ? {key: projectConversationAccessKey, displayKey: projectConversationDisplayKey, allowed: conversationAccessReady} : projectTerminal.selection?{key:JSON.stringify([projectTerminal.selection,navigationRevision,projectTerminal.snapshot?.runtime.operationId,terminalTarget,currentAgentRun?.runId,currentAgentRun?.sessionId]),displayKey:JSON.stringify([projectTerminal.selection,navigationRevision,projectTerminal.snapshot?.runtime.operationId]),allowed:conversationAccessReady}:undefined,
+    captureControlsReadback,
   );
   const agentInteraction = useAgentInteraction(
     chatLens && (!projectTerminal.selection||projectLiveReady) && normalizedConversationRun ? normalizedConversationRun : null,
@@ -3891,11 +3900,9 @@ export default function App() {
     conversationControlCapabilities.conversationPermission,
     conversationControlCapabilities.conversationCommands,
   ].some(Boolean) || conversationSendable;
-  const agentConversationControls = useAgentConversationControls(
-    chatLens && conversationControlsEnabled ? normalizedConversationRun : null,
-    chatLens && conversationControlsEnabled && !!normalizedConversationRun,
-    onAuthFail,
-  );
+  const controlsRun = chatLens && conversationControlsEnabled ? normalizedConversationRun : null;
+  const agentConversationControls = useAgentConversationControls(controlsRun, !!controlsRun, onAuthFail);
+  controlsReadbackRef.current = { run: controlsRun, refresh: agentConversationControls.refresh };
   const serverConversationActivity = agentConversationControls.snapshot?.activity
     ?? agentConversationControls.snapshot?.context?.activity
     ?? (genericConversation.status === 'loading' || genericConversation.status === 'reconnecting'
