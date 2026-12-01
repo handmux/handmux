@@ -2325,9 +2325,11 @@ describe('App explicit perspective feedback', () => {
     projectRoleApi.getProject.mockRejectedValue(new Error('restore unavailable'));
     const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
     expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');
-    expect(container.querySelector('.app > .workspace-load-error')?.textContent).toContain('restore unavailable');
+    expect(container.querySelector('.app > .workspace-load-error')).toBeNull();
+    const recovery = screen.getByText('暂时无法打开项目，请重试。').parentElement!;
+    expect(recovery.textContent).not.toContain('restore unavailable');
     await flush(2600);const count=animate.mock.calls.length;
-    fireEvent.click(requiredElement(container,'.app > .workspace-load-error button'));await flush();
+    fireEvent.click(within(recovery).getByRole('button',{name:'重试'}));await flush();
     expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).toHaveBeenCalledTimes(count);
   });
 
@@ -2463,7 +2465,8 @@ describe('App perspective restore request stages',()=>{
       expect(windowBarProps().currentWindowId).toBe(kind==='agent'?nextRole.id:nextResource.id);
     }else{
       expect(screen.queryByTestId('terminal-pane')).toBeNull();
-      expect(requiredElement(container,'.app > .workspace-load-error').textContent).toContain('fresh read unavailable');
+      expect(screen.getByText('暂时无法打开项目，请重试。')).toBeTruthy();
+      expect(container.querySelector('.app > .workspace-load-error')).toBeNull();
       expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!).projectId).toBe(project.id);
     }
     expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
@@ -2482,6 +2485,27 @@ describe('App perspective restore request stages',()=>{
     await act(async()=>{unrelated.resolve([]);});await flush();
   });
 
+  it('drops a remembered project restore retry when that project is unbound',async()=>{
+    const {container}=await ordinary();
+    const broken={id:'removed-restore',name:'Broken'},other={id:'other-restore',name:'Other'};
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([broken.id,other.id]));
+    localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:broken.id,roleId:null}));
+    projectRoleApi.getProject.mockImplementation(async id=>{
+      if(id===broken.id)throw new ApiError('/api/private -> 502',502,'private restore');
+      return other;
+    });
+    await switchTo(container,0);
+    const recovery=screen.getByText('暂时无法连接服务，请重试。').parentElement!;
+    const retry=within(recovery).getByRole('button',{name:'重试'});
+    await act(async()=>{
+      localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([other.id]));
+      roleEntry.drawer!.onUnbindProject!(broken.id);
+    });
+    expect(screen.queryByText('暂时无法连接服务，请重试。')).toBeNull();
+    fireEvent.click(retry);await flush();
+    expect(projectRoleApi.getProject).not.toHaveBeenCalledWith(other.id);
+  });
+
   it.each(['agent','terminal'] as const)('retries remembered project %s with new fresh authority after topology preparation fails',async kind=>{
     const {container}=await ordinary();
     const project={id:'retry-project',name:'Project'},role={id:'retry-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
@@ -2498,11 +2522,12 @@ describe('App perspective restore request stages',()=>{
     projectRoleApi.listProjectAgents.mockResolvedValue([role]);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
     api.getSessionTopology.mockRejectedValue(new Error('fresh topology unavailable'));
     await switchTo(container,0);
-    expect(requiredElement(container,'.app > .workspace-load-error').textContent).toContain('fresh topology unavailable');
+    const recovery = screen.getByText('暂时无法打开项目，请重试。').parentElement!;
+    expect(container.querySelector('.app > .workspace-load-error')).toBeNull();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
     const read=kind==='agent'?projectRoleApi.getProjectAgentRuntime:projectTerminalApi.getProjectTerminal;read.mockClear();
     api.getSessionTopology.mockResolvedValue([{session:owned,windows:[ownedWin]}]);
-    fireEvent.click(requiredElement(container,'.app > .workspace-load-error button'));await flush();await flush();
+    fireEvent.click(within(recovery).getByRole('button',{name:'重试'}));await flush();await flush();
     expect(read).toHaveBeenCalledWith(project.id,kind==='agent'?role.id:resource.id);
     expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
   });
@@ -3799,11 +3824,12 @@ describe('project role Window prepare and atomic publication',()=>{
    if(stage==='runtime')f.runtime.reject(new Error('cold runtime unavailable'));
    else{f.runtime.resolve(f.state);if(stage==='topology')f.topology.reject(new Error('cold topology unavailable'));}
   });await flush();
-  expect(screen.getByText('暂时无法打开项目，请重试。')).toBeTruthy();
-  const error=screen.getByText('cold '+stage+' unavailable');expect(error.parentElement!.querySelector('button')).toBeTruthy();
+  const recovery=screen.getByText('暂时无法打开项目，请重试。').parentElement!;
+  await flush(4_100);
+  expect(screen.queryByText('cold '+stage+' unavailable')).toBeNull();
   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(f.state);api.getAgentDiscovery.mockResolvedValue(f.snapshot);
   api.getSessionTopology.mockResolvedValue([{session:f.session,windows:[f.win]}]);
-  fireEvent.click(error.parentElement!.querySelector('button')!);await flush();await flush();
+  fireEvent.click(within(recovery).getByRole('button',{name:'重试'}));await flush();await flush();
   expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.role.id);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
 
@@ -3952,12 +3978,33 @@ describe('project role Window prepare and atomic publication',()=>{
   });await flush();
   expect(windowBarProps().currentWindowId).toBe(f.roleA.id);expect(screen.getByTestId('terminal-pane')).toBe(surface);
   expect(terminalProps().pane).toBe(f.paneA.id);expect(projectGuideProbe.render).not.toHaveBeenCalled();
-  const errors=screen.getAllByText(stage+' unavailable');const retry=errors[0]!.parentElement!.querySelector('button')!;
-  expect(retry).toBeTruthy();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  const toast=requiredElement(f.view.container,'.doc-toast');
+  expect(toast.textContent).toContain('暂时无法打开项目，请重试。');
+  expect(f.view.container.textContent).not.toContain(stage+' unavailable');
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(f.runtimeB);api.getAgentDiscovery.mockResolvedValue(snapshot);
   api.getSessionTopology.mockResolvedValue([{session:f.sessionB,windows:[f.winB]}]);
-  fireEvent.click(retry);await flush();await flush();
+  fireEvent.click(within(toast).getByRole('button',{name:'重试'}));await flush();await flush();
   expect(windowBarProps().currentWindowId).toBe(f.roleB.id);expect(screen.getByText('Answer B')).toBeTruthy();
+ });
+ it('retries the failed project window list read without replacing the terminal',async()=>{
+  const f=await setup('terminal','chat');
+  const surface=screen.getByTestId('terminal-pane');
+  api.getWindows.mockRejectedValue(new ApiError('/api/windows -> 502',502,'internal window list'));
+  await flush(5_000);
+  const toast=requiredElement(f.view.container,'.doc-toast');
+  expect(toast.textContent).toContain('无法读取项目窗口');
+  expect(terminalProps().writeEnabled).toBe(false);
+
+  const read=deferred();
+  api.getWindows.mockClear().mockReturnValueOnce(read.promise);
+  fireEvent.click(within(toast).getByRole('button',{name:'重试'}));await flush();
+  expect(api.getWindows).toHaveBeenCalledWith('$101');
+  expect(terminalProps().writeEnabled).toBe(false);
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);
+  await act(async()=>read.resolve([{id:'@101',name:'private-A',panes:1,active:true,paneList:[f.paneA]}]));await flush();
+  expect(terminalProps().writeEnabled).toBe(true);
+  expect(f.view.container.querySelector('.doc-toast')).toBeNull();
  });
  it.each(['stopped','unknown'] as const)('keeps the real lifecycle entry for a %s B without auto-start',async(status)=>{
   const f=await setup('terminal','chat');
@@ -4231,10 +4278,62 @@ describe('project ordinary terminal composition',()=>{
   await flush(2000);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
 
- it('retries the explicit terminal notification that failed instead of returning to the old terminal',async()=>{
-  const f=await terminalFixture();const next={...f.snapshot,terminal:{...f.terminalResource,id:'retry-notification',name:'retry-target'}};projectTerminalApi.getProjectTerminal.mockRejectedValueOnce(Error('terminal notification offline'));
+ it.each([
+   [502, '暂时无法连接服务，请重试。'],
+   [404, '要打开的内容暂时不可用。'],
+ ])('localizes a %s failure and retries the explicit terminal target',async(status,message)=>{
+  const f=await terminalFixture();const next={...f.snapshot,terminal:{...f.terminalResource,id:'retry-notification',name:'retry-target'}};
+  const surface=screen.getByTestId('terminal-pane');
+  projectTerminalApi.getProjectTerminal.mockRejectedValueOnce(new ApiError('/api/private -> '+status,status,'<html>internal failure</html>'));
   await act(async()=>{navigator.serviceWorker?.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-terminal',projectId:f.project.id,terminalId:next.terminal.id}}))});await flush();
-  projectTerminalApi.getProjectTerminal.mockResolvedValue(next);const message=screen.getByText('terminal notification offline');fireEvent.click(message.parentElement!.querySelector('button')!);await flush();await flush();expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+  const toast=requiredElement(f.view.container,'.doc-toast');
+  expect(toast.textContent).toContain(message);
+  expect(f.view.container.textContent).not.toMatch(/\/api\/private|internal failure/);
+  expect(f.view.container.querySelector('.workspace-load-error')).toBeNull();
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
+  fireEvent.click(within(toast).getByRole('button',{name:'重试'}));await flush();await flush();
+  expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+ });
+
+ it('shows one transient workspace notice while repeated terminal and project list reads fail',async()=>{
+  const f=await terminalFixture();const surface=screen.getByTestId('terminal-pane');
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('/api/private/runtime -> 502',502,'internal runtime'));
+  projectRoleApi.listProjectAgents.mockRejectedValue(new Error('/api/private/agents -> 502'));
+  projectTerminalApi.listProjectTerminals.mockRejectedValue(new Error('/api/private/terminals -> 502'));
+  act(()=>roleEntry.drawer!.onClose());await flush();
+  await flush(2_000);
+  expect(f.view.container.querySelectorAll('.doc-toast')).toHaveLength(1);
+  expect(f.view.container.querySelector('.workspace-load-error')).toBeNull();
+  expect(f.view.container.textContent).not.toContain('/api/private');
+  expect(screen.getByTestId('terminal-pane')).toBe(surface);
+  await flush(4_100);
+  expect(f.view.container.querySelector('.doc-toast')).toBeNull();
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);await flush(2_000);
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new Error('/api/private/runtime -> timeout'));await flush(2_000);
+  expect(requiredElement(f.view.container,'.doc-toast').textContent).toContain('暂时无法确认终端状态');
+  fireEvent.click(within(requiredElement(f.view.container,'.doc-toast')).getByRole('button',{name:'重试'}));await flush();
+  expect(requiredElement(f.view.container,'.doc-toast').textContent).toContain('暂时无法确认终端状态');
+ });
+
+ it('keeps one recoverable state when neither project resource list has loaded',async()=>{
+  const project={id:'empty-resource-read',name:'Project',rootPath:'/work',version:1};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.listProjectAgents.mockRejectedValue(new Error('/api/private/agents -> 502'));
+  projectTerminalApi.listProjectTerminals.mockRejectedValue(new Error('/api/private/terminals -> 502'));
+  const {container}=await renderApp();
+  const panel=within(projectResourcePanel());
+  expect(panel.getByText('无法加载项目 Agent 和终端。')).toBeTruthy();
+  expect(container.querySelector('.doc-toast, .workspace-load-error')).toBeNull();
+  await flush(4_100);
+  projectRoleApi.listProjectAgents.mockResolvedValue([]);
+  projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
+  fireEvent.click(panel.getByRole('button',{name:'重试'}));await flush();
+  expect(panel.queryByRole('button',{name:'重试'})).toBeNull();
+  expect(panel.getByText('尚无终端')).toBeTruthy();
  });
 
  it('selects the adjacent mixed Agent item after closing the current terminal without starting it',async()=>{
@@ -4335,7 +4434,7 @@ describe('project ordinary terminal composition',()=>{
   await flush(); await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
   expectClosedOnProjectPage(f.terminalResource);
-  expect(screen.getByText('adjacent unavailable')).toBeTruthy();
+  expect(requiredElement(f.view.container,'.doc-toast').textContent).toContain('暂时无法打开项目');
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);
  });
  it('clears the closed selection while preserving a newer pending navigation and its retry', async () => {
@@ -4352,9 +4451,10 @@ describe('project ordinary terminal composition',()=>{
   await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
   expectClosedOnProjectPage(f.terminalResource);
-  expect(screen.getByText('new intent unavailable')).toBeTruthy();
+  const toast=requiredElement(f.view.container,'.doc-toast');
+  expect(toast.textContent).toContain('暂时无法打开项目');
   projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
-  fireEvent.click(screen.getByText('new intent unavailable').parentElement!.querySelector('button')!);
+  fireEvent.click(within(toast).getByRole('button',{name:'重试'}));
   await flush(); await flush();
   expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
  });
@@ -4406,7 +4506,7 @@ describe('project ordinary terminal composition',()=>{
   await flush(2000); await flush();
   expect(screen.queryByTestId('terminal-pane')).toBeNull();
   expectClosedOnProjectPage(f.terminalResource);
-  expect(screen.getByText('external neighbor offline')).toBeTruthy();
+  expect(requiredElement(f.view.container,'.doc-toast').textContent).toContain('暂时无法打开项目');
  });
  it('keeps a newer rename form and its draft when an older save completes', async () => {
   const f = await terminalFixture(), saving = deferred();

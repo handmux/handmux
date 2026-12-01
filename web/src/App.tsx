@@ -61,6 +61,7 @@ import { useBrowser } from './hooks/useBrowser.js';
 import { browserEntryStatus } from './browserState.js';
 import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, navigationIdentitySignal} from './hooks/useNavigationIdentityRefresh.js';
 import { usePollingLoop } from './hooks/usePollingLoop.js';
+import { useWorkspaceNotice, type WorkspaceFailure } from './hooks/useWorkspaceNotice.js';
 import { useServerConfig } from './hooks/useServerConfig.js';
 import { authHandled, authPromptAfterFailure } from './authGuard.js';
 import {
@@ -333,6 +334,21 @@ const hostWindow = (
   name: window.name || window.id,
 });
 
+function workspaceNavigationMessage(error: unknown, fallback: string): string {
+  if (error instanceof ApiError) {
+    if (error.status === 404) return t('app.workspaceTargetUnavailable');
+    if (error.status >= 500) return t('app.workspaceServiceUnavailable');
+  }
+  return fallback;
+}
+
+function projectReadOwner(
+  selection: {projectId: string; roleId: string | null; terminalId?: string} | null,
+  epoch: number,
+): string {
+  return JSON.stringify([selection?.projectId, selection?.roleId, selection?.terminalId, epoch]);
+}
+
 const managedWindow = (
   window: HostWindow,
   session: HostSession,
@@ -530,10 +546,11 @@ export default function App() {
     const route=readRoute();return route.projectId?'project':route.session?'session':getRootView();
   });
   const perspectiveRef=useRef(rootView);perspectiveRef.current=rootView;
-  const [navigationError,setNavigationError]=useState<string|null>(null);
-  const roleOpeningErrorEpochRef=useRef<number|null>(null);
+  const [navigationError,setNavigationError]=useState<WorkspaceFailure|null>(null);
+  const [projectOpeningError, setProjectOpeningError] = useState<WorkspaceFailure | null>(null);
   const navigationRetryRef=useRef<(()=>void)|null>(null);
   const bindingRetryOwnerRef=useRef<{name:string;retry:()=>void;isOwner:()=>boolean}|null>(null);
+  const boundProjectRetryRef = useRef<{projectId:string;retry:()=>void} | null>(null);
   const openDrawer = (): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     setDrawerOpen(true);
@@ -659,6 +676,7 @@ export default function App() {
   const pendingWindowPaneRef = useRef<{ windowId: string; initialPaneId: string; rememberedPaneId: string | null; request: Promise<HostPane[]> } | null>(null);
   const topologyPollKeyRef = useRef<string | null>(null);
   const [topologyRefreshRevision, setTopologyRefreshRevision] = useState(0);
+  const [topologyRetryRevision, setTopologyRetryRevision] = useState(0);
   const [navigationIdentityRevision, setNavigationIdentityRevision] = useState(0);
   const [navigationIdentitySourceRevision, setNavigationIdentitySourceRevision] = useState(0);
   const navigationIdentitySourceReadyRef = useRef(true);
@@ -680,8 +698,9 @@ export default function App() {
     const epoch=++sessionSelectionRef.current;++windowSwitchRef.current;++projectTargetRequestRef.current;
     projectAdoptionRef.current=null;setProjectAdoption(null);
     pendingDrawerSelectionRef.current=null;pendingBoundProjectRef.current=null;bindingRetryOwnerRef.current=null;
+    navigationRetryRef.current=null;boundProjectRetryRef.current=null;
     if(!preserveSurface)setNavigationRevision(epoch);
-    pendingWindowPaneRef.current=null;setNavigationError(null);roleOpeningErrorEpochRef.current=null;setBooting(false);
+    pendingWindowPaneRef.current=null;setNavigationError(null);setProjectOpeningError(null);setBooting(false);
     if(view)activatePerspective(view,reset);
     return epoch;
   },[activatePerspective]);
@@ -704,8 +723,8 @@ export default function App() {
   const [projectDiscoveryHealthy, setProjectDiscoveryHealthy] = useState(false);
   const [projectTopologyHealthy, setProjectTopologyHealthy] = useState(true);
   const [projectReadIssues, setProjectReadIssues] = useState<Record<'discovery' | 'topology', {owner: string; message: string} | null>>({discovery:null,topology:null});
-  const projectReadOwnerKey = projectAgent.selection?.roleId
-    ? JSON.stringify([projectAgent.selection.projectId,projectAgent.selection.roleId,sessionSelectionRef.current]) : null;
+  const projectSelectionOwnerKey = projectReadOwner(projectSelection, sessionSelectionRef.current);
+  const projectReadOwnerKey = projectSelection?.roleId ? projectSelectionOwnerKey : null;
   const discoveryReadSequence = useRef(0);
   const liveProjectTarget = projectAgent.runtime?.target;
   const liveProjectRun = projectAgent.runtime?.run;
@@ -713,6 +732,12 @@ export default function App() {
   // Runtime owns the carrier independently of whether a provider session/run is ready.
   // Only a fresh target and real opened topology can authorize terminal access.
   const terminalTarget=projectTerminal.snapshot?.runtime.target;
+  const openingTarget = projectTerminal.selection ? terminalTarget : liveProjectTarget;
+  const openingOperation = projectTerminal.selection ? projectTerminal.snapshot?.runtime.operationId : projectAgent.runtime?.operationId;
+  const projectOpeningOwner = JSON.stringify(['opening', projectSelectionOwnerKey, openingOperation,
+    openingTarget?.sessionId, openingTarget?.sessionName, openingTarget?.windowId, openingTarget?.paneId]);
+  const projectOpeningOwnerRef = useRef(projectOpeningOwner);
+  projectOpeningOwnerRef.current = projectOpeningOwner;
   const selectedTerminalReady=!!projectTerminal.selection&&projectTerminal.verified&&!projectTerminal.error&&projectTopologyHealthy&&!!terminalTarget&&!!current&&['running','dead'].includes(projectTerminal.snapshot?.runtime.status??'')
     &&current.session.id===terminalTarget.sessionId&&current.session.name===terminalTarget.sessionName&&current.window.id===terminalTarget.windowId&&current.paneId===terminalTarget.paneId;
   const projectCarrierReady = !needToken && ((!projectAgent.selection&&!projectTerminal.selection) || selectedTerminalReady || (projectAgent.verified && !projectAgent.error
@@ -975,6 +1000,7 @@ export default function App() {
     projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     ++sessionSelectionRef.current;++windowSwitchRef.current;
+    navigationRetryRef.current=null;setNavigationError(null);setProjectOpeningError(null);
     navigationCanonicalRef.current = null;
     setNeedToken(true);
     setAuthPrompt((current) => authPromptAfterFailure(current, error));
@@ -1023,9 +1049,21 @@ export default function App() {
   // Shared catch prelude: bounce to the token prompt on an auth failure, and report whether it WAS one so
   // each handler keeps its own non-auth control flow (swallow / return / rethrow). See authGuard.js.
   const handledAuth = useCallback((error: unknown) => authHandled(error, onAuthFail), [onAuthFail]);
+  const reportNavigationError = useCallback((error: unknown, fallback = t('app.workspaceOpenFailed')) => {
+    if (handledAuth(error)) return;
+    const epoch = sessionSelectionRef.current;
+    const retry = navigationRetryRef.current;
+    setNavigationError({
+      key: `navigation:${epoch}`,
+      message: workspaceNavigationMessage(error, fallback),
+      retry: retry ? () => {
+        if (epoch === sessionSelectionRef.current && navigationRetryRef.current === retry) retry();
+      } : null,
+    });
+  }, [handledAuth]);
   const fetchDiscoverySnapshot = useCallback(async () => {
     const epoch = sessionSelectionRef.current, selected = projectSelectionRef.current;
-    const owner = selected?.roleId ? JSON.stringify([selected.projectId, selected.roleId, epoch]) : null;
+    const owner = selected?.roleId ? projectReadOwner(selected, epoch) : null;
     const sequence = ++discoveryReadSequence.current;
     try { return {snapshot: await getAgentDiscovery(), error: null, owner, epoch, sequence}; }
     catch (error: unknown) { return {snapshot: null, error, owner, epoch, sequence}; }
@@ -1039,12 +1077,11 @@ export default function App() {
       if (handledAuth(result.error)) return;
       setProjectDiscoveryHealthy(false);
       if (result.owner) setProjectReadIssues(issues => ({...issues, discovery:{owner:result.owner!,
-        message:result.error instanceof Error ? result.error.message : t('project.agent.runtimeReadFailed')}}));
+        message:t('project.agent.discoveryReadFailed')}}));
     }
   }, [fetchDiscoverySnapshot, handledAuth]);
-  const retryProjectDiscovery = useCallback(() => {
-    void fetchDiscoverySnapshot().then(applyDiscoverySnapshot);
-  }, [fetchDiscoverySnapshot, applyDiscoverySnapshot]);
+  const retryProjectDiscovery = useCallback(() => fetchDiscoverySnapshot().then(applyDiscoverySnapshot),
+    [fetchDiscoverySnapshot, applyDiscoverySnapshot]);
   const clearRecoveryOperation = useCallback(() => {
     recoveryGenerationRef.current += 1;
     recoveryContextRef.current = null;
@@ -1407,6 +1444,7 @@ export default function App() {
     setBooting(false);
     const navigationEpoch=sessionSelectionRef.current;
     if (!roleTarget) return;
+    const openingOwner = projectOpeningOwnerRef.current;
     const key = `${roleSelectionKey}:${projectAgent.runtime?.operationId}:${roleTarget.paneId}`;
     if (roleOpenedRef.current === key) return;
     let cancelled = false;
@@ -1417,11 +1455,9 @@ export default function App() {
       .then(opened => { if(opened && !cancelled && navigationEpoch===sessionSelectionRef.current) {
         roleOpenedRef.current=key;setProjectTopologyHealthy(true);
         const selected = projectSelectionRef.current;
-        const owner = selected?.roleId ? JSON.stringify([selected.projectId,selected.roleId,navigationEpoch]) : null;
+        const owner = selected?.roleId ? projectReadOwner(selected, navigationEpoch) : null;
         setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
-        if(roleOpeningErrorEpochRef.current===navigationEpoch){
-          setNavigationError(null);roleOpeningErrorEpochRef.current=null;
-        }
+        setProjectOpeningError(previous => previous?.key === openingOwner ? null : previous);
         const saved = localStorage.getItem('tw_lens_' + roleTarget.paneId);
         const value = saved === 'terminal' || saved === 'chat' ? saved : 'chat';
         setLensSelection(previous => previous.paneId === roleTarget.paneId
@@ -1429,14 +1465,19 @@ export default function App() {
         if (saved !== 'terminal' && saved !== 'chat') localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
       } else retry(); })
       .catch(error => {
-        if(cancelled || navigationEpoch!==sessionSelectionRef.current)return;
-        handledAuth(error);setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));
-        roleOpeningErrorEpochRef.current=navigationEpoch;
-        navigationRetryRef.current=()=>{setNavigationError(null);setRoleOpenRetry(value=>value+1);};
+        if(cancelled || navigationEpoch!==sessionSelectionRef.current || handledAuth(error))return;
+        setProjectOpeningError({
+          key: openingOwner,
+          message: workspaceNavigationMessage(error, t('project.restoreFailed')),
+          retry: () => {
+            if (navigationEpoch !== sessionSelectionRef.current || projectOpeningOwnerRef.current !== openingOwner) return;
+            setProjectOpeningError(null);setRoleOpenRetry(value=>value+1);
+          },
+        });
         retry();
       });
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [needToken,roleSelectionKey, projectAgent.runtime?.operationId, roleTarget?.sessionId, roleTarget?.sessionName, roleTarget?.windowId, roleTarget?.paneId, roleOpenRetry, openSession]);
+  }, [needToken,roleSelectionKey, projectAgent.runtime?.operationId, roleTarget?.sessionId, roleTarget?.sessionName, roleTarget?.windowId, roleTarget?.paneId, roleOpenRetry, openSession, handledAuth]);
 
   // A phone can keep its React tree alive while the host or tmux restarts. tmux then recreates every
   // session/window/pane id, so retrying the old pane forever can never recover. A precise 404 from the
@@ -1452,9 +1493,9 @@ export default function App() {
       setProjectTopologyHealthy(false);
       const selected = projectSelectionRef.current;
       if (selected?.roleId) {
-        const owner = JSON.stringify([selected.projectId,selected.roleId,sessionSelectionRef.current]);
+        const owner = projectReadOwner(selected, sessionSelectionRef.current);
         setProjectReadIssues(issues => ({...issues, topology:{owner,
-          message:error instanceof Error ? error.message : t('project.agent.runtimeReadFailed')}}));
+          message:t('project.agent.topologyReadFailed')}}));
       }
       if(projectTerminal.selection)void projectTerminal.refresh();else void projectAgent.refresh(); return;
     }
@@ -1668,10 +1709,8 @@ export default function App() {
     const currentSession = currentRef.current;
     if (!currentSession) return null;
     const bindingOwner=bindingRetryOwnerRef.current;
-    if(bindingOwner?.isOwner()){
-      setSessionLoading(false);
-      if(navigationRetryRef.current===bindingOwner.retry){navigationRetryRef.current=null;setNavigationError(null);}
-    }
+    if(bindingOwner?.isOwner())setSessionLoading(false);
+    navigationRetryRef.current=null;setNavigationError(null);
     ++projectTargetRequestRef.current;
     const switchEpoch = ++windowSwitchRef.current;
     const rememberedPaneId = getLastPane(window.id);
@@ -1905,7 +1944,9 @@ export default function App() {
     if(requireBound)pendingDrawerSelectionRef.current=pending;
     const selectable=()=>!requireBound || getBoundSessions().includes(session.name);
     if(!selectable())return false;
-    navigationRetryRef.current=()=>{void selectCachedSession(selection,requireBound);};
+    const retry=()=>{if(selectable())void selectCachedSession(selection,requireBound);};
+    navigationRetryRef.current=retry;
+    if(requireBound)bindingRetryOwnerRef.current={name:session.name,retry,isOwner:()=>selectionEpoch===sessionSelectionRef.current};
     const windows = selection.windows.map(hostWindow);
     const selectedWindow = windows.find((candidate) => candidate.id === selection.window.id);
     if (!selectedWindow || !windows.length) return false;
@@ -1968,7 +2009,7 @@ export default function App() {
         remember({ sessionId: session.id, sessionName: session.name, windowId: selectedWindow.id, paneId });
         return true;
       } catch (error) {
-        if(selectionEpoch===sessionSelectionRef.current){handledAuth(error);setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
+        if(switchEpoch===windowSwitchRef.current && selectionEpoch===sessionSelectionRef.current && selectable())reportNavigationError(error);
         return false;
       } finally {
         if (pendingWindowPaneRef.current?.windowId === selectedWindow.id
@@ -2004,7 +2045,7 @@ export default function App() {
     }
 
     return await loadAndCommit();
-  }, [handledAuth,beginNavigation]);
+  }, [reportNavigationError,beginNavigation]);
 
   // Explicit targets may name unbound sessions. Resolve the live target without changing device bindings.
   const selectSession = useCallback(async (name: string, windowId?: string, paneSnapshot?: HostPane[], paneId?:string, selection?: 'first'): Promise<boolean> => {
@@ -2023,30 +2064,32 @@ export default function App() {
       void selectSession(name,windowId,paneSnapshot,paneId,selection);
     };
     navigationRetryRef.current=retry;
-    bindingRetryOwnerRef.current=binding ? {name,retry,isOwner:()=>epoch===sessionSelectionRef.current && windowEpoch===windowSwitchRef.current} : null;
+    if (binding || getBoundSessions().includes(name)) {
+      bindingRetryOwnerRef.current={name,retry,isOwner:()=>epoch===sessionSelectionRef.current && windowEpoch===windowSwitchRef.current};
+    }
     setSessionLoading(true);
     try {
       const session=(await getSessions()).find(row=>row.name===name);
       if(cancelled())return false;
       if(session?.projectOwned)return false;
-      if(!session)throw new Error(t('app.sessionGone',{name}));
+      if(!session){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
       activatePerspective('session');
       const opening=openSession(session,{window:windowId??null,pane:paneId??null,...(paneSnapshot?{paneSnapshot}:{})},{isCancelled:cancelled,...(selection?{selection}:{})});
       // prepareSession synchronously claims its own switch revision before its first await.
       windowEpoch=windowSwitchRef.current;
       const opened=await opening;
       if(cancelled())return false;
-      if(!opened)throw new Error(t('app.sessionGone',{name}));
+      if(!opened){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
       setDrawerOpen(false);return true;
     }catch(error){
-      if(!cancelled()){handledAuth(error);roleOpeningErrorEpochRef.current=null;setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
+      if(!cancelled())reportNavigationError(error);
       return false;
     }finally{
       if(binding && pendingDrawerSelectionRef.current===binding)pendingDrawerSelectionRef.current=null;
       if(epoch===sessionSelectionRef.current && (!binding || windowEpoch===windowSwitchRef.current))setSessionLoading(false);
       resumeProjectOpening(epoch);
     }
-  }, [beginNavigation,activatePerspective,openSession,handledAuth,resumeProjectOpening]);
+  }, [beginNavigation,activatePerspective,openSession,reportNavigationError,resumeProjectOpening]);
 
   const openNewWindowForSession = useCallback(async (name: string): Promise<void> => {
     try {
@@ -2150,7 +2193,9 @@ export default function App() {
       setSessionLoading(false);history.replaceState(history.state,'','#');return true;
     }
     if(options?.requireBound)pendingBoundProjectRef.current={projectId:project.id,request};
-    navigationRetryRef.current=()=>{void enterProjectAgent(project,role,{keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true});};
+    const retry=()=>{if(!cancelled())void enterProjectAgent(project,role,{keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true});};
+    navigationRetryRef.current=retry;
+    if(options?.requireBound)boundProjectRetryRef.current={projectId:project.id,retry};
     try{
       const runtime=preparedRuntime?.value ?? await getProjectAgentRuntime(project.id,role.id);
       if(cancelled())return false;
@@ -2194,14 +2239,14 @@ export default function App() {
       setSessionLoading(false);setBooting(false);if(!options?.keepDrawerOpen)setDrawerOpen(false);
       history.replaceState(history.state,'','#');return true;
     }catch(error){
-      if(!cancelled() && !handledAuth(error))setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));
+      if(!cancelled())reportNavigationError(error,t('project.restoreFailed'));
       return false;
     }finally{
       if(ownsRequest())setSessionLoading(false);
       if(pendingBoundProjectRef.current?.request===request)pendingBoundProjectRef.current=null;
     }
   },[beginNavigation,projectAgent.select,projectAgent.refresh,projectAgent.isRemoved,projectRoles.refresh,
-    prepareSession,publishSession,handledAuth,resumeProjectOpening,projectTerminal.clear]);
+    prepareSession,publishSession,reportNavigationError,resumeProjectOpening,projectTerminal.clear]);
 
   const enterProjectTerminal = useCallback(async (
     project: Project, resource: ProjectTerminalSnapshot,
@@ -2217,7 +2262,9 @@ export default function App() {
     const cancelled = () => !owns() || projectTerminals.isRemoved(resource.terminal.id)
       || (options?.requireBound === true && !getBoundProjects().includes(project.id));
     if (options?.requireBound) pendingBoundProjectRef.current = {projectId: project.id, request};
-    navigationRetryRef.current = () => { void enterProjectTerminal(project, resource, {keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true}); };
+    const retry=()=>{if(!cancelled())void enterProjectTerminal(project,resource,{keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true});};
+    navigationRetryRef.current=retry;
+    if(options?.requireBound)boundProjectRetryRef.current={projectId:project.id,retry};
     try {
       if (cancelled()) return false;
       if (perspectiveRef.current === 'project' && projectSelectionRef.current?.terminalId === resource.terminal.id
@@ -2266,17 +2313,18 @@ export default function App() {
       history.replaceState(history.state, '', '#');
       return true;
     } catch (error) {
-      if (!cancelled() && !handledAuth(error)) setNavigationError(error instanceof Error ? error.message : t('api.loadFailed'));
+      if (!cancelled()) reportNavigationError(error,t('project.restoreFailed'));
       return false;
     } finally {
       if (owns()) setSessionLoading(false);
       if (pendingBoundProjectRef.current?.request === request) pendingBoundProjectRef.current = null;
     }
-  }, [beginNavigation, prepareSession, publishSession, handledAuth, projectAgent.clear, projectTerminal.select,
+  }, [beginNavigation, prepareSession, publishSession, reportNavigationError, projectAgent.clear, projectTerminal.select,
     projectTerminal.refresh, projectTerminals.remove, projectTerminals.record, projectTerminals.refresh,
     projectTerminals.isRemoved, projectRoles.refresh]);
 
   const terminalOpenedRef = useRef<string | null>(null);
+  const [terminalOpenRetry, setTerminalOpenRetry] = useState(0);
   useEffect(() => {
     const selected = projectTerminal.selection;
     const target = projectTerminal.snapshot?.runtime.target;
@@ -2294,6 +2342,7 @@ export default function App() {
     if (terminalOpenedRef.current === key) return;
     let cancelled = false;
     const epoch = sessionSelectionRef.current;
+    const openingOwner = projectOpeningOwnerRef.current;
     const stale = () => cancelled || epoch !== sessionSelectionRef.current
       || projectSelectionRef.current?.terminalId !== selected.terminalId || projectTerminals.isRemoved(selected.terminalId);
     void prepareSession({id: target.sessionId, name: target.sessionName},
@@ -2301,16 +2350,26 @@ export default function App() {
       if (stale() || !prepared || prepared.switchEpoch !== windowSwitchRef.current) return;
       terminalOpenedRef.current = key;
       setProjectTopologyHealthy(true);
+      setProjectOpeningError(previous => previous?.key === openingOwner ? null : previous);
       const saved = localStorage.getItem('tw_lens_' + target.paneId);
       setLensSelection({paneId: target.paneId, value: saved === 'chat' ? 'chat' : 'terminal'});
       publishSession(prepared.workspace, true);
     }).catch(error => {
-      if (!stale() && !handledAuth(error)) setNavigationError(error instanceof Error ? error.message : t('api.loadFailed'));
+      if (stale() || handledAuth(error)) return;
+      setProjectOpeningError({
+        key: openingOwner,
+        message: workspaceNavigationMessage(error, t('project.terminal.unavailable')),
+        retry: () => {
+          if (epoch !== sessionSelectionRef.current || projectOpeningOwnerRef.current !== openingOwner
+            || projectTerminals.isRemoved(selected.terminalId)) return;
+          setProjectOpeningError(null);setTerminalOpenRetry(value=>value+1);
+        },
+      });
     });
     return () => { cancelled = true; };
   }, [projectTerminal.selection, projectTerminal.snapshot?.runtime.target, projectTerminal.snapshot?.runtime.operationId,
     projectTerminal.verified, current?.session.id, current?.window.id, current?.paneId, prepareSession, publishSession,
-    handledAuth, projectTerminals.isRemoved]);
+    handledAuth, projectTerminals.isRemoved, terminalOpenRetry]);
 
   const selectProjectItem = useCallback((project: Project, item: ProjectItem) => item.kind === 'agent'
     ? enterProjectAgent(project, item.role) : enterProjectTerminal(project, item.snapshot), [enterProjectAgent, enterProjectTerminal]);
@@ -2617,7 +2676,9 @@ export default function App() {
     const epoch=beginNavigation(undefined,false,true);
     const request=++projectTargetRequestRef.current;
     const isCurrent=()=>epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current;
-    navigationRetryRef.current=()=>{void openProjectAgentTarget(target);};
+    const retry=()=>{void openProjectAgentTarget(target);};
+    navigationRetryRef.current=retry;
+    if(getBoundProjects().includes(target.projectId))boundProjectRetryRef.current={projectId:target.projectId,retry};
     try {
       const [project,role]=await Promise.all([getProject(target.projectId),getProjectAgent(target.projectId,target.roleId)]);
       if(!isCurrent() || projectAgent.isRemoved(target.projectId,target.roleId))return false;
@@ -2625,20 +2686,22 @@ export default function App() {
       if(!opened)return false;
       if(target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);
       return true;
-    }catch(error){if(isCurrent()){handledAuth(error);roleOpeningErrorEpochRef.current=null;setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}return false;}
+    }catch(error){if(isCurrent())reportNavigationError(error,t('project.restoreFailed'));return false;}
     finally{if(isCurrent())resumeProjectOpening(epoch);}
-  },[beginNavigation,enterProjectAgent,markCanonicalTerminalRead,handledAuth,projectAgent.isRemoved,resumeProjectOpening]);
+  },[beginNavigation,enterProjectAgent,markCanonicalTerminalRead,reportNavigationError,projectAgent.isRemoved,resumeProjectOpening]);
 
   const openProjectTerminalTarget=useCallback(async(target:{projectId:string;terminalId:string;terminalNotificationId?:string})=>{
     const epoch=beginNavigation(undefined,false,true);const request=projectTargetRequestRef.current;
-    navigationRetryRef.current=()=>{void openProjectTerminalTarget(target);};
+    const retry=()=>{void openProjectTerminalTarget(target);};
+    navigationRetryRef.current=retry;
+    if(getBoundProjects().includes(target.projectId))boundProjectRetryRef.current={projectId:target.projectId,retry};
     try{const [project,snapshot]=await Promise.all([getProject(target.projectId),getProjectTerminal(target.projectId,target.terminalId)]);
       if(epoch!==sessionSelectionRef.current||request!==projectTargetRequestRef.current)return false;
       const opened=await enterProjectTerminal(project,snapshot);if(opened&&target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);return opened;
-    }catch(error){if(epoch===sessionSelectionRef.current&&!handledAuth(error)){setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));setSessionLoading(false);}return false;}
-  },[beginNavigation,enterProjectTerminal,markCanonicalTerminalRead,handledAuth]);
+    }catch(error){if(epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current){reportNavigationError(error,t('project.restoreFailed'));setSessionLoading(false);}return false;}
+  },[beginNavigation,enterProjectTerminal,markCanonicalTerminalRead,reportNavigationError]);
 
-  const restorePerspective=useCallback(async(view:RootView,force=false,legacySession?:string):Promise<void>=>{
+  const restorePerspective=useCallback(async(view:RootView,force=false,legacySession?:string,onlyTarget?:string):Promise<void>=>{
     if(!force && perspectiveRef.current===view)return;
     const epoch=beginNavigation(view,true);
     const request=projectTargetRequestRef.current;
@@ -2649,10 +2712,13 @@ export default function App() {
     try {
       if(view==='project'){
         const last=getLastProjectAgentSelection();
-        const boundIds=getBoundProjects();
+        const boundIds=getBoundProjects().filter(id=>!onlyTarget || id===onlyTarget);
         const ids=last && boundIds.includes(last.projectId)?[last.projectId,...boundIds.filter(id=>id!==last.projectId)]:boundIds;
         for(const id of ids){
           if(cancelled())return;
+          const retry=()=>{if(getBoundProjects().includes(id))void restorePerspective(view,true,legacySession,id);};
+          navigationRetryRef.current=retry;
+          boundProjectRetryRef.current={projectId:id,retry};
           pendingBoundProjectRef.current={projectId:id,request};
           let project:Project;let roles:ProjectAgentRole[];let terminals:ProjectTerminalSnapshot[];
           if(last?.projectId===id){
@@ -2715,13 +2781,22 @@ export default function App() {
           return;
         }
       }else{
-        const names=getBoundSessions();setBound(names);
+        const allNames=getBoundSessions();setBound(allNames);
+        const names=allNames.filter(name=>!onlyTarget || name===onlyTarget);
         // No bound destination exists to restore. The independent health read still discovers tmux;
         // avoid a second directory request and unrelated navigation errors for this empty perspective.
         if(!names.length)return;
-        const anticipated=legacySession??getLastSessionName();
+        const savedName=getLastSessionName();
+        const anticipated=onlyTarget??legacySession??savedName;
         if(anticipated&&names.includes(anticipated))pendingDrawerSelectionRef.current={name:anticipated,epoch};
-        const rememberedId=getLastSession();
+        const rememberedId=!onlyTarget || onlyTarget===savedName ? getLastSession() : null;
+        const ownSessionRetry=(name:string):void=>{
+          const retry=()=>{if(getBoundSessions().includes(name))void restorePerspective(view,true,legacySession,name);};
+          navigationRetryRef.current=retry;
+          bindingRetryOwnerRef.current={name,retry,isOwner:()=>!cancelled()};
+        };
+        if(rememberedId && savedName && names.includes(savedName))ownSessionRetry(savedName);
+        else if(names.length===1)ownSessionRetry(names[0]!);
         const rows=rememberedId?await getSessionTopology([rememberedId]):null;
         const sessions=rows?rows.map(row=>row.session):await getSessions();if(cancelled())return;
         const available=names.flatMap(name=>sessions.filter(session=>session.name===name && !session.projectOwned));
@@ -2732,6 +2807,7 @@ export default function App() {
         for(const session of ordered){
           if(cancelled())return;
           if(!getBoundSessions().includes(session.name))continue;
+          ownSessionRetry(session.name);
           try {
             pendingDrawerSelectionRef.current={name:session.name,epoch};
             if(await openSession(session,null,{isCancelled:()=>cancelled() || !getBoundSessions().includes(session.name),
@@ -2744,13 +2820,13 @@ export default function App() {
         }
       }
     }catch(error){
-      if(!cancelled()){handledAuth(error);setNavigationError(error instanceof Error?error.message:t('api.loadFailed'));}
+      if(!cancelled())reportNavigationError(error, t(view==='project'?'project.restoreFailed':'app.workspaceOpenFailed'));
     }finally{
       if(!cancelled())setSessionLoading(false);
       if(pendingBoundProjectRef.current?.request===request)pendingBoundProjectRef.current=null;
       if(pendingDrawerSelectionRef.current?.epoch===epoch)pendingDrawerSelectionRef.current=null;
     }
-  },[beginNavigation,enterProjectAgent,enterProjectTerminal,openSession,handledAuth,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.clear,projectTerminal.clear,projectTerminals.isRemoved,projectTerminals.remove]);
+  },[beginNavigation,enterProjectAgent,enterProjectTerminal,openSession,reportNavigationError,projectAgent.isRemoved,projectAgent.selectProject,projectAgent.clear,projectTerminal.clear,projectTerminals.isRemoved,projectTerminals.remove]);
 
   // Only the Drawer mode buttons confirm a user switch. Restoration/deep-links use the underlying
   // navigation entry directly, and no delayed target result can overwrite this immediate confirmation.
@@ -2773,6 +2849,8 @@ export default function App() {
       return opened;
     }
     const selectionEpoch = beginNavigation();
+    const request = projectTargetRequestRef.current;
+    const isCurrent = () => selectionEpoch === sessionSelectionRef.current && request === projectTargetRequestRef.current;
     setInboxOpen(false);
     navigationRetryRef.current=()=>{void openInboxRow(row);};
     setCompletedChatEntry(null);
@@ -2781,15 +2859,15 @@ export default function App() {
     } else setSeen(markInboxSeen(row.pane, row.ts));
     try {
       const session = (await getSessions()).find((s) => s.name === row.session);
-      if(selectionEpoch!==sessionSelectionRef.current)return false;
+      if(!isCurrent())return false;
       if (session?.projectOwned)return false;
-      if (!session)throw new Error(t('app.sessionGone', { name: row.session }));
+      if (!session){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
       // Resolve the window outline once, then use the same selector as Drawer taps. The selector fetches
       // a fresh pane snapshot and commits Session + Window + requested Pane together.
       const windows = await getWindows(session.id);
-      if (selectionEpoch !== sessionSelectionRef.current) return false;
+      if (!isCurrent()) return false;
       const targetWindow = windows.find((candidate) => candidate.id === row.window);
-      if (!targetWindow)throw new Error(t('api.loadFailed'));
+      if (!targetWindow){reportNavigationError(null,t('app.workspaceTargetUnavailable'));return false;}
       setDrawerOpen(false);
       const opened = await selectCachedSession({ session, windows, window: targetWindow, paneId: row.pane });
       if (opened && row.view === 'done') {
@@ -2802,10 +2880,10 @@ export default function App() {
       }
       return opened;
     } catch (e) {
-      if(selectionEpoch===sessionSelectionRef.current){handledAuth(e);roleOpeningErrorEpochRef.current=null;setNavigationError(e instanceof Error?e.message:t('api.loadFailed'));}
+      if(isCurrent())reportNavigationError(e);
       return false;
     } finally { resumeProjectOpening(selectionEpoch); }
-  }, [getWindows, selectCachedSession, handledAuth, markCanonicalTerminalRead, openProjectAgentTarget,openProjectTerminalTarget, beginNavigation,resumeProjectOpening]);
+  }, [getWindows, selectCachedSession, reportNavigationError, markCanonicalTerminalRead, openProjectAgentTarget,openProjectTerminalTarget, beginNavigation,resumeProjectOpening]);
 
   // Take over an orphan (claude running outside tmux): the server spawns `claude --resume` in the chosen
   // target (new session, or a new window of an existing session) and — if kill — SIGTERMs the original,
@@ -2866,6 +2944,10 @@ export default function App() {
   const unbindProject = useCallback((projectId:string):void=>{
     projectBindingGenerationRef.current.set(projectId, (projectBindingGenerationRef.current.get(projectId) ?? 0) + 1);
     if(projectAdoptionRef.current?.project.id===projectId){projectAdoptionRef.current=null;setProjectAdoption(null);}
+    const retryOwner=boundProjectRetryRef.current;
+    if(retryOwner?.projectId===projectId && navigationRetryRef.current===retryOwner.retry){
+      boundProjectRetryRef.current=null;navigationRetryRef.current=null;setNavigationError(null);
+    }
     if (perspectiveRef.current === 'project' && projectSelectionRef.current?.projectId === projectId) {
       projectAccessRef.current.ready = false;
       projectAccessRef.current.terminalReady = false;
@@ -2910,10 +2992,8 @@ export default function App() {
     // Selecting a pane is also a navigation decision. Cancel an older in-flight Window switch so its
     // response cannot overwrite this user's explicit pane choice.
     const bindingOwner=bindingRetryOwnerRef.current;
-    if(bindingOwner?.isOwner()){
-      setSessionLoading(false);
-      if(navigationRetryRef.current===bindingOwner.retry){navigationRetryRef.current=null;setNavigationError(null);}
-    }
+    if(bindingOwner?.isOwner())setSessionLoading(false);
+    navigationRetryRef.current=null;setNavigationError(null);
     ++windowSwitchRef.current;++projectTargetRequestRef.current;
     pendingWindowPaneRef.current = null;
     if (currentRef.current?.paneId !== paneId) setControlsRevision((revision) => revision + 1);
@@ -4359,6 +4439,62 @@ export default function App() {
     return () => clearTimeout(id);
   }, [restartToast]);
 
+  const openingFailure = openingTarget && projectOpeningError?.key === projectOpeningOwner ? projectOpeningError : null;
+  const openingRecovery = !displayWorkspace ? openingFailure : null;
+  const navigationRecovery = !selectedProjectItem && !displayWorkspace ? navigationError : null;
+  const terminalRuntimeMessage = t(projectTerminal.snapshot?.runtime.commandUnconfirmed && !projectTerminal.error
+    ? 'project.terminal.commandUnconfirmed' : 'project.terminal.unavailable');
+  const terminalListState = selectedProjectId ? projectTerminals.states[selectedProjectId] : undefined;
+  const showResourceRecovery = selectedProjectItem?.kind === 'project' && !!selectedProjectId && !projectTabItems.length
+    && (projectPageTabs[selectedProjectId] ?? DEFAULT_PROJECT_PAGE_UI.tab) === 'resources';
+  const agentsNeedRecovery = showResourceRecovery && !!projectRoleState?.error && !projectRoleState.loaded;
+  const terminalsNeedRecovery = showResourceRecovery && !!terminalListState?.error && !terminalListState.loaded;
+  const projectNoticeScope = JSON.stringify([rootView, navigationRevision, selectedProjectItem,
+    current?.session.id, current?.window.id, current?.paneId]);
+  const ownedProjectRetry = (retry: () => void | Promise<unknown>) => () => {
+    if (perspectiveRef.current !== 'project'
+      || projectReadOwner(projectSelectionRef.current, sessionSelectionRef.current) !== projectSelectionOwnerKey) return;
+    return retry();
+  };
+  const retryAgentList = ownedProjectRetry(() => selectedProjectId ? projectRoles.refresh(selectedProjectId) : undefined);
+  const retryTerminalList = ownedProjectRetry(() => selectedProjectId ? projectTerminals.refresh(selectedProjectId) : undefined);
+  const retryOpeningAgent = (projectAgent.verified && openingFailure?.retry) || ownedProjectRetry(projectAgent.refresh);
+  const retryOpeningTerminal = (projectTerminal.verified && openingFailure?.retry
+    && ['running', 'dead'].includes(projectTerminal.snapshot?.runtime.status ?? '') && openingFailure.retry)
+    || ownedProjectRetry(projectTerminal.refresh);
+  const workspaceFailures: WorkspaceFailure[] = [];
+  if (navigationError && !navigationRecovery) workspaceFailures.push(navigationError);
+  if (openingFailure && !openingRecovery) workspaceFailures.push({...openingFailure,
+    retry: projectTerminal.selection ? retryOpeningTerminal : retryOpeningAgent});
+  const addProjectFailure = (kind: string, message: string, retry: WorkspaceFailure['retry'], pending = false): void => {
+    workspaceFailures.push({key: `${projectNoticeScope}:${kind}`, message, retry, pending});
+  };
+  if (rootView === 'project' && selectedProjectItem) {
+    if (displayWorkspace && projectTerminal.selection && (projectTerminal.error
+      || projectTerminal.snapshot?.runtime.status === 'unavailable' || projectTerminal.snapshot?.runtime.commandUnconfirmed)) {
+      addProjectFailure('terminal', terminalRuntimeMessage, ownedProjectRetry(projectTerminal.refresh));
+    }
+    if (projectAgent.readFailed && (displayWorkspace || selectedProjectItem.kind === 'project')) {
+      addProjectFailure('agent', t(selectedProjectItem.kind === 'project' ? 'project.restoreFailed' : 'project.agent.runtimeReadFailed'),
+        ownedProjectRetry(projectAgent.refresh));
+    }
+    if (displayWorkspace && projectReadIssues.discovery && projectReadIssues.discovery.owner === projectReadOwnerKey) {
+      addProjectFailure('discovery', projectReadIssues.discovery.message, ownedProjectRetry(retryProjectDiscovery));
+    }
+    if (displayWorkspace && projectReadIssues.topology && projectReadIssues.topology.owner === projectReadOwnerKey) {
+      addProjectFailure('topology', projectReadIssues.topology.message, ownedProjectRetry(() => {
+        setProjectReadIssues(issues => issues.topology?.owner === projectReadOwnerKey ? {...issues, topology:null} : issues);
+        setTopologyRetryRevision(value => value + 1);
+      }));
+    }
+    if (!agentsNeedRecovery && (projectRoleState?.error || projectRoleState?.loading)) {
+      addProjectFailure('agent-list', t('project.page.agentsReadFailed'), retryAgentList, !projectRoleState.error);
+    }
+    if (!terminalsNeedRecovery && (terminalListState?.error || terminalListState?.loading)) {
+      addProjectFailure('terminal-list', t('project.page.terminalsReadFailed'), retryTerminalList, !terminalListState.error);
+    }
+  }
+  const workspaceNotice = useWorkspaceNotice(needToken ? [] : workspaceFailures, !!(docToast || restartToast));
 
   useEffect(() => {
     if (!bindToast) return;
@@ -4480,7 +4616,7 @@ export default function App() {
       setProjectTopologyHealthy(true);
       navigationIdentitySourceReadyRef.current = true;
       const selected = projectSelectionRef.current;
-      const owner = selected?.roleId ? JSON.stringify([selected.projectId,selected.roleId,fresh.navigationEpoch]) : null;
+      const owner = selected?.roleId ? projectReadOwner(selected, fresh.navigationEpoch) : null;
       setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
       refreshPanes(fresh.windowId, fresh.panes, fresh.identityDiscovery);
       if (windows) refreshWindows(fresh.sessionId, windows);
@@ -4503,7 +4639,7 @@ export default function App() {
     onError: recoverCurrentTopology,
     intervalMs: 5_000,
     enabled: !needToken && !!current?.window?.id,
-    deps: [current?.window?.id, current?.session?.id, topologyRefreshRevision],
+    deps: [current?.window?.id, current?.session?.id, topologyRefreshRevision, topologyRetryRevision],
   });
 
   useNavigationIdentityRefresh({
@@ -5156,6 +5292,15 @@ export default function App() {
       {restartToast && (
         <div className="doc-toast" role="alert" onClick={() => setRestartToast(null)}>{restartToast}</div>
       )}
+      {!docToast && !restartToast && workspaceNotice.notice && (
+        <div className="doc-toast workspace-toast" role="alert">
+          <span>{workspaceNotice.notice.message}</span>
+          {workspaceNotice.notice.retry && <button type="button"
+            onClick={() => { if (workspaceNotice.notice) void workspaceNotice.retry(workspaceNotice.notice); }}>
+            {t('common.retry')}
+          </button>}
+        </div>
+      )}
       {bindToast && (
         <div className="exit-toast bind-toast" role="status" aria-live="polite">{bindToast.text}</div>
       )}
@@ -5228,12 +5373,8 @@ export default function App() {
           onManageWindow={tab=>{const item=projectTabItems.find(row=>row.id===tab.id);if(!selectedProject||!item)return;if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
           lens={lens} chatLensEnabled={projectTerminal.selection?conversationEnabled && currentAgentDescriptor?.capabilities.conversation === true:projectChatLensEnabled}
           onLensChange={value=>{const target=projectTerminal.selection?terminalTarget:roleTarget;if(!target||displayWorkspace?.paneId!==target.paneId)return;setLens(value);localStorage.setItem('tw_lens_'+target.paneId,value);}}/>}
-        {projectRoleState?.error && <div className="workspace-load-error" role="alert"><span>{projectRoleState.error}</span><button type="button" onClick={()=>void projectRoles.refresh(selectedProjectId!)}>{t('common.retry')}</button></div>}
-        {selectedProjectId&&projectTerminals.states[selectedProjectId]?.error&&<div className="workspace-load-error" role="alert"><span>{projectTerminals.states[selectedProjectId]?.error}</span><button type="button" onClick={()=>void projectTerminals.refresh(selectedProjectId)}>{t('common.retry')}</button></div>}
       </>}
 
-      {navigationError && <div className="workspace-load-error" role="alert"><span>{navigationError}</span>
-        <button type="button" onClick={()=>navigationRetryRef.current?.()}>{t('common.retry')}</button></div>}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject && <ProjectPage key={selectedProjectItem.projectId} items={projectTabItems}
           settingsContent={onContentReady=><ProjectSettings project={selectedProject} onContentReady={onContentReady}
@@ -5245,41 +5386,43 @@ export default function App() {
           scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
           onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}
           onScrollChange={(tab, top) => updateProjectPagePreference(selectedProject.id, tab, top)}
-          agentsState={projectRoleState} terminalsState={projectTerminals.states[selectedProjectItem.projectId]}
+          agentsState={projectRoleState} terminalsState={terminalListState}
+          resourceRecovery={agentsNeedRecovery || terminalsNeedRecovery ? {
+            message: t(agentsNeedRecovery && terminalsNeedRecovery ? 'project.page.resourcesReadFailed'
+              : agentsNeedRecovery ? 'project.page.agentsReadFailed' : 'project.page.terminalsReadFailed'),
+            retry: () => {
+              if (agentsNeedRecovery) void retryAgentList();
+              if (terminalsNeedRecovery) void retryTerminalList();
+            },
+          } : null}
           onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
           onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
             else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
           onAddAgent={()=>openProjectAddMenu(selectedProject,'agent')} onAddTerminal={()=>openProjectAddMenu(selectedProject,'terminal')} />
       ) : rootView==='project' && !selectedProjectItem ? (
         <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
-          <p>{navigationError ? t('project.restoreFailed') : t('project.noBoundProjects')}</p>
+          <p>{navigationRecovery?.message ?? t('project.noBoundProjects')}</p>
+          {navigationRecovery?.retry && <button type="button" className="fontbtn" onClick={navigationRecovery.retry}>{t('common.retry')}</button>}
         </div>}</div>
-      ) : projectTerminal.selection&&!displayWorkspace ? (<div className="chat-view"><div className="agent-conversation-state" role="status"><p>{projectTerminal.error||t('project.terminal.unavailable')}</p><button type="button" className="fontbtn" onClick={()=>void projectTerminal.refresh()}>{t('common.retry')}</button></div></div>) : projectAgent.selection && !(retainedProjectTerminal && lens === 'terminal') && !(retainedProjectConversation && lens === 'chat') && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.canResume || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
+      ) : projectTerminal.selection&&!displayWorkspace ? (
+        <div className="chat-view"><div className="agent-conversation-state" role="status">
+          <p>{openingRecovery?.message ?? terminalRuntimeMessage}</p>
+          <button type="button" className="fontbtn"
+            onClick={retryOpeningTerminal}>{t('common.retry')}</button>
+        </div></div>
+      ) : projectAgent.selection && !(retainedProjectTerminal && lens === 'terminal') && !(retainedProjectConversation && lens === 'chat') && (!displayWorkspace || !roleTarget || displayWorkspace.paneId !== roleTarget.paneId || ((projectAgent.runtime?.canStart || projectAgent.runtime?.canResume || projectAgent.runtime?.error==='launch-unsupported') && lens === 'chat')) ? (
         <div className="chat-view">
           {!projectAgent.selection.roleId ? <div className="agent-conversation-state project-agent-empty" role="status">
             <p>{projectAgent.error || t('project.agent.empty')}</p>
             {projectAgent.error && <button type="button" className="fontbtn" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button>}
           </div> : <ProjectAgentStartupGuide ownerKey={projectPendingOwnerKey} deadline={projectPendingDeadline} runtime={projectAgent.runtime} loading={projectAgent.loading}
-            starting={projectAgent.starting} launchStartedAt={projectAgent.launchStartedAt} error={projectAgent.error}
-            onStart={() => void projectAgent.start()} onRetry={() => void projectAgent.refresh()}
+            starting={projectAgent.starting} launchStartedAt={projectAgent.launchStartedAt} error={openingRecovery?.message ?? projectAgent.error}
+            onStart={() => void projectAgent.start()} onRetry={retryOpeningAgent}
             onResume={() => void projectAgent.start('resume')}
             onTerminal={roleTarget && displayWorkspace?.paneId===roleTarget.paneId ? () => {setLens('terminal');localStorage.setItem('tw_lens_' + roleTarget.paneId,'terminal');} : undefined} />}
         </div>
       ) : displayWorkspace ? (
         <>
-          {projectTerminal.selection&&(projectTerminal.error||projectTerminal.snapshot?.runtime.status==='unavailable'||projectTerminal.snapshot?.runtime.commandUnconfirmed)&&<div className="workspace-load-error" role="alert"><span>{projectTerminal.error||t(projectTerminal.snapshot?.runtime.commandUnconfirmed?'project.terminal.commandUnconfirmed':'project.terminal.unavailable')}</span><button type="button" onClick={()=>void projectTerminal.refresh()}>{t('common.retry')}</button></div>}
-          {projectAgent.selection && projectAgent.error && <div className="workspace-load-error" role="alert"><span>{projectAgent.error}</span><button type="button" onClick={() => void projectAgent.refresh()}>{t('common.retry')}</button></div>}
-          {projectAgent.selection && (['discovery','topology'] as const).map(source => {
-            const issue = projectReadIssues[source];
-            return issue?.owner === projectReadOwnerKey ? <div className="workspace-load-error" role="alert" key={source}>
-              <span>{issue.message}</span><button type="button" onClick={() => {
-                const selected = projectSelectionRef.current;
-                if (issue.owner !== JSON.stringify([selected?.projectId,selected?.roleId,sessionSelectionRef.current])) return;
-                if (source === 'discovery') retryProjectDiscovery();
-                else { roleOpenedRef.current=null;setRoleOpenRetry(value=>value+1); }
-              }}>{t('common.retry')}</button>
-            </div> : null;
-          })}
           {!selectedProjectItem && <WindowBar
             windows={displayWorkspace.windows}
             windowAgents={windowAgents}
@@ -5469,7 +5612,12 @@ export default function App() {
         </div>
       ) : booting ? (
         <div className="loading">{t('common.loading')}</div>
-      ) : navigationError ? null : bound.length === 0 ? (
+      ) : navigationRecovery ? (
+        <div className="chat-view"><div className="agent-conversation-state" role="status">
+          <p>{navigationRecovery.message}</p>
+          {navigationRecovery.retry && <button type="button" className="fontbtn" onClick={navigationRecovery.retry}>{t('common.retry')}</button>}
+        </div></div>
+      ) : bound.length === 0 ? (
         <button className="empty-cta" onClick={() => setBindOpen(true)}>
           {t('app.noBoundSession')}<span>{t('app.tapToBind')}</span>
         </button>

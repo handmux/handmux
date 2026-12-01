@@ -20,6 +20,7 @@ export function useProjectAgentRuntime() {
  const [selection,setSelection]=useState<Selection|null>(null);
  const [project,setProject]=useState<Project|null>(null);const [role,setRole]=useState<ProjectAgentRole|null>(null);
  const [runtime,setRuntime]=useState<ProjectAgentRuntimeState|null>(null);const [error,setError]=useState<string|null>(null);
+ const [readFailed,setReadFailed]=useState(false);
  const [verified,setVerified]=useState(false);
  const [loading,setLoading]=useState(false);const [launchStartedAt,setLaunchStartedAt]=useState<number|null>(null);
  const starting=launchStartedAt!==null;
@@ -32,6 +33,7 @@ export function useProjectAgentRuntime() {
   setVerified(initial!==null);
   setSelection(next);setProject(p);setRole(r);setRuntime(initial);
   setError(initial?.status==='unavailable' && initial.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);
+  setReadFailed(initial?.status==='unavailable' && initial.error!=='launch-unsupported');
   setLaunchStartedAt(null);setLoading(!!next && !initial);
   if(remember)persistSelection(next);
  },[]);
@@ -41,18 +43,21 @@ export function useProjectAgentRuntime() {
   let failed=false;
   const active=()=>!failed && epoch===generation.current && seq===request.current;
   try{
-   if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setError(null);}return;}
-   const [p,r]=await Promise.all([
+   if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setError(null);setReadFailed(false);}return;}
+   const [p,r,state]=await Promise.all([
     getProject(selected.projectId),getProjectAgent(selected.projectId,selected.roleId),
     getProjectAgentRuntime(selected.projectId,selected.roleId).then(state=>{
      // Runtime validates the project/role itself. Its verified carrier can open
      // while display metadata is still loading, under the same request owner.
-     if(!active())return;
-     setRuntime(state);setError(state.status==='unavailable' && state.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);setVerified(true);
-     if(launchSettled(state))setLaunchStartedAt(null);
+     if(active()){
+      setRuntime(state);setError(state.status==='unavailable' && state.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);setVerified(true);
+      if(launchSettled(state))setLaunchStartedAt(null);
+     }
+     return state;
     }),
    ]);
    if(!active())return;
+   setReadFailed(state.status==='unavailable' && state.error!=='launch-unsupported');
    setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setRole(r);
   }catch(cause){
    failed=true;
@@ -68,8 +73,8 @@ export function useProjectAgentRuntime() {
      const next=orderedProjectAgents(p.id,roles.filter(row=>row.id!==selected.roleId && !isRemoved(p.id,row.id)))[0]??null;
      change({projectId:p.id,roleId:next?.id??null},p,next);
      if(selected.roleId)removeProjectAgentRecord(p.id,selected.roleId);
-    }catch(fallbackError){if(epoch===generation.current && seq===request.current)setError(fallbackError instanceof Error?fallbackError.message:t('project.agent.runtimeReadFailed'));}
-   }else setError(cause instanceof Error?cause.message:t('project.agent.runtimeReadFailed'));
+    }catch{if(epoch===generation.current && seq===request.current){setError(t('project.agent.runtimeReadFailed'));setReadFailed(true);}}
+   }else {setError(t('project.agent.runtimeReadFailed'));setReadFailed(true);}
   }
   finally{if(epoch===generation.current && seq===request.current)setLoading(false)}
  },[change,isRemoved]);
@@ -104,13 +109,13 @@ export function useProjectAgentRuntime() {
     if(epoch!==generation.current)return;
     const next=orderedProjectAgents(p.id,roles.filter(row=>!isRemoved(p.id,row.id)))[0]??null;
     change({projectId:p.id,roleId:next?.id??null},p,next);
-   }).catch(()=>{if(epoch===generation.current)setError(t('project.agent.runtimeReadFailed'));});
+   }).catch(()=>{if(epoch===generation.current){setError(t('project.agent.runtimeReadFailed'));setReadFailed(true);}});
   }
  }),[change,project,isRemoved]);
  const recordProject=useCallback((saved:Project)=>{
   if(current.current?.projectId===saved.id)setProject(previous=>previous?.id===saved.id && previous.version>saved.version?previous:saved);
  },[]);
- return {recordProject,selection,project,role,runtime,verified,error,loading,starting,launchStartedAt,refresh,start,isRemoved,
+ return {recordProject,selection,project,role,runtime,verified,error,readFailed,loading,starting,launchStartedAt,refresh,start,isRemoved,
   hold:useCallback((projectId:string,roleId:string)=>{
    if(current.current?.projectId!==projectId || current.current.roleId!==roleId)return()=>{};
    const token=Symbol();held.current=token;request.current++;

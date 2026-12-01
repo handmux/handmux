@@ -3178,6 +3178,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
   padding: 10px 14px; border-radius: 10px; font-size: 13px;
   box-shadow: 0 6px 20px rgba(0,0,0,.4);
 }
+.workspace-toast { display: flex; align-items: center; gap: 12px; }
+.workspace-toast:has(button) { padding-block: 0; }
+.workspace-toast button {
+  flex: none; min-height: 44px; padding: 0 4px;
+  border: 0; background: transparent; color: inherit; font-weight: 600;
+}
 /* Neutral hint toast (double-back-to-exit): same shape as .doc-toast but grey, not the error red — this is
    an expected prompt, not a failure. Sits above the dock, clear of the safe-area inset. */
 .exit-toast {

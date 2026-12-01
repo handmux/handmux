@@ -27,6 +27,7 @@ interface ProjectPageProps {
   items: readonly ProjectItem[];
   agentsState: ResourceListState | undefined;
   terminalsState: ResourceListState | undefined;
+  resourceRecovery?: {message: string; retry: () => void} | null;
   onSelectItem: (item: ProjectItem) => void;
   onManageItem: (item: ProjectItem) => void;
   onAddAgent: () => void;
@@ -56,7 +57,7 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
       {initialLoading && <div className="bind-session-skeleton" role="status" aria-label={t('common.loading')} aria-busy="true">
         {[0, 1].map(row => <div key={row} className="bind-session-skeleton-row" aria-hidden="true"><i /><i /><i /></div>)}
       </div>}
-      {state?.loaded && !state.error && count === 0 && <p className="project-resource-empty">{emptyLabel}</p>}
+      {state?.loaded && count === 0 && <p className="project-resource-empty">{emptyLabel}</p>}
     </div>
   </section>;
 }
@@ -107,7 +108,7 @@ function TerminalCard({item, onOpen, onManage}: {
 }
 
 export default function ProjectPage({settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
-  items, agentsState, terminalsState, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
+  items, agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
   const [settingsLoaded,setSettingsLoaded]=useState(false);
   const onSettingsLoaded=useCallback(()=>setSettingsLoaded(true),[]);
@@ -173,6 +174,10 @@ export default function ProjectPage({settingsContent, tab, scrollPositions, onTa
         className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
         hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
         {item.id === 'resources' ? <div className="project-resources">
+          {resourceRecovery && <div className="agent-conversation-state" role="status">
+            <p>{resourceRecovery.message}</p>
+            <button type="button" className="fontbtn" onClick={resourceRecovery.retry}>{t('common.retry')}</button>
+          </div>}
           <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
             state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
             {agents.map(resource => <AgentCard key={resource.id} item={resource}
