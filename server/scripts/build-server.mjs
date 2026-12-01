@@ -4,7 +4,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
+  mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compileServer } from './compile-server.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const server = path.resolve(here, '..');
@@ -19,15 +20,39 @@ const root = path.resolve(server, '..');
 const out = path.join(server, 'dist');
 
 function containsClientBuild(publicDir, expectedVersion) {
-  const assets = path.join(publicDir, 'assets');
-  if (!existsSync(assets)) return false;
-  for (const entry of readdirSync(assets, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    try {
-      if (readFileSync(path.join(assets, entry.name), 'utf8').includes(expectedVersion)) return true;
-    } catch { /* ignore non-text assets */ }
-  }
+  try {
+    const html = readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+    for (const [script] of html.matchAll(/<script\b[^>]*>/gi)) {
+      if (!/\stype\s*=\s*(["'])module\1/i.test(script)) continue;
+      const src = /\ssrc\s*=\s*(["'])([^"']+)\1/i.exec(script)?.[2];
+      if (!src) continue;
+      const { pathname } = new URL(src, 'https://handmux.invalid/');
+      // Vite's base can prefix the URL, while the packaged files stay under public/assets.
+      const assets = pathname.lastIndexOf('/assets/');
+      if (assets === -1 || !pathname.endsWith('.js')) continue;
+      const entry = path.join(publicDir, pathname.slice(assets + 1));
+      if (readFileSync(entry, 'utf8').includes(expectedVersion)) return true;
+    }
+  } catch { /* a missing index or entry cannot match */ }
   return false;
+}
+
+function publishDist(staged, previous) {
+  try {
+    renameSync(out, previous);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  try {
+    renameSync(staged, out);
+  } catch (error) {
+    // Another successful build can publish in the small gap between the two renames.
+    if (error.code !== 'EEXIST' && error.code !== 'ENOTEMPTY') {
+      if (existsSync(previous)) renameSync(previous, out);
+      throw error;
+    }
+  }
+  rmSync(previous, { recursive: true, force: true });
 }
 
 execFileSync(process.execPath, [path.join(server, 'scripts', 'write-build-meta.mjs')], {
@@ -56,29 +81,30 @@ if (!publicCandidates.some((candidate) => containsClientBuild(candidate, expecte
   }
 }
 
-rmSync(out, { recursive: true, force: true });
-execFileSync(
-  process.execPath,
-  [path.join(server, 'node_modules', 'typescript', 'bin', 'tsc'), '--project', path.join(server, 'tsconfig.build.json')],
-  { cwd: server, stdio: 'inherit' },
-);
+const cacheDir = path.join(server, '.cache');
+mkdirSync(cacheDir, { recursive: true });
+const staging = mkdtempSync(path.join(cacheDir, 'server-build-'));
+const previous = path.join(staging, 'previous-dist');
+try {
+  const staged = compileServer(server, staging);
+  // Keep the public launcher path stable. The snapshot retains tsc's original filename.
+  renameSync(path.join(staged, 'bin', 'handmux-main.js'), path.join(staged, 'bin', 'handmux.js'));
 
-// Keep the public launcher path stable while the implementation itself migrates from JS to TS.
-renameSync(path.join(out, 'bin', 'handmux-main.js'), path.join(out, 'bin', 'handmux.js'));
+  cpSync(path.join(server, 'hooks'), path.join(staged, 'hooks'), { recursive: true });
 
-// Runtime code keeps the same relative layout inside dist: bin/, src/, connectors/, hooks/, public/ and package.json.
-// This lets migration happen file-by-file without making asset lookup depend on whether a module is JS or TS.
-cpSync(path.join(server, 'hooks'), path.join(out, 'hooks'), { recursive: true });
+  const publicSource = publicCandidates.find((candidate) => containsClientBuild(candidate, expectedClientBuild));
+  const stagedPublic = path.join(staged, 'public');
+  if (publicSource) cpSync(publicSource, stagedPublic, { recursive: true });
+  if ((publicSource || existsSync(path.join(root, 'web')) || existsSync(path.join(server, 'public'))) &&
+      !containsClientBuild(stagedPublic, expectedClientBuild)) {
+    throw new Error(`[build-server] no web bundle matches ${expectedClientBuild}`);
+  }
 
-const publicSource = publicCandidates.find((candidate) => containsClientBuild(candidate, expectedClientBuild));
-if (publicSource) cpSync(publicSource, path.join(out, 'public'), { recursive: true });
-else if (existsSync(path.join(root, 'web')) || existsSync(path.join(server, 'public'))) {
-  throw new Error(`[build-server] no web bundle matches ${expectedClientBuild}`);
+  // Keep package metadata adjacent to the CLI for --version and update checks.
+  writeFileSync(path.join(staged, 'package.json'), `${JSON.stringify(packageInfo, null, 2)}\n`);
+  writeFileSync(path.join(staged, 'build-meta.json'), `${JSON.stringify(buildMeta, null, 2)}\n`);
+  publishDist(staged, previous);
+} finally {
+  // If publishing and restoring both fail, leave the previous dist available for recovery.
+  if (!existsSync(previous)) rmSync(staging, { recursive: true, force: true });
 }
-
-// The compiled CLI reads its adjacent package metadata for --version and update checks. Keep a generated
-// copy in dist so those lookups remain deterministic in source builds and in the published tarball.
-mkdirSync(out, { recursive: true });
-writeFileSync(path.join(out, 'package.json'), `${JSON.stringify(packageInfo, null, 2)}\n`);
-const buildMetaPath = path.join(server, 'build-meta.json');
-if (existsSync(buildMetaPath)) cpSync(buildMetaPath, path.join(out, 'build-meta.json'));

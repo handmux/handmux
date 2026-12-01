@@ -5,8 +5,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
+  mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -63,6 +67,7 @@ for (const file of [
   path.join(server, 'tsconfig.json'),
   path.join(server, 'tsconfig.build.json'),
   path.join(server, 'scripts', 'build-server.mjs'),
+  path.join(server, 'scripts', 'compile-server.mjs'),
   path.join(server, 'scripts', 'bundle-web.mjs'),
   path.join(server, 'scripts', 'write-build-meta.mjs'),
   path.join(root, 'README.md'),
@@ -102,11 +107,18 @@ if (!forceNew && existsSync(output)) {
     }
   } catch { /* regenerate malformed or legacy metadata */ }
 }
-if (!buildId) buildId = randomBytes(6).toString('hex');
-const metadata = {
-  version,
-  buildId,
-  sourceHash,
-};
-writeFileSync(output, `${JSON.stringify(metadata, null, 2)}\n`);
-console.log(`[build-meta] ${metadata.version}+${metadata.buildId}${forceNew ? ' (new deployment)' : ''}`);
+if (!buildId) {
+  buildId = randomBytes(6).toString('hex');
+  const metadata = { version, buildId, sourceHash };
+  const cache = path.join(server, '.cache');
+  mkdirSync(cache, { recursive: true });
+  const staging = mkdtempSync(path.join(cache, 'build-meta-'));
+  try {
+    const temporary = path.join(staging, 'build-meta.json');
+    writeFileSync(temporary, `${JSON.stringify(metadata, null, 2)}\n`);
+    renameSync(temporary, output);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+console.log(`[build-meta] ${version}+${buildId}${forceNew ? ' (new deployment)' : ''}`);
