@@ -8,7 +8,7 @@ async function fixture() {
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex',responsibilities:'Keep "quotes"\n职责'});
  let observed:any={kind:'missing'};
- const carrier={destroy:vi.fn(async()=>({kind:'unknown' as const})),read:vi.fn(async()=>observed),create:vi.fn(async(intent:any,_prepared?:unknown,validate?:()=>Promise<void>)=>{if(validate)await validate();observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
+ const carrier={readLaunchEnvironment:vi.fn(async()=>({})),destroy:vi.fn(async(_intent:unknown,_before:()=>Promise<void>):Promise<import('../src/projectTask/agentLaunch.js').CarrierObservation>=>({kind:'unknown'})),read:vi.fn(async()=>observed),create:vi.fn(async(intent:any,_prepared?:unknown,validate?:()=>Promise<void>)=>{if(validate)await validate();observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
  const prepare=vi.fn(async()=>({executable:'/fixed/runner',args:['arg']}));
  const deps={runtime,carrier,lock:{withLock:async(_owner:any,fn:any)=>fn()},launchFor:()=>({apiVersion:1 as const,prepare}),currentRun:()=>null};
  return {runtime,project,role,carrier,prepare,deps,setObserved:(value:any)=>{observed=value},service:createProjectAgentLaunchService(deps)};
@@ -203,4 +203,88 @@ it('resumes a trusted session with frozen legacy instructions after project and 
   await service.start(f.project.id,f.role.id,{expectedVersion:2,requestId:'resume',mode:'resume',expectedOperationId:first.operationId});
   expect(prepareResume).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:legacyInstructions,sessionId:'native'},expect.any(AbortSignal));
  }finally{await f.runtime.close()}
+});
+
+describe('stop a project Agent while keeping its conversation',()=>{
+ async function running(){
+  const f=await fixture();
+  let lease={ref:{agentId:'codex',paneId:'%1',runId:'run-one',sessionId:'thread-one'},signal:new AbortController().signal,
+   process:{pid:101,startedAt:123,tty:'tty-a'}};
+  const prepareResume=vi.fn(async()=>({executable:'/resume',args:[]}));
+  const verifyForegroundProcess=vi.fn(async()=>true);
+  const verifyStopRecovery=vi.fn(async()=>{});
+  const deps={...f.deps,verifyForegroundProcess,currentRun:()=>lease,launchFor:()=>({...f.deps.launchFor(),prepareResume,verifyStopRecovery})};
+  const service=createProjectAgentLaunchService(deps);
+  const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'initial'});
+  const choice={expectedVersion:1,expectedOperationId:state.operationId,expectedRunId:lease.ref.runId};
+  const stop=()=>service.stop(f.project.id,f.role.id,choice);
+  const read=()=>service.read(f.project.id,f.role.id);
+  return {...f,service,deps,state,choice,stop,read,prepareResume,verifyForegroundProcess,verifyStopRecovery,
+   replace:()=>{lease={...lease,ref:{...lease.ref,runId:'run-new',sessionId:'thread-new'}}}};
+ }
+ it('stops the chosen managed run once, retains its exact session and rejects the old choice after restore',async()=>{
+  const f=await running();try{
+   expect((await f.read()).canStop).toBe(true);
+   f.deps.carrier.destroy.mockImplementation(async(_intent:any,before:()=>Promise<void>)=>{
+    await before();f.setObserved({kind:'missing'});return {kind:'missing' as const};
+   });
+   const state=await f.stop();
+   expect(state).toMatchObject({canStart:true,canResume:true,operationId:f.choice.expectedOperationId});
+   expect(state.target).toBeUndefined();expect(state.run).toBeUndefined();
+   expect(await f.runtime.requireStore().getProjectAgent(f.project.id,f.role.id)).toEqual(f.role);
+   await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'resume',mode:'resume',expectedOperationId:state.operationId});
+   expect(f.prepareResume).toHaveBeenCalledWith({sessionId:'thread-one',cwd:f.project.rootPath,instructions:'Builder\n\nKeep "quotes"\n职责'},expect.any(AbortSignal));
+   await expect(f.stop()).rejects.toMatchObject({code:'VERSION_CONFLICT'});
+   expect(f.deps.carrier.destroy).toHaveBeenCalledTimes(1);
+  }finally{await f.runtime.close()}
+ });
+ it('withholds stop for a provider without resume and for an unrecorded replacement association',async()=>{
+  const f=await running();try{
+   const unsupported=createProjectAgentLaunchService({...f.deps,launchFor:()=>({apiVersion:1,prepare:f.prepare})});
+   expect((await unsupported.read(f.project.id,f.role.id)).canStop).not.toBe(true);
+   await expect(unsupported.stop(f.project.id,f.role.id,f.choice)).rejects.toMatchObject({status:409});
+   f.replace();
+   expect((await f.read()).canStop).not.toBe(true);
+   await expect(f.stop()).rejects.toMatchObject({status:409});
+   expect(f.carrier.destroy).not.toHaveBeenCalled();
+  }finally{await f.runtime.close()}
+ });
+ it.each(['foreground','lease','revoked'])('rechecks %s immediately before destroying the carrier',async(boundary)=>{
+  const f=await running();try{
+   let dispatched=false,authorized=true;
+   f.carrier.destroy.mockImplementation(async(_intent:any,before:()=>Promise<void>)=>{
+    if(boundary==='foreground')f.verifyForegroundProcess.mockResolvedValueOnce(false);
+    if(boundary==='lease')f.verifyForegroundProcess.mockImplementationOnce(async()=>{f.replace();return true});
+    if(boundary==='revoked')authorized=false;
+    await before();dispatched=true;return {kind:'unknown' as const};
+   });
+   await expect(withRequestAuthority(()=>{if(!authorized)throw Error('revoked')},f.stop)).rejects.toThrow();
+   expect(f.carrier.destroy).toHaveBeenCalledTimes(1);expect(dispatched).toBe(false);
+  }finally{await f.runtime.close()}
+ });
+ it('keeps the live process when its native history cannot be independently reopened',async()=>{
+  const f=await running();try{
+   await f.read();expect(f.verifyStopRecovery).not.toHaveBeenCalled();
+   f.verifyStopRecovery.mockRejectedValueOnce(new Error('rollout unavailable'));
+   await expect(f.stop()).rejects.toMatchObject({code:'PROJECT_AGENT_RECOVERY_UNVERIFIED'});
+   expect(f.verifyStopRecovery).toHaveBeenCalledWith({cwd:f.project.rootPath,sessionId:'thread-one'},expect.any(AbortSignal),f.carrier.readLaunchEnvironment);
+   expect(f.carrier.destroy).not.toHaveBeenCalled();
+  }finally{await f.runtime.close()}
+ });
+ it('protects a pending task message before running the native stop probe',async()=>{
+  const f=await running();try{
+   const task=await f.runtime.requireStore().createProjectTask(f.project.id,{title:'Task',description:'Send once',type:'task',assigneeRoleId:f.role.id});
+   f.runtime.requireDatabase().prepare("INSERT INTO project_task_executions(id,task_id,project_id,role_id,request_id,phase,record_json) VALUES('exec',?,?,?,'req','queued','{}')")
+    .run(task.id,f.project.id,f.role.id);
+   await expect(f.stop()).rejects.toMatchObject({code:'TASK_TRANSITION_INVALID'});
+   expect(f.verifyStopRecovery).not.toHaveBeenCalled();expect(f.carrier.destroy).not.toHaveBeenCalled();
+  }finally{await f.runtime.close()}
+ });
+ it('keeps an inconclusive stop retryable without replacing the carrier',async()=>{
+  const f=await running();try{
+   await expect(f.stop()).rejects.toMatchObject({code:'PROJECT_AGENT_STOP_UNCONFIRMED'});
+   expect((await f.read()).run?.runId).toBe('run-one');
+   expect(f.carrier.create).toHaveBeenCalledTimes(1);
+  }finally{await f.runtime.close()}
+ });
 });

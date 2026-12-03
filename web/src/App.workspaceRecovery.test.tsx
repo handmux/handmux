@@ -25,7 +25,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -3950,6 +3950,41 @@ describe('project role Window prepare and atomic publication',()=>{
   };
   return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeA,runtimeB,topology,select};
  }
+ it.each([true,false])('confirms stopping only the chosen role and preserves selection (selected=%s)',async(selected)=>{
+  const f=await setup('chat','terminal');
+  const role=selected?f.roleA:f.roleB;
+  const state=selected?f.runtimeA:f.runtimeB;
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...state,canStop:true});
+  projectRoleApi.stopProjectAgent.mockResolvedValue({status:'interrupted',operationId:state.operationId,canStart:true,canResume:true,continuity:'existing',agentId:role.agentId,roleVersion:1});
+  act(()=>roleEntry.drawer!.onManageProjectAgent!(f.project as Project,role as ProjectAgentRole,[role as ProjectAgentRole]));
+  await flush();
+  const sheet=within(screen.getByRole('dialog',{name:role.name}));
+  fireEvent.click(sheet.getByRole('button',{name:'停止运行'}));
+  expect(projectRoleApi.stopProjectAgent).not.toHaveBeenCalled();
+  fireEvent.click(sheet.getByRole('button',{name:/确认停止/}));
+  await flush();
+  expect(projectRoleApi.stopProjectAgent).toHaveBeenCalledWith(f.project.id,role.id,{expectedVersion:1,expectedOperationId:state.operationId,expectedRunId:state.run.runId});
+  expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
+  if(selected){
+   expect(screen.queryByText('Answer A')).toBeNull();
+   expect(screen.getByRole('button',{name:'恢复会话'})).toBeTruthy();
+   expect(screen.getByRole('button',{name:'新建会话'})).toBeTruthy();
+  }else expect(screen.getByText('Answer A')).toBeTruthy();
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it('discards stop eligibility from a closed menu when a different role is unsupported',async()=>{
+  const f=await setup('chat','terminal');
+  const first=deferred();
+  projectRoleApi.getProjectAgentRuntime.mockReturnValueOnce(first.promise).mockResolvedValue(f.runtimeB);
+  const open=(role:typeof f.roleA)=>act(()=>roleEntry.drawer!.onManageProjectAgent!(f.project as Project,role as ProjectAgentRole,[]));
+  open(f.roleA);await flush();
+  fireEvent.click(within(screen.getByRole('dialog',{name:'A'})).getByRole('button',{name:'取消'}));
+  open(f.roleB);await flush();
+  await act(async()=>first.resolve({...f.runtimeA,canStop:true}));await flush();
+  const sheet=within(screen.getByRole('dialog',{name:'B'}));
+  expect(sheet.queryByRole('button',{name:'停止运行'})).toBeNull();
+  expect(sheet.getByRole('button',{name:'Agent 配置'})).toBeTruthy();
+ });
  it('keeps project tools open and revokes directory access until the selected Agent is reverified', async () => {
    const f = await setup('chat','terminal');
    const bar = within(requiredElement(document,'.topbar'));

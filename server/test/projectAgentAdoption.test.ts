@@ -37,16 +37,16 @@ async function fixture() {
   const carrier = createOwnedAgentTmux(run);
   let generation: 'same' | 'exited' | 'unknown' = 'same';
   const shell = { executable: '/bin/cat', args: ['-u'] };
-  const launcher = { apiVersion: 1 as const, prepare: vi.fn(async () => shell), prepareResume: vi.fn(async () => shell), prepareNativeResume: vi.fn(async () => shell) };
+  const launcher = { apiVersion: 1 as const, prepare: vi.fn(async () => shell), prepareResume: vi.fn(async () => shell), prepareNativeResume: vi.fn(async () => shell), verifyStopRecovery: vi.fn(async () => {}) };
   const processes = createLocalAgentProcessContext();
-  const verify = vi.fn(async (source: AdoptionSource, identity: NonNullable<AgentRunLease['process']>) => {
+  const verify = vi.fn(async (source: Pick<AdoptionSource,'tty'>, identity: NonNullable<AgentRunLease['process']>) => {
     const rows = await processes.inspectForegroundGroupFresh!(source);
     return rows.some(row => row.pid === identity.pid && row.startedAt === identity.startedAt && row.tty === identity.tty);
   });
   const makeLaunch = () => createProjectAgentLaunchService({
     runtime, carrier,
     lock: createWorkspaceLock({ dir: path.join(scratch, 'mutation-lock'), retryMs: 5 }), launchFor: () => launcher,
-    currentRun: paneId => leases.get(paneId) ?? null, processGeneration: async () => generation, verifyAdoptionProcess: verify,
+    currentRun: paneId => leases.get(paneId) ?? null, processGeneration: async () => generation, verifyForegroundProcess: verify,
   });
   const launch = makeLaunch();
   const terminalCarrier = createProjectTerminalTmux(run);
@@ -160,8 +160,15 @@ it('restores an adopted native session with its original directory and no projec
   await f.roles.updateProject(f.projectId, { expectedVersion: 1, description: 'Updated project' });
   const edited = await f.roles.updateProjectAgent(f.projectId, role.id, { expectedVersion: 1, responsibilities: 'later role edits' });
   const old = await f.launch.read(f.projectId, role.id);
-  // Kill only the opted-in test pane on this fixture's private socket.
-  await f.run(['kill-pane', '-t', source.ref.paneId]);
+  expect(old.canStop).toBe(true);
+  const stop = f.base + '/agents/' + role.id + '/stop';
+  const choice = {expectedVersion: edited.version, expectedOperationId: old.operationId, expectedRunId: source.ref.runId};
+  await f.auth(request(f.app).post(stop)).send({...choice, sessionId: source.ref.sessionId}).expect(400);
+  const result = (await f.auth(request(f.app).post(stop)).send(choice).expect(200)).body;
+  expect(result).toMatchObject({canStart: true, canResume: true});
+  expect(result.target).toBeUndefined();
+  expect(f.launcher.verifyStopRecovery).toHaveBeenCalledWith({cwd:await fs.realpath(original),sessionId:source.ref.sessionId},expect.any(AbortSignal),f.carrier.readLaunchEnvironment);
+  expect(await f.roles.getProjectAgent(f.projectId, role.id)).toEqual(edited);
   f.leases.clear();
   const stopped = await f.launch.read(f.projectId, role.id);
   expect(stopped).toMatchObject({ status: 'interrupted', canResume: true });

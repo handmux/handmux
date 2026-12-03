@@ -19,7 +19,7 @@ const sameProcess = (a: Process | undefined, b: Process | undefined) => !!a && !
 export function createAgentAdoption(options: {
   runtime: ProjectTaskRuntime; carrier: ProjectAgentCarrier;
   currentRun: (paneId: string) => AgentRunLease | null;
-  verifyAdoptionProcess?: (source: AdoptionSource, process: Process) => Promise<boolean>;
+  verifyForegroundProcess?: (source: Pick<AdoptionSource,'tty'>, process: Process) => Promise<boolean>;
   lock: { withLock<T>(owner: { operationId: string; }, fn: () => Promise<T>): Promise<T>; };
 }, reconcile: (intent: ProjectAgentLaunchIntent, persist: boolean) => Promise<{ target?: unknown; }>) {
   const store = () => createProjectAgentLaunchStore(options.runtime.requireDatabase(), () => options.runtime.successfulWrite());
@@ -29,7 +29,7 @@ export function createAgentAdoption(options: {
     return row;
   }
   function adapter() {
-    if (!options.carrier.adoption || !options.verifyAdoptionProcess)
+    if (!options.carrier.adoption || !options.verifyForegroundProcess)
       throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED', 503, 'Agent terminal access is unavailable. Retry after reconnecting.');
     return options.carrier.adoption;
   }
@@ -95,7 +95,7 @@ export function createAgentAdoption(options: {
         if (!lease?.process || lease.ref.runId !== runId) throw changed();
         const process = { ...lease.process };
         const verify = async () => {
-          if (!await options.verifyAdoptionProcess!(source, process) || current(source) !== lease || lease.ref.runId !== runId) throw changed();
+          if (!await options.verifyForegroundProcess!(source, process) || current(source) !== lease || lease.ref.runId !== runId) throw changed();
           assertRequestAuthority();
         };
         await verify();

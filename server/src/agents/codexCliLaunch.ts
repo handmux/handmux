@@ -11,8 +11,8 @@ export function tomlInstructionString(value:string):string {return JSON.stringif
 
 /** Read effective native config in the project cwd without mutating it or creating a thread/turn. */
 export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
- spawn=spawnChild,timeoutMs=8_000,sessionId,
-}:{spawn?:typeof spawnChild;timeoutMs?:number;sessionId?:string}={}):Promise<string|null>{
+ spawn=spawnChild,timeoutMs=8_000,sessionId,env=process.env,
+}:{spawn?:typeof spawnChild;timeoutMs?:number;sessionId?:string;env?:NodeJS.ProcessEnv}={}):Promise<string|null>{
  return new Promise((resolve,reject)=>{
   if(signal.aborted){reject(new Error('Launch cancelled'));return}
   if(sessionId!==undefined && !isSessionUuid(sessionId)){reject(new Error('Invalid native session'));return}
@@ -30,7 +30,7 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
   const cancel=()=>finish(new Error('Launch cancelled'));
   const timer=setTimeout(()=>finish(new Error('Native configuration unavailable')),timeoutMs);
   signal.addEventListener('abort',cancel,{once:true});
-  try{child=spawn('codex',['app-server'],{cwd,env:process.env,stdio:['pipe','pipe','ignore']})}catch{finish(new Error('Native configuration unavailable'));return}
+  try{child=spawn('codex',['app-server'],{cwd,env,stdio:['pipe','pipe','ignore']})}catch{finish(new Error('Native configuration unavailable'));return}
   const send=(value:unknown)=>child.stdin?.write(JSON.stringify(value)+'\n');
   child.on('error',()=>finish(new Error('Native configuration unavailable')));
   child.on('exit',()=>finish(new Error('Native configuration unavailable')));
@@ -74,6 +74,10 @@ export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
   return prepare(instructions,signal);
  },async prepareResume({instructions,sessionId},signal){
   return prepare(instructions,signal,sessionId);
+ },async verifyStopRecovery({cwd,sessionId},signal,readLaunchEnvironment){
+  const paths=await readLaunchEnvironment(['HOME','CODEX_HOME','CODEX_SQLITE_HOME','PATH']);
+  if(!paths.HOME || !paths.PATH)throw new Error('Native conversation environment unavailable');
+  await readCodexDeveloperInstructions(cwd,signal,{sessionId,env:{...process.env,...paths}});
  },async prepareNativeResume({sessionId},signal){
   return prepare(null,signal,sessionId);
  }};

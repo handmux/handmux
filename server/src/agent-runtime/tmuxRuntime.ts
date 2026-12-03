@@ -251,7 +251,7 @@ export function createLocalAgentProcessContext({
   // One `ps` read, shared by both evidence methods below. The full-system scan is only the fallback for a
   // platform whose targeted query returns nothing; rows are always re-filtered to the pane's own tty.
   const foregroundGroup = async (
-    pane: LivePane,
+    pane: Pick<LivePane,'tty'>,
     fresh = false,
   ): Promise<{ tty: string; rows: ForegroundRow[] }> => {
     const tty = normTty(pane.tty);
@@ -351,7 +351,7 @@ export function createLocalAgentProcessContext({
       }));
       return value.map((entry) => ({ ...entry }));
     },
-    async inspectForegroundGroupFresh(pane: LivePane): Promise<readonly ForegroundProcessIdentity[]> {
+    async inspectForegroundGroupFresh(pane: Pick<LivePane,'tty'>): Promise<readonly ForegroundProcessIdentity[]> {
       const tty = normTty(pane.tty);
       if (!tty) return [];
       const { rows } = await foregroundGroup(pane, true);

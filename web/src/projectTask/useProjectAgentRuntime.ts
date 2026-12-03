@@ -116,10 +116,17 @@ export function useProjectAgentRuntime() {
   if(current.current?.projectId===saved.id)setProject(previous=>previous?.id===saved.id && previous.version>saved.version?previous:saved);
  },[]);
  return {recordProject,selection,project,role,runtime,verified,error,readFailed,loading,starting,launchStartedAt,refresh,start,isRemoved,
-  hold:useCallback((projectId:string,roleId:string)=>{
+  hold:useCallback((projectId:string,roleId:string,revokeAccess=false)=>{
    if(current.current?.projectId!==projectId || current.current.roleId!==roleId)return()=>{};
    const token=Symbol();held.current=token;request.current++;
-   return()=>{if(held.current===token)held.current=null;};
+   if(revokeAccess)setVerified(false);
+   return(state?:ProjectAgentRuntimeState)=>{
+    if(held.current!==token)return;
+    held.current=null;
+    if(state){
+     setRuntime(state);setVerified(true);setError(null);setReadFailed(false);setLoading(false);setLaunchStartedAt(null);
+    }
+   };
   },[]),
   selectProject:useCallback((p:Project)=>change({projectId:p.id,roleId:null},p),[change]),
   select:useCallback((p:Project,r:ProjectAgentRole,initial?:ProjectAgentRuntimeState)=>{

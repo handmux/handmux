@@ -6,7 +6,7 @@ import {moveProjectItem} from './projectTask/useProjectAgents.js';
 import {listProjectTerminals,getProjectTerminal,createProjectTerminal,renameProjectTerminal,closeProjectTerminal} from './projectTask/api.js';
 import type {ProjectTerminalSnapshot,ProjectTerminal,ProjectItemSelection} from './projectTask/contracts.js';
 import type {Project,ProjectAgentRole} from './projectTask/contracts.js';
-import {getProject, getProjectAgent, getProjectAgentRuntime, deleteProjectAgent, listProjectAgents} from './projectTask/api.js';
+import {getProject, getProjectAgent, getProjectAgentRuntime, stopProjectAgent, deleteProjectAgent, listProjectAgents} from './projectTask/api.js';
 import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTask/useProjectAgentRuntime.js';
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
@@ -124,7 +124,7 @@ import DirPicker from './components/DirPicker.jsx';
 import DocLinkPopover from './components/DocLinkPopover.jsx';
 import IdeaPanel from './components/IdeaPanel.jsx';
 import Changelog from './components/Changelog.jsx';
-import { FolderIcon, ChevronRightIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, XIcon } from './components/icons.jsx';
+import { FolderIcon, ChevronRightIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, StopIcon, XIcon } from './components/icons.jsx';
 import { useKeyboardInset } from './hooks/useKeyboardInset.js';
 import { useAsrAvailable } from './voice/useAsrAvailable.js';
 import { usePageScrollLock } from './hooks/usePageScrollLock.js';
@@ -510,9 +510,10 @@ export default function App() {
   if (projectAgent.selection?.roleId && !projectAgent.isRemoved(projectAgent.selection.projectId,projectAgent.selection.roleId) && !projectWindows.some(tab => tab.id === projectAgent.selection?.roleId)) {
     projectWindows.push({id: projectAgent.selection.roleId, name: t('common.loading'), panes: 0});
   }
-  const [projectRoleMenu, setProjectRoleMenu] = useState<{project:Project;role:ProjectAgentRole;roles:ProjectAgentRole[];terminals?:ProjectTerminalSnapshot[];sizeMenu:symbol} | null>(null);
+  const [projectRoleMenu, setProjectRoleMenu] = useState<{project:Project;role:ProjectAgentRole;roles:ProjectAgentRole[];terminals?:ProjectTerminalSnapshot[];sizeMenu:symbol;stopChoice?:{expectedOperationId:string;expectedRunId:string};stopEpoch?:number} | null>(null);
   const projectDeleteBusyRef = useRef(false);
-  const [projectDeleteBusy,setProjectDeleteBusy] = useState(false);
+  const [projectRoleMutation,setProjectRoleMutation] = useState<'stop'|'delete'|null>(null);
+  const projectDeleteBusy=projectRoleMutation!==null;
   const [projectDeleteError,setProjectDeleteError] = useState<{projectId:string;roleId:string;message:string}|null>(null);
   const projectMenuRoles = projectRoleMenu ? projectItems(projectRoleMenu.project.id,projectRoleMenu.roles,projectRoleMenu.terminals??[]) : [];
   const openProjectRoleMenu = (project:Project,role:ProjectAgentRole,roles:ProjectAgentRole[],terminals:ProjectTerminalSnapshot[]=projectTabTerminals):void => {
@@ -2629,9 +2630,43 @@ export default function App() {
     }
   };
 
+  const stopManagedProjectRole = async ():Promise<void> => {
+    const menu=projectRoleMenu;
+    if(!menu?.stopChoice || menu.stopEpoch!==sessionSelectionRef.current || projectDeleteBusyRef.current)return;
+    projectDeleteBusyRef.current=true;setProjectRoleMutation('stop');setProjectDeleteError(null);
+    const {project,role,stopChoice}=menu;
+    const epoch=sessionSelectionRef.current;
+    const stillSelected=()=>epoch===sessionSelectionRef.current && perspectiveRef.current==='project'
+      && projectSelectionRef.current?.projectId===project.id && projectSelectionRef.current.roleId===role.id;
+    const release=projectAgent.hold(project.id,role.id,true);
+    if(stillSelected()){
+      projectAccessRef.current.ready=false;projectAccessRef.current.terminalReady=false;
+    }
+    try {
+      const state=await stopProjectAgent(project.id,role.id,{expectedVersion:role.version,...stopChoice});
+      release(state);
+      if(stillSelected()){
+        ++windowSwitchRef.current;roleOpenedRef.current=null;currentRef.current=null;setCurrent(null);
+      }
+      setProjectRoleMenu(current=>current?.sizeMenu===menu.sizeMenu?null:current);
+    }catch(error){
+      release();
+      if(stillSelected())void projectAgent.refresh();
+      if(!handledAuth(error)){
+        const key=error instanceof ApiError && error.code==='TASK_TRANSITION_INVALID'?'project.agent.stopPendingTask'
+          :error instanceof ApiError && error.code==='PROJECT_AGENT_RECOVERY_UNVERIFIED'?'project.agent.stopRecoveryUnverified'
+          :error instanceof ApiError && ['VERSION_CONFLICT','PROJECT_AGENT_IDENTITY_MISMATCH'].includes(error.code??'')?'project.agent.stopChanged':'project.agent.stopUnconfirmed';
+        setProjectDeleteError({projectId:project.id,roleId:role.id,message:t(key)});
+        setProjectRoleMenu(current=>{
+          if(current?.sizeMenu!==menu.sizeMenu)return current;
+          const {stopChoice:_,...rest}=current;return rest;
+        });
+      }
+    }finally{projectDeleteBusyRef.current=false;setProjectRoleMutation(null);}
+  };
   const deleteManagedProjectRole = async ():Promise<void> => {
     const target=projectRoleMenu;if(!target || projectDeleteBusyRef.current)return;
-    projectDeleteBusyRef.current=true;setProjectDeleteBusy(true);setProjectDeleteError(null);
+    projectDeleteBusyRef.current=true;setProjectRoleMutation('delete');setProjectDeleteError(null);
     const navigationEpoch=sessionSelectionRef.current;
     const release=projectAgent.hold(target.project.id,target.role.id);
     try {
@@ -2661,7 +2696,7 @@ export default function App() {
           setProjectRoleMenu(current=>current?.role.id===target.role.id && current.project.id===target.project.id?{...current,role,roles:current.roles.map(row=>row.id===role.id?role:row)}:current);
         }).catch(()=>{/* retain retryable target */});
       }
-    }finally{release();projectDeleteBusyRef.current=false;setProjectDeleteBusy(false);}
+    }finally{release();projectDeleteBusyRef.current=false;setProjectRoleMutation(null);}
   };
   const openProjectAgentTarget = useCallback(async (target:{projectId:string;roleId:string;terminalNotificationId?:string}) => {
     if(projectAgent.isRemoved(target.projectId,target.roleId))return false;
@@ -3097,28 +3132,34 @@ export default function App() {
     }
   }, [current?.session?.id, handledAuth]);
 
-  const projectSizeMenu = rootView === 'project' ? (projectTerminalMenu ?? projectRoleMenu) : null;
+  const projectSizeMenu = rootView === 'project' ? (projectTerminalMenu ?? projectRoleMenu) : projectRoleMenu;
   const projectSizeMenuId = projectSizeMenu?.sizeMenu;
   const projectSizeProjectId = projectSizeMenu?.project.id;
-  const projectSizeResourceId = projectTerminalMenu?.snapshot.terminal.id ?? projectRoleMenu?.role.id;
-  const projectSizeIsTerminal = !!projectTerminalMenu;
+  const projectSizeIsTerminal = !!projectTerminalMenu && projectSizeMenu===projectTerminalMenu;
+  const projectSizeResourceId = projectSizeIsTerminal ? projectTerminalMenu.snapshot.terminal.id : projectRoleMenu?.role.id;
   const projectSizeEpoch = sessionSelectionRef.current;
-  const projectSizeWindow = projectSizeMenuId && windowInManagement?.projectSizeOwner?.menu === projectSizeMenuId
+  const projectSizeWindow = rootView === 'project' && projectSizeMenuId && windowInManagement?.projectSizeOwner?.menu === projectSizeMenuId
     && windowInManagement.projectSizeOwner.epoch === projectSizeEpoch ? windowInManagement : null;
   useEffect(() => {
     if (needToken || !projectSizeMenuId || !projectSizeProjectId || !projectSizeResourceId) return;
     const epoch = projectSizeEpoch;
     let cancelled = false;
-    const ownsRead = () => !cancelled && sessionSelectionRef.current === epoch && perspectiveRef.current === 'project';
+    const ownsRead = () => !cancelled && sessionSelectionRef.current === epoch;
     // A project tab ID is a resource ID. Resolve its owned tmux window even when another tab is selected.
     const runtime = projectSizeIsTerminal
       ? getProjectTerminal(projectSizeProjectId, projectSizeResourceId).then(snapshot => snapshot.runtime)
-      : getProjectAgentRuntime(projectSizeProjectId, projectSizeResourceId);
+      : getProjectAgentRuntime(projectSizeProjectId, projectSizeResourceId).then(state=>{
+          if(ownsRead() && state.canStop && state.operationId && state.run?.runId){
+            const stopChoice={expectedOperationId:state.operationId,expectedRunId:state.run.runId};
+            setProjectRoleMenu(menu=>menu?.sizeMenu===projectSizeMenuId?{...menu,stopChoice,stopEpoch:epoch}:menu);
+          }
+          return state;
+        });
     void runtime.then(async ({target}) => {
-      if (!target || !ownsRead()) return;
+      if (!target || !ownsRead() || perspectiveRef.current!=='project') return;
       const windows = (await getWindows(target.sessionId)).map(hostWindow);
       const window = windows.find(candidate => candidate.id === target.windowId);
-      if (!window || !ownsRead()) return;
+      if (!window || !ownsRead() || perspectiveRef.current!=='project') return;
       setManageWindow({ ...managedWindow(window, {id: target.sessionId, name: target.sessionName}, windows),
         projectSizeOwner: {menu: projectSizeMenuId, epoch} });
     }).catch(error => { if (ownsRead()) handledAuth(error); });
@@ -5222,7 +5263,9 @@ export default function App() {
           ]] : []),
           {key:'edit-agent',icon:<PencilIcon />,label:t('project.agent.edit'),disabled:projectDeleteBusy,
             onClick:()=>{setProjectRoleSheet({project:projectRoleMenu.project,role:projectRoleMenu.role});setProjectRoleMenu(null);}},
-          {key:'delete-agent',icon:<XIcon />,label:t(projectDeleteBusy?'project.agent.deleting':'project.agent.delete'),danger:true,confirm:true,
+          ...(projectRoleMenu.stopChoice && projectRoleMenu.stopEpoch===projectSizeEpoch?[{key:`stop-agent-${projectRoleMenu.stopChoice.expectedOperationId}-${projectRoleMenu.stopChoice.expectedRunId}`,icon:<StopIcon />,label:t(projectRoleMutation==='stop'?'project.agent.stopping':'project.agent.stop'),danger:true,confirm:true,
+            confirmLabel:t('project.agent.stopConfirm'),disabled:projectDeleteBusy,onClick:stopManagedProjectRole}]:[]),
+          {key:'delete-agent',icon:<XIcon />,label:t(projectRoleMutation==='delete'?'project.agent.deleting':'project.agent.delete'),danger:true,confirm:true,
             confirmLabel:t('project.agent.deleteConfirm'),disabled:projectDeleteBusy,onClick:deleteManagedProjectRole},
         ] : []}>
         {projectSizeMenu === projectRoleMenu && windowSizeControls(projectSizeWindow)}

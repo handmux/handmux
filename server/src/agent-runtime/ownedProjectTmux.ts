@@ -108,12 +108,13 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             await run(args);
             return read(intent);
         },
-        async destroy(intent: OwnedProjectIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation> {
+        async destroy(intent: OwnedProjectIntent, beforeDestroy: () => Promise<void>, liveOnly=false): Promise<CarrierObservation> {
             const observation = await read(intent);
             assertRequestAuthority();
-            if (observation.kind !== 'owned')
+            if (observation.kind !== 'owned' || (liveOnly && observation.dead))
                 return observation;
-            const condition = guard(intent, observation.target);
+            const identity = guard(intent, observation.target);
+            const condition = liveOnly ? `#{&&:${identity},#{==:#{pane_dead},0}}` : identity;
             await beforeDestroy();
             assertRequestAuthority();
             try {

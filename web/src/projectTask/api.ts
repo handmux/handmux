@@ -142,6 +142,7 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
     || typeof row.canStart!=='boolean' || typeof row.agentId!=='string' || !Number.isSafeInteger(row.roleVersion)
     || !['new','existing'].includes(String(row.continuity))
     || (row.carrierDead!==undefined && typeof row.carrierDead!=='boolean')
+    || (row.canStop!==undefined && typeof row.canStop!=='boolean')
     || (row.canResume!==undefined && typeof row.canResume!=='boolean')) throw new Error('Invalid Agent runtime response');
   if(row.target!==undefined){const target=record(row.target);
     if(typeof target.sessionName!=='string'
@@ -151,6 +152,9 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
 }
 export const getProjectAgentRuntime=async(projectId:string,roleId:string)=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`));
 export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string;mode?:'new'|'resume';expectedOperationId?:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
+
+export const stopProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;expectedOperationId:string;expectedRunId:string})=>
+  agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/stop`,{...json('POST',input),timeoutMs:15000}));
 
 export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number):Promise<void>=>{await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{...json('DELETE',{expectedVersion}),timeoutMs:15000});};
 

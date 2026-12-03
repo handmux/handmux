@@ -81,3 +81,21 @@ it.each([
  const invalidRecord={...observedIntent,target:{...observedIntent.target!,...change}} as ProjectAgentLaunchIntent;
  expect(await carrier.read(invalidRecord)).toEqual({kind:'unknown'});
 });
+
+it('gets the next detached launch environment from named variables only',async()=>{
+ const run=vi.fn(async(args:string[])=>{
+  if(args[0]==='show-options')return 'DISPLAY\n';
+  if(args.join(' ')==='show-environment -g HOME')return 'HOME=/tmux/home\n';
+  if(args.join(' ')==='show-environment -g CODEX_HOME')throw Error('unknown variable: CODEX_HOME\n');
+  throw Error('unexpected environment read');
+ });
+ const env=await createOwnedAgentTmux(run).readLaunchEnvironment!(['HOME','PATH','CODEX_HOME']);
+ expect(env).toEqual({HOME:'/tmux/home',PATH:process.env.PATH,CODEX_HOME:undefined});
+});
+it('rejects unverified environment reads and ambiguous update patterns',async()=>{
+ for(const setting of ['H*','DISPLAY']){
+  const run=async(args:string[])=>{if(args[0]==='show-options')return setting+'\n';
+   if(setting==='DISPLAY')throw Error('could not connect');return 'HOME=/tmux/home\n'};
+  await expect(createOwnedAgentTmux(run).readLaunchEnvironment!(['HOME'])).rejects.toThrow();
+ }
+});
