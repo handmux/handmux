@@ -1893,6 +1893,7 @@ class CodexAppConnection {
     threadId: string,
     text: string,
     requestId: string,
+    validate?: () => Promise<boolean>,
   ): Promise<{ busy: true } | { busy: false; result: AppTurn | UnknownRecord | null }> {
     this.requireCurrentThread(threadId);
     const queue = this.queueState(threadId);
@@ -1902,9 +1903,15 @@ class CodexAppConnection {
       return { busy: true };
     }
     state = await this.ensureThread(threadId);
+    let currentQueue = queue;
+    if (validate) {
+      if (!await validate()) return { busy: true };
+      state = this.state(threadId);
+      currentQueue = this.queueState(threadId);
+    }
     this.requireCurrentThread(threadId);
     if (this.activeTurn(threadId) || state.status?.type === 'active'
-      || queue.items.length || queue.starting || queue.draining || queue.steering.size) {
+      || currentQueue.items.length || currentQueue.starting || currentQueue.draining || currentQueue.steering.size) {
       return { busy: true };
     }
     return { busy: false, result: await this.startTurn(threadId, text, requestId) };
@@ -3613,11 +3620,14 @@ export function createCodexAppServer({
       await client.assertCurrentThread(threadId);
       return client.submit(threadId, text, requestId);
     },
-    async dispatchPrompt(pane: string, threadId: string, text: string, requestId: string) {
+    async dispatchPrompt(
+      pane: string, threadId: string, text: string, requestId: string,
+      validate?: () => Promise<boolean>,
+    ) {
       const client = await connection(pane);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
-      return client.dispatchPromptDirect(threadId, text, requestId);
+      return client.dispatchPromptDirect(threadId, text, requestId, validate);
     },
     async dispatchSteer(
       pane: string,

@@ -553,7 +553,8 @@ export function createPiConversationAdapter({
         },
       };
     },
-    async dispatchPrompt(run: AgentRunLease, request: ConversationPromptRequest) {
+    async dispatchPrompt(run: AgentRunLease, request: ConversationPromptRequest, guard) {
+      if (guard?.sourceBound && !await guard.validate()) return { outcome: 'busy', nativeMutation: false };
       const response = await host.request(run, 'conversation', 'send', {
         clientRequestId: request.clientRequestId,
         text: request.text,

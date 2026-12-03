@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { createCodexAppServer, projectCodexThread } from '../src/codexAppServer.js';
 import { createCodexConversationActivityReader } from '../src/agent-runtime/builtinRuntime.js';
+import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
 import type { CodexInteractionSnapshot } from '../src/codexAppServer.js';
 import type WebSocket from 'ws';
 import type { CodexStreamEvent } from '../src/codexStreamProtocol.js';
@@ -4832,5 +4833,34 @@ it.each(['active', 'reconnecting'])('does not treat %s native status as idle whe
     expect(await app.status('%1', 'thread-1')).toMatchObject({ activeTurnId: 'pending' });
     expect(await app.dispatchPrompt('%1', 'thread-1', 'wait', 'not-idle')).toEqual({ busy: true });
     expect(proxy.sent.filter((message) => message.method === 'turn/start')).toEqual([]);
+  } finally { app.close(); }
+});
+
+it('checks a source-bound prompt after native thread setup and stops before turn/start', async () => {
+  const idle: TestThread = { id: 'thread-1', status: { type: 'idle' }, turns: [] };
+  let sourceAvailable = true;
+  const proxy = fakeProxy({
+    resumeThread: () => {
+      sourceAvailable = false;
+      return idle;
+    },
+    readThread: () => idle,
+  });
+  const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+  const adapter = createCodexConversationAdapter({ app });
+  const run = {
+    ref: { agentId: 'codex', paneId: '%1', runId: 'task-run', sessionId: 'thread-1' },
+    signal: new AbortController().signal,
+  };
+  const prompt = { clientRequestId: 'task-request', text: 'Do the queued task' };
+  const guard = { sourceBound: true as const, validate: async () => sourceAvailable };
+  try {
+    expect(await adapter.dispatchPrompt!(run, prompt, guard)).toEqual({ outcome: 'busy', nativeMutation: false });
+    expect(proxy.sent.some((message) => message.method === 'thread/resume')).toBe(true);
+    expect(proxy.sent.filter((message) => message.method === 'turn/start')).toEqual([]);
+
+    sourceAvailable = true;
+    expect(await adapter.dispatchPrompt!(run, prompt, guard)).toMatchObject({ outcome: 'accepted' });
+    expect(proxy.sent.filter((message) => message.method === 'turn/start')).toHaveLength(1);
   } finally { app.close(); }
 });

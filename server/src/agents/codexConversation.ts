@@ -79,7 +79,10 @@ interface CodexConversationApp {
   ): Promise<{ cursor: number; close(): unknown }>;
   compactorItemKeys(paneId: string, threadId: string): Promise<string[]>;
   send(paneId: string, threadId: string, text: string, requestId?: string | null): Promise<unknown>;
-  dispatchPrompt(paneId: string, threadId: string, text: string, requestId: string): Promise<unknown>;
+  dispatchPrompt(
+    paneId: string, threadId: string, text: string, requestId: string,
+    validate?: () => Promise<boolean>,
+  ): Promise<unknown>;
   dispatchSteer(
     paneId: string,
     threadId: string,
@@ -1582,13 +1585,15 @@ export function createCodexConversationAdapter({
     async dispatchPrompt(
       run: AgentRunLease,
       request: ConversationPromptRequest,
+      guard,
     ): Promise<ConversationDispatchReceipt> {
       if (!run.ref.sessionId) {
         return { outcome: 'rejected', nativeMutation: false, reason: 'invalid_request' };
       }
-      const result = await app.dispatchPrompt(
-        run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId,
-      );
+      const args = [run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId] as const;
+      const result = guard?.sourceBound
+        ? await app.dispatchPrompt(...args, () => guard.validate())
+        : await app.dispatchPrompt(...args);
       const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
       if (record.busy === true) return { outcome: 'busy', nativeMutation: false };
       const body = record.result && typeof record.result === 'object'

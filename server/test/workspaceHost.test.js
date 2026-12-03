@@ -3,7 +3,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createStandaloneWorkspaceRuntime } from '../src/cli/workspaceCmd.js';
 import { createWorkspaceBackground } from '../src/workspace/checkpointer.js';
 import { createBootIdentityProvider, createEnvironmentProvider } from '../src/workspace/environment.js';
 import { createWorkspaceLock } from '../src/workspace/lock.js';
@@ -147,5 +148,30 @@ describe('workspace recovery on the current host', () => {
     expect(restoredPanes).toHaveLength(2);
     expect(restoredPanes.map((pane) => pane.cwd).sort()).toEqual(originalCwds.sort());
     expect(await geometry(restoredPanes[0].runtimeId)).toEqual(originalGeometry);
+  }, 30_000);
+
+  hostIt('excludes an owned project terminal from ordinary snapshots without disturbing either shell', async () => {
+    home = await fsp.mkdtemp(path.join(os.tmpdir(), 'handmux-workspace-host-'));
+    socket = `handmux-host-${process.pid}-${path.basename(home)}`;
+    await runTmux(['new-session', '-d', '-s', 'hm-t-personal', '-n', 'personal', '-c', home]);
+    await runTmux(['new-session', '-d', '-s', 'hm-t-managed', '-n', 'managed', '-c', home,
+      '-e', 'HANDMUX_PROJECT_OWNER=owner-token', '-e', 'HANDMUX_PROJECT_TERMINAL=terminal-id',
+      '-e', 'HANDMUX_TERMINAL_PROJECT=project-id', '-e', 'HANDMUX_PROJECT_OPERATION=operation-id']);
+    const paneIds = async () => (await runTmux(['list-panes', '-a', '-F', '#{session_name} #{pane_id}']))
+      .stdout.trim().split('\n').sort();
+    const before = await paneIds();
+    const workspace = createStandaloneWorkspaceRuntime({ home, runTmux });
+    try {
+      await workspace.start();
+      const store = createWorkspaceStore({ home });
+      await vi.waitFor(async () => {
+        const live = await store.readLive();
+        expect(live).toMatchObject({ status: 'ok', value: { sessions: [{ name: 'hm-t-personal' }] } });
+        expect(live.value.windows).toHaveLength(1);
+      }, { timeout: 8000, interval: 100 });
+      expect(await paneIds()).toEqual(before);
+    } finally {
+      await workspace.stop();
+    }
   }, 30_000);
 });

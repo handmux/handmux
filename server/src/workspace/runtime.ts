@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { isLegacyMacBootIdentity } from './environment.js';
 import { buildRestorePlan } from './planner.js';
+import { omitWorkspaceSessions, type WorkspaceProjectCarriers } from './projectCarriers.js';
 import { executeRestore, type RestoreResult } from './restore.js';
 import {
   createOperationManager,
@@ -63,6 +64,7 @@ interface WorkspaceRuntimeOptions {
   access?: ExecutorOptions['access'];
   home?: string;
   restoreGuardAttempts?: number;
+  projectCarriers?: Pick<WorkspaceProjectCarriers, 'checkpointSessionIds'>;
 }
 
 const recordOf = (value: unknown): Record<string, unknown> | null => (
@@ -215,6 +217,7 @@ export function createWorkspaceRuntime({
   access,
   home,
   restoreGuardAttempts = 3,
+  projectCarriers,
 }: WorkspaceRuntimeOptions) {
   const operations = createOperationManager({
     store,
@@ -232,10 +235,20 @@ export function createWorkspaceRuntime({
     return { ...request, checkpointId: checkpoint.id };
   }
 
-  async function planRestore(requestInput: unknown = {}) {
-    const request = normalizeRestoreRequest(requestInput);
+  async function restoreScope(request: RestoreRequest) {
     const { checkpoint, warnings } = await readCheckpoint(store, request.checkpointId);
     const recovery = await readRecovery(store, checkpoint.id, request.historical);
+    const privateSessions = projectCarriers?.checkpointSessionIds(checkpoint);
+    if (!privateSessions?.size) return { checkpoint, warnings, recovery };
+    return {
+      checkpoint: omitWorkspaceSessions(checkpoint, privateSessions), warnings,
+      recovery: recovery && { ...recovery, pendingSessionIds: recovery.pendingSessionIds.filter(id => !privateSessions.has(id)) },
+    };
+  }
+
+  async function planRestore(requestInput: unknown = {}) {
+    const request = normalizeRestoreRequest(requestInput);
+    const { checkpoint, warnings, recovery } = await restoreScope(request);
     const live = await captureLive(tmux);
     const plan = planner(checkpoint, live, {
       sessionNames: request.sessions,
@@ -248,8 +261,7 @@ export function createWorkspaceRuntime({
 
   async function guardedPlanRestore(requestInput: unknown = {}) {
     const request = normalizeRestoreRequest(requestInput);
-    const { checkpoint, warnings } = await readCheckpoint(store, request.checkpointId);
-    const recovery = await readRecovery(store, checkpoint.id, request.historical);
+    const { checkpoint, warnings, recovery } = await restoreScope(request);
     let live = await captureLive(tmux);
     for (let attempt = 0; attempt < restoreGuardAttempts; attempt += 1) {
       const plan = planner(checkpoint, live, {

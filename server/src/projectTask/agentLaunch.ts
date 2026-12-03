@@ -126,12 +126,14 @@ export function createProjectAgentLaunchService(options: {
    canResume,
    ...(!supported?{status:'unavailable' as const,error:'launch-unsupported' as const}:{})};
  }
- async function deliveryTarget(projectId:string,roleId:string):Promise<ProjectAgentDeliveryTarget|null>{
+ async function deliveryTarget(projectId:string,roleId:string,{requireReadable=false}={}):Promise<ProjectAgentDeliveryTarget|null>{
    const {project}=await config(projectId,roleId); const intent=store().get(roleId);
    if(!intent || project.rootPath!==(intent.projectRoot??intent.cwd))return null;
    const observed=await options.carrier.read(intent);
+   if(requireReadable && observed.kind==='unknown')throw new Error('Project Agent carrier could not be checked');
    if(observed.kind!=='owned' || observed.dead)return null;
    const lease=options.currentRun(observed.target.paneId);
+   if(requireReadable && (!lease || !lease.ref.sessionId))throw new Error('Project Agent run is temporarily unavailable');
    if(!lease || lease.signal.aborted || !lease.ref.sessionId || lease.ref.agentId!==intent.agentId
     || !intent.process || !sameProcess(intent.process,lease.process) || !acceptsSession(intent,lease.ref)
     || intent.nativeSession?.sessionId!==lease.ref.sessionId || intent.nativeSession.operationId!==intent.operationId)return null;
@@ -319,6 +321,7 @@ export function createProjectAgentLaunchService(options: {
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
     assertRequestAuthority();const {role,project}=await config(projectId,roleId);assertRequestAuthority();
     let previous=store().get(roleId);
+    let missingWorkspaceTargets = previous?.missingWorkspaceTargets ?? [];
     if(previous){
      const state=nextLaunchEligibility(await reconcile(previous,true),role,previous);assertRequestAuthority();
      if(previous.requestId===requestId){
@@ -329,6 +332,11 @@ export function createProjectAgentLaunchService(options: {
      if(mode==='resume' && previous.operationId!==expectedOperationId)
       throw new ProjectTaskError('VERSION_CONFLICT',409,'Conversation changed; refresh before restoring');
      if(mode==='resume' ? !state.canResume : !state.canStart)return state;
+     // A replacement must not let an older workspace checkpoint recreate the vanished carrier.
+     // Keep a live or retained shell eligible for ordinary recovery when it was actually released.
+     if (previous.target && !state.target && !state.carrierDead) {
+      missingWorkspaceTargets = [...missingWorkspaceTargets, previous.target];
+     }
      previous=store().get(roleId);
     }
     if(role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before starting');
@@ -343,6 +351,7 @@ export function createProjectAgentLaunchService(options: {
     const roleInstructions=`${role.name}\n\n${role.responsibilities}`;
     const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,projectId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??roleInstructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
      ...(previous?.adoption?{adoption:previous.adoption}:{}),
+     ...(missingWorkspaceTargets.length ? { missingWorkspaceTargets } : {}),
      ...(recovery?.nativeInstructions?{nativeInstructions:true,projectRoot:project.rootPath}:{}),
      ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
      ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),

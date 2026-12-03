@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { AGENTS } from '../agents/index.js';
 import { resolveCodexRollout, sessionsDir as codexSessionsDir } from '../agents/codex.js';
 import { canonicalizeSnapshot, WORKSPACE_SCHEMA_VERSION } from './schema.js';
+import { omitWorkspaceSessions, type WorkspaceProjectCarriers } from './projectCarriers.js';
 import type {
   WorkspaceActive,
   WorkspaceEnvironment,
@@ -167,6 +168,7 @@ export async function captureWorkspace({
   codexApp,
   codexSessions = codexSessionsDir(),
   findCodexRollout = resolveCodexRollout,
+  projectCarriers,
   now = Date.now,
 }: {
   tmux: TmuxCaptureAdapter;
@@ -179,13 +181,18 @@ export async function captureWorkspace({
   codexApp?: CodexDiscovery;
   codexSessions?: string;
   findCodexRollout?: (sessionsDir: string, sessionId: string) => Promise<string | null>;
+  projectCarriers?: Pick<WorkspaceProjectCarriers, 'liveSessionIds'>;
   now?: () => number;
 }): Promise<WorkspaceCaptureResult> {
   try {
     const before = await tmux.topologyFingerprint();
     if (isUnknownFingerprint(before)) return { status: 'unknown' };
-    const topology = await tmux.captureTopology();
-    if (!topology || topology.status === 'unknown') return { status: 'unknown' };
+    const captured = await tmux.captureTopology();
+    if (!captured || captured.status === 'unknown') return { status: 'unknown' };
+    const privateSessions = projectCarriers && captured.sessions.length
+      ? await projectCarriers.liveSessionIds(captured.sessions) : undefined;
+    if (privateSessions === null) return { status: 'changed-during-capture' };
+    const topology = privateSessions ? omitWorkspaceSessions(captured, privateSessions) : captured;
     const bindings = await readAgentBindings(stateFile, agents, readFile, access, stat);
     const managedCodex = await readManagedCodexBindings(topology, {
       ...(codexApp ? { codexApp } : {}), codexSessions, agents,
@@ -205,7 +212,7 @@ export async function captureWorkspace({
       sessions: topology.sessions,
       windows: topology.windows,
     }, bindings));
-    return { status: topology.status === 'empty' ? 'empty' : 'ok', snapshot };
+    return { status: topology.sessions.length ? 'ok' : 'empty', snapshot };
   } catch {
     return { status: 'unknown' };
   }

@@ -42,6 +42,7 @@ import { createPreviews } from './previews.js';
 import { createPreview } from './previewServer.js';
 import { createWorkspaceStore } from './workspace/store.js';
 import { createWorkspaceTmux } from './workspace/tmuxAdapter.js';
+import { createWorkspaceProjectCarriers } from './workspace/projectCarriers.js';
 import { createEnvironmentProvider } from './workspace/environment.js';
 import { createWorkspaceLock } from './workspace/lock.js';
 import { createGracefulShutdown, createWorkspaceBackground } from './workspace/checkpointer.js';
@@ -144,6 +145,7 @@ const authControl = await startDeviceAuthControl({ service: auth, home,
 // lock is filesystem-backed because the CLI may restore while this daemon is alive in another process.
 const workspaceStore = createWorkspaceStore({ home });
 const workspaceTmux = createWorkspaceTmux({ run: commands.runTmux });
+const workspaceProjectCarriers = createWorkspaceProjectCarriers({ home, run: commands.runTmux, requireDatabase: () => projectTask.requireDatabase() });
 const workspaceLock = createWorkspaceLock({ dir: workspaceStore.paths.lockDir });
 const observeEnvironment = createEnvironmentProvider({
   tmuxServerIdProvider: async () => {
@@ -176,6 +178,7 @@ try {
 const workspaceBackground = createWorkspaceBackground({
   store: workspaceStore,
   tmux: workspaceTmux,
+  projectCarriers: workspaceProjectCarriers,
   observeEnvironment,
   lock: workspaceLock,
   stateFile,
@@ -184,6 +187,7 @@ const workspaceBackground = createWorkspaceBackground({
 const workspace = createWorkspaceRuntime({
   store: workspaceStore,
   tmux: workspaceTmux,
+  projectCarriers: workspaceProjectCarriers,
   lock: workspaceLock,
   checkpointer: workspaceBackground,
   home,

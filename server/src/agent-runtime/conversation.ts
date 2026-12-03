@@ -110,6 +110,19 @@ interface DispatcherState {
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
+interface ConversationSourcePolicy {
+  // False confirms a conflict. A rejected read leaves ownership unverified and can be retried.
+  validate(run: AgentRunLease, id: string, text: string): Promise<boolean>;
+  cancel(session: AgentSessionRef, id: string): void;
+}
+
+type SourceRefusal = 'conflict' | 'temporarily_unavailable';
+
+function activityUnavailable(snapshot: ConversationActivitySnapshot | undefined): boolean {
+  return !snapshot || snapshot.activity === 'unknown'
+    || (snapshot.activity === 'idle' && snapshot.activeTurn.state === 'unknown');
+}
+
 interface EditLease {
   token: string;
   submissionId: string;
@@ -693,16 +706,10 @@ export class ConversationService {
     }
   }
 
-  readonly #sources = new Map<string, {
-    validate: (run: AgentRunLease, id: string, text: string) => Promise<boolean>;
-    cancel: (session: AgentSessionRef, id: string) => void;
-  }>();
+  readonly #sources = new Map<string, ConversationSourcePolicy>();
 
   // Composition-root authority only: persisted request namespaces survive a server restart.
-  registerSource(prefix: string, policy: {
-    validate: (run: AgentRunLease, id: string, text: string) => Promise<boolean>;
-    cancel: (session: AgentSessionRef, id: string) => void;
-  }): void {
+  registerSource(prefix: string, policy: ConversationSourcePolicy): void {
     if (!prefix || [...this.#sources.keys()].some(key => key.startsWith(prefix) || prefix.startsWith(key))) {
       throw new TypeError('Conversation source namespaces must be nonempty and disjoint');
     }
@@ -711,6 +718,13 @@ export class ConversationService {
 
   #source(id: string) {
     return [...this.#sources].find(([prefix]) => id.startsWith(prefix))?.[1];
+  }
+
+  async #checkSource(
+    source: ConversationSourcePolicy, run: AgentRunLease, id: string, text: string,
+  ): Promise<SourceRefusal | undefined> {
+    try { return await source.validate(run, id, text) ? undefined : 'conflict'; }
+    catch { return 'temporarily_unavailable'; }
   }
 
   sourceReceipt(session: AgentSessionRef, id: string): ConversationSubmitReceipt | null {
@@ -809,7 +823,7 @@ export class ConversationService {
       || !run.ref.sessionId) {
       return { status: 'rejected', reason: 'invalid_request', nativeMutation: false };
     }
-    const source=this.#source(request.clientRequestId);
+    const source = this.#source(request.clientRequestId);
     const adapter = this.#adapter(run.ref.agentId);
     if (!adapter.dispatchPrompt) {
       return { status: 'rejected', reason: 'unsupported', nativeMutation: false };
@@ -845,7 +859,10 @@ export class ConversationService {
           : receipt.status === 'unknown' ? { nativeMutation: 'unknown' as const } : {}),
       };
     }
-    if(source && !this.#submission(session.agentId,session.sessionId,request.clientRequestId) && !await source.validate(run,request.clientRequestId,request.text))return {status:'rejected',reason:'conflict',nativeMutation:false};
+    if (source && !this.#submission(session.agentId, session.sessionId, request.clientRequestId)) {
+      const reason = await this.#checkSource(source, run, request.clientRequestId, request.text);
+      if (reason) return { status: 'rejected', reason, nativeMutation: false };
+    }
     const activity = await this.#activitySource.read(run);
     const begin = await this.#withWrite(() => {
       const existing = this.#submission(session.agentId, session.sessionId, request.clientRequestId);
@@ -1868,14 +1885,23 @@ export class ConversationService {
     const item = this.#submission(runRef.agentId, runRef.sessionId, submissionId) ?? detached;
     if (!item) return { status: 'rejected', reason: 'invalid_request', nativeMutation: false };
     let receipt: ConversationDispatchReceipt;
-    const preDispatchActivity = await this.#activitySource.read(run);
-    const deliveryPaused = this.#isSessionDeliveryPaused({
-      agentId: runRef.agentId, sessionId: runRef.sessionId,
-    });
-    if (deliveryPaused) {
+    const source = this.#source(item.clientRequestId);
+    let preDispatchActivity: ConversationActivitySnapshot | undefined;
+    try { preDispatchActivity = await this.#activitySource.read(run); }
+    catch (error) { if (!source) throw error; }
+    const session = { agentId: runRef.agentId, sessionId: runRef.sessionId };
+    const deliveryPaused = this.#isSessionDeliveryPaused(session);
+    let sourceRefusal: SourceRefusal | undefined;
+    if (source && !deliveryPaused) {
+      sourceRefusal = activityUnavailable(preDispatchActivity) ? 'temporarily_unavailable'
+        : await this.#checkSource(source, run, item.clientRequestId, item.text);
+    }
+    const pausedAtDispatch = deliveryPaused || (source && this.#isSessionDeliveryPaused(session));
+    if (pausedAtDispatch && !source) {
       receipt = { outcome: 'busy', nativeMutation: false };
-    } else if (this.#source(item.clientRequestId) && !await this.#source(item.clientRequestId)!.validate(run,item.clientRequestId,item.text)) {
-      receipt = { outcome:'rejected',nativeMutation:false,reason:'conflict' };
+    } else if (pausedAtDispatch || sourceRefusal || !preDispatchActivity) {
+      sourceRefusal ??= 'temporarily_unavailable';
+      receipt = { outcome: 'rejected', nativeMutation: false, reason: sourceRefusal };
     } else if (run.signal.aborted || this.#runs.resolve(runRef) !== run) {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'stale_run' };
     } else if (origin === 'steer' && (!item.steerDispatchPlan
@@ -1903,21 +1929,36 @@ export class ConversationService {
           run,
           { clientRequestId: item.clientRequestId, text: item.text },
           {
+            ...(source ? { sourceBound: true as const } : {}),
             validate: async () => {
-              if (this.#isSessionDeliveryPaused({
-                agentId: runRef.agentId, sessionId: runRef.sessionId!,
-              }) || run.signal.aborted || this.#runs.resolve(runRef) !== run) return false;
-              if(this.#source(item.clientRequestId) && !await this.#source(item.clientRequestId)!.validate(run,item.clientRequestId,item.text))return false;
+              if (run.signal.aborted || this.#runs.resolve(runRef) !== run) return false;
+              if (this.#isSessionDeliveryPaused(session)) {
+                if (source) sourceRefusal = 'temporarily_unavailable';
+                return false;
+              }
+              if (source) {
+                sourceRefusal = await this.#checkSource(source, run, item.clientRequestId, item.text);
+                if (sourceRefusal) return false;
+              }
               let current: ConversationActivitySnapshot;
-              try { current = await this.#activitySource.read(run); } catch { return false; }
-              return !run.signal.aborted && this.#runs.resolve(runRef) === run
-                && current.epoch === preDispatchActivity.epoch
-                && current.revision === preDispatchActivity.revision
-                // The dispatch requires the world it was decided in, and an ordinary send was decided for
-                // an idle pane: if anything has moved, the adapter writes nothing and the message falls
-                // back to the queue. (A steer is decided knowing a turn is running, and is checked above
-                // against its own plan instead.)
-                && current.activity === 'idle' && current.activeTurn.state === 'none';
+              try { current = await this.#activitySource.read(run); }
+              catch {
+                if (source) sourceRefusal = 'temporarily_unavailable';
+                return false;
+              }
+              if (run.signal.aborted || this.#runs.resolve(runRef) !== run) return false;
+              const sameActivity = current.epoch === preDispatchActivity.epoch
+                && current.revision === preDispatchActivity.revision;
+              const idle = current.activity === 'idle' && current.activeTurn.state === 'none';
+              // These checks stop before a native write. Once an Adapter confirms that, an idle
+              // recheck can resume the same source submission without waiting for another turn.
+              if (source && (activityUnavailable(current)
+                || (idle && (!sameActivity || this.#isSessionDeliveryPaused(session))))) {
+                sourceRefusal = 'temporarily_unavailable';
+                return false;
+              }
+              // The original decision and the final idle activity must describe the same state.
+              return sameActivity && idle;
             },
           },
         );
@@ -1928,11 +1969,20 @@ export class ConversationService {
     } catch {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'temporarily_unavailable' };
     }
+    // A final guard can report a source failure via a generic native busy result. Only the
+    // Adapter's explicit no-mutation receipt permits the same durable submission to queue again.
+    if (sourceRefusal && (receipt.outcome === 'busy' || receipt.outcome === 'rejected')
+      && receipt.nativeMutation === false) {
+      receipt = { outcome: 'rejected', nativeMutation: false, reason: sourceRefusal };
+    }
+    const retryableSourceRefusal = sourceRefusal === 'temporarily_unavailable'
+      && receipt.outcome === 'rejected' && receipt.nativeMutation === false;
     const activity = await this.#activitySource.read(run);
     if ((run.signal.aborted || this.#runs.resolve(runRef) !== run)
-      && receipt.outcome === 'accepted') {
+      && (receipt.outcome === 'accepted' || retryableSourceRefusal)) {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'stale_run' };
     }
+    const deferSource = origin === 'queue' && retryableSourceRefusal && receipt.outcome === 'rejected';
     const result = await this.#withWrite<ConversationSubmitReceipt>(() => {
       const current = this.#submission(runRef.agentId, runRef.sessionId!, submissionId);
       if (!current) {
@@ -2091,7 +2141,7 @@ export class ConversationService {
         }
         current.state = 'queued';
         delete current.dispatchOrigin;
-        if (receipt.outcome === 'rejected') {
+        if (receipt.outcome === 'rejected' && !deferSource) {
           current.autoDispatchBlockedReason = receipt.reason === 'terminal_draft_conflict' ? 'terminal_draft_conflict' : 'provider_rejected';
         } else delete current.autoDispatchBlockedReason;
         current.queueOrderKey ??= this.#queueOrderKey(now, ++this.#state.ledgerRevision);
@@ -2131,7 +2181,8 @@ export class ConversationService {
         } as ConversationSubmitReceipt;
       }
     });
-    this.#wake(sessionKey(runRef.agentId, runRef.sessionId));
+    // The dispatcher's existing timer will revisit a deferred source without spinning.
+    if (!deferSource) this.#wake(sessionKey(runRef.agentId, runRef.sessionId));
     return result;
   }
 

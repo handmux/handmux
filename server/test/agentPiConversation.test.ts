@@ -260,6 +260,21 @@ describe('Pi Conversation Bridge adapter', () => {
     }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
+  it('stops a source-bound prompt before sending its Bridge request', async () => {
+    const h = await harness();
+    const send = vi.fn(async () => ({ status: 'accepted' }));
+    h.channel.handle('send', send);
+    const prompt = { clientRequestId: 'task-request', text: 'Do the queued task' };
+    const guard = { sourceBound: true as const, validate: async () => false };
+
+    await expect(h.adapter.dispatchPrompt!(h.lease, prompt, guard)).resolves.toEqual({
+      outcome: 'busy', nativeMutation: false,
+    });
+    expect(send).not.toHaveBeenCalled();
+    await expect(h.adapter.dispatchPrompt!(h.lease, prompt)).resolves.toEqual({ outcome: 'accepted' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('projects an empty start, text delta, and settlement in Bridge order', async () => {
     const h = await harness();
     const { events } = await open(h);

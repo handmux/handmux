@@ -5,7 +5,7 @@ import type {ConversationSubmitReceipt} from '../agent-runtime/conversationTypes
 import type {ProjectTaskRuntime} from './runtime.js';
 import {ConversationContractError} from '../agent-runtime/conversation.js';
 import type {ProjectAgentLaunchIntent} from './agentLaunchStore.js';
-import type {ProjectAgentLaunchService} from './agentLaunch.js';
+import type {ProjectAgentDeliveryTarget, ProjectAgentLaunchService} from './agentLaunch.js';
 import {ProjectTaskError,requireExpectedVersion,requireTrimmedString} from './schema.js';
 import type {ProjectTaskExecutionSummary} from './schema.js';
 interface Execution extends ProjectTaskExecutionSummary {
@@ -50,14 +50,27 @@ export function createProjectTaskExecutionService(options:{runtime:ProjectTaskRu
  const pending=new Map<string,Promise<unknown>>();
  async function serial<T>(id:string,fn:()=>Promise<T>):Promise<T>{const before=pending.get(id);const work=(async()=>{await before?.catch(()=>{});return fn()})();pending.set(id,work);try{return await work}finally{if(pending.get(id)===work)pending.delete(id)}}
  async function valid(value:Execution,lease:AgentRunLease,text:string) {
-  if((value.runtimeId===instanceId && value.runId!==lease.ref.runId) || value.text!==text || !['queued','dispatching'].includes(value.phase) || value.agentId!==lease.ref.agentId || value.sessionId!==lease.ref.sessionId || value.paneId!==lease.ref.paneId || !value.process || !lease.process || value.process.pid!==lease.process.pid || value.process.startedAt!==lease.process.startedAt || value.process.tty!==lease.process.tty)return false;
-  try{const target=await options.agentLaunch.deliveryTarget(value.projectId,value.roleId);const latest=get(value.id);
-   const task=db().prepare('SELECT archived_at,status,assignee_role_id,objective,return_reason,continuation_pending FROM tasks WHERE id=? AND project_id=?').get(value.taskId,value.projectId);
-   if(!task || task.archived_at || !['ready','in-progress'].includes(String(task.status)) || task.assignee_role_id!==value.roleId || task.objective!==(value.description??value.text) || (value.kind==='continue' && (task.return_reason!==value.returnReason || task.continuation_pending!==1)))return false;
-   if(target?.lease!==lease || target.operationId!==value.operationId || !latest || !['queued','dispatching'].includes(latest.phase))return false;
-   if(latest.runtimeId!==instanceId)save({...latest,runtimeId:instanceId,runId:lease.ref.runId});
-   return true;
-  }catch{return false}
+  if((value.runtimeId===instanceId && value.runId!==lease.ref.runId) || value.text!==text
+   || !['queued','dispatching'].includes(value.phase) || value.agentId!==lease.ref.agentId
+   || value.sessionId!==lease.ref.sessionId || value.paneId!==lease.ref.paneId
+   || !value.process || !lease.process || value.process.pid!==lease.process.pid
+   || value.process.startedAt!==lease.process.startedAt || value.process.tty!==lease.process.tty)return false;
+  let target:ProjectAgentDeliveryTarget|null;
+  try {
+   target=await options.agentLaunch.deliveryTarget(value.projectId,value.roleId,{requireReadable:true});
+  } catch(error) {
+   if(error instanceof ProjectTaskError && (error.code==='PROJECT_NOT_FOUND' || error.code==='PROJECT_AGENT_NOT_FOUND'))return false;
+   throw error;
+  }
+  if(target?.lease!==lease || target.operationId!==value.operationId)return false;
+  const latest=get(value.id);
+  const task=db().prepare('SELECT archived_at,status,assignee_role_id,objective,return_reason,continuation_pending FROM tasks WHERE id=? AND project_id=?').get(value.taskId,value.projectId);
+  if(!latest || !['queued','dispatching'].includes(latest.phase) || !task || task.archived_at
+   || !['ready','in-progress'].includes(String(task.status)) || task.assignee_role_id!==value.roleId
+   || task.objective!==(value.description??value.text)
+   || (value.kind==='continue' && (task.return_reason!==value.returnReason || task.continuation_pending!==1)))return false;
+  if(latest.runtimeId!==instanceId)save({...latest,runtimeId:instanceId,runId:lease.ref.runId});
+  return true;
  }
  core()?.registerSource(prefix,{
   validate:async(lease,id,text)=>{const value=get(id.slice(prefix.length));return !!value && await valid(value,lease,text);},

@@ -1,5 +1,6 @@
 import { captureWorkspace } from './capture.js';
 import { detectEnvironmentChange } from './environment.js';
+import type { WorkspaceProjectCarriers } from './projectCarriers.js';
 import { lockOwnerLabel } from './lock.js';
 import { fingerprintSnapshot } from './schema.js';
 import type { CodexDiscovery, TmuxCaptureAdapter, WorkspaceCaptureResult } from './capture.js';
@@ -275,7 +276,7 @@ export function createCheckpointer({
 }
 
 export function createWorkspaceBackground({
-  store, tmux, observeEnvironment, lock, stateFile, getCodexApp = () => null, codexSessions, now = Date.now,
+  store, tmux, observeEnvironment, lock, stateFile, getCodexApp = () => null, codexSessions, projectCarriers, now = Date.now,
 }: {
   store: CheckpointerStore;
   tmux: TmuxCaptureAdapter;
@@ -284,6 +285,7 @@ export function createWorkspaceBackground({
   stateFile: string;
   getCodexApp?: () => CodexDiscovery | null | undefined;
   codexSessions?: string;
+  projectCarriers?: Pick<WorkspaceProjectCarriers, 'liveSessionIds'>;
   now?: () => number;
 }) {
   return createCheckpointer({
@@ -297,6 +299,7 @@ export function createWorkspaceBackground({
         tmux, stateFile, environment,
         ...(codexApp ? { codexApp } : {}),
         ...(codexSessions ? { codexSessions } : {}),
+        ...(projectCarriers ? { projectCarriers } : {}),
         now,
       });
     },

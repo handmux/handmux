@@ -83,8 +83,9 @@ export interface ConversationActivitySource {
   read(run: AgentRunLease): Promise<ConversationActivitySnapshot>;
 }
 
-/** Core-owned final validation. Providers may carry it to their native mutation boundary. */
+/** Core-owned final validation. Source-bound delivery must check it at the native mutation boundary. */
 export interface ConversationDispatchGuard {
+  sourceBound?: true;
   validate(): Promise<boolean>;
 }
 

@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { runTmux as defaultRunTmux } from '../tmux/commands.js';
 import { createWorkspaceStore } from '../workspace/store.js';
 import { createWorkspaceTmux } from '../workspace/tmuxAdapter.js';
+import { createWorkspaceProjectCarriers, type WorkspaceProjectCarriers } from '../workspace/projectCarriers.js';
 import { createWorkspaceLock } from '../workspace/lock.js';
 import { createWorkspaceBackground } from '../workspace/checkpointer.js';
 import { createEnvironmentProvider } from '../workspace/environment.js';
@@ -53,6 +54,7 @@ interface StandaloneWorkspaceOptions<Store extends StoreBase, Tmux, Lock, Checkp
     observeEnvironment: ObserveEnvironment;
     lock: Lock;
     stateFile: string;
+    projectCarriers: WorkspaceProjectCarriers;
   }) => Checkpointer;
   createRuntime?: (options: {
     store: Store;
@@ -60,6 +62,7 @@ interface StandaloneWorkspaceOptions<Store extends StoreBase, Tmux, Lock, Checkp
     lock: Lock;
     checkpointer: Checkpointer;
     home: string;
+    projectCarriers: WorkspaceProjectCarriers;
   }) => Runtime;
   observeEnvironment?: ObserveEnvironment;
   readOnly?: boolean;
@@ -317,6 +320,10 @@ export function createStandaloneWorkspaceRuntime<
   const createRuntime = (options.createRuntime ?? createWorkspaceRuntime) as NonNullable<typeof options.createRuntime>;
   const store = createStore({ home });
   const tmux = createTmux({ run: runTmux, readOnly });
+  const projectCarriers = createWorkspaceProjectCarriers({ home, run: async args => {
+    const result = await runTmux(args);
+    return String(recordOf(result)?.stdout ?? result ?? '');
+  } });
   const lock = createLock({ dir: store.paths.lockDir });
   const observe = options.observeEnvironment || createEnvironmentProvider({
     tmuxServerIdProvider: async () => {
@@ -329,8 +336,8 @@ export function createStandaloneWorkspaceRuntime<
       return observed.tmuxServerId ?? null;
     },
   });
-  const checkpointer = createCheckpointer({ store, tmux, observeEnvironment: observe, lock, stateFile });
-  return createRuntime({ store, tmux, lock, checkpointer, home });
+  const checkpointer = createCheckpointer({ store, tmux, observeEnvironment: observe, lock, stateFile, projectCarriers });
+  return createRuntime({ store, tmux, lock, checkpointer, home, projectCarriers });
 }
 
 export async function runWorkspaceCommand({
