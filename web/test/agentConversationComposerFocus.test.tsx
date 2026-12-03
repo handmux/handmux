@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { t } from '../src/i18n';
@@ -60,6 +60,20 @@ function pointerDown(target: Element): Event {
   fireEvent(target, event);
   return event;
 }
+
+it('leaves the Enter used to commit IME text in the desktop conversation composer', async () => {
+  const send = vi.fn(async () => {});
+  render(<AgentConversationComposer agentId="pi" sessionId="ime" desktop busy={false} conversation={conversation(send)} />);
+  const input = screen.getByRole('textbox');
+  fireEvent.change(input, { target: { value: '确认内容' } });
+  const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+  await act(async () => { fireEvent(input, imeEnter); });
+  expect(imeEnter.defaultPrevented).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(send.mock.calls).toEqual([['确认内容', { queueHint: false }]]));
+});
 
 describe('AgentConversationComposer mobile focus ownership', () => {
   it('puts schedules first for any sendable Agent and hides them without send capability', () => {

@@ -5,6 +5,7 @@ import { useScheduledMessagesSnapshot } from '../hooks/useScheduledMessagesSnaps
 import ScheduledMessagesSheet from './ScheduledMessagesSheet.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { isImeKey } from '../keyboardEvent.js';
 import { ArrowUpIcon, GearIcon, PlusIcon, StopIcon, ClockIcon } from './icons.jsx';
 import { t } from '../i18n';
 import {
@@ -452,7 +453,7 @@ function AgentConversationComposer({
             // On phones Enter belongs to the multiline keyboard. Desktop keeps the familiar
             // Enter-to-send / Shift+Enter-to-newline convention used by the mature Chat composer. Escape
             // only releases editor focus; stopping stays on the explicit button.
-            if (!desktop || event.nativeEvent.isComposing) return;
+            if (!desktop || isImeKey(event.nativeEvent)) return;
             if (event.key === 'Escape') {
               event.preventDefault();
               event.stopPropagation();

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { loadFavs, addFav, removeFav } from '../favStore.js';
+import { isImeKey } from '../keyboardEvent.js';
 import { XIcon, CopyIcon } from './icons.jsx';
 import { t } from '../i18n';
 
@@ -89,7 +90,7 @@ export default function FavDrawer({
           {!historyOnly && (
             <div className="fav-add">
               <input ref={inputRef} className="fav-add-input" placeholder={t('fav.addPlaceholder')}
-                onKeyDown={(e) => { if (e.key === 'Enter') add(); }} />
+                onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) add(); }} />
               <button className="fav-add-btn" onClick={add}>{t('fav.add')}</button>
             </div>
           )}

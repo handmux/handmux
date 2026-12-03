@@ -4,6 +4,7 @@ import { fetchDir, downloadFile, uploadFile, createDir, UploadAbort } from '../a
 import { startUpload, updateUpload, finishUpload } from '../uploadJob.js';
 import { UPLOAD_ACCEPT, splitUploadable } from '../uploadTypes.js';
 import { joinPath } from '../docPath.js';
+import { isImeKey } from '../keyboardEvent.js';
 import { formatBytes, formatRelativeTime } from '../format.js';
 import { getBrowserSort, setBrowserSort, getBrowserCollapseHidden, setBrowserCollapseHidden, type SortMode } from '../storage.js';
 import { FolderIcon, FileIcon, FileTextIcon, ImageIcon, ArrowUpIcon, DownloadIcon, LocateIcon, FolderPlusIcon, UploadIcon, CopyIcon, MoreHorizontalIcon } from './icons.jsx';
@@ -475,7 +476,7 @@ export default function FileBrowser({
 
   // Enter on a path that names a doc → open it directly (input is home-relative).
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (pickMode || event.key !== 'Enter') return;
+    if (pickMode || event.key !== 'Enter' || isImeKey(event.nativeEvent)) return;
     const v = input.trim();
     if (v && DOC_EXT_RE.test(v) && dir?.home) onOpenDoc(joinPath(dir.home, v));
   };
@@ -591,7 +592,7 @@ export default function FileBrowser({
             className="browse-newfolder-input" autoFocus value={mkdirName}
             placeholder={t('filebrowser.folderNamePlaceholder')} autoCapitalize="off" autoCorrect="off" spellCheck={false}
             onChange={(e) => setMkdirName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submitMkdir(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) void submitMkdir(); }}
           />
           <button className="browse-newfolder-ok" onClick={submitMkdir}>{t('filebrowser.createBtn')}</button>
           <button className="browse-newfolder-x" aria-label={t('common.cancel')} onClick={() => { setMkdirOpen(false); setMkdirName(''); }}>✕</button>

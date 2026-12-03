@@ -197,6 +197,10 @@ describe('FileBrowser', () => {
     await settle();
     type(input(), 'report.md');
     act(() => {
+      input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+    });
+    expect(onOpenDoc).not.toHaveBeenCalled();
+    act(() => {
       input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     expect(onOpenDoc).toHaveBeenCalledWith('/home/u/report.md');
@@ -583,6 +587,22 @@ describe('button order + new folder', () => {
     expect(fetchDir).toHaveBeenLastCalledWith('/home/u'); // reloaded after create
     expect(fetchDir).toHaveBeenCalledTimes(2);
     expect(container.querySelector('.browse-newfolder')).toBeNull(); // closed after success
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves a folder name to the IME on Enter (%j)', async (ime) => {
+    await render({ path: null });
+    await click(container.querySelector('.browse-mkdir'));
+    const name = container.querySelector('.browse-newfolder input');
+    type(name, 'xin');
+
+    const confirmCandidate = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...ime });
+    await act(async () => name.dispatchEvent(confirmCandidate));
+    expect(confirmCandidate.defaultPrevented).toBe(false);
+    expect(createDir).not.toHaveBeenCalled();
+
+    type(name, '新目录');
+    await act(async () => name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(createDir.mock.calls).toEqual([['/home/u', '新目录']]);
   });
 
   it('caps a huge listing at 300 rows and says so in the count; typing filters it away', async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getSessions, createSession, UnauthorizedError } from '../api.js';
+import { isImeKey } from '../keyboardEvent.js';
 import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import { t } from '../i18n';
 import DirPicker from './DirPicker.jsx';
@@ -208,7 +209,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                   value={name}
                   placeholder={t('bind.invalidName')}
                   onChange={(e) => { setName(e.target.value); setError(''); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) void submit(); }}
                 />
               </div>
               <div className="opt">

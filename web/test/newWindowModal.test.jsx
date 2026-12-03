@@ -71,6 +71,19 @@ describe('NewWindowModal', () => {
     expect(container.querySelector('.bind-error')).toBeNull();
   });
 
+  it('waits for an ordinary Enter before creating a window from the name field', async () => {
+    const onCreate = vi.fn(async () => {});
+    await render({ ...base, onCreate });
+    const name = container.querySelector('.bind-input');
+    await typeInto(name, 'build');
+    await act(async () => name.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', isComposing: true, bubbles: true,
+    })));
+    expect(onCreate).not.toHaveBeenCalled();
+    await act(async () => name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onCreate.mock.calls).toEqual([['build', undefined, undefined]]);
+  });
+
   it('invalid name → shows inline error and does NOT call onCreate', async () => {
     const onCreate = vi.fn(async () => {});
     await render({ ...base, onCreate });

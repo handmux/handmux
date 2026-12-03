@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react';
+import { isImeKey } from '../keyboardEvent.js';
 import { t } from '../i18n';
 
 const NAME_RE = /^[A-Za-z0-9-]{1,16}$/; // mirrors the server; rename requires a non-blank valid name
@@ -86,7 +87,7 @@ export default function RenameModal({
               setName(event.target.value); setError('');
             }}
             onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) void submit();
+              if (event.key === 'Enter' && !isImeKey(event.nativeEvent)) void submit();
             }}
           />
           </div>

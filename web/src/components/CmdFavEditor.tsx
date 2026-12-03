@@ -5,6 +5,7 @@ import {
   cmdScope, CMD_GLOBAL,
 } from '../favStore.js';
 import { buildChord } from '../keybarKeys.js';
+import { isImeKey } from '../keyboardEvent.js';
 import { mergeShortcuts, shortcutIdentity } from '../shortcutMerge.js';
 import {
   applyShortcutLayout, hideShortcutInLayout, loadShortcutLayout, moveShortcutInLayout,
@@ -310,7 +311,7 @@ function AddCard({ scopes, cfg, edit, inset, onAdd, onUpdate, onClose }: AddCard
                 placeholder={cfg.placeholder}
                 autoCapitalize="off" autoCorrect="off" spellCheck={false}
                 onChange={(e) => { setText(e.target.value); setError(null); }}
-                onKeyDown={(e) => { if (e.key === 'Enter') submit(); }} />
+                onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) submit(); }} />
             </div>
             {cfg.hasEnter && (
               <label className="cmd-toggle-row">

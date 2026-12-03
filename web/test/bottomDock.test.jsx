@@ -762,12 +762,12 @@ describe('BottomDock', () => {
     expect(onReturnToTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it('desktop IME Enter does not send', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])('desktop IME Enter does not send (%j)', async (ime) => {
     render({ pane: '%1', desktopUnified: true, onReturnToTerminal: vi.fn() });
     const input = container.querySelector('.input-text');
     typeInto(input, '输入法候选');
-    act(() => input.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'Enter', bubbles: true, isComposing: true,
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', bubbles: true, ...ime,
     })));
     expect(sendText).not.toHaveBeenCalled();
   });
@@ -1247,7 +1247,8 @@ describe('BottomDock', () => {
 
     it('command mode: an IME holds until commit, then streams the whole word', () => {
       const onText = vi.fn();
-      render({ pane: '%1', onAuthFail: vi.fn(), onKey: vi.fn(), onText });
+      const onKey = vi.fn();
+      render({ pane: '%1', onAuthFail: vi.fn(), onKey, onText });
       const el = cap();
       act(() => el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
       streamKey(el, 'ni', { isComposing: true }); // mid-composition input is held
@@ -1255,6 +1256,8 @@ describe('BottomDock', () => {
       act(() => { el.value = '你'; el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你' })); });
       expect(onText).toHaveBeenCalledWith('你'); // the committed word streams now
       expect(el.value).toBe('');
+      act(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true })));
+      expect(onKey).not.toHaveBeenCalled();
     });
 
     it('agent mode: Return does NOT submit (native newline; send button submits instead)', () => {

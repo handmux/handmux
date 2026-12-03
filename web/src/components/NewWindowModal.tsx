@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { fetchPaneCwd } from '../api.js';
+import { isImeKey } from '../keyboardEvent.js';
 import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import DirPicker from './DirPicker.jsx';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
@@ -93,7 +94,7 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
               value={name}
               placeholder={t('newwindow.name_placeholder')}
               onChange={(e) => { setName(e.target.value); setError(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) void submit(); }}
             />
             {error && <div className="bind-error">{error}</div>}
           </div>

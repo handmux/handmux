@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { isImeKey } from '../keyboardEvent.js';
 import type {
   ButtonHTMLAttributes,
   Dispatch,
@@ -876,13 +877,13 @@ function BottomDock({
   // Command-mode Enter/Backspace are terminal keys (the text already streamed): Return runs the line,
   // Backspace deletes in the shell (the capture field is empty, so there's nothing local to erase).
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-    if (mode !== 'command' || event.nativeEvent.isComposing) return;
+    if (mode !== 'command' || isImeKey(event.nativeEvent)) return;
     if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onKey('Enter'); return; }
     if (event.key === 'Backspace') { event.preventDefault(); onKey('BSpace'); }
   };
 
   const onComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (!desktopUnified || event.nativeEvent.isComposing) return;
+    if (!desktopUnified || isImeKey(event.nativeEvent)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       ref.current?.blur();
