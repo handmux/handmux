@@ -1136,6 +1136,7 @@ export default {
   'settings.project_task_beta': 'Project Tasks Beta',
   'project.restoreFailed': 'Could not open the project. Please retry.',
   'project.noBoundProjects': 'No bound project is available. Add a project in the drawer.',
+  'project.tools.selectProject': 'Open a project from the drawer first.',
   'project.root.projects': 'Projects',
   'project.root.sessions': 'Sessions',
   'project.root.title': 'Projects & Tasks',

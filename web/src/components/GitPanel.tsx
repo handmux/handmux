@@ -51,6 +51,7 @@ interface DrillData {
 export interface GitPanelProps {
   open: boolean;
   projectDirectory?: ProjectToolDirectory | null;
+  onRetryProjectDirectory?: (() => void) | null;
   pane?: string | null;
   windowId?: string | null;
   inset?: number;
@@ -102,7 +103,7 @@ export default function GitPanel(props: GitPanelProps) {
   );
 }
 
-function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset = 0, onClose, sessionView }:
+function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirectory, pane, windowId, inset = 0, onClose, sessionView }:
   GitPanelProps & {sessionView: MutableRefObject<SessionGitView>}) {
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -124,6 +125,8 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
   // stale one from when the callback was created (e.g. when current was briefly null).
   const windowIdRef = useRef(windowId);
   useEffect(() => { windowIdRef.current = windowId; }, [windowId]);
+  const projectDirectoryRef = useRef(projectDirectory);
+  projectDirectoryRef.current = projectDirectory;
 
   // Home data, fetched as a bundle. `changes`/`branches` follow the work tree (not branch-specific);
   // `commits` follows `viewedBranch` (null = current HEAD). null = still loading.
@@ -144,6 +147,19 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
   // A soft, non-error note (grey, not red): e.g. the directory you picked simply has no git repo in it —
   // that's an expected outcome, not a failure, so it must never look like the red error line.
   const [notice, setNotice] = useState<string | null>(null);
+  const directoryPath = projectDirectory?.path;
+  const [previousDirectoryPath, setPreviousDirectoryPath] = useState(directoryPath);
+  if (previousDirectoryPath !== directoryPath) {
+    setPreviousDirectoryPath(directoryPath);
+    setRepos([]);
+    setActive(null);
+    setStack([]);
+    setPickOpen(false);
+    setBranchMenuOpen(false);
+    setError(null);
+    setNotice(null);
+    setProjectReposLoaded(false);
+  }
 
   // Hardware/browser Back steps back ONE level and only closes the panel at the repo home — never
   // blows the whole app away mid-navigation. We MIRROR the navigation depth into browser history:
@@ -174,6 +190,13 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
       if (depthRef.current > 0) { historyLayer.unwind(depthRef.current); depthRef.current = 0; }
     };
   }, [open]);
+  useEffect(() => {
+    // Drop the old project's drill levels when its directory changes, keeping the sheet's base.
+    if (open && directoryPath !== undefined && depthRef.current > 1) {
+      historyLayer.unwind(depthRef.current - 1);
+      depthRef.current = 1;
+    }
+  }, [open, directoryPath, historyLayer]);
 
   // On open: load bound repos. If none and a pane is given, discover repos under the pane's cwd and
   // bind them. Guard every setState behind a cancelled flag (the discovery is async → may resolve
@@ -181,6 +204,7 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
   useEffect(() => {
     if (!open) return undefined;
     let cancelled = false;
+    const ownsRead = () => !cancelled && projectDirectoryRef.current === projectDirectory;
     setStack([]); setViewedBranch(null); setError(null); setNotice(null);
     if (projectDirectory && !projectDirectory.path) return;
     const stored = stringList(getGitRepos(windowId));
@@ -194,19 +218,19 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
     (async () => {
       try {
         const cwd = projectDirectory?.path ?? (pane ? cwdOf(await fetchPaneCwd(pane)) : null);
-        if (cancelled || !cwd) return;
+        if (!ownsRead() || !cwd) return;
         // A project member may be several directories below its linked worktree.
         // Status, diff and commit paths all need that worktree's actual root.
         const worktree = projectDirectory ? await gitWorktree(cwd) : null;
-        if (cancelled) return;
+        if (!ownsRead()) return;
         const found = worktree ? [worktree.path] : parseGitRepos(await apiRepos(cwd)).map(repo => repo.path);
-        if (cancelled) return;
+        if (!ownsRead()) return;
         const next = found.length ? stringList(addGitRepos(windowId, found)) : stored;
         setRepos(next);
         setActive((projectDirectory ? found[0] : next[0]) ?? null);
         if (projectDirectory) setProjectReposLoaded(true);
       } catch (caught) {
-        if (cancelled) return;
+        if (!ownsRead()) return;
         // "outside home" isn't a failure — the repo just sits outside the area handmux can browse.
         // Explain why (and what's reachable) in the soft grey note, not the red error line.
         if (errorMessage(caught) === 'outside home') setNotice(t('git.outsideRoots'));
@@ -234,18 +258,19 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
   useEffect(() => {
     if (!open || !active) { setChanges(null); setBranches(null); return undefined; }
     let cancelled = false;
+    const ownsRead = () => !cancelled && projectDirectoryRef.current === projectDirectory;
     // Switching repo resets the viewed branch and the commits paging back to the first page.
     setChanges(null); setBranches(null); setCommits(null); setViewedBranch(null); setCommitLimit(20); setError(null); setNotice(null);
     (async () => {
       try {
         const [statusResponse, branchesResponse] = await Promise.all([gitStatus(active), gitBranches(active)]);
-        if (cancelled) return;
+        if (!ownsRead()) return;
         const nextChanges = parseGitStatus(statusResponse);
         const nextBranches = parseGitBranches(branchesResponse);
         setChanges(nextChanges);
         setBranches(nextBranches);
       } catch {
-        if (!cancelled) setError(t('git.errLoad'));
+        if (ownsRead()) setError(t('git.errLoad'));
       }
     })();
     return () => { cancelled = true; };
@@ -257,17 +282,18 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
   useEffect(() => {
     if (!open || !active) { setCommits(null); return undefined; }
     let cancelled = false;
+    const ownsRead = () => !cancelled && projectDirectoryRef.current === projectDirectory;
     (async () => {
       try {
         const list = parseGitLog(await gitLog(active, {
           limit: commitLimit,
           ...(viewedBranch ? { ref: viewedBranch } : {}),
         }));
-        if (!cancelled) setCommits(list);
+        if (ownsRead()) setCommits(list);
       } catch {
-        if (!cancelled) setCommits([]);
+        if (ownsRead()) setCommits([]);
       } finally {
-        if (!cancelled) setLoadingMore(false);
+        if (ownsRead()) setLoadingMore(false);
       }
     })();
     return () => { cancelled = true; };
@@ -284,6 +310,7 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
   useEffect(() => {
     if (!open || !active || !drill) { setData(null); return undefined; }
     let cancelled = false;
+    const ownsRead = () => !cancelled && projectDirectoryRef.current === projectDirectory;
     setError(null); setData(null);
     (async () => {
       try {
@@ -298,9 +325,9 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
         } else {
           payload = { kind: 'commit', ...parseGitCommit(await gitCommit(active, drill.hash)) };
         }
-        if (!cancelled) setData({ key: viewKey, payload });
+        if (ownsRead()) setData({ key: viewKey, payload });
       } catch {
-        if (!cancelled) setError(t('git.errLoad'));
+        if (ownsRead()) setError(t('git.errLoad'));
       }
     })();
     return () => { cancelled = true; };
@@ -318,7 +345,7 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
     setNotice(null);
     try {
       const found = parseGitRepos(await apiRepos(dir));
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || projectDirectory !== projectDirectoryRef.current) return;
       if (!found.length) { setNotice(t('git.noRepoInDir')); return; }
       const foundPaths = found.map((repo) => repo.path);
       // Use the ref so we always write to the current windowId even if the prop was stale in this closure.
@@ -333,7 +360,7 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
       const firstNew = foundPaths.find((path) => !repos.includes(path)) ?? foundPaths[0];
       if (firstNew) switchRepo(firstNew);
     } catch (caught) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || projectDirectory !== projectDirectoryRef.current) return;
       if (errorMessage(caught) === 'outside home') setNotice(t('git.outsideRoots'));
       else setError(t('git.errReadDir'));
     }
@@ -467,7 +494,11 @@ function GitPanelContents({ open, projectDirectory = null, pane, windowId, inset
         {error && <div className="git-error">{error}</div>}
         {notice && !error && !drilledIn && <div className="git-notice">{notice}</div>}
         {!active && !error && !notice && (
-          <div className="git-empty">{t(emptyMessage)}</div>
+          <div className="git-empty" role={projectDirectory ? projectDirectory.failed || onRetryProjectDirectory ? 'alert' : 'status' : undefined}>
+            <div>{projectDirectory?.message ?? t(emptyMessage)}</div>
+            {projectDirectory && !projectDirectory.path && onRetryProjectDirectory &&
+              <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{t('common.retry')}</button>}
+          </div>
         )}
 
         {drilledIn && active && !error && (

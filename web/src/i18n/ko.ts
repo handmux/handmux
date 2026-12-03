@@ -748,4 +748,5 @@ export default {
   'chat.plan.status.completed': '완료',
   'project.root.switchedProject': '프로젝트 보기로 전환했습니다',
   'project.root.switchedSession': '터미널 보기로 전환했습니다',
+  'project.tools.selectProject': '먼저 사이드 메뉴에서 프로젝트를 열어 주세요.',
 } as Record<string, string>;

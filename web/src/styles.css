@@ -2577,6 +2577,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
 .git-error { color: var(--red); font-size: 13px; padding: 14px 16px; }
 .git-loading, .git-empty { color: #6b7a89; font-size: 13px; padding: 16px; }
+.git-empty > .fontbtn { margin-top: 12px; }
+.git-empty > .fontbtn, .doc-loading > .fontbtn { min-height: 44px; }
 /* soft, non-error note (e.g. "picked a directory with no git repo") — grey like .git-empty, never red */
 .git-notice { color: #8b97a5; font-size: 13px; line-height: 1.5; padding: 14px 16px; }
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import { fetchDir, fetchPaneCwd } from '../api.js';
 import { getBrowseDir, setBrowseDir } from '../storage.js';
 import HomeView from './HomeView.jsx';
@@ -25,12 +25,13 @@ const MarkdownLiveEditor = lazy(() => import('./MarkdownLiveEditor.js'));
 type HomeMode = 'recent' | 'browse';
 
 type FileHistoryEntry =
-  | { type: 'nav'; prev: string | null }
+  | { type: 'nav'; prev: string | null; directory: ProjectToolDirectory | null }
   | { type: 'doc' };
 
 export interface FileManagerProps {
   open: boolean;
   projectDirectory?: ProjectToolDirectory | null;
+  onRetryProjectDirectory?: (() => void) | null;
   pane?: string | null;
   windowId?: string | null;
   tabs: readonly DocTab[];
@@ -70,6 +71,7 @@ function cwdOf(value: unknown): string | null {
 export default function FileManager({
   open,
   projectDirectory = null,
+  onRetryProjectDirectory,
   pane,
   windowId,
   tabs,
@@ -134,6 +136,8 @@ export default function FileManager({
   // Android WebViews drop that, unbalancing history). Refs keep the popstate closure (bound once per
   // open) reading live values.
   const browsePathRef = useRef(browsePath); browsePathRef.current = browsePath;
+  const jumpOwner = useRef({open, pane, projectDirectory});
+  jumpOwner.current = {open, pane, projectDirectory};
   const activeRef = useRef(active); activeRef.current = active;
   const windowIdRef = useRef(windowId); windowIdRef.current = windowId;
   const onMinimizeRef = useRef(onMinimize); onMinimizeRef.current = onMinimize;
@@ -147,20 +151,42 @@ export default function FileManager({
     const entry = histRef.current.pop();
     if (entry?.type === 'doc') {
       onActivateRef.current?.('home');
+      retireDirectoryHistory(jumpOwner.current.projectDirectory);
       return;
     }
     if (entry?.type === 'nav') {
+      if (entry.directory !== jumpOwner.current.projectDirectory) return;
       setBrowsePath(entry.prev);
       if (entry.prev) setBrowseDir(windowIdRef.current, entry.prev);
       return;
     }
     onMinimizeRef.current?.();
   });
+  const retireDirectoryHistory = useCallback((directory: ProjectToolDirectory | null): void => {
+    let count = 0;
+    // A preview may still be open above an invalid directory. Keep its Back level until it closes.
+    for (let entry = histRef.current.at(-1); entry?.type === 'nav' && entry.directory !== directory;
+      entry = histRef.current.at(-1)) {
+      histRef.current.pop();
+      count++;
+    }
+    if (count) {
+      depthRef.current -= count;
+      historyLayer.unwind(count);
+    }
+  }, [historyLayer]);
+  useEffect(() => {
+    if (open && projectDirectory) retireDirectoryHistory(projectDirectory);
+  }, [open, projectDirectory, retireDirectoryHistory]);
 
   // Persist every directory the browser lands on, keyed by window → next open returns here. A real
   // move (new path) also records where we came from and mirrors one history entry so Back retraces.
   const onNavigate = (absPath: string): void => {
-    if (open && absPath !== browsePathRef.current) { histRef.current.push({ type: 'nav', prev: browsePathRef.current }); pushHist(); }
+    if (projectDirectory && projectDirectory !== jumpOwner.current.projectDirectory) return;
+    if (open && absPath !== browsePathRef.current) {
+      histRef.current.push({ type: 'nav', prev: browsePathRef.current, directory: projectDirectory });
+      pushHist();
+    }
     setBrowsePath(absPath);
     setBrowseDir(windowId, absPath);
   };
@@ -190,8 +216,6 @@ export default function FileManager({
     };
   }, [open]);
   // Snap to the active pane's LIVE cwd (re-fetched each press, so a mid-session `cd` is honored).
-  const jumpOwner = useRef({open, pane, projectDirectory});
-  jumpOwner.current = {open, pane, projectDirectory};
   const jumpToCwd = async (): Promise<void> => {
     if (!pane) return;
     try {
@@ -349,8 +373,9 @@ export default function FileManager({
             {homeMode === 'recent'
               ? <HomeView onOpenDoc={onOpenDoc} refreshKey={refreshKey} />
               : projectDirectory && !projectDirectory.path
-              ? <div className="doc-loading" role={projectDirectory.failed ? 'alert' : 'status'}>
-                  {tr(projectDirectory.failed ? 'filebrowser.openDirFailed' : 'common.loading')}
+              ? <div className="doc-loading" role={projectDirectory.failed || onRetryProjectDirectory ? 'alert' : 'status'}>
+                  <span>{projectDirectory.message ?? tr(projectDirectory.failed ? 'filebrowser.openDirFailed' : 'common.loading')}</span>
+                  {onRetryProjectDirectory && <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{tr('common.retry')}</button>}
                 </div>
               : <FileBrowser key={projectDirectory?.owner ?? 'window'} path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}
                   onJumpToCwd={pane ? jumpToCwd : null} refreshKey={refreshKey}

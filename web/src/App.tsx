@@ -749,16 +749,8 @@ export default function App() {
     && current.session.id === liveProjectTarget.sessionId && current.session.name === liveProjectTarget.sessionName
     && current.window.id === liveProjectTarget.windowId && current.paneId === liveProjectTarget.paneId));
   const toolbarHomePath = selectedProjectItem?.kind === 'project' && selectedProject?.id === selectedProjectItem.projectId
-    ? selectedProject.rootPath : null;
+    ? selectedProject.rootPath || null : null;
   const toolbarPane = selectedProjectItem && selectedProjectItem.kind !== 'project' && projectCarrierReady ? current : null;
-  const toolbarOwner = !needToken && rootView === 'project' && (toolbarHomePath || toolbarPane)
-    ? JSON.stringify([selectedProjectItem, toolbarHomePath, toolbarPane?.session.id, toolbarPane?.session.name,
-      toolbarPane?.window.id, toolbarPane?.paneId, projectTerminal.snapshot?.runtime.operationId ?? projectAgent.runtime?.operationId])
-    : null;
-  const directoryTool = useProjectDirectoryTool(toolbarOwner, toolbarHomePath, toolbarPane?.paneId ?? null);
-  const projectFiles = directoryTool.active?.kind === 'files' ? directoryTool.active : null;
-  const projectGit = directoryTool.active?.kind === 'git' ? directoryTool.active : null;
-  const fileManagerOpen = directFilesOpen || !!projectFiles;
   // An owned dead carrier still supplies real output, but cannot accept terminal input.
   const projectCarrierEnded = projectCarrierReady && ((!!projectAgent.selection && projectAgent.runtime?.carrierDead === true)|| (!!projectTerminal.selection&&projectTerminal.snapshot?.runtime.status==='dead'));
   const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded;
@@ -1494,7 +1486,7 @@ export default function App() {
     if (perspectiveRef.current==='project') {
       setProjectTopologyHealthy(false);
       const selected = projectSelectionRef.current;
-      if (selected?.roleId) {
+      if (selected?.roleId || selected?.terminalId) {
         const owner = projectReadOwner(selected, sessionSelectionRef.current);
         setProjectReadIssues(issues => ({...issues, topology:{owner,
           message:t('project.agent.topologyReadFailed')}}));
@@ -4503,6 +4495,46 @@ export default function App() {
   const retryOpeningTerminal = (projectTerminal.verified && openingFailure?.retry
     && ['running', 'dead'].includes(projectTerminal.snapshot?.runtime.status ?? '') && openingFailure.retry)
     || ownedProjectRetry(projectTerminal.refresh);
+  const retryProjectTopology = ownedProjectRetry(() => {
+    setProjectReadIssues(issues => issues.topology?.owner === projectSelectionOwnerKey ? {...issues, topology:null} : issues);
+    setTopologyRetryRevision(value => value + 1);
+  });
+  const toolbarOwner = !needToken && rootView === 'project'
+    ? JSON.stringify([selectedProjectItem, navigationRevision]) : null;
+  const toolbarCarrier = toolbarPane ? JSON.stringify([toolbarPane.session.id, toolbarPane.session.name,
+    toolbarPane.window.id, toolbarPane.paneId, openingOperation, liveProjectRun?.agentId,
+    liveProjectRun?.runId, liveProjectRun?.sessionId, toolbarPane.panes.find(pane => pane.id === toolbarPane.paneId)?.agent]) : null;
+  let toolbarMessage: string | null = null;
+  let retryToolbarSource: WorkspaceFailure['retry'] = null;
+  if (toolbarOwner && !toolbarHomePath && !toolbarPane) {
+    if (!selectedProjectItem) {
+      toolbarMessage = t('project.tools.selectProject');
+    } else if (projectTerminal.snapshot?.runtime.status === 'exited'
+      || (projectAgent.verified && projectAgent.runtime?.status === 'stopped')) {
+      toolbarMessage = t('project.agent.stopped');
+    } else if (openingFailure) {
+      toolbarMessage = openingFailure.message;
+      retryToolbarSource = projectTerminal.selection ? retryOpeningTerminal : retryOpeningAgent;
+    } else if (projectTerminal.error || projectTerminal.snapshot?.runtime.status === 'unavailable') {
+      toolbarMessage = terminalRuntimeMessage;
+      retryToolbarSource = retryOpeningTerminal;
+    } else if (projectAgent.readFailed) {
+      toolbarMessage = t(selectedProjectItem.kind === 'project' ? 'project.restoreFailed' : 'project.agent.runtimeReadFailed');
+      retryToolbarSource = retryOpeningAgent;
+    } else if (!projectTopologyHealthy && projectReadIssues.topology?.owner === projectSelectionOwnerKey) {
+      toolbarMessage = projectReadIssues.topology.message;
+      retryToolbarSource = retryProjectTopology;
+    } else if (!openingTarget && (selectedProjectItem.kind === 'project' ? !projectAgent.loading
+      : projectTerminal.selection ? projectTerminal.verified && projectTerminal.snapshot?.runtime.status !== 'creating'
+        : projectAgent.verified && !projectAgent.starting && projectAgent.runtime?.status !== 'starting')) {
+      toolbarMessage = t('app.workspaceTargetUnavailable');
+    }
+  }
+  const directoryTool = useProjectDirectoryTool(toolbarOwner, toolbarHomePath, toolbarCarrier, toolbarPane?.paneId ?? null, toolbarMessage);
+  const projectFiles = directoryTool.active?.kind === 'files' ? directoryTool.active : null;
+  const projectGit = directoryTool.active?.kind === 'git' ? directoryTool.active : null;
+  const fileManagerOpen = directFilesOpen || !!projectFiles;
+  const retryToolbarDirectory = directoryTool.active?.failed ? directoryTool.retry : retryToolbarSource;
   const workspaceFailures: WorkspaceFailure[] = [];
   if (navigationError && !navigationRecovery) workspaceFailures.push(navigationError);
   if (openingFailure && !openingRecovery) workspaceFailures.push({...openingFailure,
@@ -4523,10 +4555,7 @@ export default function App() {
       addProjectFailure('discovery', projectReadIssues.discovery.message, ownedProjectRetry(retryProjectDiscovery));
     }
     if (displayWorkspace && projectReadIssues.topology && projectReadIssues.topology.owner === projectReadOwnerKey) {
-      addProjectFailure('topology', projectReadIssues.topology.message, ownedProjectRetry(() => {
-        setProjectReadIssues(issues => issues.topology?.owner === projectReadOwnerKey ? {...issues, topology:null} : issues);
-        setTopologyRetryRevision(value => value + 1);
-      }));
+      addProjectFailure('topology', projectReadIssues.topology.message, retryProjectTopology);
     }
     if (!agentsNeedRecovery && (projectRoleState?.error || projectRoleState?.loading)) {
       addProjectFailure('agent-list', t('project.page.agentsReadFailed'), retryAgentList, !projectRoleState.error);
@@ -4657,7 +4686,7 @@ export default function App() {
       setProjectTopologyHealthy(true);
       navigationIdentitySourceReadyRef.current = true;
       const selected = projectSelectionRef.current;
-      const owner = selected?.roleId ? projectReadOwner(selected, fresh.navigationEpoch) : null;
+      const owner = selected ? projectReadOwner(selected, fresh.navigationEpoch) : null;
       setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
       refreshPanes(fresh.windowId, fresh.panes, fresh.identityDiscovery);
       if (windows) refreshWindows(fresh.sessionId, windows);
@@ -4887,9 +4916,9 @@ export default function App() {
           onClick={() => browser.setOpen(true)} aria-label={t('app.browser')} title={t('app.browser')}>
           <GlobeIcon />
         </button>
-        <button className="topbar-icon" disabled={rootView === 'project' && !toolbarOwner}
+        <button className="topbar-icon"
           onClick={() => rootView === 'project' ? directoryTool.open('git') : setGitOpen(true)} aria-label="Git" title="Git"><GitIcon /></button>
-        <button className="topbar-icon" disabled={rootView === 'project' && !toolbarOwner}
+        <button className="topbar-icon"
           onClick={reopenFiles} aria-label={t('app.files')} title={t('app.files')}><FolderIcon /></button>
       </header>
       <UsagePage
@@ -5283,6 +5312,7 @@ export default function App() {
       <FileManager
         open={fileManagerOpen}
         projectDirectory={projectFiles}
+        onRetryProjectDirectory={retryToolbarDirectory}
         pane={rootView === 'session' ? current?.paneId ?? null : toolbarPane?.paneId ?? null}
         windowId={rootView === 'session' ? current?.window.id ?? null
           : projectFiles ? null : toolbarPane?.window.id ?? null}
@@ -5298,7 +5328,7 @@ export default function App() {
         pendingShare={pendingShare}
         onPendingConsumed={() => setPendingShare(null)}
       />
-      <GitPanel open={gitOpen || !!projectGit} projectDirectory={projectGit}
+      <GitPanel open={gitOpen || !!projectGit} projectDirectory={projectGit} onRetryProjectDirectory={retryToolbarDirectory}
         pane={rootView === 'session' ? current?.paneId ?? null : null}
         windowId={rootView === 'session' ? current?.window.id ?? null
           : projectGit?.path ? JSON.stringify([selectedProjectItem, projectGit.path]) : null}

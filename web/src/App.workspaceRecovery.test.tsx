@@ -481,6 +481,11 @@ describe('App Project root navigation', () => {
     expect(view.container.querySelector('.project-root')).toBeNull();
     expect(view.container.querySelector('.project-agent-empty')).toBeTruthy();
     expect(view.container.querySelector('.topbar .session-name')?.textContent).toBe('项目');
+    fireEvent.click(within(requiredElement(document, '.topbar')).getByRole('button', {name: '文件'}));
+    const files = within(requiredElement(document, '.file-sheet.open'));
+    expect(files.getByText('请先在抽屉中打开一个项目。')).toBeTruthy();
+    expect(api.fetchPaneCwd).not.toHaveBeenCalled();
+    expect(api.fetchDir).not.toHaveBeenCalled();
   });
 });
 
@@ -3905,27 +3910,92 @@ describe('project role Window prepare and atomic publication',()=>{
    else if(entry==='drawer')roleEntry.drawer!.onSelectProjectAgent!(project as Project,roleB as ProjectAgentRole);
    else sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-agent',projectId:project.id,roleId:roleB.id}}));
   };
-  return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeB,topology,select};
+  return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeA,runtimeB,topology,select};
  }
- it('opens the project toolbar on the selected Agent and revokes directory access when its carrier is unverified', async () => {
+ it('keeps project tools open and revokes directory access until the selected Agent is reverified', async () => {
    const f = await setup('chat','terminal');
    const bar = within(requiredElement(document,'.topbar'));
    const files = bar.getByRole('button',{name:'文件'}) as HTMLButtonElement;
    const git = bar.getByRole('button',{name:'Git'}) as HTMLButtonElement;
    expect(screen.getByText('Answer A')).toBeTruthy();
    expect(api.fetchPaneCwd).not.toHaveBeenCalled();
-   api.fetchPaneCwd.mockResolvedValue({cwd:'/work/.worktrees/review'});
+   const pending = deferred();
+   api.fetchPaneCwd.mockReturnValueOnce(pending.promise);
    fireEvent.click(files);
    await flush();
    expect(api.fetchPaneCwd).toHaveBeenLastCalledWith(f.paneA.id);
-   expect(api.fetchDir).toHaveBeenLastCalledWith('/work/.worktrees/review');
+   const fileSheet = requiredElement(document,'.file-sheet.open');
+   expect(within(fileSheet).getByText('加载中…')).toBeTruthy();
    projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
    await flush(2000);
-   expect(document.querySelector('.file-sheet.open')).toBeNull();
-   expect(files.disabled).toBe(true);
-   expect(git.disabled).toBe(true);
+   expect(document.querySelector('.file-sheet.open')).toBe(fileSheet);
+   expect(files.disabled).toBe(false);
+   expect(git.disabled).toBe(false);
+   await act(async () => pending.resolve({cwd:'/obsolete'}));
+   expect(api.fetchDir).not.toHaveBeenCalled();
+   fireEvent.click(within(fileSheet).getByRole('button',{name:'最小化'}));
+   fireEvent.click(git);
+   expect(document.querySelector('.git-sheet.open')).toBeTruthy();
+   expect(api.gitWorktree).not.toHaveBeenCalled();
    expect((bar.getByRole('button',{name:'用量'}) as HTMLButtonElement).disabled).toBe(false);
    expect((bar.getByRole('button',{name:'网页预览器'}) as HTMLButtonElement).disabled).toBe(false);
+   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(f.runtimeA);
+   api.fetchPaneCwd.mockResolvedValue({cwd:'/work/.worktrees/review'});
+   api.gitWorktree.mockResolvedValue({path:'/work/.worktrees/review'});
+   await flush(2000);
+   expect(api.fetchPaneCwd).toHaveBeenLastCalledWith(f.paneA.id);
+   expect(api.gitWorktree).toHaveBeenCalledWith('/work/.worktrees/review');
+   expect(api.gitStatus).toHaveBeenCalledWith('/work/.worktrees/review');
+   projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
+   await flush(2000);
+   const gitSheet = requiredElement(document,'.git-sheet.open');
+   expect(within(gitSheet).queryByRole('button',{name:'review'})).toBeNull();
+ });
+ it('reports a stopped member without opening the project or home directory', async () => {
+   const f = await setup('terminal','terminal');
+   projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...f.runtimeA, status:'stopped', target:undefined, run:undefined});
+   await flush(2000);
+   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
+   const files = within(requiredElement(document,'.file-sheet.open'));
+   expect(files.getByText('终端已停止')).toBeTruthy();
+   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
+   expect(api.fetchDir).not.toHaveBeenCalled();
+ });
+ it('closes Files with one Back after a browsed project directory is revoked', async () => {
+   await setup('terminal','terminal');
+   const cwd = '/work/.worktrees/review';
+   api.fetchPaneCwd.mockResolvedValue({cwd});
+   api.fetchDir.mockImplementation(async path => ({path, home:'/work', parent:cwd,
+     entries:path === cwd ? [{name:'src', type:'dir'}] : []}));
+   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
+   await flush();
+   const fileSheet = requiredElement(document,'.file-sheet.open');
+   fireEvent.click(within(fileSheet).getByText('src'));
+   await flush();
+   expect(api.fetchDir).toHaveBeenLastCalledWith(`${cwd}/src`);
+   projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
+   await flush(2000);
+   expect(document.querySelector('.file-sheet.open')).toBe(fileSheet);
+   act(() => backButtons.entries.at(-1)?.close());
+   expect(document.querySelector('.file-sheet.open')).toBeNull();
+ });
+ it.each(['operation','run'] as const)('ignores a late project cwd result across a new %s on the same pane', async generation => {
+   const f = await setup('terminal','terminal');
+   const previous = deferred(), latest = deferred();
+   api.fetchPaneCwd.mockReturnValueOnce(previous.promise).mockReturnValueOnce(latest.promise);
+   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
+   await flush();
+   const fileSheet = requiredElement(document,'.file-sheet.open');
+   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(generation === 'operation'
+     ? {...f.runtimeA, operationId:'replacement-operation'}
+     : {...f.runtimeA, run:{...f.runtimeA.run, runId:'replacement-run'}});
+   await flush(2000);
+   expect(api.fetchPaneCwd.mock.calls).toEqual([[f.paneA.id],[f.paneA.id]]);
+   await act(async () => previous.resolve({cwd:'/obsolete'}));
+   expect(api.fetchDir).not.toHaveBeenCalled();
+   await act(async () => latest.resolve({cwd:'/work/.worktrees/current'}));
+   expect(document.querySelector('.file-sheet.open')).toBe(fileSheet);
+   expect(api.fetchDir).toHaveBeenLastCalledWith('/work/.worktrees/current');
  });
  it.each(['tab','drawer','notification'].flatMap(entry=>['chat','terminal'].flatMap(a=>['chat','terminal'].map(b=>({entry,a:a as 'chat'|'terminal',b:b as 'chat'|'terminal'})))))
  ('keeps A owned while preparing B then publishes directly for $entry $a → $b',async({entry,a,b})=>{
@@ -4005,6 +4075,24 @@ describe('project role Window prepare and atomic publication',()=>{
   await act(async()=>read.resolve([{id:'@101',name:'private-A',panes:1,active:true,paneList:[f.paneA]}]));await flush();
   expect(terminalProps().writeEnabled).toBe(true);
   expect(f.view.container.querySelector('.doc-toast')).toBeNull();
+ });
+ it('shows loading while the in-panel project topology retry is in progress', async () => {
+   const f = await setup('terminal','terminal');
+   api.fetchPaneCwd.mockResolvedValue({cwd:'/work'});
+   api.getWindows.mockRejectedValue(new ApiError('/api/windows -> 502',502,'window list unavailable'));
+   await flush(5000);
+   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'Git'}));
+   const git = within(requiredElement(document,'.git-sheet.open'));
+   expect(git.getByText('无法读取项目窗口，请重试。')).toBeTruthy();
+   const retry = deferred();
+   api.getWindows.mockReturnValue(retry.promise);
+   fireEvent.click(git.getByRole('button',{name:'重试'}));
+   expect(git.getByText('加载中…')).toBeTruthy();
+   expect(git.queryByRole('button',{name:'重试'})).toBeNull();
+   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
+   await act(async () => retry.resolve([{id:'@101',name:'private-A',panes:1,active:true,paneList:[f.paneA]}]));
+   await flush();
+   expect(api.fetchPaneCwd).toHaveBeenCalledWith(f.paneA.id);
  });
  it.each(['stopped','unknown'] as const)('keeps the real lifecycle entry for a %s B without auto-start',async(status)=>{
   const f=await setup('terminal','chat');
@@ -4171,6 +4259,29 @@ describe('project ordinary terminal composition',()=>{
    await act(async () => pending.resolve({cwd:'/obsolete'}));
    expect(api.fetchDir).not.toHaveBeenCalledWith('/obsolete');
    expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
+ });
+ it.each([
+   {tool:'文件', selector:'.file-sheet.open', error:'无法打开该目录'},
+   {tool:'Git', selector:'.git-sheet.open', error:'无法读取该目录'},
+ ])('retries a failed project cwd read inside $tool', async ({tool,selector,error}) => {
+   const f = await terminalFixture();
+   const bar = within(requiredElement(document,'.topbar'));
+   const pending = deferred<{cwd:string}>();
+   api.fetchPaneCwd.mockRejectedValueOnce(new Error('cwd unavailable')).mockReturnValueOnce(pending.promise);
+   api.gitWorktree.mockResolvedValue({path:'/work/.worktrees/retry'});
+   fireEvent.click(bar.getByRole('button',{name:tool}));
+   await flush();
+   const sheet = within(requiredElement(document,selector));
+   expect(sheet.getByText(error)).toBeTruthy();
+   expect(api.fetchDir).not.toHaveBeenCalled();
+   expect(api.gitWorktree).not.toHaveBeenCalled();
+   fireEvent.click(sheet.getByRole('button',{name:'重试'}));
+   expect(sheet.getByText('加载中…')).toBeTruthy();
+   await act(async () => pending.resolve({cwd:'/work/.worktrees/retry/src'}));
+   await flush();
+   expect(api.fetchPaneCwd.mock.calls).toEqual([[f.pane.id],[f.pane.id]]);
+   if (tool === '文件') expect(api.fetchDir).toHaveBeenCalledWith('/work/.worktrees/retry/src');
+   else expect(api.gitWorktree).toHaveBeenCalledWith('/work/.worktrees/retry/src');
  });
  it('keeps the verified member window directory when its file viewer opens from a document link', async () => {
    const f = await terminalFixture();

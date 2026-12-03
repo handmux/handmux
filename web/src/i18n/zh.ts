@@ -1133,6 +1133,7 @@ export default {
   'settings.project_task_beta': '项目任务 Beta',
   'project.restoreFailed': '暂时无法打开项目，请重试。',
   'project.noBoundProjects': '暂无可打开的已绑定项目。请在抽屉中添加项目。',
+  'project.tools.selectProject': '请先在抽屉中打开一个项目。',
   'project.root.projects': '项目',
   'project.root.sessions': '会话',
   'project.root.title': '项目与任务',
