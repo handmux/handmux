@@ -38,7 +38,7 @@ import { LATEST_RELEASE } from './changelog.js';
 import {
   getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, getWindowLayout,
   applyWindowLayout, restoreWindowSize, sendText, createWindow,
-  renameSession, deleteSession, renameWindow, deleteWindow, swapWindows, fetchDoc, fetchImageUrl,
+  renameSession, deleteSession, renameWindow, deleteWindow, swapWindows, fetchDoc, fetchImageUrl, fetchPaneCwd,
   getStates, getOrphans, takeoverOrphan, getAgentDiscovery, markAgentTerminalNotificationsRead,
   getServerVersion,
   getWorkspaceProtectionStatus, getWorkspaceRestorePlan, startWorkspaceRestore, getWorkspaceRestoreOperation,
@@ -295,7 +295,7 @@ interface OutputLink {
   port?: string | number;
   urlPath?: string;
 }
-interface BasePrompt { rawPath: string; anchor?: string }
+interface BasePrompt { rawPath: string; anchor?: string; paneId: string | null; seedCwd: string | null }
 type FocusOwner = 'terminal' | 'composer';
 
 const recordOf = (value: unknown): Record<string, unknown> | null => (
@@ -4338,20 +4338,41 @@ export default function App() {
     return t('app.docOpenFailed');
   };
 
-  // Entry from a terminal tap or the home path box. Absolute → open directly. Relative → resolve
-  // against the pane's stored base (or its cwd); if that doesn't open, prompt for the base dir.
+  // Resolve relative links from the saved base or window snapshot first, then check the live cwd.
   const onOpenDoc = async (rawPath: string, anchor?: string, readOnlyPaths?: readonly string[]): Promise<void> => {
     if (isAbsolute(rawPath)) {
       // No base to fill for an absolute path → surface the reason as a transient toast.
       try { await openAbsDoc(rawPath, anchor, readOnlyPaths); } catch (e) { setDocToast(friendlyDocError(e)); }
       return;
     }
-    const base = current?.paneId ? getPaneBase(current.paneId) ?? currentPaneCwd : currentPaneCwd;
-    if (base) {
-      try { await openAbsDoc(joinPath(base, rawPath), anchor); return; }
-      catch { /* fall through to prompt */ }
+    const paneId = current?.paneId ?? null;
+    const base = (paneId ? getPaneBase(paneId) : null) ?? currentPaneCwd;
+    const firstPath = base ? joinPath(base, rawPath) : null;
+    const windowEpoch = windowSwitchRef.current;
+    let request = ++docOpenSequenceRef.current;
+    const ownsResolution = () => request === docOpenSequenceRef.current
+      && windowEpoch === windowSwitchRef.current && (currentRef.current?.paneId ?? null) === paneId;
+    const tryOpen = async (path: string): Promise<boolean> => {
+      const opening = openAbsDoc(path, anchor);
+      request = docOpenSequenceRef.current;
+      try { await opening; return true; }
+      catch { return false; }
+    };
+    if (firstPath && await tryOpen(firstPath)) return;
+    if (!ownsResolution()) return;
+
+    let seedCwd = base;
+    if (paneId) {
+      const response = await fetchPaneCwd(paneId).catch(() => null);
+      if (!ownsResolution()) return;
+      const liveCwd = recordOf(response)?.cwd;
+      if (typeof liveCwd === 'string' && liveCwd.startsWith('/')) {
+        seedCwd = liveCwd;
+        const livePath = joinPath(liveCwd, rawPath);
+        if (livePath !== firstPath && await tryOpen(livePath)) return;
+      }
     }
-    setBasePrompt({ rawPath, ...(anchor ? { anchor } : {}) });
+    if (ownsResolution()) setBasePrompt({ rawPath, paneId, seedCwd, ...(anchor ? { anchor } : {}) });
   };
 
   // Opening a confirmed link is a history transition, not two independent overlay changes. First let
@@ -4379,7 +4400,7 @@ export default function App() {
       setDocToast(friendlyDocError(e));
       return;
     }
-    if (current?.paneId) setPaneBase(current.paneId, baseDir);
+    if (basePrompt.paneId) setPaneBase(basePrompt.paneId, baseDir);
     // Defer the picker close by a tick. openAbsDoc just opened FileManager, whose layered-Back effect
     // synchronously pushes a history entry. If we closed the picker in THIS commit, useBackButton's
     // cleanup (cleanups run before setups) would fire history.back() to reclaim the picker's entry
@@ -5400,8 +5421,8 @@ export default function App() {
       />
       <DirPicker
         open={!!basePrompt}
-        seedCwd={current?.paneId ? getPaneBase(current.paneId) ?? currentPaneCwd ?? null : currentPaneCwd ?? null}
-        pane={current?.paneId ?? null}
+        seedCwd={basePrompt?.seedCwd ?? null}
+        pane={basePrompt?.paneId ?? null}
         hint={basePrompt ? <>{t('app.cannotLocate')} <code>{basePrompt.rawPath}</code>{t('app.pickItsDir')}</> : null}
         onPick={pickBaseDir}
         onClose={() => setBasePrompt(null)}

@@ -15,6 +15,7 @@ vi.mock('../src/api.js', () => ({
 }));
 
 import DirPicker from '../src/components/DirPicker.jsx';
+import { fetchDir } from '../src/api.js';
 
 let container, root, initialHistoryState;
 beforeEach(() => {
@@ -128,5 +129,28 @@ describe('DirPicker', () => {
     await settle();
     container.querySelector('.browse-pick-confirm').click();
     expect(onPick).toHaveBeenCalledWith('/home/u/other');
+  });
+
+  it('uses a default directory that arrives after opening', async () => {
+    const onPick = vi.fn();
+    await render({ open: true, onPick });
+    await render({ open: true, seedCwd: '/home/u/proj', onPick });
+
+    expect(onPick).not.toHaveBeenCalled();
+    container.querySelector('.browse-pick-confirm').click();
+    expect(onPick).toHaveBeenCalledWith('/home/u/proj');
+  });
+
+  it('keeps a folder the user tapped while its listing and the default directory are still loading', async () => {
+    const onPick = vi.fn();
+    await render({ open: true, onPick });
+    let finish;
+    fetchDir.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await act(async () => container.querySelector('.browse-entry').click());
+    await render({ open: true, seedCwd: '/home/u/proj', onPick });
+    await act(async () => finish({ path: '/home/u/sub', home: '/home/u', parent: '/home/u', entries: [] }));
+
+    container.querySelector('.browse-pick-confirm').click();
+    expect(onPick).toHaveBeenCalledWith('/home/u/sub');
   });
 });

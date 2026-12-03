@@ -1013,6 +1013,7 @@ describe('App document-link transition', () => {
 
   it('keeps the directory picker open when a relative Chinese document is not under the pane cwd', async () => {
     api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 404'));
+    api.fetchPaneCwd.mockResolvedValue({ cwd: '/work' });
     await renderDocumentSession();
 
     act(() => terminalProps().onDocLinkTap?.(
@@ -1023,9 +1024,41 @@ describe('App document-link transition', () => {
     await flush();
     await flush();
 
-    expect(api.fetchDoc).toHaveBeenCalledWith('/work/数据现状.md');
+    expect(api.fetchDoc.mock.calls).toEqual([['/work/数据现状.md']]);
     expect(document.querySelector('.dirpick-card')).toBeTruthy();
     expect(document.body.textContent).toContain('./数据现状.md');
+  });
+
+  it('opens a relative document in the live cwd when the previous directory no longer resolves it', async () => {
+    localStorage.setItem('tw_pane_base', JSON.stringify({ '%docs': '/old' }));
+    api.fetchDoc.mockRejectedValueOnce(new ApiError('file not found', 404));
+    api.fetchPaneCwd.mockResolvedValue({ cwd: '/work/new' });
+    await renderDocumentSession();
+
+    act(() => terminalProps().onDocLinkTap?.({ kind: 'doc', path: './数据现状.md' }, 20, 30));
+    fireEvent.click(requiredElement<HTMLButtonElement>(document, '.doclink-open'));
+    finishConfirmationPop();
+    await flush();
+    await flush();
+
+    expect(api.fetchDoc.mock.calls).toEqual([['/old/数据现状.md'], ['/work/new/数据现状.md']]);
+    expect(document.querySelector('.dirpick-card')).toBeNull();
+    expect(document.querySelector('.file-sheet.open .doc-md')?.textContent).toContain('数据现状');
+  });
+
+  it('starts manual recovery in the live cwd when the relative document is also missing there', async () => {
+    api.fetchDoc.mockRejectedValue(new ApiError('file not found', 404));
+    api.fetchPaneCwd.mockResolvedValue({ cwd: '/home/new' });
+    await renderDocumentSession();
+
+    act(() => terminalProps().onDocLinkTap?.({ kind: 'doc', path: './数据现状.md' }, 20, 30));
+    fireEvent.click(requiredElement<HTMLButtonElement>(document, '.doclink-open'));
+    finishConfirmationPop();
+    await flush();
+    await flush();
+
+    expect(api.fetchDoc).toHaveBeenLastCalledWith('/home/new/数据现状.md');
+    expect(document.querySelector('.dirpick-card .browse-pick-confirm')?.textContent).toContain('~/new');
   });
 });
 

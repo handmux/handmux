@@ -56,6 +56,7 @@ interface LoadOptions {
 export interface FileBrowserProps {
   path?: string | null;
   onNavigate?: (path: string) => void;
+  onNavigateStart?: () => void;
   onOpenDoc: (path: string) => void;
   onJumpToCwd?: (() => void | Promise<void>) | null;
   pendingFile?: File | null;
@@ -203,6 +204,7 @@ const SORT_LABEL: Record<SortMode, string> = {
 export default function FileBrowser({
   path,
   onNavigate,
+  onNavigateStart,
   onOpenDoc,
   onJumpToCwd,
   pendingFile,
@@ -247,6 +249,7 @@ export default function FileBrowser({
     reqPath: string | null | undefined,
     { sync = false, notify = false, fallbackHome = false }: LoadOptions = {},
   ): Promise<void> => {
+    if (notify) onNavigateStart?.();
     const sequence = ++loadSequence.current;
     setErr('');
     try {
@@ -311,6 +314,7 @@ export default function FileBrowser({
   };
 
   const onType = (val: string): void => {
+    onNavigateStart?.();
     const home = dir?.home;
     if (!home) { setInput(val); return; }
     const roots = dir?.roots || [home];
@@ -552,7 +556,7 @@ export default function FileBrowser({
           <button
             className="browse-mkdir" aria-label={t('filebrowser.newFolder')} title={t('filebrowser.newFolder')}
             disabled={!dir}
-            onClick={() => { setMkdirOpen((v) => !v); setMkdirName(''); }}
+            onClick={() => { onNavigateStart?.(); setMkdirOpen((v) => !v); setMkdirName(''); }}
           >
             <FolderPlusIcon />
           </button>

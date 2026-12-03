@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import FileBrowser from './FileBrowser.jsx';
 import { fetchPaneCwd } from '../api.js';
@@ -41,7 +41,14 @@ export default function DirPicker({
   className = '',
   closeIcon = '✕',
 }: DirPickerProps) {
-  const [path, setPath] = useState<string | null>(seedCwd);
+  const [path, setPath] = useState<string | null>();
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    setPath(undefined);
+  }
+  const jumpRequest = useRef(0);
+  useEffect(() => () => { ++jumpRequest.current; }, [open, pane]);
   const restoringHistory = useRef(false);
   useBackButton(open, () => {
     if (restoringHistory.current) {
@@ -55,19 +62,17 @@ export default function DirPicker({
     }
     onClose();
   });
-  // Adjust during render on the open edge so FileBrowser mounts on the new seed without a one-frame HOME flash.
-  const wasOpen = useRef(false);
-  if (open && !wasOpen.current) {
-    wasOpen.current = true;
-    if (path !== seedCwd) setPath(seedCwd);
-  } else if (!open && wasOpen.current) {
-    wasOpen.current = false;
-  }
-
+  // Follow the default until the user starts browsing, including while their folder is loading.
+  const keepCurrentPath = (): void => {
+    ++jumpRequest.current;
+    setPath(current => current === undefined ? seedCwd : current);
+  };
   const jumpToCwd = pane ? async (): Promise<void> => {
+    keepCurrentPath();
+    const request = jumpRequest.current;
     try {
       const cwd = cwdOf(await fetchPaneCwd(pane));
-      if (cwd) setPath(cwd);
+      if (cwd && request === jumpRequest.current) setPath(cwd);
     } catch { /* ignore */ }
   } : null;
   if (!open) return null;
@@ -87,7 +92,7 @@ export default function DirPicker({
         </div>
         {hint && <div className="dirpick-hint">{hint}</div>}
         <FileBrowser
-          path={path} onNavigate={setPath} onOpenDoc={noop}
+          path={path === undefined ? seedCwd : path} onNavigate={setPath} onNavigateStart={keepCurrentPath} onOpenDoc={noop}
           onJumpToCwd={jumpToCwd}
           pickMode allowMkdir={allowMkdir} onPick={onPick} pickDisabled={busy} overlayActive={open}
         />
