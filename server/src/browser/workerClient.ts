@@ -5,7 +5,7 @@ import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { claimedBrowserRequest } from './publicProxy.js';
 import { isBrowserBootstrapPath } from './bootstrap.js';
-import { browserCookie, stripMainCookies, stripForgedCookies } from './credentials.js';
+import { BROWSER_DEVICE_COOKIE, browserCookie, stripMainCookies, stripForgedCookies } from './credentials.js';
 import { BROWSER_INTERNAL_HEADER } from './protocol.js';
 import { createBrowserCoordinator } from './coordinator.js';
 import type { ChildProcess, ForkOptions } from 'node:child_process';
@@ -373,10 +373,17 @@ export function createBrowserWorkerClient({
       if (!deviceId || !deviceAuthorization.isActive(deviceId)) return res.status(401).json({ error: 'device authorization expired' });
       const appHostname = hostname(req);
       if (appHostname) appHostnames.add(appHostname);
-      // Token-only principals are shared by all browsers.  Include the browser's
-      // auth/session cookie in the profile key so separate browsers never share
-      // a website cookie jar while retaining a stable key across requests.
-      const sessionKey = `${deviceId}:${typeof req.headers.cookie === 'string' ? req.headers.cookie : ''}`;
+      let browserPartition = '';
+      if (deviceId.startsWith('token_')) {
+        const installationId = req.get('x-handmux-browser-device');
+        if (!installationId || !/^[A-Za-z0-9_-]{32,128}$/.test(installationId)) {
+          return res.status(400).json({ error: 'browser device id required' });
+        }
+        browserPartition = installationId;
+      }
+      const sessionCookies = (req.headers.cookie || '').split(';').map(cookie => cookie.trim())
+        .filter(cookie => cookie && !cookie.startsWith(`${BROWSER_DEVICE_COOKIE}=`)).join('; ');
+      const sessionKey = `${deviceId}:${browserPartition}:${sessionCookies}`;
       let capability = deviceBrowsers.get(sessionKey);
       if (!capability) {
         capability = randomBytes(32).toString('base64url');

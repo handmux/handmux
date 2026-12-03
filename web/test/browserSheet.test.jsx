@@ -86,6 +86,105 @@ const render = (model, preview) => act(() => root.render(
   <BrowserSheet browser={model} staticPreview={preview} />,
 ));
 const click = (node) => act(() => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+
+const httpsProxyTabs = tabs.map(tab => ({...tab, url: `https://b-${tab.id}.preview.example/preview` }));
+const reportProxyReady = (id, channel) => act(() => window.dispatchEvent(new MessageEvent('message', {
+  source: document.querySelector(`iframe[data-tab-id="${id}"]`).contentWindow,
+  data: { source: 'handmux-browser', channel, type: 'ready' },
+})));
+
+describe('HTTPS preview diagnostics', () => {
+  it('shows a certificate mismatch even if the iframe fired load, then clears it when the bridge is ready', async () => {
+    vi.useFakeTimers();
+    const diagnose = vi.spyOn(browserApi, 'diagnoseBrowserProxyLease').mockResolvedValue({
+      hostname: 'b-a.preview.example', status: 'certificate-mismatch',
+    });
+    await render(browser({ tabs: httpsProxyTabs }));
+    act(() => document.querySelector('iframe[data-tab-id="a"]').dispatchEvent(new Event('load')));
+    expect(diagnose).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(diagnose).toHaveBeenCalledWith('a', expect.any(AbortSignal));
+    expect(document.querySelector('.browser-error').textContent).toMatch(/证书不匹配.*b-a\.preview\.example/);
+    expect(document.querySelector('.browser-error button').textContent).toBe('重试');
+    reportProxyReady('a', 'ca');
+    expect(document.querySelector('.browser-error')).toBeNull();
+  });
+
+  it('does not diagnose a ready preview or show a late diagnosis in another tab', async () => {
+    vi.useFakeTimers();
+    let finishDiagnosis;
+    const diagnose = vi.spyOn(browserApi, 'diagnoseBrowserProxyLease').mockReturnValue(new Promise(resolve => {
+      finishDiagnosis = resolve;
+    }));
+    await render(browser({ tabs: httpsProxyTabs }));
+    reportProxyReady('a', 'ca');
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(diagnose).not.toHaveBeenCalled();
+    await render(browser({ tabs: httpsProxyTabs, activeId: 'b' }));
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(diagnose).toHaveBeenCalledWith('b', expect.any(AbortSignal));
+    await render(browser({ tabs: httpsProxyTabs }));
+    await act(async () => finishDiagnosis({ hostname: 'b-b.preview.example', status: 'tls-failed' }));
+    expect(document.querySelector('.browser-error')).toBeNull();
+  });
+
+  it.each([
+    ['reachable', /服务端可连接/],
+    ['tls-failed', /无法与 .* 建立 HTTPS 连接/],
+    ['unavailable', /无法确认预览入口/],
+  ])('shows a distinct %s hint and retries the existing tab', async (status, text) => {
+    vi.useFakeTimers();
+    vi.spyOn(browserApi, 'diagnoseBrowserProxyLease').mockResolvedValue({ hostname: 'b-a.preview.example', status });
+    const model = browser({ tabs: httpsProxyTabs });
+    await render(model);
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(document.querySelector('.browser-error').textContent).toMatch(text);
+    click(document.querySelector('.browser-error button'));
+    expect(model.recoverBinding).toHaveBeenCalledWith('a');
+    expect(document.querySelector('.browser-error')).toBeNull();
+  });
+
+  it('does not diagnose a direct preview', async () => {
+    vi.useFakeTimers();
+    const diagnose = vi.spyOn(browserApi, 'diagnoseBrowserProxyLease');
+    await render(browser({ tabs: [{ ...httpsProxyTabs[0], mode: 'direct' }] }));
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(diagnose).not.toHaveBeenCalled();
+  });
+
+  it('diagnoses a secured preview after in-frame navigation moves it to another preview hostname', async () => {
+    vi.useFakeTimers();
+    const diagnose = vi.spyOn(browserApi, 'diagnoseBrowserProxyLease').mockResolvedValue({
+      hostname: 'b-rehomed.preview.example', status: 'certificate-mismatch',
+    });
+    await render(browser({ tabs: httpsProxyTabs }));
+    reportProxyReady('a', 'ca');
+    const frame = document.querySelector('iframe[data-tab-id="a"]');
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: { source: 'handmux-browser', channel: 'ca', type: 'navigate' },
+    })));
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(diagnose).toHaveBeenCalledWith('a', expect.any(AbortSignal));
+    expect(document.querySelector('.browser-error').textContent).toMatch(/证书不匹配.*b-rehomed\.preview\.example/);
+  });
+
+  it('does not accept an old iframe ready message after the same tab receives a new binding', async () => {
+    vi.useFakeTimers();
+    const diagnose = vi.spyOn(browserApi, 'diagnoseBrowserProxyLease').mockResolvedValue({
+      hostname: 'b-a.preview.example', status: 'tls-failed',
+    });
+    await render(browser({ tabs: httpsProxyTabs }));
+    const oldWindow = document.querySelector('iframe[data-tab-id="a"]').contentWindow;
+    await render(browser({ tabs: [{ ...httpsProxyTabs[0], url: 'https://b-a.preview.example/next' }] }));
+    expect(document.querySelector('iframe[data-tab-id="a"]').contentWindow).not.toBe(oldWindow);
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: oldWindow, data: { source: 'handmux-browser', channel: 'ca', type: 'ready' },
+    })));
+    await act(() => vi.advanceTimersByTimeAsync(8000));
+    expect(diagnose).toHaveBeenCalledWith('a', expect.any(AbortSignal));
+  });
+});
 const mockBrowserSize = (initialWidth) => {
   let width = initialWidth;
   let resize = () => {};

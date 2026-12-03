@@ -689,6 +689,8 @@ export const navigateBrowserProxyLease = (
   });
 export const deleteBrowserProxyLease = (tabId: string): Promise<unknown> =>
   browserReq(`/api/browser-proxy/leases/${encodeURIComponent(tabId)}`, { method: 'DELETE' });
+export const diagnoseBrowserProxyLease = (tabId: string, signal: AbortSignal): Promise<unknown> =>
+  browserReq(`/api/browser-proxy/leases/${encodeURIComponent(tabId)}/diagnostics`, { signal, timeoutMs: 5000 });
 export const getBrowserProxyStatus = (): Promise<unknown> => browserReq('/api/browser-proxy/status');
 export const setBrowserProxyProfilePrefs = (prefs: unknown): Promise<unknown> =>
   browserReq('/api/browser-proxy/profile', { method: 'PUT', body: JSON.stringify(prefs) });

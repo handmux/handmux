@@ -7,12 +7,13 @@ import { browserLabelForOrigin } from '../src/browser/originLabel.js';
 const DEVICE = 'device_abcdefghijklmnopqrstuvwxyz123456';
 const asDevice = (req) => req.set('X-Handmux-Browser-Device', DEVICE);
 
-function appFor(browser) {
+function appFor(browser, probePreviewTls) {
   const app = express();
   app.use(express.json());
   app.use(browserRoutes({
     browser,
     previewDomain: 'preview.example',
+    probePreviewTls,
     browserBootstrap: { issue: vi.fn(({ url }) => `https://bootstrap.example/?next=${encodeURIComponent(url)}`) },
   }));
   return app;
@@ -31,12 +32,39 @@ function browserFake() {
       channel: 'channel-a',
     })),
     deleteLease: vi.fn(() => true),
+    getLease: vi.fn(() => null),
     configureDeviceProfile: vi.fn(async (_device, prefs) => prefs),
     clearDeviceProfile: vi.fn(async () => ({ closedTabIds: [] })),
   };
 }
 
 describe('browser proxy lease routes', () => {
+  it('diagnoses only the HTTPS preview origin of a lease belonging to the requester', async () => {
+    const browser = browserFake();
+    const probe = vi.fn(async () => 'certificate-mismatch');
+    const hostname = `${browserLabelForOrigin('https://app.example')}.preview.example`;
+    browser.getLease.mockReturnValueOnce({ url: `https://${hostname}/_browser-a/secret` });
+    const app = appFor(browser, probe);
+    await asDevice(request(app).get('/leases/a/diagnostics?url=https://other.example/'))
+      .expect(200, { hostname, status: 'certificate-mismatch' });
+    expect(browser.getLease).toHaveBeenCalledWith('a', DEVICE);
+    expect(probe).toHaveBeenCalledWith(new URL(`https://${hostname}`));
+    await asDevice(request(app).get('/leases/a/diagnostics')).expect(404);
+    browser.getLease.mockReturnValueOnce({ url: `https://${hostname}.other.example/` });
+    await asDevice(request(app).get('/leases/a/diagnostics')).expect(404);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent and immediately repeated diagnostics for the same origin', async () => {
+    const browser = browserFake();
+    const hostname = `${browserLabelForOrigin('https://app.example')}.preview.example`;
+    browser.getLease.mockReturnValue({ url: `https://${hostname}/preview` });
+    const probe = vi.fn(async () => 'reachable');
+    const app = appFor(browser, probe);
+    await Promise.all(['a', 'b'].map(id => asDevice(request(app).get(`/leases/${id}/diagnostics`))
+      .expect(200, { hostname, status: 'reachable' })));
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
   it('rejects a proxy hostname equal to the main app even on a different port', async () => {
     const browser = browserFake();
     const app = appFor(browser);

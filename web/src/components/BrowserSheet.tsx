@@ -13,7 +13,7 @@ import {
   XIcon,
 } from './icons.jsx';
 import { BROWSER_CLOSE_AFTER_OPTIONS } from '../browserState.js';
-import { fetchPaneCwd } from '../api.js';
+import { diagnoseBrowserProxyLease, fetchPaneCwd } from '../api.js';
 import { t } from '../i18n';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
 import { useEscapeLayer } from '../hooks/useEscapeLayer.js';
@@ -69,6 +69,19 @@ const FRAME_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-modals al
 const STATIC_FRAME_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-modals allow-popups';
 const PAGE_ZOOM_STEPS = [0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const SESSION_RECOVERY_LOCK_MS = 15_000;
+const PREVIEW_READY_TIMEOUT_MS = 8_000;
+
+function previewBindingKey(tab: RuntimeBrowserTab, reloadKey: number, navigation: number): string {
+  return JSON.stringify([tab.id, tab.url, tab.channel, tab.generation, reloadKey, navigation]);
+}
+
+function httpsPreviewHostname(url?: string): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? parsed.hostname : null;
+  } catch { return null; }
+}
 
 function tabLabel(tab: RuntimeBrowserTab): string {
   if (tab.title) return tab.title;
@@ -134,6 +147,9 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   const [loadedTabs, setLoadedTabs] = useState(() => new Set<string>());
   const [refreshingTabs, setRefreshingTabs] = useState(() => new Set<string>());
   const [reloadKeys, setReloadKeys] = useState<Record<string, number>>({});
+  const [previewDiagnosis, setPreviewDiagnosis] = useState<{ key: string; message: string } | null>(null);
+  const settledPreviewBindings = useRef(new Map<string, string>());
+  const previewNavigations = useRef(new Map<string, number>());
   const [historyModeOpen, setHistoryModeOpen] = useState<string | null>(null);
   const [clearConfirmation, setClearConfirmation] = useState<ClearConfirmation | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -163,6 +179,33 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   const clearDialogRef = useRef<HTMLDivElement | null>(null);
   activeIdRef.current = activeId;
   openRef.current = open;
+  const diagnosticTabId = open && accessEnabled && !consentOpen && !homeActive && proxied ? webActive?.id : undefined;
+  const diagnosticHostname = diagnosticTabId && webActive?.channel ? httpsPreviewHostname(webActive.url) : null;
+  const diagnosticKey = webActive && diagnosticHostname
+    ? previewBindingKey(webActive, reloadKeys[webActive.id] || 0, previewNavigations.current.get(webActive.id) || 0) : null;
+  const diagnosticMessage = diagnosticKey && previewDiagnosis?.key === diagnosticKey ? previewDiagnosis.message : null;
+
+  useEffect(() => {
+    if (!diagnosticTabId || !diagnosticHostname || !diagnosticKey) return;
+    const controller = new AbortController();
+    const pending = () => !controller.signal.aborted
+      && settledPreviewBindings.current.get(diagnosticTabId) !== diagnosticKey;
+    const timer = setTimeout(async () => {
+      if (!pending()) return;
+      const result = recordOf(await diagnoseBrowserProxyLease(diagnosticTabId, controller.signal).catch(() => null));
+      if (!pending()) return;
+      const hostname = typeof result?.hostname === 'string' ? result.hostname : diagnosticHostname;
+      const status = result?.status;
+      const messageKey = status === 'certificate-mismatch' ? 'browser.previewCertificateMismatch'
+        : status === 'tls-failed' ? 'browser.previewTlsFailed'
+          : status === 'reachable' ? 'browser.previewNotReady' : 'browser.previewUnreachable';
+      setPreviewDiagnosis({ key: diagnosticKey, message: t(messageKey, { hostname }) });
+    }, PREVIEW_READY_TIMEOUT_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [diagnosticKey, diagnosticTabId, diagnosticHostname]);
 
   const clearSessionRecovery = useCallback((id: string): void => {
     const timer = recoveringSessions.current.get(id);
@@ -296,6 +339,9 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
       }
       if (tab.channel !== data.channel) return;
       if (data.type === 'ready') {
+        const key = previewBindingKey(tab, reloadKeys[tab.id] || 0, previewNavigations.current.get(tab.id) || 0);
+        settledPreviewBindings.current.set(tab.id, key);
+        setPreviewDiagnosis((current) => current?.key === key ? null : current);
         clearSessionRecovery(tab.id);
         if (typeof data.channel === 'string') markBindingReady(tab.id, data.channel);
         setUnhealthyTabs((current) => {
@@ -306,6 +352,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
         });
       }
       if (data.type === 'navigate') {
+        previewNavigations.current.set(tab.id, (previewNavigations.current.get(tab.id) || 0) + 1);
         setRefreshingTabs((current) => new Set(current).add(tab.id));
       }
       if (typeof data.type === 'string' && ['ready', 'load', 'urlchange', 'title'].includes(data.type)) {
@@ -314,13 +361,19 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [clearSessionRecovery, markBindingReady, recoverBinding, tabs, updateTabMeta]);
+  }, [clearSessionRecovery, markBindingReady, recoverBinding, reloadKeys, tabs, updateTabMeta]);
 
   useEffect(() => {
     const live = new Set(tabs.map((tab) => tab.id));
     const liveProxy = new Set(tabs.filter((tab) => tab.mode === 'proxy').map((tab) => tab.id));
     for (const id of refreshSequences.current.keys()) {
       if (!live.has(id)) refreshSequences.current.delete(id);
+    }
+    for (const id of settledPreviewBindings.current.keys()) {
+      if (!liveProxy.has(id)) settledPreviewBindings.current.delete(id);
+    }
+    for (const id of previewNavigations.current.keys()) {
+      if (!liveProxy.has(id)) previewNavigations.current.delete(id);
     }
     for (const id of recoveringSessions.current.keys()) {
       if (!liveProxy.has(id)) clearSessionRecovery(id);
@@ -460,6 +513,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
 
   const stopActive = () => {
     if (!webActive) return;
+    if (diagnosticKey) settledPreviewBindings.current.set(webActive.id, diagnosticKey);
     refreshSequences.current.set(webActive.id, (refreshSequences.current.get(webActive.id) || 0) + 1);
     postCommand('stop');
     frameUrls.current.set(webActive.id, webActive.url);
@@ -640,11 +694,12 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
     ? staticActive.status === 'ensuring' || (staticActive.status === 'ready'
       && (!loadedStaticTabs.has(staticActive.name)
         || staticFrameUrls.current.get(staticActive.name) !== staticActive.url))
-    : !!webActive && (!loadedTabs.has(webActive.id)
+    : !!webActive && !diagnosticMessage && (!loadedTabs.has(webActive.id)
       || frameUrls.current.get(webActive.id) !== webActive.url || refreshingTabs.has(webActive.id));
   const displayedError = historyError
     || (homeActive ? staticPreview?.error : null)
-    || (!staticSelected ? error : null);
+    || (!staticSelected ? error : null)
+    || diagnosticMessage;
   const tabStripEntries = orderedOpenTabs(tabs, staticPreview?.tabs || []);
 
   if (consentOpen) return (
@@ -1016,12 +1071,13 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
         </section>
         {tabs.filter((tab) => mountedTabs.has(tab.id)).map((tab) => {
           const selected = !staticSelected && !historyActive && tab.id === activeId;
-          const loading = selected && (!loadedTabs.has(tab.id) || frameUrls.current.get(tab.id) !== tab.url || refreshingTabs.has(tab.id));
+          const loading = selected && !diagnosticMessage
+            && (!loadedTabs.has(tab.id) || frameUrls.current.get(tab.id) !== tab.url || refreshingTabs.has(tab.id));
           return (
           <div key={tab.id} className={`browser-pane ${tab.mode} ${selected ? 'active' : ''}`}
             aria-hidden={!selected}>
             <div className="browser-frame-scaler" style={scalerStyleFor(selected ? pageZoom : 1)}>
-              <iframe key={`${tab.id}-${reloadKeys[tab.id] || 0}`}
+              <iframe key={`${tab.id}-${reloadKeys[tab.id] || 0}-${tab.mode === 'proxy' ? tab.url ?? '' : ''}`}
                 ref={(node) => { if (node) frames.current.set(tab.id, node); else frames.current.delete(tab.id); }}
                 data-tab-id={tab.id}
                 className="browser-frame"
@@ -1092,11 +1148,12 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
               : displayedError.message || t('browser.loadFailed')}</span>
             {!staticSelected && !historyError && webActive && webActive.mode === 'direct' && proxyAvailable
               ? <button onClick={() => navigateTab(webActive.id, webActive.originalUrl, 'proxy')}>{t('browser.tryProxy')}</button>
-              : !staticSelected && !historyError && webActive && <button onClick={() => (
-                webActive.mode === 'proxy'
-                  ? recoverBinding(webActive.id)
-                  : navigateTab(webActive.id, webActive.originalUrl, webActive.mode)
-              )}>{t('browser.retry')}</button>}
+              : !staticSelected && !historyError && webActive && <button onClick={() => {
+                if (webActive.mode === 'proxy') {
+                  setPreviewDiagnosis(null);
+                  void recoverBinding(webActive.id);
+                } else void navigateTab(webActive.id, webActive.originalUrl, webActive.mode);
+              }}>{t('browser.retry')}</button>}
           </div>
         )}
       </div>

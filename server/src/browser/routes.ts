@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request } from 'express';
 import { browserLabelForOrigin } from './originLabel.js';
 import { browserRequestOrigin } from './publicProxy.js';
+import { createPreviewTlsDiagnostics, probePreviewTls as defaultPreviewTlsProbe } from './previewTls.js';
 import { normalizeSiteVersion } from './siteVersion.js';
 
 const RETENTION_DAYS = new Set<unknown>([1, 7, 30, null]);
@@ -11,6 +12,7 @@ const DEVICE_COOKIE = 'tw_browser_device';
 
 interface BrowserLease extends Record<string, unknown> { url: string }
 interface BrowserRouteManager {
+  getLease(tabId: string, deviceId: string): { url: string } | null;
   putLease(input: Record<string, unknown>): BrowserLease | Promise<BrowserLease>;
   navigateLease(
     tabId: string,
@@ -72,13 +74,16 @@ export function browserRoutes({
   browser,
   previewDomain = null,
   browserBootstrap = null,
+  probePreviewTls = defaultPreviewTlsProbe,
 }: {
   browser?: BrowserRouteManager | null;
   previewDomain?: string | null;
   browserBootstrap?: BrowserBootstrap | null;
+  probePreviewTls?: typeof defaultPreviewTlsProbe;
 }): express.Router {
   const router = express.Router();
   const publicBase = previewBase(previewDomain);
+  const diagnosePreviewTls = createPreviewTlsDiagnostics(probePreviewTls);
 
   router.use((req, res, next) => {
     const deviceId = req.get('x-handmux-browser-device');
@@ -156,6 +161,21 @@ export function browserRoutes({
     } catch (error) {
       return next(error);
     }
+  });
+
+  router.get('/leases/:tabId/diagnostics', async (req, res) => {
+    if (!browser || publicBase?.protocol !== 'https:') return res.status(503).json({ error: 'browser HTTPS diagnostics unavailable' });
+    if (!TAB_ID.test(req.params.tabId)) return res.status(400).json({ error: 'bad browser tab id' });
+    const rawOrigin = normalizedHttpOrigin(browser.getLease(req.params.tabId, deviceId(req))?.url);
+    if (!rawOrigin) return res.status(404).json({ error: 'browser proxy lease not found' });
+    const origin = new URL(rawOrigin);
+    const suffix = `.${publicBase.hostname}`;
+    if (origin.protocol !== 'https:' || origin.port !== publicBase.port || !origin.hostname.endsWith(suffix)
+      || !/^b-[0-9a-z]{13}$/.test(origin.hostname.slice(0, -suffix.length))) {
+      return res.status(404).json({ error: 'browser proxy lease not found' });
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.json({ hostname: origin.hostname, status: await diagnosePreviewTls(origin) });
   });
 
   router.delete('/leases/:tabId', (req, res) => {

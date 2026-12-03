@@ -51,6 +51,34 @@ function clientFor(port, options = {}) {
 }
 
 describe('browser worker client', () => {
+  it('keeps the lease owner stable after issuing a preview cookie and separate across token-only browsers', async () => {
+    let issuedCapability;
+    const worker = http.createServer((req, res) => {
+      const capability = req.headers['x-handmux-browser-device'];
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'PUT') {
+        issuedCapability = capability;
+        res.setHeader('set-cookie', `tw_browser_device=${capability}; Path=/; HttpOnly`);
+      } else if (capability !== issuedCapability) {
+        res.statusCode = 404;
+      }
+      res.end(JSON.stringify({ capability }));
+    });
+    const port = await listen(worker);
+    const { client } = clientFor(port, { deviceAuthorization: { getDeviceId: () => 'token_shared', isActive: () => true } });
+    await new Promise(resolve => setImmediate(resolve));
+    const app = express();
+    app.use(express.json());
+    app.use('/api/browser-proxy', client.apiHandler);
+    const session = request.agent(app);
+    await session.put('/api/browser-proxy/leases/a').set('X-Handmux-Browser-Device', DEVICE)
+      .send({ url: 'https://target.example/' }).expect(200);
+    await session.get('/api/browser-proxy/leases/a/diagnostics').set('X-Handmux-Browser-Device', DEVICE)
+      .expect(200, { capability: issuedCapability });
+    await request.agent(app).get('/api/browser-proxy/leases/a/diagnostics')
+      .set('X-Handmux-Browser-Device', `${DEVICE}-other`).expect(404);
+  });
+
   it('allows generated preview hosts even when the auth resolver accepts them as origins', async () => {
     const worker = http.createServer((req, res) => {
       if (req.url.startsWith('/api/')) {
