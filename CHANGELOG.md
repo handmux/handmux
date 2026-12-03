@@ -28,6 +28,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 对话表格里的长文字可以换行，表格优先适配消息宽度，列多时可在表格内左右滑动。
 - 修复 CodeBuddy 启动后从对话页发送的第一条消息一直排队的问题。
 - 修复 Agent 继续工作或正常提问时，对话底部误报需要去终端处理的问题。
 - 长 Codex 会话优先加载最近的对话，向上滚动时再逐页读取较早的消息。

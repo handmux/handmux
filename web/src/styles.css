@@ -4002,8 +4002,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-md .doc-code-scroll { background: var(--ct-code-bg); border-radius: 8px; }
 .chat-md .doc-code-scroll > pre { background: transparent; padding: 10px; }
 .chat-md pre code { background: none; padding: 0; }
-.chat-md table { border-collapse: collapse; margin: 0 0 .5333333333333333em; }
-.chat-md th, .chat-md td { border: 1px solid var(--ct-line); padding: 4px 8px; text-align: left; white-space: nowrap; }
+.chat-md table { max-width: 100%; border-collapse: collapse; margin: 0 0 .5333333333333333em; }
+.chat-md th, .chat-md td {
+  /* A readable minimum lets wide tables scroll locally. The cap keeps one long cell from dominating. */
+  min-width: 4em; max-width: 18em;
+  border: 1px solid var(--ct-line); padding: 4px 8px; text-align: left;
+  white-space: normal; overflow-wrap: anywhere;
+}
 
 /* Tool chip — collapsed by default; tap expands the raw result inline. Muted so it reads as machinery,
    not conversation, same register as .chat-thinking but stays tappable (≥44pt target on the head). */

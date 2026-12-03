@@ -6,6 +6,7 @@ import AgentConversationView, {
   AgentConversationErrorView,
 } from '../src/components/AgentConversationView.js';
 import AgentConversationComposer from '../src/components/AgentConversationComposer.js';
+import { AssistantMarkdown } from '../src/components/ConversationEntry.js';
 import AgentModelControl from '../src/components/AgentModelControl.js';
 import {
   AgentConversationContextControl,
@@ -190,6 +191,25 @@ function composerModelControl(
 }
 
 describe('generic Agent Conversation UI', () => {
+  it('allows long table cells to wrap while keeping the complete content in the chat scroll box', () => {
+    const stylesheet = document.createElement('style');
+    stylesheet.dataset.conversationFontTestStyles = 'true';
+    stylesheet.textContent = styles;
+    document.head.append(stylesheet);
+    const url = `https://example.com/${'long-path'.repeat(15)}`;
+    const { container } = render(<AssistantMarkdown copyId="wide-table"
+      text={`| 名称 | 说明 |\n| --- | --- |\n| 文档 | ${url} |`} />);
+
+    const link = screen.getByText(url);
+    const cell = link.closest('td')!;
+    expect(getComputedStyle(cell).whiteSpace).toBe('normal');
+    expect(getComputedStyle(cell).overflowWrap).toBe('anywhere');
+    expect(link.getAttribute('href')).toBe(url);
+    const scroll = container.querySelector('.chat-md .md-table-scroll')!;
+    expect(scroll.contains(cell)).toBe(true);
+    expect(getComputedStyle(scroll).overflowX).toBe('auto');
+  });
+
   it('keeps the default message geometry identical to the original 15px conversation', () => {
     const stylesheet = document.createElement('style');
     stylesheet.dataset.conversationFontTestStyles = 'true';
