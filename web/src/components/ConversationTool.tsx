@@ -94,7 +94,7 @@ function toolSummary(tool: ConversationToolProjection): string {
       value: `${input.subagent_type ? `(${input.subagent_type})` : ''}: ${input.description || ''}`,
     }).trim();
   }
-  return t('conversationTool.callValue', { value: name });
+  return tool.summary?.trim() || t('conversationTool.callValue', { value: name });
 }
 
 function toolIcon(name: string): ReactNode {

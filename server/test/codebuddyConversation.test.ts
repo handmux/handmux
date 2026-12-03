@@ -157,6 +157,26 @@ describe('CodeBuddy Conversation adapter', () => {
     expect(JSON.stringify(page.items)).not.toMatch(/RAW 私密推理/);
   });
 
+  it.each([
+    { description: '  检查项目配置  ', summary: '检查项目配置' },
+    { description: undefined, summary: undefined },
+    { description: '  ', summary: undefined },
+    { description: 42, summary: undefined },
+  ])('projects REPL description $description as the tool summary', async ({ description, summary }) => {
+    const input = { code: '1+1', ...(description === undefined ? {} : { description }) };
+    const { root } = projectFile([line({
+      id: 'repl', timestamp: 1_200, type: 'function_call', callId: 'call_repl', name: 'REPL', sessionId: SESSION,
+      arguments: JSON.stringify(input),
+    })]);
+    const adapter = createCodeBuddyConversationAdapter({ projectsRoot: root });
+    const page = await adapter.readNativePage(sessionRef, { limit: 20 });
+
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({ kind: 'tool_call', name: 'REPL', input });
+    if (summary === undefined) expect(page.items[0]).not.toHaveProperty('summary');
+    else expect(page.items[0]).toHaveProperty('summary', summary);
+  });
+
   it('pages backwards by item cursor', async () => {
     const { root } = projectFile();
     const adapter = createCodeBuddyConversationAdapter({ projectsRoot: root });

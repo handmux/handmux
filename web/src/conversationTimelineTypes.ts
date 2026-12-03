@@ -19,6 +19,7 @@ export interface ConversationDiff {
 
 export interface ConversationToolProjection {
   name: string;
+  summary?: string;
   input: Record<string, unknown> | unknown[];
   result: string | null;
   isError: boolean;

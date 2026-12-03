@@ -128,7 +128,8 @@ function normalizedTool(
   const parsed = nativeTool(call);
   const inputTruncation = itemTruncation(call);
   const outputTruncation = result ? itemTruncation(result) : undefined;
-  const truncations = {
+  const metadata = {
+    ...(call.summary ? { summary: call.summary } : {}),
     ...(inputTruncation ? { inputTruncation } : {}),
     ...(outputTruncation ? { outputTruncation } : {}),
     ...(diffTruncation ? { diffTruncation } : {}),
@@ -144,7 +145,7 @@ function normalizedTool(
       ...(running ? { outcome: 'running' as const }
         : result ? { outcome: isError ? 'failed' as const : 'success' as const }
           : parsed.outcome ? { outcome: parsed.outcome } : {}),
-      ...truncations,
+      ...metadata,
     };
   }
   return {
@@ -154,7 +155,7 @@ function normalizedTool(
     result: result ? conversationContentText(result.content) : null,
     isError,
     outcome: running ? 'running' : result ? (isError ? 'failed' : 'success') : 'completed',
-    ...truncations,
+    ...metadata,
   };
 }
 

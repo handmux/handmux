@@ -148,6 +148,24 @@ describe('shared Conversation Timeline contract', () => {
     expect(screen.getByRole('dialog').querySelector('.tool-truncation-note')).toBeNull();
   });
 
+  it.each([
+    { summary: '检查项目配置', label: '检查项目配置' },
+    { summary: undefined, label: '调用工具 REPL' },
+  ])('shows $label for a normalized REPL call', ({ summary, label }) => {
+    const conversation = controller('codebuddy');
+    conversation.items = [{
+      key: 'repl', provisional: false,
+      item: {
+        id: 'repl', sessionId: 'session-1', status: 'complete', kind: 'tool_call',
+        callId: 'repl-call', name: 'REPL', input: { code: '1+1' }, ...(summary ? { summary } : {}),
+      },
+    }];
+    const { container } = render(<AgentConversationView conversation={conversation} />);
+    expect(container.querySelector('.chat-tool-head-text')?.textContent).toBe(label);
+    fireEvent.click(container.querySelector('.chat-tool-head')!);
+    expect(screen.getByRole('dialog').querySelector('.tool-sheet-cmd')?.textContent).toContain('1+1');
+  });
+
   it.each(['codex', 'third-party-agent'])('shows question tool text without opening the chip for %s', (agentId) => {
     const conversation = controller(agentId);
     conversation.items = [{

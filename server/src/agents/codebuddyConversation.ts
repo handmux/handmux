@@ -220,12 +220,16 @@ function toolItems(
   const name = clipped(tool.name || 'tool', 512).text || 'tool';
   const inputProjection = sanitizeToolInputWithMetadata(tool.input);
   const input = inputProjection.value;
+  const description = name === 'REPL' && input && typeof input === 'object' && !Array.isArray(input)
+    ? input.description : undefined;
+  const summary = typeof description === 'string' ? clipped(description.trim(), 4096).text : '';
   const items: ConversationItem[] = [{
     ...itemBase(message, sessionId, callId),
     kind: 'tool_call',
     callId,
     name,
     ...(input === undefined ? {} : { input }),
+    ...(summary ? { summary } : {}),
     ...(inputProjection.truncated ? {
       status: 'truncated' as const,
       truncation: { reason: 'size_limit' as const, originalBytes: inputProjection.originalBytes },
