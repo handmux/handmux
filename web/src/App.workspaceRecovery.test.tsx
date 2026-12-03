@@ -2625,15 +2625,20 @@ describe('App workspace recovery', () => {
     expect(push).not.toHaveBeenCalled(); expect(replace).toHaveBeenCalled();
   });
 
-  it('opens the session drawer from either the hamburger or the session title', async () => {
+  it.each(['session', 'project'])('opens the Drawer from the menu and title, leaving the spare topbar space inert (%s)', async (perspective) => {
+    localStorage.setItem('hm_root_view', perspective);
     localStorage.setItem('tw_bound', JSON.stringify(['current']));
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
     api.getWindows.mockResolvedValue([{ id: '@7', name: 'main', active: true, panes: 1 }]);
     api.getPanes.mockResolvedValue([{ id: '%7', active: true, width: 80, height: 24, command: 'bash', cwd: '/' }]);
     const { container } = await renderApp();
     const menu = requiredElement<HTMLButtonElement>(container, '.hamburger');
-    const title = requiredElement<HTMLButtonElement>(container, '.session-name');
+    const titleArea = requiredElement(container, '.topbar-title');
+    const title = requiredElement<HTMLButtonElement>(titleArea, '.session-name');
 
+    fireEvent.click(titleArea);
+    await flush();
+    expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(false);
     expect(title.getAttribute('aria-expanded')).toBe('false');
     fireEvent.pointerDown(title, { clientX: 10, clientY: 10 });
     fireEvent.pointerUp(title);

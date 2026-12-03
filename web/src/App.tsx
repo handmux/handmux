@@ -4911,19 +4911,21 @@ export default function App() {
       <header className="topbar">
         <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer}
           aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
-        {rootView === 'project' ? (
-          <button type="button" className="session-name" onClick={openDrawer}
-            aria-expanded={drawerOpen} aria-controls="session-drawer">{selectedProject?.name || t('project.root.projects')}</button>
-        ) : (
-          <button type="button" className="session-name" {...sessionNameLongPress}
-            onClick={(event) => {
-              sessionNameLongPress.onClick(event);
-              if (!event.defaultPrevented) openDrawer();
-            }}
-            aria-label={current?.session?.name ?? t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
-            {current?.session?.name ?? '—'}
-          </button>
-        )}
+        <div className="topbar-title">
+          {rootView === 'project' ? (
+            <button type="button" className="session-name" onClick={openDrawer}
+              aria-expanded={drawerOpen} aria-controls="session-drawer">{selectedProject?.name || t('project.root.projects')}</button>
+          ) : (
+            <button type="button" className="session-name" {...sessionNameLongPress}
+              onClick={(event) => {
+                sessionNameLongPress.onClick(event);
+                if (!event.defaultPrevented) openDrawer();
+              }}
+              aria-label={current?.session?.name ?? t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
+              {current?.session?.name ?? '—'}
+            </button>
+          )}
+        </div>
         {rootView === 'session' && (
           <button className="topbar-icon" onClick={() => setIdeaOpen(true)} aria-label={t('app.ideas')} title={t('app.ideas')}
             disabled={!current}>

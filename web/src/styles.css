@@ -93,9 +93,10 @@ textarea { resize: none; }
   margin: 0 -5px 0 -9px; touch-action: manipulation; }
 .hamburger-glyph { width: 20px; height: 16px; display: flex; flex-direction: column; justify-content: space-between; }
 .hamburger-glyph i { display: block; width: 20px; height: 2px; border-radius: 1px; background: currentColor; }
-.session-name { flex: 1; min-width: 0; min-height: 34px; display: flex; align-items: center; justify-content: flex-start;
+.topbar-title { flex: 1; min-width: 0; }
+.session-name { display: block; width: max-content; max-width: 100%; min-height: 34px;
   padding: 0; border: none; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left;
-  margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; touch-action: manipulation; }
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; touch-action: manipulation; }
 .fontbtn { min-width: 36px; padding: 4px 10px; border: none; border-radius: 8px; background: #33353a; color: #e6e6e6; font-size: 14px; touch-action: manipulation; }
 .fontbtn[aria-pressed="true"] { background: #2a4060; color: #7ab4f5; }
 /* An <a> wearing the fontbtn skin (Settings feedback links): kill anchor styling so it reads as a button. */
