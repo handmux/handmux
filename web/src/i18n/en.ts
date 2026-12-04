@@ -1269,7 +1269,6 @@ export default {
   'project.page.rootDirectory': 'Project directory',
   'project.page.itemMenu': 'Manage {name}',
   'project.resource.unstarted': 'Not started',
-  'project.resource.running': 'Running',
   'project.resource.stopped': 'Stopped',
   'project.page.settings': 'Project settings',
   'project.drafts': 'Drafts',

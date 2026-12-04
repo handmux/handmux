@@ -5263,10 +5263,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
 .project-resource-card { position: relative; min-width: 0; overflow: hidden; border: .5px solid rgba(84,84,88,.5);
   border-radius: 12px; background: rgba(118,118,128,.08); }
-.project-resource-card:has(.project-resource-status:is(.running, .done, .idle, .needs, .error)) {
+.project-resource-card:has(.project-resource-status:is(.working, .done, .idle, .needs, .error)) {
   border-top-left-radius: 0; border-bottom-left-radius: 0;
 }
-.project-resource-card:has(.project-resource-status:is(.running, .done, .idle, .needs, .error))::before {
+.project-resource-card:has(.project-resource-status:is(.working, .done, .idle, .needs, .error))::before {
   content: ""; position: absolute; inset: 0 auto 0 0; width: 1px; background: var(--blue); pointer-events: none;
 }
 .project-resource-card:has(.project-resource-status:is(.done, .idle))::before { background: var(--green); }
@@ -5286,13 +5286,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-description { min-width: 0; min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: rgba(235,235,245,.72); font-size: 12px; line-height: 1.5; }
 .project-resource-detail.is-empty .project-resource-description { color: rgba(235,235,245,.45); }
-.project-resource-status, .project-resource-time { flex: none; white-space: nowrap; color: rgba(235,235,245,.58); font-size: 12px; }
+.project-resource-status, .project-resource-time { flex: none; white-space: nowrap; }
+.project-resource-status:not(.inbox-chip), .project-resource-time { color: rgba(235,235,245,.58); font-size: 12px; }
 .project-resource-time { font-variant-numeric: tabular-nums; color: rgba(235,235,245,.45); }
-.project-resource-status.running { color: var(--blue); animation: tw-blink 1s ease-in-out infinite; }
-.project-resource-status.idle, .project-resource-status.done { color: var(--green); }
-.project-resource-status.needs { color: var(--inbox-needs); }
-.project-resource-status.error { color: var(--red); }
-@media (prefers-reduced-motion: reduce) { .project-resource-status.running { animation: none; } }
+.project-resource-status.idle { color: var(--green); }
 .project-resource-menu { position: absolute; top: 50%; transform: translateY(-50%); right: 2px; width: 44px; height: 44px; display: grid; place-items: center;
   padding: 0; border: 0; background: none; color: rgba(235,235,245,.62); touch-action: manipulation; }
 .project-resource-menu svg { width: 16px; height: 16px; }

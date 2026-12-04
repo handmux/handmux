@@ -4401,9 +4401,11 @@ describe('project ordinary terminal composition',()=>{
   });
   await renderApp();
   const panel=within(projectResourcePanel());
-  expect(panel.getByText('已完成')).toBeTruthy();
+  const done = panel.getByText('已完成');
+  expect(done.matches('.inbox-chip.done:not(.working)')).toBe(true);
   expect(panel.getByText('刚刚')).toBeTruthy();
-  expect(panel.getByText('运行中')).toBeTruthy();
+  const running = panel.getByText('进行中');
+  expect(running.matches('.inbox-chip.working')).toBe(true);
   expect(panel.getByText('2分钟前')).toBeTruthy();
   const reads=projectRoleApi.getProjectResourceStatus.mock.calls.length;
   projectRoleApi.getProjectResourceStatus.mockResolvedValue({
@@ -4411,7 +4413,7 @@ describe('project ordinary terminal composition',()=>{
   });
   await flush(10_000);
   expect(projectRoleApi.getProjectResourceStatus.mock.calls.length).toBeGreaterThan(reads);
-  expect(panel.getByText('空闲')).toBeTruthy();
+  expect(panel.getByText('空闲').classList.contains('inbox-chip')).toBe(false);
  });
  it('refreshes the visible resource cards once clearing Inbox completions succeeds',async()=>{
   const project={id:'project-resource-read',name:'Project',rootPath:'/work',version:1};
@@ -4457,6 +4459,8 @@ describe('project ordinary terminal composition',()=>{
   const panel=within(projectResourcePanel());
   expect(panel.getByRole('button',{name:/Builder.*需要你/})).toBeTruthy();
   expect(panel.getByRole('button',{name:/Debug.*出错/})).toBeTruthy();
+  expect(panel.getByText('需要你').matches('.inbox-chip.needs:not(.working)')).toBe(true);
+  expect(panel.getByText('出错').matches('.inbox-chip.error:not(.working)')).toBe(true);
 
   act(()=>roleEntry.inbox!.onMarkAllRead());await flush();
   expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledWith(['project-error']);
@@ -4529,7 +4533,7 @@ describe('project ordinary terminal composition',()=>{
   });
   await renderApp();
   const panel=within(projectResourcePanel());
-  expect(panel.getByText('运行中')).toBeTruthy();
+  expect(panel.getByText('进行中')).toBeTruthy();
   fireEvent.click(panel.getByRole('button',{name:'管理 Builder'}));
   await flush();
   fireEvent.click(screen.getByRole('button',{name:'停止运行'}));

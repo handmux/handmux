@@ -5,7 +5,7 @@ import {gitBranches, gitLog} from '../api.js';
 import {formatRelativeTime} from '../format.js';
 import {parseGitBranches, parseGitLog, type GitBranch, type GitCommitSummary} from '../gitContracts.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
-import type {InboxView, ProjectInboxStatus} from '../inbox.js';
+import {VIEW_LABEL, type InboxView, type ProjectInboxStatus} from '../inbox.js';
 import {getProjectResourceStatus} from './api.js';
 import type {ProjectResourceStatus, ProjectResourceStatuses} from './contracts.js';
 import type {ProjectItem} from './projectItems.js';
@@ -42,15 +42,15 @@ interface ProjectPageProps {
 const STATUS_LABELS = {
   unstarted: 'project.resource.unstarted',
   idle: 'chat.status.idle',
-  running: 'project.resource.running',
   stopped: 'project.resource.stopped',
-  done: 'inbox.done',
-  needs: 'inbox.view.needs',
-  error: 'inbox.view.error',
 } as const;
 
 function statusLabel(status: ProjectResourceStatus['status'], inboxView: InboxView | undefined) {
   const shown = inboxView === 'needs' || inboxView === 'error' ? inboxView : status;
+  if (shown === 'running' || shown === 'done' || shown === 'needs' || shown === 'error') {
+    const view = shown === 'running' ? 'working' : shown;
+    return <span className={`project-resource-status inbox-chip ${view}`}>{VIEW_LABEL[view]}</span>;
+  }
   return shown && STATUS_LABELS[shown] && <span className={`project-resource-status ${shown}`}>{t(STATUS_LABELS[shown])}</span>;
 }
 

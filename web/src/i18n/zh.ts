@@ -1266,7 +1266,6 @@ export default {
   'project.page.rootDirectory': '项目主目录',
   'project.page.itemMenu': '管理 {name}',
   'project.resource.unstarted': '未启动',
-  'project.resource.running': '运行中',
   'project.resource.stopped': '已停止',
   'project.page.settings': '项目设置',
   'project.drafts': '草稿',
