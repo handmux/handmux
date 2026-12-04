@@ -343,6 +343,8 @@ export default {
   'project.agent.discoveryReadFailed': '無法確認目前的工作階段，請重試。',
   'project.agent.topologyReadFailed': '無法讀取專案視窗，請重試。',
   'project.page.agentsReadFailed': '無法載入專案 Agent。',
+  'project.page.expandDescription': '展開',
+  'project.page.collapseDescription': '收起',
   'project.page.terminalsReadFailed': '無法載入專案終端機。',
   'project.page.resourcesReadFailed': '無法載入專案 Agent 和終端機。',
   'app.docNotFound': '檔案不存在',

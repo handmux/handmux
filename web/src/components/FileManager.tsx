@@ -12,6 +12,7 @@ import ErrorBoundary from './ErrorBoundary.js';
 import { CheckIcon, ClockIcon, ChevronDownIcon, FolderIcon, MonitorIcon, PencilIcon, RedoIcon, SmartphoneIcon, UndoIcon, XIcon } from './icons.jsx';
 import { t as tr } from '../i18n';
 import { useHistoryLayer } from '../hooks/useBackButton.js';
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import type { ProjectToolDirectory } from '../projectTask/useProjectDirectoryTool.js';
 import { HOME_TAB } from '../hooks/useDocTabs.js';
@@ -30,6 +31,7 @@ type FileHistoryEntry =
 
 export interface FileManagerProps {
   open: boolean;
+  focusModal?: boolean;
   projectDirectory?: ProjectToolDirectory | null;
   onRetryProjectDirectory?: (() => void) | null;
   pane?: string | null;
@@ -70,6 +72,7 @@ function cwdOf(value: unknown): string | null {
 // drops straight into the session's directory.
 export default function FileManager({
   open,
+  focusModal = false,
   projectDirectory = null,
   onRetryProjectDirectory,
   pane,
@@ -91,6 +94,10 @@ export default function FileManager({
   const editState = cur.readOnlyPaths ? undefined : editing.states[cur.key];
   const draft = editState?.draft;
   const pendingEdit = !!editState?.pending;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const minimizeRef = useRef<HTMLButtonElement>(null);
+  const modal = open && focusModal;
+  useModalFocusTrap({active: modal, dialogRef, initialFocusRef: minimizeRef, preventFocusScroll: true});
   const fileBody = useRef<HTMLDivElement>(null);
   const htmlEditor = useRef<HtmlEditorHandle>(null);
   const markdownEditor = useRef<MarkdownEditorHandle>(null);
@@ -315,7 +322,8 @@ export default function FileManager({
 
   return (
     <OverlayPortal>
-      <div className={`file-sheet ${open ? 'open' : ''}`} aria-hidden={!open}>
+      <div ref={dialogRef} className={`file-sheet ${open ? 'open' : ''}`} aria-hidden={!open}
+        role={modal ? 'dialog' : undefined} aria-label={modal ? tr('filemanager.files') : undefined} aria-modal={modal || undefined}>
       <div className="file-tabs">
         <div className="file-tabs-scroll">
           {tabs.map((t) => (
@@ -332,7 +340,7 @@ export default function FileManager({
             </div>
           ))}
         </div>
-        <button className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>
+        <button ref={minimizeRef} className="file-min" aria-label={tr('filemanager.minimize')} title={tr('filemanager.minimize')} onClick={onMinimize}><ChevronDownIcon /></button>
       </div>
       <div className="file-body" ref={fileBody} style={draft && keyboardInset ? { paddingBottom: keyboardInset } : undefined}>
         {tabs.map((tab) => {

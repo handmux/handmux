@@ -345,6 +345,8 @@ export default {
   'project.agent.discoveryReadFailed': '現在のセッションを確認できませんでした。もう一度お試しください。',
   'project.agent.topologyReadFailed': 'プロジェクトのウィンドウを読み込めませんでした。もう一度お試しください。',
   'project.page.agentsReadFailed': 'プロジェクトのエージェントを読み込めませんでした。',
+  'project.page.expandDescription': '展開',
+  'project.page.collapseDescription': '折りたたむ',
   'project.page.terminalsReadFailed': 'プロジェクトのターミナルを読み込めませんでした。',
   'project.page.resourcesReadFailed': 'プロジェクトのエージェントとターミナルを読み込めませんでした。',
   'app.docNotFound': 'ファイルが存在しません',

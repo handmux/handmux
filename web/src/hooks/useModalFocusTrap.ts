@@ -10,12 +10,24 @@ const FOCUSABLE = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+function isVisibleControl(element: HTMLElement): boolean {
+  if (element.closest('[hidden], [inert]')) return false;
+  const {visibility} = getComputedStyle(element);
+  if (visibility === 'hidden' || visibility === 'collapse') return false;
+  // Markdown folding hides entire blocks via CSS, including links inside those blocks.
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === 'none') return false;
+  }
+  return true;
+}
+
 interface ModalFocusTrapOptions {
   active: boolean;
   dialogRef: RefObject<HTMLElement>;
   initialFocusRef: RefObject<HTMLElement>;
-  returnFocusRef: RefObject<HTMLElement>;
-  onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement>;
+  onClose?: () => void;
+  preventFocusScroll?: boolean;
 }
 
 export function useModalFocusTrap({
@@ -24,40 +36,41 @@ export function useModalFocusTrap({
   initialFocusRef,
   returnFocusRef,
   onClose,
+  preventFocusScroll = false,
 }: ModalFocusTrapOptions): void {
-  // Escape participates in the same explicit ordering as every other Overlay. The focus trap only owns
-  // Tab containment and focus restoration; it no longer installs a competing close listener.
-  useEscapeLayer(active, onClose);
+  // History-backed overlays already register their Escape action alongside Back.
+  useEscapeLayer(active && !!onClose, () => onClose?.());
 
   useEffect(() => {
     if (!active) return undefined;
-    const returnTarget = returnFocusRef.current;
-    const frame = requestAnimationFrame(() => initialFocusRef.current?.focus());
+    const returnTarget = returnFocusRef?.current;
+    const focusOptions = preventFocusScroll ? { preventScroll: true } : undefined;
+    const frame = requestAnimationFrame(() => initialFocusRef.current?.focus(focusOptions));
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Tab') return;
       const dialog = dialogRef.current;
-      const focusable = [...(dialog?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
-      if (!focusable.length) {
+      const candidates = [...(dialog?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      const first = candidates.find(isVisibleControl);
+      if (!first) {
         event.preventDefault();
         dialog?.focus();
         return;
       }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
+      const last = candidates.reverse().find(isVisibleControl) ?? first;
       const current = document.activeElement;
       if (event.shiftKey && (!dialog?.contains(current) || current === first)) {
         event.preventDefault();
-        last?.focus();
+        last.focus();
       } else if (!event.shiftKey && (!dialog?.contains(current) || current === last)) {
         event.preventDefault();
-        first?.focus();
+        first.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKeyDown);
-      returnTarget?.focus();
+      returnTarget?.focus(focusOptions);
     };
-  }, [active, dialogRef, initialFocusRef, returnFocusRef]);
+  }, [active, dialogRef, initialFocusRef, returnFocusRef, preventFocusScroll]);
 }

@@ -58,13 +58,14 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('lensSelection.paneId === displayPaneId');
     // Lens restoration remains render-owned; switching a perspective no longer fades any Surface.
     const ast = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    const effects = [];
-    const findEffects = node => {
-      if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useLayoutEffect') effects.push(node);
-      ts.forEachChild(node, findEffects);
+    const checkLayoutEffects = node => {
+      if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useLayoutEffect') {
+        const effect = node.arguments[0]?.getText(ast) ?? '';
+        expect(effect).not.toMatch(/\b(?:setLens|setLensSelection|animate)\s*\(/);
+      }
+      ts.forEachChild(node, checkLayoutEffects);
     };
-    findEffects(ast);
-    expect(effects).toHaveLength(0);
+    checkLayoutEffects(ast);
   });
 
   it('slides only the Drawer perspective pill with reduced motion support', () => {

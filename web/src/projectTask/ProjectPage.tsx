@@ -1,20 +1,12 @@
-import {useId, useLayoutEffect, useRef, useState, useCallback, type KeyboardEvent, type ReactNode} from 'react';
+import {useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {t} from '../i18n';
-import {AgentMark, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
+import {AgentMark, GearIcon, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
 import {formatRelativeTime} from '../format.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
 import type {InboxView, ProjectInboxStatus} from '../inbox.js';
 import {getProjectResourceStatus} from './api.js';
 import type {ProjectResourceStatus, ProjectResourceStatuses} from './contracts.js';
 import type {ProjectItem} from './projectItems.js';
-
-const TABS = [
-  {id: 'tasks', label: 'project.tasks'},
-  {id: 'resources', label: 'project.page.resources'},
-  {id: 'settings', label: 'project.page.settings'},
-] as const;
-export type ProjectTab = typeof TABS[number]['id'];
-export type ProjectScrollPositions = Record<ProjectTab, number>;
 
 interface ResourceListState {
   loaded: boolean;
@@ -24,13 +16,15 @@ interface ResourceListState {
 
 interface ProjectPageProps {
   projectId: string;
+  description: string;
+  descriptionExpanded?: boolean;
+  onDescriptionExpandedChange?: (expanded: boolean) => void;
   statusRefresh?: number;
   inboxStatus?: ProjectInboxStatus | undefined;
-  settingsContent?: (onLoaded:()=>void)=>ReactNode;
-  tab: ProjectTab;
-  scrollPositions: ProjectScrollPositions;
-  onTabChange: (tab: ProjectTab) => void;
-  onScrollChange: (tab: ProjectTab, scrollTop: number) => void;
+  scrollTop: number;
+  onScrollChange: (scrollTop: number) => void;
+  settingsButtonRef?: RefObject<HTMLButtonElement>;
+  onOpenSettings: () => void;
   items: readonly ProjectItem[];
   agentsState: ResourceListState | undefined;
   terminalsState: ResourceListState | undefined;
@@ -146,107 +140,107 @@ function TerminalCard({item, presentation, inboxView, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({projectId, statusRefresh, inboxStatus, settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
-  items, agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
+export default function ProjectPage({projectId, description, descriptionExpanded = false, onDescriptionExpandedChange,
+  statusRefresh, inboxStatus, scrollTop, onScrollChange, settingsButtonRef, onOpenSettings, items,
+  agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
+  const descriptionRef = useRef<HTMLParagraphElement>(null);
+  const [measurement, setMeasurement] = useState<{content: string; overflowing: boolean} | null>(null);
+  const [expanded, setExpanded] = useState(descriptionExpanded);
+  const content = description?.trim() ?? '';
+  const descriptionReady = !content || measurement?.content === content;
+  const overflowing = descriptionReady && measurement?.overflowing;
+  useLayoutEffect(() => {
+    const node = descriptionRef.current;
+    if (!node) return;
+    const measure = () => {
+      const lineHeight = parseFloat(getComputedStyle(node).lineHeight);
+      const next = node.scrollHeight > lineHeight * 3 + 1;
+      setMeasurement(previous => previous?.content === content && previous.overflowing === next
+        ? previous : {content, overflowing: next});
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [content]);
+
   const [status, setStatus] = useState<ProjectResourceStatuses | null>(null);
-  const showResources = tab === 'resources' && items.length > 0;
-  useLayoutEffect(() => { setStatus(null); }, [projectId, showResources]);
+  const hasResources = items.length > 0;
+  useLayoutEffect(() => { setStatus(null); }, [projectId, hasResources]);
   usePollingLoop({
     fetch: () => getProjectResourceStatus(projectId),
     apply: setStatus,
     intervalMs: 5_000,
-    enabled: showResources,
+    enabled: hasResources,
     deps: [projectId, statusRefresh],
   });
-  const [settingsLoaded,setSettingsLoaded]=useState(false);
-  const onSettingsLoaded=useCallback(()=>setSettingsLoaded(true),[]);
-  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
-  const panels = useRef<Partial<Record<ProjectTab, HTMLDivElement>>>({});
-  const restoring = useRef<{tab: ProjectTab; top: number; applied: number} | null>(null);
-  // Wait for initial resource lists before accepting a clamped position. Once restored, background
-  // list updates must not move the reader back to the previously remembered position.
+  const scroller = useRef<HTMLElement>(null);
+  const restoring = useRef<{top: number; applied: number} | null>(null);
+  // Measure the description and render its disclosure before restoring. Then wait for the initial
+  // resource lists before accepting a clamped position. Background updates never reset a settled scroll.
   useLayoutEffect(() => {
-    restoring.current = {tab, top: scrollPositions[tab], applied: 0};
-  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps -- capture once per tab entry
+    restoring.current = {top: scrollTop, applied: 0};
+  }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps -- capture once per project entry
   useLayoutEffect(() => {
     const pending = restoring.current;
-    const panel = panels.current[tab];
-    if (!pending || pending.tab !== tab || !panel) return;
-    panel.scrollTop = pending.top;
-    pending.applied = panel.scrollTop;
-    if (Math.abs(panel.scrollTop - pending.top) < 1
-      || (tab==='settings' ? (!settingsContent||settingsLoaded) : tab !== 'resources' || (agentsState?.loaded && terminalsState?.loaded))) restoring.current = null;
-  }, [tab, items, agentsState?.loaded, terminalsState?.loaded, settingsContent, settingsLoaded]);
+    const node = scroller.current;
+    if (!pending || !node || !descriptionReady) return;
+    node.scrollTop = pending.top;
+    pending.applied = node.scrollTop;
+    if (Math.abs(node.scrollTop - pending.top) < 1 || (agentsState?.loaded && terminalsState?.loaded)) {
+      restoring.current = null;
+    }
+  }, [projectId, descriptionReady, items, agentsState?.loaded, terminalsState?.loaded]);
   const agents = items.filter(item => item.kind === 'agent');
   const terminals = items.filter(item => item.kind === 'terminal');
-  const changeTab = (next: ProjectTab): void => {
-    if (next === tab) return;
-    if (!restoring.current) onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
-    onTabChange(next);
+  const rememberScroll = (top: number) => {
+    if (restoring.current && Math.abs(top - restoring.current.applied) < 1) return;
+    restoring.current = null;
+    onScrollChange(top);
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
-    let next: number;
-    switch (event.key) {
-      case 'ArrowRight': next = (index + 1) % TABS.length; break;
-      case 'ArrowLeft': next = (index + TABS.length - 1) % TABS.length; break;
-      case 'Home': next = 0; break;
-      case 'End': next = TABS.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    changeTab(TABS[next]!.id);
-    buttons.current[next]?.focus();
+  const openItem = (item: ProjectItem) => {
+    rememberScroll(scroller.current?.scrollTop ?? scrollTop);
+    onSelectItem(item);
   };
 
   return (
     <div className="pane-surface-page project-content">
-      <div className="cmd-seg project-content-tabs" role="tablist" aria-label={t('project.page.title')}>
-        {TABS.map((item, index) => <button key={item.id} type="button"
-          ref={button => {buttons.current[index] = button;}}
-          id={`${id}-tab-${item.id}`} role="tab" aria-selected={tab === item.id}
-          aria-controls={`${id}-panel-${item.id}`} tabIndex={tab === item.id ? 0 : -1}
-          className={`cmd-seg-btn${tab === item.id ? ' on' : ''}`}
-          onClick={() => changeTab(item.id)} onKeyDown={event => onKeyDown(event, index)}>
-          {t(item.label)}
-        </button>)}
+      <section className="project-content-scroll" ref={scroller} aria-label={t('project.page.title')} tabIndex={0}
+        onScroll={event => rememberScroll(event.currentTarget.scrollTop)}>
+        {content && <div className="project-description">
+          <p id={`${id}-description`} ref={descriptionRef} className={expanded ? undefined : 'is-clamped'}>{content}</p>
+          {overflowing && <button type="button" aria-expanded={expanded} aria-controls={`${id}-description`} onClick={() => {
+            setExpanded(!expanded);
+            onDescriptionExpandedChange?.(!expanded);
+          }}>{t(expanded ? 'project.page.collapseDescription' : 'project.page.expandDescription')}</button>}
+        </div>}
+        {resourceRecovery && <div className="agent-conversation-state" role="status">
+          <p>{resourceRecovery.message}</p>
+          <button type="button" className="fontbtn" onClick={resourceRecovery.retry}>{t('common.retry')}</button>
+        </div>}
+        <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
+          state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
+          {agents.map(resource => <AgentCard key={resource.id} item={resource}
+            presentation={status?.agents[resource.id]} inboxView={inboxStatus?.agents[resource.id]}
+            onOpen={() => openItem(resource)} onManage={() => onManageItem(resource)} />)}
+        </ResourceSection>
+        <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')} count={terminals.length}
+          state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
+          {terminals.map(resource => <TerminalCard key={resource.id} item={resource}
+            presentation={status?.terminals[resource.id]} inboxView={inboxStatus?.terminals[resource.id]}
+            onOpen={() => openItem(resource)} onManage={() => onManageItem(resource)} />)}
+        </ResourceSection>
+      </section>
+      <div className="project-content-footer">
+        <button type="button" ref={settingsButtonRef} aria-haspopup="dialog" onClick={onOpenSettings}>
+          <GearIcon />{t('project.page.settings')}
+        </button>
       </div>
-      {TABS.map(item => <div key={item.id} id={`${id}-panel-${item.id}`}
-        ref={panel => {if (panel) panels.current[item.id] = panel; else delete panels.current[item.id];}}
-        onScroll={event => {
-          if (tab !== item.id) return;
-          const top = event.currentTarget.scrollTop;
-          if (restoring.current && Math.abs(top - restoring.current.applied) < 1) return;
-          restoring.current = null;
-          onScrollChange(item.id, top);
-        }}
-        className="project-content-panel" role="tabpanel" aria-labelledby={`${id}-tab-${item.id}`}
-        hidden={tab !== item.id} tabIndex={tab === item.id ? 0 : -1}>
-        {item.id === 'resources' ? <div className="project-resources">
-          {resourceRecovery && <div className="agent-conversation-state" role="status">
-            <p>{resourceRecovery.message}</p>
-            <button type="button" className="fontbtn" onClick={resourceRecovery.retry}>{t('common.retry')}</button>
-          </div>}
-          <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
-            state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
-            {agents.map(resource => <AgentCard key={resource.id} item={resource}
-              presentation={status?.agents[resource.id]} inboxView={inboxStatus?.agents[resource.id]}
-              onOpen={() => {
-                onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
-                onSelectItem(resource);
-              }} onManage={() => onManageItem(resource)} />)}
-          </ResourceSection>
-          <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')} count={terminals.length}
-            state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
-            {terminals.map(resource => <TerminalCard key={resource.id} item={resource}
-              presentation={status?.terminals[resource.id]} inboxView={inboxStatus?.terminals[resource.id]}
-              onOpen={() => {
-                onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
-                onSelectItem(resource);
-              }} onManage={() => onManageItem(resource)} />)}
-          </ResourceSection>
-        </div> : item.id === 'settings' && settingsContent ? settingsContent(onSettingsLoaded) : <div className="agent-conversation-state project-content-placeholder">{t('project.comingSoonHint')}</div>}
-      </div>)}
     </div>
   );
 }

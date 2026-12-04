@@ -345,6 +345,8 @@ export default {
   'project.agent.discoveryReadFailed': '현재 세션을 확인할 수 없습니다. 다시 시도하세요.',
   'project.agent.topologyReadFailed': '프로젝트 창을 불러올 수 없습니다. 다시 시도하세요.',
   'project.page.agentsReadFailed': '프로젝트 에이전트를 불러올 수 없습니다.',
+  'project.page.expandDescription': '펼치기',
+  'project.page.collapseDescription': '접기',
   'project.page.terminalsReadFailed': '프로젝트 터미널을 불러올 수 없습니다.',
   'project.page.resourcesReadFailed': '프로젝트 에이전트와 터미널을 불러올 수 없습니다.',
   'app.docNotFound': '파일이 존재하지 않습니다',

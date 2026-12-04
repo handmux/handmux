@@ -13,9 +13,8 @@ import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import AdoptProjectItemSheet from './components/AdoptProjectItemSheet.js';
 import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
-import ProjectSettings, { PROJECT_GUIDELINE_FILES } from './projectTask/ProjectSettings.js';
-import type {ProjectTab, ProjectScrollPositions} from './projectTask/ProjectPage.js';
-import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { PROJECT_GUIDELINE_FILES, ProjectSettingsSheet } from './projectTask/ProjectSettings.js';
+import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { t } from './i18n';
 import {
   getToken, getLastSession, getLastSessionName, getLastWindow, getLastPane, remember, clearToken,
@@ -304,8 +303,9 @@ const recordOf = (value: unknown): Record<string, unknown> | null => (
 );
 
 interface ProjectPagePreference {
-  tab: ProjectTab;
-  scrollPositions: ProjectScrollPositions;
+  tab: string;
+  scrollPositions: {tasks: number; resources: number; settings: number};
+  descriptionExpanded?: boolean;
 }
 const PROJECT_PAGE_UI_KEY = 'handmux.project-page-ui.v1';
 const DEFAULT_PROJECT_PAGE_UI: ProjectPagePreference = {
@@ -317,12 +317,14 @@ function readProjectPagePreferences(): Record<string, ProjectPagePreference> {
     const result: Record<string, ProjectPagePreference> = {};
     for (const [id, value] of Object.entries(stored ?? {})) {
       const entry = recordOf(value);
-      if (!entry || !['tasks', 'resources', 'settings'].includes(String(entry.tab))) continue;
+      if (!entry) continue;
       const positions = recordOf(entry.scrollPositions);
-      const top = (tab: ProjectTab): number => typeof positions?.[tab] === 'number'
+      const top = (tab: keyof ProjectPagePreference['scrollPositions']): number => typeof positions?.[tab] === 'number'
         && Number.isFinite(positions[tab]) ? Math.max(0, positions[tab]) : 0;
-      result[id] = {tab: entry.tab as ProjectTab,
-        scrollPositions: {tasks: top('tasks'), resources: top('resources'), settings: top('settings')}};
+      // Preserve the legacy slots. Home restores the resources position and optional expansion.
+      result[id] = {tab: typeof entry.tab === 'string' ? entry.tab : DEFAULT_PROJECT_PAGE_UI.tab,
+        scrollPositions: {tasks: top('tasks'), resources: top('resources'), settings: top('settings')},
+        ...(entry.descriptionExpanded === true ? {descriptionExpanded: true} : {})};
     }
     return result;
   } catch { return {}; }
@@ -452,21 +454,17 @@ export default function App() {
   // The first Project root slice is read-only: it organizes real Project/Task records without
   // starting Agent runtime. Keep the root choice persistent so returning users land where they left off.
   const projectTaskBeta = true;
-  const projectPagePreferencesRef = useRef<Record<string, ProjectPagePreference>>({});
-  const [projectPageTabs, setProjectPageTabs] = useState<Record<string, ProjectTab>>(() => {
-    const preferences = readProjectPagePreferences();
-    projectPagePreferencesRef.current = preferences;
-    return Object.fromEntries(Object.entries(preferences).map(([id, preference]) => [id, preference.tab]));
-  });
+  const projectPagePreferencesRef = useRef<Record<string, ProjectPagePreference> | null>(null);
+  const projectPagePreferences = projectPagePreferencesRef.current ??= readProjectPagePreferences();
   const [projectResourceRefresh, setProjectResourceRefresh] = useState(0);
   const projectPagePreferencesDirty = useRef(false);
   const persistProjectPagePreferences = useCallback((): void => {
     if (!projectPagePreferencesDirty.current) return;
     try {
-      localStorage.setItem(PROJECT_PAGE_UI_KEY, JSON.stringify(projectPagePreferencesRef.current));
+      localStorage.setItem(PROJECT_PAGE_UI_KEY, JSON.stringify(projectPagePreferences));
       projectPagePreferencesDirty.current = false;
     } catch { /* UI preferences remain available for this visit when device storage is unavailable. */ }
-  }, []);
+  }, [projectPagePreferences]);
   useEffect(() => {
     const onHide = (): void => {
       if (document.visibilityState === 'hidden') persistProjectPagePreferences();
@@ -629,6 +627,7 @@ export default function App() {
   const [openMapFor, setOpenMapFor] = useState<string | null>(null); // window id whose split map "管理分屏" asked to open
   const [paneMapOpen, setPaneMapOpen] = useState(false);
   const [directFilesOpen, setFileManagerOpen] = useState(false); // ordinary viewer entries (document links, share, Session toolbar)
+  const projectGuidelineViewerOwner = useRef<string | null>(null);
   const [gitOpen, setGitOpen] = useState(false);
   const [pendingShare, setPendingShare] = useState<File | null>(null); // a File shared in via Web Share Target, awaiting a destination
   const [basePrompt, setBasePrompt] = useState<BasePrompt | null>(null); // { rawPath } while asking for a relative path's base dir
@@ -2411,23 +2410,31 @@ export default function App() {
 
   const visibleProjectPageId = !needToken && rootView === 'project' && selectedProjectItem?.kind === 'project'
     ? selectedProjectItem.projectId : null;
+  const [projectSettingsId, setProjectSettingsId] = useState<string | null>(null);
+  const projectSettingsButtonRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (projectSettingsId && projectSettingsId !== visibleProjectPageId) setProjectSettingsId(null);
+    if (!directFilesOpen) {
+      projectGuidelineViewerOwner.current = null;
+    } else if (projectGuidelineViewerOwner.current && projectGuidelineViewerOwner.current !== visibleProjectPageId) {
+      projectGuidelineViewerOwner.current = null;
+      ++docOpenSequenceRef.current;
+      setFileManagerOpen(false);
+    }
+  }, [visibleProjectPageId, projectSettingsId, directFilesOpen]);
   // Scroll events only update the ref. Persist the latest positions when leaving this project page.
   useEffect(() => () => persistProjectPagePreferences(), [visibleProjectPageId, persistProjectPagePreferences]);
-  const updateProjectPagePreference = (projectId: string, tab: ProjectTab, scrollTop?: number): void => {
-    const preferences = projectPagePreferencesRef.current;
-    const before = preferences[projectId] ?? DEFAULT_PROJECT_PAGE_UI;
-    if (scrollTop !== undefined) {
-      if (before.scrollPositions[tab] === scrollTop) return;
-      preferences[projectId] = {...before, scrollPositions: {...before.scrollPositions, [tab]: scrollTop}};
-      projectPagePreferencesDirty.current = true;
-      return;
-    }
-    if (before.tab !== tab) {
-      preferences[projectId] = {...before, tab};
-      projectPagePreferencesDirty.current = true;
-      setProjectPageTabs(previous => ({...previous, [projectId]: tab}));
-    }
-    persistProjectPagePreferences();
+  const rememberProjectScroll = (projectId: string, scrollTop: number): void => {
+    const before = projectPagePreferences[projectId] ?? DEFAULT_PROJECT_PAGE_UI;
+    if (before.scrollPositions.resources === scrollTop) return;
+    projectPagePreferences[projectId] = {...before, scrollPositions: {...before.scrollPositions, resources: scrollTop}};
+    projectPagePreferencesDirty.current = true;
+  };
+  const rememberProjectDescriptionExpansion = (projectId: string, descriptionExpanded: boolean): void => {
+    const before = projectPagePreferences[projectId] ?? DEFAULT_PROJECT_PAGE_UI;
+    if (!!before.descriptionExpanded === descriptionExpanded) return;
+    projectPagePreferences[projectId] = {...before, descriptionExpanded};
+    projectPagePreferencesDirty.current = true;
   };
 
   const openNewProjectAgent = (project: Project): void => {
@@ -4572,8 +4579,7 @@ export default function App() {
   const terminalRuntimeMessage = t(projectTerminal.snapshot?.runtime.commandUnconfirmed && !projectTerminal.error
     ? 'project.terminal.commandUnconfirmed' : 'project.terminal.unavailable');
   const terminalListState = selectedProjectId ? projectTerminals.states[selectedProjectId] : undefined;
-  const showResourceRecovery = selectedProjectItem?.kind === 'project' && !!selectedProjectId && !projectTabItems.length
-    && (projectPageTabs[selectedProjectId] ?? DEFAULT_PROJECT_PAGE_UI.tab) === 'resources';
+  const showResourceRecovery = !!visibleProjectPageId && !projectTabItems.length;
   const agentsNeedRecovery = showResourceRecovery && !!projectRoleState?.error && !projectRoleState.loaded;
   const terminalsNeedRecovery = showResourceRecovery && !!terminalListState?.error && !terminalListState.loaded;
   const projectNoticeScope = JSON.stringify([rootView, navigationRevision, selectedProjectItem,
@@ -4969,7 +4975,7 @@ export default function App() {
   );
 
   return (
-    // Project home keeps its inline search and toolbar visible by shrinking to the keyboard's
+    // Project home keeps its toolbar visible by shrinking to the keyboard's
     // available height. Terminal/Agent workspaces still lift as one unit so the keys + input and
     // terminal bottom meet above the keyboard; transform prevents iOS from undoing that lift.
     <AgentCatalogProvider descriptors={agentDiscovery?.descriptors ?? EMPTY_AGENT_CATALOG}
@@ -5412,6 +5418,8 @@ export default function App() {
       </ActionSheet>
       <FileManager
         open={fileManagerOpen}
+        focusModal={!!visibleProjectPageId && projectGuidelineViewerOwner.current === visibleProjectPageId
+          && !localUrlPrompt && !browser.open}
         projectDirectory={projectFiles}
         onRetryProjectDirectory={retryToolbarDirectory}
         pane={rootView === 'session' ? current?.paneId ?? null : toolbarPane?.paneId ?? null}
@@ -5530,30 +5538,37 @@ export default function App() {
       </>}
 
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
-        selectedProject && <ProjectPage key={selectedProjectItem.projectId} projectId={selectedProject.id} statusRefresh={projectResourceRefresh} items={projectTabItems}
-          inboxStatus={projectInbox[selectedProject.id]}
-          settingsContent={onContentReady=><ProjectSettings project={selectedProject} onContentReady={onContentReady}
-            onOpenDoc={path=>onOpenDoc(path, undefined, PROJECT_GUIDELINE_FILES.map(name=>joinPath(selectedProject.rootPath,name)))}
-            active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab)==='settings'}
+        selectedProject?.id === selectedProjectItem.projectId && <Fragment key={selectedProject.id}>
+          <ProjectPage projectId={selectedProject.id} description={selectedProject.description} statusRefresh={projectResourceRefresh} items={projectTabItems}
+            inboxStatus={projectInbox[selectedProject.id]}
+            descriptionExpanded={projectPagePreferences[selectedProject.id]?.descriptionExpanded ?? false}
+            onDescriptionExpandedChange={expanded => rememberProjectDescriptionExpansion(selectedProject.id, expanded)}
+            scrollTop={projectPagePreferences[selectedProject.id]?.scrollPositions.resources ?? 0}
+            onScrollChange={top => rememberProjectScroll(selectedProject.id, top)}
+            settingsButtonRef={projectSettingsButtonRef}
+            onOpenSettings={() => setProjectSettingsId(selectedProject.id)}
+            agentsState={projectRoleState} terminalsState={terminalListState}
+            resourceRecovery={agentsNeedRecovery || terminalsNeedRecovery ? {
+              message: t(agentsNeedRecovery && terminalsNeedRecovery ? 'project.page.resourcesReadFailed'
+                : agentsNeedRecovery ? 'project.page.agentsReadFailed' : 'project.page.terminalsReadFailed'),
+              retry: () => {
+                if (agentsNeedRecovery) void retryAgentList();
+                if (terminalsNeedRecovery) void retryTerminalList();
+              },
+            } : null}
+            onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
+            onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
+              else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
+            onAddAgent={()=>openProjectAddMenu(selectedProject,'agent')} onAddTerminal={()=>openProjectAddMenu(selectedProject,'terminal')} />
+          <ProjectSettingsSheet project={selectedProject} open={projectSettingsId === selectedProject.id}
+            covered={fileManagerOpen} returnFocusRef={projectSettingsButtonRef} onClose={() => setProjectSettingsId(null)}
+            onOpenDoc={path=>{
+              projectGuidelineViewerOwner.current = selectedProject.id;
+              return onOpenDoc(path, undefined, PROJECT_GUIDELINE_FILES.map(name=>joinPath(selectedProject.rootPath,name)));
+            }}
             onSaved={project=>{projectAgent.recordProject(project);projectTerminal.recordProject(project);setSavedProject(project);}}
-            onNotice={text=>setBindToast({text,perspective:'project'})}/>}
-          tab={projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab}
-          scrollPositions={(projectPagePreferencesRef.current[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI).scrollPositions}
-          onTabChange={tab => updateProjectPagePreference(selectedProject.id, tab)}
-          onScrollChange={(tab, top) => updateProjectPagePreference(selectedProject.id, tab, top)}
-          agentsState={projectRoleState} terminalsState={terminalListState}
-          resourceRecovery={agentsNeedRecovery || terminalsNeedRecovery ? {
-            message: t(agentsNeedRecovery && terminalsNeedRecovery ? 'project.page.resourcesReadFailed'
-              : agentsNeedRecovery ? 'project.page.agentsReadFailed' : 'project.page.terminalsReadFailed'),
-            retry: () => {
-              if (agentsNeedRecovery) void retryAgentList();
-              if (terminalsNeedRecovery) void retryTerminalList();
-            },
-          } : null}
-          onSelectItem={item=>{void selectProjectItem(selectedProject,item);}}
-          onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
-            else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
-          onAddAgent={()=>openProjectAddMenu(selectedProject,'agent')} onAddTerminal={()=>openProjectAddMenu(selectedProject,'terminal')} />
+            onNotice={text=>setBindToast({text,perspective:'project'})} />
+        </Fragment>
       ) : !selectedProjectItem && !displayWorkspace && (sessionLoading || booting) ? (
         <LensBoot hint={t('boot.loading')} />
       ) : rootView==='project' && !selectedProjectItem ? (

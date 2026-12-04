@@ -6,7 +6,6 @@ const api=vi.hoisted(()=>({updateProject:vi.fn(),getProject:vi.fn(),fetchDoc:vi.
 vi.mock('../src/projectTask/api.js',()=>({updateProject:api.updateProject,getProject:api.getProject}));
 vi.mock('../src/api.js',()=>({fetchDoc:api.fetchDoc}));
 import ProjectSettings from '../src/projectTask/ProjectSettings.js';
-import ProjectPage from '../src/projectTask/ProjectPage.js';
 const project:Project={id:'p',name:'Project',description:'Description',rootPath:'/repo',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'then',updatedAt:'then'};
 const deferred=<T,>()=>{let resolve!:(x:T)=>void,reject!:(e:Error)=>void;return {promise:new Promise<T>((yes,no)=>{resolve=yes;reject=no}),resolve,reject}};
 const textbox=(name:string)=>screen.getByRole('textbox',{name}) as HTMLInputElement;
@@ -78,32 +77,19 @@ describe('project settings',()=>{
   const onOpenDoc=vi.fn();render(<ProjectSettings project={{...project,rootPath}} active onSaved={()=>{}} onNotice={()=>{}} onOpenDoc={onOpenDoc}/>);
   const draft=textbox('描述');fireEvent.change(draft,{target:{value:'Unsaved description'}});draft.focus();
   fireEvent.click(guideline());fireEvent.click(guideline('CLAUDE.md'));
-  const root=rootPath==='/'?'': '/repo';expect(onOpenDoc.mock.calls).toEqual([[`${root}/AGENTS.md`],[`${root}/CLAUDE.md`]]);
+  const root=rootPath==='/'?'': '/repo';expect(onOpenDoc.mock.calls.map(([path])=>path)).toEqual([`${root}/AGENTS.md`,`${root}/CLAUDE.md`]);
   expect(api.fetchDoc).not.toHaveBeenCalled();expect(screen.queryByRole('dialog')).toBeNull();expect(textbox('描述')).toBe(draft);expect(draft.value).toBe('Unsaved description');
  });
  it('never prefetches when settings activate or hide and keeps the edited draft',()=>{
   const props={project,active:false,onOpenDoc:vi.fn(),onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);
   fireEvent.click(guideline());expect(props.onOpenDoc).not.toHaveBeenCalled();
   fireEvent.change(textbox('描述'),{target:{value:'Local description'}});view.rerender(<ProjectSettings {...props} active/>);
-  expect(api.fetchDoc).not.toHaveBeenCalled();fireEvent.click(guideline());expect(props.onOpenDoc).toHaveBeenCalledWith('/repo/AGENTS.md');
+  expect(api.fetchDoc).not.toHaveBeenCalled();fireEvent.click(guideline());expect(props.onOpenDoc).toHaveBeenCalledWith('/repo/AGENTS.md',guideline());
   view.rerender(<ProjectSettings {...props}/>);expect(api.fetchDoc).not.toHaveBeenCalled();expect(textbox('描述').value).toBe('Local description');
  });
  it('uses the current project root when another project replaces the settings form',()=>{
   const props={project,active:true,onOpenDoc:vi.fn(),onSaved:vi.fn(),onNotice:vi.fn()};const view=render(<ProjectSettings {...props}/>);
   view.rerender(<ProjectSettings {...props} project={{...project,id:'next',rootPath:'/next'}}/>);fireEvent.click(guideline('CLAUDE.md'));
-  expect(props.onOpenDoc).toHaveBeenCalledWith('/next/CLAUDE.md');expect(api.fetchDoc).not.toHaveBeenCalled();
- });
- it('reports synchronous settings ready without any guideline reads',()=>{
-  const ready=vi.fn();const props={project,active:false,onOpenDoc:vi.fn(),onSaved:vi.fn(),onNotice:vi.fn(),onContentReady:ready};const view=render(<ProjectSettings {...props}/>);expect(ready).not.toHaveBeenCalled();
-  view.rerender(<ProjectSettings {...props} active/>);expect(ready).toHaveBeenCalledTimes(1);expect(api.fetchDoc).not.toHaveBeenCalled();
- });
- it('restores settings scroll synchronously and leaves its position to the original ProjectPage owner',()=>{
-  const onOpenDoc=vi.fn(),changed=vi.fn();render(<ProjectPage projectId={project.id} tab="settings" scrollPositions={{tasks:0,resources:0,settings:500}} onTabChange={()=>{}} onScrollChange={changed} items={[]} agentsState={undefined} terminalsState={undefined} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}} settingsContent={onContentReady=><ProjectSettings project={project} active onOpenDoc={onOpenDoc} onSaved={()=>{}} onNotice={()=>{}} onContentReady={onContentReady}/>}/>);
-  const panel=screen.getByRole('tabpanel',{name:'项目设置'});expect(panel.scrollTop).toBe(500);panel.scrollTop=320;fireEvent.scroll(panel);expect(changed).toHaveBeenLastCalledWith('settings',320);
-  fireEvent.click(guideline());expect(onOpenDoc).toHaveBeenCalledWith('/repo/AGENTS.md');expect(panel.scrollTop).toBe(320);expect(api.fetchDoc).not.toHaveBeenCalled();
- });
- it('keeps tasks as a placeholder without mounting the previous task producer',()=>{
-  const produce=vi.fn(()=> <button>Old task CRUD</button>);const props={projectId:project.id,tab:'tasks' as const,scrollPositions:{tasks:0,resources:0,settings:0},onTabChange:vi.fn(),onScrollChange:vi.fn(),items:[],agentsState:undefined,terminalsState:undefined,onSelectItem:vi.fn(),onManageItem:vi.fn(),onAddAgent:vi.fn(),onAddTerminal:vi.fn()};
-  render(<ProjectPage {...props} {...{tasksContent:produce}}/>);expect(screen.getByRole('tabpanel',{name:'任务'}).textContent).toBe('敬请期待');expect(produce).not.toHaveBeenCalled();expect(screen.queryByText('Old task CRUD')).toBeNull();
+  expect(props.onOpenDoc).toHaveBeenCalledWith('/next/CLAUDE.md',guideline('CLAUDE.md'));expect(api.fetchDoc).not.toHaveBeenCalled();
  });
 });

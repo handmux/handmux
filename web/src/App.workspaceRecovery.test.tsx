@@ -25,7 +25,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -504,7 +504,7 @@ describe('App Project root navigation', () => {
     await act(async () => pending.resolve(project));
     await flush();
     expect(container.querySelector('.app > .lens-boot')).toBeNull();
-    expect(screen.getByRole('tab', {name: 'Agent 与终端'})).toBeTruthy();
+    expect(screen.getByRole('region', {name: '项目'})).toBeTruthy();
   });
 
   it('shows the shared loading view before the remembered terminal arrives', async () => {
@@ -1104,13 +1104,21 @@ describe('App document-link transition', () => {
 
 describe('App project guideline file viewer',()=>{
   const project:Project={id:'guideline-project',name:'Guideline project',description:'Saved description',rootPath:'/project-root',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
-  async function openSettings(){
+  async function openProjectHome(){
     projectRoleApi.getProject.mockResolvedValue(project);
     localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
     localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:null}));
-    localStorage.setItem('handmux.project-page-ui.v1',JSON.stringify({[project.id]:{tab:'settings',scrollPositions:{tasks:0,resources:0,settings:320}}}));
-    await renderApp();
-    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
+    localStorage.setItem('handmux.project-page-ui.v1',JSON.stringify({[project.id]:{tab:'settings',scrollPositions:{tasks:0,resources:125,settings:320}}}));
+    return renderApp();
+  }
+  function settingsPanel(){
+    return requiredElement(screen.getByRole('dialog',{name:'项目设置'}),'.bind-sheet-body');
+  }
+  async function openSettings(){
+    await openProjectHome();
+    fireEvent.click(screen.getByRole('button',{name:'项目设置'}));
+    await flush();
+    const panel=settingsPanel(),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
     fireEvent.change(draft,{target:{value:'Keep this unsaved description'}});panel.scrollTop=280;fireEvent.scroll(panel);
     return {panel,draft};
   }
@@ -1118,8 +1126,35 @@ describe('App project guideline file viewer',()=>{
     await act(async()=>roleEntry.drawer!.onSwitchSession!());await flush();
     fireEvent.click(screen.getByRole('button',{name:'文件'}));await flush();
   }
+  it('opens the single project home at the old resource position and updates it after saving settings',async()=>{
+    const {container}=await openProjectHome();
+    const home=screen.getByRole('region',{name:'项目'});
+    expect(home.scrollTop).toBe(125);
+    expect(within(home).getByText(project.description)).toBeTruthy();
+    expect(within(home).getByRole('region',{name:/^Agent/})).toBeTruthy();
+    expect(within(home).getByRole('region',{name:/^终端/})).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByText('敬请期待')).toBeNull();
+    expect(screen.queryByRole('dialog',{name:'项目设置'})).toBeNull();
+
+    fireEvent.click(screen.getByRole('button',{name:'项目设置'}));await flush();
+    const sheet=screen.getByRole('dialog',{name:'项目设置'});
+    expect(settingsPanel().scrollTop).toBe(0);
+    const saved={...project,name:'Renamed project',description:'Revised description',version:2};
+    projectRoleApi.updateProject.mockResolvedValueOnce(saved);
+    fireEvent.change(within(sheet).getByRole('textbox',{name:'名称'}),{target:{value:saved.name}});
+    fireEvent.change(within(sheet).getByRole('textbox',{name:'描述'}),{target:{value:saved.description}});
+    fireEvent.click(within(sheet).getByRole('button',{name:'保存'}));await flush();
+    expect(projectRoleApi.updateProject).toHaveBeenCalledWith(project.id,{name:saved.name,description:saved.description},1);
+    expect(container.querySelector('.session-name')?.textContent).toBe(saved.name);
+    expect(home.textContent).toContain(saved.description);
+    fireEvent.click(within(sheet).getByRole('button',{name:'关闭'}));await flush();
+    expect(screen.queryByRole('dialog',{name:'项目设置'})).toBeNull();
+    expect(screen.getByRole('region',{name:'项目'})).toBe(home);
+    expect(home.scrollTop).toBe(125);
+  });
   it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
-    const {panel} = await openSettings();
+    await openProjectHome();
     const bar = within(requiredElement(document, '.topbar'));
     const tools = ['收件箱', '用量', '网页预览器', 'Git', '文件'];
     const gitShell = requiredElement(document, '.git-sheet');
@@ -1136,10 +1171,12 @@ describe('App project guideline file viewer',()=>{
     act(() => backButtons.entries.at(-1)?.close());
     await flush();
 
-    fireEvent.click(within(panel).getByRole('button', {name:'AGENTS.md'}));
+    fireEvent.click(screen.getByRole('button',{name:'项目设置'}));await flush();
+    fireEvent.click(within(settingsPanel()).getByRole('button', {name:'AGENTS.md'}));
     await flush();
     fireEvent.click(screen.getByRole('button', {name:'最小化'}));
     await flush();
+    fireEvent.click(within(screen.getByRole('dialog',{name:'项目设置'})).getByRole('button',{name:'关闭'}));await flush();
     fireEvent.click(bar.getByRole('button', {name:'文件'}));
     await flush();
     const files = requiredElement(document,'.file-sheet.open');
@@ -1174,7 +1211,49 @@ describe('App project guideline file viewer',()=>{
     const viewer=requiredElement(document,'.file-sheet.open');expect(within(viewer).getByRole('heading',{name:'Project guidelines'})).toBeTruthy();expect(viewer.querySelector('textarea')).toBeNull();expect(within(viewer).getByRole('button',{name:'放大字体'})).toBeTruthy();
     if(mode==='minimize')fireEvent.click(within(viewer).getByRole('button',{name:'最小化'}));
     else act(()=>backButtons.entries.at(-1)?.close()); // The shared harness invokes the active history boundary; FileManager tests use real popstate.
-    await flush();expect(document.querySelector('.file-sheet.open')).toBeNull();expect(screen.getByRole('tabpanel',{name:'项目设置'})).toBe(f.panel);expect(f.panel.scrollTop).toBe(280);expect(f.draft.value).toBe('Keep this unsaved description');expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    await flush();expect(document.querySelector('.file-sheet.open')).toBeNull();expect(settingsPanel()).toBe(f.panel);expect(f.panel.scrollTop).toBe(280);expect(f.draft.value).toBe('Keep this unsaved description');expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    act(()=>backButtons.entries.at(-1)?.close());await flush();
+    expect(screen.queryByRole('dialog',{name:'项目设置'})).toBeNull();
+    expect(screen.getByRole('region',{name:'项目'}).scrollTop).toBe(125);
+  });
+  it('hands keyboard focus to the guideline reader and restores each settings trigger on close',async()=>{
+    const {panel}=await openSettings();
+    const footer=screen.getByRole('button',{name:'项目设置'});
+    const focusFooter=vi.spyOn(footer,'focus');
+    const guideline=within(panel).getByRole('button',{name:'AGENTS.md'});
+    api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',
+      content:'# Guidelines\n\n## Collapsible section\n\n[Folded link](./hidden.md)'});
+    guideline.focus();
+    fireEvent.click(guideline);await flush(20);
+
+    const viewer=requiredElement(document,'.file-sheet.open');
+    expect(focusFooter).not.toHaveBeenCalled();
+    const minimize=within(viewer).getByRole('button',{name:'最小化'});
+    expect(document.activeElement).toBe(minimize);
+    const fold=requiredElement<HTMLElement>(viewer,'.md-fold');
+    fireEvent.click(fold);
+    const folded=requiredElement<HTMLElement>(viewer,'.md-section-hidden');
+    // jsdom does not load the reader stylesheet, so apply the folded block's display rule.
+    folded.style.display='none';
+    const focusFold=vi.spyOn(fold,'focus');
+    const first=within(viewer).getByRole('button',{name:'文件'});
+    first.focus();
+    const backwardTab=new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true});
+    first.dispatchEvent(backwardTab);
+    expect(backwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(fold);
+    expect(focusFold).toHaveBeenCalledWith();
+    const forwardTab=new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});
+    fold.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    fireEvent.click(minimize);await flush(20);
+    expect(document.activeElement).toBe(guideline);
+    expect(focusFooter).not.toHaveBeenCalled();
+    expect(panel.scrollTop).toBe(280);
+    fireEvent.click(within(screen.getByRole('dialog',{name:'项目设置'})).getByRole('button',{name:'关闭'}));await flush();
+    expect(document.activeElement).toBe(footer);
   });
   it.each(['AGENTS.md', 'CLAUDE.md'])('keeps %s read-only through refresh and self-links until reopened from Files', async name => {
     const {panel} = await openSettings();
@@ -1203,6 +1282,7 @@ describe('App project guideline file viewer',()=>{
     expect(viewer.queryByRole('button', {name: '编辑'})).toBeNull();
 
     fireEvent.click(viewer.getByRole('button', {name: '最小化'})); await flush();
+    fireEvent.click(within(screen.getByRole('dialog',{name:'项目设置'})).getByRole('button',{name:'关闭'}));await flush();
     fireEvent.click(within(requiredElement(document, '.topbar')).getByRole('button', {name: '文件'})); await flush();
     fireEvent.click(within(requiredElement(document, '.file-sheet.open .home-pane')).getByRole('button', {name})); await flush();
     expect(viewer.getByRole('button', {name: '编辑'})).toBeTruthy();
@@ -1230,12 +1310,15 @@ describe('App project guideline file viewer',()=>{
     const f=await openSettings();api.fetchDoc.mockRejectedValueOnce(new Error(`/api/file -> ${status}`));fireEvent.click(within(f.panel).getByRole('button',{name:'CLAUDE.md'}));await flush();await flush();
     expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/CLAUDE.md');expect(document.querySelector('.file-sheet.open')).toBeNull();expect(document.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.file-tab-name')?.textContent).not.toBe('CLAUDE.md');expect(requiredElement(document,'.doc-toast').textContent).toBe(message);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
-  it('does not reopen the viewer or navigate back when a read arrives after minimizing and switching projects',async()=>{
+  it('closes the old viewer and draft when switching projects during a pending read',async()=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
-    fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
     const next={...project,id:'next-guidelines',name:'Next project',rootPath:'/next'};projectRoleApi.getProject.mockResolvedValue(next);localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id,next.id]));await act(async()=>roleEntry.drawer!.onSelectProject!(next));await flush();
     await act(async()=>pending.resolve({type:'markdown',name:'AGENTS.md',content:'# Late old content'}));await flush();
     expect(document.querySelector('.file-sheet.open')).toBeNull();expect(roleEntry.drawer!.currentProjectId).toBe(next.id);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(screen.queryByRole('dialog',{name:'项目设置'})).toBeNull();
+    expect(screen.getByRole('region',{name:'项目'}).scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole('button',{name:'项目设置'}));await flush();
+    expect((within(settingsPanel()).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement).value).toBe(next.description);
   });
   it.each([404,403])('keeps the newer project viewer and settings when an older read fails with %s',async status=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
@@ -1244,8 +1327,8 @@ describe('App project guideline file viewer',()=>{
     const next={...project,id:'next-guidelines',name:'Next project',rootPath:'/next'};
     projectRoleApi.getProject.mockResolvedValue(next);localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id,next.id]));
     await act(async()=>roleEntry.drawer!.onSelectProject!(next));await flush();
-    fireEvent.click(screen.getByRole('tab',{name:'项目设置'}));await flush();
-    const panel=screen.getByRole('tabpanel',{name:'项目设置'}),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole('button',{name:'项目设置'}));await flush();
+    const panel=settingsPanel(),draft=within(panel).getByRole('textbox',{name:'描述'}) as HTMLTextAreaElement;
     fireEvent.change(draft,{target:{value:'Unsaved next project description'}});panel.scrollTop=190;fireEvent.scroll(panel);
     api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'CLAUDE.md',content:'# Current B guide'});
     fireEvent.click(within(panel).getByRole('button',{name:'CLAUDE.md'}));await flush();
@@ -1318,7 +1401,7 @@ describe('App project guideline file viewer',()=>{
     api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 403'));await reopenViewer();
     try{expect(document.querySelector('.doc-loading')).toBeNull();expect([...document.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');}
     finally{await act(async()=>old.reject(new Error('/api/file -> 404')));await flush();}
-    expect(document.querySelector('.doc-toast')).toBeNull();expect(f.draft.value).toBe('Keep this unsaved description');
+    expect(document.querySelector('.doc-toast')).toBeNull();expect(f.panel.isConnected).toBe(false);
   });
   it('retains ready last-good content when a refresh fails',async()=>{
     const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# Last-good guide'});
@@ -4259,9 +4342,9 @@ describe('project role Window prepare and atomic publication',()=>{
 describe('project ordinary terminal composition',()=>{
  function projectResourcePanel(){
   expect(windowBar.props).toBeNull();
-  return screen.getByRole('tabpanel',{name:'Agent 与终端'});
+  return screen.getByRole('region',{name:'项目'});
  }
- it('shows current list status and time and only polls the visible resource list', async()=>{
+ it('shows and updates current list status and time on the project home', async()=>{
   const project={id:'project-resource-status',name:'Project',rootPath:'/work',version:1};
   const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
   const terminal={id:'terminal-card',projectId:project.id,name:'Debug',description:'Inspect',cwd:'/work',version:1};
@@ -4282,10 +4365,13 @@ describe('project ordinary terminal composition',()=>{
   expect(panel.getByText('刚刚')).toBeTruthy();
   expect(panel.getByText('运行中')).toBeTruthy();
   expect(panel.getByText('2分钟前')).toBeTruthy();
-  fireEvent.click(screen.getByRole('tab',{name:'任务'}));
   const reads=projectRoleApi.getProjectResourceStatus.mock.calls.length;
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({
+   agents:{[role.id]:{status:'idle',activityAt:now}},terminals:{[terminal.id]:{status:'running',activityAt:now-120_000}},
+  });
   await flush(10_000);
-  expect(projectRoleApi.getProjectResourceStatus).toHaveBeenCalledTimes(reads);
+  expect(projectRoleApi.getProjectResourceStatus.mock.calls.length).toBeGreaterThan(reads);
+  expect(panel.getByText('空闲')).toBeTruthy();
  });
  it('refreshes the visible resource cards once clearing Inbox completions succeeds',async()=>{
   const project={id:'project-resource-read',name:'Project',rootPath:'/work',version:1};
@@ -4421,8 +4507,8 @@ describe('project ordinary terminal composition',()=>{
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
   expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
  }
- async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean} = {}){
-  const project={id:'terminal-project',name:'Terminal project',rootPath:'/work',version:1} as Project;
+ async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean; description?: string} = {}){
+  const project={id:'terminal-project',name:'Terminal project',description:options.description??'',rootPath:'/work',version:1} as Project;
   const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
   const session={id:'$601',name:'hm-t-hidden',projectOwned:true};
   const pane={id:'%601',active:true,width:80,height:24,command:options.conversation===undefined?'zsh':'pi',agent:options.conversation===undefined?null:'pi',cwd:'/work'};
@@ -4571,12 +4657,29 @@ describe('project ordinary terminal composition',()=>{
   const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
  });
- it('returns to the saved project section from the fixed icon-only back button', async () => {
+ it('returns to the saved home scroll position and expanded description from the fixed icon-only back button', async () => {
    windowBar.renderNavigation = true;
    localStorage.setItem('handmux.project-page-ui.v1', JSON.stringify({
-     'terminal-project': {tab: 'settings', scrollPositions: {settings: 160}},
+     'terminal-project': {tab: 'retired-view', scrollPositions: {resources: 160, settings: 320}},
    }));
-   const {view} = await terminalFixture();
+   const {get: readHeight}=Object.getOwnPropertyDescriptor(Element.prototype,'scrollHeight')!;
+   const {set: writeTop}=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop')!;
+   const getStyle=window.getComputedStyle.bind(window);
+   vi.spyOn(Element.prototype,'scrollHeight','get').mockImplementation(function(this: Element){
+     return this.matches('.project-description p') ? 240 : readHeight!.call(this);
+   });
+   vi.spyOn(window,'getComputedStyle').mockImplementation((element,pseudo) => {
+     const style=getStyle(element,pseudo);
+     if(element.matches('.project-description p')) style.lineHeight='24px';
+     return style;
+   });
+   vi.spyOn(Element.prototype,'scrollTop','set').mockImplementation(function(this: Element,value:number){
+     if(this.matches('.project-content-scroll') && !this.querySelector('.project-description button[aria-expanded="true"]')){
+       value=Math.min(value,160);
+     }
+     writeTop!.call(this,value);
+   });
+   const {view} = await terminalFixture({description:'长项目描述。'.repeat(50)});
    const bar = requiredElement(view.container, '.windowbar');
    const back = within(bar).getByRole('button', {name: '返回项目'});
    expect(back.textContent).toBe('');
@@ -4585,7 +4688,18 @@ describe('project ordinary terminal composition',()=>{
 
    fireEvent.click(back);
    await flush();
-   expect(screen.getByRole('tabpanel', {name: '项目设置'}).scrollTop).toBe(160);
+   const home=projectResourcePanel();
+   expect(home.scrollTop).toBe(160);
+   expect(screen.queryByRole('dialog',{name:'项目设置'})).toBeNull();
+   fireEvent.click(within(home).getByRole('button',{name:'展开'}));
+   home.scrollTop=245;
+   fireEvent.scroll(home);
+   fireEvent.click(within(home).getByText('debug',{exact:true}));await flush();
+   expect(screen.getByTestId('terminal-pane')).toBeTruthy();
+   expect(JSON.parse(localStorage.getItem('handmux.project-page-ui.v1')!)['terminal-project'].scrollPositions.resources).toBe(245);
+   fireEvent.click(screen.getByRole('button',{name:'返回项目'}));await flush();
+   expect(projectResourcePanel().scrollTop).toBe(245);
+   expect(within(projectResourcePanel()).getByRole('button',{name:'收起'}).getAttribute('aria-expanded')).toBe('true');
  });
  it('keeps a provider without Conversation fully usable in the ordinary project terminal', async () => {
   const f = await terminalFixture();
@@ -5077,8 +5191,7 @@ describe('project existing Agent adoption composition',()=>{
   api.getPanes.mockResolvedValue([{...f.pane,agent:null,command:'zsh'}]);api.getAgentDiscovery.mockResolvedValue({descriptors:[],runs:[],health:[]});
   if(entry==='group'){
    fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
-   fireEvent.click(screen.getByRole('tab',{name:'Agent 与终端'}));await flush();
-   fireEvent.click(within(screen.getByRole('tabpanel',{name:'Agent 与终端'})).getByRole('button',{name:'添加终端'}));await flush();
+   fireEvent.click(within(screen.getByRole('region',{name:'项目'})).getByRole('button',{name:'添加终端'}));await flush();
   }else{fireEvent.click(screen.getByRole('button',{name:'Product 添加'}));await flush();}
   fireEvent.click(screen.getByRole('button',{name:'接管已有终端'}));await flush();
   return {...f,terminalCandidate:candidate,snapshot,terminal};
@@ -5101,8 +5214,7 @@ describe('project existing Agent adoption composition',()=>{
  it('offers class-specific new or existing resources from each project resource plus',async()=>{
   const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
   fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
-  fireEvent.click(screen.getByRole('tab',{name:'Agent 与终端'}));await flush();
-  const panel=screen.getByRole('tabpanel',{name:'Agent 与终端'});fireEvent.click(within(panel).getByRole('button',{name:'添加 Agent'}));await flush();
+  const panel=screen.getByRole('region',{name:'项目'});fireEvent.click(within(panel).getByRole('button',{name:'添加 Agent'}));await flush();
   expect(screen.getByRole('button',{name:'新建 Agent'})).toBeTruthy();expect(screen.getByRole('button',{name:'接管已有 Agent'})).toBeTruthy();
   expect(screen.queryByRole('dialog',{name:'添加 Agent'})).toBeNull();
   expect(document.querySelector('.action-sheet')?.textContent).not.toContain('添加终端');
