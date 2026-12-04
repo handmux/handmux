@@ -4941,8 +4941,8 @@ export default function App() {
   );
   const managedWindowList = manageWindow?.manageSessionWindows ?? current?.windows ?? [];
 
-  // Project terminal controls outlive loading/primary replacement. They carry the selected
-  // target's access token, never the previous role's pane while the new target is unresolved.
+  // Keep the dock mounted while an opened terminal is revalidated. Its access token gates input
+  // independently and follows the selected target when a replacement is still being resolved.
   const dockPaneId = projectAgent.selection
     ? liveProjectTarget?.paneId ?? displayWorkspace?.paneId ?? '' : displayWorkspace?.paneId ?? '';
   const dockWindowId = projectAgent.selection
@@ -5773,9 +5773,7 @@ export default function App() {
                 keyboardInset={inset}
               />
             </>) : null
-          ) : !projectAgent.selection && projectCarrierReady ? (
-            terminalDock
-            ) : null} />
+          ) : !projectAgent.selection ? terminalDock : null} />
           </div>
         </>
       ) : navigationRecovery ? (

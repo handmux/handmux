@@ -4,6 +4,7 @@ import { applyAuthStatus } from './authSession.js';
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BottomDockProps } from './components/BottomDock.jsx';
 import type { TerminalProps } from './components/Terminal.jsx';
 import type { WindowBarProps, WorkspaceWindow } from './components/WindowBar.jsx';
 import type { WorkspaceRecoveryPlan, WorkspacePlanSession } from './workspaceRecovery.js';
@@ -259,12 +260,12 @@ vi.mock('./components/WindowBar.jsx', async original => {
 vi.mock('./components/BottomDock.jsx', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
-    default: forwardRef((_props, ref) => {
+    default: forwardRef(({access}: BottomDockProps, ref) => {
       useImperativeHandle(ref, () => ({
         focusComposer: bottomDock.focusComposer,
         composerFocused: () => false,
       }), []);
-      return <textarea data-testid="dock-input" />;
+      return <textarea data-testid="dock-input" data-input-allowed={access?.allowed ?? true} />;
     }),
   };
 });
@@ -4797,6 +4798,49 @@ describe('project ordinary terminal composition',()=>{
   const f=await terminalFixture();const surface=screen.getByTestId('terminal-pane');
   projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,runtime:{status:'unavailable',operationId:'terminal-op',error:'terminal-unknown'}});await flush(2000);
   expect(screen.getByTestId('terminal-pane')).toBe(surface);expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().writeEnabled).toBe(false);
+ });
+ it('retains the project terminal dock through a runtime API failure and restores input on recovery', async () => {
+  const f = await terminalFixture();
+  const terminal = screen.getByTestId('terminal-pane');
+  const dock = screen.getByTestId('dock-input');
+  expect(dock.getAttribute('data-input-allowed')).toBe('true');
+
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
+  await flush(2_000);
+  expect(screen.getByTestId('terminal-pane')).toBe(terminal);
+  expect(terminalProps().writeEnabled).toBe(false);
+  expect(screen.getByTestId('dock-input')).toBe(dock);
+  expect(dock.getAttribute('data-input-allowed')).toBe('false');
+
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
+  await flush(2_000);
+  expect(screen.getByTestId('dock-input')).toBe(dock);
+  expect(dock.getAttribute('data-input-allowed')).toBe('true');
+  expect(terminalProps().writeEnabled).toBe(true);
+ });
+ it('retains conversation history and the focused draft while the project terminal runtime API fails', async () => {
+  const f = await terminalFixture({savedChat:true, conversation:true});
+  await flush(5_000);
+  const composer = requiredElement<HTMLTextAreaElement>(f.view.container,'.cc-text');
+  const sendButton = () => requiredElement<HTMLButtonElement>(f.view.container,'.cc-send');
+  fireEvent.change(composer,{target:{value:'Keep this draft'}});
+  composer.focus();
+  expect(sendButton().disabled).toBe(false);
+
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
+  await flush(2_000);
+  expect(windowBarProps().lens).toBe('chat');
+  expect(screen.getByText('Existing terminal conversation')).toBeTruthy();
+  expect(f.view.container.querySelector('.cc-text')).toBe(composer);
+  expect(document.activeElement).toBe(composer);
+  expect(composer.value).toBe('Keep this draft');
+  expect(sendButton().disabled).toBe(true);
+
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
+  await flush(2_000);
+  expect(f.view.container.querySelector('.cc-text')).toBe(composer);
+  expect(composer.value).toBe('Keep this draft');
+  expect(sendButton().disabled).toBe(false);
  });
  it('keeps the old terminal owned until a replacement is prepared and cancels a stale terminal notification',async()=>{
   const f=await terminalFixture();const next={...f.terminalResource,id:'terminal-other',name:'other'};const pending=deferred();
