@@ -18,8 +18,9 @@ export function resourceActivityAt(windowActivityAt?: number, inbox?: InboxCurre
 }
 
 export function liveResourceStatus(fallback: 'idle' | 'running', windowActivityAt?: number, inbox?: InboxCurrentActivity): ProjectResourceStatus {
-  const status = inbox?.state === 'done' ? 'done'
-    : inbox?.state === 'working' || inbox?.state === 'waiting' ? 'running' : fallback;
+  let status: ProjectResourceStatus['status'] = fallback;
+  if (inbox?.state === 'done') status = inbox.terminalUnread ? 'done' : 'idle';
+  if (inbox?.state === 'working' || inbox?.state === 'waiting') status = 'running';
   const activityAt = resourceActivityAt(windowActivityAt, inbox);
   return { status, ...(activityAt ? { activityAt } : {}) };
 }

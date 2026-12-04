@@ -2170,6 +2170,7 @@ export default function App() {
       await markAgentTerminalNotificationsRead(notificationIds);
       const ids = new Set(notificationIds);
       setStates((currentStates) => applyTerminalReads(currentStates, ids));
+      setProjectResourceRefresh((value) => value + 1);
     } catch (error) { handledAuth(error); }
   }, [handledAuth]);
 

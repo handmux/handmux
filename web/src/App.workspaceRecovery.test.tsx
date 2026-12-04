@@ -4240,6 +4240,29 @@ describe('project ordinary terminal composition',()=>{
   await flush(10_000);
   expect(projectRoleApi.getProjectResourceStatus).toHaveBeenCalledTimes(reads);
  });
+ it('refreshes the visible resource cards once clearing Inbox completions succeeds',async()=>{
+  const project={id:'project-resource-read',name:'Project',rootPath:'/work',version:1};
+  const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  api.getStates.mockResolvedValue({'%1':{kind:'done',terminalUnread:true,terminalNotificationId:'completion',
+   projectAgent:{projectId:project.id,projectName:project.name,roleId:role.id,roleName:role.name}}});
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({agents:{[role.id]:{status:'done'}},terminals:{}});
+  const read=deferred();
+  api.markAgentTerminalNotificationsRead.mockReturnValueOnce(read.promise);
+  await renderApp();
+  const panel=within(projectResourcePanel());
+  expect(panel.getByText('已完成')).toBeTruthy();
+  act(()=>roleEntry.inbox!.onMarkAllRead());await flush();
+  expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledWith(['completion']);
+  expect(panel.getByText('已完成')).toBeTruthy();
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({agents:{[role.id]:{status:'idle'}},terminals:{}});
+  await act(async()=>read.resolve({ok:true}));await flush();
+  expect(panel.getByText('空闲')).toBeTruthy();
+ });
  it.each(['new','resume'] as const)('launches the menu Agent in %s mode and shows its startup guide',async mode=>{
   const project={id:'project-resource-launch',name:'Project',rootPath:'/work',version:1};
   const other={id:'sibling-card',projectId:project.id,name:'Reviewer',agentId:'pi',responsibilities:'Review',version:1};

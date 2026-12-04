@@ -77,14 +77,31 @@ function copyRunRef(ref: AgentRunRef): AgentRunRef {
 }
 
 function sameTerminalEvent(
-  left: AgentTerminalNotificationRecord,
-  right: AgentTerminalNotificationRecord,
+  left: AgentRunRef & { eventId: string },
+  right: AgentRunRef & { eventId: string },
 ): boolean {
   if (left.agentId !== right.agentId || left.eventId !== right.eventId) return false;
   if (left.sessionId !== undefined && right.sessionId !== undefined) {
     return left.sessionId === right.sessionId;
   }
   return left.runId === right.runId && left.paneId === right.paneId;
+}
+
+export function findCurrentTerminalNotification(
+  notifications: readonly AgentTerminalNotificationRecord[],
+  current: InboxRecord | undefined,
+  now?: number,
+): AgentTerminalNotificationRecord | undefined {
+  if (!current?.eventId || (current.state !== 'done' && current.state !== 'error')) return undefined;
+  const event = { ...current.run, eventId: current.eventId };
+  let first: AgentTerminalNotificationRecord | undefined;
+  for (const notification of notifications) {
+    if ((now !== undefined && notification.expiresAt <= now) || !sameTerminalEvent(notification, event)) continue;
+    // A read legacy copy makes the whole event read. Otherwise keep one canonical ID.
+    if (notification.readAt !== undefined) return notification;
+    first ??= notification;
+  }
+  return first;
 }
 
 function boundedString(value: unknown, max: number): value is string {
@@ -428,13 +445,17 @@ export class InboxService {
   currentActivity(ref: AgentRunRef): InboxCurrentActivity | undefined {
     const lease = this.#runs.resolve(ref);
     if (!lease || lease.ref.sessionId !== ref.sessionId) return undefined;
-    // Require a baseline restored in this service process before projecting an idle Agent.
+    // Only the current process's restored baseline can establish idle without a latest outcome.
     const ready = this.#activityReadyAdapters.has(ref.agentId);
     const latest = this.#runsById.get(ref.runId)?.latest;
     if (!latest || latest.run.agentId !== ref.agentId
       || latest.run.paneId !== ref.paneId || latest.run.sessionId !== ref.sessionId) return { ready };
     const { state, sourceOccurredAt, acceptedAt } = latest;
-    return { ready, state, ...(sourceOccurredAt === undefined ? {} : { sourceOccurredAt }),
+    const terminal = state === 'done' || state === 'error';
+    // Filter expired notifications without pruning persisted Inbox state on this read path.
+    const notification = terminal ? findCurrentTerminalNotification(this.#state.terminalNotifications, latest, this.#now()) : undefined;
+    return { ready, state, ...(terminal ? { terminalUnread: !!notification && notification.readAt === undefined } : {}),
+      ...(sourceOccurredAt === undefined ? {} : { sourceOccurredAt }),
       ...(acceptedAt === undefined ? {} : { acceptedAt }) };
   }
 

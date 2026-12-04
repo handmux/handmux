@@ -101,7 +101,7 @@ it('distinguishes exited, owned dead, unknown and replaced carrier without grant
  f.setObserved({kind:'missing'});expect((await f.restart().create(f.project.id,{requestId:'one'})).runtime.status).toBe('exited');expect(f.carrier.create).toHaveBeenCalledTimes(1);
  }finally{await f.runtime.close()}
 });
-it('projects read completion only for the Agent run in the current terminal carrier',async()=>{
+it('shows unread completion and returns to idle for the exact Agent in a live terminal',async()=>{
  const f=await fixture();try{
   const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
   const runs=new AgentRunRuntime();
@@ -116,10 +116,18 @@ it('projects read completion only for the Agent run in the current terminal carr
   const target=terminal.runtime.target!;
   f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123'});
   const status=()=>service.resourceStatuses(f.project.id,ref=>inbox.currentActivity(ref));
-  expect(await inbox.projectorFor('pi').forRun(lease).submit({kind:'set',state:'done',source:{sourceId:'pi.test',cursor:'1'},
+  const projector=inbox.projectorFor('pi').forRun(lease);
+  expect(await projector.submit({kind:'set',state:'done',source:{sourceId:'pi.test',cursor:'1'},
    eventId:'done-first',sourceOccurredAt})).toMatchObject({accepted:true});
-  await inbox.markTerminalRead([inbox.read().terminalNotifications[0]!.id]);
+  const first=inbox.read().terminalNotifications[0]!.id;
   expect((await status())[terminal.terminal.id]).toEqual({status:'done',activityAt:sourceOccurredAt});
+  await inbox.markTerminalRead([first]);
+  expect((await status())[terminal.terminal.id]).toEqual({status:'idle',activityAt:sourceOccurredAt});
+  await projector.submit({kind:'set',state:'waiting',source:{sourceId:'pi.test',cursor:'2'},eventId:'waiting'});
+  expect((await status())[terminal.terminal.id]?.status).toBe('running');
+  await projector.submit({kind:'set',state:'done',source:{sourceId:'pi.test',cursor:'3'},eventId:'done-next'});
+  await inbox.markTerminalRead([first]);
+  expect((await status())[terminal.terminal.id]?.status).toBe('done');
   // Another carrier can reuse the numeric pane ID.
   f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty456'});
   expect((await status())[terminal.terminal.id]).toEqual({status:'running',activityAt:windowActivity});

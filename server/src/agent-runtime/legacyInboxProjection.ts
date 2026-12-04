@@ -1,4 +1,5 @@
 import type { LivePane } from './adapter.js';
+import { findCurrentTerminalNotification } from './inbox.js';
 import type { InboxRecord, InboxServiceSnapshot, InboxState } from './inboxTypes.js';
 import type { AgentRunRef } from './run.js';
 
@@ -35,18 +36,6 @@ function sameRun(record: InboxRecord, run: AgentRunRef): boolean {
     && record.run.sessionId === run.sessionId;
 }
 
-function sameTerminalEvent(
-  candidate: InboxServiceSnapshot['terminalNotifications'][number],
-  run: AgentRunRef,
-  eventId: string,
-): boolean {
-  if (candidate.agentId !== run.agentId || candidate.eventId !== eventId) return false;
-  if (candidate.sessionId !== undefined && run.sessionId !== undefined) {
-    return candidate.sessionId === run.sessionId;
-  }
-  return candidate.runId === run.runId && candidate.paneId === run.paneId;
-}
-
 // Temporary compatibility projection for the existing phone roster. Runtime/Inbox remain the only
 // identity and state authorities; tmux contributes presentation location only.
 export function projectLegacyInboxStates({
@@ -70,14 +59,7 @@ export function projectLegacyInboxStates({
     const record = recordByRun.get(run.runId);
     const current = record && sameRun(record, run) ? record : undefined;
     const terminal = current && (current.state === 'done' || current.state === 'error');
-    const notifications = terminal && current.eventId
-      ? snapshot.terminalNotifications.filter((candidate) => (
-        sameTerminalEvent(candidate, run, current.eventId!)
-      )) : [];
-    // One event may have legacy duplicates from Server restarts. Any read copy makes the durable event
-    // read; otherwise keep one canonical notification id so a click marks every duplicate together.
-    const notification = notifications.find((candidate) => candidate.readAt !== undefined)
-      ?? notifications[0];
+    const notification = findCurrentTerminalNotification(snapshot.terminalNotifications, current);
     const displayTime = terminal
       ? current?.sourceOccurredAt ?? current?.acceptedAt
       : current?.acceptedAt;
@@ -93,10 +75,7 @@ export function projectLegacyInboxStates({
       msg: current?.message ?? (current ? LEGACY_MESSAGE[current.state] : ''),
       ...(displayTime === undefined ? {} : { ts: displayTime }),
       agent: run.agentId,
-      ...(terminal ? {
-        terminalUnread: notifications.length > 0
-          && notifications.every((candidate) => candidate.readAt === undefined),
-      } : {}),
+      ...(terminal ? { terminalUnread: !!notification && notification.readAt === undefined } : {}),
       ...(notification === undefined ? {} : { terminalNotificationId: notification.id }),
     };
   }

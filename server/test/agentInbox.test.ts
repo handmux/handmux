@@ -592,10 +592,13 @@ describe('Inbox terminal replay and persistence', () => {
     const original = persisted.terminalNotifications[0]!;
     persisted.terminalNotifications.push({
       ...original, id: 'legacy-restart-copy', runId: 'old-restart-run',
+    }, {
+      ...original, id: 'legacy-read-copy', runId: 'other-restart-run', readAt: 15_000,
     });
     store.save(persisted);
 
     const second = await harness({ store, runtime: first.runtime, now: 20_000 });
+    expect(second.service.currentActivity(second.lease.ref)).toMatchObject({ state: 'done', terminalUnread: false });
     expect(await second.service.markTerminalRead([original.id])).toMatchObject({
       markedIds: [original.id, 'legacy-restart-copy'], readAt: 20_000,
     });
@@ -658,8 +661,13 @@ describe('Inbox terminal replay and persistence', () => {
       kind: 'set', state: 'done', source: source('1'), eventId: 'done-1',
     });
     expect(first.service.read().terminalNotifications).toHaveLength(1);
-    const afterExpiry = 1_000 + 30 * 24 * 60 * 60 * 1000 + 1;
+    expect(first.service.currentActivity(first.lease.ref)).toMatchObject({ state: 'done', terminalUnread: true });
+    const afterExpiry = 1_000 + 30 * 24 * 60 * 60 * 1000;
     first.setNow(afterExpiry);
+    expect(first.service.currentActivity(first.lease.ref)).toEqual({
+      ready: false, state: 'done', terminalUnread: false, acceptedAt: 1_000,
+    });
+    expect((store.load() as PersistedInboxState).terminalNotifications).toHaveLength(1);
     expect(first.service.read()).toMatchObject({ revision: 2, terminalNotifications: [] });
     const second = await harness({ store, runtime: first.runtime, now: afterExpiry });
     expect(second.service.read().terminalNotifications).toEqual([]);
