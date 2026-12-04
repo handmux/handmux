@@ -5244,13 +5244,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
 .project-resource-card { position: relative; min-width: 0; overflow: hidden; border: .5px solid rgba(84,84,88,.5);
   border-radius: 12px; background: rgba(118,118,128,.08); }
-.project-resource-card:has(.project-resource-status.running, .project-resource-status.done) {
+.project-resource-card:has(.project-resource-status.running, .project-resource-status.done, .project-resource-status.idle) {
   border-top-left-radius: 0; border-bottom-left-radius: 0;
 }
-.project-resource-card:has(.project-resource-status.running, .project-resource-status.done)::before {
+.project-resource-card:has(.project-resource-status.running, .project-resource-status.done, .project-resource-status.idle)::before {
   content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--blue); pointer-events: none;
 }
-.project-resource-card:has(.project-resource-status.done)::before { background: var(--green); }
+.project-resource-card:has(.project-resource-status.done, .project-resource-status.idle)::before { background: var(--green); }
 .project-resource-open { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 14px 52px 14px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; touch-action: manipulation; }
 .project-resource-open:active { background: rgba(118,118,128,.12); }
