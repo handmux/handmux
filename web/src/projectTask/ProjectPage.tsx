@@ -1,6 +1,5 @@
 import {useId, useLayoutEffect, useRef, useState, useCallback, type KeyboardEvent, type ReactNode} from 'react';
 import {t} from '../i18n';
-import {useAgentCatalogDescriptor} from '../agentCatalog.js';
 import {AgentMark, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
 import {formatRelativeTime} from '../format.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
@@ -100,18 +99,13 @@ function AgentCard({item, presentation, onOpen, onManage}: {
   onOpen: () => void;
   onManage: () => void;
 }) {
-  const {descriptor} = useAgentCatalogDescriptor(item.role.agentId);
   const responsibilities = item.role.responsibilities.trim();
-  const typeLabel = descriptor?.label ?? t('project.page.unknownType');
   return <article className="project-resource-card project-agent-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <AgentMark agent={item.role.agentId} />
       <span className="project-resource-copy">
         <span className="project-resource-headline">
           <span className="project-resource-name" title={item.name}>{item.name}</span>
-          <span className="project-agent-meta">
-            <span className="project-agent-tag project-agent-type" title={typeLabel}>{typeLabel}</span>
-          </span>
           {statusLabel(presentation?.status)}
         </span>
         {resourceDescription(responsibilities, presentation?.activityAt)}

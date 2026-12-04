@@ -1259,7 +1259,6 @@ export default {
   'project.page.terminals': '终端',
   'project.page.noTerminals': '尚无终端',
   'project.page.rootDirectory': '项目主目录',
-  'project.page.unknownType': '未知类型',
   'project.page.itemMenu': '管理 {name}',
   'project.resource.unstarted': '未启动',
   'project.resource.running': '运行中',

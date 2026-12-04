@@ -20,7 +20,9 @@ it.each(['',' \n\t '])('keeps both project resources at two lines with a quiet e
  for(const copy of view.container.querySelectorAll('.project-resource-copy')){
   expect(copy.children).toHaveLength(2);expect(copy.children[1]?.textContent).toBe('未填写');expect(copy.children[1]?.classList.contains('is-empty')).toBe(true);
  }
- expect(screen.queryByText('/repo')).toBeNull();expect(screen.getByText('New Provider')).toBeTruthy();
+ expect(screen.queryByText('/repo')).toBeNull();
+ expect(screen.queryByText('New Provider')).toBeNull();
+ expect(screen.getByRole('img',{name:'New Provider'})).toBeTruthy();
 });
 it('shows real descriptions in a single summary line and treats an old missing terminal description as empty',()=>{
  const description='审查实现和回归测试。'.repeat(30);const view=page(description,true);

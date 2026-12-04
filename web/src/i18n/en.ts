@@ -1262,7 +1262,6 @@ export default {
   'project.page.terminals': 'Terminals',
   'project.page.noTerminals': 'No terminals yet',
   'project.page.rootDirectory': 'Project directory',
-  'project.page.unknownType': 'Unknown type',
   'project.page.itemMenu': 'Manage {name}',
   'project.resource.unstarted': 'Not started',
   'project.resource.running': 'Running',
