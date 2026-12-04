@@ -5258,14 +5258,14 @@ button.cmd-text { background: none; border: none; text-align: left; }
   width: 20px; display: inline-flex; align-items: center; justify-content: center;
 }
 .project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; }
+.project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; }
 .project-agent-card .project-resource-open > .agent-mark { flex: none; }
 .project-resource-headline, .project-resource-detail { min-width: 0; display: flex; align-items: center; gap: 6px; }
 .project-resource-headline .project-resource-name, .project-resource-detail .project-resource-description { flex: 1; }
 .project-resource-description { min-width: 0; min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: rgba(235,235,245,.72); font-size: 13px; line-height: 1.5; }
+  color: rgba(235,235,245,.72); font-size: 12px; line-height: 1.5; }
 .project-resource-detail.is-empty .project-resource-description { color: rgba(235,235,245,.45); }
-.project-resource-status, .project-resource-time { flex: none; white-space: nowrap; color: rgba(235,235,245,.58); font-size: 13px; }
+.project-resource-status, .project-resource-time { flex: none; white-space: nowrap; color: rgba(235,235,245,.58); font-size: 12px; }
 .project-resource-time { font-variant-numeric: tabular-nums; color: rgba(235,235,245,.45); }
 .project-resource-status.running { color: var(--blue); animation: tw-blink 1s ease-in-out infinite; }
 .project-resource-status.idle, .project-resource-status.done { color: var(--green); }
