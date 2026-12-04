@@ -5511,7 +5511,7 @@ export default function App() {
             className="win-tab project-home-tab"
             aria-label={t('project.page.back')} title={t('project.page.back')}
             onClick={returnToProject}>
-            <span><ChevronRightIcon /></span>
+            <ChevronRightIcon />
           </button>}
           trackWindowId={projectRoleMenu&&projectRoleMenu.project.id===selectedProjectId?projectRoleMenu.role.id:projectTerminalMenu&&projectTerminalMenu.project.id===selectedProjectId?projectTerminalMenu.snapshot.terminal.id:null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role=>[role.id,role.agentId]))}
