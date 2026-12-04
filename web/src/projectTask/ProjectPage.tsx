@@ -3,6 +3,7 @@ import {t} from '../i18n';
 import {AgentMark, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
 import {formatRelativeTime} from '../format.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
+import type {InboxView, ProjectInboxStatus} from '../inbox.js';
 import {getProjectResourceStatus} from './api.js';
 import type {ProjectResourceStatus, ProjectResourceStatuses} from './contracts.js';
 import type {ProjectItem} from './projectItems.js';
@@ -24,6 +25,7 @@ interface ResourceListState {
 interface ProjectPageProps {
   projectId: string;
   statusRefresh?: number;
+  inboxStatus?: ProjectInboxStatus | undefined;
   settingsContent?: (onLoaded:()=>void)=>ReactNode;
   tab: ProjectTab;
   scrollPositions: ProjectScrollPositions;
@@ -45,10 +47,13 @@ const STATUS_LABELS = {
   running: 'project.resource.running',
   stopped: 'project.resource.stopped',
   done: 'inbox.done',
+  needs: 'inbox.view.needs',
+  error: 'inbox.view.error',
 } as const;
 
-function statusLabel(status?: ProjectResourceStatus['status']) {
-  return status && STATUS_LABELS[status] && <span className={`project-resource-status ${status}`}>{t(STATUS_LABELS[status])}</span>;
+function statusLabel(status: ProjectResourceStatus['status'], inboxView: InboxView | undefined) {
+  const shown = inboxView === 'needs' || inboxView === 'error' ? inboxView : status;
+  return shown && STATUS_LABELS[shown] && <span className={`project-resource-status ${shown}`}>{t(STATUS_LABELS[shown])}</span>;
 }
 
 function resourceDescription(description: string, activityAt?: number) {
@@ -93,9 +98,10 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
   </section>;
 }
 
-function AgentCard({item, presentation, onOpen, onManage}: {
+function AgentCard({item, presentation, inboxView, onOpen, onManage}: {
   item: Extract<ProjectItem, {kind: 'agent'}>;
   presentation: ProjectResourceStatus | undefined;
+  inboxView: InboxView | undefined;
   onOpen: () => void;
   onManage: () => void;
 }) {
@@ -106,7 +112,7 @@ function AgentCard({item, presentation, onOpen, onManage}: {
       <span className="project-resource-copy">
         <span className="project-resource-headline">
           <span className="project-resource-name" title={item.name}>{item.name}</span>
-          {statusLabel(presentation?.status)}
+          {statusLabel(presentation?.status, inboxView)}
         </span>
         {resourceDescription(responsibilities, presentation?.activityAt)}
       </span>
@@ -116,9 +122,10 @@ function AgentCard({item, presentation, onOpen, onManage}: {
   </article>;
 }
 
-function TerminalCard({item, presentation, onOpen, onManage}: {
+function TerminalCard({item, presentation, inboxView, onOpen, onManage}: {
   item: Extract<ProjectItem, {kind: 'terminal'}>;
   presentation: ProjectResourceStatus | undefined;
+  inboxView: InboxView | undefined;
   onOpen: () => void;
   onManage: () => void;
 }) {
@@ -129,7 +136,7 @@ function TerminalCard({item, presentation, onOpen, onManage}: {
       <span className="project-resource-copy">
         <span className="project-resource-headline">
           <span className="project-resource-name" title={item.name}>{item.name}</span>
-          {statusLabel(presentation?.status)}
+          {statusLabel(presentation?.status, inboxView)}
         </span>
         {resourceDescription(description, presentation?.activityAt)}
       </span>
@@ -139,7 +146,7 @@ function TerminalCard({item, presentation, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({projectId, statusRefresh, settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
+export default function ProjectPage({projectId, statusRefresh, inboxStatus, settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
   items, agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
   const [status, setStatus] = useState<ProjectResourceStatuses | null>(null);
@@ -223,7 +230,7 @@ export default function ProjectPage({projectId, statusRefresh, settingsContent, 
           <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
             state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
             {agents.map(resource => <AgentCard key={resource.id} item={resource}
-              presentation={status?.agents[resource.id]}
+              presentation={status?.agents[resource.id]} inboxView={inboxStatus?.agents[resource.id]}
               onOpen={() => {
                 onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
                 onSelectItem(resource);
@@ -232,7 +239,7 @@ export default function ProjectPage({projectId, statusRefresh, settingsContent, 
           <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')} count={terminals.length}
             state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
             {terminals.map(resource => <TerminalCard key={resource.id} item={resource}
-              presentation={status?.terminals[resource.id]}
+              presentation={status?.terminals[resource.id]} inboxView={inboxStatus?.terminals[resource.id]}
               onOpen={() => {
                 onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
                 onSelectItem(resource);

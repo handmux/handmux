@@ -4263,6 +4263,33 @@ describe('project ordinary terminal composition',()=>{
   await act(async()=>read.resolve({ok:true}));await flush();
   expect(panel.getByText('空闲')).toBeTruthy();
  });
+ it('shares Inbox alerts and the read lifecycle with Agent and terminal cards',async()=>{
+  const project={id:'project-resource-alerts',name:'Project',rootPath:'/work',version:1};
+  const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
+  const terminal={id:'terminal-card',projectId:project.id,name:'Debug',description:'Inspect',cwd:'/work',version:1};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  projectTerminalApi.listProjectTerminals.mockResolvedValue([{terminal,runtime:{status:'running',operationId:'terminal-op'}}]);
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({agents:{[role.id]:{status:'running'}},terminals:{[terminal.id]:{status:'idle'}}});
+  api.getStates.mockResolvedValue({
+   '%1':{kind:'permission',projectAgent:{projectId:project.id,projectName:project.name,roleId:role.id,roleName:role.name}},
+   '%2':{kind:'error',terminalUnread:true,terminalNotificationId:'project-error',
+    projectTerminal:{projectId:project.id,projectName:project.name,terminalId:terminal.id,terminalName:terminal.name}},
+  });
+  api.markAgentTerminalNotificationsRead.mockResolvedValue({ok:true});
+  await renderApp();
+  const panel=within(projectResourcePanel());
+  expect(panel.getByRole('button',{name:/Builder.*需要你/})).toBeTruthy();
+  expect(panel.getByRole('button',{name:/Debug.*出错/})).toBeTruthy();
+
+  act(()=>roleEntry.inbox!.onMarkAllRead());await flush();
+  expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledWith(['project-error']);
+  expect(panel.getByRole('button',{name:/Debug.*空闲/})).toBeTruthy();
+  expect(panel.getByRole('button',{name:/Builder.*需要你/})).toBeTruthy();
+ });
  it.each(['new','resume'] as const)('launches the menu Agent in %s mode and shows its startup guide',async mode=>{
   const project={id:'project-resource-launch',name:'Project',rootPath:'/work',version:1};
   const other={id:'sibling-card',projectId:project.id,name:'Reviewer',agentId:'pi',responsibilities:'Review',version:1};

@@ -5528,6 +5528,7 @@ export default function App() {
 
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject && <ProjectPage key={selectedProjectItem.projectId} projectId={selectedProject.id} statusRefresh={projectResourceRefresh} items={projectTabItems}
+          inboxStatus={projectInbox[selectedProject.id]}
           settingsContent={onContentReady=><ProjectSettings project={selectedProject} onContentReady={onContentReady}
             onOpenDoc={path=>onOpenDoc(path, undefined, PROJECT_GUIDELINE_FILES.map(name=>joinPath(selectedProject.rootPath,name)))}
             active={(projectPageTabs[selectedProject.id] ?? DEFAULT_PROJECT_PAGE_UI.tab)==='settings'}
