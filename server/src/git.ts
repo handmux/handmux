@@ -44,6 +44,7 @@ export interface GitBranch {
   name: string;
   current: boolean;
   upstream: string | null;
+  upstreamGone?: boolean;
   ahead: number;
   behind: number;
 }
@@ -100,8 +101,10 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   function git(cwd: string, args: readonly string[]): Promise<string> {
     const sub = args[0];
     if (!sub || !READONLY.has(sub)) return Promise.reject(new Error(`blocked subcommand: ${sub}`));
+    // The branch parser matches Git's ahead, behind, and gone markers.
+    const env = sub === 'for-each-ref' ? { ...process.env, LC_ALL: 'C' } : process.env;
     return new Promise((resolve, reject) => {
-      execFile('git', ['-C', cwd, '-c', 'core.quotepath=false', ...args], { maxBuffer: MAX_BUFFER, encoding: 'utf8' }, (err, stdout) => {
+      execFile('git', ['-C', cwd, '-c', 'core.quotepath=false', ...args], { maxBuffer: MAX_BUFFER, encoding: 'utf8', env }, (err, stdout) => {
         if (err) reject(err); else resolve(stdout);
       });
     });
@@ -218,7 +221,8 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
       const [name = '', head = '', upstream = '', track = ''] = line.split(SEP);
       const ahead = Number((track.match(/ahead (\d+)/) || [])[1] || 0);
       const behind = Number((track.match(/behind (\d+)/) || [])[1] || 0);
-      return { name, current: head === '*', upstream: upstream || null, ahead, behind };
+      return { name, current: head === '*', upstream: upstream || null, ahead, behind,
+        ...(track === '[gone]' ? { upstreamGone: true } : {}) };
     });
     return { branches };
   }

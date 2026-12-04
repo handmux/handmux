@@ -5245,11 +5245,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
   background: transparent; color: inherit; font: inherit; text-align: start; touch-action: manipulation; }
 .project-overview-git:active { background: var(--project-fill); }
 .project-overview-git svg { flex: none; width: 16px; height: 16px; color: var(--project-muted); }
-.project-overview-commit { flex: 1; display: grid; gap: 2px; min-width: 0; }
-.project-overview-caption { display: flex; justify-content: space-between; gap: 8px;
-  color: var(--project-muted); font-size: 12px; line-height: 16px; }
-.project-overview-date, .project-overview-subject { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.project-overview-subject { font-size: 14px; line-height: 18px; }
+.project-overview-git-copy { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.project-overview-git-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.project-overview-branch, .project-overview-upstream, .project-overview-difference { min-width: 0; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; }
+.project-overview-branch { font-size: 14px; font-weight: 600; line-height: 18px; }
+.project-overview-upstream, .project-overview-difference { color: var(--project-muted); font-size: 12px; line-height: 16px; }
+.project-overview-difference { flex: none; max-width: 70%; font-variant-numeric: tabular-nums; }
 .project-resource-section + .project-resource-section { margin-top: 20px; }
 .project-resource-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .project-resource-section-head h2 { min-width: 0; margin: 0; font-size: 16px; font-weight: 600; }

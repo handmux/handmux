@@ -23,6 +23,7 @@ export interface GitBranch {
   name: string;
   current: boolean;
   upstream: string | null;
+  upstreamGone: boolean;
   ahead: number;
   behind: number;
 }
@@ -106,6 +107,7 @@ const parseBranch = (value: unknown): GitBranch => {
     || typeof branch.name !== 'string'
     || typeof branch.current !== 'boolean'
     || !(branch.upstream === undefined || branch.upstream === null || typeof branch.upstream === 'string')
+    || !(branch.upstreamGone === undefined || typeof branch.upstreamGone === 'boolean')
     || !(branch.ahead === undefined || (typeof branch.ahead === 'number' && Number.isFinite(branch.ahead)))
     || !(branch.behind === undefined || (typeof branch.behind === 'number' && Number.isFinite(branch.behind)))) {
     return invalid('git/branches');
@@ -114,6 +116,7 @@ const parseBranch = (value: unknown): GitBranch => {
     name: branch.name,
     current: branch.current,
     upstream: branch.upstream ?? null,
+    upstreamGone: branch.upstreamGone ?? false,
     ahead: branch.ahead ?? 0,
     behind: branch.behind ?? 0,
   };

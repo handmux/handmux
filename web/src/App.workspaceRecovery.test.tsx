@@ -1153,23 +1153,35 @@ describe('App project guideline file viewer',()=>{
     expect(screen.getByRole('region',{name:'项目'})).toBe(home);
     expect(home.scrollTop).toBe(125);
   });
-  it('summarizes project resources and opens the existing Git panel from the latest commit', async () => {
+  it('shows the checked-out branch and its upstream divergence in the project summary', async () => {
     const repositoryRoot = project.rootPath;
-    api.gitLog.mockResolvedValue({commits:[{
-      hash:'abcd1234', short:'abcd123', subject:'Polish the project homepage', author:'Dev', relDate:'2 hours ago',
-    }]});
+    api.gitBranches.mockResolvedValue({branches:[
+      {name:'feature', current:false, upstream:'origin/feature', ahead:0, behind:0},
+      {name:'main', current:true, upstream:'origin/main', ahead:3, behind:2},
+    ]});
     api.gitWorktree.mockResolvedValue({path:repositoryRoot});
     await openProjectHome({...project,repositoryRoot});
 
     const overview = within(screen.getByRole('region',{name:'项目概况'}));
     expect(overview.getAllByRole('definition').map(total => total.textContent)).toEqual(['0','0']);
-    expect(api.gitLog).toHaveBeenCalledTimes(1);
-    expect(api.gitLog).toHaveBeenCalledWith(repositoryRoot,{limit:1});
-    expect(overview.getByText('2 hours ago')).toBeTruthy();
-    fireEvent.click(overview.getByRole('button',{name:/最近提交.*Polish the project homepage/}));
+    expect(api.gitBranches).toHaveBeenCalledTimes(1);
+    expect(api.gitBranches).toHaveBeenCalledWith(repositoryRoot);
+    expect(api.gitLog).not.toHaveBeenCalled();
+    expect(overview.getByText('领先 3 · 落后 2')).toBeTruthy();
+    fireEvent.click(overview.getByRole('button',{name:/^main.*origin\/main/}));
     await flush();
     expect(requiredElement(document,'.git-sheet.open')).toBeTruthy();
     expect(api.gitWorktree).toHaveBeenCalledWith(repositoryRoot);
+  });
+  it.each([
+    {upstream:'origin/main', upstreamGone:true, expected:'上游 origin/main 不可用'},
+    {upstream:null, upstreamGone:false, expected:'未设置上游分支'},
+    {upstream:'origin/main', upstreamGone:false, expected:'与 origin/main 一致'},
+  ])('shows $expected for a branch with no divergence counts', async ({upstream, upstreamGone, expected}) => {
+    api.gitBranches.mockResolvedValue({branches:[{name:'main',current:true,upstream,upstreamGone,ahead:0,behind:0}]});
+    await openProjectHome({...project,repositoryRoot:project.rootPath});
+    const overview = within(screen.getByRole('region',{name:'项目概况'}));
+    expect(overview.getByText(expected)).toBeTruthy();
   });
   it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
     await openProjectHome();
@@ -1179,7 +1191,7 @@ describe('App project guideline file viewer',()=>{
     expect(bar.getAllByRole('button').slice(2).map(button => button.title)).toEqual(tools);
     expect(api.fetchDir).not.toHaveBeenCalled();
     expect(api.gitWorktree).not.toHaveBeenCalled();
-    expect(api.gitLog).not.toHaveBeenCalled();
+    expect(api.gitBranches).not.toHaveBeenCalled();
     fireEvent.click(bar.getByRole('button', {name:'收件箱'}));
     expect(screen.getByRole('dialog', {name:'收件箱'})).toBeTruthy();
     fireEvent.click(bar.getByRole('button', {name:'收件箱'}));

@@ -1,9 +1,9 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {t} from '../i18n';
 import {AgentMark, ChevronRightIcon, GearIcon, GitIcon, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
-import {gitLog} from '../api.js';
+import {gitBranches} from '../api.js';
 import {formatRelativeTime} from '../format.js';
-import {parseGitLog, type GitCommitSummary} from '../gitContracts.js';
+import {parseGitBranches, type GitBranch} from '../gitContracts.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
 import type {InboxView, ProjectInboxStatus} from '../inbox.js';
 import {getProjectResourceStatus} from './api.js';
@@ -96,30 +96,37 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
   </section>;
 }
 
-function LatestCommit({repositoryRoot, onOpenGit}: {repositoryRoot: string; onOpenGit: () => void}) {
-  const [result, setResult] = useState<GitCommitSummary | 'loading' | 'unavailable' | null>('loading');
+function ProjectGitSummary({repositoryRoot, onOpenGit}: {repositoryRoot: string; onOpenGit: () => void}) {
+  const [result, setResult] = useState<GitBranch | 'loading' | 'unavailable' | null>('loading');
   useEffect(() => {
     let active = true;
-    void gitLog(repositoryRoot, {limit: 1}).then(response => {
-      if (active) setResult(parseGitLog(response)[0] ?? null);
+    void gitBranches(repositoryRoot).then(response => {
+      if (active) setResult(parseGitBranches(response).find(branch => branch.current) ?? null);
     }).catch(() => {
       if (active) setResult('unavailable');
     });
     return () => { active = false; };
   }, [repositoryRoot]);
 
-  const commit = typeof result === 'object' ? result : null;
-  const subject = commit ? commit.subject || commit.short
-    : t(result === 'loading' ? 'common.loading' : result === 'unavailable' ? 'git.errReadRepo' : 'git.noCommits');
+  const branch = typeof result === 'object' ? result : null;
+  const upstream = branch?.upstream;
+  const difference = branch && upstream && !branch.upstreamGone ? [
+    branch.ahead > 0 && t('project.page.gitAhead', {count: branch.ahead}),
+    branch.behind > 0 && t('project.page.gitBehind', {count: branch.behind}),
+  ].filter(Boolean).join(' · ') : '';
+  const comparison = upstream
+    ? t(branch?.upstreamGone ? 'project.page.gitUpstreamGone' : difference ? 'project.page.gitCompare' : 'project.page.gitInSync', {branch: upstream})
+    : t(branch ? 'project.page.gitNoUpstream' : result === 'loading' ? 'common.loading'
+      : result === 'unavailable' ? 'git.errReadRepo' : 'project.page.gitNoCheckout');
 
   return <button type="button" className="project-overview-git" onClick={onOpenGit}>
     <GitIcon />
-    <span className="project-overview-commit">
-      <span className="project-overview-caption">
-        {t('project.page.latestCommit')}
-        {commit?.relDate && <span className="project-overview-date">{commit.relDate}</span>}
+    <span className="project-overview-git-copy">
+      <span className="project-overview-git-head">
+        <span className="project-overview-branch" title={branch?.name}>{branch?.name ?? 'Git'}</span>
+        {difference && <span className="project-overview-difference">{difference}</span>}
       </span>
-      <span className="project-overview-subject" title={commit ? subject : undefined}>{subject}</span>
+      <span className="project-overview-upstream" title={upstream ? comparison : undefined}>{comparison}</span>
     </span>
     <ChevronRightIcon />
   </button>;
@@ -257,7 +264,7 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
             <div><dt>{t('project.page.agents')}</dt><dd>{agentsState?.loaded ? agents.length : '—'}</dd></div>
             <div><dt>{t('project.page.terminals')}</dt><dd>{terminalsState?.loaded ? terminals.length : '—'}</dd></div>
           </dl>
-          {repositoryRoot && <LatestCommit key={repositoryRoot} repositoryRoot={repositoryRoot} onOpenGit={onOpenGit} />}
+          {repositoryRoot && <ProjectGitSummary key={repositoryRoot} repositoryRoot={repositoryRoot} onOpenGit={onOpenGit} />}
         </section>
         {resourceRecovery && <div className="agent-conversation-state" role="status">
           <p>{resourceRecovery.message}</p>

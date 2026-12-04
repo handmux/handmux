@@ -143,6 +143,29 @@ describe('branches', () => {
     const main = out.branches.find((b) => b.name === 'main');
     expect(main.current).toBe(true);
   });
+  it('reports divergence and distinguishes a deleted upstream from a synchronized branch', async () => {
+    const tracking = join(home, 'tracking');
+    await gitC(home, 'clone', '-q', clean, tracking);
+    await gitC(tracking, 'config', 'user.email', 't@t');
+    await gitC(tracking, 'config', 'user.name', 'T');
+    await gitC(tracking, 'commit', '--allow-empty', '-qm', 'local change');
+    await gitC(tracking, 'switch', '--detach', 'origin/main');
+    await gitC(tracking, 'commit', '--allow-empty', '-qm', 'remote change');
+    await gitC(tracking, 'commit', '--allow-empty', '-qm', 'second remote change');
+    await gitC(tracking, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await gitC(tracking, 'switch', 'main');
+
+    const divergence = await git.branches(tracking);
+    expect(divergence.branches.find(branch => branch.current)).toMatchObject({
+      name: 'main', upstream: 'origin/main', ahead: 1, behind: 2,
+    });
+
+    await gitC(tracking, 'update-ref', '-d', 'refs/remotes/origin/main');
+    const gone = await git.branches(tracking);
+    expect(gone.branches.find(branch => branch.current)).toMatchObject({
+      upstream: 'origin/main', upstreamGone: true,
+    });
+  });
 });
 
 describe('diff', () => {
