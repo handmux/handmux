@@ -324,12 +324,12 @@ describe('WindowBar', () => {
     expect(container.querySelector('.lens-toggle')).toBeTruthy();
   });
 
-  it('sizes the lens switch and the tabs from one shared height so the row cannot reflow', () => {
-    // The switch is taller than a tab on its own (its 1px border plus a 13px glyph against the tab's line
-    // box), which made the row 4px taller and slid every tab down 2px the moment it appeared.
+  it('gives both edge controls the same footprint without increasing the tab row height', () => {
     expect(styles).toMatch(/\.windowbar\s*\{[^}]*--win-row-h:\s*23px/);
+    expect(styles).toMatch(/\.windowbar-leading,\s*\.windowbar > \.lens-toggle\s*\{[^}]*align-self:\s*stretch[^}]*margin-inline:\s*calc\(-1 \* var\(--win-row-spacing\)\)/);
     expect(styles).toMatch(/\.win-tab\s*\{[^}]*min-height:\s*var\(--win-row-h\)/);
-    expect(styles).toMatch(/\.lens-toggle\s*\{[^}]*height:\s*var\(--win-row-h\)/);
+    expect(styles).toMatch(/\.win-tab\.project-home-tab\s*\{[^}]*\bwidth:\s*var\(--win-edge-width\)/);
+    expect(styles).toMatch(/\.lens-toggle\s*\{[^}]*\bwidth:\s*var\(--win-edge-width\)[^}]*min-height:\s*var\(--win-row-h\)/);
   });
 
   it('offers the enabled chat lens on a Codex pane', () => {
