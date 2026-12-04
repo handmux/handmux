@@ -14,13 +14,14 @@ function validActivityTime(value?: number): number {
 
 export function resourceActivityAt(windowActivityAt?: number, inbox?: InboxCurrentActivity): number | undefined {
   const inboxAt = validActivityTime(inbox?.sourceOccurredAt) || validActivityTime(inbox?.acceptedAt);
+  if (inbox?.state === 'done' || inbox?.state === 'error') return inboxAt || undefined;
   return Math.max(validActivityTime(windowActivityAt), inboxAt) || undefined;
 }
 
-export function liveResourceStatus(fallback: 'idle' | 'running', windowActivityAt?: number, inbox?: InboxCurrentActivity): ProjectResourceStatus {
+export function liveResourceStatus(fallback: 'idle' | 'running' | undefined, windowActivityAt?: number, inbox?: InboxCurrentActivity): ProjectResourceStatus {
   let status: ProjectResourceStatus['status'] = fallback;
   if (inbox?.state === 'done') status = inbox.terminalUnread ? 'done' : 'idle';
   if (inbox?.state === 'working' || inbox?.state === 'waiting') status = 'running';
   const activityAt = resourceActivityAt(windowActivityAt, inbox);
-  return { status, ...(activityAt ? { activityAt } : {}) };
+  return { ...(status ? { status } : {}), ...(activityAt ? { activityAt } : {}) };
 }

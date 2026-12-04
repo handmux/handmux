@@ -82,6 +82,35 @@ export function etimeToMs(etime: unknown): number {
   return (days * 86400 + sec) * 1000;
 }
 
+export const TTY_PROCESS_FORMAT = 'pid=,ppid=,stat=,etime=,tty=,command=';
+
+export interface TtyProcessRow {
+  pid: number;
+  ppid: number;
+  stat: string;
+  elapsedMs: number;
+  tty: string;
+  command: string;
+}
+
+export function parseTtyProcessRows(value: unknown): TtyProcessRow[] {
+  const rows: TtyProcessRow[] = [];
+  for (const line of String(value).split('\n')) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$/);
+    if (!match) continue;
+    const [, rawPid, rawPpid, stat, elapsed, rawTty, command = ''] = match;
+    const pid = Number(rawPid);
+    const ppid = Number(rawPpid);
+    const tty = normTty(rawTty);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(ppid) || ppid < 0
+      || !stat || !elapsed || !tty) continue;
+    rows.push({ pid, ppid, stat, elapsedMs: etimeToMs(elapsed), tty, command });
+  }
+  return rows;
+}
+
+export const isForegroundProcess = ({ stat }: TtyProcessRow): boolean => stat.includes('+') && !/^[TZ]/.test(stat);
+
 // Parse `ps -Ao pid=,ppid=,stat=,etime=,tty=,args=` → LIVE agent processes only, each tagged with the id of
 // the FIRST driver whose `procMatch` regex matches its argv. `agents` is the driver list; a proc matching
 // none is dropped. args (last column) may contain spaces; etime has none. STOPPED (STAT 'T', a Ctrl-Z-

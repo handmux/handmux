@@ -23,10 +23,14 @@ export interface ProjectTerminalSnapshot {
         error?: 'identity-mismatch' | 'terminal-unknown';
     };
 }
+export type ProjectTerminalObservation = CarrierObservation & {
+    foregroundStatus?: 'idle' | 'running';
+};
+
 export interface ProjectTerminalCarrier {
     adoption?: PaneAdoption<ProjectTerminalIntent>;
     read(intent: ProjectTerminalIntent): Promise<CarrierObservation>;
-    readMany(intents: ProjectTerminalIntent[], includeActivity?: boolean): Promise<CarrierObservation[]>;
+    readMany(intents: ProjectTerminalIntent[], includeResourceStatus?: boolean): Promise<ProjectTerminalObservation[]>;
     create(intent: ProjectTerminalIntent, beforeCreate: () => Promise<void>): Promise<CarrierObservation>;
     destroy(intent: ProjectTerminalIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
     rename(intent: ProjectTerminalIntent, name: string, beforeWrite: () => Promise<void>): Promise<void>;
@@ -194,7 +198,7 @@ export function createProjectTerminalRuntime(options: {
                 const run = options.currentRun?.(observed.target.paneId);
                 const record = run && !run.signal.aborted && observed.paneTty && run.process?.tty === observed.paneTty
                     && run.ref.paneId === observed.target.paneId ? readInbox?.(run.ref) : undefined;
-                return [id, liveResourceStatus('running', observed.activityAt, record)];
+                return [id, liveResourceStatus(observed.foregroundStatus, observed.activityAt, record)];
             }));
         },
         async create(projectId: string, input: Record<string, unknown>): Promise<ProjectTerminalSnapshot> {

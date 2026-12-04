@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
 import { createProjectAgentLaunchService } from '../src/projectTask/agentLaunch.js';
+import { InboxService } from '../src/agent-runtime/inbox.js';
+import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { tmpHome } from './tmphome.js';
 import { withRequestAuthority } from '../src/requestAuthority.js';
 import express from 'express';
@@ -94,6 +96,45 @@ it('shows an active Agent as idle after its exact Inbox is ready and has no acti
   f.setObserved({kind:'owned',target:started.target,paneTty:lease.process.tty});
   expect((await service.resourceStatuses(f.project.id,()=>({ready:false})))[f.role.id]).toEqual({status:'running'});
   expect((await service.resourceStatuses(f.project.id,()=>({ready:true})))[f.role.id]).toEqual({status:'idle'});
+ }finally{await f.runtime.close()}
+});
+it('keeps the exact Agent outcome time through later terminal output and Inbox reads',async()=>{
+ const f=await fixture();try{
+  const runs=new AgentRunRuntime();
+  const process={pid:80,startedAt:200,tty:'/dev/tty123'};
+  const lease=await runs.controller('codex',async()=>true).attach({
+   paneId:'%1',attachmentId:'first',sessionId:'native',process,
+  });
+  let now=1712345680000;
+  const inbox=new InboxService({runs,adapterIds:['codex'],now:()=>now});
+  const projector=inbox.projectorFor('codex');
+  await projector.restore({availability:'ready',snapshot:[]});
+  const service=createProjectAgentLaunchService({...f.deps,currentRun:paneId=>runs.currentForPane(paneId)});
+  const started=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  const owned={kind:'owned',target:started.target,paneTty:process.tty};
+  f.setObserved({...owned,activityAt:1712345690000});
+  const status=async()=>(await service.resourceStatuses(f.project.id,ref=>inbox.currentActivity(ref)))[f.role.id];
+
+  const sourceOccurredAt=1712345678000;
+  await projector.forRun(lease).submit({
+   kind:'set',state:'done',source:{sourceId:'codex.test',cursor:'1'},eventId:'done-first',sourceOccurredAt,
+  });
+  const notification=inbox.read().terminalNotifications[0]!;
+  expect(await status()).toEqual({status:'done',activityAt:sourceOccurredAt});
+  now=1712345700000;
+  await inbox.markTerminalRead([notification.id]);
+  f.setObserved({...owned,activityAt:1712345710000});
+  expect(await status()).toEqual({status:'idle',activityAt:sourceOccurredAt});
+
+  await projector.forRun(lease).submit({
+   kind:'set',state:'error',source:{sourceId:'codex.test',cursor:'2'},eventId:'error-next',
+  });
+  expect(await status()).toEqual({status:'idle',activityAt:1712345700000});
+
+  await projector.restore({availability:'ready',snapshot:[{
+   run:lease.ref,source:{sourceId:'codex.test',cursor:'3'},state:'done',eventId:'provider-only-done',
+  }]});
+  expect(await status()).toEqual({status:'idle'});
  }finally{await f.runtime.close()}
 });
 it('rejects a direct first launch if another client already created an operation',async()=>{
@@ -289,14 +330,14 @@ describe('stop a project Agent while keeping its conversation',()=>{
    expect(f.deps.carrier.destroy).toHaveBeenCalledTimes(1);
   }finally{await f.runtime.close()}
  });
- it('retains the latest verified run activity after an explicit stop',async()=>{
+ it('retains the verified outcome time after an explicit stop following terminal activity',async()=>{
   const f=await running();try{
    const activityAt=1712345678000;
    f.setObserved({kind:'owned',target:f.state.target,activityAt});
    f.deps.carrier.destroy.mockImplementation(async(_intent:any,before:()=>Promise<void>)=>{
     await before();f.setObserved({kind:'missing'});return {kind:'missing' as const};
    });
-   const sourceOccurredAt=activityAt+2_000;
+   const sourceOccurredAt=activityAt-2_000;
    const readInbox=vi.fn(()=>({ready:true,state:'done' as const,sourceOccurredAt}));
    await f.service.stop(f.project.id,f.role.id,f.choice,readInbox);
    expect(readInbox).toHaveBeenCalledWith(expect.objectContaining({runId:f.choice.expectedRunId}));

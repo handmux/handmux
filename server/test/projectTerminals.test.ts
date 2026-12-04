@@ -6,6 +6,7 @@ import {expect,it,vi} from 'vitest';
 import {createProjectTaskRuntime} from '../src/projectTask/runtime.js';
 import {createApiRouter} from '../src/httpApi.js';
 import {createProjectTerminalTmux} from '../src/projectTask/terminalTmux.js';
+import {createProjectTerminalStore} from '../src/projectTask/terminals.js';
 import {AgentRunRuntime} from '../src/agent-runtime/run.js';
 import {InboxService} from '../src/agent-runtime/inbox.js';
 import {tmpHome} from './tmphome.js';
@@ -101,6 +102,76 @@ it('distinguishes exited, owned dead, unknown and replaced carrier without grant
  f.setObserved({kind:'missing'});expect((await f.restart().create(f.project.id,{requestId:'one'})).runtime.status).toBe('exited');expect(f.carrier.create).toHaveBeenCalledTimes(1);
  }finally{await f.runtime.close()}
 });
+it('reads foreground jobs once per project status request and reports a shell prompt as idle', async () => {
+ const f = await fixture();
+ try {
+  const activityAt = 1712345676000;
+  const terminals = [
+   { id: 'prompt', pid: 20, tty: 'ttys001', dead: false },
+   { id: 'silent-job', pid: 21, tty: 'ttys002', dead: false },
+   { id: 'shell-script', pid: 22, tty: 'ttys003', dead: false },
+   { id: 'different-runner', pid: 23, tty: 'ttys004', dead: false },
+   { id: 'stopped', pid: 24, tty: 'ttys005', dead: true },
+   { id: 'exec-script', pid: 25, tty: 'ttys006', dead: false },
+   { id: 'missing-tty', pid: 26, tty: '', dead: false },
+  ];
+  const store = createProjectTerminalStore(f.runtime.requireDatabase(), () => {});
+  const now = new Date(activityAt).toISOString();
+  const rows = terminals.map(({ id, pid, tty, dead }) => {
+   const sessionName = `hm-t-${id}`;
+   const target = { epoch: '12:100', sessionId: `$${pid}`, sessionName, windowId: `@${pid}`, paneId: `%${pid}`, runnerPid: pid };
+   store.put({ terminal: { id, projectId: f.project.id, name: id, description: '', cwd: f.project.rootPath, version: 1, createdAt: now, updatedAt: now },
+    requestId: id, ownerToken: `owner-${id}`, operationId: id, sessionName, cwd: f.project.rootPath, cmd: '', phase: 'observed', cmdPhase: 'complete', target });
+   return [`12|100|${target.sessionId}|${sessionName}|${target.windowId}|${target.paneId}|${dead ? 1 : 0}|${pid}|1|1|0|owner-${id}|${id}|${id}`, `|1712345676|${tty ? `/dev/${tty}` : ''}`] as const;
+  });
+  const runTmux = async (args: string[]) => {
+   if (args[0] !== 'list-panes') throw new Error('Expected a read-only tmux request');
+   return rows.map(([base, activity]) => base + (args.at(-1)?.includes('pane_tty') ? activity : '')).join('\n');
+  };
+  const prompts = [
+   '20 12 Ss+ 30:00 ttys001 -zsh',
+   '79 20 S 00:40 ttys001 sleep 60',
+   '22 12 Ss+ 30:00 ttys003 -zsh',
+   '81 22 S+ 00:02 ttys003 /bin/bash ./server.sh',
+   '23 12 Ss+ 30:00 ttys007 -zsh',
+   '84 12 Ss+ 30:00 ttys004 -zsh',
+   '25 12 Ss+ 00:05 ttys006 /bin/bash ./server.sh',
+  ];
+  let processes = [...prompts, '21 12 Ss 30:00 ttys002 -zsh', '80 21 S+ 00:03 ttys002 sleep 90'];
+  const runProcesses = vi.fn(async (_command: string, _args: string[]) => processes.join('\n'));
+  const { createProjectTerminalRuntime } = await import('../src/projectTask/terminalRuntime.js');
+  const service = createProjectTerminalRuntime({ ...f.deps, carrier: createProjectTerminalTmux(runTmux, undefined, runProcesses) });
+  const app = express();
+  app.use('/api', createApiRouter({ token: 'good', projectTask: f.runtime, projectTerminals: service }));
+  const get = (path: string) => request(app).get(`/api/projects/${f.project.id}/${path}`).set('Authorization', 'Bearer good');
+  await get('terminals').expect(200);
+  expect(runProcesses).not.toHaveBeenCalled();
+  const first = await get('resource-status').expect(200);
+  expect(first.body.terminals).toEqual({
+   prompt: { status: 'idle', activityAt },
+   'silent-job': { status: 'running', activityAt },
+   'shell-script': { status: 'running', activityAt },
+   'different-runner': { activityAt },
+   stopped: { status: 'stopped', activityAt },
+   'exec-script': { status: 'running', activityAt },
+   'missing-tty': { activityAt },
+  });
+  expect(runProcesses).toHaveBeenCalledTimes(1);
+  expect(runProcesses).toHaveBeenCalledWith('ps', expect.arrayContaining(['ttys001,ttys002,ttys003,ttys004,ttys006']));
+  processes = [...prompts, '21 12 Ss+ 30:00 ttys002 -zsh'];
+  const second = await get('resource-status').expect(200);
+  expect(second.body.terminals['silent-job']).toEqual({ status: 'idle', activityAt });
+  expect(runProcesses).toHaveBeenCalledTimes(2);
+  runProcesses.mockRejectedValueOnce(new Error('ps unavailable'));
+  const unavailable = await get('resource-status').expect(200);
+  expect(unavailable.body.terminals.prompt).toEqual({ activityAt });
+  runProcesses.mockResolvedValueOnce('');
+  const empty = await get('resource-status').expect(200);
+  expect(empty.body.terminals.prompt).toEqual({ activityAt });
+ } finally {
+  await f.runtime.close();
+ }
+});
 it('shows unread completion and returns to idle for the exact Agent in a live terminal',async()=>{
  const f=await fixture();try{
   const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
@@ -114,7 +185,7 @@ it('shows unread completion and returns to idle for the exact Agent in a live te
   const windowActivity=1712345676000;
   const sourceOccurredAt=1712345678000;
   const target=terminal.runtime.target!;
-  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123'});
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123',foregroundStatus:'running'});
   const status=()=>service.resourceStatuses(f.project.id,ref=>inbox.currentActivity(ref));
   const projector=inbox.projectorFor('pi').forRun(lease);
   expect(await projector.submit({kind:'set',state:'done',source:{sourceId:'pi.test',cursor:'1'},
@@ -124,14 +195,15 @@ it('shows unread completion and returns to idle for the exact Agent in a live te
   await inbox.markTerminalRead([first]);
   expect((await status())[terminal.terminal.id]).toEqual({status:'idle',activityAt:sourceOccurredAt});
   await projector.submit({kind:'set',state:'waiting',source:{sourceId:'pi.test',cursor:'2'},eventId:'waiting'});
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123',foregroundStatus:'idle'});
   expect((await status())[terminal.terminal.id]?.status).toBe('running');
   await projector.submit({kind:'set',state:'done',source:{sourceId:'pi.test',cursor:'3'},eventId:'done-next'});
   await inbox.markTerminalRead([first]);
   expect((await status())[terminal.terminal.id]?.status).toBe('done');
   // Another carrier can reuse the numeric pane ID.
-  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty456'});
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty456',foregroundStatus:'running'});
   expect((await status())[terminal.terminal.id]).toEqual({status:'running',activityAt:windowActivity});
-  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123'});
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123',foregroundStatus:'running'});
   await controller.replaceSession(lease,'native-two');
   expect((await status())[terminal.terminal.id]).toEqual({status:'running',activityAt:windowActivity});
   f.setObserved({kind:'missing'});

@@ -1,7 +1,7 @@
 import { promises as fsp } from 'node:fs';
 import { executablePath } from '../agents/processIdentity.js';
-import { defaultRun, etimeToMs, normTty } from '../agents/scanUtils.js';
-import type { RunCommand } from '../agents/scanUtils.js';
+import { defaultRun, isForegroundProcess, normTty, parseTtyProcessRows, TTY_PROCESS_FORMAT } from '../agents/scanUtils.js';
+import type { RunCommand, TtyProcessRow } from '../agents/scanUtils.js';
 import type {
   ForegroundProcessIdentity,
   LivePane,
@@ -92,15 +92,6 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
   }
 }
 
-interface ForegroundRow {
-  pid: number;
-  ppid: number;
-  stat: string;
-  elapsedMs: number;
-  tty: string;
-  command: string;
-}
-
 // Process identity is display/navigation evidence. It does not authorize a send or a destructive
 // operation; those paths re-check the live process generation. Keep the evidence briefly so a pane poll,
 // the runtime reconciler, and ambiguous-command verifiers do not all pay for the same ps/lsof work.
@@ -109,9 +100,9 @@ const PROCESS_EVIDENCE_INFLIGHT_MS = 250;
 const MAX_PROCESS_EVIDENCE_CACHE = 512;
 
 interface ForegroundRowsCache {
-  rows?: ForegroundRow[];
+  rows?: TtyProcessRow[];
   expiresAt: number;
-  promise?: Promise<ForegroundRow[]>;
+  promise?: Promise<TtyProcessRow[]>;
 }
 
 interface StartedAtInFlight {
@@ -121,32 +112,16 @@ interface StartedAtInFlight {
 
 const AMBIGUOUS_LAUNCHERS = new Set(['node', 'python', 'python3', 'java']);
 
-function foregroundRows(value: unknown): ForegroundRow[] {
-  const rows: ForegroundRow[] = [];
-  for (const line of String(value).split('\n')) {
-    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$/);
-    if (!match) continue;
-    const [, rawPid, rawPpid, stat, elapsed, tty, command = ''] = match;
-    const pid = Number(rawPid);
-    const ppid = Number(rawPpid);
-    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(ppid) || ppid < 0
-      || !stat || !elapsed || !tty
-      || !stat.includes('+') || stat.startsWith('T') || stat.startsWith('Z')) continue;
-    rows.push({ pid, ppid, stat, elapsedMs: etimeToMs(elapsed), tty: normTty(tty), command });
-  }
-  return rows;
-}
-
 function commandName(command: string): string {
   const token = command.trim().split(/\s+/, 1)[0]?.replace(/^-/, '') ?? '';
   return token.split('/').at(-1) ?? '';
 }
 
 function foregroundLeaf(
-  rows: readonly ForegroundRow[],
+  rows: readonly TtyProcessRow[],
   tty: string,
   paneCommand: string,
-): ForegroundRow | null {
+): TtyProcessRow | null {
   const all = rows.filter((row) => row.tty === tty);
   const exact = AMBIGUOUS_LAUNCHERS.has(paneCommand) ? []
     : all.filter((row) => commandName(row.command) === paneCommand);
@@ -160,9 +135,9 @@ function foregroundLeaf(
   if (!candidates.length) return null;
   const byPid = new Map(candidates.map((row) => [row.pid, row]));
   const parents = new Set(candidates.map((row) => row.ppid));
-  const depth = (row: ForegroundRow): number => {
+  const depth = (row: TtyProcessRow): number => {
     let value = 0;
-    let current: ForegroundRow | undefined = row;
+    let current: TtyProcessRow | undefined = row;
     const visited = new Set<number>();
     while (current && !visited.has(current.pid)) {
       visited.add(current.pid);
@@ -222,7 +197,6 @@ export function createLocalAgentProcessContext({
 }: {
   run?: RunCommand;
 } = {}): ProcessContext {
-  const PS_FORMAT = 'pid=,ppid=,stat=,etime=,tty=,command=';
   const rowsCache = new Map<string, ForegroundRowsCache>();
   const executableCache = new Map<string, { value: string; expiresAt: number }>();
   const startedAtInFlight = new Map<number, StartedAtInFlight>();
@@ -253,17 +227,17 @@ export function createLocalAgentProcessContext({
   const foregroundGroup = async (
     pane: Pick<LivePane,'tty'>,
     fresh = false,
-  ): Promise<{ tty: string; rows: ForegroundRow[] }> => {
+  ): Promise<{ tty: string; rows: TtyProcessRow[] }> => {
     const tty = normTty(pane.tty);
     if (!tty) return { tty: '', rows: [] };
     const cached = fresh ? undefined : rowsCache.get(tty);
     const now = Date.now();
     if (!fresh && cached?.rows && cached.expiresAt > now) return { tty, rows: cached.rows };
     if (!fresh && cached?.promise && cached.expiresAt > now) return { tty, rows: await cached.promise };
-    const promise = (async (): Promise<ForegroundRow[]> => {
-      let output = await run('ps', ['-t', tty, '-o', PS_FORMAT]);
-      if (!String(output).trim()) output = await run('ps', ['-Ao', PS_FORMAT]);
-      return foregroundRows(output).filter((row) => row.tty === tty);
+    const promise = (async (): Promise<TtyProcessRow[]> => {
+      let output = await run('ps', ['-t', tty, '-o', TTY_PROCESS_FORMAT]);
+      if (!String(output).trim()) output = await run('ps', ['-Ao', TTY_PROCESS_FORMAT]);
+      return parseTtyProcessRows(output).filter((row) => row.tty === tty && isForegroundProcess(row));
     })();
     if (fresh) return { tty, rows: await promise };
     const entry: ForegroundRowsCache = {

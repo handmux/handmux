@@ -5266,7 +5266,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-time { font-variant-numeric: tabular-nums; color: rgba(235,235,245,.45); }
 .project-resource-status.running { color: var(--blue); }
 .project-resource-status.done { color: var(--green); }
-.project-resource-status.stopped { color: #e0a020; }
 .project-resource-menu { position: absolute; top: 50%; transform: translateY(-50%); right: 2px; width: 44px; height: 44px; display: grid; place-items: center;
   padding: 0; border: 0; background: none; color: rgba(235,235,245,.62); touch-action: manipulation; }
 .project-resource-menu svg { width: 16px; height: 16px; }
