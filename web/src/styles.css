@@ -649,9 +649,9 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .windowbar { --win-row-h: 23px; --win-row-padding: 6px; --win-row-spacing: 8px; display: flex; gap: var(--win-row-spacing); align-items: center; padding: var(--win-row-padding) var(--win-row-spacing); background: #222; }
 /* Use the row gutter and gap as part of the back button's hit area. */
 .windowbar-leading { flex: none; display: flex; align-self: stretch; margin-block: calc(-1 * var(--win-row-padding)); margin-inline: calc(-1 * var(--win-row-spacing)); }
-.win-tab.project-home-tab { width: 44px; justify-content: center; padding: 0; padding-inline-start: 4px; border-radius: 4px; background: transparent; color: #cdd6e3; }
+.win-tab.project-home-tab { width: 40px; justify-content: center; padding: 0; padding-inline-start: 4px; border-radius: 4px; background: transparent; color: #cdd6e3; }
 .win-tab.project-home-tab:active { color: var(--blue); }
-.project-home-tab svg { flex: none; width: 22px; height: 22px; transform: rotate(180deg); }
+.project-home-tab svg { flex: none; width: 20px; height: 20px; transform: rotate(180deg); }
 .windowbar-scroll { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
 /* 终端⇄对话 lens toggle — a single one-tap button, right-aligned in the windowbar row, only rendered for
    agent panes. It takes the row's own height (and, with its 1px border, the same padding a tab uses) so
