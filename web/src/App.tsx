@@ -5540,6 +5540,7 @@ export default function App() {
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
         selectedProject?.id === selectedProjectItem.projectId && <Fragment key={selectedProject.id}>
           <ProjectPage projectId={selectedProject.id} description={selectedProject.description} statusRefresh={projectResourceRefresh} items={projectTabItems}
+            repositoryRoot={selectedProject.repositoryRoot} onOpenGit={() => directoryTool.open('git')}
             inboxStatus={projectInbox[selectedProject.id]}
             descriptionExpanded={projectPagePreferences[selectedProject.id]?.descriptionExpanded ?? false}
             onDescriptionExpandedChange={expanded => rememberProjectDescriptionExpansion(selectedProject.id, expanded)}

@@ -347,6 +347,8 @@ export default {
   'project.page.agentsReadFailed': 'プロジェクトのエージェントを読み込めませんでした。',
   'project.page.expandDescription': '展開',
   'project.page.collapseDescription': '折りたたむ',
+  'project.page.overview': 'プロジェクト概要',
+  'project.page.latestCommit': '最新のコミット',
   'project.page.terminalsReadFailed': 'プロジェクトのターミナルを読み込めませんでした。',
   'project.page.resourcesReadFailed': 'プロジェクトのエージェントとターミナルを読み込めませんでした。',
   'app.docNotFound': 'ファイルが存在しません',

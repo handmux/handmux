@@ -347,6 +347,8 @@ export default {
   'project.page.agentsReadFailed': '프로젝트 에이전트를 불러올 수 없습니다.',
   'project.page.expandDescription': '펼치기',
   'project.page.collapseDescription': '접기',
+  'project.page.overview': '프로젝트 개요',
+  'project.page.latestCommit': '최근 커밋',
   'project.page.terminalsReadFailed': '프로젝트 터미널을 불러올 수 없습니다.',
   'project.page.resourcesReadFailed': '프로젝트 에이전트와 터미널을 불러올 수 없습니다.',
   'app.docNotFound': '파일이 존재하지 않습니다',

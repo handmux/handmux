@@ -1,7 +1,9 @@
-import {useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
+import {useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {t} from '../i18n';
-import {AgentMark, GearIcon, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
+import {AgentMark, ChevronRightIcon, GearIcon, GitIcon, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
+import {gitLog} from '../api.js';
 import {formatRelativeTime} from '../format.js';
+import {parseGitLog, type GitCommitSummary} from '../gitContracts.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
 import type {InboxView, ProjectInboxStatus} from '../inbox.js';
 import {getProjectResourceStatus} from './api.js';
@@ -17,6 +19,8 @@ interface ResourceListState {
 interface ProjectPageProps {
   projectId: string;
   description: string;
+  repositoryRoot: string | null;
+  onOpenGit: () => void;
   descriptionExpanded?: boolean;
   onDescriptionExpandedChange?: (expanded: boolean) => void;
   statusRefresh?: number;
@@ -77,7 +81,7 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
   const initialLoading = !state?.loaded && !state?.error && count === 0;
   return <section className="project-resource-section" aria-labelledby={id}>
     <div className="project-resource-section-head">
-      <h2 id={id}>{title}{state?.loaded && <span className="project-resource-count">{count}</span>}</h2>
+      <h2 id={id}>{title}</h2>
       <button type="button" className="project-resource-add" aria-label={addLabel} title={addLabel} onClick={onAdd}>
         <PlusIcon />
       </button>
@@ -90,6 +94,35 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
       {state?.loaded && count === 0 && <p className="project-resource-empty">{emptyLabel}</p>}
     </div>
   </section>;
+}
+
+function LatestCommit({repositoryRoot, onOpenGit}: {repositoryRoot: string; onOpenGit: () => void}) {
+  const [result, setResult] = useState<GitCommitSummary | 'loading' | 'unavailable' | null>('loading');
+  useEffect(() => {
+    let active = true;
+    void gitLog(repositoryRoot, {limit: 1}).then(response => {
+      if (active) setResult(parseGitLog(response)[0] ?? null);
+    }).catch(() => {
+      if (active) setResult('unavailable');
+    });
+    return () => { active = false; };
+  }, [repositoryRoot]);
+
+  const commit = typeof result === 'object' ? result : null;
+  const subject = commit ? commit.subject || commit.short
+    : t(result === 'loading' ? 'common.loading' : result === 'unavailable' ? 'git.errReadRepo' : 'git.noCommits');
+
+  return <button type="button" className="project-overview-git" onClick={onOpenGit}>
+    <GitIcon />
+    <span className="project-overview-commit">
+      <span className="project-overview-caption">
+        {t('project.page.latestCommit')}
+        {commit?.relDate && <span className="project-overview-date">{commit.relDate}</span>}
+      </span>
+      <span className="project-overview-subject" title={commit ? subject : undefined}>{subject}</span>
+    </span>
+    <ChevronRightIcon />
+  </button>;
 }
 
 function AgentCard({item, presentation, inboxView, onOpen, onManage}: {
@@ -140,7 +173,7 @@ function TerminalCard({item, presentation, inboxView, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({projectId, description, descriptionExpanded = false, onDescriptionExpandedChange,
+export default function ProjectPage({projectId, description, repositoryRoot, onOpenGit, descriptionExpanded = false, onDescriptionExpandedChange,
   statusRefresh, inboxStatus, scrollTop, onScrollChange, settingsButtonRef, onOpenSettings, items,
   agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
@@ -219,6 +252,13 @@ export default function ProjectPage({projectId, description, descriptionExpanded
             onDescriptionExpandedChange?.(!expanded);
           }}>{t(expanded ? 'project.page.collapseDescription' : 'project.page.expandDescription')}</button>}
         </div>}
+        <section className="project-overview" aria-label={t('project.page.overview')}>
+          <dl className="project-overview-counts">
+            <div><dt>{t('project.page.agents')}</dt><dd>{agentsState?.loaded ? agents.length : '—'}</dd></div>
+            <div><dt>{t('project.page.terminals')}</dt><dd>{terminalsState?.loaded ? terminals.length : '—'}</dd></div>
+          </dl>
+          {repositoryRoot && <LatestCommit key={repositoryRoot} repositoryRoot={repositoryRoot} onOpenGit={onOpenGit} />}
+        </section>
         {resourceRecovery && <div className="agent-conversation-state" role="status">
           <p>{resourceRecovery.message}</p>
           <button type="button" className="fontbtn" onClick={resourceRecovery.retry}>{t('common.retry')}</button>
@@ -236,11 +276,9 @@ export default function ProjectPage({projectId, description, descriptionExpanded
             onOpen={() => openItem(resource)} onManage={() => onManageItem(resource)} />)}
         </ResourceSection>
       </section>
-      <div className="project-content-footer">
-        <button type="button" ref={settingsButtonRef} aria-haspopup="dialog" onClick={onOpenSettings}>
-          <GearIcon />{t('project.page.settings')}
-        </button>
-      </div>
+      <button type="button" className="project-content-footer" ref={settingsButtonRef} aria-haspopup="dialog" onClick={onOpenSettings}>
+        <GearIcon />{t('project.page.settings')}
+      </button>
     </div>
   );
 }

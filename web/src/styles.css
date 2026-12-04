@@ -5226,17 +5226,33 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-description p.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .project-description button { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--blue);
   font: inherit; font-size: 14px; touch-action: manipulation; }
-.project-content-footer { flex: none; display: flex; justify-content: center;
-  border-top: .5px solid var(--project-line); padding-bottom: env(safe-area-inset-bottom, 0px); }
-.project-content-footer button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px;
-  border: 0; border-radius: 8px; background: transparent; color: rgba(235,235,245,.85); font: inherit; font-size: 15px;
-  touch-action: manipulation; }
-.project-content-footer button:active { background: var(--project-fill); }
+.project-content-footer { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+  min-height: calc(52px + env(safe-area-inset-bottom, 0px)); padding: 0 16px env(safe-area-inset-bottom, 0px);
+  border: 0; border-top: .5px solid var(--project-line); background: transparent;
+  color: rgba(235,235,245,.85); font: inherit; font-size: 15px; touch-action: manipulation; }
+.project-content-footer:active { background: var(--project-fill); }
 .project-content-footer svg { width: 18px; height: 18px; }
+.project-overview { margin-bottom: 16px; border: .5px solid var(--project-line); border-radius: 12px;
+  background: var(--project-field); }
+.project-overview-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+.project-overview-counts > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 8px; min-height: 46px; padding: 10px 14px; }
+.project-overview-counts > div + div { border-inline-start: .5px solid var(--project-line); }
+.project-overview-counts dt { color: var(--project-muted); font-size: 13px; }
+.project-overview-counts dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.project-overview-git { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px 14px;
+  border: 0; border-top: .5px solid var(--project-line); border-radius: 0 0 12px 12px;
+  background: transparent; color: inherit; font: inherit; text-align: start; touch-action: manipulation; }
+.project-overview-git:active { background: var(--project-fill); }
+.project-overview-git svg { flex: none; width: 16px; height: 16px; color: var(--project-muted); }
+.project-overview-commit { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.project-overview-caption { display: flex; justify-content: space-between; gap: 8px;
+  color: var(--project-muted); font-size: 12px; line-height: 16px; }
+.project-overview-date, .project-overview-subject { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.project-overview-subject { font-size: 14px; line-height: 18px; }
 .project-resource-section + .project-resource-section { margin-top: 20px; }
 .project-resource-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
-.project-resource-section-head h2 { min-width: 0; display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 16px; font-weight: 600; }
-.project-resource-count { color: rgba(235,235,245,.45); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.project-resource-section-head h2 { min-width: 0; margin: 0; font-size: 16px; font-weight: 600; }
 .project-resource-add { position: relative; flex: none; width: 32px; height: 32px; min-width: 32px; min-height: 32px;
   display: inline-flex; align-items: center; justify-content: center; margin: 6px; padding: 0; border: 0; touch-action: manipulation; }
 .project-resource-add svg { width: 16px; height: 16px; }

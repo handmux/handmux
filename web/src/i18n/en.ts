@@ -1258,6 +1258,8 @@ export default {
   'project.page.open': 'Open project home',
   'project.page.expandDescription': 'Expand',
   'project.page.collapseDescription': 'Collapse',
+  'project.page.overview': 'Project overview',
+  'project.page.latestCommit': 'Latest commit',
   'project.page.board': 'Board',
   'project.page.resources': 'Agents & terminals',
   'project.page.agents': 'Agents',

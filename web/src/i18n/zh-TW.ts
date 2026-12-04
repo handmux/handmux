@@ -345,6 +345,8 @@ export default {
   'project.page.agentsReadFailed': '無法載入專案 Agent。',
   'project.page.expandDescription': '展開',
   'project.page.collapseDescription': '收起',
+  'project.page.overview': '專案概況',
+  'project.page.latestCommit': '最近提交',
   'project.page.terminalsReadFailed': '無法載入專案終端機。',
   'project.page.resourcesReadFailed': '無法載入專案 Agent 和終端機。',
   'app.docNotFound': '檔案不存在',

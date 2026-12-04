@@ -1104,8 +1104,8 @@ describe('App document-link transition', () => {
 
 describe('App project guideline file viewer',()=>{
   const project:Project={id:'guideline-project',name:'Guideline project',description:'Saved description',rootPath:'/project-root',repositoryRoot:null,defaultAgent:null,executionMode:'project-root',version:1,archivedAt:null,createdAt:'now',updatedAt:'now'};
-  async function openProjectHome(){
-    projectRoleApi.getProject.mockResolvedValue(project);
+  async function openProjectHome(openedProject = project){
+    projectRoleApi.getProject.mockResolvedValue(openedProject);
     localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
     localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null,terminalId:null}));
     localStorage.setItem('handmux.project-page-ui.v1',JSON.stringify({[project.id]:{tab:'settings',scrollPositions:{tasks:0,resources:125,settings:320}}}));
@@ -1153,6 +1153,24 @@ describe('App project guideline file viewer',()=>{
     expect(screen.getByRole('region',{name:'项目'})).toBe(home);
     expect(home.scrollTop).toBe(125);
   });
+  it('summarizes project resources and opens the existing Git panel from the latest commit', async () => {
+    const repositoryRoot = project.rootPath;
+    api.gitLog.mockResolvedValue({commits:[{
+      hash:'abcd1234', short:'abcd123', subject:'Polish the project homepage', author:'Dev', relDate:'2 hours ago',
+    }]});
+    api.gitWorktree.mockResolvedValue({path:repositoryRoot});
+    await openProjectHome({...project,repositoryRoot});
+
+    const overview = within(screen.getByRole('region',{name:'项目概况'}));
+    expect(overview.getAllByRole('definition').map(total => total.textContent)).toEqual(['0','0']);
+    expect(api.gitLog).toHaveBeenCalledTimes(1);
+    expect(api.gitLog).toHaveBeenCalledWith(repositoryRoot,{limit:1});
+    expect(overview.getByText('2 hours ago')).toBeTruthy();
+    fireEvent.click(overview.getByRole('button',{name:/最近提交.*Polish the project homepage/}));
+    await flush();
+    expect(requiredElement(document,'.git-sheet.open')).toBeTruthy();
+    expect(api.gitWorktree).toHaveBeenCalledWith(repositoryRoot);
+  });
   it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
     await openProjectHome();
     const bar = within(requiredElement(document, '.topbar'));
@@ -1161,6 +1179,7 @@ describe('App project guideline file viewer',()=>{
     expect(bar.getAllByRole('button').slice(2).map(button => button.title)).toEqual(tools);
     expect(api.fetchDir).not.toHaveBeenCalled();
     expect(api.gitWorktree).not.toHaveBeenCalled();
+    expect(api.gitLog).not.toHaveBeenCalled();
     fireEvent.click(bar.getByRole('button', {name:'收件箱'}));
     expect(screen.getByRole('dialog', {name:'收件箱'})).toBeTruthy();
     fireEvent.click(bar.getByRole('button', {name:'收件箱'}));
