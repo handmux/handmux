@@ -2730,6 +2730,7 @@ export default function App() {
     const retry=()=>{void openProjectAgentTarget(target);};
     navigationRetryRef.current=retry;
     if(getBoundProjects().includes(target.projectId))boundProjectRetryRef.current={projectId:target.projectId,retry};
+    setSessionLoading(true);
     try {
       const [project,role]=await Promise.all([getProject(target.projectId),getProjectAgent(target.projectId,target.roleId)]);
       if(!isCurrent() || projectAgent.isRemoved(target.projectId,target.roleId))return false;
@@ -2738,7 +2739,7 @@ export default function App() {
       if(target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);
       return true;
     }catch(error){if(isCurrent())reportNavigationError(error,t('project.restoreFailed'));return false;}
-    finally{if(isCurrent())resumeProjectOpening(epoch);}
+    finally{if(isCurrent()){setSessionLoading(false);resumeProjectOpening(epoch);}}
   },[beginNavigation,enterProjectAgent,markCanonicalTerminalRead,reportNavigationError,projectAgent.isRemoved,resumeProjectOpening]);
 
   const openProjectTerminalTarget=useCallback(async(target:{projectId:string;terminalId:string;terminalNotificationId?:string})=>{
@@ -2746,10 +2747,12 @@ export default function App() {
     const retry=()=>{void openProjectTerminalTarget(target);};
     navigationRetryRef.current=retry;
     if(getBoundProjects().includes(target.projectId))boundProjectRetryRef.current={projectId:target.projectId,retry};
+    setSessionLoading(true);
     try{const [project,snapshot]=await Promise.all([getProject(target.projectId),getProjectTerminal(target.projectId,target.terminalId)]);
       if(epoch!==sessionSelectionRef.current||request!==projectTargetRequestRef.current)return false;
       const opened=await enterProjectTerminal(project,snapshot);if(opened&&target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);return opened;
-    }catch(error){if(epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current){reportNavigationError(error,t('project.restoreFailed'));setSessionLoading(false);}return false;}
+    }catch(error){if(epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current)reportNavigationError(error,t('project.restoreFailed'));return false;}
+    finally{if(epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current)setSessionLoading(false);}
   },[beginNavigation,enterProjectTerminal,markCanonicalTerminalRead,reportNavigationError]);
 
   const restorePerspective=useCallback(async(view:RootView,force=false,legacySession?:string,onlyTarget?:string):Promise<void>=>{
@@ -5551,11 +5554,13 @@ export default function App() {
           onManageItem={item=>{if(item.kind==='agent')openProjectRoleMenu(selectedProject,item.role,projectTabRoles,projectTabTerminals);
             else openProjectTerminalMenu(selectedProject,item.snapshot,projectTabItems);}}
           onAddAgent={()=>openProjectAddMenu(selectedProject,'agent')} onAddTerminal={()=>openProjectAddMenu(selectedProject,'terminal')} />
+      ) : !selectedProjectItem && !displayWorkspace && (sessionLoading || booting) ? (
+        <LensBoot hint={t('boot.loading')} />
       ) : rootView==='project' && !selectedProjectItem ? (
-        <div className="chat-view">{!sessionLoading && !booting && <div className="agent-conversation-state project-agent-empty" role="status">
+        <div className="chat-view"><div className="agent-conversation-state project-agent-empty" role="status">
           <p>{navigationRecovery?.message ?? t('project.noBoundProjects')}</p>
           {navigationRecovery?.retry && <button type="button" className="fontbtn" onClick={navigationRecovery.retry}>{t('common.retry')}</button>}
-        </div>}</div>
+        </div></div>
       ) : projectTerminal.selection&&!displayWorkspace ? (
         <div className="chat-view"><div className="agent-conversation-state" role="status">
           <p>{openingRecovery?.message ?? terminalRuntimeMessage}</p>
@@ -5757,13 +5762,6 @@ export default function App() {
             ) : null} />
           </div>
         </>
-      ) : sessionLoading ? (
-        <div className="workspace-switch-loading" role="status" aria-live="polite">
-          <span className="workspace-switch-spinner" aria-hidden="true" />
-          <span>{t('common.loading')}</span>
-        </div>
-      ) : booting ? (
-        <div className="loading">{t('common.loading')}</div>
       ) : navigationRecovery ? (
         <div className="chat-view"><div className="agent-conversation-state" role="status">
           <p>{navigationRecovery.message}</p>

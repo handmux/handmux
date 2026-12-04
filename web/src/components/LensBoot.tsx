@@ -1,8 +1,8 @@
-// Shared waiting state for both lenses: a three-dot wave with a short text hint (正在加载).
+// Shared waiting state for app startup and both lenses: a three-dot wave with a short hint.
 // pointer-events:none: it never intercepts taps meant for the surface beneath.
 export default function LensBoot({ hint }: { hint?: string | null }) {
   return (
-    <div className="lens-boot" aria-live="polite">
+    <div className="lens-boot" role="status">
       <div className="lens-boot-dots" aria-hidden="true">
         <span className="lens-boot-dot" />
         <span className="lens-boot-dot" />

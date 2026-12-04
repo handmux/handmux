@@ -1495,9 +1495,7 @@ div.workspace-restore-errors { padding-left: 10px; }
 .workspace-restore-ignore:active { background: rgba(255,69,58,.08); }
 .settings-protection-warning { margin-top: 4px; }
 .settings-protection-title { color: #ff918a; font-size: 13px; font-weight: 600; }
-/* The pre-decision placeholder (see AuthBootstrap): the server has not yet said whether this origin needs
-   authentication, so this shows the page background and nothing else. It must NOT look like the auth screen:
-   on a slow network that screen used to flash by, its brand image still loading. */
+/* Center the shared loader or retry action while the authentication policy is being resolved. */
 .auth-pending { height: 100%; width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 14px; color: #9aa0a6; }
 .auth-pending p { margin: 0; font-size: 14px; }
@@ -1606,10 +1604,6 @@ div.workspace-restore-errors { padding-left: 10px; }
 .auth-logout-actions button { flex: 1; min-height: 48px; border: 0; background: none; color: var(--blue); font-size: 15px; }
 .auth-logout-actions button:last-child { color: #ff625b; border-left: 1px solid rgba(127,127,127,.25); }
 .loading { padding: 40px; text-align: center; color: #888; }
-.workspace-switch-loading { min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; color:rgba(235,235,245,.58); font:14px/1.3 -apple-system,BlinkMacSystemFont,sans-serif; }
-.workspace-switch-spinner { width:18px; height:18px; border:2px solid rgba(235,235,245,.2); border-top-color:rgba(235,235,245,.82); border-radius:50%; animation:workspace-switch-spin .72s linear infinite; }
-@keyframes workspace-switch-spin { to { transform:rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .workspace-switch-spinner { animation:none; } }
 /* First-run empty state: a tap target that opens the bind modal (there's nothing pinned yet). */
 .empty-cta { margin: auto; display: flex; flex-direction: column; gap: 6px; align-items: center; padding: 28px 32px; background: none; border: 1px dashed #44464c; border-radius: 12px; color: #aab; font-size: 15px; touch-action: manipulation; }
 .empty-cta span { font-size: 13px; color: var(--blue); }
@@ -3770,13 +3764,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
   z-index: calc(var(--z-overlay-detail) + 2); max-width: calc(100vw - 16px); pointer-events: auto;
 }
 .chat-copy-callout button { min-width: 0; flex: 1 1 auto; padding-inline: 12px; }
-/* Waiting state for both lenses (LensBoot): a small typing wave + a short hint. Centered by context: in
-   the chat scroll it's a flex item with margin:auto; over the terminal it's an absolute overlay filling
-   .terminal-wrap (the grid stays opacity:0 underneath until ready). */
+/* LensBoot centers the same waiting state in app content, chat history and the terminal overlay. */
 .lens-boot {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
   pointer-events: none; color: #7d8189; text-align: center;
 }
+.app > .lens-boot { flex: 1; min-height: 0; }
 .chat-scroll > .lens-boot { margin: auto; color: var(--ct-muted); }
 .terminal-wrap > .lens-boot { position: absolute; inset: 0; z-index: 4; }
 .lens-boot-dots { display: inline-flex; align-items: center; gap: 4px; }

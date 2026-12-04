@@ -488,6 +488,45 @@ describe('App Project root navigation', () => {
     expect(api.fetchPaneCwd).not.toHaveBeenCalled();
     expect(api.fetchDir).not.toHaveBeenCalled();
   });
+
+  it('shows the shared loading view before the remembered project home arrives', async () => {
+    const project = {id: 'opening-project', name: 'Opening Project', rootPath: '/work', version: 1};
+    const pending = deferred<typeof project>();
+    localStorage.setItem('hm_root_view', 'project');
+    localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify([project.id]));
+    localStorage.setItem('handmux.project-agent-selection', JSON.stringify({projectId: project.id, roleId: null}));
+    projectRoleApi.getProject.mockReturnValueOnce(pending.promise).mockResolvedValue(project);
+
+    const {container} = await renderApp();
+    expect(container.querySelector('.app > .lens-boot')?.textContent).toBe('正在加载');
+    expect(container.querySelector('.project-agent-empty')).toBeNull();
+
+    await act(async () => pending.resolve(project));
+    await flush();
+    expect(container.querySelector('.app > .lens-boot')).toBeNull();
+    expect(screen.getByRole('tab', {name: 'Agent 与终端'})).toBeTruthy();
+  });
+
+  it('shows the shared loading view before the remembered terminal arrives', async () => {
+    const session = {id: '$73', name: 'opening-terminal'};
+    const pane = {id: '%73', active: true, width: 80, height: 24, agent: null};
+    const window = {id: '@73', name: 'terminal', active: true, panes: 1, paneList: [pane]};
+    const pending = deferred<typeof session[]>();
+    localStorage.setItem('hm_root_view', 'session');
+    localStorage.setItem('tw_bound', JSON.stringify([session.name]));
+    api.getSessions.mockReturnValue(pending.promise);
+    api.getWindows.mockResolvedValue([window]);
+    api.getPanes.mockResolvedValue([pane]);
+
+    const {container} = await renderApp();
+    expect(container.querySelector('.app > .lens-boot')?.textContent).toBe('正在加载');
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();
+
+    await act(async () => pending.resolve([session]));
+    await flush();
+    expect(container.querySelector('.app > .lens-boot')).toBeNull();
+    expect(terminalProps().pane).toBe(pane.id);
+  });
 });
 
 describe.each(['claude', 'codex', 'pi'])('App %s conversation activity', (agentId) => {
@@ -3761,9 +3800,17 @@ it.each(['warm','cold','cold-new'])('opens the explicit %s project notification 
  api.getSessions.mockResolvedValue([owned,ordinary]);api.getWindows.mockImplementation(async id=>id===owned.id?[win]:[ordinaryWin]);api.getPanes.mockImplementation(async id=>id===win.id?[pane]:[ordinaryPane]);
  const sw=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{value:sw,configurable:true});
  const notification={type:'navigate-project-agent',projectId:project.id,roleId:role.id,terminalNotificationId:'notification-push'};
- if(mode!=='warm')history.replaceState(history.state,'','#/project/push-project/agent/push-role?notification=notification-push');
+ const projectOpening=deferred<typeof project>();
+ if(mode!=='warm'){
+  projectRoleApi.getProject.mockReturnValueOnce(projectOpening.promise);
+  history.replaceState(history.state,'','#/project/push-project/agent/push-role?notification=notification-push');
+ }
  let view=await renderApp();
  if(mode==='warm')await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:notification}))});
+ else {
+  expect(view.container.querySelector('.app > .lens-boot')?.textContent).toBe('正在加载');
+  await act(async()=>projectOpening.resolve(project));
+ }
  await flush();await flush();
  expect(view.container.querySelector('.session-name')?.textContent).toBe('Product');expect(windowBarProps().currentWindowId).toBe(role.id);
  expect(JSON.parse(localStorage.getItem('handmux.project-agent-selection')!)).toEqual({projectId:project.id,roleId:role.id});

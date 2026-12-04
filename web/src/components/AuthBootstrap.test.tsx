@@ -44,7 +44,8 @@ it('shows no authentication chrome while the policy is still unknown', async () 
   expect(screen.queryByText('APP')).toBeNull();
   // Let the effect's request reach the network, then confirm the paint is still chrome-free.
   await act(async () => { await Promise.resolve(); });
-  expect(screen.getByRole('status')).toBeTruthy(); // a quiet indicator, the only thing on screen
+  expect(screen.getByRole('status').textContent).toBe(t('boot.loading'));
+  expect(document.querySelectorAll('.lens-boot-dot')).toHaveLength(3);
   expect(authChrome()).toBeNull();
   // The auth request is serialized behind a module-level lock, so a request left hanging here would hang
   // every later test in this file: settle it before leaving.

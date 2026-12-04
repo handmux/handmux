@@ -3,6 +3,7 @@ import { applyAuthStatus, authRequest, AuthRequestError } from '../authSession.j
 import { t } from '../i18n';
 import OriginRejectedPrompt from './OriginRejectedPrompt.js';
 import DevicePairingPrompt from './DevicePairingPrompt.js';
+import LensBoot from './LensBoot.jsx';
 
 // Shown only while the server has not yet said whether this origin needs authentication (and when that
 // question could not be asked at all). It deliberately carries NO authentication chrome — no brand, no card,
@@ -13,7 +14,7 @@ function AuthPending({ failed, onRetry }: { failed: boolean; onRetry: () => void
     {failed ? <>
       <p>{t('auth.connectionError')}</p>
       <button type="button" onClick={onRetry}>{t('auth.retry')}</button>
-    </> : <span className="spinner" role="status" aria-label={t('common.loading')} />}
+    </> : <LensBoot hint={t('boot.loading')} />}
   </main>;
 }
 
