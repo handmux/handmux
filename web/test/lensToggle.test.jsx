@@ -7,10 +7,12 @@ import LensSwitch from '../src/components/LensSwitch.jsx';
 afterEach(cleanup);
 
 describe('LensSwitch (one-tap toggle)', () => {
-  it('shows the target lens label, matching the target action', () => {
+  it('shows only the swap icon and keeps the target view in the accessible help', () => {
     render(<LensSwitch value="terminal" onChange={() => {}} />);
     const btn = screen.getByRole('button', { name: '切换到对话视图' });
-    expect(btn.textContent).toContain('对话');
+    expect(btn.textContent).toBe('');
+    expect(btn.querySelector('svg')).not.toBeNull();
+    expect(btn.title).toBe('切换到对话视图');
   });
 
   it('tapping while on terminal switches to chat', () => {
@@ -24,7 +26,7 @@ describe('LensSwitch (one-tap toggle)', () => {
     const onChange = vi.fn();
     render(<LensSwitch value="chat" onChange={onChange} />);
     const btn = screen.getByRole('button', { name: '切换到终端视图' });
-    expect(btn.textContent).toContain('终端');
+    expect(btn.title).toBe('切换到终端视图');
     fireEvent.click(btn);
     expect(onChange).toHaveBeenCalledWith('terminal');
   });
