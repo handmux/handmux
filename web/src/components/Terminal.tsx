@@ -10,7 +10,7 @@ import type { TerminalConnectionState } from '../connection.js';
 import { scanDocLinks } from '../docDecorations.js';
 import type { TerminalDecorationSegment } from '../docDecorations.js';
 import {
-  fitRows, bottomPadRows, scrollDecision, cursorBufferLine, followTarget, viewportAtTop,
+  fitRows, bottomPadRows, scrollDecision, cursorBufferLine, followTarget, viewportAtTop, clippedRows,
 } from '../terminalViewport.js';
 import { trimCopy } from '../terminalSelection.js';
 import { useFlash } from '../hooks/useFlash.js';
@@ -211,6 +211,11 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const altScreenRef = useRef(false);
   const mouseAwareRef = useRef(false);
   const [altScreen, setAltScreen] = useState(false);
+  // One-shot nudge: a full-screen app is taller than this device's grid, so its bottom rows (status bar,
+  // input line) sit below the fold. {paneRows} = rows the app was told it has, {visibleRows} = rows on
+  // screen now. Shown at most once per mount; cleared when the app fits, quits, or the user dismisses it.
+  const [clipHint, setClipHint] = useState<{ paneRows: number; visibleRows: number } | null>(null);
+  const clipHintSeenRef = useRef(false);
   const [locateOn, setLocateOn] = useState(false); // 定位: highlight the cursor's row (full-screen pager toggle)
   // cols×rows·font readout flashed on ⊟/⊞ then hidden — a self-contained component-scope cluster.
   const { dbg, dbgVisible, flash } = useFlash(termRef);
@@ -734,6 +739,20 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       return reframeForRows();
     };
 
+    // Say once, on the first settle where a full-screen app does not fit this grid, that its lower rows
+    // are off-screen and 「适配高度」 fits it. Only while the font is still AUTO (fontRef null): a pinned
+    // size — including one 「适配高度」 just set — means the user already chose a size, so stay quiet.
+    // Re-fits also clear a stale hint once the app shrinks, quits alt-screen, or rows catch up.
+    const publishClipHint = (rows: number) => {
+      const hidden = clippedRows(paneRows, rows, altScreenRef.current, (insetRef.current || 0) > 0);
+      if (hidden <= 0) {
+        setClipHint((current) => (current ? null : current)); // identity keeps React from re-rendering
+        return;
+      }
+      if (clipHintSeenRef.current || fontRef.current != null) return;
+      clipHintSeenRef.current = true;
+      setClipHint({ paneRows, visibleRows: rows });
+    };
     const fit = (pass = 0, generation = fitGeneration) => {
       if (disposed || generation !== fitGeneration || !elRef.current || !term.rows) return;
       const overlayHost = elRef.current.parentElement;
@@ -823,6 +842,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       }
 
       const want = fitRows(avail, cellH);
+      publishClipHint(want);
       if (want !== term.rows) {
         // Hide + park the cursor at the bottom, WAIT for that write to apply (callback), THEN resize.
         // term.write is async (parsed on a later tick) but term.resize is SYNCHRONOUS — parking without
@@ -1856,6 +1876,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         selInfo={selInfo}
         onResume={resume}
         altScreen={altScreen}
+        clipHint={clipHint}
+        onDismissClipHint={() => setClipHint(null)}
         onPageScroll={pageScroll}
         onFitScreen={fitScreen}
         locateOn={locateOn}

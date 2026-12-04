@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   fitRows, scrollDecision, topTarget, bottomTarget, cursorBufferLine,
-  bottomPadRows, followTarget, viewportAtTop,
+  bottomPadRows, followTarget, viewportAtTop, clippedRows,
 } from '../src/terminalViewport.js';
 
 describe('fitRows', () => {
@@ -9,6 +9,19 @@ describe('fitRows', () => {
     expect(fitRows(300, 20)).toBe(15);
     expect(fitRows(10, 20)).toBe(1);
     expect(fitRows(300, 0)).toBe(1);
+  });
+});
+
+describe('clippedRows', () => {
+  it('reports rows hidden below the fold for a full-screen app', () => {
+    expect(clippedRows(43, 18, true, false)).toBe(25);
+  });
+  it('stays quiet when the app fits, on the normal screen, or with the keyboard up', () => {
+    expect(clippedRows(18, 18, true, false)).toBe(0);
+    expect(clippedRows(18, 24, true, false)).toBe(0);
+    expect(clippedRows(43, 18, false, false)).toBe(0);
+    expect(clippedRows(43, 18, true, true)).toBe(0);
+    expect(clippedRows(0, 18, true, false)).toBe(0);
   });
 });
 

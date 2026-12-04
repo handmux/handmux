@@ -919,6 +919,14 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .term-banner--err  { background: #d32f2f; color: #fff; }    /* disconnected */
 .term-banner--sel  { background: var(--blue); color: #fff; } /* selection mode: rows/chars selected */
 .term-banner--action { pointer-events: auto; appearance: none; border: 0; border-radius: 0; margin: 0; cursor: pointer; }
+/* Full-screen app taller than this grid: an informational strip (blue, not yellow — that's history mode)
+   naming the row counts and pointing at 「适配高度」. Banners pass taps through, so the × opts back in. */
+.term-banner--clip { background: var(--blue); color: #fff; padding-right: 30px; }
+.term-banner__close {
+  position: absolute; right: 0; top: 0; width: 30px; height: 25px;
+  appearance: none; border: 0; background: none; color: inherit;
+  font: 16px/25px -apple-system, system-ui, sans-serif; cursor: pointer; pointer-events: auto;
+}
 /* iOS-style selection handles: a thin stem the height of one cell, capped with a ball at the outer end. */
 .sel-handle {
   position: absolute; z-index: 8; width: 2px; height: var(--h); background: var(--blue);

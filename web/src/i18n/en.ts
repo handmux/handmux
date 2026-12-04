@@ -304,6 +304,8 @@ export default {
   'auth.logoutError': 'Unbinding could not be confirmed. Check the connection and retry; this device may still be authorized.',
   'terminal.disconnected': 'Connection lost. Reconnecting…',
   'terminal.paneMissing': 'This split has closed. Switch to another split.',
+  'terminal.clipHint': 'Full-screen app: {paneRows} rows, {visibleRows} shown · tap Fit',
+  'terminal.clipHintDismiss': 'Dismiss hint',
   'terminal.transport_live': 'Live',
   'terminal.transport_snapshot': 'Snapshot',
   'terminal.transport_detail_title': 'Terminal delivery',

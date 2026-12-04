@@ -59,6 +59,8 @@ export default {
   'settings.snapshot_interval_hint': '터미널이 유휴 상태가 되면 트래픽과 리소스 사용을 줄이기 위해 업데이트 빈도를 낮춥니다.',
   'terminal.disconnected': '연결이 끊겼습니다. 다시 연결하는 중…',
   'terminal.paneMissing': '이 분할이 닫혔습니다. 다른 분할로 전환하세요.',
+  'terminal.clipHint': '전체 화면 앱 {paneRows}행 / 표시 {visibleRows}행 · "높이 맞춤"',
+  'terminal.clipHintDismiss': '힌트 닫기',
   'common.save': '저장',
   'common.cancel': '취소',
   // 문장을 조립할 때 쓰는 구두점(파일 이름 목록, "파일: 이유", 일괄 진행 수). 코드에 고정하지 않습니다.

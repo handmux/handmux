@@ -59,6 +59,8 @@ export default {
   'settings.snapshot_interval_hint': '終端閒置後會自動降低頻率，減少流量和資源使用。',
   'terminal.disconnected': '連線中斷，正在重新連線…',
   'terminal.paneMissing': '這個分屏已關閉，請切換到其他分屏。',
+  'terminal.clipHint': '全螢幕應用 {paneRows} 行 / 本螢幕 {visibleRows} 行 · 點「適應高度」',
+  'terminal.clipHintDismiss': '關閉提示',
   'common.save': '儲存',
   'common.cancel': '取消',
   // 拼接句子的標點（檔名清單、「哪個檔案：什麼原因」、批次計數）——放在語言檔裡，程式碼不再寫死。

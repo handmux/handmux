@@ -61,6 +61,8 @@ export interface TerminalOverlaysProps {
   selInfo: string;
   onResume: () => void;
   altScreen: boolean;
+  clipHint: { paneRows: number; visibleRows: number } | null;
+  onDismissClipHint: () => void;
   onPageScroll: (direction: 'up' | 'down') => void;
   onFitScreen: () => void;
   locateOn: boolean;
@@ -88,6 +90,8 @@ export default function TerminalOverlays({
   selInfo,
   onResume,
   altScreen,
+  clipHint,
+  onDismissClipHint,
   onPageScroll,
   onFitScreen,
   locateOn,
@@ -217,6 +221,15 @@ export default function TerminalOverlays({
       </button>:<div className="term-banner term-banner--hist">{statusAction.label}</div>)}
       {connected && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
       {selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
+      {clipHint && !selInfo && !statusAction && !scrollInfo && (
+        // Full-screen app taller than this grid: one non-blocking strip that names the numbers and the
+        // existing 「适配高度」 escape hatch. Dismissable; the pager underneath is what actually fits it.
+        <div className="term-banner term-banner--clip" role="status">
+          {t('terminal.clipHint', { paneRows: clipHint.paneRows, visibleRows: clipHint.visibleRows })}
+          <button type="button" className="term-banner__close" aria-label={t('terminal.clipHintDismiss')}
+            onClick={onDismissClipHint}>×</button>
+        </div>
+      )}
       {scrollInfo && <button className="new-output" onClick={onResume}>↓ 回到底部</button>}
       {altScreen && (
         <div

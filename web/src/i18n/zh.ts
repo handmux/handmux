@@ -303,6 +303,8 @@ export default {
   'auth.logoutError': '未能确认解除绑定，请检查连接后重试；当前设备可能仍然有效。',
   'terminal.disconnected': '连接断开，重连中…',
   'terminal.paneMissing': '这个分屏已关闭，请切换到其他分屏。',
+  'terminal.clipHint': '全屏应用 {paneRows} 行 / 本屏 {visibleRows} 行 · 点「适配高度」',
+  'terminal.clipHintDismiss': '关闭提示',
   'terminal.transport_live': '实时',
   'terminal.transport_snapshot': '快照',
   'terminal.transport_detail_title': '终端传输状态',

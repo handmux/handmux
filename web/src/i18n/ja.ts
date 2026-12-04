@@ -59,6 +59,8 @@ export default {
   'settings.snapshot_interval_hint': 'ターミナルがアイドル状態になると更新頻度を下げ、通信量とリソースを節約します。',
   'terminal.disconnected': '接続が切れました。再接続しています…',
   'terminal.paneMissing': 'この分割は閉じられました。別の分割に切り替えてください。',
+  'terminal.clipHint': '全画面アプリ {paneRows} 行 / 表示 {visibleRows} 行 · 「高さに合わせる」',
+  'terminal.clipHintDismiss': 'ヒントを閉じる',
   'common.save': '保存',
   'common.cancel': 'キャンセル',
   // 文を組み立てる句読点（ファイル名の列挙、「どのファイル：理由」、バッチ件数）。コード側で固定しない。

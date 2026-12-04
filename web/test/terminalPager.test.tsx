@@ -22,7 +22,8 @@ const props = (overrides: Partial<TerminalOverlaysProps> = {}): TerminalOverlays
   ready: true, connectionInfo: null, configuredTransport: 'live', transportFallback: null,
   transportOpen: false, transportNow: 0, onTransportToggle: vi.fn(), connected: true,
   inputFailure: null, dbgVisible: false, dbg: '', scrollInfo: '', selInfo: '', onResume: vi.fn(),
-  altScreen: true, onPageScroll: vi.fn(), onFitScreen: vi.fn(), locateOn: false,
+  altScreen: true, clipHint: null, onDismissClipHint: vi.fn(),
+  onPageScroll: vi.fn(), onFitScreen: vi.fn(), locateOn: false,
   onToggleLocate: vi.fn(), selUI: null, onCopy: vi.fn(),
   selActionsRef: { current: null }, termRef: { current: null }, ...overrides,
 });
@@ -50,6 +51,22 @@ const draggable = () => {
   });
   return { view, pager, toggle };
 };
+
+describe('clipped full-screen hint', () => {
+  it('names both row counts and dismisses on the ×', () => {
+    const onDismissClipHint = vi.fn();
+    const view = render(<TerminalOverlays {...props({ clipHint: { paneRows: 43, visibleRows: 18 }, onDismissClipHint })} />);
+    expect(view.getByRole('status').textContent).toContain('43');
+    expect(view.getByRole('status').textContent).toContain('18');
+    fireEvent.click(view.getByRole('button', { name: '关闭提示' }));
+    expect(onDismissClipHint).toHaveBeenCalledTimes(1);
+  });
+  it('stays hidden without a hint, and yields to the history banner', () => {
+    expect(render(<TerminalOverlays {...props()} />).queryByRole('status')).toBeNull();
+    const busy = render(<TerminalOverlays {...props({ clipHint: { paneRows: 43, visibleRows: 18 }, scrollInfo: '历史模式 · 行 1/9' })} />);
+    expect(busy.queryByRole('status')).toBeNull();
+  });
+});
 
 describe('full-screen terminal pager', () => {
   it('keeps compact hit targets and a subtle border without a bright inset rim', () => {

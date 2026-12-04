@@ -79,3 +79,19 @@ export function followTarget({
   if (cursorLine >= viewportY + visibleRows) return bottomTarget(cursorLine, visibleRows, baseY);
   return null;
 }
+
+// Rows a full-screen app asks for but this device's grid cannot show: an alt-screen TUI whose pane is
+// taller than the phone's fitted rows (status/input lines below the fold). Only meaningful with the
+// keyboard DOWN — a raised keyboard deliberately drops rows and is not "clipped app" news — and 0 until
+// the pane geometry has arrived. Returns the hidden row count; 0 means nothing to warn about.
+export function clippedRows(
+  paneRows: number,
+  visibleRows: number,
+  altScreen: boolean,
+  keyboardUp: boolean,
+): number {
+  if (!altScreen || keyboardUp) return 0;
+  const hidden = (paneRows | 0) - (visibleRows | 0);
+  return hidden > 0 ? hidden : 0;
+}
+
