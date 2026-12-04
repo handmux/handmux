@@ -126,7 +126,7 @@ function TerminalCard({item, presentation, onOpen, onManage}: {
   return <article className="project-resource-card project-terminal-card">
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <TerminalMark />
-      <span className="project-resource-copy project-terminal-copy">
+      <span className="project-resource-copy">
         <span className="project-resource-headline">
           <span className="project-resource-name" title={item.name}>{item.name}</span>
           {statusLabel(presentation?.status)}

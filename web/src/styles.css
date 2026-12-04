@@ -5240,7 +5240,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-add { position: relative; flex: none; width: 32px; height: 32px; min-width: 32px; min-height: 32px;
   display: inline-flex; align-items: center; justify-content: center; margin: 6px; padding: 0; border: 0; touch-action: manipulation; }
 .project-resource-add svg { width: 16px; height: 16px; }
-.project-resource-list { display: flex; flex-direction: column; gap: 10px; }
+.project-resource-list { display: flex; flex-direction: column; gap: 8px; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
 .project-resource-card { position: relative; min-width: 0; overflow: hidden; border: .5px solid rgba(84,84,88,.5);
   border-radius: 12px; background: rgba(118,118,128,.08); }
@@ -5248,16 +5248,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
   border-top-left-radius: 0; border-bottom-left-radius: 0;
 }
 .project-resource-card:has(.project-resource-status.running, .project-resource-status.done, .project-resource-status.idle)::before {
-  content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--blue); pointer-events: none;
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--blue); pointer-events: none;
 }
 .project-resource-card:has(.project-resource-status.done, .project-resource-status.idle)::before { background: var(--green); }
-.project-resource-open { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 10px;
-  padding: 14px 52px 14px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; touch-action: manipulation; }
+.project-resource-open { width: 100%; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px;
+  padding: 8px 52px 8px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; touch-action: manipulation; }
 .project-resource-open:active { background: rgba(118,118,128,.12); }
 .project-resource-open > .agent-mark, .project-resource-open > .terminal-mark {
   width: 20px; display: inline-flex; align-items: center; justify-content: center;
 }
-.project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.project-resource-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .project-resource-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; }
 .project-agent-card .project-resource-open > .agent-mark { flex: none; }
 .project-resource-headline, .project-resource-detail { min-width: 0; display: flex; align-items: center; gap: 6px; }
@@ -5275,8 +5275,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-resource-menu svg { width: 16px; height: 16px; }
 .project-resource-menu:active { color: #fff; }
 .project-terminal-card { background: rgba(118,118,128,.06); }
-.project-terminal-card .project-resource-open { padding-top: 12px; padding-bottom: 12px; }
-.project-terminal-copy { gap: 5px; }
 
 /* Project task list and the shared bottom Sheet. */
 .project-task-list-panel { scroll-padding-top: 52px; scroll-padding-bottom: max(12px, env(safe-area-inset-bottom)); }
