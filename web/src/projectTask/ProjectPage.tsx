@@ -1,9 +1,9 @@
 import {useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from 'react';
 import {t} from '../i18n';
 import {AgentMark, ChevronRightIcon, GearIcon, GitIcon, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
-import {gitBranches} from '../api.js';
+import {gitBranches, gitLog} from '../api.js';
 import {formatRelativeTime} from '../format.js';
-import {parseGitBranches, type GitBranch} from '../gitContracts.js';
+import {parseGitBranches, parseGitLog, type GitBranch, type GitCommitSummary} from '../gitContracts.js';
 import {usePollingLoop} from '../hooks/usePollingLoop.js';
 import type {InboxView, ProjectInboxStatus} from '../inbox.js';
 import {getProjectResourceStatus} from './api.js';
@@ -97,36 +97,46 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
 }
 
 function ProjectGitSummary({repositoryRoot, onOpenGit}: {repositoryRoot: string; onOpenGit: () => void}) {
-  const [result, setResult] = useState<GitBranch | 'loading' | 'unavailable' | null>('loading');
+  const [branch, setBranch] = useState<GitBranch | null>(null);
+  const [latest, setLatest] = useState<GitCommitSummary | 'loading' | 'unavailable' | null>('loading');
   useEffect(() => {
     let active = true;
     void gitBranches(repositoryRoot).then(response => {
-      if (active) setResult(parseGitBranches(response).find(branch => branch.current) ?? null);
+      if (active) setBranch(parseGitBranches(response).find(branch => branch.current) ?? null);
     }).catch(() => {
-      if (active) setResult('unavailable');
+      if (active) setBranch(null);
+    });
+    void gitLog(repositoryRoot, {limit: 1}).then(response => {
+      if (active) setLatest(parseGitLog(response)[0] ?? null);
+    }).catch(() => {
+      if (active) setLatest('unavailable');
     });
     return () => { active = false; };
   }, [repositoryRoot]);
 
-  const branch = typeof result === 'object' ? result : null;
-  const upstream = branch?.upstream;
-  const difference = branch && upstream && !branch.upstreamGone ? [
-    branch.ahead > 0 && t('project.page.gitAhead', {count: branch.ahead}),
-    branch.behind > 0 && t('project.page.gitBehind', {count: branch.behind}),
-  ].filter(Boolean).join(' · ') : '';
-  const comparison = upstream
-    ? t(branch?.upstreamGone ? 'project.page.gitUpstreamGone' : difference ? 'project.page.gitCompare' : 'project.page.gitInSync', {branch: upstream})
-    : t(branch ? 'project.page.gitNoUpstream' : result === 'loading' ? 'common.loading'
-      : result === 'unavailable' ? 'git.errReadRepo' : 'project.page.gitNoCheckout');
+  const tracking = branch?.upstream && !branch.upstreamGone ? branch : null;
+  const comparison = tracking ? [tracking.upstream,
+    t('project.page.gitAhead', {count: tracking.ahead}),
+    t('project.page.gitBehind', {count: tracking.behind}),
+  ].join(' · ') : undefined;
+  const commit = typeof latest === 'object' ? latest : null;
+  const subject = commit ? commit.subject || commit.short
+    : t(latest === 'loading' ? 'common.loading' : latest === 'unavailable' ? 'git.errReadRepo' : 'git.noCommits');
 
   return <button type="button" className="project-overview-git" onClick={onOpenGit}>
     <GitIcon />
     <span className="project-overview-git-copy">
-      <span className="project-overview-git-head">
+      <span className="project-overview-git-line">
         <span className="project-overview-branch" title={branch?.name}>{branch?.name ?? 'Git'}</span>
-        {difference && <span className="project-overview-difference">{difference}</span>}
+        {tracking && <span className="project-overview-difference" role="img" aria-label={comparison} title={comparison}>
+          <span aria-hidden="true" className={tracking.ahead ? 'git-ahead' : undefined}>↑{tracking.ahead}</span>
+          <span aria-hidden="true" className={tracking.behind ? 'git-behind' : undefined}>↓{tracking.behind}</span>
+        </span>}
       </span>
-      <span className="project-overview-upstream" title={upstream ? comparison : undefined}>{comparison}</span>
+      <span className="project-overview-git-line">
+        <span className="project-overview-subject" title={commit ? subject : undefined}>{subject}</span>
+        {commit?.relDate && <span className="project-overview-date">{commit.relDate}</span>}
+      </span>
     </span>
     <ChevronRightIcon />
   </button>;
