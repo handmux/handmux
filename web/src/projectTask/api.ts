@@ -143,6 +143,7 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
     || !['new','existing'].includes(String(row.continuity))
     || (row.carrierDead!==undefined && typeof row.carrierDead!=='boolean')
     || (row.canStop!==undefined && typeof row.canStop!=='boolean')
+    || (row.neverStarted!==undefined && row.neverStarted!==true)
     || (row.canResume!==undefined && typeof row.canResume!=='boolean')) throw new Error('Invalid Agent runtime response');
   if(row.target!==undefined){const target=record(row.target);
     if(typeof target.sessionName!=='string'
@@ -151,7 +152,11 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
   return row as unknown as import('./contracts.js').ProjectAgentRuntimeState;
 }
 export const getProjectAgentRuntime=async(projectId:string,roleId:string)=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`));
-export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string;mode?:'new'|'resume';expectedOperationId?:string})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
+export async function getProjectResourceStatus(projectId: string): Promise<import('./contracts.js').ProjectResourceStatuses> {
+  const row = record(await requestJson(`/api/projects/${encodeURIComponent(projectId)}/resource-status`));
+  return {agents: record(row.agents), terminals: record(row.terminals)} as import('./contracts.js').ProjectResourceStatuses;
+}
+export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string;mode?:'new'|'resume';expectedOperationId?:string|null})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
 
 export const stopProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;expectedOperationId:string;expectedRunId:string})=>
   agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/stop`,{...json('POST',input),timeoutMs:15000}));

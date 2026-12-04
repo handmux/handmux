@@ -2,6 +2,10 @@ import {useId, useLayoutEffect, useRef, useState, useCallback, type KeyboardEven
 import {t} from '../i18n';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
 import {AgentMark, MoreHorizontalIcon, PlusIcon, TerminalMark} from '../components/icons.jsx';
+import {formatRelativeTime} from '../format.js';
+import {usePollingLoop} from '../hooks/usePollingLoop.js';
+import {getProjectResourceStatus} from './api.js';
+import type {ProjectResourceStatus, ProjectResourceStatuses} from './contracts.js';
 import type {ProjectItem} from './projectItems.js';
 
 const TABS = [
@@ -19,6 +23,8 @@ interface ResourceListState {
 }
 
 interface ProjectPageProps {
+  projectId: string;
+  statusRefresh?: number;
   settingsContent?: (onLoaded:()=>void)=>ReactNode;
   tab: ProjectTab;
   scrollPositions: ProjectScrollPositions;
@@ -32,6 +38,32 @@ interface ProjectPageProps {
   onManageItem: (item: ProjectItem) => void;
   onAddAgent: () => void;
   onAddTerminal: () => void;
+}
+
+const STATUS_LABELS = {
+  unstarted: 'project.resource.unstarted',
+  idle: 'chat.status.idle',
+  running: 'project.resource.running',
+  stopped: 'project.resource.stopped',
+  done: 'inbox.done',
+} as const;
+
+function statusLabel(status?: ProjectResourceStatus['status']) {
+  return status && STATUS_LABELS[status] && <span className={`project-resource-status ${status}`}>{t(STATUS_LABELS[status])}</span>;
+}
+
+function resourceDescription(description: string, activityAt?: number) {
+  const now = Date.now();
+  const date = typeof activityAt === 'number' && activityAt > 0 && activityAt <= 8.64e15 ? new Date(activityAt) : null;
+  const relativeTime = date ? formatRelativeTime(date.getTime(), now) : '';
+  return <span className={`project-resource-detail${description ? '' : ' is-empty'}`}>
+    <span className="project-resource-description" title={description || undefined}>
+      {description || t('project.resource.noDescription')}
+    </span>
+    {relativeTime && date && <time className="project-resource-time" dateTime={date.toISOString()}>
+      {now - date.getTime() < 60_000 ? t('pushInbox.justNow') : relativeTime}
+    </time>}
+  </span>;
 }
 
 function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, children}: {
@@ -62,8 +94,9 @@ function ResourceSection({id, title, count, state, emptyLabel, addLabel, onAdd, 
   </section>;
 }
 
-function AgentCard({item, onOpen, onManage}: {
+function AgentCard({item, presentation, onOpen, onManage}: {
   item: Extract<ProjectItem, {kind: 'agent'}>;
+  presentation: ProjectResourceStatus | undefined;
   onOpen: () => void;
   onManage: () => void;
 }) {
@@ -74,13 +107,14 @@ function AgentCard({item, onOpen, onManage}: {
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <AgentMark agent={item.role.agentId} />
       <span className="project-resource-copy">
-        <span className="project-agent-headline">
+        <span className="project-resource-headline">
           <span className="project-resource-name" title={item.name}>{item.name}</span>
           <span className="project-agent-meta">
             <span className="project-agent-tag project-agent-type" title={typeLabel}>{typeLabel}</span>
           </span>
+          {statusLabel(presentation?.status)}
         </span>
-        <span className={`project-resource-description${responsibilities?'':' is-empty'}`} title={responsibilities||undefined}>{responsibilities||t('project.resource.noDescription')}</span>
+        {resourceDescription(responsibilities, presentation?.activityAt)}
       </span>
     </button>
     <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}
@@ -88,8 +122,9 @@ function AgentCard({item, onOpen, onManage}: {
   </article>;
 }
 
-function TerminalCard({item, onOpen, onManage}: {
+function TerminalCard({item, presentation, onOpen, onManage}: {
   item: Extract<ProjectItem, {kind: 'terminal'}>;
+  presentation: ProjectResourceStatus | undefined;
   onOpen: () => void;
   onManage: () => void;
 }) {
@@ -98,8 +133,11 @@ function TerminalCard({item, onOpen, onManage}: {
     <button type="button" className="project-resource-open" onClick={onOpen}>
       <TerminalMark />
       <span className="project-resource-copy project-terminal-copy">
-        <span className="project-resource-name" title={item.name}>{item.name}</span>
-        <span className={`project-resource-description${description?'':' is-empty'}`} title={description||undefined}>{description||t('project.resource.noDescription')}</span>
+        <span className="project-resource-headline">
+          <span className="project-resource-name" title={item.name}>{item.name}</span>
+          {statusLabel(presentation?.status)}
+        </span>
+        {resourceDescription(description, presentation?.activityAt)}
       </span>
     </button>
     <button type="button" className="project-resource-menu" aria-label={t('project.page.itemMenu', {name: item.name})}
@@ -107,9 +145,19 @@ function TerminalCard({item, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
+export default function ProjectPage({projectId, statusRefresh, settingsContent, tab, scrollPositions, onTabChange, onScrollChange,
   items, agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
+  const [status, setStatus] = useState<ProjectResourceStatuses | null>(null);
+  const showResources = tab === 'resources' && items.length > 0;
+  useLayoutEffect(() => { setStatus(null); }, [projectId, showResources]);
+  usePollingLoop({
+    fetch: () => getProjectResourceStatus(projectId),
+    apply: setStatus,
+    intervalMs: 5_000,
+    enabled: showResources,
+    deps: [projectId, statusRefresh],
+  });
   const [settingsLoaded,setSettingsLoaded]=useState(false);
   const onSettingsLoaded=useCallback(()=>setSettingsLoaded(true),[]);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
@@ -181,6 +229,7 @@ export default function ProjectPage({settingsContent, tab, scrollPositions, onTa
           <ResourceSection id={`${id}-agents`} title={t('project.page.agents')} count={agents.length}
             state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
             {agents.map(resource => <AgentCard key={resource.id} item={resource}
+              presentation={status?.agents[resource.id]}
               onOpen={() => {
                 onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
                 onSelectItem(resource);
@@ -189,6 +238,7 @@ export default function ProjectPage({settingsContent, tab, scrollPositions, onTa
           <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')} count={terminals.length}
             state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
             {terminals.map(resource => <TerminalCard key={resource.id} item={resource}
+              presentation={status?.terminals[resource.id]}
               onOpen={() => {
                 onScrollChange(tab, panels.current[tab]?.scrollTop ?? scrollPositions[tab]);
                 onSelectItem(resource);

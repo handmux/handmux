@@ -11,7 +11,7 @@ function page(description:string,legacy=false){
  const items:ProjectItem[]=[{kind:'agent',id:role.id,name:role.name,role:{...role,responsibilities:description}},
   {kind:'terminal',id:terminal.id,name:terminal.name,snapshot:{terminal:legacy?oldTerminal:{...terminal,description},runtime:{status:'running',operationId:'op'}}}];
  return render(<AgentCatalogProvider loaded descriptors={[{id:role.agentId,label:'New Provider',capabilities:{conversation:false,inbox:false,interaction:false,subscriptionUsage:false}}]}>
-  <ProjectPage tab="resources" scrollPositions={{tasks:0,resources:0,settings:0}} onTabChange={()=>{}} onScrollChange={()=>{}} items={items}
+  <ProjectPage projectId={role.projectId} tab="resources" scrollPositions={{tasks:0,resources:0,settings:0}} onTabChange={()=>{}} onScrollChange={()=>{}} items={items}
    agentsState={{loaded:true,loading:false,error:null}} terminalsState={{loaded:true,loading:false,error:null}} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}}/>
  </AgentCatalogProvider>);
 }

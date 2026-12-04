@@ -20,11 +20,13 @@ const validEpoch = (value: string) => value.split(':').length === 2 && value.spl
 const validId = (value: string, prefix: string) => value.startsWith(prefix) && /^\d+$/.test(value.slice(1)) && Number.isSafeInteger(Number(value.slice(1)));
 /** Shared carrier facts, independent of Agent lifecycle or the process running in a shell. */
 export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-') {
-    async function readMany(intents: readonly OwnedProjectIntent[]): Promise<CarrierObservation[]> {
+    async function readMany(intents: readonly OwnedProjectIntent[], includeActivity = false): Promise<CarrierObservation[]> {
         if (!intents.length)
             return [];
         try {
-            const rows = parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id', 'pane_dead', 'pane_pid', 'session_windows', 'window_panes', 'window_linked', 'HANDMUX_PROJECT_OWNER', identityKey, 'HANDMUX_PROJECT_OPERATION'])]), 14, 'owned carrier');
+            const fields = ['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id', 'pane_dead', 'pane_pid', 'session_windows', 'window_panes', 'window_linked', 'HANDMUX_PROJECT_OWNER', identityKey, 'HANDMUX_PROJECT_OPERATION'];
+            if (includeActivity) fields.push('window_activity', 'pane_tty');
+            const rows = parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'owned carrier');
             return intents.map(intent => {
                 const matches = rows.filter(row => row[3] === intent.sessionName);
                 if (!matches.length) {
@@ -48,7 +50,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
                 }
                 if (matches.length !== 1)
                     return { kind: 'mismatch' };
-                const [serverPid, start, sessionId, sessionName, windowId, paneId, dead, pid, windows, panes, linked, owner, identity, operation] = matches[0]!;
+                const [serverPid, start, sessionId, sessionName, windowId, paneId, dead, pid, windows, panes, linked, owner, identity, operation, activity, paneTty] = matches[0]!;
                 if (!/^\d+$/.test(serverPid!) || !/^\d+$/.test(start!) || !/^\$\d+$/.test(sessionId!) || !/^@\d+$/.test(windowId!) || !/^%\d+$/.test(paneId!) || !/^\d+$/.test(pid!))
                     return { kind: 'unknown' };
                 if (windows !== '1' || panes !== '1' || linked !== '0' || owner !== intent.ownerToken || identity !== intent.identityId || operation !== intent.operationId)
@@ -56,7 +58,9 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
                 const target = { epoch: `${serverPid}:${start}`, sessionId: sessionId!, sessionName: sessionName!, windowId: windowId!, paneId: paneId!, runnerPid: Number(pid) };
                 if (intent.target && (['epoch', 'sessionId', 'sessionName', 'windowId', 'paneId', 'runnerPid'] as const).some(key => intent.target![key] !== target[key]))
                     return { kind: 'mismatch' };
-                return { kind: 'owned', target, dead: dead === '1' };
+                const activityAt = activity && positiveInteger(activity) ? Number(activity) * 1000 : 0;
+                return { kind: 'owned', target, dead: dead === '1',
+                    ...(Number.isSafeInteger(activityAt) && activityAt ? { activityAt } : {}), ...(paneTty ? { paneTty } : {}) };
             });
         }
         catch (error) {
@@ -64,7 +68,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             return intents.map(intent => ({ kind: missing && (intent.target || intent.phase === 'prepared') ? 'missing' : 'unknown' }));
         }
     }
-    const read = async (intent: OwnedProjectIntent): Promise<CarrierObservation> => (await readMany([intent]))[0] ?? { kind: 'unknown' };
+    const read = async (intent: OwnedProjectIntent, includeActivity = false): Promise<CarrierObservation> => (await readMany([intent], includeActivity))[0] ?? { kind: 'unknown' };
     function guard(intent: OwnedProjectIntent, target: OwnedAgentTarget): string {
         if (!safe(intent.ownerToken) || !safe(intent.identityId) || !safe(intent.operationId) || !intent.sessionName.startsWith(prefix) || !/^[\p{L}\p{N}-]+$/u.test(intent.sessionName) || !target.runnerPid)
             throw Error('Owned carrier identity unavailable');

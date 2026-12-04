@@ -98,12 +98,12 @@ describe('project settings',()=>{
   view.rerender(<ProjectSettings {...props} active/>);expect(ready).toHaveBeenCalledTimes(1);expect(api.fetchDoc).not.toHaveBeenCalled();
  });
  it('restores settings scroll synchronously and leaves its position to the original ProjectPage owner',()=>{
-  const onOpenDoc=vi.fn(),changed=vi.fn();render(<ProjectPage tab="settings" scrollPositions={{tasks:0,resources:0,settings:500}} onTabChange={()=>{}} onScrollChange={changed} items={[]} agentsState={undefined} terminalsState={undefined} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}} settingsContent={onContentReady=><ProjectSettings project={project} active onOpenDoc={onOpenDoc} onSaved={()=>{}} onNotice={()=>{}} onContentReady={onContentReady}/>}/>);
+  const onOpenDoc=vi.fn(),changed=vi.fn();render(<ProjectPage projectId={project.id} tab="settings" scrollPositions={{tasks:0,resources:0,settings:500}} onTabChange={()=>{}} onScrollChange={changed} items={[]} agentsState={undefined} terminalsState={undefined} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}} settingsContent={onContentReady=><ProjectSettings project={project} active onOpenDoc={onOpenDoc} onSaved={()=>{}} onNotice={()=>{}} onContentReady={onContentReady}/>}/>);
   const panel=screen.getByRole('tabpanel',{name:'项目设置'});expect(panel.scrollTop).toBe(500);panel.scrollTop=320;fireEvent.scroll(panel);expect(changed).toHaveBeenLastCalledWith('settings',320);
   fireEvent.click(guideline());expect(onOpenDoc).toHaveBeenCalledWith('/repo/AGENTS.md');expect(panel.scrollTop).toBe(320);expect(api.fetchDoc).not.toHaveBeenCalled();
  });
  it('keeps tasks as a placeholder without mounting the previous task producer',()=>{
-  const produce=vi.fn(()=> <button>Old task CRUD</button>);const props={tab:'tasks' as const,scrollPositions:{tasks:0,resources:0,settings:0},onTabChange:vi.fn(),onScrollChange:vi.fn(),items:[],agentsState:undefined,terminalsState:undefined,onSelectItem:vi.fn(),onManageItem:vi.fn(),onAddAgent:vi.fn(),onAddTerminal:vi.fn()};
+  const produce=vi.fn(()=> <button>Old task CRUD</button>);const props={projectId:project.id,tab:'tasks' as const,scrollPositions:{tasks:0,resources:0,settings:0},onTabChange:vi.fn(),onScrollChange:vi.fn(),items:[],agentsState:undefined,terminalsState:undefined,onSelectItem:vi.fn(),onManageItem:vi.fn(),onAddAgent:vi.fn(),onAddTerminal:vi.fn()};
   render(<ProjectPage {...props} {...{tasksContent:produce}}/>);expect(screen.getByRole('tabpanel',{name:'任务'}).textContent).toBe('敬请期待');expect(produce).not.toHaveBeenCalled();expect(screen.queryByText('Old task CRUD')).toBeNull();
  });
 });

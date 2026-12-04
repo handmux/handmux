@@ -86,6 +86,9 @@ export interface InboxRecord {
   receivedAt: number;
 }
 
+export type InboxCurrentActivity = Pick<InboxRecord, 'sourceOccurredAt' | 'acceptedAt'>
+  & { ready: boolean; state?: InboxState };
+
 export interface AgentTerminalNotificationRecord {
   id: string;
   agentId: string;

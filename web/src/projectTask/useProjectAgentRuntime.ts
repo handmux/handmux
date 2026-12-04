@@ -85,20 +85,26 @@ export function useProjectAgentRuntime() {
   return()=>{cancelled=true;clearTimeout(timer)};
  },[selection,refresh]);
  useEffect(()=>()=>{generation.current++;request.current++},[]);
- const start=useCallback(async(mode:'new'|'resume'='new')=>{
-  const selected=current.current;if(!selected?.roleId || !role || role.id!==selected.roleId || role.projectId!==selected.projectId || !verified || error || held.current || busy.current || starting
-   || (mode==='resume' ? !runtime?.canResume || !runtime.operationId : !runtime?.canStart))return;
+ const launch=useCallback(async(role:ProjectAgentRole,runtime:ProjectAgentRuntimeState,mode:'new'|'resume',guardOperation=false)=>{
+  const selected=current.current;
+  if(!selected?.roleId || role.id!==selected.roleId || role.projectId!==selected.projectId || held.current || busy.current
+   || (mode==='resume' ? !runtime.canResume || !runtime.operationId : !runtime.canStart))return;
   const epoch=generation.current;const seq=++request.current;busy.current=true;setLaunchStartedAt(Date.now());setError(null);
+  if(guardOperation){setRuntime(runtime);setVerified(true);setLoading(false);setReadFailed(false);}
   try{
    const state=await startProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,
-    ...(mode==='resume' && runtime?.operationId?{mode,expectedOperationId:runtime.operationId}:{}),
+    ...(mode==='resume'?{mode,expectedOperationId:runtime.operationId!}
+     :guardOperation?{expectedOperationId:runtime.operationId??null}:{}),
     requestId:globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`});
    if(epoch===generation.current && seq===request.current){setRuntime(state);if(launchSettled(state))setLaunchStartedAt(null);}
   }catch{if(epoch===generation.current && seq===request.current){setError(t('project.agent.startUnconfirmed'));setRuntime(previous=>previous?{...previous,status:'unavailable',canStart:false}:null)}}
   // POST acknowledgement (or a lost response) does not end the launch. Only an authoritative
   // settled runtime or leaving the role ends its presentation and its original reminder budget.
   finally{if(epoch===generation.current)busy.current=false}
- },[role,runtime,verified,error,starting]);
+ },[]);
+ const start=useCallback(async(mode:'new'|'resume'='new')=>{
+  if(role && runtime && verified && !error && !starting)await launch(role,runtime,mode);
+ },[role,runtime,verified,error,starting,launch]);
  useEffect(()=>subscribeProjectAgents(changeEvent=>{
   if(changeEvent.kind!=='removed')return;
   removed.current.add(`${changeEvent.projectId}:${changeEvent.roleId}`);
@@ -115,7 +121,7 @@ export function useProjectAgentRuntime() {
  const recordProject=useCallback((saved:Project)=>{
   if(current.current?.projectId===saved.id)setProject(previous=>previous?.id===saved.id && previous.version>saved.version?previous:saved);
  },[]);
- return {recordProject,selection,project,role,runtime,verified,error,readFailed,loading,starting,launchStartedAt,refresh,start,isRemoved,
+ return {recordProject,selection,project,role,runtime,verified,error,readFailed,loading,starting,launchStartedAt,refresh,start,launch,isRemoved,
   hold:useCallback((projectId:string,roleId:string,revokeAccess=false)=>{
    if(current.current?.projectId!==projectId || current.current.roleId!==roleId)return()=>{};
    const token=Symbol();held.current=token;request.current++;

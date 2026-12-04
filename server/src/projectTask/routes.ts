@@ -7,6 +7,7 @@ import type { NextFunction, Request, Response, Router } from 'express';
 import { PublicApiError } from '../apiErrors.js';
 import type { ProjectTaskRuntime } from './runtime.js';
 import { ProjectTaskError, projectStorageError } from './schema.js';
+import type { ReadResourceInbox } from './resourceStatus.js';
 
 function publicAgentRuntime(state: ProjectAgentRuntimeState) {
   const {target, ...rest}=state;
@@ -43,7 +44,13 @@ function forward(error: unknown, next: NextFunction): void {
   }
 }
 
-export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }: { execution?:ProjectTaskExecutionService; runtime: ProjectTaskRuntime; agentLaunch?: ProjectAgentLaunchService | null; terminals?:ProjectTerminalRuntime|null }): Router {
+export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, readInbox }: {
+  runtime: ProjectTaskRuntime;
+  agentLaunch?: ProjectAgentLaunchService | null;
+  terminals?: ProjectTerminalRuntime | null;
+  execution?: ProjectTaskExecutionService;
+  readInbox?: ReadResourceInbox;
+}): Router {
   const router = express.Router();
 
   router.get('/project-task/status', (_req: Request, res: Response) => {
@@ -105,6 +112,18 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }
   });
 
   const terminalService=()=>{if(!terminals)throw new PublicApiError(503,'PROJECT_TERMINAL_UNAVAILABLE','Terminal service is unavailable; restart handmux');return terminals;};
+  router.get('/projects/:projectId/resource-status', async (req, res, next) => {
+    try {
+      const projectId = req.params.projectId;
+      const project = await runtime.requireStore().getProject(projectId);
+      if (project.archivedAt) throw new ProjectTaskError('PROJECT_NOT_FOUND', 404, 'Project is archived');
+      const [agents, terminalStatuses] = await Promise.all([
+        agentLaunch?.resourceStatuses(projectId, readInbox) ?? {},
+        terminals?.resourceStatuses(projectId, readInbox) ?? {},
+      ]);
+      res.json({ agents, terminals: terminalStatuses });
+    } catch (error) { forward(error, next); }
+  });
   const publicTerminal=(snapshot:ProjectTerminalSnapshot)=>{const {target,...state}=snapshot.runtime;return {terminal:snapshot.terminal,runtime:{...state,...(target?{target:{sessionId:target.sessionId,sessionName:target.sessionName,windowId:target.windowId,paneId:target.paneId}}:{})}};};
   router.get('/projects/:projectId/terminal-candidates', async (req, res, next) => {
     try { res.json(await terminalService().candidates(req.params.projectId)); }
@@ -182,7 +201,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution }
       const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
       onlyFields(body, ['expectedVersion', 'expectedOperationId', 'expectedRunId'], 'PROJECT_AGENT_VALIDATION');
       if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable; retry after restarting handmux');
-      res.json(publicAgentRuntime(await agentLaunch.stop(req.params.projectId, req.params.id, body)));
+      res.json(publicAgentRuntime(await agentLaunch.stop(req.params.projectId, req.params.id, body, readInbox)));
     } catch (error) { forward(error, next); }
   });
   router.post('/projects/:projectId/agents/:id/start', async (req, res, next) => {

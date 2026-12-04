@@ -9,11 +9,13 @@ import { createProjectAgentLaunchStore } from './agentLaunchStore.js';
 import type { AdoptionSource, OwnedAgentTarget, ProjectAgentLaunchIntent } from './agentLaunchStore.js';
 import type { ProjectTaskRuntime } from './runtime.js';
 import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
-export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean} | {kind: 'missing'; reason?: 'epoch-changed'} | {kind: 'unknown'} | {kind: 'mismatch'};
+import { liveResourceStatus, resourceActivityAt, type ProjectResourceStatus, type ReadResourceInbox } from './resourceStatus.js';
+export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean; activityAt?: number; paneTty?: string} | {kind: 'missing'; reason?: 'epoch-changed'} | {kind: 'unknown'} | {kind: 'mismatch'};
 export interface ProjectAgentCarrier {
  adoption?: PaneAdoption<ProjectAgentLaunchIntent>;
  readLaunchEnvironment?: ReadLaunchEnvironment;
- read(intent: ProjectAgentLaunchIntent): Promise<CarrierObservation>;
+ read(intent: ProjectAgentLaunchIntent, includeActivity?: boolean): Promise<CarrierObservation>;
+ readMany?(intents: readonly ProjectAgentLaunchIntent[], includeActivity?: boolean): Promise<CarrierObservation[]>;
  destroy(intent: ProjectAgentLaunchIntent, beforeDestroy: () => Promise<void>, liveOnly?:boolean): Promise<CarrierObservation>;
  create(intent: ProjectAgentLaunchIntent, launch: PreparedAgentLaunch, beforeCreate?: () => Promise<void>): Promise<CarrierObservation>;
 }
@@ -24,6 +26,7 @@ export interface ProjectAgentRuntimeState {
  carrierDead?: boolean;
  canResume?: boolean;
  canStop?: boolean;
+ neverStarted?: true;
  error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }
 export interface ProjectAgentDeliveryTarget {
@@ -103,12 +106,16 @@ export function createProjectAgentLaunchService(options: {
  function pendingTaskDelivery(roleId:string):boolean {
   return !!options.runtime.requireDatabase().prepare("SELECT id FROM project_task_executions WHERE role_id=? AND closed_at IS NULL AND phase IN ('queued','dispatching','unknown') LIMIT 1").get(roleId);
  }
+ function observedLaunch(intent: ProjectAgentLaunchIntent): boolean {
+  return !!(intent.target || intent.nativeSession || intent.missingWorkspaceTargets?.length || intent.previouslyStarted);
+ }
  async function reconcile(intent: ProjectAgentLaunchIntent, persist: boolean, observation?:CarrierObservation): Promise<ProjectAgentRuntimeState> {
   const base={operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'existing' as const,canStart:false};
   let observed:CarrierObservation;try{observed=observation??await options.carrier.read(intent)}catch{observed={kind:'unknown'}}
   if(observed.kind==='mismatch')return {...base,status:'interrupted',error:'identity-mismatch'};
   if(observed.kind==='unknown')return {...base,status:'unavailable',error:'launch-unknown'};
-  if(observed.kind==='missing')return {...base,status:intent.target || intent.phase==='prepared'?'interrupted':'unavailable',canStart:!!intent.target || intent.phase==='prepared',...(intent.target || intent.phase==='prepared'?{}:{error:'launch-unknown' as const})};
+  if(observed.kind==='missing')return {...base,status:intent.target || intent.phase==='prepared'?'interrupted':'unavailable',canStart:!!intent.target || intent.phase==='prepared',...(intent.target || intent.phase==='prepared'?{}:{error:'launch-unknown' as const}),
+   ...(intent.phase==='prepared' && !observedLaunch(intent)?{neverStarted:true as const}:{})};
   const target=observed.target;
   if(observed.dead){
    if(persist && !intent.target)rememberObservedTarget(intent,target);
@@ -289,7 +296,33 @@ export function createProjectAgentLaunchService(options: {
    const supported=!!options.launchFor(role.agentId);
    return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
   },
-  async stop(projectId:string, roleId:string, input:Record<string,unknown>):Promise<ProjectAgentRuntimeState> {
+  async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox): Promise<Record<string, ProjectResourceStatus>> {
+   const roles = await options.runtime.requireStore().listProjectAgents(projectId);
+   const intents = store().list(projectId);
+   const observation = await options.carrier.readMany?.(intents, true).catch(() => []) ?? [];
+   const byRole = new Map(intents.map((intent, index) => [intent.roleId, { intent, observed: observation[index] }]));
+   const rows = await Promise.all(roles.map(async (role): Promise<[string, ProjectResourceStatus]> => {
+    const carrier = byRole.get(role.id);
+    if (!carrier) return [role.id, { status: 'unstarted' }];
+    const { intent, observed } = carrier;
+    if (!observed || (pending.has(role.id) && intent.phase === 'prepared')) return [role.id, {}];
+    const state = await reconcile(intent, false, observed);
+    if (observed.kind === 'owned' && state.target && !state.carrierDead) {
+     const lease = state.run && options.currentRun(state.target.paneId);
+     const record = state.run && lease && observed.paneTty && lease.process?.tty === observed.paneTty
+      ? readInbox?.(state.run) : undefined;
+     return [role.id, liveResourceStatus(record?.ready ? 'idle' : 'running', observed.activityAt, record)];
+    }
+    if (state.neverStarted) return [role.id, { status: 'unstarted' }];
+    if (state.carrierDead || (observed.kind === 'missing' && state.canStart)) {
+     const activityAt = observed.kind === 'owned' && observed.dead ? observed.activityAt : intent.lastActivityAt;
+     return [role.id, { status: 'stopped', ...(activityAt ? { activityAt } : {}) }];
+    }
+    return [role.id, {}];
+   }));
+   return Object.fromEntries(rows);
+  },
+  async stop(projectId:string, roleId:string, input:Record<string,unknown>, readInbox?:ReadResourceInbox):Promise<ProjectAgentRuntimeState> {
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
    const expectedOperation=requireTrimmedString(input.expectedOperationId,'expectedOperationId',128,'PROJECT_AGENT_VALIDATION');
    const expectedRun=requireTrimmedString(input.expectedRunId,'expectedRunId',128,'PROJECT_AGENT_VALIDATION');
@@ -315,7 +348,7 @@ export function createProjectAgentLaunchService(options: {
      if(pendingTaskDelivery(roleId))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before stopping this Agent.');
     };
     checkTasks();
-    const target=await options.carrier.read(intent);
+    const target=await options.carrier.read(intent,true);
     assertRequestAuthority();
     if(target.kind!=='owned' || target.dead || stoppableLease(intent)!==lease)throw unverified();
     try{await verifier({cwd:session.cwd,sessionId:session.sessionId},lease.signal,options.carrier.readLaunchEnvironment);}
@@ -326,6 +359,7 @@ export function createProjectAgentLaunchService(options: {
     assertRequestAuthority();
     const process=lease.process;
     const tty=lease.process.tty;
+    let activityAt=target.activityAt;
     const observed=await options.carrier.destroy(intent,async()=>{
      // The carrier has checked its tmux identity and guards it again in the kill command.
      // Its runner PID can outlive a different native Agent process or conversation.
@@ -335,6 +369,8 @@ export function createProjectAgentLaunchService(options: {
      if(!same || !latest || latest.operationId!==expectedOperation || latest.ownerToken!==intent.ownerToken
       || stoppableLease(latest)!==lease || lease.ref.runId!==expectedRun)throw unverified();
      checkTasks();
+     try{activityAt=resourceActivityAt(activityAt,readInbox?.(lease.ref));}
+     catch{ /* Retain the tmux observation if Inbox activity is unavailable. */ }
     },true);
     assertRequestAuthority();
     if(observed.kind==='mismatch')throw unverified();
@@ -343,6 +379,10 @@ export function createProjectAgentLaunchService(options: {
     const latest=store().get(roleId);
     const saved=latest && sessionForResume(latest);
     if(!latest || saved?.operationId!==expectedOperation || saved.runId!==expectedRun || saved.sessionId!==session.sessionId)throw unverified();
+    if(activityAt){
+     try{store().put({...latest,lastActivityAt:activityAt},latest.operationId);}
+     catch{ /* The carrier has already stopped; activity is optional display metadata. */ }
+    }
     return nextLaunchEligibility(await reconcile(latest,false,observed),role,latest);
    }));
   },
@@ -395,11 +435,15 @@ export function createProjectAgentLaunchService(options: {
    const requestId=requireTrimmedString(input.requestId,'requestId',128,'PROJECT_AGENT_VALIDATION');
    const mode=input.mode??'new';
    if(mode!=='new' && mode!=='resume')throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',400,'Invalid launch mode');
-   const expectedOperationId=mode==='resume'
-    ? requireTrimmedString(input.expectedOperationId,'expectedOperationId',128,'PROJECT_AGENT_VALIDATION') : undefined;
+   const expectedOperationId=mode==='new' && (input.expectedOperationId===undefined || input.expectedOperationId===null)
+    ? input.expectedOperationId
+    : requireTrimmedString(input.expectedOperationId,'expectedOperationId',128,'PROJECT_AGENT_VALIDATION');
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
     assertRequestAuthority();const {role,project}=await config(projectId,roleId);assertRequestAuthority();
     let previous=store().get(roleId);
+    if(mode==='new' && expectedOperationId!==undefined && previous?.requestId!==requestId
+     && (previous?.operationId??null)!==expectedOperationId)
+     throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent launch changed; refresh before starting');
     let missingWorkspaceTargets = previous?.missingWorkspaceTargets ?? [];
     if(previous){
      const state=nextLaunchEligibility(await reconcile(previous,true),role,previous);assertRequestAuthority();
@@ -431,6 +475,7 @@ export function createProjectAgentLaunchService(options: {
     const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,projectId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??roleInstructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
      ...(previous?.adoption?{adoption:previous.adoption}:{}),
      ...(missingWorkspaceTargets.length ? { missingWorkspaceTargets } : {}),
+     ...(previous && observedLaunch(previous) ? { previouslyStarted: true } : {}),
      ...(recovery?.nativeInstructions?{nativeInstructions:true,projectRoot:project.rootPath}:{}),
      ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
      ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),

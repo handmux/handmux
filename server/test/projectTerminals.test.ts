@@ -6,6 +6,8 @@ import {expect,it,vi} from 'vitest';
 import {createProjectTaskRuntime} from '../src/projectTask/runtime.js';
 import {createApiRouter} from '../src/httpApi.js';
 import {createProjectTerminalTmux} from '../src/projectTask/terminalTmux.js';
+import {AgentRunRuntime} from '../src/agent-runtime/run.js';
+import {InboxService} from '../src/agent-runtime/inbox.js';
 import {tmpHome} from './tmphome.js';
 
 it('creates and reconnects an independent project terminal through the authenticated API',async()=>{
@@ -97,6 +99,35 @@ it('never replays unknown creation after restart and does not write observations
 it('distinguishes exited, owned dead, unknown and replaced carrier without granting writes',async()=>{
  const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one'});for(const [observation,status] of [[{kind:'missing'},'exited'],[{kind:'owned',target:first.runtime.target,dead:true},'dead'],[{kind:'unknown'},'unavailable'],[{kind:'mismatch'},'unavailable']] as const){f.setObserved(observation);expect((await f.service.read(f.project.id,first.terminal.id)).runtime.status).toBe(status)}
  f.setObserved({kind:'missing'});expect((await f.restart().create(f.project.id,{requestId:'one'})).runtime.status).toBe('exited');expect(f.carrier.create).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
+});
+it('projects read completion only for the Agent run in the current terminal carrier',async()=>{
+ const f=await fixture();try{
+  const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
+  const runs=new AgentRunRuntime();
+  const controller=runs.controller('pi',async()=>true);
+  const inbox=new InboxService({runs,adapterIds:['pi'],now:()=>1712345680000});
+  const lease=await controller.attach({paneId:'%1',attachmentId:'first',sessionId:'native-one',
+   process:{pid:80,startedAt:200,tty:'/dev/tty123'}});
+  const service=createProjectTerminalRuntime({...f.deps,currentRun:paneId=>runs.currentForPane(paneId)});
+  const terminal=await service.create(f.project.id,{requestId:'one'});
+  const windowActivity=1712345676000;
+  const sourceOccurredAt=1712345678000;
+  const target=terminal.runtime.target!;
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123'});
+  const status=()=>service.resourceStatuses(f.project.id,ref=>inbox.currentActivity(ref));
+  expect(await inbox.projectorFor('pi').forRun(lease).submit({kind:'set',state:'done',source:{sourceId:'pi.test',cursor:'1'},
+   eventId:'done-first',sourceOccurredAt})).toMatchObject({accepted:true});
+  await inbox.markTerminalRead([inbox.read().terminalNotifications[0]!.id]);
+  expect((await status())[terminal.terminal.id]).toEqual({status:'done',activityAt:sourceOccurredAt});
+  // Another carrier can reuse the numeric pane ID.
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty456'});
+  expect((await status())[terminal.terminal.id]).toEqual({status:'running',activityAt:windowActivity});
+  f.setObserved({kind:'owned',target,activityAt:windowActivity,paneTty:'/dev/tty123'});
+  await controller.replaceSession(lease,'native-two');
+  expect((await status())[terminal.terminal.id]).toEqual({status:'running',activityAt:windowActivity});
+  f.setObserved({kind:'missing'});
+  expect((await status())[terminal.terminal.id]).toEqual({status:'stopped'});
  }finally{await f.runtime.close()}
 });
 it('closes only an exact owned terminal and keeps request tombstones after success',async()=>{

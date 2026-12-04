@@ -172,7 +172,13 @@ export function createApiRouter({
   // the worker-owned bootstrap ticket store.
   r.use('/browser-proxy', browserRoutes(browser ? deps : { ...deps, previewDomain: null }));
   if (agentRuntime) r.use(agentRoutes({ runtime: agentRuntime }));
-  if (projectTask) r.use(projectTaskRoutes({ runtime: projectTask, ...(projectTaskExecution?{execution:projectTaskExecution}:{}), ...(projectTerminals === undefined ? {} : {terminals:projectTerminals}), ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}) }));
+  if (projectTask) r.use(projectTaskRoutes({
+    runtime: projectTask,
+    ...(projectTaskExecution ? {execution: projectTaskExecution} : {}),
+    ...(projectTerminals === undefined ? {} : {terminals: projectTerminals}),
+    ...(projectAgentLaunch === undefined ? {} : {agentLaunch: projectAgentLaunch}),
+    ...(agentRuntime ? {readInbox: ref => agentRuntime.inbox.currentActivity(ref)} : {}),
+  }));
   if (workspace) r.use(workspaceRoutes({ workspace }));
   r.use(apiNotFound(apiErrors));
   r.use(apiErrorBoundary(apiErrors));

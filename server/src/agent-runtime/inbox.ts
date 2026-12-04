@@ -14,6 +14,7 @@ import type {
   InboxAvailability,
   InboxBaseline,
   InboxCommitResult,
+  InboxCurrentActivity,
   InboxOperation,
   InboxOrderedProjector,
   InboxRecord,
@@ -350,6 +351,7 @@ export class InboxService {
   readonly #now: () => number;
   readonly #newNotificationId: () => string;
   readonly #boundLeases = new WeakSet<AgentRunLease>();
+  readonly #activityReadyAdapters = new Set<string>();
   readonly #notificationListeners = new Set<InboxUserNotificationListener>();
   #state: PersistedInboxState;
   #runsById = new Map<string, PersistedInboxRun>();
@@ -421,6 +423,19 @@ export class InboxService {
       records: this.#state.runs.flatMap((run) => run.latest ? [structuredClone(run.latest)] : []),
       terminalNotifications: structuredClone(this.#state.terminalNotifications),
     };
+  }
+
+  currentActivity(ref: AgentRunRef): InboxCurrentActivity | undefined {
+    const lease = this.#runs.resolve(ref);
+    if (!lease || lease.ref.sessionId !== ref.sessionId) return undefined;
+    // Require a baseline restored in this service process before projecting an idle Agent.
+    const ready = this.#activityReadyAdapters.has(ref.agentId);
+    const latest = this.#runsById.get(ref.runId)?.latest;
+    if (!latest || latest.run.agentId !== ref.agentId
+      || latest.run.paneId !== ref.paneId || latest.run.sessionId !== ref.sessionId) return { ready };
+    const { state, sourceOccurredAt, acceptedAt } = latest;
+    return { ready, state, ...(sourceOccurredAt === undefined ? {} : { sourceOccurredAt }),
+      ...(acceptedAt === undefined ? {} : { acceptedAt }) };
   }
 
   async markTerminalRead(notificationIds: readonly string[]): Promise<InboxTerminalReadReceipt> {
@@ -925,6 +940,8 @@ export class InboxService {
         }
         this.#pruneExpired(receivedAt);
         this.#save();
+        if (availability.availability === 'ready') this.#activityReadyAdapters.add(agentId);
+        else this.#activityReadyAdapters.delete(agentId);
         this.#revision += 1;
         return {
           availability: result.availability as InboxAvailability,

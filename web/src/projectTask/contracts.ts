@@ -89,6 +89,7 @@ export interface ProjectAgentRuntimeState {
   carrierDead?: boolean;
   canResume?: boolean;
   canStop?: boolean;
+  neverStarted?: true;
   run?: {agentId: string; paneId: string; runId: string; sessionId?: string};
   error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
 }
@@ -104,6 +105,14 @@ export interface ProjectTerminalSnapshot {
  runtime:{status:'creating'|'running'|'dead'|'unavailable'|'exited';operationId:string;
   target?:{sessionId:string;sessionName:string;windowId:string;paneId:string};
   commandUnconfirmed?:boolean;error?:'identity-mismatch'|'terminal-unknown'};
+}
+export interface ProjectResourceStatus {
+  status?: 'unstarted' | 'idle' | 'running' | 'done' | 'stopped';
+  activityAt?: number;
+}
+export interface ProjectResourceStatuses {
+  agents: Record<string, ProjectResourceStatus>;
+  terminals: Record<string, ProjectResourceStatus>;
 }
 export type ProjectItemSelection={kind:'agent';projectId:string;roleId:string}|{kind:'terminal';projectId:string;terminalId:string}|{kind:'project';projectId:string};
 

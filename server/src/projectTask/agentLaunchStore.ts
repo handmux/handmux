@@ -29,6 +29,8 @@ export interface ProjectAgentLaunchIntent {
   nativeInstructions?: true;
   adoption?: {operationId:string; requestId:string; runId:string; source:AdoptedPaneIdentity};
   missingWorkspaceTargets?: OwnedAgentTarget[];
+  previouslyStarted?: true;
+  lastActivityAt?: number;
 }
 export function createProjectAgentLaunchStore(db: DatabaseSync, notifyWrite: () => void) {
   return {

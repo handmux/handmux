@@ -25,7 +25,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -389,6 +389,7 @@ beforeEach(() => {
   roleEntry.drawer=null;roleEntry.inbox=null;projectGuideProbe.render.mockClear();
   Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
   projectRoleApi.listProjectAgents.mockResolvedValue([]);
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({agents:{},terminals:{}});
   projectRoleApi.getProjectAgent.mockImplementation(async(projectId,roleId)=>(await projectRoleApi.listProjectAgents(projectId)).find((role:ProjectAgentRole)=>role.id===roleId));
   Object.values(projectTerminalApi).forEach(mock=>mock.mockReset());projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
   applyAuthStatus({ mode: 'trusted-device', authenticated: true, currentDeviceId: null, tokenEnabled: true, serverTime: Date.now() });
@@ -4213,6 +4214,106 @@ describe('project ordinary terminal composition',()=>{
   expect(windowBar.props).toBeNull();
   return screen.getByRole('tabpanel',{name:'Agent 与终端'});
  }
+ it('shows current list status and time and only polls the visible resource list', async()=>{
+  const project={id:'project-resource-status',name:'Project',rootPath:'/work',version:1};
+  const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
+  const terminal={id:'terminal-card',projectId:project.id,name:'Debug',description:'Inspect',cwd:'/work',version:1};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  projectTerminalApi.listProjectTerminals.mockResolvedValue([{terminal,runtime:{status:'running',operationId:'terminal-op'}}]);
+  const now=Date.now();
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({
+   agents:{[role.id]:{status:'done',activityAt:now}},
+   terminals:{[terminal.id]:{status:'running',activityAt:now-120_000}},
+  });
+  await renderApp();
+  const panel=within(projectResourcePanel());
+  expect(panel.getByText('已完成')).toBeTruthy();
+  expect(panel.getByText('刚刚')).toBeTruthy();
+  expect(panel.getByText('运行中')).toBeTruthy();
+  expect(panel.getByText('2分钟前')).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab',{name:'任务'}));
+  const reads=projectRoleApi.getProjectResourceStatus.mock.calls.length;
+  await flush(10_000);
+  expect(projectRoleApi.getProjectResourceStatus).toHaveBeenCalledTimes(reads);
+ });
+ it.each(['new','resume'] as const)('launches the menu Agent in %s mode and shows its startup guide',async mode=>{
+  const project={id:'project-resource-launch',name:'Project',rootPath:'/work',version:1};
+  const other={id:'sibling-card',projectId:project.id,name:'Reviewer',agentId:'pi',responsibilities:'Review',version:1};
+  const role={...other,id:'agent-card',name:'Builder',agentId:'codex',version:2};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.listProjectAgents.mockResolvedValue([other,role]);
+  projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_projectId,id)=>({
+   status:id===role.id&&mode==='resume'?'interrupted':'stopped',canStart:true,agentId:role.agentId,roleVersion:role.version,
+   ...(id===role.id&&mode==='resume'?{operationId:'previous',canResume:true,continuity:'existing',carrierDead:true,
+    target:{paneId:'%91',sessionId:'$91',windowId:'@91',sessionName:'hm-a-previous'}}:{continuity:'new'}),
+  }));
+  projectRoleApi.startProjectAgent.mockReturnValue(deferred().promise);
+  await renderApp();
+  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'管理 Builder'}));
+  await flush();
+  fireEvent.click(screen.getByRole('button',{name:mode==='resume'?'恢复运行':'启动'}));
+  await flush();
+  expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(1);
+  expect(projectRoleApi.startProjectAgent).toHaveBeenCalledWith(project.id,role.id,expect.objectContaining({
+   expectedVersion:role.version,requestId:expect.any(String),
+   ...mode==='resume'?{mode:'resume',expectedOperationId:'previous'}:{expectedOperationId:null},
+  }));
+  expect(projectGuideProbe.render).toHaveBeenLastCalledWith(expect.objectContaining({starting:true}));
+  expect(windowBarProps().currentWindowId).toBe(role.id);
+ });
+ it('drops a late launch choice when navigation replaces the project shown by its menu',async()=>{
+  const project={id:'menu-source',name:'Source',rootPath:'/work',version:1} as Project;
+  const next={...project,id:'menu-next',name:'Next'};
+  const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id,next.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockImplementation(async id=>id===next.id?next:project);
+  projectRoleApi.listProjectAgents.mockImplementation(async id=>id===project.id?[role]:[]);
+  const pending=deferred();
+  projectRoleApi.getProjectAgentRuntime.mockReturnValue(pending.promise);
+  await renderApp();
+  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'管理 Builder'}));
+  await flush();
+  act(()=>roleEntry.drawer!.onSelectProject!(next));await flush();
+  await act(async()=>pending.resolve({status:'stopped',canStart:true,agentId:role.agentId,roleVersion:1,continuity:'new'}));
+  await flush();
+  expect(screen.queryByRole('button',{name:'启动'})).toBeNull();
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it('refreshes the visible resource status as soon as the chosen Agent stops',async()=>{
+  const project={id:'project-resource-stop',name:'Project',rootPath:'/work',version:1};
+  const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
+  localStorage.setItem('hm_root_view','project');
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+  localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));
+  projectRoleApi.getProject.mockResolvedValue(project);
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  const run={agentId:role.agentId,paneId:'%1',runId:'run',sessionId:'native'};
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'running',canStart:false,canStop:true,
+   agentId:role.agentId,roleVersion:1,continuity:'existing',operationId:'first',run});
+  projectRoleApi.getProjectResourceStatus.mockResolvedValue({agents:{[role.id]:{status:'running'}},terminals:{}});
+  projectRoleApi.stopProjectAgent.mockImplementation(async()=>{
+   projectRoleApi.getProjectResourceStatus.mockResolvedValue({agents:{[role.id]:{status:'stopped'}},terminals:{}});
+   return {status:'interrupted',canStart:true,canResume:true,agentId:role.agentId,roleVersion:1,continuity:'existing',operationId:'first'};
+  });
+  await renderApp();
+  const panel=within(projectResourcePanel());
+  expect(panel.getByText('运行中')).toBeTruthy();
+  fireEvent.click(panel.getByRole('button',{name:'管理 Builder'}));
+  await flush();
+  fireEvent.click(screen.getByRole('button',{name:'停止运行'}));
+  fireEvent.click(screen.getByRole('button',{name:/确认停止/}));
+  await flush();
+  expect(panel.getByText('已停止')).toBeTruthy();
+ });
  function expectClosedOnProjectPage(resource:{id:string;name:string}){
   const panel=projectResourcePanel();
   expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(resource.id);

@@ -9,6 +9,7 @@ import { isValidSessionName, isValidStartupCmd } from '../tmux/commands.js';
 import { createProjectTerminalStore, isValidTerminalName, type ProjectTerminal, type ProjectTerminalIntent } from './terminals.js';
 import type { ProjectTaskRuntime } from './runtime.js';
 import type { CarrierObservation } from './agentLaunch.js';
+import { liveResourceStatus, type ProjectResourceStatus, type ReadResourceInbox } from './resourceStatus.js';
 import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
 export interface ProjectTerminalSnapshot {
     terminal: ProjectTerminal;
@@ -25,7 +26,7 @@ export interface ProjectTerminalSnapshot {
 export interface ProjectTerminalCarrier {
     adoption?: PaneAdoption<ProjectTerminalIntent>;
     read(intent: ProjectTerminalIntent): Promise<CarrierObservation>;
-    readMany(intents: ProjectTerminalIntent[]): Promise<CarrierObservation[]>;
+    readMany(intents: ProjectTerminalIntent[], includeActivity?: boolean): Promise<CarrierObservation[]>;
     create(intent: ProjectTerminalIntent, beforeCreate: () => Promise<void>): Promise<CarrierObservation>;
     destroy(intent: ProjectTerminalIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
     rename(intent: ProjectTerminalIntent, name: string, beforeWrite: () => Promise<void>): Promise<void>;
@@ -180,6 +181,22 @@ export function createProjectTerminalRuntime(options: {
             });
         },
         async list(projectId: string) { await active(projectId); const intents = store().list(projectId); const observed = await options.carrier.readMany(intents); return intents.map((intent, i) => snapshot(intent, observed[i] ?? { kind: 'unknown' })); },
+        async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox): Promise<Record<string, ProjectResourceStatus>> {
+            await active(projectId);
+            const intents = store().list(projectId);
+            const observations = await options.carrier.readMany(intents, true);
+            return Object.fromEntries(intents.map((intent, index): [string, ProjectResourceStatus] => {
+                const observed = observations[index];
+                const id = intent.terminal.id;
+                if (observed?.kind === 'missing' && intent.target) return [id, { status: 'stopped' }];
+                if (observed?.kind !== 'owned') return [id, {}];
+                if (observed.dead) return [id, { status: 'stopped', ...(observed.activityAt ? { activityAt: observed.activityAt } : {}) }];
+                const run = options.currentRun?.(observed.target.paneId);
+                const record = run && !run.signal.aborted && observed.paneTty && run.process?.tty === observed.paneTty
+                    && run.ref.paneId === observed.target.paneId ? readInbox?.(run.ref) : undefined;
+                return [id, liveResourceStatus('running', observed.activityAt, record)];
+            }));
+        },
         async create(projectId: string, input: Record<string, unknown>): Promise<ProjectTerminalSnapshot> {
             const requestId = requireTrimmedString(input.requestId, 'requestId', 128, 'PROJECT_VALIDATION');
             return options.lock.withLock({ operationId: `project-terminal-${requestId}` }, async () => {

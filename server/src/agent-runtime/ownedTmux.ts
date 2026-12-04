@@ -34,7 +34,11 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):Proje
    }
    return env;
   },
-  read:async intent=>originalPaneObservation(owned(intent).source,await shared.read(owned(intent))),
+  read:async (intent,includeActivity)=>originalPaneObservation(owned(intent).source,await shared.read(owned(intent),includeActivity)),
+  readMany:async (intents,includeActivity)=>{
+   const carriers=intents.map(owned);
+   return (await shared.readMany(carriers,includeActivity)).map((observed,index)=>originalPaneObservation(carriers[index]?.source,observed));
+  },
   adoption:createPaneAdoption(run,shared,owned),
   destroy:(intent,before,liveOnly)=>shared.destroy(owned(intent),before,liveOnly),create:(intent,launch,before)=>shared.create(owned(intent),before,launch),
  };

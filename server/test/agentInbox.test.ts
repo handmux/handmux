@@ -49,6 +49,18 @@ async function harness(options: {
 
 const source = (cursor: string, sourceId = 'pi.extension') => ({ sourceId, cursor });
 
+it('reports idle readiness only for an exact current run after this service restores the provider', async () => {
+  const store = new MemoryInboxStateStore();
+  const first = await harness({ store });
+  await first.projector.restore({ availability: 'ready', snapshot: [] });
+  const reopened = await harness({ store, runtime: first.runtime });
+  expect(reopened.service.currentActivity(reopened.lease.ref)).toEqual({ ready: false });
+  await reopened.projector.restore({ availability: 'ready', snapshot: [] });
+  expect(reopened.service.currentActivity(reopened.lease.ref)).toEqual({ ready: true });
+  const { sessionId: _, ...inexact } = reopened.lease.ref;
+  expect(reopened.service.currentActivity(inexact)).toBeUndefined();
+});
+
 describe('InboxOrderedProjector live operations', () => {
   it('emits ordered user notifications only after first persistent acceptance', async () => {
     const h = await harness();

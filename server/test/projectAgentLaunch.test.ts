@@ -3,12 +3,15 @@ import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
 import { createProjectAgentLaunchService } from '../src/projectTask/agentLaunch.js';
 import { tmpHome } from './tmphome.js';
 import { withRequestAuthority } from '../src/requestAuthority.js';
+import express from 'express';
+import request from 'supertest';
+import { createApiRouter } from '../src/httpApi.js';
 async function fixture() {
  const home=tmpHome('hm-launch-'); const runtime=await createProjectTaskRuntime({home});
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  const role=await runtime.requireStore().createProjectAgent(project.id,{name:'Builder',agentId:'codex',responsibilities:'Keep "quotes"\n职责'});
  let observed:any={kind:'missing'};
- const carrier={readLaunchEnvironment:vi.fn(async()=>({})),destroy:vi.fn(async(_intent:unknown,_before:()=>Promise<void>):Promise<import('../src/projectTask/agentLaunch.js').CarrierObservation>=>({kind:'unknown'})),read:vi.fn(async()=>observed),create:vi.fn(async(intent:any,_prepared?:unknown,validate?:()=>Promise<void>)=>{if(validate)await validate();observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
+ const carrier={readLaunchEnvironment:vi.fn(async()=>({})),destroy:vi.fn(async(_intent:unknown,_before:()=>Promise<void>):Promise<import('../src/projectTask/agentLaunch.js').CarrierObservation>=>({kind:'unknown'})),read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:readonly unknown[])=>intents.map(()=>observed)),create:vi.fn(async(intent:any,_prepared?:unknown,validate?:()=>Promise<void>)=>{if(validate)await validate();observed={kind:'owned',target:{epoch:'epoch',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1'}};return observed;})};
  const prepare=vi.fn(async()=>({executable:'/fixed/runner',args:['arg']}));
  const deps={runtime,carrier,lock:{withLock:async(_owner:any,fn:any)=>fn()},launchFor:()=>({apiVersion:1 as const,prepare}),currentRun:()=>null};
  return {runtime,project,role,carrier,prepare,deps,setObserved:(value:any)=>{observed=value},service:createProjectAgentLaunchService(deps)};
@@ -53,6 +56,54 @@ describe('project Agent launch',()=>{
    const second=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'b'});expect(second.operationId).not.toBe(first.operationId);expect(second.continuity).toBe('new');
   }finally{await f.runtime.close()}
  });
+});
+it('reads project resource status in a batch without changing the role list or persisted launch',async()=>{
+ const f=await fixture();try{
+  const app=express();
+  app.use('/api',createApiRouter({token:'good',projectTask:f.runtime,projectAgentLaunch:f.service}));
+  const agentsPath=`/api/projects/${f.project.id}/agents`;
+  const statusPath=`/api/projects/${f.project.id}/resource-status`;
+  const get=(path:string)=>request(app).get(path).set('Authorization','Bearer good');
+  await request(app).get(statusPath).expect(401);
+  await get(agentsPath).expect(200,[f.role]);
+  await get(statusPath).expect(200,{agents:{[f.role.id]:{status:'unstarted'}},terminals:{}});
+  const started=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'a'});
+  const activityAt=1712345678000;
+  f.setObserved({kind:'owned',target:started.target,activityAt});
+  f.carrier.read.mockClear();
+  await get(statusPath).expect(200,{agents:{[f.role.id]:{status:'running',activityAt}},terminals:{}});
+  expect(f.carrier.read).not.toHaveBeenCalled();
+  expect(f.carrier.readMany).toHaveBeenLastCalledWith([expect.objectContaining({roleId:f.role.id})],true);
+  const persisted=()=>f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches').get();
+  const prior=persisted();
+  f.setObserved({kind:'mismatch'});
+  await get(statusPath).expect(200,{agents:{[f.role.id]:{}},terminals:{}});
+  f.setObserved({kind:'unknown'});
+  await get(statusPath).expect(200,{agents:{[f.role.id]:{}},terminals:{}});
+  f.setObserved({kind:'missing'});
+  await get(statusPath).expect(200,{agents:{[f.role.id]:{status:'stopped'}},terminals:{}});
+  expect(persisted()).toEqual(prior);
+ }finally{await f.runtime.close()}
+});
+it('shows an active Agent as idle after its exact Inbox is ready and has no activity',async()=>{
+ const f=await fixture();try{
+  const lease={ref:{agentId:'codex',paneId:'%1',runId:'first',sessionId:'native'},signal:new AbortController().signal,
+   process:{pid:80,startedAt:200,tty:'/dev/tty123'}};
+  const service=createProjectAgentLaunchService({...f.deps,currentRun:()=>lease});
+  const started=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  f.setObserved({kind:'owned',target:started.target,paneTty:lease.process.tty});
+  expect((await service.resourceStatuses(f.project.id,()=>({ready:false})))[f.role.id]).toEqual({status:'running'});
+  expect((await service.resourceStatuses(f.project.id,()=>({ready:true})))[f.role.id]).toEqual({status:'idle'});
+ }finally{await f.runtime.close()}
+});
+it('rejects a direct first launch if another client already created an operation',async()=>{
+ const f=await fixture();try{
+  await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  f.setObserved({kind:'missing'});
+  await expect(f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'stale-menu',expectedOperationId:null}))
+   .rejects.toMatchObject({code:'VERSION_CONFLICT'});
+  expect(f.carrier.create).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
 });
 it('keeps the running provider snapshot when role configuration changes',async()=>{
  const f=await fixture();try{
@@ -236,6 +287,22 @@ describe('stop a project Agent while keeping its conversation',()=>{
    expect(f.prepareResume).toHaveBeenCalledWith({sessionId:'thread-one',cwd:f.project.rootPath,instructions:'Builder\n\nKeep "quotes"\n职责'},expect.any(AbortSignal));
    await expect(f.stop()).rejects.toMatchObject({code:'VERSION_CONFLICT'});
    expect(f.deps.carrier.destroy).toHaveBeenCalledTimes(1);
+  }finally{await f.runtime.close()}
+ });
+ it('retains the latest verified run activity after an explicit stop',async()=>{
+  const f=await running();try{
+   const activityAt=1712345678000;
+   f.setObserved({kind:'owned',target:f.state.target,activityAt});
+   f.deps.carrier.destroy.mockImplementation(async(_intent:any,before:()=>Promise<void>)=>{
+    await before();f.setObserved({kind:'missing'});return {kind:'missing' as const};
+   });
+   const sourceOccurredAt=activityAt+2_000;
+   const readInbox=vi.fn(()=>({ready:true,state:'done' as const,sourceOccurredAt}));
+   await f.service.stop(f.project.id,f.role.id,f.choice,readInbox);
+   expect(readInbox).toHaveBeenCalledWith(expect.objectContaining({runId:f.choice.expectedRunId}));
+   expect(await createProjectAgentLaunchService(f.deps).resourceStatuses(f.project.id)).toEqual({
+    [f.role.id]:{status:'stopped',activityAt:sourceOccurredAt},
+   });
   }finally{await f.runtime.close()}
  });
  it('withholds stop for a provider without resume and for an unrecorded replacement association',async()=>{
