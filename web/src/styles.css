@@ -647,20 +647,20 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* Nav strip: windows scroll horizontally; the active multi-pane window's tab carries an inline pane menu. */
 /* --win-row-h is the height of every control in this row. The lens switch takes the same height as a tab
    so turning it on cannot resize the row and shift the tabs sitting next to it. */
-.windowbar { --win-row-h: 23px; --win-row-padding: 6px; --win-row-spacing: 8px; --win-edge-width: 40px;
+.windowbar { --win-row-h: 23px; --win-row-padding: 6px; --win-row-spacing: 8px; --win-edge-width: 44px; --win-edge-fill: rgba(255,255,255,.04);
   display: flex; gap: var(--win-row-spacing); align-items: center; padding: var(--win-row-padding) var(--win-row-spacing); background: #222; }
 /* Use the row padding and gap as part of both edge controls' hit areas. */
 .windowbar-leading, .windowbar > .lens-toggle { flex: none; align-self: stretch;
   margin-block: calc(-1 * var(--win-row-padding)); margin-inline: calc(-1 * var(--win-row-spacing)); }
 .windowbar-leading { display: flex; }
-.win-tab.project-home-tab { width: var(--win-edge-width); justify-content: center; padding: 0; padding-inline-start: 4px; border-radius: 4px; background: transparent; color: #cdd6e3; }
+.win-tab.project-home-tab { width: var(--win-edge-width); justify-content: center; padding: 0; padding-inline-start: 4px; border-radius: 4px; background: var(--win-edge-fill); color: #cdd6e3; }
 .win-tab.project-home-tab:active { color: var(--blue); }
 .project-home-tab svg { flex: none; width: 20px; height: 20px; transform: rotate(180deg); }
 .windowbar-scroll { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
 .lens-toggle {
   display: inline-flex; align-items: center; justify-content: center;
   width: var(--win-edge-width); min-height: var(--win-row-h); padding: 0; padding-inline-end: 4px; border: 0; border-radius: 4px;
-  background: transparent; color: #cdd6e3;
+  background: var(--win-edge-fill); color: #cdd6e3;
   touch-action: manipulation; -webkit-tap-highlight-color: transparent;
 }
 .lens-toggle:active { color: var(--blue); }
