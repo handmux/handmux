@@ -5,7 +5,7 @@ import {
 } from '../api.js';
 import { useAgentCatalogDescriptor } from '../agentCatalog.js';
 import {
-  AgentMark, GaugeIcon, MoreHorizontalIcon, PencilIcon, RefreshIcon, RenewIcon, XIcon,
+  AgentMark, ChevronRightIcon, GaugeIcon, MoreHorizontalIcon, PencilIcon, RefreshIcon, RenewIcon, XIcon,
 } from './icons.jsx';
 import { getLangCode, t } from '../i18n';
 import { getAgentUsageEnabled, setAgentUsageEnabled } from '../storage.js';
@@ -444,7 +444,7 @@ function AgentUsageCard({
                 <span>{t('usage.modelLimits')}</span>
                 <span className="usage-model-limits-meta">
                   <span className="usage-model-limits-count">{modelGroups.length}</span>
-                  <span className="usage-model-limits-chevron" aria-hidden="true">›</span>
+                  <span className="usage-model-limits-chevron"><ChevronRightIcon /></span>
                 </span>
               </button>
               <div

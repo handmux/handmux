@@ -58,7 +58,9 @@ describe('heading folding', () => {
   it('hides the section content but never a heading', () => {
     const { root } = mount();
     const caret = caretOf(root, '一级');
-    caret.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const icon = caret.querySelector('svg[aria-hidden="true"] path');
+    expect(icon).not.toBeNull();
+    icon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     // every paragraph goes, every heading stays (they are what you fold around)
     expect(hidden(root)).toEqual(['一级正文。', '二级正文 A。', '三级正文。', '二级正文 B。']);
     expect(root.querySelectorAll('h1, h2, h3').length).toBe(5);

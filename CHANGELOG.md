@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- 统一下拉菜单和折叠入口的箭头图标。
+
 ### Fixed
 
 - 项目首页、Agent 和终端的文件与 Git 入口统一从项目目录打开，修复接管已有 Agent 后无法读取目录的问题。

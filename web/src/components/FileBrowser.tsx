@@ -7,7 +7,7 @@ import { joinPath } from '../docPath.js';
 import { isImeKey } from '../keyboardEvent.js';
 import { formatBytes, formatRelativeTime } from '../format.js';
 import { getBrowserSort, setBrowserSort, getBrowserCollapseHidden, setBrowserCollapseHidden, type SortMode } from '../storage.js';
-import { FolderIcon, FileIcon, FileTextIcon, ImageIcon, ArrowUpIcon, DownloadIcon, LocateIcon, FolderPlusIcon, UploadIcon, CopyIcon, MoreHorizontalIcon } from './icons.jsx';
+import { FolderIcon, FileIcon, FileTextIcon, ImageIcon, ArrowUpIcon, DownloadIcon, LocateIcon, FolderPlusIcon, UploadIcon, CopyIcon, MoreHorizontalIcon, ChevronDownIcon } from './icons.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import Dropdown from './Dropdown.jsx';
 import type { ActionSheetItem } from './ActionSheet.jsx';
@@ -528,7 +528,7 @@ export default function FileBrowser({
                 aria-label={t('filebrowser.rootSelect')} onClick={() => setRootMenuOpen((o) => !o)}
               >
                 <span>{rootLabel(curRoot)}/</span>
-                <span className={`dd-caret${rootMenuOpen ? ' open' : ''}`} aria-hidden="true">▾</span>
+                <span className={`dd-caret${rootMenuOpen ? ' open' : ''}`}><ChevronDownIcon /></span>
               </button>
               {rootMenuOpen && (
                 <div className="dd-menu" role="listbox">

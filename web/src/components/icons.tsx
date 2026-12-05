@@ -9,10 +9,10 @@ import terminalLogo from '../assets/terminal-heroicons.svg?raw';
 import type { CSSProperties, SVGProps } from 'react';
 import { useAgentCatalogDescriptor } from '../agentCatalog.js';
 
-const base: SVGProps<SVGSVGElement> = {
+const base = {
   viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-};
+} satisfies SVGProps<SVGSVGElement>;
 
 export function FolderIcon() {
   return (
@@ -121,13 +121,34 @@ export function TargetIcon() {
   );
 }
 
-// ▾ minimize the sheet (slide it back down).
+const chevronDownPath = 'm6 9 6 6 6-6';
+
 export function ChevronDownIcon() {
   return (
     <svg {...base}>
-      <path d="m6 9 6 6 6-6" />
+      <path d={chevronDownPath} />
     </svg>
   );
+}
+
+// Markdown headings are rendered as HTML outside React's ownership.
+export function createChevronDownSvg(doc: Document): SVGSVGElement {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(namespace, 'svg');
+  const attributes = {
+    viewBox: base.viewBox,
+    fill: base.fill,
+    stroke: base.stroke,
+    'stroke-width': base.strokeWidth,
+    'stroke-linecap': base.strokeLinecap,
+    'stroke-linejoin': base.strokeLinejoin,
+    'aria-hidden': base['aria-hidden'],
+  };
+  for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, String(value));
+  const path = doc.createElementNS(namespace, 'path');
+  path.setAttribute('d', chevronDownPath);
+  svg.append(path);
+  return svg;
 }
 
 // › navigation affordance for compact iOS-style list rows.

@@ -6,6 +6,7 @@
 // nested-layer portal invisible here.
 import { useEffect, useState } from 'react';
 import { t } from '../i18n';
+import { ChevronDownIcon, ChevronRightIcon } from './icons.jsx';
 
 export interface DocTocItem {
   id: string;
@@ -69,7 +70,7 @@ export default function DocToc({ open, items, onSelect, onClose }: DocTocProps) 
                         ? current.filter((id) => id !== item.id)
                         : [...current, item.id]
                     ))}>
-                    {folded ? '▸' : '▾'}
+                    {folded ? <ChevronRightIcon /> : <ChevronDownIcon />}
                   </button>
                 ) : <span className="doc-toc-fold is-empty" aria-hidden="true" />}
                 <button className="doc-toc-item"

@@ -165,7 +165,8 @@ describe('FileBrowser', () => {
       // the static ~/ span is replaced by a root dropdown; it shows the home root to start
       expect(container.querySelector('.browse-home')).toBeNull();
       const trigger = container.querySelector('.browse-root');
-      expect(trigger.textContent).toContain('~/');
+      expect(trigger.textContent.trim()).toBe('~/');
+      expect(trigger.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
       // open the menu → an option per root
       await click(trigger);
       await settle();
@@ -268,7 +269,8 @@ describe('FileBrowser', () => {
   it('offers the sort modes in a dropdown, marks the active one, and applies the pick', async () => {
     await render({ path: null });
     await settle();
-    expect(sortTrigger().textContent).toContain('默认');
+    expect(sortTrigger().textContent.trim()).toBe('默认');
+    expect(sortTrigger().querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(sortTrigger().getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('.dd-menu')).toBeNull(); // nothing until it is opened
     await click(sortTrigger());

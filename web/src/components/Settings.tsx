@@ -11,7 +11,7 @@ import {
 import { t, getLangCode, setLang, AVAILABLE } from '../i18n';
 import { SNAPSHOT_INTERVALS } from '../terminalTransport.js';
 import { useBackButton } from '../hooks/useBackButton.js';
-import { CheckIcon } from './icons.jsx';
+import { CheckIcon, ChevronDownIcon } from './icons.jsx';
 import DeviceManagement from './DeviceManagement.js';
 import { isTrustedDeviceEnabled, isTrustedOriginEnabled } from '../authSession.js';
 import type { TerminalHandle } from './Terminal.js';
@@ -278,7 +278,7 @@ function UpdateNotice({ updateInfo }: { updateInfo: UpdateInfo | null | undefine
       )}
       {whatsNew.length > 1 && (
         <details className="settings-update-more">
-          <summary>{t('settings.update_more', { n: whatsNew.length - 1 })}</summary>
+          <summary>{t('settings.update_more', { n: whatsNew.length - 1 })}<ChevronDownIcon /></summary>
           <ul className="settings-update-new">
             {whatsNew.slice(1).map((release) => (
               <li key={release.version}>

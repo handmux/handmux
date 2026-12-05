@@ -1187,7 +1187,7 @@ export default function Drawer({
             <div className="drawer-orphans">
               <button className="drawer-orphans-head" onClick={() => setOrphOpen((o) => !o)}>
                 <span>{t('drawer.orphans.title', { n: orphans.length })}</span>
-                <span className="drawer-orphans-caret" aria-hidden="true">{orphOpen ? '▾' : '▸'}</span>
+                <span className="drawer-orphans-caret">{orphOpen ? <ChevronDownIcon /> : <ChevronRightIcon />}</span>
               </button>
               {orphOpen && (
                 <>

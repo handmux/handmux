@@ -934,7 +934,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
                   <button className="browser-close-trigger" aria-expanded={timeOpen}
                     onClick={() => setTimeOpen((value) => !value)}>
                     <strong>{t('browser.closeTiming')}</strong>
-                    <span>{t('browser.minutes', { value: closeAfter })} ▾</span>
+                    <span className="browser-close-value">{t('browser.minutes', { value: closeAfter })}<ChevronDownIcon /></span>
                   </button>
                   {timeOpen && (
                     <div className="browser-time-options" role="group" aria-label={t('browser.closeTiming')}>

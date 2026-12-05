@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { ChevronDownIcon } from './icons.jsx';
 
 // Our own themed dropdown — a native <select> can't be styled consistently across iOS/Android, and
 // its wheel picker clashes with the app's dark modal. A field-styled trigger opens a themed menu;
@@ -47,7 +48,7 @@ export default function Dropdown({ value, options, onChange, ariaLabel, disabled
         onClick={() => setOpen((o) => !o)}
       >
         <span className="dd-value">{selected?.label}</span>
-        <span className={`dd-caret${open ? ' open' : ''}`} aria-hidden="true">▾</span>
+        <span className={`dd-caret${open ? ' open' : ''}`}><ChevronDownIcon /></span>
       </button>
       {open && (
         <div className="dd-menu" role="listbox">

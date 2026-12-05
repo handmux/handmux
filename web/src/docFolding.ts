@@ -15,6 +15,7 @@
 // Collapsed content is deliberately invisible to BOTH read-aloud and find — a folded section is not what
 // the reader is looking at (see docSpeech.inSkippedBlock / docFind.textNodes).
 import { t } from './i18n';
+import { createChevronDownSvg } from './components/icons.jsx';
 
 const HEADING_SELECTOR = 'h1, h2, h3, h4, h5, h6';
 const HIDDEN_CLASS = 'md-section-hidden';
@@ -56,11 +57,12 @@ export function installHeadingFolding(root: HTMLElement): () => void {
       continue;
     }
     if (heading.querySelector(':scope > .md-fold')) continue; // already installed
-    const caret = document.createElement('span');
+    const caret = root.ownerDocument.createElement('span');
     caret.className = 'md-fold';
     caret.setAttribute('role', 'button');
     caret.setAttribute('tabindex', '0');
     caret.setAttribute('aria-label', t('doc.tocCollapse'));
+    caret.append(createChevronDownSvg(root.ownerDocument));
     heading.prepend(caret);
   }
 
