@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { gitWorktree } from '../api.js';
 import { ApiError } from '../apiErrors.js';
 import { t } from '../i18n';
@@ -427,6 +427,13 @@ export function AgentConversationQueueControl({
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [editor?.expiresAt, editor?.token]);
+  useLayoutEffect(() => {
+    const textarea = editorTextareaRef.current;
+    if (!textarea || textarea.ownerDocument.activeElement !== textarea) return;
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
+    textarea.scrollTop = textarea.scrollHeight;
+  }, [editor?.item.id]);
   useEffect(() => {
     const textarea = editorTextareaRef.current;
     if (!textarea || !editor) return;

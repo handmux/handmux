@@ -499,7 +499,7 @@ describe('Agent Conversation controls UI', () => {
     }
   });
 
-  it('keeps the same focused editor enabled while the real controls hook renews its lease', async () => {
+  it('opens the queue editor at the end and preserves its selection during lease renewal', async () => {
     vi.useFakeTimers();
     let finishRenew!: (value: controlsApi.ConversationQueueEditLease) => void;
     let finishCommit!: () => void;
@@ -522,6 +522,9 @@ describe('Agent Conversation controls UI', () => {
       fireEvent.keyDown(screen.getByRole('button', { name: 'queued' }), { key: 'Enter' });
       await act(async () => {});
       const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+      expect(document.activeElement).toBe(input);
+      expect(input.selectionStart).toBe(input.value.length);
+      expect(input.selectionEnd).toBe(input.value.length);
       fireEvent.change(input, { target: { value: 'unsaved draft' } });
       input.focus();
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
@@ -530,9 +533,12 @@ describe('Agent Conversation controls UI', () => {
       expect(screen.getByRole('textbox')).toBe(input);
       expect(document.activeElement).toBe(input);
       fireEvent.change(input, { target: { value: 'typing during renewal' } });
+      input.setSelectionRange(3, 6);
       await act(async () => { finishRenew({ token: 'lease', text: 'queued', expiresAt: Date.now() + 30_000 }); });
       expect(input.value).toBe('typing during renewal');
       expect(document.activeElement).toBe(input);
+      expect(input.selectionStart).toBe(3);
+      expect(input.selectionEnd).toBe(6);
       const save = screen.getByRole('button', { name: '保存' });
       fireEvent.click(save);
       expect(input.readOnly).toBe(true);
