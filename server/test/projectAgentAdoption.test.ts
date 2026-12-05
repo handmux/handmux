@@ -68,10 +68,13 @@ async function fixture() {
     const command = returnsToShell ? ['/bin/sh', '-c', '/bin/cat -u; exec /bin/sh -i'] : ['/bin/cat', '-u'];
     const [paneId, pid, tty] = (await run([...args, '-P', '-F', '#{pane_id}|#{pane_pid}|#{pane_tty}', ...command])).trim().split('|') as [string, string, string];
     const source = (await carrier.adoption!.list()).find(row => row.paneId === paneId)!;
-    const rows = await processes.inspectForegroundGroupFresh!(source);
-    const process = rows.find(row => row.tty === tty && (returnsToShell
-      ? row.pid !== Number(pid) && row.commandLine?.includes('/bin/cat') : row.pid === Number(pid)));
-    expect(process?.startedAt).toBeGreaterThan(0);
+    const process = await vi.waitFor(async () => {
+      const rows = await processes.inspectForegroundGroupFresh!(source);
+      const candidate = rows.find(row => row.tty === tty && (returnsToShell
+        ? row.pid !== Number(pid) && row.commandLine?.includes('/bin/cat') : row.pid === Number(pid)));
+      expect(candidate?.startedAt ?? 0).toBeGreaterThan(0);
+      return candidate!;
+    });
     const lease = {
       ref: { agentId: 'codex', sessionId: 'thread-' + name, paneId, runId: 'run-' + name }, signal: new AbortController().signal,
       process: { pid: process!.pid, startedAt: process!.startedAt!, tty }
@@ -291,6 +294,8 @@ it('moves an ordinary terminal directly, retains its process and edits its origi
   const f = await fixture();
   const agent = await f.pane(['new-session', '-d', '-s', '开发', '-n', '调试 窗口'], 'agent');
   const [paneId, pid] = (await f.run(['split-window', '-h', '-d', '-t', agent.ref.paneId, '-P', '-F', '#{pane_id}|#{pane_pid}', '/bin/cat', '-u'])).trim().split('|');
+  await expect.poll(async () => (await f.run(['display-message', '-p', '-t', paneId!, '#{pane_current_command}'])).trim())
+    .toBe('cat');
   const candidates = await f.auth(request(f.app).get(f.base + '/terminal-candidates')).expect(200);
   expect(candidates.body).toEqual([expect.objectContaining({ paneId, windowName: '调试 窗口', paneIndex: 1, currentCommand: 'cat' })]);
   const { sourceToken } = candidates.body[0];
