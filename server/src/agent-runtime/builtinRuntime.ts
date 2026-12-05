@@ -13,6 +13,7 @@ import {
 import { createCodeBuddyConversationAdapter } from '../agents/codebuddyConversation.js';
 import { createCodeBuddyInteractionAdapter } from '../agents/codebuddyInteraction.js';
 import type { CodeBuddyInteractionControl } from '../agents/codebuddyInteraction.js';
+import type { PendingMenuEvidence } from '../agents/pendingMenu.js';
 import type { CodeBuddyConversationControl } from '../agents/codebuddyConversation.js';
 import { createCodexConversationAdapter } from '../agents/codexConversation.js';
 import { createCodexInteractionAdapter } from '../agents/codexInteraction.js';
@@ -62,6 +63,9 @@ export interface BuiltinAgentRuntimeOptions
     & {
       paneKind?(paneId: string, process?: { pid: number; startedAt?: number }, sessionId?: string): string | null;
     };
+  // The interaction poller's per-pane menu observation, shared with the CodeBuddy Hook connector so the
+  // Inbox can tell a real gate from a permission evaluation that never drew a dialog.
+  codebuddyPendingMenus?: PendingMenuEvidence;
   codebuddyConversationControl?: CodeBuddyConversationControl;
   codebuddyInteractionControl?: CodeBuddyInteractionControl;
   claudeEvents?: Partial<NonNullable<Parameters<typeof createClaudeConversationAdapter>[0]>['sessions']>
@@ -184,6 +188,7 @@ export function createCodexConversationActivityReader(
 export function createBuiltinAgentRuntime({
   home,
   codebuddyEvents,
+  codebuddyPendingMenus,
   codebuddyConversationControl,
   codebuddyInteractionControl,
   claudeEvents,
@@ -303,6 +308,7 @@ export function createBuiltinAgentRuntime({
               ...(message ? { message } : {}),
               ...(availability === 'ready' ? { lastSuccessAt: Date.now() } : {}),
             }),
+            codebuddyPendingMenus,
           ),
         }),
         start: () => {

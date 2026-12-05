@@ -6,6 +6,8 @@ import { CodeBuddyHookBridgeConnector } from '../connectors/codebuddy/index.js';
 import type { HookBridgeNativeTail } from '../connectors/hookBridge.js';
 import { codebuddyProjectsDir, codebuddySessionsDir } from '../src/agents/codebuddy.js';
 import { CodeBuddyNativeTailReader } from '../src/agents/codebuddyNativeTail.js';
+import { createPendingMenuEvidence } from '../src/agents/pendingMenu.js';
+import type { PendingMenuEvidence } from '../src/agents/pendingMenu.js';
 import { createBuiltinAgentRuntime } from '../src/agent-runtime/builtinRuntime.js';
 import type { ForegroundProcessIdentity, LivePane, ProcessContext, ReadonlyPaneSource } from '../src/agent-runtime/adapter.js';
 import type { AgentRuntime } from '../src/agent-runtime/runtime.js';
@@ -98,11 +100,12 @@ function writeStateRow(
   sequence: number,
   payload: Record<string, unknown>,
   agent = WRITER_AGENT,
+  ts = sequence * 10,
 ): void {
   const state = (() => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>; } catch { return {}; }
   })();
-  state[PANE_ID] = { ts: sequence * 10, src, host: 'test-host', agent, process: CODEBUDDY_PROCESS, sequence, payload };
+  state[PANE_ID] = { ts, src, host: 'test-host', agent, process: CODEBUDDY_PROCESS, sequence, payload };
   fs.writeFileSync(file, JSON.stringify(state));
 }
 
@@ -145,6 +148,7 @@ function eventFiles(eventDirectory: string): string[] {
 async function harness(
   launcherVisible: () => boolean = () => true,
   nativeTail?: HookBridgeNativeTail,
+  pendingMenus?: PendingMenuEvidence,
 ) {
   const directory = root();
   const runtimeDirectory = path.join(directory, 'runtime');
@@ -170,6 +174,7 @@ async function harness(
     panes,
     process,
     ...(nativeTail ? { nativeTail } : {}),
+    ...(pendingMenus ? { pendingMenus } : {}),
     pollMs: 50,
     retryDelayMs: 5,
     maxRetryDelayMs: 10,
@@ -287,6 +292,39 @@ describe('CodeBuddy Hook → LocalAgentBridge → Inbox vertical slice', () => {
     writeStateRow(hookStateFile, 'stop', 2, { session_id: SESSION, last_assistant_message: '跑完了' });
     await vi.waitFor(() => expect(runtime.inbox.read().records).toEqual([
       expect.objectContaining({ state: 'done', message: '跑完了' }),
+    ]), { timeout: 2_000 });
+  });
+
+  it('does not report a gate that never drew a dialog, and follows the menu when one appears', async () => {
+    // Measured on 2.187.0: with the mode auto-approving, a Bash call emits `prompt → permreq → stop` and no
+    // dialog is ever drawn. Without current evidence the pane sat at 需要你 for the whole turn.
+    const pendingMenus = createPendingMenuEvidence();
+    const { runtime, hookStateFile, eventDirectory } = await harness(() => true, undefined, pendingMenus);
+    writeStateRow(hookStateFile, 'prompt', 1, { session_id: SESSION, prompt: '开始' });
+    writeSpoolEvent(eventDirectory, 1, 'prompt', { session_id: SESSION, prompt: '开始' });
+    writeStateRow(hookStateFile, 'permreq', 2, { session_id: SESSION, tool_name: 'Bash' }, WRITER_AGENT, Date.now());
+    writeSpoolEvent(eventDirectory, 2, 'permreq', { session_id: SESSION, tool_name: 'Bash' });
+    await vi.waitFor(() => expect(runtime.inbox.read().records).toEqual([
+      expect.objectContaining({ state: 'working' }),
+    ]), { timeout: 2_000 });
+
+    // The interaction poller reports a menu on the pane: now it really is blocked, and the gate stands.
+    pendingMenus.record(PANE_ID, true);
+    await vi.waitFor(() => expect(runtime.inbox.read().records).toEqual([
+      expect.objectContaining({ state: 'waiting', message: '需要你授权：Bash' }),
+    ]), { timeout: 2_000 });
+  });
+
+  it('keeps a long auto-approved tool out of 需要你 while the pane shows no menu', async () => {
+    // The gate is old enough to pass the debounce, so only the screen evidence can tell that the pane is
+    // working rather than waiting.
+    const pendingMenus = createPendingMenuEvidence();
+    pendingMenus.record(PANE_ID, false);
+    const { runtime, hookStateFile, eventDirectory } = await harness(() => true, undefined, pendingMenus);
+    writeStateRow(hookStateFile, 'permreq', 1, { session_id: SESSION, tool_name: 'Bash' });
+    writeSpoolEvent(eventDirectory, 1, 'permreq', { session_id: SESSION, tool_name: 'Bash' });
+    await vi.waitFor(() => expect(runtime.inbox.read().records).toEqual([
+      expect.objectContaining({ state: 'working' }),
     ]), { timeout: 2_000 });
   });
 

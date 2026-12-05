@@ -85,6 +85,44 @@ export function classifyCodeBuddy(src: unknown, rawBody: unknown = {}): AgentHoo
   return null;
 }
 
+// Is a Hook `permreq` still a gate the user is sitting on?
+//
+// It is NOT by itself: CodeBuddy evaluates permissions for every tool call and fires this Hook whether or
+// not a dialog is drawn. Measured on 2.187.0 — with "don't ask again this session" on, a Bash call emitted
+// `prompt → permreq → stop` and never showed a dialog; a real gate showed one and held `permreq` for the
+// whole 34s the user took to answer, with no `Notification(permission_prompt)` at any point (so that
+// notification cannot be the gate signal either). What separates the two:
+//
+//   • the transcript (progress): the granted tool's `function_call_result` lands within ~1s of an
+//     auto-approved call, so a later record means the pane moved past the gate. This is the existing
+//     codebuddyNativeTail verdict, passed in by the connector that already reads it.
+//   • the screen (menu): a parsed menu on the pane is the only proof a dialog is up right now. The
+//     interaction adapter publishes it every poll; it is authoritative only while fresh.
+//   • neither available: a short debounce. Auto-approved calls resolve inside ~1s, so a gate that is still
+//     alone after a few seconds is far more likely real than not — the safe direction when evidence is
+//     missing is to report the gate, never to swallow it.
+export const GATE_DEBOUNCE_MS = 3_000;
+export const GATE_EVIDENCE_MS = 2_000;
+
+export function gateStillWaiting({
+  occurredAt,
+  now,
+  menu,
+  progress,
+}: {
+  occurredAt: number | undefined;
+  now: number;
+  menu: { hasMenu: boolean; at: number } | null | undefined;
+  progress: boolean;
+}): boolean {
+  if (progress) return false;
+  if (menu && Number.isFinite(menu.at) && now - menu.at <= GATE_EVIDENCE_MS) return menu.hasMenu;
+  // No usable evidence: fall back to age. A row without a clock keeps the Hook's own answer (true) —
+  // inventing "not waiting" from missing data is the one direction that silently drops a card.
+  if (typeof occurredAt !== 'number' || !Number.isFinite(occurredAt)) return true;
+  return now - occurredAt >= GATE_DEBOUNCE_MS;
+}
+
 // Which record markings are CodeBuddy's self same pipeline may read. The shared writer stamps the Agent's
 // own id on every spool file and state row, so a row carrying another provider's mark must fail closed
 // rather than be projected as CodeBuddy state. Exported here, next to the event vocabulary, because both

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { classifyCodeBuddy, createCodebuddyEvents } from '../src/codebuddyEvents.js';
+import { classifyCodeBuddy, createCodebuddyEvents, gateStillWaiting } from '../src/codebuddyEvents.js';
 import { acceptsCodeBuddyAgent } from '../connectors/codebuddy/index.js';
 import { codebuddyProjectsDir } from '../src/agents/codebuddy.js';
 import { CodeBuddyNativeTailReader } from '../src/agents/codebuddyNativeTail.js';
@@ -21,6 +21,35 @@ import {
   agentName,
 } from '../src/cli/agentIntegration.js';
 import { tmpHome } from './tmphome.js';
+
+describe('gateStillWaiting', () => {
+  // A Hook `permreq` is fired for every tool call CodeBuddy evaluates, including the ones its mode
+  // auto-approves without drawing a dialog (measured on 2.187.0). Only evidence that the pane is still
+  // blocked keeps it a gate.
+  const now = 1_000_000;
+  it('stays a gate while a parsed menu is on the pane', () => {
+    expect(gateStillWaiting({ occurredAt: now - 60_000, now, menu: { hasMenu: true, at: now - 500 }, progress: false }))
+      .toBe(true);
+  });
+  it('is not a gate once the pane shows no menu — a long tool must not read as waiting', () => {
+    expect(gateStillWaiting({ occurredAt: now - 60_000, now, menu: { hasMenu: false, at: now - 500 }, progress: false }))
+      .toBe(false);
+  });
+  it('is not a gate once the transcript moved past it', () => {
+    expect(gateStillWaiting({ occurredAt: now - 60_000, now, menu: { hasMenu: true, at: now }, progress: true }))
+      .toBe(false);
+  });
+  it('falls back to age when nothing has observed the pane', () => {
+    expect(gateStillWaiting({ occurredAt: now - 1_000, now, menu: null, progress: false })).toBe(false);
+    expect(gateStillWaiting({ occurredAt: now - 5_000, now, menu: null, progress: false })).toBe(true);
+    // Stale evidence is no evidence: an observation older than the window cannot speak for the pane.
+    expect(gateStillWaiting({ occurredAt: now - 5_000, now, menu: { hasMenu: false, at: now - 10_000 }, progress: false }))
+      .toBe(true);
+  });
+  it('keeps the Hook\'s answer when the row carries no clock', () => {
+    expect(gateStillWaiting({ occurredAt: undefined, now, menu: null, progress: false })).toBe(true);
+  });
+});
 
 const directories: string[] = [];
 afterEach(() => {
