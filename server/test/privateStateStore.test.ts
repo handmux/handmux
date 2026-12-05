@@ -2,11 +2,43 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fsyncDirectorySync, PrivateStateStore } from '../src/privateStateStore.js';
+import { fsyncDirectorySync, PrivateStateStore, sweepStaleTemporaries } from '../src/privateStateStore.js';
 
 let home: string;
 beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'handmux-private-state-')); });
 afterEach(() => { fs.rmSync(home, { recursive: true, force: true }); });
+
+describe('sweepStaleTemporaries', () => {
+  it('removes only its own abandoned temporaries, and only when they are old enough', () => {
+    // A SIGKILL between openSync and rename leaves the sibling behind; nothing else ever will.
+    const file = path.join(home, 'inbox-state.json');
+    const stale = path.join(home, 'inbox-state.json.4242.abandoned.tmp');
+    const fresh = path.join(home, 'inbox-state.json.4243.in-flight.tmp');
+    const foreign = path.join(home, 'other-store.json.4244.abandoned.tmp');
+    for (const candidate of [stale, fresh, foreign]) fs.writeFileSync(candidate, '{}');
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    fs.utimesSync(stale, old, old);
+    fs.utimesSync(foreign, old, old);
+
+    expect(sweepStaleTemporaries(file)).toBe(1);
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(fs.existsSync(fresh)).toBe(true); // a live writer may still own it
+    expect(fs.existsSync(foreign)).toBe(true); // another store's file is not ours to remove
+  });
+
+  it('sweeps once per store instance, on the first write', () => {
+    const file = path.join(home, 'inbox-state.json');
+    const stale = path.join(home, 'inbox-state.json.4242.abandoned.tmp');
+    fs.writeFileSync(stale, '{}');
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    fs.utimesSync(stale, old, old);
+
+    const store = new PrivateStateStore<{ ok: boolean }>(file);
+    store.write({ ok: true });
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ok: true });
+  });
+});
 
 describe('PrivateStateStore', () => {
   it('keeps directory fsync strict on POSIX and tolerates only known Windows unsupported errors', () => {

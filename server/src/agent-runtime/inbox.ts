@@ -35,6 +35,24 @@ const EVENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const TERMINAL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const RUN_RETENTION_MS = TERMINAL_RETENTION_MS;
+// Bounds on what is PERSISTED, separate from how long a terminal state stays meaningful. Both arrays are
+// dedup receipts — history a restart may replay against, not user data — so keeping every cursor and every
+// dead run only grows the file (measured: 3.4 MB, 771 runs, 2 430 receipts) and every event rewrites it
+// whole. The newest receipts are the ones a replay can still match.
+const MAX_SOURCE_RECEIPTS_PER_SOURCE = 8;
+const MAX_PERSISTED_RUNS = 64;
+
+// How recently a run was heard from, for eviction order. A run with nothing left is the oldest possible.
+function newestReceiptAt(run: PersistedInboxRun): number {
+  let newest = run.latest?.receivedAt ?? 0;
+  for (const receipt of run.sources) {
+    if (receipt.lastReceivedAt > newest) newest = receipt.lastReceivedAt;
+  }
+  for (const receipt of run.events) {
+    if (receipt.lastReceivedAt > newest) newest = receipt.lastReceivedAt;
+  }
+  return newest;
+}
 const STATES = new Set<InboxState>(['working', 'waiting', 'done', 'error']);
 const AVAILABILITIES = new Set<InboxAvailability>(['ready', 'degraded', 'unavailable']);
 
@@ -544,6 +562,18 @@ export class InboxService {
       }
       return current || !!run.latest || run.sources.length > 0 || run.events.length > 0;
     });
+    if (this.#state.runs.length > MAX_PERSISTED_RUNS) {
+      // Oldest first, and never a run the registry still calls current — a live pane keeps its receipts.
+      const excess = this.#state.runs
+        .filter((run) => this.#runs.status(run.run) !== 'current')
+        .sort((a, b) => newestReceiptAt(a) - newestReceiptAt(b))
+        .slice(0, this.#state.runs.length - MAX_PERSISTED_RUNS);
+      if (excess.length > 0) {
+        const dropped = new Set(excess);
+        this.#state.runs = this.#state.runs.filter((run) => !dropped.has(run));
+        changed = true;
+      }
+    }
     if (this.#state.runs.length !== runCount) {
       changed = true;
       this.#rebuildRunIndex();
@@ -636,6 +666,13 @@ export class InboxService {
       ...(details.eventId === undefined ? {} : { eventId: details.eventId }),
       lastReceivedAt: receivedAt,
     });
+    // One receipt per (sourceId, cursor) and a cursor only moves forward, so the old ones can never match
+    // again — keep the newest few and drop the rest.
+    const sameSource = run.sources.filter((receipt) => receipt.sourceId === source.sourceId);
+    if (sameSource.length > MAX_SOURCE_RECEIPTS_PER_SOURCE) {
+      const stale = new Set(sameSource.slice(0, sameSource.length - MAX_SOURCE_RECEIPTS_PER_SOURCE));
+      run.sources = run.sources.filter((receipt) => !stale.has(receipt));
+    }
   }
 
   #terminalNotification(

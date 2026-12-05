@@ -52,8 +52,37 @@ export function ensurePrivateDirectorySync(directory: string): void {
   }
 }
 
+// A killed process leaves its half-written sibling behind: write() cleans up on every ERROR path, but a
+// SIGKILL between openSync and rename has nobody to run that cleanup. They are harmless (unique names, never
+// read back) yet they accumulate — one store here had 154 of them over a few months. Sweep once per store
+// instance, and only files old enough that no live writer can still own them.
+const STALE_TEMPORARY_MS = 60 * 60 * 1000;
+
+export function sweepStaleTemporaries(file: string, now = Date.now()): number {
+  const directory = path.dirname(file);
+  const prefix = `${path.basename(file)}.`;
+  let removed = 0;
+  let names: string[];
+  try {
+    names = fs.readdirSync(directory);
+  } catch {
+    return 0;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+    const candidate = path.join(directory, name);
+    try {
+      if (now - fs.statSync(candidate).mtimeMs < STALE_TEMPORARY_MS) continue;
+      fs.unlinkSync(candidate);
+      removed += 1;
+    } catch { /* a concurrent writer took it, or it is not ours to remove */ }
+  }
+  return removed;
+}
+
 export class PrivateStateStore<T> {
   readonly file: string;
+  #swept = false;
 
   constructor(file: string) {
     this.file = path.resolve(file);
@@ -81,6 +110,10 @@ export class PrivateStateStore<T> {
   write(value: T): void {
     const directory = path.dirname(this.file);
     ensurePrivateDirectorySync(directory);
+    if (!this.#swept) {
+      this.#swept = true;
+      sweepStaleTemporaries(this.file);
+    }
     const temporary = `${this.file}.${process.pid}.${crypto.randomUUID()}.tmp`;
     let descriptor: number | null = null;
     try {

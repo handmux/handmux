@@ -61,6 +61,24 @@ it('reports idle readiness only for an exact current run after this service rest
   expect(reopened.service.currentActivity(inexact)).toBeUndefined();
 });
 
+describe('InboxOrderedProjector persistence bounds', () => {
+  it('keeps only the newest receipts per source instead of growing the state file forever', async () => {
+    // Every accepted operation used to append a receipt and never drop one: 2 430 of them across 771 runs in
+    // one real store, rewritten whole on every event.
+    const store = new MemoryInboxStateStore();
+    const h = await harness({ store });
+    for (let i = 1; i <= 30; i += 1) {
+      await h.projector.forRun(h.lease).submit({
+        kind: 'set', state: 'working', source: source(`cursor-${i}`), message: `step ${i}`,
+      });
+    }
+    const persisted = store.load() as PersistedInboxState;
+    const run = persisted.runs.find((entry) => entry.run.runId === h.lease.ref.runId);
+    expect(run?.sources.length).toBe(8);
+    expect(run?.sources.at(-1)?.cursor).toBe('cursor-30');
+  });
+});
+
 describe('InboxOrderedProjector live operations', () => {
   it('emits ordered user notifications only after first persistent acceptance', async () => {
     const h = await harness();
