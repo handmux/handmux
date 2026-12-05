@@ -3,7 +3,7 @@
 // answer. It is deliberately thin: CodeBuddy drives the same file Hooks and the same shared writer as
 // Claude, so the only CodeBuddy-specific pieces are the record marking, the pane-process anchor, and the
 // `src`+payload classification (src/codebuddyEvents.ts).
-import { acceptsCodeBuddyAgent, classifyCodeBuddy, gateStillWaiting } from '../../src/codebuddyEvents.js';
+import { acceptsCodeBuddyAgent, classifyCodeBuddy } from '../../src/codebuddyEvents.js';
 import { isCodeBuddyCommandLine, verifyCodeBuddyProcess } from '../../src/agents/codebuddy.js';
 import { CodeBuddyNativeTailReader } from '../../src/agents/codebuddyNativeTail.js';
 import { HookBridgeConnector, projectHookInbox } from '../hookBridge.js';
@@ -18,39 +18,13 @@ import type {
   LivePane,
   ProcessContext,
 } from '../../src/agent-runtime/adapter.js';
-import type { PendingMenuEvidence } from '../../src/agents/pendingMenu.js';
 
 // The marking rule and its reasoning live in src/codebuddyEvents.ts — the conversation lens's pane binding
 // has to answer it identically, so there is exactly one definition rather than two that can drift.
 export { acceptsCodeBuddyAgent };
 
-// A `permreq` row is downgraded to "working" unless something proves the pane is still blocked: the
-// transcript moving on (progress, read by the connector's nativeTail) or a menu parsed off the pane by the
-// interaction poller. Without either, a short age test decides (see gateStillWaiting).
-export function projectCodeBuddyHookInbox(
-  input: HookBridgeProjectionInput & {
-    pendingMenus?: PendingMenuEvidence | null;
-    progress?: boolean;
-  },
-): HookInboxProjection {
-  const { pendingMenus, progress, ...rest } = input;
-  return projectHookInbox({
-    ...rest,
-    classify: (src, payload) => {
-      const classified = classifyCodeBuddy(src, payload);
-      if (!classified || classified.kind !== 'permission') return classified;
-      const waiting = gateStillWaiting({
-        occurredAt: rest.sourceOccurredAt,
-        now: Date.now(),
-        progress: progress === true,
-        menu: rest.paneId && pendingMenus ? pendingMenus.read(rest.paneId) : null,
-      });
-      return waiting ? classified : {
-        kind: 'working',
-        ...(classified.msg === undefined ? {} : { msg: classified.msg }),
-      };
-    },
-  });
+export function projectCodeBuddyHookInbox(input: HookBridgeProjectionInput): HookInboxProjection {
+  return projectHookInbox({ classify: classifyCodeBuddy, ...input });
 }
 
 // CodeBuddy is never the pane's foreground LEAF: it runs inside a Node launcher whose group also carries
@@ -80,13 +54,11 @@ function looksLikeCodeBuddy(pane: LivePane, foreground: ForegroundProcessIdentit
 // tool's result record is the only proof the pane moved on. See src/agents/codebuddyNativeTail.ts.
 export type CodeBuddyHookBridgeConnectorOptions = Omit<HookBridgeConnectorOptions, 'profile'> & {
   nativeTail?: HookBridgeNativeTail;
-  pendingMenus?: PendingMenuEvidence;
 };
 
 export class CodeBuddyHookBridgeConnector extends HookBridgeConnector {
   constructor({
     nativeTail = new CodeBuddyNativeTailReader(),
-    pendingMenus,
     ...options
   }: CodeBuddyHookBridgeConnectorOptions) {
     super({
@@ -98,10 +70,7 @@ export class CodeBuddyHookBridgeConnector extends HookBridgeConnector {
         eventPrefix: 'codebuddy-hook',
         acceptsAgent: acceptsCodeBuddyAgent,
         matchesAgentPane: looksLikeCodeBuddy,
-        project: (input) => projectCodeBuddyHookInbox({
-          ...input,
-          ...(pendingMenus === undefined ? {} : { pendingMenus }),
-        }),
+        project: projectCodeBuddyHookInbox,
         resolvePaneProcess: resolveCodeBuddyPaneProcess,
         nativeTail,
       },

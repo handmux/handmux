@@ -24,7 +24,6 @@ import type {
   InteractionReceipt,
 } from '../agent-runtime/interactionTypes.js';
 import { parsePendingPrompt } from '../pendingPrompt.js';
-import type { PendingMenuEvidence } from './pendingMenu.js';
 
 export interface HookInteractionControl {
   capturePlain(paneId: string): Promise<string>;
@@ -69,10 +68,6 @@ export function createHookInteractionAdapter(
   providerId: string,
   pollMs = 750,
   reportHealth: (availability: 'ready' | 'degraded', message?: string) => void = () => {},
-  // Optional "current evidence" outlet: every successful capture publishes whether a menu was parsed, so a
-  // Hook-driven Inbox can tell a real gate from a permission evaluation that never drew a dialog. A failed
-  // capture publishes nothing — silence must age out rather than read as "no menu".
-  evidence?: PendingMenuEvidence,
 ): AgentInteractionAdapterV1 {
   if (!control || typeof control.capturePlain !== 'function'
     || typeof control.sendChoice !== 'function' || !Number.isFinite(pollMs) || pollMs <= 0) {
@@ -85,7 +80,6 @@ export function createHookInteractionAdapter(
       let closed = false;
       let cursor = 0;
       let pending = normalizedPrompt(await control.capturePlain(run.ref.paneId), providerId);
-      evidence?.record(run.ref.paneId, pending != null);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let tail = Promise.resolve();
       let failures = 0;
@@ -103,7 +97,6 @@ export function createHookInteractionAdapter(
           tail = tail.then(async () => {
             if (closed || run.signal.aborted) return;
             const next = normalizedPrompt(await control.capturePlain(run.ref.paneId), providerId);
-            evidence?.record(run.ref.paneId, next != null);
             if (failures > 0) reportHealth('ready');
             failures = 0;
             if (pending?.id === next?.id) return;

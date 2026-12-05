@@ -256,7 +256,10 @@ describe('CodeBuddy Conversation adapter', () => {
     expect(events.paneSession(PANE)).toMatchObject({ sessionId: SESSION });
     // The composer may only ever replace the prompt this pane itself submitted.
     expect(events.paneSubmittedPrompt(PANE)).toBe('开始');
-    write('permreq', { session_id: SESSION, tool_name: 'Bash' });
+    // Only a dialog that was really drawn carries suggestions; the activity reads it as 等待输入.
+    write('permreq', {
+      session_id: SESSION, tool_name: 'Bash', permission_suggestions: [{ behavior: 'allow' }],
+    });
     expect(await reader.read(run)).toMatchObject({ activity: 'waiting' });
     write('stop', { session_id: SESSION, last_assistant_message: '完了' });
     expect(await reader.read(run)).toMatchObject({ activity: 'idle', activeTurn: { state: 'none' } });

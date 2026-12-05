@@ -47,11 +47,6 @@ export interface HookBridgeProjectionInput {
   src: string;
   sourceOccurredAt?: number;
   payload: Record<string, unknown>;
-  // The pane the row belongs to, for profiles whose projection needs pane-scoped evidence (CodeBuddy's
-  // gate reads the interaction poller's menu observation).
-  paneId?: string;
-  // The provider's out-of-band verdict that the pane already moved past this row (nativeTail said busy).
-  progress?: boolean;
 }
 
 // The out-of-band native state a provider can consult besides its Hook records. Structurally satisfied by
@@ -524,20 +519,14 @@ export class HookBridgeConnector {
       const pending = this.#pendingAcks.get(paneId);
       if (pending && pending.sessionId !== sessionId) continue;
       const eventId = row.sequence === undefined ? undefined : `${profile.eventPrefix}-${row.sequence}`;
-      // Read the native verdict BEFORE projecting: a profile may need "the pane already moved on" to decide
-      // whether a Hook row is still a live gate (CodeBuddy's `permreq` fires for auto-approved calls too).
-      const native = row.src !== 'end'
-        ? profile.nativeTail?.read(row.payload, row.ts, Date.now(), row.process, row.src)
-        : undefined;
       const projection = profile.project({
         ...(eventId === undefined ? {} : { eventId }),
         src: row.src,
         sourceOccurredAt: row.ts,
         payload: row.payload,
-        paneId,
-        ...(native?.status === 'busy' ? { progress: true } : {}),
       });
       if (row.src !== 'end') {
+        const native = profile.nativeTail?.read(row.payload, row.ts, Date.now(), row.process, row.src);
         if (native?.settled) projection.snapshot = { availability: 'ready' };
         else if (native?.status === 'busy' || native?.status === 'waiting') {
           projection.snapshot = { availability: 'ready', current: {
@@ -613,11 +602,6 @@ export class HookBridgeConnector {
       const client = this.#client(event.paneId, sessionId, foreground);
       if (event.type === 'gap' && persistedSnapshots.get(event.paneId) !== true) continue;
       if (event.type === 'gap' && gap && this.#confirmedGaps.has(gap.key)) continue;
-      // Same inputs as the latest-row loop: a spool event is projected by the SAME profile rule, so it must
-      // carry the pane and the native verdict too — otherwise a gate would be re-lit from this path.
-      const eventNative = event.type === 'gap' || event.src === 'end' || event.src === undefined
-        ? undefined
-        : profile.nativeTail?.read(payload, event.sourceOccurredAt ?? 0, Date.now(), event.process, event.src);
       const projection = event.type === 'gap' ? {
         operation: { kind: 'gap', eventId: event.eventId },
       } : profile.project({
@@ -627,8 +611,6 @@ export class HookBridgeConnector {
             sourceOccurredAt: event.sourceOccurredAt,
           }),
           payload,
-          paneId: event.paneId,
-          ...(eventNative?.status === 'busy' ? { progress: true } : {}),
         });
       const operation: Record<string, unknown> = projection.operation;
       const restoredAck = client.resumePersistedDurable('inbox', event.eventId);

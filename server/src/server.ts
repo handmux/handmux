@@ -12,7 +12,6 @@ import { createApiRouter } from './httpApi.js';
 import { loadUploadExts } from './uploadTypes.js';
 import { createClaudeEvents } from './claudeEvents.js';
 import { createCodebuddyEvents } from './codebuddyEvents.js';
-import { createPendingMenuEvidence } from './agents/pendingMenu.js';
 import { logDetail } from './logDetail.js';
 import { syncHooks } from './cli/claudeHooks.js';
 import { syncHooks as syncCodebuddyHooks } from './cli/codebuddyHooks.js';
@@ -237,10 +236,6 @@ function reportUnreadableEditor(label: string, paneId: string, detail: string): 
 
 const codebuddyStateFile = process.env.CODEBUDDY_STATE_FILE || codebuddyStatePath(home);
 const codebuddyEvents = createCodebuddyEvents({ stateFile: codebuddyStateFile });
-// Shared by the CodeBuddy interaction poller (writer) and its Hook connector (reader): a `permreq` row is
-// only a live gate while the pane actually shows a menu — CodeBuddy fires that Hook for auto-approved tool
-// calls too (measured on 2.187.0).
-const codebuddyPendingMenus = createPendingMenuEvidence();
 const agentProcess = createLocalAgentProcessContext();
 const agentRuntime = createBuiltinAgentRuntime({
   onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
@@ -256,7 +251,6 @@ const agentRuntime = createBuiltinAgentRuntime({
   codexSessionsRoot: path.join(agentHome, '.codex', 'sessions'),
   piSessionsRoot: path.join(agentHome, '.pi', 'agent', 'sessions'),
   codebuddyEvents,
-  codebuddyPendingMenus,
   codebuddyConversationControl: {
     sendPrompt: (paneId, text, guard) => sendCodeBuddyPanePrompt(
       commands, paneId, text, () => codebuddyEvents.paneSubmittedPrompt(paneId), guard,
@@ -333,7 +327,6 @@ const codebuddyInboxBridge = new CodeBuddyHookBridgeConnector({
   eventDirectory: `${codebuddyStateFile}.events`,
   panes: agentPanes,
   process: agentProcess,
-  pendingMenus: codebuddyPendingMenus,
   logger: (message, error) => {
     const detail = logDetail(error);
     console.warn(`[handmux] ${message}${detail}`);

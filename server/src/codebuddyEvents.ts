@@ -53,7 +53,8 @@ function permissionMessage(body: CodeBuddyBody): string {
 //   start      → null       (SessionStart: neutral by design — it (re)binds pane→session, including the
 //                            NEW transcript_path after /clear. A fresh/just-cleared session reads as
 //                            present, not 进行中, until its first prompt)
-//   permreq    → permission (PermissionRequest: a real gate just appeared, named by its tool)
+//   permreq    → permission when the dialog really appeared (it carries permission_suggestions), else
+//                working — CodeBuddy fires this Hook for auto-approved calls too, with no dialog at all
 //   permdenied → working    (PermissionDenied: the gate is CLOSED. Like Claude's deny→tool_result→resume
 //                            path, the agent continues the turn with the denial; if the turn then ends,
 //                            Stop overrides this with done. Unverified against a live payload — the
@@ -69,7 +70,17 @@ export function classifyCodeBuddy(src: unknown, rawBody: unknown = {}): AgentHoo
   const body = record(rawBody) || {};
   if (src === 'stop') return { kind: 'done', msg: text(body.last_assistant_message) };
   if (src === 'prompt') return { kind: 'working', msg: text(body.prompt) };
-  if (src === 'permreq') return { kind: 'permission', msg: permissionMessage(body) };
+  // A PermissionRequest only means "the user is being asked" when the dialog was really drawn, and the
+  // dialog is the only thing that carries the suggestions it offers. CodeBuddy evaluates permissions for
+  // EVERY tool call and fires this Hook whether or not anything is shown (measured on 2.173.0 and 2.189.0:
+  // with the mode auto-approving, or after "don't ask again", a Bash call emitted `permreq` with no dialog
+  // and no suggestions). Without that field the pane is simply working — which is what stops the Inbox from
+  // lighting 需要你 for the whole duration of every tool, and dropping it again when the result lands.
+  if (src === 'permreq') {
+    return Array.isArray(body.permission_suggestions) && body.permission_suggestions.length > 0
+      ? { kind: 'permission', msg: permissionMessage(body) }
+      : { kind: 'working', msg: permissionMessage(body) };
+  }
   // Answered or approved: back to working, carrying what the user picked so the card stops asking.
   if (src === 'resume') return { kind: 'working', msg: text(body.tool_response) };
   if (src === 'permdenied') return { kind: 'working', msg: '' };
@@ -83,44 +94,6 @@ export function classifyCodeBuddy(src: unknown, rawBody: unknown = {}): AgentHoo
     if (body.notification_type === 'idle_prompt') return { kind: 'idle', msg: text(body.message) };
   }
   return null;
-}
-
-// Is a Hook `permreq` still a gate the user is sitting on?
-//
-// It is NOT by itself: CodeBuddy evaluates permissions for every tool call and fires this Hook whether or
-// not a dialog is drawn. Measured on 2.187.0 — with "don't ask again this session" on, a Bash call emitted
-// `prompt → permreq → stop` and never showed a dialog; a real gate showed one and held `permreq` for the
-// whole 34s the user took to answer, with no `Notification(permission_prompt)` at any point (so that
-// notification cannot be the gate signal either). What separates the two:
-//
-//   • the transcript (progress): the granted tool's `function_call_result` lands within ~1s of an
-//     auto-approved call, so a later record means the pane moved past the gate. This is the existing
-//     codebuddyNativeTail verdict, passed in by the connector that already reads it.
-//   • the screen (menu): a parsed menu on the pane is the only proof a dialog is up right now. The
-//     interaction adapter publishes it every poll; it is authoritative only while fresh.
-//   • neither available: a short debounce. Auto-approved calls resolve inside ~1s, so a gate that is still
-//     alone after a few seconds is far more likely real than not — the safe direction when evidence is
-//     missing is to report the gate, never to swallow it.
-export const GATE_DEBOUNCE_MS = 3_000;
-export const GATE_EVIDENCE_MS = 2_000;
-
-export function gateStillWaiting({
-  occurredAt,
-  now,
-  menu,
-  progress,
-}: {
-  occurredAt: number | undefined;
-  now: number;
-  menu: { hasMenu: boolean; at: number } | null | undefined;
-  progress: boolean;
-}): boolean {
-  if (progress) return false;
-  if (menu && Number.isFinite(menu.at) && now - menu.at <= GATE_EVIDENCE_MS) return menu.hasMenu;
-  // No usable evidence: fall back to age. A row without a clock keeps the Hook's own answer (true) —
-  // inventing "not waiting" from missing data is the one direction that silently drops a card.
-  if (typeof occurredAt !== 'number' || !Number.isFinite(occurredAt)) return true;
-  return now - occurredAt >= GATE_DEBOUNCE_MS;
 }
 
 // Which record markings are CodeBuddy's self same pipeline may read. The shared writer stamps the Agent's

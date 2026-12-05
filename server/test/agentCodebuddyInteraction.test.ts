@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCodeBuddyInteractionAdapter } from '../src/agents/codebuddyInteraction.js';
-import { createPendingMenuEvidence } from '../src/agents/pendingMenu.js';
 import { serializePaneInput } from '../src/paneInput.js';
 import { sendPaneMenuChoice } from '../src/paneInput.js';
 import { InteractionService } from '../src/agent-runtime/interaction.js';
@@ -125,28 +124,6 @@ function menuCommands(initial: string, { moves = true }: { moves?: boolean } = {
 }
 
 describe('CodeBuddy Interaction adapter', () => {
-  it('publishes what it saw, so the Inbox can tell a real gate from an auto-approved call', async () => {
-    // The Inbox's gate rule reads this: CodeBuddy fires PermissionRequest for tool calls it never asks
-    // about, so "a menu is on the pane right now" is the only current evidence.
-    const run = await lease();
-    const evidence = createPendingMenuEvidence();
-    const adapter = createCodeBuddyInteractionAdapter({
-      capturePlain: async () => realPermissionScreen, sendChoice: vi.fn(async () => {}),
-    }, 1_000, undefined, evidence);
-    const handle = await adapter.observeNative(run, () => {});
-    expect(evidence.read(run.ref.paneId)).toMatchObject({ hasMenu: true });
-    await handle.close();
-
-    const idle = createPendingMenuEvidence();
-    const idleAdapter = createCodeBuddyInteractionAdapter({
-      capturePlain: async () => '────────────────────────\n> \n────────────────────────',
-      sendChoice: vi.fn(async () => {}),
-    }, 1_000, undefined, idle);
-    const idleHandle = await idleAdapter.observeNative(run, () => {});
-    expect(idle.read(run.ref.paneId)).toMatchObject({ hasMenu: false });
-    await idleHandle.close();
-  });
-
   it('reads the real question menu, with the answers the model actually offered', async () => {
     const run = await lease();
     const adapter = createCodeBuddyInteractionAdapter({

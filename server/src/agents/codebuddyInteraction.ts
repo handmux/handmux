@@ -17,7 +17,6 @@
 import type { AgentInteractionAdapterV1 } from '../agent-runtime/interactionTypes.js';
 import { createHookInteractionAdapter } from './hookInteraction.js';
 import type { HookInteractionControl } from './hookInteraction.js';
-import type { PendingMenuEvidence } from './pendingMenu.js';
 
 export type CodeBuddyInteractionControl = HookInteractionControl;
 
@@ -25,9 +24,6 @@ export function createCodeBuddyInteractionAdapter(
   control: CodeBuddyInteractionControl,
   pollMs = 750,
   reportHealth: (availability: 'ready' | 'degraded', message?: string) => void = () => {},
-  // The same observation the cards are opened from feeds the Inbox's gate decision: CodeBuddy's
-  // PermissionRequest fires for auto-approved tool calls too, so the screen is the only current evidence.
-  evidence?: PendingMenuEvidence,
 ): AgentInteractionAdapterV1 {
-  return createHookInteractionAdapter(control, 'codebuddy', pollMs, reportHealth, evidence);
+  return createHookInteractionAdapter(control, 'codebuddy', pollMs, reportHealth);
 }

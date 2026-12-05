@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { classifyCodeBuddy, createCodebuddyEvents, gateStillWaiting } from '../src/codebuddyEvents.js';
+import { classifyCodeBuddy, createCodebuddyEvents } from '../src/codebuddyEvents.js';
 import { acceptsCodeBuddyAgent } from '../connectors/codebuddy/index.js';
 import { codebuddyProjectsDir } from '../src/agents/codebuddy.js';
 import { CodeBuddyNativeTailReader } from '../src/agents/codebuddyNativeTail.js';
@@ -21,35 +21,6 @@ import {
   agentName,
 } from '../src/cli/agentIntegration.js';
 import { tmpHome } from './tmphome.js';
-
-describe('gateStillWaiting', () => {
-  // A Hook `permreq` is fired for every tool call CodeBuddy evaluates, including the ones its mode
-  // auto-approves without drawing a dialog (measured on 2.187.0). Only evidence that the pane is still
-  // blocked keeps it a gate.
-  const now = 1_000_000;
-  it('stays a gate while a parsed menu is on the pane', () => {
-    expect(gateStillWaiting({ occurredAt: now - 60_000, now, menu: { hasMenu: true, at: now - 500 }, progress: false }))
-      .toBe(true);
-  });
-  it('is not a gate once the pane shows no menu — a long tool must not read as waiting', () => {
-    expect(gateStillWaiting({ occurredAt: now - 60_000, now, menu: { hasMenu: false, at: now - 500 }, progress: false }))
-      .toBe(false);
-  });
-  it('is not a gate once the transcript moved past it', () => {
-    expect(gateStillWaiting({ occurredAt: now - 60_000, now, menu: { hasMenu: true, at: now }, progress: true }))
-      .toBe(false);
-  });
-  it('falls back to age when nothing has observed the pane', () => {
-    expect(gateStillWaiting({ occurredAt: now - 1_000, now, menu: null, progress: false })).toBe(false);
-    expect(gateStillWaiting({ occurredAt: now - 5_000, now, menu: null, progress: false })).toBe(true);
-    // Stale evidence is no evidence: an observation older than the window cannot speak for the pane.
-    expect(gateStillWaiting({ occurredAt: now - 5_000, now, menu: { hasMenu: false, at: now - 10_000 }, progress: false }))
-      .toBe(true);
-  });
-  it('keeps the Hook\'s answer when the row carries no clock', () => {
-    expect(gateStillWaiting({ occurredAt: undefined, now, menu: null, progress: false })).toBe(true);
-  });
-});
 
 const directories: string[] = [];
 afterEach(() => {
@@ -95,9 +66,18 @@ describe('classifyCodeBuddy', () => {
       .toEqual({ kind: 'done', msg: 'all done' });
     expect(classifyCodeBuddy('prompt', { prompt: 'do the thing' }))
       .toEqual({ kind: 'working', msg: 'do the thing' });
+    // A gate is only a gate when the dialog was really drawn: that is what carries its suggestions.
+    expect(classifyCodeBuddy('permreq', {
+      tool_name: 'Bash', permission_suggestions: [{ rule: { toolName: 'Bash' }, behavior: 'allow' }],
+    })).toEqual({ kind: 'permission', msg: '需要你授权：Bash' });
+    expect(classifyCodeBuddy('permreq', {
+      permission_suggestions: [{ rule: { toolName: 'Bash' }, behavior: 'allow' }],
+    })).toEqual({ kind: 'permission', msg: '需要你' });
+    // Auto-approved: CodeBuddy fires the same Hook with no dialog and no suggestions → the pane is working.
     expect(classifyCodeBuddy('permreq', { tool_name: 'Bash' }))
-      .toEqual({ kind: 'permission', msg: '需要你授权：Bash' });
-    expect(classifyCodeBuddy('permreq', {})).toEqual({ kind: 'permission', msg: '需要你' });
+      .toEqual({ kind: 'working', msg: '需要你授权：Bash' });
+    expect(classifyCodeBuddy('permreq', { permission_suggestions: [] }))
+      .toEqual({ kind: 'working', msg: '需要你' });
     expect(classifyCodeBuddy('compacting', {})).toEqual({ kind: 'compacting', msg: '' });
     expect(classifyCodeBuddy('stopfail', { error_type: 'rate_limit' }))
       .toEqual({ kind: 'error', msg: '触发限流' });
@@ -177,7 +157,9 @@ describe('CodeBuddy hook record parsing', () => {
     // 需要你 state stayed lit until the turn happened to end.
     expect(classifyCodeBuddy('resume', { tool_name: 'AskUserQuestion', tool_response: '· 接下来怎么做？ → 继续' }))
       .toEqual({ kind: 'working', msg: '· 接下来怎么做？ → 继续' });
-    expect(classifyCodeBuddy('permreq', { tool_name: 'Bash' })).toMatchObject({ kind: 'permission' });
+    expect(classifyCodeBuddy('permreq', {
+      tool_name: 'Bash', permission_suggestions: [{ behavior: 'allow' }],
+    })).toMatchObject({ kind: 'permission' });
   });
 
   it('reads the spool event the writer appends, mapping the shared session/key fields', () => {
@@ -245,9 +227,11 @@ describe('CodeBuddy pane activity against an answered permission gate', () => {
     writeStateFile(stateFile, {
       '%5': stateRow('permreq', {
         session_id: SESSION, transcript_path: answered, tool_name: 'Write',
+        permission_suggestions: [{ behavior: 'allow' }],
       }, { ts: GATE_AT }),
       '%6': stateRow('permreq', {
         session_id: SESSION, transcript_path: stillPending, tool_name: 'Write',
+        permission_suggestions: [{ behavior: 'allow' }],
       }, { ts: GATE_AT }),
       '%7': stateRow('stop', { session_id: SESSION, last_assistant_message: 'done' }, { ts: GATE_AT }),
     });
@@ -257,7 +241,9 @@ describe('CodeBuddy pane activity against an answered permission gate', () => {
 
     // The row's own answer is 需要你 for both — the transcript is the only thing that can tell them apart,
     // and it is what the Inbox Connector has always consulted for its own snapshot.
-    expect(classifyCodeBuddy('permreq', { tool_name: 'Write' })?.kind).toBe('permission');
+    expect(classifyCodeBuddy('permreq', {
+      tool_name: 'Write', permission_suggestions: [{ behavior: 'allow' }],
+    })?.kind).toBe('permission');
     expect(events.paneKind('%5')).toBe('working');
     // No proof the gate is over ⇒ the row stands exactly as it was. This reader can only ever close a gate.
     expect(events.paneKind('%6')).toBe('permission');
