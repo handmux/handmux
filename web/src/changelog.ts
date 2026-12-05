@@ -19,6 +19,34 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.37.0',
+    date: '2026-12-05',
+    highlight: {
+      zh: '项目视角 · 文件就地编辑',
+      en: 'Project view · edit files in place',
+    },
+    items: {
+      zh: [
+        '项目视角可管理具名 Agent 和普通终端，查看最近活跃状态和 Git 概况，并在项目设置里查看项目规范。',
+        '可按分屏接管已有 Agent 或终端，从项目抽屉或收件箱继续。Codex Agent 有可恢复对话时可以停止运行并续接原会话。',
+        '文件阅览器可直接编辑并保存 Markdown 和 HTML，支持撤销、重做及 Markdown 实时预览。',
+        '项目和终端视角分别记住上次打开的位置，启动时显示统一的加载提示。',
+        '长 Codex 对话先显示最近的消息，向上滚动时再加载早期记录。',
+        '修复 CodeBuddy 对话第一条消息卡在队列，以及 Agent 正常工作时误报需要到终端处理的问题。',
+        '修复输入法按回车选字时误提交的问题。打开排队消息编辑框时，光标停在文末。',
+      ],
+      en: [
+        'Project view organizes named Agents and terminals, shows recent activity and Git status, and opens project instructions from project settings.',
+        'Take over an existing Agent or terminal by tmux pane and continue from the project drawer or Inbox. Stop and resume a Codex Agent when its previous conversation is available.',
+        'Edit and save Markdown and HTML in the file viewer, with undo, redo, and live Markdown preview.',
+        'Project and terminal views remember their last location independently, with a shared loading screen at startup.',
+        'Long Codex conversations show the latest messages first and load earlier history as you scroll up.',
+        'Fixed the first CodeBuddy message getting stuck in the queue and spurious requests to intervene in the terminal while an Agent is working.',
+        'Fixed Enter submitting forms while selecting IME candidates. Editing a queued message now places the caret at the end.',
+      ],
+    },
+  },
+  {
     version: '0.36.0',
     date: '2026-10-22',
     highlight: {
