@@ -381,8 +381,8 @@ export default function FileManager({
             {homeMode === 'recent'
               ? <HomeView onOpenDoc={onOpenDoc} refreshKey={refreshKey} />
               : projectDirectory && !projectDirectory.path
-              ? <div className="doc-loading" role={projectDirectory.failed || onRetryProjectDirectory ? 'alert' : 'status'}>
-                  <span>{projectDirectory.message ?? tr(projectDirectory.failed ? 'filebrowser.openDirFailed' : 'common.loading')}</span>
+              ? <div className="doc-loading" role={onRetryProjectDirectory ? 'alert' : 'status'}>
+                  <span>{projectDirectory.message ?? tr('common.loading')}</span>
                   {onRetryProjectDirectory && <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{tr('common.retry')}</button>}
                 </div>
               : <FileBrowser key={projectDirectory?.owner ?? 'window'} path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}

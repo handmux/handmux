@@ -4088,7 +4088,7 @@ describe('project role Window prepare and atomic publication',()=>{
  });
 
  async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal'){
-  const project={id:'atomic-project',name:'Atomic project'};
+  const project={id:'atomic-project',name:'Atomic project',rootPath:'/project-root'};
   const roleA={id:'atomic-A',projectId:project.id,name:'A',agentId:'codex',version:1};
   const roleB={...roleA,id:'atomic-B',name:'B'};
   const sessionA={id:'$101',name:'hm-a-atomic-A',projectOwned:true},sessionB={id:'$102',name:'hm-a-atomic-B',projectOwned:true};
@@ -4157,90 +4157,41 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(sheet.queryByRole('button',{name:'停止运行'})).toBeNull();
   expect(sheet.getByRole('button',{name:'Agent 配置'})).toBeTruthy();
  });
- it('keeps project tools open and revokes directory access until the selected Agent is reverified', async () => {
+ it('keeps the project directory and its Back history when the selected Agent runtime fails', async () => {
    const f = await setup('chat','terminal');
    const bar = within(requiredElement(document,'.topbar'));
-   const files = bar.getByRole('button',{name:'文件'}) as HTMLButtonElement;
-   const git = bar.getByRole('button',{name:'Git'}) as HTMLButtonElement;
-   expect(screen.getByText('Answer A')).toBeTruthy();
-   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
-   const pending = deferred();
-   api.fetchPaneCwd.mockReturnValueOnce(pending.promise);
-   fireEvent.click(files);
-   await flush();
-   expect(api.fetchPaneCwd).toHaveBeenLastCalledWith(f.paneA.id);
-   const fileSheet = requiredElement(document,'.file-sheet.open');
-   expect(within(fileSheet).getByText('加载中…')).toBeTruthy();
-   projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
-   await flush(2000);
-   expect(document.querySelector('.file-sheet.open')).toBe(fileSheet);
-   expect(files.disabled).toBe(false);
-   expect(git.disabled).toBe(false);
-   await act(async () => pending.resolve({cwd:'/obsolete'}));
-   expect(api.fetchDir).not.toHaveBeenCalled();
-   fireEvent.click(within(fileSheet).getByRole('button',{name:'最小化'}));
-   fireEvent.click(git);
-   expect(document.querySelector('.git-sheet.open')).toBeTruthy();
-   expect(api.gitWorktree).not.toHaveBeenCalled();
-   expect((bar.getByRole('button',{name:'用量'}) as HTMLButtonElement).disabled).toBe(false);
-   expect((bar.getByRole('button',{name:'网页预览器'}) as HTMLButtonElement).disabled).toBe(false);
-   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(f.runtimeA);
-   api.fetchPaneCwd.mockResolvedValue({cwd:'/work/.worktrees/review'});
-   api.gitWorktree.mockResolvedValue({path:'/work/.worktrees/review'});
-   await flush(2000);
-   expect(api.fetchPaneCwd).toHaveBeenLastCalledWith(f.paneA.id);
-   expect(api.gitWorktree).toHaveBeenCalledWith('/work/.worktrees/review');
-   expect(api.gitStatus).toHaveBeenCalledWith('/work/.worktrees/review');
-   projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
-   await flush(2000);
-   const gitSheet = requiredElement(document,'.git-sheet.open');
-   expect(within(gitSheet).queryByRole('button',{name:'review'})).toBeNull();
- });
- it('reports a stopped member without opening the project or home directory', async () => {
-   const f = await setup('terminal','terminal');
-   projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...f.runtimeA, status:'stopped', target:undefined, run:undefined});
-   await flush(2000);
-   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
-   const files = within(requiredElement(document,'.file-sheet.open'));
-   expect(files.getByText('终端已停止')).toBeTruthy();
-   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
-   expect(api.fetchDir).not.toHaveBeenCalled();
- });
- it('closes Files with one Back after a browsed project directory is revoked', async () => {
-   await setup('terminal','terminal');
-   const cwd = '/work/.worktrees/review';
-   api.fetchPaneCwd.mockResolvedValue({cwd});
-   api.fetchDir.mockImplementation(async path => ({path, home:'/work', parent:cwd,
-     entries:path === cwd ? [{name:'src', type:'dir'}] : []}));
-   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
+   api.fetchDir.mockImplementation(async path => ({path, home:'/home', parent:f.project.rootPath,
+     entries:path === f.project.rootPath ? [{name:'src', type:'dir'}] : []}));
+   fireEvent.click(bar.getByRole('button',{name:'文件'}));
    await flush();
    const fileSheet = requiredElement(document,'.file-sheet.open');
    fireEvent.click(within(fileSheet).getByText('src'));
    await flush();
-   expect(api.fetchDir).toHaveBeenLastCalledWith(`${cwd}/src`);
+   expect(api.fetchDir).toHaveBeenLastCalledWith('/project-root/src');
    projectRoleApi.getProjectAgentRuntime.mockRejectedValue(Error('carrier unavailable'));
    await flush(2000);
    expect(document.querySelector('.file-sheet.open')).toBe(fileSheet);
+   expect(api.fetchDir).toHaveBeenLastCalledWith('/project-root/src');
+   act(() => backButtons.entries.at(-1)?.close());
+   await flush();
+   expect(within(fileSheet).getByText('src')).toBeTruthy();
    act(() => backButtons.entries.at(-1)?.close());
    expect(document.querySelector('.file-sheet.open')).toBeNull();
+
+   api.gitWorktree.mockResolvedValue({path:f.project.rootPath});
+   fireEvent.click(bar.getByRole('button',{name:'Git'}));
+   await flush();
+   expect(api.gitStatus).toHaveBeenCalledWith(f.project.rootPath);
+   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
  });
- it.each(['operation','run'] as const)('ignores a late project cwd result across a new %s on the same pane', async generation => {
+ it('opens project Files even when the selected Agent is stopped', async () => {
    const f = await setup('terminal','terminal');
-   const previous = deferred(), latest = deferred();
-   api.fetchPaneCwd.mockReturnValueOnce(previous.promise).mockReturnValueOnce(latest.promise);
+   projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...f.runtimeA, status:'stopped', target:undefined, run:undefined});
+   await flush(2000);
    fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
    await flush();
-   const fileSheet = requiredElement(document,'.file-sheet.open');
-   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(generation === 'operation'
-     ? {...f.runtimeA, operationId:'replacement-operation'}
-     : {...f.runtimeA, run:{...f.runtimeA.run, runId:'replacement-run'}});
-   await flush(2000);
-   expect(api.fetchPaneCwd.mock.calls).toEqual([[f.paneA.id],[f.paneA.id]]);
-   await act(async () => previous.resolve({cwd:'/obsolete'}));
-   expect(api.fetchDir).not.toHaveBeenCalled();
-   await act(async () => latest.resolve({cwd:'/work/.worktrees/current'}));
-   expect(document.querySelector('.file-sheet.open')).toBe(fileSheet);
-   expect(api.fetchDir).toHaveBeenLastCalledWith('/work/.worktrees/current');
+   expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
+   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
  });
  it.each(['tab','drawer','notification'].flatMap(entry=>['chat','terminal'].flatMap(a=>['chat','terminal'].map(b=>({entry,a:a as 'chat'|'terminal',b:b as 'chat'|'terminal'})))))
  ('keeps A owned while preparing B then publishes directly for $entry $a → $b',async({entry,a,b})=>{
@@ -4320,24 +4271,6 @@ describe('project role Window prepare and atomic publication',()=>{
   await act(async()=>read.resolve([{id:'@101',name:'private-A',panes:1,active:true,paneList:[f.paneA]}]));await flush();
   expect(terminalProps().writeEnabled).toBe(true);
   expect(f.view.container.querySelector('.doc-toast')).toBeNull();
- });
- it('shows loading while the in-panel project topology retry is in progress', async () => {
-   const f = await setup('terminal','terminal');
-   api.fetchPaneCwd.mockResolvedValue({cwd:'/work'});
-   api.getWindows.mockRejectedValue(new ApiError('/api/windows -> 502',502,'window list unavailable'));
-   await flush(5000);
-   fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'Git'}));
-   const git = within(requiredElement(document,'.git-sheet.open'));
-   expect(git.getByText('无法读取项目窗口，请重试。')).toBeTruthy();
-   const retry = deferred();
-   api.getWindows.mockReturnValue(retry.promise);
-   fireEvent.click(git.getByRole('button',{name:'重试'}));
-   expect(git.getByText('加载中…')).toBeTruthy();
-   expect(git.queryByRole('button',{name:'重试'})).toBeNull();
-   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
-   await act(async () => retry.resolve([{id:'@101',name:'private-A',panes:1,active:true,paneList:[f.paneA]}]));
-   await flush();
-   expect(api.fetchPaneCwd).toHaveBeenCalledWith(f.paneA.id);
  });
  it.each(['stopped','unknown'] as const)('keeps the real lifecycle entry for a %s B without auto-start',async(status)=>{
   const f=await setup('terminal','chat');
@@ -4626,64 +4559,39 @@ describe('project ordinary terminal composition',()=>{
   expect(sheet.queryByRole('button', {name:'窗口宽度 +1'})).toBeNull();
   expect(sheet.getByRole('button', {name:'Agent 配置'})).toBeTruthy();
  });
- it('opens project toolbar tools from the verified terminal cwd and discards a late lookup after selection changes', async () => {
+ it('opens the same Files and Git from the project terminal and project home', async () => {
    const f = await terminalFixture();
    const bar = within(requiredElement(document, '.topbar'));
-   const nested = '/work/.worktrees/feature/src';
-   const root = '/work/.worktrees/feature';
    const {addGitRepos, setBrowseDir} = await import('./storage.js');
    addGitRepos(f.win.id, ['/ordinary-repo']);
    setBrowseDir(f.win.id, '/ordinary-files');
-   api.fetchPaneCwd.mockResolvedValue({cwd:nested});
-   api.gitWorktree.mockResolvedValue({path:root});
-   fireEvent.click(bar.getByRole('button',{name:'Git'}));
-   await flush();
-   expect(api.fetchPaneCwd).toHaveBeenCalledWith(f.pane.id);
-   expect(api.gitWorktree).toHaveBeenCalledWith(nested);
-   expect(api.gitStatus).toHaveBeenCalledWith(root);
-   expect(api.gitStatus).not.toHaveBeenCalledWith('/ordinary-repo');
-   fireEvent.click(screen.getByRole('button',{name:'收起'}));
-   await flush();
-   fireEvent.click(bar.getByRole('button',{name:'文件'}));
-   await flush();
-   expect(api.fetchDir).toHaveBeenLastCalledWith(nested);
-   expect(api.fetchDir).not.toHaveBeenCalledWith('/ordinary-files');
-   fireEvent.click(screen.getByRole('button',{name:'最小化'}));
-   await flush();
-   const pending = deferred();
-   api.fetchPaneCwd.mockReturnValueOnce(pending.promise);
-   fireEvent.click(bar.getByRole('button',{name:'文件'}));
-   await flush();
+   api.fetchPaneCwd.mockResolvedValue({cwd:'/other-worktree/src'});
+   api.gitWorktree.mockResolvedValue({path:f.project.rootPath});
+   const checkTools = async () => {
+     api.gitWorktree.mockClear();
+     api.gitStatus.mockClear();
+     api.fetchDir.mockClear();
+     fireEvent.click(bar.getByRole('button',{name:'Git'}));
+     await flush();
+     expect(api.gitWorktree).toHaveBeenLastCalledWith(f.project.rootPath);
+     expect(api.gitStatus).toHaveBeenLastCalledWith(f.project.rootPath);
+     expect(api.gitStatus).not.toHaveBeenCalledWith('/ordinary-repo');
+     fireEvent.click(screen.getByRole('button',{name:'收起'}));
+     await flush();
+     fireEvent.click(bar.getByRole('button',{name:'文件'}));
+     await flush();
+     expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
+     expect(api.fetchDir).not.toHaveBeenCalledWith('/ordinary-files');
+     expect(within(requiredElement(document,'.file-sheet.open')).queryByRole('button',{name:'会话目录'})).toBeNull();
+     fireEvent.click(screen.getByRole('button',{name:'最小化'}));
+     await flush();
+   };
+   await checkTools();
    await act(async () => roleEntry.drawer!.onSelectProject!(f.project));
    await flush();
-   fireEvent.click(bar.getByRole('button',{name:'文件'}));
-   await flush();
-   await act(async () => pending.resolve({cwd:'/obsolete'}));
-   expect(api.fetchDir).not.toHaveBeenCalledWith('/obsolete');
-   expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
- });
- it.each([
-   {tool:'文件', selector:'.file-sheet.open', error:'无法打开该目录'},
-   {tool:'Git', selector:'.git-sheet.open', error:'无法读取该目录'},
- ])('retries a failed project cwd read inside $tool', async ({tool,selector,error}) => {
-   const f = await terminalFixture();
-   const bar = within(requiredElement(document,'.topbar'));
-   const pending = deferred<{cwd:string}>();
-   api.fetchPaneCwd.mockRejectedValueOnce(new Error('cwd unavailable')).mockReturnValueOnce(pending.promise);
-   api.gitWorktree.mockResolvedValue({path:'/work/.worktrees/retry'});
-   fireEvent.click(bar.getByRole('button',{name:tool}));
-   await flush();
-   const sheet = within(requiredElement(document,selector));
-   expect(sheet.getByText(error)).toBeTruthy();
-   expect(api.fetchDir).not.toHaveBeenCalled();
-   expect(api.gitWorktree).not.toHaveBeenCalled();
-   fireEvent.click(sheet.getByRole('button',{name:'重试'}));
-   expect(sheet.getByText('加载中…')).toBeTruthy();
-   await act(async () => pending.resolve({cwd:'/work/.worktrees/retry/src'}));
-   await flush();
-   expect(api.fetchPaneCwd.mock.calls).toEqual([[f.pane.id],[f.pane.id]]);
-   if (tool === '文件') expect(api.fetchDir).toHaveBeenCalledWith('/work/.worktrees/retry/src');
-   else expect(api.gitWorktree).toHaveBeenCalledWith('/work/.worktrees/retry/src');
+   expect(screen.getByRole('region',{name:'项目概况'})).toBeTruthy();
+   await checkTools();
+   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
  });
  it('keeps the verified member window directory when its file viewer opens from a document link', async () => {
    const f = await terminalFixture();
@@ -5234,7 +5142,7 @@ describe('project existing Agent adoption composition',()=>{
   const initial={id:'initial-role',projectId:project.id,name:'Builder',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'};
   const adopted={...initial,id:'adopted-role',name:'代码审查'};
   const session={id:'$701',name:'hm-a-adopted',projectOwned:true};
-  const pane={id:'%701',active:true,width:80,height:24,command:'agent',agent:'new-provider',cwd:'/repo'};
+  const pane={id:'%701',active:true,width:80,height:24,command:'agent',agent:'new-provider',cwd:'/original-agent-directory'};
   const win={id:'@701',name:'private',panes:1,active:true,paneList:[pane]};
   const run={agentId:adopted.agentId,paneId:pane.id,runId:'existing-run',sessionId:'existing-native-session'};
   const candidate={paneId:pane.id,runId:run.runId,sourceToken:'source-token',agentId:adopted.agentId,sessionName:'desktop',windowName:adopted.name,windowIndex:2,paneIndex:1};
@@ -5298,6 +5206,20 @@ describe('project existing Agent adoption composition',()=>{
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.createProjectTerminal).not.toHaveBeenCalled();
   if(enabled){expect(screen.getByText('Original Agent answer')).toBeTruthy();expect(conversationApi.discoverAgentConversation).toHaveBeenCalledWith(expect.objectContaining(f.run));}
   else {expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});expect(windowBarProps().chatLensEnabled).toBe(false);expect(conversationApi.discoverAgentConversation).not.toHaveBeenCalled();}
+
+  api.fetchPaneCwd.mockRejectedValue(Error('original Agent cwd unavailable'));
+  api.gitWorktree.mockResolvedValue({path:f.project.rootPath});
+  const toolbar = within(requiredElement(document,'.topbar'));
+  fireEvent.click(toolbar.getByRole('button',{name:'文件'}));
+  await flush();
+  expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
+  fireEvent.click(screen.getByRole('button',{name:'最小化'}));
+  await flush();
+  fireEvent.click(toolbar.getByRole('button',{name:'Git'}));
+  await flush();
+  expect(api.gitWorktree).toHaveBeenLastCalledWith(f.project.rootPath);
+  expect(api.gitStatus).toHaveBeenLastCalledWith(f.project.rootPath);
+  expect(api.fetchPaneCwd).not.toHaveBeenCalled();
  });
  it('offers class-specific new or existing resources from each project resource plus',async()=>{
   const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));

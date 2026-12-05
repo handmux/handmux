@@ -81,7 +81,7 @@ describe('GitPanel persistence across close→reopen', () => {
     click([...document.querySelectorAll('.git-tab-label')].find(button => button.textContent === 'second'));
     click(q('.git-section--top .git-section-head'));
     await render({open:false});
-    const projectDirectory = {owner:'work', path:'/home/u/project-area', failed:false};
+    const projectDirectory = {owner:'work', path:'/home/u/project-area'};
     gitWorktree.mockResolvedValue({path:projectDirectory.path});
     await render({open:true, pane:null, windowId:'project-area', projectDirectory});
     expect(q('.git-tab.active').textContent).toContain('project-area');
@@ -94,7 +94,7 @@ describe('GitPanel persistence across close→reopen', () => {
   it('keeps external bindings available without opening them for a project directory with no repositories', async () => {
     addGitRepos('workspace', ['/home/u/other']);
     gitWorktree.mockResolvedValue(null);
-    const projectDirectory = {owner:'workspace', path:'/home/u/empty', failed:false};
+    const projectDirectory = {owner:'workspace', path:'/home/u/empty'};
     await render({open:true, pane:null, windowId:'workspace', projectDirectory});
     expect(q('.git-empty')).not.toBeNull();
     expect(gitStatus).not.toHaveBeenCalled();

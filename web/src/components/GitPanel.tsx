@@ -219,7 +219,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
       try {
         const cwd = projectDirectory?.path ?? (pane ? cwdOf(await fetchPaneCwd(pane)) : null);
         if (!ownsRead() || !cwd) return;
-        // A project member may be several directories below its linked worktree.
+        // A project directory may be several directories below its repository root.
         // Status, diff and commit paths all need that worktree's actual root.
         const worktree = projectDirectory ? await gitWorktree(cwd) : null;
         if (!ownsRead()) return;
@@ -411,7 +411,6 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
     : drill?.kind === 'diff' ? (drill.path || t('git.diff'))
     : '';
   const emptyMessage = !projectDirectory ? 'git.noRepoBound'
-    : projectDirectory.failed ? 'git.errReadDir'
     : projectReposLoaded ? 'git.noRepoInDir' : 'common.loading';
 
   return (
@@ -494,7 +493,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         {error && <div className="git-error">{error}</div>}
         {notice && !error && !drilledIn && <div className="git-notice">{notice}</div>}
         {!active && !error && !notice && (
-          <div className="git-empty" role={projectDirectory ? projectDirectory.failed || onRetryProjectDirectory ? 'alert' : 'status' : undefined}>
+          <div className="git-empty" role={projectDirectory ? onRetryProjectDirectory ? 'alert' : 'status' : undefined}>
             <div>{projectDirectory?.message ?? t(emptyMessage)}</div>
             {projectDirectory && !projectDirectory.path && onRetryProjectDirectory &&
               <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{t('common.retry')}</button>}

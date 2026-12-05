@@ -753,9 +753,7 @@ export default function App() {
       || projectAgent.runtime?.error === 'launch-unsupported')
     && current.session.id === liveProjectTarget.sessionId && current.session.name === liveProjectTarget.sessionName
     && current.window.id === liveProjectTarget.windowId && current.paneId === liveProjectTarget.paneId));
-  const toolbarHomePath = selectedProjectItem?.kind === 'project' && selectedProject?.id === selectedProjectItem.projectId
-    ? selectedProject.rootPath || null : null;
-  const toolbarPane = selectedProjectItem && selectedProjectItem.kind !== 'project' && projectCarrierReady ? current : null;
+  const projectDocumentPane = selectedProjectItem && selectedProjectItem.kind !== 'project' && projectCarrierReady ? current : null;
   // An owned dead carrier still supplies real output, but cannot accept terminal input.
   const projectCarrierEnded = projectCarrierReady && ((!!projectAgent.selection && projectAgent.runtime?.carrierDead === true)|| (!!projectTerminal.selection&&projectTerminal.snapshot?.runtime.status==='dead'));
   const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded;
@@ -4601,40 +4599,21 @@ export default function App() {
   });
   const toolbarOwner = !needToken && rootView === 'project'
     ? JSON.stringify([selectedProjectItem, navigationRevision]) : null;
-  const toolbarCarrier = toolbarPane ? JSON.stringify([toolbarPane.session.id, toolbarPane.session.name,
-    toolbarPane.window.id, toolbarPane.paneId, openingOperation, liveProjectRun?.agentId,
-    liveProjectRun?.runId, liveProjectRun?.sessionId, toolbarPane.panes.find(pane => pane.id === toolbarPane.paneId)?.agent]) : null;
+  const toolbarProjectPath = selectedProject && selectedProject.id === selectedProjectId ? selectedProject.rootPath || null : null;
   let toolbarMessage: string | null = null;
-  let retryToolbarSource: WorkspaceFailure['retry'] = null;
-  if (toolbarOwner && !toolbarHomePath && !toolbarPane) {
+  let retryToolbarDirectory: WorkspaceFailure['retry'] = null;
+  if (toolbarOwner && !toolbarProjectPath) {
     if (!selectedProjectItem) {
       toolbarMessage = t('project.tools.selectProject');
-    } else if (projectTerminal.snapshot?.runtime.status === 'exited'
-      || (projectAgent.verified && projectAgent.runtime?.status === 'stopped')) {
-      toolbarMessage = t('project.agent.stopped');
-    } else if (openingFailure) {
-      toolbarMessage = openingFailure.message;
-      retryToolbarSource = projectTerminal.selection ? retryOpeningTerminal : retryOpeningAgent;
-    } else if (projectTerminal.error || projectTerminal.snapshot?.runtime.status === 'unavailable') {
-      toolbarMessage = terminalRuntimeMessage;
-      retryToolbarSource = retryOpeningTerminal;
-    } else if (projectAgent.readFailed) {
-      toolbarMessage = t(selectedProjectItem.kind === 'project' ? 'project.restoreFailed' : 'project.agent.runtimeReadFailed');
-      retryToolbarSource = retryOpeningAgent;
-    } else if (!projectTopologyHealthy && projectReadIssues.topology?.owner === projectSelectionOwnerKey) {
-      toolbarMessage = projectReadIssues.topology.message;
-      retryToolbarSource = retryProjectTopology;
-    } else if (!openingTarget && (selectedProjectItem.kind === 'project' ? !projectAgent.loading
-      : projectTerminal.selection ? projectTerminal.verified && projectTerminal.snapshot?.runtime.status !== 'creating'
-        : projectAgent.verified && !projectAgent.starting && projectAgent.runtime?.status !== 'starting')) {
-      toolbarMessage = t('app.workspaceTargetUnavailable');
+    } else if (projectTerminal.selection ? projectTerminal.error : projectAgent.readFailed) {
+      toolbarMessage = t('project.restoreFailed');
+      retryToolbarDirectory = ownedProjectRetry(projectTerminal.selection ? projectTerminal.refresh : projectAgent.refresh);
     }
   }
-  const directoryTool = useProjectDirectoryTool(toolbarOwner, toolbarHomePath, toolbarCarrier, toolbarPane?.paneId ?? null, toolbarMessage);
+  const directoryTool = useProjectDirectoryTool(toolbarOwner, toolbarProjectPath, toolbarMessage);
   const projectFiles = directoryTool.active?.kind === 'files' ? directoryTool.active : null;
   const projectGit = directoryTool.active?.kind === 'git' ? directoryTool.active : null;
   const fileManagerOpen = directFilesOpen || !!projectFiles;
-  const retryToolbarDirectory = directoryTool.active?.failed ? directoryTool.retry : retryToolbarSource;
   const workspaceFailures: WorkspaceFailure[] = [];
   if (navigationError && !navigationRecovery) workspaceFailures.push(navigationError);
   if (openingFailure && !openingRecovery) workspaceFailures.push({...openingFailure,
@@ -5422,9 +5401,10 @@ export default function App() {
           && !localUrlPrompt && !browser.open}
         projectDirectory={projectFiles}
         onRetryProjectDirectory={retryToolbarDirectory}
-        pane={rootView === 'session' ? current?.paneId ?? null : toolbarPane?.paneId ?? null}
+        pane={rootView === 'session' ? current?.paneId ?? null
+          : projectFiles ? null : projectDocumentPane?.paneId ?? null}
         windowId={rootView === 'session' ? current?.window.id ?? null
-          : projectFiles ? null : toolbarPane?.window.id ?? null}
+          : projectFiles ? null : projectDocumentPane?.window.id ?? null}
         tabs={docTabs.tabs}
         active={docTabs.active}
         onActivate={activateDocTab}
