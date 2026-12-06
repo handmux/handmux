@@ -19,6 +19,30 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.37.1',
+    date: '2026-12-07',
+    highlight: {
+      zh: '项目目录、Agent 澄清与工作区快照',
+      en: 'Project directories, Agent questions, and workspace snapshots',
+    },
+    items: {
+      zh: [
+        '项目首页、Agent 和终端统一从项目目录打开文件和 Git。文件浏览器与 Git 选目录时可一键回到项目目录。',
+        'CodeBuddy 和 Claude Code 的单选提问支持确认、取消，以及在原生问题允许时自行输入答案。',
+        '链接弹窗右上角可一键复制完整网址。',
+        '统一下拉菜单和展开、收起图标。',
+        '修复 tmux 分屏退出后导致整份工作区快照无法保存的问题。',
+      ],
+      en: [
+        'Project home, Agents, and terminals open Files and Git at the project directory. Jump back to it from the file browser or Git repository picker.',
+        'For single-choice CodeBuddy and Claude Code questions, confirm or cancel in the conversation, or enter a custom answer when the question allows it.',
+        'Copy the full URL from the top right of the link popover.',
+        'Unified dropdown and disclosure icons.',
+        'Fixed an exited tmux pane blocking the entire workspace snapshot from being saved.',
+      ],
+    },
+  },
+  {
     version: '0.37.0',
     date: '2026-12-05',
     highlight: {
