@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { CheckIcon, CopyIcon, FolderIcon } from './icons.jsx';
+import { FolderIcon } from './icons.jsx';
 import { copyText } from '../clipboard.js';
 import { t } from '../i18n';
 import type { ReactNode } from 'react';
@@ -68,15 +68,14 @@ export default function DocLinkPopover({ path, x, y, onOpen, onClose, icon, name
         style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: 'hidden' }}
         role="dialog" aria-label={t('doclink.title')}
       >
-        <div className="doclink-name">{icon ?? <FolderIcon />}{name}</div>
-        <div className="doclink-path-row">
-          <div className="doclink-path">{path}</div>
-          {copyable && <button type="button" className="doc-info-copy"
-            aria-label={copied ? t('common.copied') : t('localurl.copy')} title={t('localurl.copy')}
+        <div className="doclink-head">
+          <div className="doclink-name">{icon ?? <FolderIcon />}{name}</div>
+          {copyable && <button type="button" className="doclink-copy"
             onClick={async () => setCopyResult({ path, ok: await copyText(path) })}>
-            {copied ? <CheckIcon /> : <CopyIcon />}
+            {t(copied ? 'common.copied' : 'localurl.copy')}
           </button>}
         </div>
+        <div className="doclink-path">{path}</div>
         {copyFailed && <div className="doclink-note" role="status">{t('localurl.copyFailed')}</div>}
         {note && <div className="doclink-note">{note}</div>}
         {modeChoices && !proxyAvailable && <div className="doclink-note">{t('browser.proxyUnavailable')}</div>}

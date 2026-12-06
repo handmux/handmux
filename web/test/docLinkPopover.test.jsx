@@ -61,7 +61,7 @@ describe('DocLinkPopover', () => {
     await render({ ...base });
     expect(container.querySelector('.doclink-name').textContent).toContain('口播稿-纯配音版.md');
     expect(container.querySelector('.doclink-path').textContent).toBe('/home/u/口播稿-纯配音版.md');
-    expect(container.querySelector('.doc-info-copy')).toBeNull();
+    expect(container.querySelector('.doclink-copy')).toBeNull();
   });
 
   it('copies the complete URL without opening it or dismissing the card', async () => {
@@ -70,13 +70,14 @@ describe('DocLinkPopover', () => {
     const onClose = vi.fn();
     copyText.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     await render({ ...base, path, copyable: true, onOpen, onClose });
-    const copy = container.querySelector('button[aria-label="复制链接"]');
+    const copy = container.querySelector('.doclink-name + button');
     expect(copy).toBeTruthy();
+    expect(copy.textContent).toBe('复制链接');
     await act(async () => { copy.click(); });
     expect(container.querySelector('[role="status"]').textContent).toContain('手动复制');
     await act(async () => { copy.click(); });
     expect(copyText).toHaveBeenLastCalledWith(path);
-    expect(container.querySelector('button[aria-label="已复制"]')).toBeTruthy();
+    expect(copy.textContent).toBe('已复制');
     expect(container.querySelector('[role="status"]')).toBeNull();
     expect(onOpen).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
