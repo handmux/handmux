@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 ### Fixed
 
 - 项目首页、Agent 和终端的文件与 Git 入口统一从项目目录打开，修复接管已有 Agent 后无法读取目录的问题。
+- CodeBuddy 和 Claude Code 的单选澄清支持自行输入和取消，选好后点「确认」再发送答案。
 
 ## [0.37.0] - 2026-12-05
 

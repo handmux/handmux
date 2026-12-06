@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCodeBuddyInteractionAdapter } from '../src/agents/codebuddyInteraction.js';
 import { serializePaneInput } from '../src/paneInput.js';
-import { sendPaneMenuChoice } from '../src/paneInput.js';
+import { sendPaneMenuChoice, sendPaneQuestionResponse } from '../src/paneInput.js';
+import { parsePendingPrompt } from '../src/pendingPrompt.js';
 import { InteractionService } from '../src/agent-runtime/interaction.js';
 import type { InteractionEvent } from '../src/agent-runtime/interactionTypes.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
@@ -113,7 +114,7 @@ function menuCommands(initial: string, { moves = true }: { moves?: boolean } = {
     exitCopyModeIfActive: vi.fn(async () => {}),
     sendText: vi.fn(async () => {}),
     sendEnter: vi.fn(async () => {}),
-    paneInfo: vi.fn(async () => ({ cursorX: 0, cursorY: 0 })), // not part of the menu path, but the type asks
+    paneInfo: vi.fn(async () => ({ cursorX: 0, cursorY: 0, width: 120 })),
     sendKey: vi.fn(async (pane: string, key: string) => {
       keys.push([pane, key]);
       if (!moves) return;
@@ -124,6 +125,168 @@ function menuCommands(initial: string, { moves = true }: { moves?: boolean } = {
 }
 
 describe('CodeBuddy Interaction adapter', () => {
+  it('does not offer a desktop draft as a model option when first observing the question', async () => {
+    const run = await lease();
+    const screen = questionScreenAt(realQuestionScreen, 3).replace('Type something', '我的终端草稿');
+    const sendChoice = vi.fn(async () => {});
+    const adapter = createCodeBuddyInteractionAdapter({ capturePlain: async () => screen, sendChoice }, 1_000);
+    const handle = await adapter.observeNative(run, () => {});
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      expect(pending.options?.map((option) => option.id)).toEqual(['choice:1', 'choice:2']);
+      expect(await adapter.dispatchResponse(run, {
+        interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:3'] },
+      })).toEqual({ status: 'rejected', reason: 'invalid_value' });
+      expect(sendChoice).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it.each([
+    { type: 'text', text: '紫色也可以' },
+    { type: 'cancel' },
+  ] as const)('offers and dispatches $type from the current question', async (value) => {
+    const run = await lease();
+    const sendQuestionResponse = vi.fn(async () => 'sent' as const);
+    const adapter = createCodeBuddyInteractionAdapter({
+      capturePlain: async () => realQuestionScreen,
+      sendChoice: vi.fn(async () => {}),
+      sendQuestionResponse,
+    }, 1_000);
+    const handle = await adapter.observeNative(run, () => {});
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      expect(pending).toMatchObject({ type: 'select', intent: 'input_request', allowOther: true, canCancel: true });
+      expect(await adapter.dispatchResponse(run, { interactionId: pending.id, value }))
+        .toEqual({ status: 'accepted' });
+      expect(sendQuestionResponse).toHaveBeenCalledOnce();
+    } finally { await handle.close(); }
+  });
+
+  it.each([
+    ['the paste lands in the focused editor', '紫色也可以', 'sent', ['Down', 'Down', 'Enter']],
+    ['the paste was swallowed', '', 'unknown', ['Down', 'Down']],
+    ['the editor already has a local draft', 'local draft', 'conflict', ['Down', 'Down']],
+  ])('commits a free-text answer only when %s', async (_name, value, outcome, keys) => {
+    let row = 1;
+    let pasted = false;
+    const sent: string[] = [];
+    const commands = {
+      exitCopyModeIfActive: async () => {},
+      capturePlain: async () => row === 0 ? realReviewScreen : row < 3 ? questionScreenAt(realQuestionScreen, row)
+        : questionScreenAt(realQuestionScreen, 3).replace('❯ 3. Type something',
+          value === 'local draft' || pasted ? `❯ 3. ${value}` : '❯ 3.'),
+      sendText: async (_pane: string, _text: string, beforeWrite?: () => Promise<void>) => {
+        await beforeWrite?.();
+        pasted = true;
+      },
+      sendEnter: async () => { sent.push('Enter'); row = 0; },
+      sendKey: async (_pane: string, key: string) => { sent.push(key); if (key === 'Down') row++; },
+    };
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'text', text: '紫色也可以' }, () => true)).toBe(outcome);
+    expect(sent).toEqual(keys);
+    expect(pasted).toBe(outcome !== 'conflict');
+  });
+
+  it('does not send Escape to a different question', async () => {
+    const commands = menuCommands(realQuestionScreen.replace('喜欢红色还是蓝色？', '是否继续？'));
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'cancel' }, () => true)).toBe('conflict');
+    expect(commands.keys).toEqual([]);
+  });
+
+  it('sends Escape once to the current question and leaves normal input alone', async () => {
+    let screen = realQuestionScreen;
+    const keys: string[] = [];
+    const commands = {
+      ...menuCommands(realQuestionScreen),
+      capturePlain: async () => screen,
+      sendKey: async (_pane: string, key: string) => { keys.push(key); screen = normalEditor; },
+    };
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'cancel' }, () => true)).toBe('sent');
+    expect(keys).toEqual(['Escape']);
+    expect(commands.sendText).not.toHaveBeenCalled();
+    expect(commands.sendEnter).not.toHaveBeenCalled();
+  });
+
+  it('keeps cancellation unknown when one partial redraw briefly obscures a still-open question', async () => {
+    let afterEscape = false;
+    let frames = 0;
+    const commands = {
+      ...menuCommands(realQuestionScreen),
+      capturePlain: async () => afterEscape && ++frames === 1 ? '喜欢红色还是蓝色？' : realQuestionScreen,
+      sendKey: async () => { afterEscape = true; },
+    };
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'cancel' }, () => true)).toBe('unknown');
+    expect(frames).toBeGreaterThan(1);
+  });
+
+  it('verifies the pasted answer after a transient incomplete frame', async () => {
+    const selected = questionScreenAt(realQuestionScreen, 3).replace('❯ 3. Type something', '❯ 3.');
+    let screen = selected;
+    let afterPaste = false;
+    const commands = {
+      ...menuCommands(realQuestionScreen),
+      capturePlain: async () => {
+        if (!afterPaste) return screen;
+        afterPaste = false;
+        return '喜欢红色还是蓝色？';
+      },
+      sendText: async (_pane: string, text: string, beforeWrite?: () => Promise<void>) => {
+        await beforeWrite?.();
+        afterPaste = true;
+        screen = selected.replace('❯ 3.', `❯ 3. ${text}`);
+      },
+      sendEnter: async () => { screen = realReviewScreen; },
+    };
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'text', text: '绿色' }, () => true)).toBe('sent');
+  });
+
+  it('reports unknown if the native editor stays focused after Enter', async () => {
+    let screen = questionScreenAt(realQuestionScreen, 3).replace('❯ 3. Type something', '❯ 3.');
+    const commands = {
+      ...menuCommands(realQuestionScreen),
+      capturePlain: async () => screen,
+      sendText: async (_pane: string, text: string, beforeWrite?: () => Promise<void>) => {
+        await beforeWrite?.();
+        screen = screen.replace('❯ 3.', `❯ 3. ${text}`);
+      },
+    };
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'text', text: '紫色' }, () => true)).toBe('unknown');
+    expect(commands.sendEnter).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a wide answer before pasting it into a narrow native editor', async () => {
+    const screen = questionScreenAt(realQuestionScreen, 3).replace('❯ 3. Type something', '❯ 3.');
+    const commands = {
+      ...menuCommands(realQuestionScreen),
+      capturePlain: async () => screen,
+      paneInfo: async () => ({ width: 22 }),
+    };
+    expect(await sendPaneQuestionResponse(commands, '%1', parsePendingPrompt(realQuestionScreen)!,
+      { type: 'text', text: '用中文写一个超过这里宽度的答案' }, () => true)).toBe('conflict');
+    expect(commands.sendText).not.toHaveBeenCalled();
+  });
+
+  it('uses the selected option after a redraw changed only the descriptions and preceding prose', async () => {
+    const expected = parsePendingPrompt(realQuestionScreen)!;
+    const redraw = withProse(realQuestionScreen.replace('     喜欢红色', '     红色的描述已更新'), ['新的说明']);
+    const commands = menuCommands(redraw);
+    expect(await sendPaneMenuChoice(commands, '%1', '2', expected)).toBe('sent');
+    expect(commands.keys).toEqual([['%1', 'Down'], ['%1', 'Enter']]);
+  });
+
+  it('rejects safely when a different question appeared before choosing an option', async () => {
+    const expected = parsePendingPrompt(realQuestionScreen)!;
+    const commands = menuCommands(realQuestionScreen.replace('喜欢红色还是蓝色？', '选择包装？'));
+    expect(await sendPaneMenuChoice(commands, '%1', '2', expected)).toBe('conflict');
+    expect(commands.keys).toEqual([]);
+  });
+
   it('reads the real question menu, with the answers the model actually offered', async () => {
     const run = await lease();
     const adapter = createCodeBuddyInteractionAdapter({
@@ -254,7 +417,7 @@ describe('CodeBuddy Interaction adapter', () => {
       const pending = handle.checkpoint.pending[0]!;
       expect(await adapter.dispatchResponse(run, {
         interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:2'] },
-      })).toEqual({ status: 'unknown', reason: 'temporarily_unavailable' });
+      })).toEqual({ status: 'rejected', reason: 'temporarily_unavailable' });
       expect(commands.keys).not.toContainEqual(['%1', 'Enter']);
     } finally { await handle.close(); }
   });

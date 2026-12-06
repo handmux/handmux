@@ -55,7 +55,7 @@ import { apiErrorBoundary, apiRequestContext } from './apiErrors.js';
 import { RuntimeHealth } from './healthProtocol.js';
 import { healthRoutes } from './routes/health.js';
 import { createBuiltinAgentRuntime } from './agent-runtime/builtinRuntime.js';
-import { interruptAgentPane, sendPaneMenuChoice } from './paneInput.js';
+import { interruptAgentPane, sendPaneMenuChoice, sendPaneQuestionResponse } from './paneInput.js';
 import { sendClaudePanePrompt } from './agents/claudePaneInput.js';
 import { sendCodeBuddyPanePrompt } from './agents/codebuddyPaneInput.js';
 import {
@@ -260,7 +260,8 @@ const agentRuntime = createBuiltinAgentRuntime({
   },
   codebuddyInteractionControl: {
     capturePlain: (paneId) => commands.capturePlain(paneId),
-    sendChoice: (paneId, choice) => sendPaneMenuChoice(commands, paneId, choice),
+    sendChoice: (paneId, choice, expected, validate) => sendPaneMenuChoice(commands, paneId, choice, expected, validate),
+    sendQuestionResponse: (paneId, expected, response, validate) => sendPaneQuestionResponse(commands, paneId, expected, response, validate),
   },
   claudeConversationControl: {
     sendPrompt: (paneId, text, guard) => sendClaudePanePrompt(
@@ -271,7 +272,11 @@ const agentRuntime = createBuiltinAgentRuntime({
   },
   claudeInteractionControl: {
     capturePlain: (paneId) => commands.capturePlain(paneId),
-    sendChoice: (paneId, choice) => sendPaneMenuChoice(commands, paneId, choice),
+    sendChoice: (paneId, choice, expected, validate) => sendPaneMenuChoice(commands, paneId, choice, expected, validate),
+    sendQuestionResponse: (paneId, expected, response, validate) => sendPaneQuestionResponse({
+      ...commands,
+      captureStyled: (pane) => commands.capturePane(pane, 0),
+    }, paneId, expected, response, validate),
   },
   codexApp,
   codexActivationReceipts,

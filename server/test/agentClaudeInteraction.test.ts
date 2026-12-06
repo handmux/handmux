@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClaudeInteractionAdapter } from '../src/agents/claudeInteraction.js';
-import { sendPaneMenuChoice, serializePaneInput } from '../src/paneInput.js';
+import { sendPaneMenuChoice, sendPaneQuestionResponse, serializePaneInput } from '../src/paneInput.js';
+import { parsePendingPrompt } from '../src/pendingPrompt.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 
 async function lease() {
@@ -11,6 +12,10 @@ async function lease() {
 }
 
 const menu = ['Pick one', '❯ 1. Continue', '  2. Cancel', 'Esc to cancel'].join('\n');
+const question = [
+  '☐ Scope', '', 'Proceed?', '❯ 1. Yes', '  2. No', '  3. Type something.', '',
+  'Enter to select · ↑/↓ to navigate · Esc to cancel',
+].join('\n');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -64,8 +69,37 @@ describe('Claude Interaction adapter', () => {
       interactionId: pending!.id,
       value: { type: 'selection', optionIds: ['choice:1'] },
     })).resolves.toEqual({ status: 'accepted' });
-    expect(sendChoice).toHaveBeenCalledWith('%1', '1');
+    expect(sendChoice).toHaveBeenCalledWith('%1', '1', expect.objectContaining({ title: 'Pick one' }), expect.any(Function));
     await handle.close();
+  });
+
+  it.each([
+    ['faint placeholder', '\x1b[7mT\x1b[0;2mype something.\x1b[0m', 'sent'],
+    ['local text that spells the placeholder', '\x1b[7mT\x1b[0mype something.', 'conflict'],
+  ])('types in an empty Claude editor and preserves %s appropriately', async (_label, nativeOther, outcome) => {
+    let row = 1;
+    let submitted = false;
+    const keys: string[] = [];
+    let value = nativeOther;
+    const capture = () => submitted ? '❯\n? for shortcuts' : question.replace(/[❯ ] (\d)\. (.+)/g, (_line, number, label) => (
+      `${row === Number(number) ? '❯' : ' '} ${number}. ${row === 3 && number === '3' ? value : label}`
+    ));
+    const commands = {
+      capturePlain: async () => capture().replace(/\x1b\[[\d;]*m/g, ''),
+      captureStyled: async () => capture(),
+      exitCopyModeIfActive: async () => {},
+      sendKey: async (_pane: string, key: string) => { keys.push(key); if (key === 'Down') row++; },
+      sendText: async (_pane: string, text: string, beforeWrite?: () => Promise<void>) => {
+        await beforeWrite?.();
+        keys.push('paste');
+        value = text;
+      },
+      sendEnter: async () => { keys.push('Enter'); submitted = true; },
+    };
+    const parsed = parsePendingPrompt(question)!;
+    expect(parsed.kind).toBe('question');
+    expect(await sendPaneQuestionResponse(commands, '%1', parsed, { type: 'text', text: 'More detail' }, () => true)).toBe(outcome);
+    expect(keys).toEqual(outcome === 'sent' ? ['Down', 'Down', 'paste', 'Enter'] : ['Down', 'Down']);
   });
 
   // Claude's own picker takes a digit, but only to MOVE the highlight — its bundle (2.1.278) sends `1`-`9`

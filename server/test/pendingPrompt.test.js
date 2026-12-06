@@ -110,6 +110,20 @@ describe('parsePendingPrompt', () => {
     expect(g.multi).toBeUndefined(); // single question → no tab metadata
   });
 
+  it('leaves checkbox pickers and stale screens without single-choice question controls', () => {
+    const multi = ASK_MENU.replace('  4. Type something.', '   ☐ 4. Type something.');
+    const stale = `${ASK_MENU}\n\n❯\n? for shortcuts`;
+    expect(parsePendingPrompt(multi)?.question).toBeUndefined();
+    expect(parsePendingPrompt(stale)?.question).toBeUndefined();
+  });
+
+  it('recognizes a focused bare CodeBuddy editor while preserving a wrapped local draft', () => {
+    const focused = ASK_MENU.replace('❯ 1.', '  1.').replace('  4. Type something.', '❯ 4.');
+    expect(parsePendingPrompt(focused)?.question?.other).toMatchObject({ n: 4, focused: true, empty: true });
+    const withDraft = focused.replace('❯ 4.', '❯ 4.\n     本地草稿');
+    expect(parsePendingPrompt(withDraft)?.question?.other?.empty).not.toBe(true);
+  });
+
   it('parses a tool-permission menu as kind "permission"', () => {
     const g = parsePendingPrompt(PERM_MENU);
     expect(g.kind).toBe('permission');

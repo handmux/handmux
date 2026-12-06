@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { streamAgentInteractions } from '../src/agentInteractionApi.js';
+import { respondAgentInteraction, streamAgentInteractions } from '../src/agentInteractionApi.js';
 import AgentInteractionLayer from '../src/components/AgentInteractionLayer.js';
 import { useAgentInteraction, type AgentInteractionController } from '../src/hooks/useAgentInteraction.js';
-import type { PendingAgentInteraction } from '../src/agentInteractionTypes.js';
+import type { AgentInteractionEvent, PendingAgentInteraction } from '../src/agentInteractionTypes.js';
 
 vi.mock('../src/agentInteractionApi.js', () => ({
   streamAgentInteractions: vi.fn(),
@@ -20,6 +21,14 @@ function controller(
     pending, status: 'ready', error: null, respondingId: null,
     respond: vi.fn(async () => {}),
     ...overrides,
+  };
+}
+
+function question(): PendingAgentInteraction {
+  return {
+    id: 'question-1', runId: 'run-1', resolutionToken: 'resolution-1',
+    type: 'select', intent: 'input_request', prompt: 'Which color?',
+    options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }],
   };
 }
 
@@ -41,6 +50,105 @@ describe('AgentInteractionLayer', () => {
     expect(screen.getByRole('dialog').textContent).toContain('npm test');
     expect(screen.getByRole('dialog').textContent).toContain('/work/project');
     expect(screen.getByRole('dialog').textContent).not.toContain('native fallback');
+  });
+
+  it('displays the clarification prompt and sends a single radio option only on confirmation', () => {
+    const interaction = question();
+    const value = controller([interaction]);
+    render(<AgentInteractionLayer controller={value} />);
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认' });
+    const blue = screen.getByRole('radio', { name: 'Blue' });
+    const green = screen.getByRole('radio', { name: 'Green' });
+
+    expect(screen.getByText('Which color?')).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(blue);
+    fireEvent.click(green);
+    expect(blue.getAttribute('aria-checked')).toBe('false');
+    expect(green.getAttribute('aria-checked')).toBe('true');
+    expect(value.respond).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(value.respond).toHaveBeenCalledOnce();
+    expect(value.respond).toHaveBeenCalledWith(interaction, {
+      type: 'selection', optionIds: ['green'],
+    });
+  });
+
+  it('keeps Other and the radio choice mutually exclusive and submits Other as text', () => {
+    const interaction = { ...question(), allowOther: true };
+    const value = controller([interaction]);
+    render(<AgentInteractionLayer controller={value} />);
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认' });
+    const blue = screen.getByRole('radio', { name: 'Blue' });
+    const other = screen.getByRole<HTMLInputElement>('textbox', { name: '输入其他回答' });
+    expect(document.activeElement).not.toBe(other);
+
+    fireEvent.change(other, { target: { value: '   ' } });
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(blue);
+    expect(other.value).toBe('');
+    fireEvent.change(other, { target: { value: 'Mauve' } });
+    expect(blue.getAttribute('aria-checked')).toBe('false');
+    expect(value.respond).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(value.respond).toHaveBeenCalledOnce();
+    expect(value.respond).toHaveBeenCalledWith(interaction, { type: 'text', text: 'Mauve' });
+  });
+
+  it('can cancel a clarification before choosing an answer', () => {
+    const interaction = { ...question(), canCancel: true };
+    const value = controller([interaction]);
+    render(<AgentInteractionLayer controller={value} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(value.respond).toHaveBeenCalledOnce();
+    expect(value.respond).toHaveBeenCalledWith(interaction, { type: 'cancel' });
+  });
+
+  it('commits the next clarification with no answer even when its option IDs repeat', () => {
+    const confirmDisabled: boolean[] = [];
+    function ObservedCard({ interaction }: { interaction: PendingAgentInteraction }) {
+      useLayoutEffect(() => {
+        confirmDisabled.push(screen.getByRole<HTMLButtonElement>('button', { name: '确认' }).disabled);
+      }, [interaction.id]);
+      return <AgentInteractionLayer controller={controller([interaction])} />;
+    }
+    const interaction = question();
+    const { rerender } = render(<ObservedCard interaction={interaction} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Blue' }));
+
+    rerender(<ObservedCard interaction={{
+      ...interaction, id: 'question-2', resolutionToken: 'resolution-2', prompt: 'Which border color?',
+    }} />);
+    expect(confirmDisabled).toEqual([true, true]);
+    expect(screen.getByRole('radio', { name: 'Blue' }).getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('keeps direct submission for a review select and an approval', () => {
+    const review: PendingAgentInteraction = {
+      id: 'review-1', runId: 'run-1', resolutionToken: 'resolution-1',
+      type: 'select', prompt: 'Ready to submit?', options: [{ id: 'submit', label: 'Submit answers' }],
+    };
+    const approval: PendingAgentInteraction = {
+      id: 'approval-1', runId: 'run-1', resolutionToken: 'resolution-2',
+      type: 'approval', intent: 'command_approval', prompt: 'Allow command?',
+      options: [{ id: 'allow', label: 'Allow' }],
+    };
+    const reviewing = controller([review]);
+    const allowing = controller([approval]);
+    const { rerender } = render(<AgentInteractionLayer controller={reviewing} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Submit answers' }));
+    expect(reviewing.respond).toHaveBeenCalledWith(review, {
+      type: 'selection', optionIds: ['submit'],
+    });
+
+    rerender(<AgentInteractionLayer controller={allowing} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'Allow' }));
+    expect(allowing.respond).toHaveBeenCalledWith(approval, {
+      type: 'approval', optionId: 'allow',
+    });
   });
 
   it('submits multi-field secret and allow-other answers through one normalized response', async () => {
@@ -124,6 +232,31 @@ describe('AgentInteractionLayer', () => {
     expect(result.current.pending).toEqual([interaction]);
 
     rerender({ ...run, runId: 'run-2', sessionId: 'session-2' });
+    expect(result.current.pending).toEqual([]);
+  });
+
+  it('keeps a clarification after another client claims it until the stream settles it', async () => {
+    const interaction = { ...question(), canCancel: true };
+    const run = { agentId: 'new-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    let publish!: (event: AgentInteractionEvent) => void;
+    vi.mocked(streamAgentInteractions).mockImplementationOnce(async (_target, { onReady, onEvent, signal }) => {
+      publish = onEvent;
+      onReady({ epoch: 'epoch-1', revision: 0, pending: [interaction] });
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    });
+    vi.mocked(respondAgentInteraction).mockResolvedValueOnce({ status: 'already_resolved' });
+    const { result } = renderHook(() => useAgentInteraction(run, true));
+    await waitFor(() => expect(result.current.pending).toEqual([interaction]));
+
+    await act(async () => result.current.respond(interaction, { type: 'cancel' }));
+    expect(respondAgentInteraction).toHaveBeenCalledWith(run, interaction, { type: 'cancel' });
+    expect(result.current.pending).toEqual([interaction]);
+    expect(result.current.respondingId).toBeNull();
+    expect(result.current.error).toBeNull();
+
+    act(() => publish({ type: 'cancelled', revision: 1, interactionId: interaction.id }));
     expect(result.current.pending).toEqual([]);
   });
 

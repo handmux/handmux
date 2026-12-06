@@ -12,6 +12,7 @@ import type {
   InteractionAdapterPending,
   InteractionEvent,
   InteractionReceipt,
+  InteractionValue,
 } from '../src/agent-runtime/interactionTypes.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import type { AgentRunLease, ScopedAgentRunController } from '../src/agent-runtime/run.js';
@@ -20,6 +21,13 @@ function approval(id = 'native-approval'): InteractionAdapterPending {
   return {
     id, type: 'approval', prompt: 'Allow command?', correlationId: 'tool-1',
     options: [{ id: 'allow', label: 'Allow' }, { id: 'deny', label: 'Deny' }],
+  };
+}
+
+function question(id = 'native-question'): InteractionAdapterPending {
+  return {
+    id, type: 'select', intent: 'input_request', prompt: 'Which color?',
+    options: [{ id: 'blue', label: 'Blue' }, { id: 'green', label: 'Green' }],
   };
 }
 
@@ -104,6 +112,13 @@ async function opened(h: Awaited<ReturnType<typeof runHarness>>): Promise<{
 }
 
 describe('InteractionService open and projection', () => {
+  it('rejects a cancel capability on an approval', async () => {
+    const h = await runHarness();
+    h.adapter.checkpointPending = [{ ...approval(), canCancel: true }];
+
+    await expect(h.service.open(h.lease, () => {})).rejects.toThrow(/checkpoint/i);
+  });
+
   it('fails open closed when an adapter ignores an Interaction handoff buffer overflow', async () => {
     const h = await runHarness();
     h.adapter.checkpointPending = [];
@@ -326,6 +341,70 @@ describe('InteractionService responses and lifecycle', () => {
       value: { type: 'text', text: 'x' },
     })).toEqual({ status: 'rejected', reason: 'local_only' });
     expect(h.adapter.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('projects and dispatches printable single-line Other text when the question allows it', async () => {
+    const h = await runHarness();
+    h.adapter.checkpointPending = [{ ...question(), allowOther: true }];
+    const { pending, events } = await opened(h);
+    const respond = (value: InteractionValue) => h.service.respond(h.lease, {
+      interactionId: pending.id, resolutionToken: pending.resolutionToken, value,
+    });
+
+    expect(pending).toMatchObject({ allowOther: true, prompt: 'Which color?' });
+    for (const text of ['', '  ', 'two\nlines', 'a\u001bb', 'a\u0085b', 'a\u2028b', 'x'.repeat(4097)]) {
+      await expect(respond({ type: 'text', text }))
+        .resolves.toEqual({ status: 'rejected', reason: 'invalid_value' });
+    }
+    expect(h.adapter.dispatch).not.toHaveBeenCalled();
+
+    const value = { type: 'text', text: '  紫色 🎨  ' } as const;
+    await expect(respond(value)).resolves.toEqual({ status: 'accepted' });
+    expect(h.adapter.dispatch).toHaveBeenCalledWith({ interactionId: 'native-question', value });
+    expect(events).toEqual([{ type: 'resolved', revision: 1, interactionId: pending.id }]);
+  });
+
+  it('rejects Other and Cancel when a clarification does not declare them', async () => {
+    const h = await runHarness();
+    h.adapter.checkpointPending = [question()];
+    const { pending } = await opened(h);
+    const respond = (value: InteractionValue) => h.service.respond(h.lease, {
+      interactionId: pending.id, resolutionToken: pending.resolutionToken, value,
+    });
+
+    await expect(respond({ type: 'text', text: 'mauve' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_value' });
+    await expect(respond({ type: 'cancel' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_value' });
+    expect(h.adapter.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('dispatches Cancel through the same first-response ledger and publishes cancellation', async () => {
+    const h = await runHarness();
+    h.adapter.checkpointPending = [{ ...question(), canCancel: true }];
+    const { pending, events } = await opened(h);
+    const respond = (value: InteractionValue) => h.service.respond(h.lease, {
+      interactionId: pending.id, resolutionToken: pending.resolutionToken, value,
+    });
+    let release!: () => void;
+    h.adapter.dispatch.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ status: 'accepted' });
+    }));
+
+    expect(pending.canCancel).toBe(true);
+    const cancelling = respond({ type: 'cancel' });
+    await vi.waitFor(() => expect(h.adapter.dispatch).toHaveBeenCalledOnce());
+    expect(h.adapter.dispatch).toHaveBeenCalledWith({
+      interactionId: 'native-question', value: { type: 'cancel' },
+    });
+    await expect(respond({ type: 'selection', optionIds: ['blue'] }))
+      .resolves.toEqual({ status: 'already_resolved' });
+    release();
+    await expect(cancelling).resolves.toEqual({ status: 'accepted' });
+    await h.adapter.emit({
+      type: 'cancelled', sourceCursor: 'cursor-11', interactionId: 'native-question',
+    });
+    expect(events).toEqual([{ type: 'cancelled', revision: 1, interactionId: pending.id }]);
   });
 
   it('validates an exact provider-neutral multi-field form before dispatch', async () => {

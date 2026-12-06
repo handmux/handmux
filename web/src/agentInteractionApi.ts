@@ -96,9 +96,12 @@ export function parsePendingAgentInteraction(value: unknown): PendingAgentIntera
   const parsedFields = fields(item.fields);
   const requiresOptions = ['approval', 'select', 'multi_select'].includes(String(item.type));
   const requiresFields = item.type === 'form';
+  const isQuestion = item.type === 'select' && item.intent === 'input_request';
   if (parsedOptions === null || parsedDetails === null || parsedFields === null
     || requiresOptions !== (parsedOptions !== undefined)
-    || requiresFields !== (parsedFields !== undefined)) return null;
+    || requiresFields !== (parsedFields !== undefined)
+    || (item.allowOther !== undefined && (!isQuestion || typeof item.allowOther !== 'boolean'))
+    || (item.canCancel !== undefined && (!isQuestion || typeof item.canCancel !== 'boolean'))) return null;
   return {
     id: item.id, runId: item.runId,
     type: item.type as PendingAgentInteraction['type'], prompt: item.prompt,
@@ -108,6 +111,8 @@ export function parsePendingAgentInteraction(value: unknown): PendingAgentIntera
     }),
     ...(typeof item.correlationId === 'string' ? { correlationId: item.correlationId } : {}),
     ...(parsedOptions === undefined ? {} : { options: parsedOptions }),
+    ...(item.allowOther === undefined ? {} : { allowOther: item.allowOther }),
+    ...(item.canCancel === undefined ? {} : { canCancel: item.canCancel }),
     ...(parsedDetails === undefined ? {} : { details: parsedDetails }),
     ...(parsedFields === undefined ? {} : { fields: parsedFields }),
   };

@@ -16,10 +16,8 @@
 //     4. Type something.  ← built-in meta (dropped)
 //   Enter to select · ↑/↓ to navigate · Esc to cancel
 //
-// Driving (verified live): sending the literal DIGIT of an option selects it. For a SINGLE question it
-// selects AND submits immediately; for MULTI it selects AND auto-advances to the next tab; on the review
-// screen digit 1 = "Submit answers". So the caller drives the whole flow by sending `String(option.n)` and
-// re-polling — each screen (Q1 → Q2 → review) is itself a parseable menu. Escape cancels.
+// Each question and the review screen are separate menus. paneInput owns the keystrokes and checks
+// the current menu before answering.
 //
 // The parser ANCHORS on the ❯ cursor line, NOT a footer: the review screen has options but no footer.
 //
@@ -29,9 +27,9 @@
 // and never scraped as the lead-in prose.
 
 // Cursor-selected option line: ❯ (or ›»>) then "N.".
-const CURSOR_RE = /^\s*[❯›»>]\s*\d+\.\s/;
+const CURSOR_RE = /^\s*[❯›»>]\s*\d+\.(?:\s|$)/;
 // Any option row: optional cursor, then "N. label".
-const OPTION_RE = /^\s*[❯›»>]?\s*(\d+)\.\s+(.+?)\s*$/;
+const OPTION_RE = /^\s*[❯›»>]?\s*(\d+)\.(?: (.*))?$/;
 // A description row: indented, not itself an option.
 const isDesc = (line: string): boolean => /^\s{3,}\S/.test(line) && !OPTION_RE.test(line);
 // A horizontal rule Claude draws inside/around the card (kept within an option block so meta rows past it
@@ -40,7 +38,13 @@ const RULE_RE = /^[\s─━—–\-_=·⎯]{8,}$/;
 // The multi-question tab strip: "←  ☒ 水果  ☐ 颜色  ✔ Submit  →".
 const TAB_BAR_RE = /✔\s*Submit|[☐☒].*[☐☒]/;
 // Claude's built-in trailing meta-options — not real answers.
-const META_LABELS = new Set(['type something', 'type something.', 'chat about this', 'chat about this.']);
+const OTHER_LABEL_RE = /^type something\.?$/i;
+const CHAT_LABEL_RE = /^chat about this\.?$/i;
+const ASK_FOOTER_RE = /^\s*Enter to select\s*·\s*(?:↑\/↓|Tab\/(?:Arrow keys|←\/→)) to navigate\s*·\s*(?:ctrl\+g to edit in [^·]+·\s*)?Esc to cancel\s*$/i;
+const ASK_CHROME_RE = /^\s*(?:[❯›»>]\s*)?(?:Next|Submit|Chat about this|Skip interview and plan immediately)?\s*$/i;
+const ASK_ADVANCE_RE = /^\s*(?:[❯›»>]\s*)?(?:Next|Submit)\s*$/i;
+const MODE_HINT_RE = /^\s*(?:[⏵»>]+\s*)?[\w -]+ mode on(?:\s+·\s+.*)?\s*$/i;
+const CHECKBOX_OPTION_RE = /^\s*(?:[❯›»>]\s*)?[☐☑☒□■]\s*\d+\./;
 // Leading decoration on the header line.
 const HEADER_DECOR_RE = /^[\s☐☑☒◯●○·•\-*]+/;
 // A menu footer (single-question / permission), used only as a title boundary — NOT required to detect a menu.
@@ -66,6 +70,31 @@ const stripRight = (value: unknown): string => String(value == null ? '' : value
 // Strip ANSI/OSC escapes so a capture taken WITH `-e` (SGR) still parses — belt-and-suspenders even though
 // the endpoint captures plain.
 const stripAnsi = (value: unknown): string => String(value || '').replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b[[0-9;?]*[ -/]*[@-~]/g, '');
+
+// Claude paints the placeholder in faint text, apart from the character under its caret. A local
+// draft can spell the very same words, so matching the plain capture would let us append to it.
+function hasFaintPlaceholder(line: string): boolean {
+  let faint = false;
+  let visible = '';
+  for (const match of line.matchAll(/\x1b\[([\d;]*)m|([^\x1b]+)/g)) {
+    const parameters = match[1];
+    if (parameters === undefined) {
+      const text = match[2] ?? '';
+      visible += faint ? text : text.replace(/\S/g, '\x00');
+      continue;
+    }
+    const codes = parameters.split(';').map(Number);
+    for (let i = 0; i < codes.length; i++) {
+      const code = codes[i];
+      if (code === 38 || code === 48 || code === 58) {
+        if (codes[i + 1] === 5) i += 2;
+        else if (codes[i + 1] === 2) i += 4;
+      } else if (code === 2) faint = true;
+      else if (code === 0 || code === 22) faint = false;
+    }
+  }
+  return visible.trimEnd().endsWith('ype something.');
+}
 
 // The assistant text immediately PRECEDING the menu, scraped because the turn (text + AskUserQuestion) is NOT
 // flushed to the session jsonl until AFTER the user answers (verified live: probe + out-of-order line
@@ -133,6 +162,19 @@ export interface PendingPrompt {
   step?: number;
   total?: number;
   submit?: boolean;
+  question?: {
+    text: string;
+    tabs: string;
+    other?: { n: number; column: number; value: string; focused: boolean; empty: boolean };
+  };
+}
+
+export function pendingPromptIdentity(prompt: PendingPrompt): string {
+  return JSON.stringify([
+    prompt.kind, prompt.question?.text ?? prompt.title.split(' — ').at(-1),
+    prompt.options.map((option) => [option.n, option.label]), prompt.submit === true,
+    prompt.question?.tabs, prompt.question?.other?.n,
+  ]);
 }
 
 // capture-pane text → a normalized pending prompt, or null when no interactive menu is on screen.
@@ -140,7 +182,7 @@ export interface PendingPrompt {
 //     multi, step, total, submit }
 // `n` is the digit to send to pick that option. For multi, `step`/`total` drive the "第 i/N 题" progress and
 // `submit` marks the final review screen (options are Submit answers / Cancel).
-export function parsePendingPrompt(text: unknown): PendingPrompt | null {
+export function parsePendingPrompt(text: unknown, observedOther?: number): PendingPrompt | null {
   const lines = stripAnsi(text).split('\n').map(stripRight);
 
   // Anchor on the cursor-selected option (present in every menu: question, permission, review). Take the
@@ -161,6 +203,34 @@ export function parsePendingPrompt(text: unknown): PendingPrompt | null {
   while (top - 1 >= 0 && inBlock(lines[top - 1] ?? '')) top--;
   while (bot + 1 < lines.length && inBlock(lines[bot + 1] ?? '')) bot++;
 
+  const tail = lines.slice(bot + 1);
+  const footer = tail.findIndex((line) => ASK_FOOTER_RE.test(line));
+  const questionFooter = footer >= 0 && tail.slice(0, footer).every((line) => ASK_CHROME_RE.test(line))
+    && tail.slice(footer + 1).every((line) => !line || MODE_HINT_RE.test(line));
+  const lastAnswer = lines.slice(top, bot + 1).reverse().find((line) => {
+    const row = line.match(OPTION_RE);
+    return row && (Number(row[1]) === observedOther || !CHAT_LABEL_RE.test(row[2]?.trim() ?? ''));
+  });
+  const lastAnswerMatch = lastAnswer?.match(OPTION_RE);
+  const otherNumber = Number(lastAnswerMatch?.[1]);
+  const otherValue = lastAnswerMatch?.[2] ?? '';
+  const otherLine = lastAnswer ? lines.lastIndexOf(lastAnswer, bot) : -1;
+  const focusedOther = !!lastAnswer && CURSOR_RE.test(lastAnswer);
+  const hasContinuation = isDesc(lines[otherLine + 1] ?? '');
+  const bareEditor = focusedOther && !otherValue && !hasContinuation;
+  // CodeBuddy always draws a separate Next/Submit row after its numbered editor. This still identifies
+  // Other when someone at the terminal has replaced the placeholder with a draft before we attached.
+  const hasAdvance = footer >= 0 && ASK_ADVANCE_RE.test(lines[bot + 1] ?? '');
+  const hasOther = questionFooter && (OTHER_LABEL_RE.test(otherValue) || bareEditor || hasAdvance || observedOther === otherNumber);
+  const other = hasOther && lastAnswer ? {
+    n: otherNumber,
+    column: lastAnswer.indexOf('.') + 2,
+    value: otherValue,
+    focused: focusedOther,
+    empty: !hasContinuation && (bareEditor || (OTHER_LABEL_RE.test(otherValue)
+      && hasFaintPlaceholder(String(text).split('\n')[otherLine] ?? ''))),
+  } : undefined;
+
   const options: PendingPromptOption[] = [];
   let cursor: number | null = null;
   for (let i = top; i <= bot; i++) {
@@ -168,10 +238,11 @@ export function parsePendingPrompt(text: unknown): PendingPrompt | null {
     const match = line.match(OPTION_RE);
     const numberText = match?.[1];
     const labelText = match?.[2];
-    if (!numberText || !labelText) continue;
+    if (!numberText) continue;
     const n = Number(numberText);
-    const label = labelText.trim();
     if (CURSOR_RE.test(line)) cursor = n;
+    if (!labelText || other?.n === n) continue;
+    const label = labelText.trim();
     let description = '';
     for (let j = i + 1; j <= bot; j++) {
       const candidate = lines[j] ?? '';
@@ -179,40 +250,48 @@ export function parsePendingPrompt(text: unknown): PendingPrompt | null {
       if (!isDesc(candidate)) break;
       description += (description ? ' ' : '') + candidate.trim();
     }
-    if (META_LABELS.has(label.toLowerCase())) continue; // drop Claude's built-in meta-options
+    if (OTHER_LABEL_RE.test(label) || CHAT_LABEL_RE.test(label)) continue;
     options.push({ n, label, description });
   }
   if (!options.length) return null;
 
   // Title = header/question text above the block, skipping in-card blanks, stopping at the card's top edge.
   const head: string[] = [];
+  const questionLines: string[] = [];
   let headStop = top - 1;
+  let questionEnded = false;
   for (let i = top - 1; i >= 0 && head.length < 5; i--) {
     const line = lines[i] ?? '';
-    if (!line.trim()) { headStop = i - 1; continue; }
+    if (!line.trim()) { headStop = i - 1; questionEnded ||= questionLines.length > 0; continue; }
     if (isTitleBoundary(line)) { headStop = i; break; }
+    if (!questionEnded) questionLines.unshift(line.trim());
     head.unshift(line);
     headStop = i - 1;
   }
   const title = head.map((line) => line.replace(HEADER_DECOR_RE, '').trim()).filter(Boolean).join(' — ') || '需要你选择';
 
   // Multi-question: the tab strip drives progress. `answered` ☒ tabs → current step is the next unanswered.
-  const tabLine = lines.find((line) => TAB_BAR_RE.test(line));
+  const review = /^submit answers?$/i.test(options[0]?.label ?? '');
+  const tabLine = TAB_BAR_RE.test(lines[headStop] ?? '') ? lines[headStop]
+    : review ? lines.slice(0, top).reverse().find((line) => TAB_BAR_RE.test(line)) : undefined;
   const tabs = tabLine ? parseTabs(tabLine) : [];
   const multi = tabs.length > 1;
   const answered = tabs.filter((t) => t.answered).length;
-  const firstOption = options[0];
-  if (!firstOption) return null;
-  const submit = /^submit answers?$/i.test(firstOption.label) || (multi && answered >= tabs.length);
+  const firstOption = options[0]!;
+  const submit = review || (multi && answered >= tabs.length);
+  const checkboxRows = lines.slice(headStop + 1, bot + 1).some((line) => CHECKBOX_OPTION_RE.test(line));
+  const question = !review && !checkboxRows && questionFooter && (other || tabLine)
+    ? { text: questionLines.join(' '), tabs: tabLine?.trim() ?? '', ...(other && { other }) } : undefined;
 
-  const kind: PendingPrompt['kind'] = /do you want to proceed/i.test(title) || /^yes\b/i.test(firstOption.label)
+  const kind: PendingPrompt['kind'] = !question && (/do you want to proceed/i.test(title) || /^yes\b/i.test(firstOption.label))
     ? 'permission' : 'question';
 
-  const out: PendingPrompt = { kind, title, options, cursor };
+  const out: PendingPrompt = { kind, title, options, cursor, ...(question && { question }) };
   // Lead-in context the title walk didn't absorb (it stopped at a boundary or its 5-line cap) — the
   // assistant's last line(s) before the question, shown above the gate so the phone isn't asked blind.
   const leadIn = extractLeadIn(lines, headStop);
   if (leadIn) out.leadIn = leadIn;
+  if (review) out.submit = true;
   if (multi) {
     out.multi = true;
     out.total = tabs.length;

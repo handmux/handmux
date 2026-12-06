@@ -17,22 +17,25 @@
 // recorded after the user answers the menu.
 import { createHash } from 'node:crypto';
 import type { AgentRunLease } from '../agent-runtime/run.js';
+import { isInteractionOtherText } from '../agent-runtime/interactionTypes.js';
 import type {
   AgentInteractionAdapterV1,
   InteractionAdapterEventSink,
   InteractionAdapterPending,
   InteractionReceipt,
 } from '../agent-runtime/interactionTypes.js';
-import { parsePendingPrompt } from '../pendingPrompt.js';
+import { parsePendingPrompt, pendingPromptIdentity } from '../pendingPrompt.js';
+import type { PendingPrompt } from '../pendingPrompt.js';
+import type { PaneQuestionResponse, PaneMenuResult } from '../paneInput.js';
 
 export interface HookInteractionControl {
   capturePlain(paneId: string): Promise<string>;
-  sendChoice(paneId: string, choice: string): Promise<unknown>;
+  sendChoice(paneId: string, choice: string, expected: PendingPrompt, validate: () => boolean): Promise<unknown>;
+  sendQuestionResponse?(paneId: string, expected: PendingPrompt, response: PaneQuestionResponse,
+    validate: () => boolean): Promise<PaneMenuResult>;
 }
 
-function normalizedPrompt(text: string, providerId: string): InteractionAdapterPending | null {
-  const prompt = parsePendingPrompt(text);
-  if (!prompt) return null;
+function normalizedPrompt(prompt: PendingPrompt, providerId: string, questionActions: boolean): InteractionAdapterPending {
   // The card must survive a re-render. The parse carries two volatile pieces: `cursor`, which moves whenever
   // anyone navigates the menu, and the lead-in prose above the question, which the turn retypes as it streams.
   // Hashing the whole parse therefore minted a NEW card whenever either changed, retiring the live one as
@@ -45,22 +48,33 @@ function normalizedPrompt(text: string, providerId: string): InteractionAdapterP
   // its card was settled is published as a new interaction with a new id and token, never silently dropped.
   // So this id must stay shape-stable within one occurrence and must NOT try to encode an instance number,
   // which this adapter cannot know (a fresh observation has no memory of what it saw before).
-  const signature = JSON.stringify({
-    kind: prompt.kind,
-    question: prompt.title.split(' — ').at(-1) ?? prompt.title,
-    options: prompt.options.map((option) => option.label),
-    submit: prompt.submit === true,
-  });
+  const signature = pendingPromptIdentity(prompt);
   const id = `${providerId}-prompt:${createHash('sha256').update(signature).digest('hex').slice(0, 24)}`;
   return {
     id,
     type: 'select',
+    ...(prompt.question && { intent: 'input_request' }),
+    ...(questionActions && prompt.question && { canCancel: true }),
+    ...(questionActions && prompt.question?.other && { allowOther: true }),
     prompt: prompt.leadIn ? `${prompt.leadIn}\n${prompt.title}` : prompt.title,
     options: prompt.options.map((option) => ({
       id: `choice:${option.n}`,
       label: option.description ? `${option.label} — ${option.description}` : option.label,
     })),
   };
+}
+
+interface ObservedPrompt {
+  native: PendingPrompt;
+  interaction: InteractionAdapterPending;
+}
+
+interface Binding {
+  run: AgentRunLease;
+  pending: ObservedPrompt | null;
+  cancelled?: ObservedPrompt;
+  dispatching: boolean;
+  writeVersion: number;
 }
 
 export function createHookInteractionAdapter(
@@ -73,17 +87,26 @@ export function createHookInteractionAdapter(
     || typeof control.sendChoice !== 'function' || !Number.isFinite(pollMs) || pollMs <= 0) {
     throw new TypeError('Interaction adapter requires pane capture and choice control');
   }
-  const active = new Map<string, { run: AgentRunLease; pending: InteractionAdapterPending | null }>();
+  const active = new Map<string, Binding>();
+  const observed = (screen: string, previous?: ObservedPrompt | null): ObservedPrompt | null => {
+    let native = parsePendingPrompt(screen);
+    const other = previous?.native.question?.other;
+    if (previous && other && !native?.question?.other) {
+      const candidate = parsePendingPrompt(screen, other.n);
+      if (candidate && normalizedPrompt(candidate, providerId, !!control.sendQuestionResponse).id === previous.interaction.id) native = candidate;
+    }
+    return native && { native, interaction: normalizedPrompt(native, providerId, !!control.sendQuestionResponse) };
+  };
   return {
     apiVersion: 1,
     async observeNative(run, sink: InteractionAdapterEventSink) {
       let closed = false;
       let cursor = 0;
-      let pending = normalizedPrompt(await control.capturePlain(run.ref.paneId), providerId);
+      let pending = observed(await control.capturePlain(run.ref.paneId));
       let timer: ReturnType<typeof setTimeout> | undefined;
       let tail = Promise.resolve();
       let failures = 0;
-      const binding = { run, pending };
+      const binding: Binding = { run, pending, dispatching: false, writeVersion: 0 };
       active.set(run.ref.runId, binding);
       const close = (): void => {
         closed = true;
@@ -95,19 +118,25 @@ export function createHookInteractionAdapter(
         if (closed || run.signal.aborted) return;
         timer = setTimeout(() => {
           tail = tail.then(async () => {
-            if (closed || run.signal.aborted) return;
-            const next = normalizedPrompt(await control.capturePlain(run.ref.paneId), providerId);
+            if (closed || run.signal.aborted || binding.dispatching) return;
+            const writeVersion = binding.writeVersion;
+            const screen = await control.capturePlain(run.ref.paneId);
+            if (closed || run.signal.aborted || writeVersion !== binding.writeVersion) return;
+            const next = observed(screen, pending);
             if (failures > 0) reportHealth('ready');
             failures = 0;
-            if (pending?.id === next?.id) return;
-            if (pending) await sink({
-              type: 'resolved', sourceCursor: `${providerId}-interaction:${++cursor}`,
-              interactionId: pending.id,
-            });
+            if (pending?.interaction.id === next?.interaction.id) return;
+            const previous = pending;
             pending = next;
             binding.pending = next;
+            if (previous) await sink({
+              type: binding.cancelled === previous ? 'cancelled' : 'resolved',
+              sourceCursor: `${providerId}-interaction:${++cursor}`,
+              interactionId: previous.interaction.id,
+            });
+            delete binding.cancelled;
             if (next) await sink({
-              type: 'opened', sourceCursor: `${providerId}-interaction:${++cursor}`, interaction: next,
+              type: 'opened', sourceCursor: `${providerId}-interaction:${++cursor}`, interaction: next.interaction,
             });
           }).catch(async () => {
             failures += 1;
@@ -119,7 +148,7 @@ export function createHookInteractionAdapter(
                 binding.pending = null;
                 await Promise.resolve(sink({
                   type: 'cancelled', sourceCursor: `${providerId}-interaction:${++cursor}`,
-                  interactionId: abandoned.id, reason: 'temporarily_unavailable',
+                  interactionId: abandoned.interaction.id, reason: 'temporarily_unavailable',
                 })).catch(close);
               }
             }
@@ -133,7 +162,7 @@ export function createHookInteractionAdapter(
       return {
         checkpoint: {
           sourceCursor: `${providerId}-interaction:${cursor}`,
-          pending: pending ? [pending] : [],
+          pending: pending ? [pending.interaction] : [],
         },
         close() {
           run.signal.removeEventListener('abort', onAbort);
@@ -144,8 +173,31 @@ export function createHookInteractionAdapter(
     async dispatchResponse(run, request): Promise<InteractionReceipt> {
       const binding = active.get(run.ref.runId);
       if (!binding || binding.run !== run || run.signal.aborted) return { status: 'stale_run' };
-      if (!binding.pending || binding.pending.id !== request.interactionId) {
+      const pending = binding.pending;
+      if (!pending || pending.interaction.id !== request.interactionId || binding.dispatching) {
         return { status: 'already_resolved' };
+      }
+      const validate = (): boolean => !run.signal.aborted && active.get(run.ref.runId) === binding && binding.pending === pending;
+      if (request.value.type === 'cancel' || request.value.type === 'text') {
+        if (!control.sendQuestionResponse || (request.value.type === 'cancel' ? !pending.interaction.canCancel
+          : !pending.interaction.allowOther || !isInteractionOtherText(request.value.text))) {
+          return { status: 'rejected', reason: 'invalid_value' };
+        }
+        binding.dispatching = true;
+        binding.writeVersion++;
+        try {
+          const result = await control.sendQuestionResponse(run.ref.paneId, pending.native, request.value, validate);
+          if (result === 'sent') {
+            if (request.value.type === 'cancel') binding.cancelled = pending;
+            return { status: 'accepted' };
+          }
+          if (result === 'conflict') return { status: 'rejected', reason: 'temporarily_unavailable' };
+          return { status: 'unknown', reason: 'temporarily_unavailable' };
+        } catch {
+          return { status: 'unknown', reason: 'temporarily_unavailable' };
+        } finally {
+          binding.dispatching = false;
+        }
       }
       const optionIds = request.value.type === 'selection' ? request.value.optionIds
         : request.value.type === 'approval' ? [request.value.optionId] : [];
@@ -154,11 +206,13 @@ export function createHookInteractionAdapter(
       }
       const optionId = optionIds[0]!;
       const match = optionId.match(/^choice:(\d+)$/);
-      if (!match || !binding.pending.options?.some((option) => option.id === optionId)) {
+      if (!match || !pending.interaction.options?.some((option) => option.id === optionId)) {
         return { status: 'rejected', reason: 'invalid_value' };
       }
       try {
-        await control.sendChoice(run.ref.paneId, match[1]!);
+        const result = await control.sendChoice(run.ref.paneId, match[1]!, pending.native, validate);
+        if (result === 'conflict') return { status: 'rejected', reason: 'temporarily_unavailable' };
+        if (result === 'unknown') return { status: 'unknown', reason: 'temporarily_unavailable' };
         return { status: 'accepted' };
       } catch {
         return { status: 'unknown', reason: 'temporarily_unavailable' };

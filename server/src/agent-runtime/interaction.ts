@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { MemoryInteractionStateStore } from './interactionStore.js';
+import { isInteractionOtherText } from './interactionTypes.js';
 import type {
   InteractionStateStore,
   PersistedInteraction,
@@ -151,8 +152,11 @@ function pending(value: unknown): InteractionAdapterPending | null {
   if (normalizedOptions === null || normalizedDetails === null || normalizedFields === null) return null;
   const requiresOptions = ['approval', 'select', 'multi_select'].includes(value.type);
   const requiresFields = value.type === 'form';
+  const isQuestion = value.type === 'select' && value.intent === 'input_request';
   if (requiresOptions !== (normalizedOptions !== undefined)
-    || requiresFields !== (normalizedFields !== undefined)) return null;
+    || requiresFields !== (normalizedFields !== undefined)
+    || (value.allowOther !== undefined && (!isQuestion || typeof value.allowOther !== 'boolean'))
+    || (value.canCancel !== undefined && (!isQuestion || typeof value.canCancel !== 'boolean'))) return null;
   return {
     id: value.id,
     type: value.type as InteractionAdapterPending['type'],
@@ -162,6 +166,8 @@ function pending(value: unknown): InteractionAdapterPending | null {
     }),
     ...(value.correlationId === undefined ? {} : { correlationId: value.correlationId as string }),
     ...(normalizedOptions === undefined ? {} : { options: normalizedOptions }),
+    ...(value.allowOther === undefined ? {} : { allowOther: value.allowOther }),
+    ...(value.canCancel === undefined ? {} : { canCancel: value.canCancel }),
     ...(normalizedDetails === undefined ? {} : { details: normalizedDetails }),
     ...(normalizedFields === undefined ? {} : { fields: normalizedFields }),
   };
@@ -184,6 +190,12 @@ function isDispatching(record: PersistedInteraction): boolean {
 
 function responseValue(value: unknown, interaction: InteractionAdapterPending): InteractionValue | null {
   if (!isRecord(value) || typeof value.type !== 'string') return null;
+  if (interaction.type === 'select' && interaction.intent === 'input_request') {
+    if (interaction.canCancel && value.type === 'cancel') return { type: 'cancel' };
+    if (interaction.allowOther && value.type === 'text' && isInteractionOtherText(value.text)) {
+      return { type: 'text', text: value.text };
+    }
+  }
   const ids = new Set(interaction.options?.map((option) => option.id) ?? []);
   if (interaction.type === 'approval' && value.type === 'approval'
     && bounded(value.optionId, 256) && ids.has(value.optionId)) {
@@ -228,6 +240,8 @@ function publicPending(record: PersistedInteraction): PendingInteraction {
     ...(value.intent === undefined ? {} : { intent: value.intent }),
     ...(value.correlationId === undefined ? {} : { correlationId: value.correlationId }),
     ...(value.options === undefined ? {} : { options: structuredClone(value.options) }),
+    ...(value.allowOther === undefined ? {} : { allowOther: value.allowOther }),
+    ...(value.canCancel === undefined ? {} : { canCancel: value.canCancel }),
     ...(value.details === undefined ? {} : { details: structuredClone(value.details) }),
     ...(value.fields === undefined ? {} : { fields: structuredClone(value.fields) }),
   };
@@ -474,7 +488,7 @@ export class InteractionService {
     }
     const normalized = receipt(result) ?? { status: 'unknown', reason: 'temporarily_unavailable' as const };
     try {
-      const finalized = await this.#finalizeResponse(run, record, normalized);
+      const finalized = await this.#finalizeResponse(run, record, normalized, value.type === 'cancel');
       this.#terminalPersistenceFailures.delete(record.publicInteractionId);
       return finalized;
     } catch {
@@ -692,6 +706,7 @@ export class InteractionService {
     run: AgentRunLease,
     record: PersistedInteraction,
     result: InteractionReceipt,
+    cancelled: boolean,
   ): Promise<InteractionReceipt> {
     const live = this.#open.get(run.ref.runId);
     const finish = async (): Promise<void> => {
@@ -733,7 +748,8 @@ export class InteractionService {
       }
       if (result.status === 'accepted' || result.status === 'already_resolved') {
         await this.#emit(live, {
-          type: 'resolved', revision: ++live.revision, interactionId: record.publicInteractionId,
+          type: cancelled && result.status === 'accepted' ? 'cancelled' : 'resolved',
+          revision: ++live.revision, interactionId: record.publicInteractionId,
         });
       } else {
         await this.#emit(live, {

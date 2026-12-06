@@ -1,9 +1,11 @@
 import { assertRequestAuthority } from './requestAuthority.js';
-import { parsePendingPrompt } from './pendingPrompt.js';
+import { isInteractionOtherText } from './agent-runtime/interactionTypes.js';
+import { parsePendingPrompt, pendingPromptIdentity } from './pendingPrompt.js';
+import type { PendingPrompt } from './pendingPrompt.js';
 
 export interface PaneInputCommands {
   exitCopyModeIfActive(paneId: string): Promise<unknown>;
-  sendText(paneId: string, text: string): Promise<unknown>;
+  sendText(paneId: string, text: string, beforeWrite?: () => Promise<void>): Promise<unknown>;
   sendEnter(paneId: string): Promise<unknown>;
   sendKey(paneId: string, key: string): Promise<unknown>;
 }
@@ -177,32 +179,159 @@ export function sendPaneMenuChoice(
   commands: PaneMenuCommands,
   paneId: string,
   choice: string,
-): Promise<void> {
+  expected?: PendingPrompt,
+  validate: () => boolean = () => true,
+): Promise<PaneMenuResult> {
   if (!/^[1-9]$/.test(choice)) throw new TypeError('Pane choice requires a single option digit');
-  return serializePaneInput(paneId, async () => {
-    await commands.exitCopyModeIfActive(paneId);
-    assertRequestAuthority();
+  let dispatched = false;
+  return serializePaneInput(paneId, async (): Promise<PaneMenuResult> => {
+    const requireCurrent = (): void => {
+      assertRequestAuthority();
+      if (!validate()) throw new Error('The interaction is no longer current');
+    };
     const target = Number(choice);
-    const readMenu = async () => parsePendingPrompt(await commands.capturePlain(paneId));
+    const readMenu = async () => {
+      const menu = parsePendingPrompt(await commands.capturePlain(paneId), expected?.question?.other?.n);
+      requireCurrent();
+      return expected && menu && pendingPromptIdentity(menu) !== pendingPromptIdentity(expected) ? null : menu;
+    };
+    requireCurrent();
+    if (!await readMenu()) return 'conflict';
+    requireCurrent();
+    await commands.exitCopyModeIfActive(paneId);
     const menu = await readMenu();
-    if (!menu) throw new Error('No menu is on the pane to answer');
-    if (!menu.options.some((option) => option.n === target)) {
-      throw new Error(`The menu does not offer option ${target}`);
-    }
+    if (!menu?.options.some((option) => option.n === target)) return 'conflict';
     if (menu.kind === 'permission') {
+      requireCurrent();
+      dispatched = true;
       await commands.sendKey(paneId, choice);
-      return;
+      return 'sent';
     }
     // The cursor is reported as the option NUMBER it sits on and every numbered row is selectable, so the
     // distance to travel is just the difference.
     const from = menu.cursor ?? target;
     if (from !== target) {
       const key = target > from ? 'Down' : 'Up';
-      for (let step = 0; step < Math.abs(target - from); step++) await commands.sendKey(paneId, key);
-      if ((await readMenu())?.cursor !== target) {
-        throw new Error('The menu did not move to the chosen option');
+      for (let step = 0; step < Math.abs(target - from); step++) {
+        requireCurrent();
+        await commands.sendKey(paneId, key);
+      }
+      if ((await readMenu())?.cursor !== target) return 'conflict';
+    }
+    requireCurrent();
+    dispatched = true;
+    await commands.sendKey(paneId, 'Enter');
+    return 'sent';
+  }).catch(() => dispatched ? 'unknown' : 'conflict');
+}
+
+type PaneQuestionCommands = PaneMenuCommands & {
+  captureStyled?(paneId: string): Promise<string>;
+  paneInfo?(paneId: string): Promise<{ width: number }>;
+};
+export type PaneQuestionResponse = { type: 'text'; text: string } | { type: 'cancel' };
+export type PaneMenuResult = 'sent' | 'conflict' | 'unknown';
+
+export function sendPaneQuestionResponse(
+  commands: PaneQuestionCommands,
+  paneId: string,
+  expected: PendingPrompt,
+  response: PaneQuestionResponse,
+  validate: () => boolean,
+): Promise<PaneMenuResult> {
+  const expectedQuestion = expected.question;
+  if (!expectedQuestion) return Promise.resolve('conflict');
+  const otherNumber = expectedQuestion.other?.n;
+  const identity = pendingPromptIdentity(expected);
+  let dispatched = false;
+  const requireCurrent = (): void => {
+    assertRequestAuthority();
+    if (!validate()) throw new Error('The interaction is no longer current');
+  };
+  const captureQuestion = async (): Promise<{ shown: boolean; question: PendingPrompt | null }> => {
+    requireCurrent();
+    const screen = response.type === 'text' && commands.captureStyled
+      ? await commands.captureStyled(paneId) : await commands.capturePlain(paneId);
+    const prompt = parsePendingPrompt(screen, otherNumber);
+    requireCurrent();
+    return {
+      shown: !!screen.replace(/\x1b\[[\d;]*m/g, '').trim(),
+      question: prompt?.question && pendingPromptIdentity(prompt) === identity ? prompt : null,
+    };
+  };
+  const readQuestion = async (): Promise<PendingPrompt | null> => (await captureQuestion()).question;
+  const waitForQuestion = async (check: (prompt: PendingPrompt) => boolean): Promise<PendingPrompt | null> => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await delay(35);
+      const prompt = await readQuestion();
+      if (prompt && check(prompt)) return prompt;
+    }
+    return null;
+  };
+  const waitForExit = async (): Promise<PaneMenuResult> => {
+    let absent = 0;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await delay(35);
+      const { shown, question } = await captureQuestion();
+      absent = shown && !question ? absent + 1 : 0;
+      if (absent === 2) return 'sent';
+    }
+    return 'unknown';
+  };
+  return serializePaneInput(paneId, async (): Promise<PaneMenuResult> => {
+    if (!await readQuestion()) return 'conflict';
+    requireCurrent();
+    await commands.exitCopyModeIfActive(paneId);
+    let prompt = await readQuestion();
+    if (!prompt) return 'conflict';
+    if (response.type === 'cancel') {
+      requireCurrent();
+      dispatched = true;
+      await commands.sendKey(paneId, 'Escape');
+      return await waitForExit();
+    }
+    if (otherNumber === undefined || !isInteractionOtherText(response.text)) return 'conflict';
+    const isEmptyOther = (prompt: PendingPrompt): boolean => (
+      prompt.question?.other?.focused === true && prompt.question.other.empty
+    );
+    // Before touching the field the native picker must offer the observed Other row, or already be
+    // focused there with a visibly empty editor. An existing terminal draft belongs to its author.
+    if (!prompt.question?.other || (!isEmptyOther(prompt) && !/^Type something\.?$/.test(prompt.question.other.value))) return 'conflict';
+    if (!isEmptyOther(prompt)) {
+      if (prompt.cursor === null || prompt.cursor >= otherNumber || prompt.question.other.focused) return 'conflict';
+      for (let row = prompt.cursor + 1; row <= otherNumber; row++) {
+        requireCurrent();
+        await commands.sendKey(paneId, 'Down');
+        prompt = await waitForQuestion((current) => current.cursor === row);
+        if (!prompt) return 'conflict';
       }
     }
-    await commands.sendKey(paneId, 'Enter');
-  });
+    const selected = prompt.question?.other;
+    if (!selected || !isEmptyOther(prompt)) return 'conflict';
+    // Count printable non-ASCII code points conservatively as two cells. If the current pane cannot
+    // fit the answer without wrapping, let the user choose whether to send it from the terminal.
+    const cells = [...response.text].reduce((width, char) => width + (char.charCodeAt(0) < 128 ? 1 : 2), 0);
+    const fitsCurrentWidth = async (column: number): Promise<boolean> => {
+      if (!commands.paneInfo) return true;
+      const { width } = await commands.paneInfo(paneId);
+      return cells + column + 2 <= width;
+    };
+    if (!await fitsCurrentWidth(selected.column)) return 'conflict';
+    const beforePaste = async (): Promise<void> => {
+      if (!await fitsCurrentWidth(selected.column)) throw new Error('The answer no longer fits in the pane');
+      const current = await readQuestion();
+      if (!current || !isEmptyOther(current) || current.question?.other?.column !== selected.column) {
+        throw new Error('The question no longer has the verified answer field');
+      }
+      requireCurrent();
+      dispatched = true;
+    };
+    await commands.sendText(paneId, response.text, beforePaste);
+    const entered = await waitForQuestion((current) => current.question?.other?.focused === true
+      && !current.question.other.empty && current.question.other.value === response.text.trimEnd());
+    if (!entered) return 'unknown';
+    requireCurrent();
+    await commands.sendEnter(paneId);
+    return await waitForExit();
+  }).catch(() => dispatched ? 'unknown' : 'conflict');
 }

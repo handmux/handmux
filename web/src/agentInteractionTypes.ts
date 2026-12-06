@@ -29,6 +29,8 @@ export interface PendingAgentInteraction {
   type: AgentInteractionType;
   prompt: string;
   options?: AgentInteractionOption[];
+  allowOther?: boolean;
+  canCancel?: boolean;
   details?: AgentInteractionDetail[];
   fields?: AgentInteractionFormField[];
   resolutionToken: string;
@@ -38,7 +40,8 @@ export type AgentInteractionValue =
   | { type: 'approval'; optionId: string }
   | { type: 'selection'; optionIds: string[] }
   | { type: 'text'; text: string }
-  | { type: 'form'; answers: Record<string, string> };
+  | { type: 'form'; answers: Record<string, string> }
+  | { type: 'cancel' };
 
 export interface AgentInteractionReceipt {
   status: 'accepted' | 'already_resolved' | 'stale_run' | 'rejected' | 'unknown';

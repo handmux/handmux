@@ -107,6 +107,10 @@ export function useAgentInteraction(
     setError(null);
     try {
       const receipt = await respondAgentInteraction(active, interaction, value);
+      // Another client can hold the response claim while its write is still in progress.
+      // Keep a clarification available until the stream reports the outcome.
+      if (receipt.status === 'already_resolved' && interaction.type === 'select'
+        && interaction.intent === 'input_request') return;
       if (receipt.status === 'accepted' || receipt.status === 'already_resolved') {
         setPending((items) => items.filter((item) => item.id !== interaction.id));
         return;

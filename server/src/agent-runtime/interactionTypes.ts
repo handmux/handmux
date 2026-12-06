@@ -40,6 +40,8 @@ export interface InteractionAdapterPending {
   type: InteractionType;
   prompt: string;
   options?: InteractionOption[];
+  allowOther?: boolean;
+  canCancel?: boolean;
   details?: InteractionDetail[];
   fields?: InteractionFormField[];
 }
@@ -61,7 +63,13 @@ export type InteractionValue =
   | { type: 'approval'; optionId: string }
   | { type: 'selection'; optionIds: string[] }
   | { type: 'text'; text: string }
-  | { type: 'form'; answers: Record<string, string> };
+  | { type: 'form'; answers: Record<string, string> }
+  | { type: 'cancel' };
+
+export function isInteractionOtherText(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 4096 && value.trim().length > 0
+    && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
+}
 
 export interface InteractionAdapterResponse {
   interactionId: string;
@@ -99,6 +107,8 @@ export interface PendingInteraction {
   type: InteractionType;
   prompt: string;
   options?: InteractionOption[];
+  allowOther?: boolean;
+  canCancel?: boolean;
   details?: InteractionDetail[];
   fields?: InteractionFormField[];
   resolutionToken: string;

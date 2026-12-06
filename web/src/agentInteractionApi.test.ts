@@ -18,6 +18,20 @@ describe('parsePendingAgentInteraction', () => {
     expect(parsePendingAgentInteraction(form())).toEqual(form());
   });
 
+  it('projects only boolean Other and Cancel capabilities on input-request selects', () => {
+    const question = {
+      id: 'interaction-2', runId: 'run-1', resolutionToken: 'resolution-2',
+      type: 'select', intent: 'input_request', prompt: 'Which color?',
+      options: [{ id: 'blue', label: 'Blue' }],
+      allowOther: true, canCancel: false,
+    };
+
+    expect(parsePendingAgentInteraction(question)).toEqual(question);
+    expect(parsePendingAgentInteraction({ ...question, canCancel: 'yes' })).toBeNull();
+    expect(parsePendingAgentInteraction({ ...question, intent: undefined })).toBeNull();
+    expect(parsePendingAgentInteraction({ ...form(), canCancel: true })).toBeNull();
+  });
+
   it('fails closed when form fields or detail semantics are malformed', () => {
     expect(parsePendingAgentInteraction({ ...form(), fields: undefined })).toBeNull();
     expect(parsePendingAgentInteraction({

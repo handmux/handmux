@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../i18n';
 import type { AgentInteractionController } from '../hooks/useAgentInteraction.js';
 import type { AgentInteractionValue, PendingAgentInteraction } from '../agentInteractionTypes.js';
+
+const MAX_OTHER_LENGTH = 4096;
+
+function isClarification(interaction: PendingAgentInteraction): boolean {
+  return interaction.type === 'select' && interaction.intent === 'input_request';
+}
 
 function responseValue(
   interaction: PendingAgentInteraction,
@@ -11,6 +17,11 @@ function responseValue(
 ): AgentInteractionValue | null {
   if (interaction.type === 'approval') {
     return selected[0] ? { type: 'approval', optionId: selected[0] } : null;
+  }
+  if (isClarification(interaction)) {
+    if (interaction.allowOther && text.trim() && text.length <= MAX_OTHER_LENGTH
+      && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)) return { type: 'text', text };
+    if (!interaction.options?.some((option) => option.id === selected[0])) return null;
   }
   if (interaction.type === 'select' || interaction.type === 'multi_select') {
     return selected.length ? { type: 'selection', optionIds: selected } : null;
@@ -44,7 +55,7 @@ function interactionPrompt(interaction: PendingAgentInteraction): string {
   if (interaction.intent === 'permission_approval') {
     return t('agentConversation.interactionPermissionApproval');
   }
-  if (interaction.intent === 'input_request') {
+  if (interaction.intent === 'input_request' && interaction.type !== 'select') {
     return t('agentConversation.interactionInputRequest');
   }
   return interaction.prompt;
@@ -74,14 +85,23 @@ function InteractionDetails({ interaction }: { interaction: PendingAgentInteract
   })}</div>;
 }
 
-export default function AgentInteractionLayer({
-  controller,
-  onOpenTerminal,
-}: {
+interface AgentInteractionLayerProps {
   controller: AgentInteractionController;
   onOpenTerminal?: () => void;
-}) {
-  const interaction = controller.pending[0] ?? null;
+}
+
+export default function AgentInteractionLayer(props: AgentInteractionLayerProps) {
+  const interaction = props.controller.pending[0] ?? null;
+  const key = interaction && isClarification(interaction) ? interaction.id : undefined;
+  return <InteractionCard key={key} {...props} interaction={interaction} />;
+}
+
+function InteractionCard({
+  controller,
+  onOpenTerminal,
+  interaction,
+}: AgentInteractionLayerProps & { interaction: PendingAgentInteraction | null }) {
+  const dialogTitleId = useId();
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState('');
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -104,6 +124,8 @@ export default function AgentInteractionLayer({
     textInputRef.current?.focus({ preventScroll: true });
   }, [interaction?.id, interaction?.type]);
   if (!interaction) return null;
+  const clarification = isClarification(interaction);
+  const promptId = clarification ? dialogTitleId : undefined;
   const value = responseValue(interaction, selected, text, answers);
   const busy = controller.respondingId === interaction.id;
   const standaloneSelectField = interaction.type === 'form'
@@ -112,7 +134,7 @@ export default function AgentInteractionLayer({
     && !interaction.fields[0].allowOther
     ? interaction.fields[0]
     : null;
-  const autoSubmitSelection = interaction.type === 'select'
+  const autoSubmitSelection = (interaction.type === 'select' && !clarification)
     || interaction.type === 'approval'
     || standaloneSelectField !== null;
   const controllerError = controller.error === 'response_failed'
@@ -134,9 +156,9 @@ export default function AgentInteractionLayer({
         : [...selected, optionId]
       : [optionId];
     setSelected(nextSelected);
-    // A single-choice interaction is complete when its radio option is chosen. Multi-select keeps an
-    // explicit submit step because the user can select several options.
-    if (interaction.type === 'select') {
+    if (clarification) {
+      setText('');
+    } else if (interaction.type === 'select') {
       respond({ type: 'selection', optionIds: nextSelected });
     } else if (interaction.type === 'approval') {
       respond({ type: 'approval', optionId });
@@ -150,13 +172,14 @@ export default function AgentInteractionLayer({
       respond({ type: 'form', answers: nextAnswers });
     }
   };
-  return (
-    <div className="chat-gate agent-interaction-layer" role="dialog" aria-modal="true">
-      <div className="chat-gate-prompt">{interactionPrompt(interaction)}</div>
+  const otherLabel = t('agentConversation.interactionOther');
+  const content = (
+    <>
+      <div className="chat-gate-prompt" id={promptId}>{interactionPrompt(interaction)}</div>
       <InteractionDetails interaction={interaction} />
       {interaction.options && (
         <div className="chat-gate-options" role={interaction.type === 'multi_select'
-          ? 'group' : 'radiogroup'}>
+          ? 'group' : 'radiogroup'} aria-labelledby={promptId}>
           {interaction.options.map((option) => {
             const active = selected.includes(option.id);
             return (
@@ -172,6 +195,20 @@ export default function AgentInteractionLayer({
           })}
         </div>
       )}
+      {clarification && interaction.allowOther && (
+        <input type="text" className="agent-interaction-input" aria-label={otherLabel}
+          placeholder={otherLabel} value={text} maxLength={MAX_OTHER_LENGTH} disabled={busy}
+          onChange={(event) => {
+            setSelected([]);
+            setText(event.target.value);
+          }} />
+      )}
+    </>
+  );
+  return (
+    <div className="chat-gate agent-interaction-layer" role="dialog" aria-modal="true"
+      aria-labelledby={promptId}>
+      {clarification ? <div className="agent-interaction-form">{content}</div> : content}
       {(interaction.type === 'text' || interaction.type === 'editor') && (
         <textarea ref={textInputRef} className="chat-gate-input" value={text} disabled={busy}
           rows={interaction.type === 'editor' ? 4 : 2}
@@ -233,8 +270,14 @@ export default function AgentInteractionLayer({
             {t('agentConversation.openTerminal')}
           </button>
         ) : autoSubmitSelection ? null : (
-          <button type="button" className="chat-gate-btn primary" disabled={!value || busy}
-            onClick={submit}>{busy ? t('common.loading') : t('common.confirm')}</button>
+          <>
+            {clarification && interaction.canCancel && (
+              <button type="button" className="chat-gate-btn" disabled={busy}
+                onClick={() => respond({ type: 'cancel' })}>{t('common.cancel')}</button>
+            )}
+            <button type="button" className="chat-gate-btn primary" disabled={!value || busy}
+              onClick={submit}>{busy ? t('common.loading') : t('common.confirm')}</button>
+          </>
         )}
       </div>
     </div>
