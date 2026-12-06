@@ -1459,6 +1459,7 @@ export default {
   'filebrowser.uploadFailed': 'Upload failed',
   'filebrowser.uploadRejected': 'Unsupported file type: {names}',
   'filebrowser.sessionDir': 'Session directory',
+  'filebrowser.projectDir': 'Project directory',
   'filebrowser.jumpToSessionDir': 'Jump to current session directory',
   'filebrowser.parentDir': 'Parent directory',
   'filebrowser.rootSelect': 'Switch root (home / temp dirs)',

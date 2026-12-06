@@ -1194,6 +1194,17 @@ describe('App project guideline file viewer',()=>{
   });
   it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
     await openProjectHome();
+    api.fetchDir.mockImplementation(async path => ({path:path ?? '/home', home:'/home', parent:null,
+      entries:path === project.rootPath ? [{name:'src', type:'dir'}] : []}));
+    const locateProject = async (browser: ReturnType<typeof within>) => {
+      fireEvent.click(browser.getByText('src'));
+      await flush();
+      expect(api.fetchDir).toHaveBeenLastCalledWith('/project-root/src');
+      fireEvent.click(browser.getByRole('button', {name:'项目目录'}));
+      await flush();
+      expect(api.fetchDir).toHaveBeenLastCalledWith('/project-root');
+      expect(browser.getByText('src')).toBeTruthy();
+    };
     const bar = within(requiredElement(document, '.topbar'));
     const tools = ['收件箱', '用量', '网页预览器', 'Git', '文件'];
     const gitShell = requiredElement(document, '.git-sheet');
@@ -1224,6 +1235,7 @@ describe('App project guideline file viewer',()=>{
     expect(files.querySelector('.file-tab.active .file-tab-name')).toBeNull();
     expect(within(files).getByRole('tab',{name:'目录'}).getAttribute('aria-selected')).toBe('true');
     expect(api.fetchDir).toHaveBeenLastCalledWith(project.rootPath);
+    await locateProject(within(files));
     fireEvent.click(within(files).getByRole('button', {name:'最小化'}));
     await flush();
 
@@ -1234,6 +1246,12 @@ describe('App project guideline file viewer',()=>{
     expect(requiredElement(document,'.git-sheet.open')).toBe(gitShell);
     expect(api.gitRepos).toHaveBeenCalledWith(project.rootPath);
     expect([...document.querySelectorAll('.git-tab-label')].map(label => label.textContent)).toEqual(['api','web']);
+    fireEvent.click(within(gitShell).getByRole('button',{name:'绑定仓库'}));
+    await flush();
+    const picker = within(screen.getByRole('dialog',{name:'选择目录'}));
+    await locateProject(picker);
+    fireEvent.click(picker.getByRole('button',{name:'关闭'}));
+    await flush();
     expect(api.fetchPaneCwd).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'收起'}));
     await flush();

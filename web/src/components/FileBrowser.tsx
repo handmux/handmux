@@ -56,6 +56,7 @@ interface LoadOptions {
 
 export interface FileBrowserProps {
   path?: string | null;
+  projectRoot?: string | null;
   onNavigate?: (path: string) => void;
   onNavigateStart?: () => void;
   onOpenDoc: (path: string) => void;
@@ -204,6 +205,7 @@ const SORT_LABEL: Record<SortMode, string> = {
 // a file (or Enter on a doc path) opens it via onOpenDoc — always an absolute path.
 export default function FileBrowser({
   path,
+  projectRoot = null,
   onNavigate,
   onNavigateStart,
   onOpenDoc,
@@ -354,6 +356,10 @@ export default function FileBrowser({
   const open = (name: string): void => { if (dir) onOpenDoc(joinPath(dir.path, name)); };
   const enter = (name: string): void => { if (dir) void load(joinPath(dir.path, name), { sync: true, notify: true }); };
   const up = (): void => { if (dir?.parent) void load(dir.parent, { sync: true, notify: true }); };
+  const locate = projectRoot ? () => {
+    clearTimer(debounceRef);
+    void load(projectRoot, { sync: true, notify: true });
+  } : onJumpToCwd;
   const submitMkdir = async (): Promise<void> => {
     const nm = mkdirName.trim();
     if (!nm || !dir) return;
@@ -510,8 +516,10 @@ export default function FileBrowser({
   return (
     <div className="browse-view">
       <div className="browse-bar">
-        {onJumpToCwd && (
-          <button className="browse-cwd" aria-label={t('filebrowser.sessionDir')} title={t('filebrowser.jumpToSessionDir')} onClick={onJumpToCwd}>
+        {locate && (
+          <button type="button" className="browse-cwd" onClick={locate}
+            aria-label={t(projectRoot ? 'filebrowser.projectDir' : 'filebrowser.sessionDir')}
+            title={t(projectRoot ? 'filebrowser.projectDir' : 'filebrowser.jumpToSessionDir')}>
             <LocateIcon />
           </button>
         )}

@@ -526,6 +526,7 @@ export default {
   'filebrowser.uploading': '{name}{tag} をアップロード中',
   'filebrowser.uploadFailed': 'アップロードに失敗しました',
   'filebrowser.sessionDir': 'セッションディレクトリ',
+  'filebrowser.projectDir': 'プロジェクトディレクトリ',
   'filebrowser.jumpToSessionDir': '現在のセッションディレクトリへ移動',
   'filebrowser.parentDir': '親ディレクトリ',
   'filebrowser.rootSelect': 'ルートディレクトリを切り替え（ホーム / 一時）',

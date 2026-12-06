@@ -536,6 +536,7 @@ export default {
   'filebrowser.uploading': '上傳 {name}{tag}',
   'filebrowser.uploadFailed': '上傳失敗',
   'filebrowser.sessionDir': '工作階段目錄',
+  'filebrowser.projectDir': '專案目錄',
   'filebrowser.jumpToSessionDir': '跳到目前工作階段目錄',
   'filebrowser.parentDir': '上層目錄',
   'filebrowser.rootSelect': '切換根目錄（主目錄 / 暫存目錄）',

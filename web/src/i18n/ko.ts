@@ -526,6 +526,7 @@ export default {
   'filebrowser.uploading': '{name}{tag} 업로드 중',
   'filebrowser.uploadFailed': '업로드에 실패했습니다',
   'filebrowser.sessionDir': '세션 디렉토리',
+  'filebrowser.projectDir': '프로젝트 디렉토리',
   'filebrowser.jumpToSessionDir': '현재 세션 디렉토리로 이동',
   'filebrowser.parentDir': '상위 디렉토리',
   'filebrowser.rootSelect': '루트 디렉토리 전환（홈 / 임시）',

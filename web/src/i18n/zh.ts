@@ -1456,6 +1456,7 @@ export default {
   'filebrowser.uploadFailed': '上传失败',
   'filebrowser.uploadRejected': '不支持的文件类型：{names}',
   'filebrowser.sessionDir': '会话目录',
+  'filebrowser.projectDir': '项目目录',
   'filebrowser.jumpToSessionDir': '跳到当前会话目录',
   'filebrowser.parentDir': '上级目录',
   'filebrowser.rootSelect': '切换根目录(家目录 / 临时目录)',

@@ -540,7 +540,8 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
 
       <DirPicker
         open={pickOpen}
-        seedCwd={projectDirectory?.path ?? seedCwd}
+        seedCwd={seedCwd}
+        projectRoot={projectDirectory?.path ?? null}
         pane={pane ?? null}
         inset={inset}
         hint={t('git.pickerHint')}

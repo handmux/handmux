@@ -8,6 +8,7 @@ import { useBackButton } from '../hooks/useBackButton.js';
 export interface DirPickerProps {
   open: boolean;
   seedCwd?: string | null;
+  projectRoot?: string | null;
   hint?: ReactNode;
   pane?: string | null;
   allowMkdir?: boolean;
@@ -31,6 +32,7 @@ function cwdOf(value: unknown): string | null {
 export default function DirPicker({
   open,
   seedCwd = null,
+  projectRoot = null,
   hint = null,
   pane = null,
   allowMkdir = false,
@@ -41,6 +43,7 @@ export default function DirPicker({
   className = '',
   closeIcon = '✕',
 }: DirPickerProps) {
+  const defaultPath = projectRoot ?? seedCwd;
   const [path, setPath] = useState<string | null>();
   const [wasOpen, setWasOpen] = useState(open);
   if (wasOpen !== open) {
@@ -65,7 +68,7 @@ export default function DirPicker({
   // Follow the default until the user starts browsing, including while their folder is loading.
   const keepCurrentPath = (): void => {
     ++jumpRequest.current;
-    setPath(current => current === undefined ? seedCwd : current);
+    setPath(current => current === undefined ? defaultPath : current);
   };
   const jumpToCwd = pane ? async (): Promise<void> => {
     keepCurrentPath();
@@ -92,7 +95,8 @@ export default function DirPicker({
         </div>
         {hint && <div className="dirpick-hint">{hint}</div>}
         <FileBrowser
-          path={path === undefined ? seedCwd : path} onNavigate={setPath} onNavigateStart={keepCurrentPath} onOpenDoc={noop}
+          path={path === undefined ? defaultPath : path} projectRoot={projectRoot}
+          onNavigate={setPath} onNavigateStart={keepCurrentPath} onOpenDoc={noop}
           onJumpToCwd={jumpToCwd}
           pickMode allowMkdir={allowMkdir} onPick={onPick} pickDisabled={busy} overlayActive={open}
         />

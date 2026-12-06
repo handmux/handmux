@@ -386,6 +386,7 @@ export default function FileManager({
                   {onRetryProjectDirectory && <button type="button" className="fontbtn" onClick={onRetryProjectDirectory}>{tr('common.retry')}</button>}
                 </div>
               : <FileBrowser key={projectDirectory?.owner ?? 'window'} path={browsePath} onNavigate={onNavigate} onOpenDoc={onOpenDoc}
+                  projectRoot={projectDirectory?.path ?? null}
                   onJumpToCwd={pane ? jumpToCwd : null} refreshKey={refreshKey}
                   pendingFile={pendingShare ?? null} overlayActive={open}
                   {...(onPendingConsumed ? { onPendingConsumed } : {})} />}
