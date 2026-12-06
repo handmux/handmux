@@ -1,4 +1,6 @@
+import { homedir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
+import { captureWorkspace } from '../src/workspace/capture.js';
 import { createWorkspaceTmux, createdTargetGuard } from '../src/workspace/tmuxAdapter.js';
 
 const IDS = {
@@ -12,7 +14,7 @@ const IDS = {
 
 const SESSION_FORMAT = '#{q:session_id}|#{q:session_name}|#{q:session_last_attached}|#{q:@handmux_session_id}';
 const WINDOW_FORMAT = '#{q:session_id}|#{q:window_id}|#{q:window_index}|#{q:window_name}|#{q:window_active}|#{q:window_layout}|#{q:@handmux_window_id}';
-const PANE_FORMAT = '#{q:window_id}|#{q:pane_id}|#{q:pane_index}|#{q:pane_active}|#{q:pane_current_path}|#{q:@handmux_pane_id}';
+const PANE_FORMAT = '#{q:window_id}|#{q:pane_id}|#{q:pane_index}|#{q:pane_active}|#{q:pane_current_path}|#{q:pane_start_path}|#{q:@handmux_pane_id}';
 const JSON_LAYOUT = '{"V":2,"L":{"t":"h","w":80,"h":24,"x":0,"y":0,"c":[{"t":"p","w":40,"h":24,"x":0,"y":0,"a":true,"i":0,"I":"%7"},{"t":"p","w":39,"h":24,"x":41,"y":0,"i":1,"I":"%8"}]}}';
 
 function captureRun({ reverse = false, conflictingPane = false } = {}) {
@@ -26,10 +28,10 @@ function captureRun({ reverse = false, conflictingPane = false } = {}) {
     `$1|@9|1|shared\\\\name|1|layout-x|${IDS.window}`,
   ];
   const paneRows = [
-    `@9|%8|1|0|/work/b\\|part|${IDS.paneA}`,
-    `@9|%7|0|1|${conflictingPane ? '/different' : '/work/a\\|part'}|${IDS.paneA}`,
-    `@9|%8|1|0|/work/b\\|part|${IDS.paneA}`,
-    `@9|%7|0|1|/work/a\\|part|${IDS.paneA}`,
+    `@9|%8|1|0|/work/b\\|part||${IDS.paneA}`,
+    `@9|%7|0|1|${conflictingPane ? '/different' : '/work/a\\|part'}||${IDS.paneA}`,
+    `@9|%8|1|0|/work/b\\|part||${IDS.paneA}`,
+    `@9|%7|0|1|/work/a\\|part||${IDS.paneA}`,
   ];
   const rows = (items) => `${(reverse ? [...items].reverse() : items).join('\n')}\n`;
   const run = async (args) => {
@@ -111,6 +113,35 @@ describe('workspace tmux environment and topology', () => {
   });
 
   it.each([
+    ['/work/start\\|part', '/work/start|part'],
+    ['', homedir()],
+  ])('saves the whole workspace when a pane has no current directory and start path %j', async (startPath, fallback) => {
+    const { run } = captureRun();
+    const tmux = createWorkspaceTmux({
+      readOnly: true,
+      run: async (args) => {
+        if (args[0] !== 'list-panes') return run(args);
+        const includesStartPath = args[3].includes('#{q:pane_start_path}');
+        const liveStart = includesStartPath ? '|/work/original' : '';
+        const deadStart = includesStartPath ? `|${startPath}` : '';
+        return `@9|%7|0|1|/work/current${liveStart}|${IDS.paneA}\n@9|%8|1|0|${deadStart}|${IDS.paneB}\n`;
+      },
+    });
+
+    const result = await captureWorkspace({
+      tmux,
+      stateFile: '/state.json',
+      readFile: async () => '{}',
+      environment: { id: 'environment', bootIdentity: 'boot', tmuxServerId: IDS.server },
+    });
+
+    expect(result).toMatchObject({
+      status: 'ok',
+      snapshot: { windows: [{ panes: [{ cwd: '/work/current' }, { cwd: fallback }] }] },
+    });
+  });
+
+  it.each([
     ['3.7c', 'abcd,80x24,0,0{40x24,0,0,7,39x24,41,0,8}', 'abcd,80x24,0,0{40x24,0,0,7,39x24,41,0,8}'],
     ['3.8', String.raw`\{\"V\":2,\"L\":\{\"t\":\"h\",\"w\":80,\"h\":24,\"x\":0,\"y\":0,\"c\":\[\{\"t\":\"p\",\"w\":40,\"h\":24,\"x\":0,\"y\":0,\"a\":true,\"i\":0,\"I\":\"\%7\"\},\{\"t\":\"p\",\"w\":39,\"h\":24,\"x\":41,\"y\":0,\"i\":1,\"I\":\"\%8\"\}]\}\}`, JSON_LAYOUT],
   ])('projects horizontal split topology from tmux %s q output', async (version, encodedLayout, layout) => {
@@ -121,8 +152,8 @@ describe('workspace tmux environment and topology', () => {
         if (args[0] === 'list-sessions') return `\\$1|work|20|${IDS.sessionA}\n`;
         if (args[0] === 'list-windows') return `\\$1|@9|0|split|1|${encodedLayout}|${IDS.window}\n`;
         if (args[0] === 'list-panes') return [
-          `@9|\\%7|0|1|/work/a\\|part|${IDS.paneA}`,
-          `@9|\\%8|1|0|/work/b\\\\part|${IDS.paneB}`,
+          `@9|\\%7|0|1|/work/a\\|part||${IDS.paneA}`,
+          `@9|\\%8|1|0|/work/b\\\\part||${IDS.paneB}`,
           '',
         ].join('\n');
         if (args[0] === 'display-message') return '\\$1|@9|\\%7\n';
@@ -188,7 +219,7 @@ describe('workspace tmux environment and topology', () => {
         if (args[0] === '-V') return 'tmux 3.6a\n';
         if (args[0] === 'list-sessions') return '$1|api||\n';
         if (args[0] === 'list-windows') return '$1|@1|0|main|1|layout-x|\n';
-        if (args[0] === 'list-panes') return '@1|%1|0|1|/work|\n';
+        if (args[0] === 'list-panes') return '@1|%1|0|1|/work||\n';
         if (args[0] === 'display-message') return '$1|@1|%1\n';
         throw new Error(`unexpected mutation: ${args.join(' ')}`);
       },

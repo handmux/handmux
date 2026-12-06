@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { homedir } from 'node:os';
 import { createAgentRunner } from './agentRunner.js';
 import { parseTmuxRows, tmuxFormat } from '../tmux/format.js';
 import type { CapturedTopology } from './capture.js';
@@ -8,7 +9,7 @@ const NO_SERVER_RE = /^(?:no server running on(?: .+)?|no sessions|error connect
 const MISSING_OPTION_RE = /invalid option|unknown option|not set/i;
 const SESSION_FORMAT = tmuxFormat(['session_id', 'session_name', 'session_last_attached', '@handmux_session_id']);
 const WINDOW_FORMAT = tmuxFormat(['session_id', 'window_id', 'window_index', 'window_name', 'window_active', 'window_layout', '@handmux_window_id']);
-const PANE_FORMAT = tmuxFormat(['window_id', 'pane_id', 'pane_index', 'pane_active', 'pane_current_path', '@handmux_pane_id']);
+const PANE_FORMAT = tmuxFormat(['window_id', 'pane_id', 'pane_index', 'pane_active', 'pane_current_path', 'pane_start_path', '@handmux_pane_id']);
 const ACTIVE_FORMAT = tmuxFormat(['session_id', 'window_id', 'pane_id']);
 
 type RunTmux = (args: string[]) => unknown | Promise<unknown>;
@@ -428,15 +429,16 @@ export function createWorkspaceTmux({
         if (!session.windowLinks.length || !session.activeWindowId) throw new Error('session has no active linked window');
       }
 
-      const paneFields = rows(await run(['list-panes', '-a', '-F', PANE_FORMAT]), 6, 'pane');
+      const paneFields = rows(await run(['list-panes', '-a', '-F', PANE_FORMAT]), 7, 'pane');
       const paneByRuntime = new Map<string, PaneItem>();
       for (const values of paneFields) {
         const windowRuntimeId = field(values, 0, 'pane window runtime id');
         const runtimeId = field(values, 1, 'pane runtime id');
         const paneIndex = field(values, 2, 'pane index');
         const isActive = field(values, 3, 'pane active');
-        const cwd = field(values, 4, 'pane current path');
-        const optionId = field(values, 5, 'pane logical id option');
+        // tmux can omit the current path once the pane's process exits.
+        const cwd = field(values, 4, 'pane current path') || field(values, 5, 'pane start path') || homedir();
+        const optionId = field(values, 6, 'pane logical id option');
         if (!windowByRuntime.has(windowRuntimeId)) throw new Error('pane references unknown window');
         const pane: PaneItem = {
           windowRuntimeId, runtimeId: runtime(runtimeId, '%', 'pane runtime id'), index: index(paneIndex, 'pane index'),

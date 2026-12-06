@@ -390,7 +390,7 @@ describe('standalone runtime composition', () => {
       if (args[0] === '-V') return 'tmux 3.6a\n';
       if (args[0] === 'list-sessions') return '$1|api|1|\n';
       if (args[0] === 'list-windows') return '$1|@1|0|main|1|80x24,0,0,1|\n';
-      if (args[0] === 'list-panes') return '@1|%1|0|1|/tmp|\n';
+      if (args[0] === 'list-panes') return '@1|%1|0|1|/tmp||\n';
       if (args[0] === 'display-message') return '$1|@1|%1\n';
       throw new Error(`unexpected tmux command: ${args.join(' ')}`);
     });
