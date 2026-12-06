@@ -510,6 +510,8 @@ export default {
   'settings.err_start_failed': '시작에 실패했습니다',
   'localurl.title': '웹사이트 열기',
   'localurl.open': '브라우저에서 열기',
+  'localurl.copy': '링크 복사',
+  'localurl.copyFailed': '복사하지 못했습니다. 주소를 선택해 직접 복사해 주세요.',
   'localurl.notListening': '포트 :{port}에서 수신 중인 서비스가 없습니다.',
   'localurl.badProtocol': '이 링크는 프록시할 수 있는 HTTP 또는 HTTPS 주소가 아닙니다.',
   'localurl.network': 'handmux 서비스에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.',

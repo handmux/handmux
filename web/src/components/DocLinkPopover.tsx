@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { FolderIcon } from './icons.jsx';
+import { CheckIcon, CopyIcon, FolderIcon } from './icons.jsx';
+import { copyText } from '../clipboard.js';
 import { t } from '../i18n';
 import type { ReactNode } from 'react';
 
@@ -32,14 +33,18 @@ interface DocLinkPopoverProps {
   allowRepeat?: boolean;
   modeChoices?: boolean;
   proxyAvailable?: boolean;
+  copyable?: boolean;
 }
 
 export default function DocLinkPopover({ path, x, y, onOpen, onClose, icon, name: nameProp, openLabel, note,
   disabled = false, busy = false, busyMode = null, allowRepeat = false, modeChoices = false,
-  proxyAvailable = false }: DocLinkPopoverProps) {
+  proxyAvailable = false, copyable = false }: DocLinkPopoverProps) {
   const name = nameProp ?? (path.split('/').filter(Boolean).pop() || path);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const [copyResult, setCopyResult] = useState<{ path: string; ok: boolean } | null>(null);
+  const copied = copyable && copyResult?.path === path && copyResult.ok;
+  const copyFailed = copyable && copyResult?.path === path && !copyResult.ok;
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -52,7 +57,7 @@ export default function DocLinkPopover({ path, x, y, onOpen, onClose, icon, name
     let top = y + GAP;
     if (top + h > vh - MARGIN) top = Math.max(MARGIN, y - GAP - h); // not enough room below → flip above
     setPos({ left, top });
-  }, [x, y, path]);
+  }, [x, y, path, copyFailed]);
 
   return (
     <>
@@ -64,7 +69,15 @@ export default function DocLinkPopover({ path, x, y, onOpen, onClose, icon, name
         role="dialog" aria-label={t('doclink.title')}
       >
         <div className="doclink-name">{icon ?? <FolderIcon />}{name}</div>
-        <div className="doclink-path">{path}</div>
+        <div className="doclink-path-row">
+          <div className="doclink-path">{path}</div>
+          {copyable && <button type="button" className="doc-info-copy"
+            aria-label={copied ? t('common.copied') : t('localurl.copy')} title={t('localurl.copy')}
+            onClick={async () => setCopyResult({ path, ok: await copyText(path) })}>
+            {copied ? <CheckIcon /> : <CopyIcon />}
+          </button>}
+        </div>
+        {copyFailed && <div className="doclink-note" role="status">{t('localurl.copyFailed')}</div>}
         {note && <div className="doclink-note">{note}</div>}
         {modeChoices && !proxyAvailable && <div className="doclink-note">{t('browser.proxyUnavailable')}</div>}
         <div className="doclink-actions">

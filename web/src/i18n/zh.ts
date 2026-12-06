@@ -560,6 +560,8 @@ export default {
   'doclink.title': '打开文件',
   'localurl.title': '打开网站',
   'localurl.open': '在浏览器中打开',
+  'localurl.copy': '复制链接',
+  'localurl.copyFailed': '无法复制，请选中地址手动复制。',
   'localurl.notListening': '端口 :{port} 没有服务在监听。',
   'localurl.badProtocol': '该链接不是可代理的 HTTP 或 HTTPS 地址。',
   'localurl.network': '连接 handmux 服务失败，请检查网络后重试。',

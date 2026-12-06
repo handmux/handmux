@@ -510,6 +510,8 @@ export default {
   'settings.err_start_failed': '起動に失敗しました',
   'localurl.title': 'Web サイトを開く',
   'localurl.open': 'ブラウザで開く',
+  'localurl.copy': 'リンクをコピー',
+  'localurl.copyFailed': 'コピーできませんでした。アドレスを選択して手動でコピーしてください。',
   'localurl.notListening': 'ポート :{port} で待ち受けているサービスがありません。',
   'localurl.badProtocol': 'このリンクはプロキシ可能な HTTP または HTTPS アドレスではありません。',
   'localurl.network': 'handmux サービスに接続できません。ネットワークを確認して再試行してください。',

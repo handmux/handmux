@@ -520,6 +520,8 @@ export default {
   'settings.err_start_failed': '啟動失敗',
   'localurl.title': '開啟網站',
   'localurl.open': '在瀏覽器中開啟',
+  'localurl.copy': '複製連結',
+  'localurl.copyFailed': '無法複製，請選取網址並手動複製。',
   'localurl.notListening': '連接埠 :{port} 沒有服務在監聽。',
   'localurl.badProtocol': '此連結不是可代理的 HTTP 或 HTTPS 位址。',
   'localurl.network': '無法連線 handmux 服務，請檢查網路後重試。',

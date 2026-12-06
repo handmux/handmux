@@ -3153,7 +3153,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
   box-shadow: 0 12px 32px rgba(0,0,0,.55); color: #e6edf3; }
 .doclink-name { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14px; }
 .doclink-name svg { width: 17px; height: 17px; color: #6cb4ff; flex: 0 0 auto; }
-.doclink-path { font-size: 11px; color: #7d8da0; margin: 5px 0 11px; word-break: break-all; max-width: 72vw; }
+.doclink-path-row { display: flex; align-items: center; gap: 4px; }
+.doclink-path { font-size: 11px; color: #7d8da0; margin: 5px 0 11px; word-break: break-all; max-width: 72vw;
+  min-width: 0; -webkit-user-select: text; user-select: text; }
 .doclink-note { font-size: 11px; color: #8a97a6; margin: -5px 0 11px; max-width: 72vw; line-height: 1.45; }
 .doclink-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .doclink-actions button { border: 1px solid #2c3a4e; background: #11161d; color: #c9d6e2; border-radius: 8px; padding: 7px 18px; font-size: 14px; }

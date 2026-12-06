@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- 网页链接弹窗可一键复制完整网址。
+
 ### Changed
 
 - 统一下拉菜单和折叠入口的箭头图标。

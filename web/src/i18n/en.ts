@@ -563,6 +563,8 @@ export default {
   'doclink.title': 'Open file',
   'localurl.title': 'Open website',
   'localurl.open': 'Open in Browser',
+  'localurl.copy': 'Copy link',
+  'localurl.copyFailed': 'Could not copy. Select the address to copy it manually.',
   'localurl.notListening': 'Nothing is listening on :{port}.',
   'localurl.badProtocol': 'This link is not a proxyable HTTP or HTTPS address.',
   'localurl.network': 'Could not reach the handmux service. Check your connection and try again.',

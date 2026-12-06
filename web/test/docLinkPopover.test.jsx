@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import DocLinkPopover from '../src/components/DocLinkPopover.jsx';
+import { copyText } from '../src/clipboard.js';
+
+vi.mock('../src/clipboard.js', () => ({ copyText: vi.fn() }));
 
 let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
@@ -58,6 +61,25 @@ describe('DocLinkPopover', () => {
     await render({ ...base });
     expect(container.querySelector('.doclink-name').textContent).toContain('口播稿-纯配音版.md');
     expect(container.querySelector('.doclink-path').textContent).toBe('/home/u/口播稿-纯配音版.md');
+    expect(container.querySelector('.doc-info-copy')).toBeNull();
+  });
+
+  it('copies the complete URL without opening it or dismissing the card', async () => {
+    const path = 'http://localhost:4173/notes?q=one%20two#details';
+    const onOpen = vi.fn();
+    const onClose = vi.fn();
+    copyText.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await render({ ...base, path, copyable: true, onOpen, onClose });
+    const copy = container.querySelector('button[aria-label="复制链接"]');
+    expect(copy).toBeTruthy();
+    await act(async () => { copy.click(); });
+    expect(container.querySelector('[role="status"]').textContent).toContain('手动复制');
+    await act(async () => { copy.click(); });
+    expect(copyText).toHaveBeenLastCalledWith(path);
+    expect(container.querySelector('button[aria-label="已复制"]')).toBeTruthy();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('disables repeated confirmation while opening', async () => {

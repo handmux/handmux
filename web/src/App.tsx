@@ -5473,6 +5473,7 @@ export default function App() {
           allowRepeat={true}
           modeChoices={true}
           proxyAvailable={browser.proxyAvailable}
+          copyable
           onOpen={confirmLocalUrl}
           onClose={closeLocalUrl}
         />
