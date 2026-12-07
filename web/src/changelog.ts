@@ -32,6 +32,7 @@ export const CHANGELOG: ChangelogEntry[] = [
         '链接弹窗右上角可一键复制完整网址。',
         '统一下拉菜单和展开、收起图标。',
         '修复 tmux 分屏退出后导致整份工作区快照无法保存的问题。',
+        '输入时暂缓显示带重试按钮的连接提示，避免遮挡输入区。',
       ],
       en: [
         'Project home, Agents, and terminals open Files and Git at the project directory. Jump back to it from the file browser or Git repository picker.',
@@ -39,6 +40,7 @@ export const CHANGELOG: ChangelogEntry[] = [
         'Copy the full URL from the top right of the link popover.',
         'Unified dropdown and disclosure icons.',
         'Fixed an exited tmux pane blocking the entire workspace snapshot from being saved.',
+        'Connection notices with a Retry button wait until you finish editing so they never cover the input.',
       ],
     },
   },

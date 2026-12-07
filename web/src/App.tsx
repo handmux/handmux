@@ -4643,7 +4643,11 @@ export default function App() {
       addProjectFailure('terminal-list', t('project.page.terminalsReadFailed'), retryTerminalList, !terminalListState.error);
     }
   }
-  const workspaceNotice = useWorkspaceNotice(needToken ? [] : workspaceFailures, !!(docToast || restartToast));
+  const [workspaceEditor, setWorkspaceEditor] = useState<HTMLElement | null>(null);
+  // The bottom toast overlaps the workspace input. Defer both its display and its timeout while editing.
+  const workspaceNoticeBlocked = !!(docToast || restartToast)
+    || (workspaceEditor !== null && workspaceEditor === document.activeElement);
+  const workspaceNotice = useWorkspaceNotice(needToken ? [] : workspaceFailures, workspaceNoticeBlocked);
 
   useEffect(() => {
     if (!bindToast) return;
@@ -4963,6 +4967,14 @@ export default function App() {
       <div className={`app${rootView === 'project' ? ' project-ui' : ''}`} data-chat-tone={chatTone}
         data-desktop-input={detectedDesktopInput || undefined}
         onPointerDownCapture={captureTerminalOwner}
+        onFocusCapture={({ target }) => {
+          if (target.matches('.chat-composer .cc-text, .bottom-dock .input-text, .bottom-dock .cmd-capture')) {
+            setWorkspaceEditor(target);
+          }
+        }}
+        onBlurCapture={({ target }) => {
+          if (target === workspaceEditor) setWorkspaceEditor(null);
+        }}
         style={inset > 0 ? rootView === 'project' && selectedProjectItem?.kind === 'project'
           ? { height: `calc(100% - ${inset}px)` }
           : { transform: `translateY(-${inset}px)` } : undefined}>
@@ -5434,7 +5446,7 @@ export default function App() {
       {restartToast && (
         <div className="doc-toast" role="alert" onClick={() => setRestartToast(null)}>{restartToast}</div>
       )}
-      {!docToast && !restartToast && workspaceNotice.notice && (
+      {!workspaceNoticeBlocked && workspaceNotice.notice && (
         <div className="doc-toast workspace-toast" role="alert">
           <span>{workspaceNotice.notice.message}</span>
           {workspaceNotice.notice.retry && <button type="button"

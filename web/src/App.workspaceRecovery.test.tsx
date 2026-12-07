@@ -768,7 +768,7 @@ describe('App established conversation during server restart', () => {
   it('keeps verified history and the focused composer while activation preparation is pending', async () => {
     const view = await openConversation();
     const composer = screen.getByPlaceholderText('和 Agent 对话…');
-    composer.focus();
+    act(() => composer.focus());
     recoveryApi.describeConversationActivation.mockResolvedValue({ state: 'pending' });
     api.getAgentDiscovery.mockResolvedValue({
       descriptors: [{ ...descriptors[0], capabilities: { ...descriptors[0]!.capabilities, conversationActivation: true } }],
@@ -892,7 +892,7 @@ describe('App established conversation during server restart', () => {
   it.each(['loading', 'unknown'])('keeps ordinary verified conversation sendable during restart GET %s', async (status) => {
     const view = await openConversation();
     const composer = screen.getByPlaceholderText('和 Agent 对话…') as HTMLTextAreaElement;
-    composer.focus();
+    act(() => composer.focus());
     fireEvent.change(composer, { target: { value: 'ordinary message' } });
     restartHook.result = { status, receipt: null, error: null,
       restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() };
@@ -2449,7 +2449,7 @@ describe('App window switching', () => {
     ));
     const view = await renderApp();
     const composer = requiredElement<HTMLTextAreaElement>(view.container, '.cc-text');
-    composer.focus();
+    act(() => composer.focus());
 
     let switchPromise!: Promise<unknown>;
     act(() => { switchPromise = windowBarProps().onSelectWindow(second); });
@@ -3585,7 +3585,7 @@ describe.each(['claude', 'codebuddy', 'codex'])('App %s chat composer focus acro
   it('keeps the SAME focused composer element when the first page arrives', async () => {
     const { view, deliverPage } = await openLoadingConversation();
     const input = requiredElement<HTMLTextAreaElement>(view.container, '.cc-text');
-    input.focus();
+    act(() => input.focus());
     expect(document.activeElement).toBe(input);
 
     await act(async () => { deliverPage(); });
@@ -3622,7 +3622,7 @@ describe.each(['claude', 'codebuddy', 'codex'])('App %s chat composer focus acro
     }));
     const view = await renderApp();
     const input = requiredElement<HTMLTextAreaElement>(view.container, '.cc-text');
-    input.focus();
+    act(() => input.focus());
     expect(document.activeElement).toBe(input);
 
     // The pane probe now names CodeBuddy, one poll before Runtime publishes its run.
@@ -3673,7 +3673,7 @@ describe.each(['claude', 'codebuddy', 'codex'])('App %s chat composer focus acro
     }));
     const view = await renderApp();
     const input = requiredElement<HTMLTextAreaElement>(view.container, '.cc-text');
-    input.focus();
+    act(() => input.focus());
     expect(document.activeElement).toBe(input);
 
     await flush(5_000);
@@ -3805,7 +3805,7 @@ describe('App project Agent shared entry',()=>{
   expect(view.container.querySelector('.session-name')?.textContent).toBe('Product');expect(windowBarProps().windows).toContainEqual({id:role.id,name:role.name,panes:0});
   expect(view.container.querySelector('.topbar')?.textContent).not.toContain('hm-a-');expect(location.hash).not.toContain('hm-a-');
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(api.getSessionTopology).toHaveBeenCalledTimes(1);
-  const composer=requiredElement<HTMLTextAreaElement>(view.container,'.cc-text');composer.focus();
+  const composer=requiredElement<HTMLTextAreaElement>(view.container,'.cc-text');act(() => composer.focus());
   const active=await projectRoleApi.getProjectAgentRuntime();
   const oldSend=conversation.controller!.send;
   projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...active,status:'unavailable',error:'launch-unknown',target:undefined,run:undefined});
@@ -4744,13 +4744,13 @@ describe('project ordinary terminal composition',()=>{
   expect(dock.getAttribute('data-input-allowed')).toBe('true');
   expect(terminalProps().writeEnabled).toBe(true);
  });
- it('retains conversation history and the focused draft while the project terminal runtime API fails', async () => {
+ it('defers the retry notice while the conversation draft is focused during a runtime API failure', async () => {
   const f = await terminalFixture({savedChat:true, conversation:true});
   await flush(5_000);
   const composer = requiredElement<HTMLTextAreaElement>(f.view.container,'.cc-text');
   const sendButton = () => requiredElement<HTMLButtonElement>(f.view.container,'.cc-send');
   fireEvent.change(composer,{target:{value:'Keep this draft'}});
-  composer.focus();
+  act(() => composer.focus());
   expect(sendButton().disabled).toBe(false);
 
   projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
@@ -4761,11 +4761,19 @@ describe('project ordinary terminal composition',()=>{
   expect(document.activeElement).toBe(composer);
   expect(composer.value).toBe('Keep this draft');
   expect(sendButton().disabled).toBe(true);
+  expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
+
+  await flush(4_100);
+  fireEvent.change(composer,{target:{value:'Keep this draft and keep typing'}});
+  expect(document.activeElement).toBe(composer);
+  expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
+  act(() => composer.blur());
+  expect(within(requiredElement(f.view.container,'.workspace-toast')).getByRole('button',{name:'重试'})).toBeTruthy();
 
   projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
   await flush(2_000);
   expect(f.view.container.querySelector('.cc-text')).toBe(composer);
-  expect(composer.value).toBe('Keep this draft');
+  expect(composer.value).toBe('Keep this draft and keep typing');
   expect(sendButton().disabled).toBe(false);
  });
  it('keeps the old terminal owned until a replacement is prepared and cancels a stale terminal notification',async()=>{
