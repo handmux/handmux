@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-07
+
 ### Added
 
 - 网页链接弹窗可一键复制完整网址。
