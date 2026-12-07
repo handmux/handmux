@@ -420,6 +420,45 @@ describe('shared Conversation Timeline contract', () => {
     expect(tools[0]?.tool?.result).toBe('tool output only inside detail');
   });
 
+  it.each([true, false])('shows each unresolved parallel tool and updates its detail (grouped: %s)', (grouped) => {
+    const conversation = controller('example-agent');
+    const call = (id: string, outcome?: 'completed'): AgentConversationController['items'][number] => ({
+      key: id, provisional: false,
+      item: {
+        kind: 'tool_call', id, callId: id, name: id, status: 'complete', sessionId: 'session-1',
+        ...(grouped ? { groupingId: id === 'old' ? 'old-turn' : 'current-turn' } : {}),
+        extensions: { 'conversation.tool': {
+          name: id, input: {}, result: null, isError: false, ...(outcome ? { outcome } : {}),
+        } },
+      },
+    });
+    const user = transcript()[0]!;
+    const beforeCurrentTurn = grouped ? [user, call('old')] : [call('old'), user];
+    const items = [...beforeCurrentTurn, call('first'), call('middle'), call('last', 'completed')];
+    const { container, rerender } = render(
+      <AgentConversationView conversation={{ ...conversation, items }} working />,
+    );
+    const running = () => [...container.querySelectorAll('.chat-tool-running')]
+      .map((node) => node.closest('[data-completed-entry-key]')?.getAttribute('data-completed-entry-key'));
+    expect(running()).toEqual(['first', 'middle']);
+
+    fireEvent.click(container.querySelector('[data-completed-entry-key="middle"] .chat-tool-head')!);
+    expect(screen.getByRole('dialog').querySelector('.tool-sheet-state.run')).toBeTruthy();
+    const result: AgentConversationController['items'][number] = {
+      key: 'middle-result', provisional: false,
+      item: {
+        kind: 'tool_result', id: 'middle-result', callId: 'middle', status: 'complete', sessionId: 'session-1',
+        content: [{ type: 'text', text: 'middle finished' }],
+      },
+    };
+    rerender(<AgentConversationView conversation={{ ...conversation, items: [...items, result] }} working />);
+    expect(running()).toEqual(['first']);
+    expect(screen.getByRole('dialog').textContent).toContain('middle finished');
+
+    rerender(<AgentConversationView conversation={{ ...conversation, items: [...items, result] }} />);
+    expect(running()).toEqual([]);
+  });
+
   it('lets the canonical normalized result complete a native tool shell', () => {
     const call = transcript().find((value) => value.key === 'tool-call-1')!;
     const result = transcript().find((value) => value.key === 'tool-result-1')!;

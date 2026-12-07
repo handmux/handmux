@@ -17,7 +17,7 @@ import {
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { AgentConversationController } from '../hooks/useAgentConversation.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
-import { projectConversationMessages } from '../conversationPresentation.js';
+import { projectConversationMessages, runningConversationTools } from '../conversationPresentation.js';
 import {
   CompactionDetail,
   ConversationEntry,
@@ -274,6 +274,10 @@ export default function AgentConversationView({
   const timelineWorking = working || conversation.items.some((value) => (
     value.provisional && !value.outgoing
   ));
+  const runningTools = useMemo(
+    () => runningConversationTools(messages, timelineWorking),
+    [messages, timelineWorking],
+  );
   const timestamped = useMemo(
     () => timeStampedIndices(messages, timelineWorking),
     [messages, timelineWorking],
@@ -496,15 +500,11 @@ export default function AgentConversationView({
     onDocLinkTap(link, event.clientX ?? 0, event.clientY ?? 0);
   };
 
-  const lastMessage = messages.at(-1) ?? null;
   const activeAssistant = [...messages].reverse().find((message) => (
     message.type === 'text' && message.role === 'assistant' && message.streaming === true
   ));
-  const runningLastTool = lastMessage?.type === 'tool'
-    && (lastMessage.streaming === true
-      || (timelineWorking && lastMessage.tool?.result == null));
   const liveCompacting = activity === 'compacting';
-  const showTyping = !liveCompacting && !runningLastTool && (
+  const showTyping = !liveCompacting && runningTools.size === 0 && (
     (activeAssistant && !activeAssistant.text)
       || (timelineWorking && !activeAssistant)
   );
@@ -622,10 +622,6 @@ export default function AgentConversationView({
           const key = rowKey(message);
           const plan = historicalPlans.get(index);
           const outgoing = outgoingByKey.get(key);
-          const running = message.type === 'tool' && (
-            message.streaming === true
-              || (timelineWorking && index === messages.length - 1 && message.tool?.result == null)
-          );
           return (
             <div key={key} className="chat-entry-row" data-completed-entry-key={key}>
               {message.questions ? message.questions.map((question) => {
@@ -647,7 +643,7 @@ export default function AgentConversationView({
                       {t('agentConversation.answer')}
                     </button>}
                 </div>;
-              }) : <ConversationEntry message={message} running={running} copyId={key}
+              }) : <ConversationEntry message={message} running={runningTools.has(message)} copyId={key}
                 fontSize={conversationFontSize}
                 {...(scheduledServerNow === undefined ? {} : { scheduledServerNow })}
                 {...(onScheduleRecovery && conversation.descriptor?.capabilities.sendable ? { onScheduleRecovery } : {})}
@@ -748,8 +744,7 @@ export default function AgentConversationView({
         }} onClose={() => setCompactionDetail(null)} />
       )}
       {sheetMessage?.tool && (
-        <ToolSheet onAuthFail={onAuthFail} tool={sheetMessage.tool} running={sheetMessage.streaming === true
-          || (timelineWorking && sheetMessage === messages.at(-1) && sheetMessage.tool.result == null)}
+        <ToolSheet onAuthFail={onAuthFail} tool={sheetMessage.tool} running={runningTools.has(sheetMessage)}
           copyId={`tool-sheet:${sheetKey}`}
           onClose={() => setSheetKey(null)} />
       )}

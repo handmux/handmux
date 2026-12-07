@@ -159,6 +159,34 @@ function normalizedTool(
   };
 }
 
+/** Some providers record calls before their results arrive. Infer progress only in the latest turn. */
+export function runningConversationTools(
+  messages: readonly TranscriptMessage[],
+  working: boolean,
+): Set<TranscriptMessage> {
+  const running = new Set<TranscriptMessage>();
+  let inCurrentTurn = working;
+  let turnId: TranscriptMessage['turnId'];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (inCurrentTurn) {
+      const turnChanged = !!turnId && !!message.turnId && message.turnId !== turnId;
+      if (turnChanged || message.role === 'user' || message.type === 'interrupt'
+        || message.type === 'compact' || message.type === 'slash') {
+        inCurrentTurn = false;
+      } else {
+        turnId ??= message.turnId;
+      }
+    }
+    const tool = message.type === 'tool' ? message.tool : undefined;
+    if (tool && (message.streaming === true || (inCurrentTurn && !tool.isError
+      && (tool.outcome === 'running' || (tool.outcome === undefined && tool.result === null))))) {
+      running.add(message);
+    }
+  }
+  return running;
+}
+
 /**
  * The provider-neutral timeline projection. Provider adapters stop at normalized Conversation items;
  * presentation pairing and visibility rules live here once for every Agent.
