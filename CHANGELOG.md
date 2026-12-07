@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex 发给用户的异步消息会在对话中直接显示正文。
+
 ## [0.37.1] - 2026-12-07
 
 ### Added

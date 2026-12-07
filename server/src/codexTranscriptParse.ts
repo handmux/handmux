@@ -27,6 +27,7 @@ export interface CodexTranscriptMessage extends SourceIdentity {
   ts: string | undefined;
   role?: 'user' | 'assistant';
   text?: string;
+  notificationText?: string;
   recovery?: ConversationRecovery;
   noticeLevel?: 'info' | 'warning' | 'error';
   name?: string;
@@ -762,6 +763,13 @@ export function createCodexTranscriptParser({
             continue;
           }
           if (!target.tool) { pending.delete(callId); continue; }
+          if (target.tool.name === 'send_message_to_user_async') {
+            const { message } = asRecord(target.tool.input);
+            if (typeof message === 'string' && message.trim()
+              && asRecord(parseInput(item.output)).accepted === true) {
+              target.notificationText = message;
+            }
+          }
           const output = classicOutput(item.output);
           target.tool.result = output.result;
           target.tool.isError = output.isError;

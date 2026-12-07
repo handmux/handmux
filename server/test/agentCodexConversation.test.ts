@@ -87,6 +87,51 @@ async function setup(
 }
 
 describe('Codex Conversation adapter', () => {
+  it('shows accepted async messages in the conversation when the receipt arrives', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-async-message-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>): string => (
+      `${JSON.stringify({ type: 'response_item', payload })}\n`
+    );
+    const message = '**进度**\n\n已完成第一步。';
+    const call = (id: string, name: string, text: string): string => row({
+      type: 'function_call', id, call_id: id, name, arguments: JSON.stringify({ message: text }),
+      internal_chat_message_metadata_passthrough: { turn_id: 'turn-1' },
+    });
+    const receipt = (id: string, accepted: boolean): string => row({
+      type: 'function_call_output', call_id: id, output: JSON.stringify({ accepted }),
+    });
+    let handle: Awaited<ReturnType<ConversationService['open']>> | undefined;
+    try {
+      await writeFile(file, call('notification', 'send_message_to_user_async', message));
+      const { service, lease } = await setup([], 25, createTranscriptReader(),
+        15_000, null, async () => file);
+      const events: ConversationEvent[] = [];
+      handle = await service.open(lease, {}, (event) => { events.push(event); });
+      const opening = await service.readPage(lease.ref, { limit: 20 });
+      if (opening.status !== 'ok') throw new Error('expected opening history');
+      const id = opening.page.items[0]?.id;
+      expect(opening.page.items.map((item) => item.kind)).toEqual(['tool_call']);
+
+      await appendFile(file, receipt('notification', true)
+        + call('rejected', 'send_message_to_user_async', '未送达') + receipt('rejected', false)
+        + call('ordinary', 'other_tool', '普通工具参数') + receipt('ordinary', true));
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'history.changed')).toBe(true));
+      const updated = await service.readPage(lease.ref, { limit: 20 });
+      if (updated.status !== 'ok') throw new Error('expected updated history');
+      expect(updated.page.items.map((item) => item.kind)).toEqual([
+        'message', 'tool_call', 'tool_result', 'tool_call', 'tool_result',
+      ]);
+      expect(updated.page.items[0]).toMatchObject({
+        id, kind: 'message', role: 'assistant', groupingId: 'turn-1',
+        content: [{ type: 'text', text: message }],
+      });
+    } finally {
+      await handle?.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('opens the latest rollout page without a full read and fetches preceding items on demand', async () => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-tail-'));
     const file = resolve(dir, 'rollout.jsonl');

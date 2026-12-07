@@ -515,10 +515,13 @@ function projectDurableMessage(
   const sourceKey = compactorItemKey(message);
   if (message.type === 'text' && message.role === 'assistant'
     && sourceKey && suppressedCompactorItems.has(sourceKey)) return [];
-  if (message.type === 'text' && message.role && typeof message.text === 'string') {
-    const output = clipConversationText(message.text);
+  const text = message.type === 'text' ? message.text : message.notificationText;
+  if (message.role && typeof text === 'string') {
+    const output = clipConversationText(text);
+    // The receipt can arrive after the call is visible. Keep the same history anchor when it becomes a message.
+    const id = message.notificationText === undefined ? undefined : stableId(message, 'call');
     return [{
-      ...itemBase(message, sessionId), kind: 'message', role: message.role,
+      ...itemBase(message, sessionId, id), kind: 'message', role: message.role,
       content: [{ type: 'text', text: output.text }],
       ...(output.truncated ? {
         status: 'truncated' as const,
