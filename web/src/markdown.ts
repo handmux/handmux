@@ -9,13 +9,54 @@
 // src. In doc mode (baseDir set) local images become <img data-handmux-src="<abs path>"> placeholders
 // that useMarkdownImages fills with an authenticated blob URL. In bubble mode images are stripped
 // entirely (terminal agents don't inline local images) — alt text survives, nothing else.
-import { marked } from 'marked';
+import { Marked, marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { findOutputLinks } from './docDecorations.js';
 import { isAbsolute, joinPath } from './docPath.js';
 import { applyFootnotes, stripFootnoteDefs } from './docFootnotes.js';
 import { prepareMermaid } from './docMermaid.js';
 import { t } from './i18n';
+
+const FILE_CITATION_OPEN = ':codex-file-citation{';
+const CITATION_ATTRIBUTE = /([a-zA-Z_][\w-]*)[ \t]*=[ \t]*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'={}]+))/g;
+const FILE_CITATION = new RegExp(
+  `^:codex-file-citation\\{[ \\t]*(${CITATION_ATTRIBUTE.source}(?:[ \\t]+${CITATION_ATTRIBUTE.source})*)[ \\t]*\\}`,
+);
+const NON_PREVIEWABLE_CITATION = /\.(?:docx?|xlsx?|pptx?|pdf)$/i;
+const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function isPreviewableCitationPath(path: string): boolean {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  return !!name.trim() && name !== '.' && name !== '..'
+    && !path.startsWith('//') && !SCHEME_RE.test(path.trimStart())
+    && !/[\u0000-\u001f\u007f]/.test(path) && !NON_PREVIEWABLE_CITATION.test(name);
+}
+
+// Parse citations as inline Markdown tokens so code examples, link destinations and literal
+// filenames survive Markdown parsing. Only the assistant renderer enables the extension.
+const assistantMarkdown = new Marked({ extensions: [{
+  name: 'fileCitation',
+  level: 'inline',
+  start: (source) => source.indexOf(FILE_CITATION_OPEN),
+  tokenizer(source) {
+    if (!source.startsWith(FILE_CITATION_OPEN) || this.lexer.state.inLink || this.lexer.state.inRawBlock) return;
+    const match = FILE_CITATION.exec(source);
+    if (!match) return;
+    const attributes = new Map(Array.from(match[1]!.matchAll(CITATION_ATTRIBUTE),
+      ([, key, doubleQuoted, singleQuoted, bare]) => [key, doubleQuoted ?? singleQuoted ?? bare]));
+    const path = attributes.get('path');
+    if (!path?.trim()) return;
+    return { type: 'fileCitation', raw: match[0], path, previewable: !attributes.has('mode') && isPreviewableCitationPath(path) };
+  },
+  renderer(token) {
+    const path = token.path as string;
+    const element = document.createElement(token.previewable ? 'a' : 'span');
+    element.dataset.handmuxFileCitation = token.previewable ? path : '';
+    element.textContent = path.slice(path.lastIndexOf('/') + 1) || path;
+    if (token.previewable) element.setAttribute('href', '#');
+    return element.outerHTML;
+  },
+}] });
 
 export interface ConversationOutputLink {
   kind: 'url' | 'doc';
@@ -29,6 +70,10 @@ export interface ConversationOutputLink {
 }
 
 export function outputLinkFromAnchor(anchor: HTMLAnchorElement): ConversationOutputLink | null {
+  const citationPath = anchor.dataset.handmuxFileCitation;
+  if (citationPath !== undefined) {
+    return isPreviewableCitationPath(citationPath) ? { kind: 'doc', path: citationPath } : null;
+  }
   const explicitKind = anchor.dataset.handmuxOutputLink;
   const raw = anchor.dataset.handmuxOutputValue || anchor.getAttribute('href') || '';
   const links = findOutputLinks(raw);
@@ -60,8 +105,6 @@ export function stripFrontmatter(source: string): string {
   }
   return source;
 }
-
-const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
 // Turn a Markdown image destination into a REAL filesystem path. marked percent-encodes destinations:
 // `assets/图片示例.png` (and the `<assets/图 片.png>` / `assets/%E5%9B%BE...png` spellings) arrive as
@@ -146,8 +189,10 @@ function linkify(root: HTMLElement): void {
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
-    if (node.parentElement?.closest('a')) continue;
-    const links = findOutputLinks(node.data);
+    if (node.parentElement?.closest('a, [data-handmux-file-citation]')) continue;
+    // Leave literal examples and unfinished streamed citations intact instead of linking partial paths.
+    const citationStart = node.data.indexOf(FILE_CITATION_OPEN);
+    const links = findOutputLinks(citationStart < 0 ? node.data : node.data.slice(0, citationStart));
     if (!links.length) continue;
     const fragment = document.createDocumentFragment();
     let offset = 0;
@@ -180,7 +225,8 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
   // Footnote definitions are lifted BEFORE parsing: left in place, marked renders `[^1]` as a link to
   // the definition text and swallows the definition line (see docFootnotes.ts).
   const { source: body, notes } = stripFootnoteDefs(stripFrontmatter(source || ''));
-  root.innerHTML = DOMPurify.sanitize(marked.parse(body, { async: false }) as string);
+  const parser = options.links && body.includes(FILE_CITATION_OPEN) ? assistantMarkdown : marked;
+  root.innerHTML = DOMPurify.sanitize(parser.parse(body, { async: false }) as string);
   applyFootnotes(root, notes);
   wrapTables(root);
   if (options.baseDir) prepareMermaid(root); // doc mode only: a chat bubble renders no diagrams

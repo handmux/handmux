@@ -2896,6 +2896,26 @@ describe('generic Agent Conversation UI', () => {
     }), 12, 18);
   });
 
+  it('opens a cited text file through the existing link handler without changing its path', () => {
+    const conversation = controller({
+      items: [{
+        key: 'assistant-citation', provisional: false,
+        item: {
+          id: 'assistant-citation', sessionId: 'session-1', status: 'complete',
+          kind: 'message', role: 'assistant', content: [{ type: 'text', text:
+            '见 **:codex-file-citation{purpose="source" path="/work/！开发 计划#50% & 更新.md"}**。' }],
+        },
+      }],
+    });
+    const onDocLinkTap = vi.fn();
+    const { getByRole, queryByText } = render(<AgentConversationView conversation={conversation}
+      onDocLinkTap={onDocLinkTap} />);
+    expect(queryByText(/codex-file-citation/)).toBeNull();
+    expect(onDocLinkTap).not.toHaveBeenCalled();
+    fireEvent.click(getByRole('link', { name: '！开发 计划#50% & 更新.md' }), { clientX: 12, clientY: 18 });
+    expect(onDocLinkTap).toHaveBeenCalledWith({ kind: 'doc', path: '/work/！开发 计划#50% & 更新.md' }, 12, 18);
+  });
+
   it('sanitizes executable Markdown HTML and unsafe destinations', () => {
     const conversation = controller({
       items: [{

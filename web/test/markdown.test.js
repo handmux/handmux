@@ -134,3 +134,23 @@ describe('renderMarkdown — linkify (bubble mode)', () => {
     expect(out).not.toContain('data-handmux-output-link');
   });
 });
+
+describe('renderMarkdown — file citations', () => {
+  it('shows just the filename for a workbook citation', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderMarkdown('依据 :codex-file-citation{path="/uploads/！项目分析V18.xlsx" purpose="source" artifact_kind="workbook" sheet="01-刻度表" range="B2:H15"}', { links: true });
+    expect(root.textContent.trim()).toBe('依据 ！项目分析V18.xlsx');
+    expect(root.querySelector('a')).toBeNull();
+  });
+
+  it.each([
+    ['a code example', '`' + ':codex-file-citation{path="/tmp/notes.md"}' + '`'],
+    ['an incomplete citation', ':codex-file-citation{path="/tmp/notes.md"'],
+    ['a URL scheme passed as a file path', ':codex-file-citation{path="javascript:/tmp/notes.md"}'],
+    ['a live artifact ID', ':codex-file-citation{mode="live" path="notes.md"}'],
+  ])('does not offer a file-opening action for %s', (_name, source) => {
+    const root = document.createElement('div');
+    root.innerHTML = renderMarkdown(source, { links: true });
+    expect(root.querySelector('a')).toBeNull();
+  });
+});
