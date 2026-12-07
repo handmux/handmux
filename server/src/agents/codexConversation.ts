@@ -1,3 +1,5 @@
+import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, codexQuestions, encodeCodexAnswer, publicQuestions, questionMessageId } from './codexAsyncQuestions.js';
+import type { CodexQuestion } from './codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './codexUsageLimitRecovery.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -76,7 +78,9 @@ interface CodexConversationApp {
     paneId: string,
     threadId: string,
     listener: (event: unknown) => void,
+    onQuestionAnswers?: (ids: string[]) => void,
   ): Promise<{ cursor: number; close(): unknown }>;
+  currentQuestion?(paneId: string, threadId: string, id: string, durable?: CodexQuestion): CodexQuestion | undefined;
   compactorItemKeys(paneId: string, threadId: string): Promise<string[]>;
   send(paneId: string, threadId: string, text: string, requestId?: string | null): Promise<unknown>;
   dispatchPrompt(
@@ -138,6 +142,7 @@ interface CodexDurableSnapshot {
     start: number;
     completeEnd: number;
     suppressedCompactorItems: ReadonlySet<string>;
+    questions: Map<string, CodexQuestion>;
   };
 }
 
@@ -201,7 +206,9 @@ function durableOwnsSettledItem(pending: ConversationItem, durable: Conversation
   if (durable.id !== pending.id || durable.kind !== pending.kind) return false;
   if (pending.kind === 'message' && durable.kind === 'message') {
     return pending.role === durable.role
-      && JSON.stringify(pending.content) === JSON.stringify(durable.content);
+      && JSON.stringify(pending.content) === JSON.stringify(durable.content)
+      && (!pending.questions || pending.questions.every((q) =>
+        durable.questions?.some((d) => d.id === q.id && (!q.answered || d.answered))));
   }
   const pendingGoal = goalIdentity(pending);
   const durableGoal = goalIdentity(durable);
@@ -264,6 +271,23 @@ function rememberGoalLifecycle(seen: Set<string>, sessionId: string, messageId: 
   if (typeof oldest === 'string') seen.delete(oldest);
 }
 
+// An async agentMessage uses the tool call ID even when the rollout lacks turn metadata.
+function conversationMutation(event: Parameters<typeof projectCodexConversationMutation>[0]) {
+  const mutation = projectCodexConversationMutation(event);
+  if (mutation?.operation !== 'upsert' || mutation.message.type !== 'text' || event.delivery !== 'async') return mutation;
+  const questions = codexQuestions(mutation.message.itemId, event.questions);
+  return questions ? { ...mutation, message: {
+    ...mutation.message, id: questionMessageId(questions), questions,
+  } } : mutation;
+}
+
+function questionDraft(questions: CodexQuestion[]): ConversationItemDraft & { kind: 'message' } {
+  return {
+    kind: 'message', role: 'assistant', questions: publicQuestions(questions),
+    content: [{ type: 'text', text: questions.map((q) => q.prompt).join('\n\n') }],
+  };
+}
+
 function suppressedOpeningEventIndexes(
   values: readonly unknown[],
   sessionId: string,
@@ -285,7 +309,7 @@ function suppressedOpeningEventIndexes(
     if (!event || event.type === 'ready' || event.type === 'cursorReset'
       || event.type === 'conversationSnapshot' || event.type === 'disconnected'
       || event.type === 'error') return;
-    const mutation = projectCodexConversationMutation(event);
+    const mutation = conversationMutation(event);
     if (!mutation || mutation.operation !== 'upsert') return;
     const draft = liveDraft(mutation.message);
     if (!draft) return;
@@ -515,6 +539,7 @@ function projectDurableMessage(
   const sourceKey = compactorItemKey(message);
   if (message.type === 'text' && message.role === 'assistant'
     && sourceKey && suppressedCompactorItems.has(sourceKey)) return [];
+  if (message.questions) return [{ ...itemBase(message, sessionId), ...questionDraft(message.questions) }];
   const text = message.type === 'text' ? message.text : message.notificationText;
   if (message.role && typeof text === 'string') {
     const output = clipConversationText(text);
@@ -523,6 +548,7 @@ function projectDurableMessage(
     return [{
       ...itemBase(message, sessionId, id), kind: 'message', role: message.role,
       content: [{ type: 'text', text: output.text }],
+      ...(message.answeredQuestionIds ? { extensions: { 'conversation.answeredQuestions': message.answeredQuestionIds } } : {}),
       ...(output.truncated ? {
         status: 'truncated' as const,
         truncation: { reason: 'size_limit' as const, originalBytes: output.originalBytes },
@@ -545,6 +571,7 @@ function projectDurableMessage(
     }];
   }
   if (message.type === 'tool' && message.tool) {
+    if (message.tool.name === ASYNC_QUESTION_TOOL && message.tool.result === null) return [];
     const callId = stableId(message, 'call');
     const inputProjection = sanitizeToolInputWithMetadata(message.tool.input);
     const input = inputProjection.value;
@@ -671,10 +698,11 @@ function projectDurableMessage(
 }
 
 function liveDraft(message: {
-  type: string; text?: string; goal?: unknown; event?: unknown; turnId?: string | null;
+  type: string; questions?: CodexQuestion[]; text?: string; goal?: unknown; event?: unknown; turnId?: string | null;
 }): ConversationItemDraft | null {
   const grouping = typeof message.turnId === 'string' && message.turnId
     ? { groupingId: message.turnId } : {};
+  if (message.questions) return { ...questionDraft(message.questions), ...grouping };
   if (message.type === 'text') {
     return {
       kind: 'message', role: 'assistant',
@@ -743,6 +771,11 @@ function projectWindow(
     ...(window.start === 0 ? {} : {
       onUnseededGoalContext: (line) => { uncertainGoalLine = line; },
       onUnseededUserCorrelation: (line) => { uncertainUserLine = line; },
+      onUnresolvedAnswer: (line) => {
+        if (previousCompleteEnd !== undefined && window.lineOffsets[line]! >= previousCompleteEnd) {
+          updatedOlderCall = true;
+        }
+      },
       onUnresolvedToolOutput: (line) => {
         if (previousCompleteEnd !== undefined && window.lineOffsets[line]! >= previousCompleteEnd) {
           updatedOlderCall = true;
@@ -771,7 +804,9 @@ function projectWindow(
     sourceViewId: viewId(session.sessionId),
     sourceHistoryToken: hash.digest('hex'),
     items: canonicalStart ? items.slice(canonicalStart) : items,
-    tail: { cutoff, start: window.start, completeEnd: window.completeEnd, suppressedCompactorItems },
+    tail: { cutoff, start: window.start, completeEnd: window.completeEnd, suppressedCompactorItems,
+      questions: new Map(parser.messages.flatMap((message) => message.questions?.map((q) => [q.id, q] as const) ?? [])),
+    },
   };
 }
 
@@ -797,6 +832,25 @@ export function createCodexConversationAdapter({
     throw new TypeError('Codex Conversation adapter requires immutable transcript prefix reads');
   }
   const readPrefix: NonNullable<TranscriptReader['readPrefix']> = reader.readPrefix.bind(reader);
+  async function findQuestion(run: AgentRunLease, questionId: string): Promise<CodexQuestion | undefined> {
+    if (!run.ref.sessionId || run.signal.aborted) return;
+    if (useRolloutWindows) {
+      const snapshot = await readDurableSnapshot({ agentId: 'codex', sessionId: run.ref.sessionId });
+      const question = snapshot.tail?.questions.get(questionId);
+      if (question) return question.answered ? undefined : app.currentQuestion
+        ? app.currentQuestion(run.ref.paneId, run.ref.sessionId, questionId, question) : question;
+    }
+    const file = await findRollout(sessionsRoot, run.ref.sessionId);
+    const messages = file ? await reader.read(file, createCodexTranscriptParser) : [];
+    let durable: CodexQuestion | undefined;
+    for (const message of messages) {
+      durable = message.questions?.find((entry) => entry.id === questionId);
+      if (durable) break;
+    }
+    if (durable?.answered) return;
+    return app.currentQuestion ? app.currentQuestion(run.ref.paneId, run.ref.sessionId, questionId, durable) : durable;
+  }
+
   const useRolloutWindows = reader === transcriptReader && rolloutSize === undefined;
   const durableCheckpoints = new Map<string, CodexDurableCheckpoint>();
   const durablyOwnedGoalLifecycleIds = new Set<string>();
@@ -1209,6 +1263,7 @@ export function createCodexConversationAdapter({
       };
     },
     readNativePage: readPage,
+    async canAnswerQuestion(run, questionId) { return !!await findQuestion(run, questionId); },
     async observeNative(run: AgentRunLease, sink: ConversationAdapterEventSink) {
       if (!run.ref.sessionId) throw new Error('Codex run has no thread');
       const sessionId = run.ref.sessionId;
@@ -1389,9 +1444,45 @@ export function createCodexConversationAdapter({
         }, delay);
         live.pollTimer.unref?.();
       };
+      const settleItem = async (item: ConversationItem): Promise<void> => {
+        const provisionalId = item.id;
+        live.pendingDurableItems.set(provisionalId, {
+          item,
+          baselineMatches: durableMatchCount(item, live.durableItems),
+          settledAt: Date.now(),
+          baselineTurnIds: new Set([
+            ...live.observedTurnIds,
+            ...live.durableItems.flatMap((durable) => (
+              durable.groupingId ? [durable.groupingId] : []
+            )),
+          ]),
+        });
+        await emit({
+          type: 'item.settled', provisionalId, durableItemId: provisionalId,
+          item,
+        });
+      };
       const process = async (value: unknown, suppressMutation = false): Promise<void> => {
+        if (live.closed) return;
+        if (value && typeof value === 'object' && 'answeredNativeIds' in value && Array.isArray(value.answeredNativeIds)) {
+          const answers = value.answeredNativeIds.map(answeredQuestionIdentity);
+          const known = new Map(live.durableItems.map((item) => [item.id, item]));
+          for (const [id, pending] of live.pendingDurableItems) known.set(id, pending.item);
+          for (const item of known.values()) {
+            if (item.kind !== 'message' || !item.questions) continue;
+            const questions = item.questions.map((q) => !q.answered && answers.some((target) =>
+              'id' in target ? target.id === q.id : target.messageId === item.id) ? { ...q, answered: true as const } : q);
+            if (questions.every((q, index) => q === item.questions![index])) continue;
+            const draft: ConversationItemDraft = { kind: 'message', role: item.role, content: item.content, questions,
+              ...(item.groupingId ? { groupingId: item.groupingId } : {}) };
+            await emit({ type: 'item.opened', provisionalId: item.id, draft });
+            await settleItem({ ...item, questions });
+          }
+          armDurablePoll(DURABLE_QUIET_MS);
+          return;
+        }
         const event = parseCodexStreamEvent(value);
-        if (!event || live.closed) return;
+        if (!event) return;
         if ('turnId' in event && typeof event.turnId === 'string' && event.turnId) {
           live.observedTurnIds.add(event.turnId);
           const observedAt = Date.now();
@@ -1444,7 +1535,7 @@ export function createCodexConversationAdapter({
           return;
         }
         if (event.type === 'ready') return;
-        const mutation = projectCodexConversationMutation(event);
+        const mutation = conversationMutation(event);
         if (!mutation || mutation.operation !== 'upsert') return;
         const message = mutation.message;
         const draft = liveDraft(message);
@@ -1492,21 +1583,7 @@ export function createCodexConversationAdapter({
           const settled = live.provisional.get(provisionalId)?.draft ?? draft;
           live.provisional.delete(provisionalId);
           const item = finalItem(provisionalId, sessionId, settled);
-          live.pendingDurableItems.set(provisionalId, {
-            item,
-            baselineMatches: durableMatchCount(item, live.durableItems),
-            settledAt: Date.now(),
-            baselineTurnIds: new Set([
-              ...live.observedTurnIds,
-              ...live.durableItems.flatMap((durable) => (
-                durable.groupingId ? [durable.groupingId] : []
-              )),
-            ]),
-          });
-          await emit({
-            type: 'item.settled', provisionalId, durableItemId: provisionalId,
-            item,
-          });
+          await settleItem(item);
           await reconcileDurable(true);
           armDurablePoll(DURABLE_QUIET_MS);
         }
@@ -1520,7 +1597,7 @@ export function createCodexConversationAdapter({
       let openingOverflow = false;
       const openingEvents: unknown[] = [];
       try {
-        const native = await app.observeConversation(run.ref.paneId, sessionId, (event) => {
+        const receive = (event: unknown): void => {
           if (live.closed) return;
           if (opening) {
             if (openingEvents.length >= MAX_OPENING_NATIVE_EVENTS) openingOverflow = true;
@@ -1528,7 +1605,9 @@ export function createCodexConversationAdapter({
             return;
           }
           enqueueNative(event);
-        });
+        };
+        const native = await app.observeConversation(run.ref.paneId, sessionId, receive,
+          (answeredNativeIds) => receive({ answeredNativeIds }));
         live.closeNative = native.close;
         if (live.closed) {
           await native.close();
@@ -1593,10 +1672,29 @@ export function createCodexConversationAdapter({
       if (!run.ref.sessionId) {
         return { outcome: 'rejected', nativeMutation: false, reason: 'invalid_request' };
       }
-      const args = [run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId] as const;
-      const result = guard?.sourceBound
-        ? await app.dispatchPrompt(...args, () => guard.validate())
-        : await app.dispatchPrompt(...args);
+      let text = request.text;
+      let validate = guard?.sourceBound ? () => guard.validate() : undefined;
+      let questionRefusal: 'conflict' | 'temporarily_unavailable' | undefined;
+      if (request.questionId) {
+        const id = request.questionId;
+        let question: CodexQuestion | undefined;
+        try { question = await findQuestion(run, id); } catch {
+          return { outcome: 'rejected', nativeMutation: false, reason: 'temporarily_unavailable' };
+        }
+        if (!question) return { outcome: 'rejected', nativeMutation: false, reason: 'conflict' };
+        text = encodeCodexAnswer(question, text);
+        validate = async () => {
+          if (guard && !await guard.validate()) return false;
+          try {
+            if (await findQuestion(run, id)) return !run.signal.aborted;
+            questionRefusal = 'conflict';
+          } catch { questionRefusal = 'temporarily_unavailable'; }
+          return false;
+        };
+      }
+      const args = [run.ref.paneId, run.ref.sessionId, text, request.clientRequestId] as const;
+      const result = validate ? await app.dispatchPrompt(...args, validate) : await app.dispatchPrompt(...args);
+      if (questionRefusal) return { outcome: 'rejected', nativeMutation: false, reason: questionRefusal };
       const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
       if (record.busy === true) return { outcome: 'busy', nativeMutation: false };
       const body = record.result && typeof record.result === 'object'

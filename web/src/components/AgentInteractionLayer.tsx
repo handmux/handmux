@@ -3,14 +3,16 @@ import { t } from '../i18n';
 import type { AgentInteractionController } from '../hooks/useAgentInteraction.js';
 import type { AgentInteractionValue, PendingAgentInteraction } from '../agentInteractionTypes.js';
 
+type InteractionFormData = Omit<PendingAgentInteraction, 'runId' | 'resolutionToken'>;
+
 const MAX_OTHER_LENGTH = 4096;
 
-function isClarification(interaction: PendingAgentInteraction): boolean {
+function isClarification(interaction: InteractionFormData): boolean {
   return interaction.type === 'select' && interaction.intent === 'input_request';
 }
 
 function responseValue(
-  interaction: PendingAgentInteraction,
+  interaction: InteractionFormData,
   selected: string[],
   text: string,
   answers: Record<string, string>,
@@ -45,7 +47,7 @@ function responseValue(
   return null;
 }
 
-function interactionPrompt(interaction: PendingAgentInteraction): string {
+function interactionPrompt(interaction: InteractionFormData): string {
   if (interaction.intent === 'command_approval') {
     return t('agentConversation.interactionCommandApproval');
   }
@@ -69,7 +71,7 @@ function detailLabel(detail: NonNullable<PendingAgentInteraction['details']>[num
   return null;
 }
 
-function InteractionDetails({ interaction }: { interaction: PendingAgentInteraction }) {
+function InteractionDetails({ interaction }: { interaction: InteractionFormData }) {
   if (!interaction.details?.length) return null;
   return <div className="agent-interaction-details">{interaction.details.map((detail, index) => {
     const label = detailLabel(detail);
@@ -92,15 +94,25 @@ interface AgentInteractionLayerProps {
 
 export default function AgentInteractionLayer(props: AgentInteractionLayerProps) {
   const interaction = props.controller.pending[0] ?? null;
-  const key = interaction && isClarification(interaction) ? interaction.id : undefined;
-  return <InteractionCard key={key} {...props} interaction={interaction} />;
+  return <InteractionForm key={interaction && isClarification(interaction) ? interaction.id : undefined}
+    interaction={interaction} busy={props.controller.respondingId === interaction?.id}
+    errorCode={props.controller.error}
+    onRespond={(value) => props.controller.respond(interaction!, value)}
+    {...(props.onOpenTerminal ? { onOpenTerminal: props.onOpenTerminal } : {})} />;
 }
 
-function InteractionCard({
-  controller,
+export function InteractionForm({
+  busy, errorCode, onRespond, textQuestion = false,
   onOpenTerminal,
   interaction,
-}: AgentInteractionLayerProps & { interaction: PendingAgentInteraction | null }) {
+}: {
+  interaction: InteractionFormData | null;
+  busy: boolean;
+  errorCode?: AgentInteractionController['error'];
+  onRespond(value: AgentInteractionValue): Promise<void>;
+  onOpenTerminal?: () => void;
+  textQuestion?: boolean;
+}) {
   const dialogTitleId = useId();
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState('');
@@ -124,10 +136,9 @@ function InteractionCard({
     textInputRef.current?.focus({ preventScroll: true });
   }, [interaction?.id, interaction?.type]);
   if (!interaction) return null;
-  const clarification = isClarification(interaction);
+  const clarification = textQuestion || isClarification(interaction);
   const promptId = clarification ? dialogTitleId : undefined;
   const value = responseValue(interaction, selected, text, answers);
-  const busy = controller.respondingId === interaction.id;
   const standaloneSelectField = interaction.type === 'form'
     && interaction.fields?.length === 1
     && interaction.fields[0]?.type === 'select'
@@ -137,13 +148,13 @@ function InteractionCard({
   const autoSubmitSelection = (interaction.type === 'select' && !clarification)
     || interaction.type === 'approval'
     || standaloneSelectField !== null;
-  const controllerError = controller.error === 'response_failed'
+  const controllerError = errorCode === 'response_failed'
     ? t('agentConversation.interactionResponseFailed')
-    : controller.error ? t('agentConversation.interactionUnavailable') : '';
+    : errorCode ? t('agentConversation.interactionUnavailable') : '';
   const respond = (nextValue: AgentInteractionValue | null): void => {
     if (!nextValue || busy) return;
     setError('');
-    void controller.respond(interaction, nextValue).catch(() => {
+    void onRespond(nextValue).catch(() => {
       setError(t('agentConversation.interactionResponseFailed'));
     });
   };
@@ -175,7 +186,7 @@ function InteractionCard({
   const otherLabel = t('agentConversation.interactionOther');
   const content = (
     <>
-      <div className="chat-gate-prompt" id={promptId}>{interactionPrompt(interaction)}</div>
+      <div className="chat-gate-prompt" id={promptId}>{textQuestion ? interaction.prompt : interactionPrompt(interaction)}</div>
       <InteractionDetails interaction={interaction} />
       {interaction.options && (
         <div className="chat-gate-options" role={interaction.type === 'multi_select'
@@ -210,7 +221,7 @@ function InteractionCard({
       aria-labelledby={promptId}>
       {clarification ? <div className="agent-interaction-form">{content}</div> : content}
       {(interaction.type === 'text' || interaction.type === 'editor') && (
-        <textarea ref={textInputRef} className="chat-gate-input" value={text} disabled={busy}
+        <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={text} disabled={busy}
           rows={interaction.type === 'editor' ? 4 : 2}
           onChange={(event) => setText(event.target.value)} />
       )}
@@ -259,7 +270,7 @@ function InteractionCard({
       {interaction.type === 'local_only' && (
         <div className="chat-gate-hint">{t('agentConversation.interactionTerminal')}</div>
       )}
-      {(error || controller.error) && (
+      {(error || errorCode) && (
         <div className="chat-turn-notice is-warning" role="status">
           {error || controllerError}
         </div>

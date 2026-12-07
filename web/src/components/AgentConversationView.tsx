@@ -1,3 +1,8 @@
+import { questionSubmissionId } from '../agentConversationTypes.js';
+import type { ConversationQuestion } from '../agentConversationTypes.js';
+import type { ConversationQueueItem } from '../agentConversationControlsApi.js';
+import { canSendConversation } from '../hooks/useAgentConversation.js';
+import { InteractionForm } from './AgentInteractionLayer.js';
 import type { ConversationRecovery } from '../agentConversationTypes.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import LensBoot from './LensBoot.jsx';
@@ -114,6 +119,7 @@ export function AgentConversationErrorView({
 
 export default function AgentConversationView({
   conversation,
+  queueItems = [],
   working = false,
   activity,
   followLatestRequest = 0,
@@ -129,6 +135,7 @@ export default function AgentConversationView({
   displayOnly = false,
 }: {
   conversation: AgentConversationController;
+  queueItems?: readonly ConversationQueueItem[];
   working?: boolean;
   activity?: ConversationActivity;
   followLatestRequest?: number;
@@ -165,6 +172,7 @@ export default function AgentConversationView({
   const [sheetKey, setSheetKey] = useState<string | null>(null);
   const [planSheet, setPlanSheet] = useState<ConversationPlan | null>(null);
   const [goalSheet, setGoalSheet] = useState<ConversationGoal | null>(null);
+  const [questionTarget, setQuestionTarget] = useState<{ session: string; id: string } | null>(null);
   const [resendCandidate, setResendCandidate] = useState<{
     clientRequestId: string;
   } | null>(null);
@@ -183,6 +191,7 @@ export default function AgentConversationView({
     setPlanSheet(null);
     setGoalSheet(null);
     setResendCandidate(null);
+    setQuestionTarget(null);
   }, [sessionId]);
 
   const enterReadingMode = (): void => {
@@ -214,6 +223,27 @@ export default function AgentConversationView({
     () => projectConversationMessages(conversation.items),
     [conversation.items],
   );
+  const canAnswer = !displayOnly && !!sessionId && canSendConversation(conversation.descriptor?.capabilities);
+  const questionStatus = (question: ConversationQuestion) => {
+    if (question.answered) return 'agentConversation.answered' as const;
+    const id = questionSubmissionId(question.id);
+    const attempt = conversation.localSubmissions?.find((entry) => entry.clientRequestId === id);
+    if (attempt?.status === 'unknown') return 'chat.outgoing.unknown' as const;
+    if (queueItems.some((entry) => entry.id === id || entry.requestId === id)
+      || (attempt?.owner === 'queue' && attempt.status === 'accepted')) return 'agentConversation.answerQueued' as const;
+    if (attempt?.status === 'sending') return 'chat.outgoing.sending' as const;
+    if (attempt?.status === 'accepted' || conversation.submissionReceipts?.some((entry) => entry.id === id)) {
+      return 'chat.outgoing.sent' as const;
+    }
+    return null;
+  };
+  const openQuestion = canAnswer && questionTarget?.session === sessionId
+    ? messages.flatMap((message) => message.questions ?? []).find((q) =>
+      q.id === questionTarget?.id && (!questionStatus(q) || questionStatus(q) === 'chat.outgoing.sending')) : undefined;
+  useEffect(() => {
+    if (questionTarget && !openQuestion) setQuestionTarget(null);
+  }, [questionTarget, openQuestion]);
+  useBackButton(!!openQuestion, () => setQuestionTarget(null));
   const visibleMessageCount = messages.filter((message) => (
     message.type !== 'thinking' && message.type !== 'plan'
   )).length;
@@ -598,7 +628,26 @@ export default function AgentConversationView({
           );
           return (
             <div key={key} className="chat-entry-row" data-completed-entry-key={key}>
-              <ConversationEntry message={message} running={running} copyId={key}
+              {message.questions ? message.questions.map((question) => {
+                const status = questionStatus(question);
+                return <div key={question.id}>
+                  <div className="chat-bubble chat-them" data-conversation-copy-root
+                    data-conversation-copy-id={question.id}>{question.prompt}</div>
+                  {status ? <div className="chat-optimistic-state">
+                    <span role="status">{t(status)}</span>
+                    {status === 'chat.outgoing.unknown' && canAnswer && conversation.retryOutgoing && (
+                      <button type="button" onClick={() => {
+                        void conversation.retryOutgoing?.(questionSubmissionId(question.id)).catch(() => {});
+                      }}>{t('chat.outgoing.retry')}</button>
+                    )}
+                  </div>
+                    : canAnswer && <button type="button" className="chat-gate-btn"
+                      aria-label={t('agentConversation.answer') + ' ' + question.prompt}
+                      onClick={() => { onOpenTool?.(); setQuestionTarget({ session: sessionId!, id: question.id }); }}>
+                      {t('agentConversation.answer')}
+                    </button>}
+                </div>;
+              }) : <ConversationEntry message={message} running={running} copyId={key}
                 fontSize={conversationFontSize}
                 {...(scheduledServerNow === undefined ? {} : { scheduledServerNow })}
                 {...(onScheduleRecovery && conversation.descriptor?.capabilities.sendable ? { onScheduleRecovery } : {})}
@@ -612,7 +661,7 @@ export default function AgentConversationView({
                     onOpen={(goal) => { onOpenTool?.(); setGoalSheet(goal); }} />
                 )}
                 {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
-                onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />
+                onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />}
               {timestamped.has(index) && <MessageTime message={message} />}
               {outgoing && (
                 <div className={`chat-optimistic-state is-${outgoing.status}`}>
@@ -706,6 +755,22 @@ export default function AgentConversationView({
       )}
       <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
       <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
+      {openQuestion && <InteractionForm key={openQuestion.id} busy={conversation.sending}
+        textQuestion={!openQuestion.options?.length} interaction={{
+          id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
+          intent: 'input_request', prompt: openQuestion.prompt, canCancel: true,
+          ...(openQuestion.options?.length ? { allowOther: true,
+            options: openQuestion.options.map((label, index) => ({ id: String(index), label })) } : {}),
+        }}
+        onRespond={async (value) => {
+          if (value.type !== 'cancel') {
+            const answer = value.type === 'text' ? value.text : value.type === 'selection'
+              ? openQuestion.options?.[Number(value.optionIds[0])] : undefined;
+            if (!answer || questionStatus(openQuestion)) return;
+            await conversation.send(answer, { questionId: openQuestion.id, queueHint: working || (!!activity && activity !== 'idle') });
+          }
+          setQuestionTarget(null);
+        }} />}
       {resendCandidate && <OverlayPortal>
         <div className="settings-confirm-backdrop cc-queue-dialog-backdrop"
           onClick={() => setResendCandidate(null)}>

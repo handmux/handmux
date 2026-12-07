@@ -1,3 +1,5 @@
+import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, codexAnswerInput, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
+import type { CodexQuestion } from './agents/codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './agents/codexUsageLimitRecovery.js';
 import type { ConversationRecovery } from './agent-runtime/conversationTypes.js';
 import { codexPlanSnapshot } from './codexPlan.js';
@@ -28,6 +30,8 @@ export interface CodexTranscriptMessage extends SourceIdentity {
   role?: 'user' | 'assistant';
   text?: string;
   notificationText?: string;
+  answeredQuestionIds?: string[];
+  questions?: CodexQuestion[];
   recovery?: ConversationRecovery;
   noticeLevel?: 'info' | 'warning' | 'error';
   name?: string;
@@ -531,13 +535,16 @@ export function createCodexTranscriptParser({
   onUnseededGoalContext,
   onUnseededUserCorrelation,
   onUnresolvedToolOutput,
+  onUnresolvedAnswer,
 }: {
   onUnseededGoalContext?: (lineIndex: number) => void;
   onUnseededUserCorrelation?: (lineIndex: number) => void;
+  onUnresolvedAnswer?: (line: number) => void;
   onUnresolvedToolOutput?: (lineIndex: number) => void;
 } = {}): CodexTranscriptParser {
   const messages: CodexTranscriptMessage[] = [];
   const pending = new Map<string, CodexTranscriptMessage[]>();
+  const questionOwners = new Map<string, { message: CodexTranscriptMessage; questions: CodexQuestion[] }>();
   const messageIndexes = new Map<CodexTranscriptMessage, number>();
   let changedFrom: number | null = null;
   let lineIndex = 0;
@@ -710,6 +717,24 @@ export function createCodexTranscriptParser({
             if (tokensUsed !== null) activeGoalTokensUsed = tokensUsed;
             continue;
           }
+          const replies = codexAnswerInput(item.content, 'input_text');
+          if (replies) {
+            const answeredQuestionIds = replies.flatMap((reply) => {
+              const owner = questionOwners.get(reply.questionItemId);
+              if (!owner) {
+                onUnresolvedAnswer?.(i);
+                const target = answeredQuestionIdentity(reply.questionItemId);
+                return 'id' in target ? [target.id] : [];
+              }
+              for (const question of owner.questions) question.answered = true;
+              const index = messageIndexes.get(owner.message)!;
+              changedFrom = Math.min(changedFrom ?? index, index);
+              return owner.questions.map((q) => q.id);
+            });
+            messages.push({ answeredQuestionIds, i, role: 'user', type: 'text', ts, ...sourceIdentity(item, userClientId),
+              text: replies.map((reply) => reply.answer).join('\n\n') });
+            continue;
+          }
           if (isCodexSyntheticUserText(text)) continue;
           const slash = SLASH_CMD_RE.exec(text.trim());
           if (slash) {
@@ -763,6 +788,17 @@ export function createCodexTranscriptParser({
             continue;
           }
           if (!target.tool) { pending.delete(callId); continue; }
+          if (target.tool.name === ASYNC_QUESTION_TOOL && asRecord(parseInput(item.output)).accepted === true) {
+            const questions = codexQuestions(callId, asRecord(target.tool.input).questions);
+            if (questions) {
+              target.questions = questions;
+              target.id = questionMessageId(questions);
+              questionOwners.set(callId, { message: target, questions });
+              for (const question of questions) {
+                questionOwners.set(question.nativeId, { message: target, questions: [question] });
+              }
+            }
+          }
           if (target.tool.name === 'send_message_to_user_async') {
             const { message } = asRecord(target.tool.input);
             if (typeof message === 'string' && message.trim()

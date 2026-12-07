@@ -1,5 +1,6 @@
 import type {
   ConversationContentBlock,
+  ConversationQuestion,
   ConversationRecovery,
   ConversationTruncation,
 } from './agentConversationTypes.js';
@@ -57,6 +58,7 @@ export interface ConversationTimelineMessage extends ConversationPlan {
   i?: number | string;
   turnId?: string | null;
   itemId?: string | null;
+  questions?: ConversationQuestion[];
   role?: string;
   type: string;
   text?: string;

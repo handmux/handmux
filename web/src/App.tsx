@@ -5633,6 +5633,7 @@ export default function App() {
                 <AgentConversationView
                   key={`conversation-view\0${normalizedConversationIdentity.agentId}\0${normalizedConversationIdentity.sessionId}`}
                   conversation={projectedConversation}
+                  queueItems={agentConversationControls.snapshot?.queue?.items ?? []}
                   displayOnly={!conversationAccessReady}
                   onAuthFail={onAuthFail}
                   {...(projectLiveReady ? {onOpenTool: dismissChatKeyboard} : {})}

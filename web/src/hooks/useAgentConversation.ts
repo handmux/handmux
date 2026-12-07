@@ -1,3 +1,4 @@
+import { questionSubmissionId } from '../agentConversationTypes.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   discoverAgentConversation,
@@ -65,7 +66,7 @@ export interface AgentConversationController {
   sending: boolean;
   interrupting: boolean;
   downloadResource(resource: { resourceId: string; name?: string; mediaType?: string }): Promise<void>;
-  send(text: string, options?: { queueHint?: boolean; forceNewRequest?: boolean }): Promise<void>;
+  send(text: string, options?: { queueHint?: boolean; forceNewRequest?: boolean; questionId?: string }): Promise<void>;
   localSubmissions?: Array<{
     clientRequestId: string;
     text: string;
@@ -171,6 +172,7 @@ interface PageState {
 }
 
 interface SendAttempt {
+  questionId?: string;
   agentId: string;
   sessionId: string;
   text: string;
@@ -847,7 +849,7 @@ export function useAgentConversation(
 
   const send = useCallback(async (
     text: string,
-    options: { queueHint?: boolean; forceNewRequest?: boolean } = {},
+    options: { queueHint?: boolean; forceNewRequest?: boolean; questionId?: string } = {},
   ): Promise<void> => {
     assertAccess();
     const value = text.trim();
@@ -861,14 +863,15 @@ export function useAgentConversation(
     }
     const previous = options.forceNewRequest
       ? undefined : sendAttemptsRef.current.get(operationKey);
-    const attempt = previous?.text === value
+    const attempt = previous?.text === value && previous.questionId === options.questionId
       ? previous
       : {
         agentId: run.agentId,
         sessionId: run.sessionId,
         text: value,
         delivery: 'prompt' as const,
-        clientRequestId: requestId(),
+        clientRequestId: options.questionId ? questionSubmissionId(options.questionId) : requestId(),
+        ...(options.questionId ? { questionId: options.questionId } : {}),
     };
     rememberSendAttempt(sendAttemptsRef.current, operationKey, attempt);
     const baselineSlots = projectionRef.current.slots;
@@ -878,6 +881,7 @@ export function useAgentConversation(
         ...items.filter((item) => item.clientRequestId !== attempt.clientRequestId),
         {
           ...attempt, status: 'sending' as const, createdAt: Date.now(),
+          ...(attempt.questionId ? { sourceLocked: true as const } : {}),
           owner: options.queueHint ? 'queue' as const : 'timeline' as const,
           baselineKeys: baselineSlots.map((slot) => slot.key),
           ...(baselineTailKey ? { baselineTailKey } : {}),
@@ -895,6 +899,7 @@ export function useAgentConversation(
         clientRequestId: attempt.clientRequestId,
         text: attempt.text,
         delivery: attempt.delivery,
+        ...(attempt.questionId ? { questionId: attempt.questionId } : {}),
       };
       const receipt = await submitPrompt(run, request);
       if (!receipt || submissionPageRef.current !== submissionPage) return;
@@ -1144,7 +1149,9 @@ export function useAgentConversation(
           agentId: activeIdentity.agentId,
           sessionId: activeIdentity.sessionId,
           clientRequestId: submission.id,
-          ...(submission.sourceLocked?{sourceLocked:true as const}:{}),
+          ...(submission.sourceLocked ? { sourceLocked: true as const } : {}),
+          ...(submission.sourceLocked && submission.id.startsWith('question-answer:')
+            ? { questionId: submission.id.slice('question-answer:'.length) } : {}),
           text: submission.text,
           delivery: submission.dispatchOrigin === 'steer' ? 'steer' : 'prompt',
           owner,
@@ -1224,7 +1231,12 @@ export function useAgentConversation(
     assertAccess();
     if (submissionPageRef.current !== submissionPage || !pageActive) return false;
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
-    if (!attempt || attempt.sourceLocked || attempt.status !== 'unknown' || !run?.sessionId) return false;
+    if (!attempt || attempt.status !== 'unknown' || !run?.sessionId) return false;
+    if (attempt.questionId) {
+      await send(attempt.text, { questionId: attempt.questionId, queueHint: attempt.owner === 'queue' });
+      return false;
+    }
+    if (attempt.sourceLocked) return false;
     if (attempt.owner === 'queue' && !attempt.actionId) {
       const request = {
         clientRequestId: attempt.clientRequestId,
@@ -1297,7 +1309,7 @@ export function useAgentConversation(
     }
     return receipt.status === 'unknown' || receipt.status === 'rejected'
       || receipt.submission?.state === 'unknown';
-  }, [observeSubmissionSnapshot, outgoing, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess, submitPrompt]);
+  }, [observeSubmissionSnapshot, outgoing, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess, submitPrompt, send]);
 
   const resendOutgoing = useCallback(async (clientRequestId: string): Promise<void> => {
     assertAccess();

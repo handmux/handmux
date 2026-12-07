@@ -106,6 +106,10 @@ export function resolveConversationSubmissionClaims(
     const boundaryIndex = tailIndex >= 0
       ? tailIndex : survivingBaselineIndexes.length ? Math.max(...survivingBaselineIndexes) : -1;
     const candidate = canonical.find((entry, index) => {
+      const answerIds = entry.item.extensions?.['conversation.answeredQuestions'];
+      if (Array.isArray(answerIds)
+        ? !answerIds.some((id) => typeof id === 'string' && submission.clientRequestId === 'question-answer:' + id)
+        : submission.clientRequestId.startsWith('question-answer:')) return false;
       if (index <= boundaryIndex || claimedCanonicalKeys.has(entry.key)
         || baselineKeys.has(entry.key) || entry.item.correlationId
         || canonicalUserText(entry) !== submission.text.trim()) return false;
@@ -194,6 +198,7 @@ export function projectConversationSubmissions(
     if (entry.owner !== 'queue' || canonicalIds.has(entry.clientRequestId)
       || timelineIds.has(entry.clientRequestId) || durableQueueIds.has(entry.clientRequestId)) return [];
     return [{
+      ...(entry.sourceLocked ? { sourceLocked: true as const } : {}),
       id: entry.clientRequestId,
       requestId: entry.clientRequestId,
       text: entry.text,

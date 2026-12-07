@@ -24,6 +24,7 @@ export interface PersistedConversationState {
 }
 
 export interface PersistedConversationSubmission {
+  questionId?: string;
   agentId: string;
   sessionId: string;
   clientRequestId: string;
@@ -242,6 +243,10 @@ export function parseConversationState(value: unknown): PersistedConversationSta
     }
     if (row.autoDispatchBlockedReason !== undefined && state !== 'queued') {
       throw new Error('Conversation dispatch barrier has an invalid state');
+    }
+    if (row.questionId !== undefined && (!text(row.questionId, 128)
+      || row.clientRequestId !== 'question-answer:' + row.questionId)) {
+      throw new Error('Corrupt Conversation question identity');
     }
     if ((row.nativeId !== undefined && !text(row.nativeId, 1024))
       || (row.lastRunId !== undefined && !text(row.lastRunId, 256))

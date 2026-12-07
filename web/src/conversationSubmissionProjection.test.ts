@@ -33,6 +33,16 @@ const uncorrelated = (
 });
 
 describe('conversation submission projection', () => {
+  it('requires the native question association before matching an uncorrelated answer by text', () => {
+    const local = [{ clientRequestId: 'question-answer:id', text: 'same text', owner: 'timeline' as const,
+      status: 'unknown' as const, createdAt: 1, baselineKeys: [] }];
+    const ordinary = uncorrelated('ordinary');
+    expect(resolveConversationSubmissionClaims([ordinary], local).submissionIds.size).toBe(0);
+    const answer = uncorrelated('reply');
+    answer.item.extensions = { 'conversation.answeredQuestions': ['id'] };
+    expect(resolveConversationSubmissionClaims([answer], local).submissionIds.has(local[0]!.clientRequestId)).toBe(true);
+  });
+
   it('lets exact native item mappings preempt an old same-text occurrence claim in either order', () => {
     const row = uncorrelated('new-user');
     const old = {

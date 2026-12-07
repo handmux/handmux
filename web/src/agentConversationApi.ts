@@ -188,8 +188,16 @@ export function parseConversationDraft(value: unknown): ConversationItemDraft | 
   if (!base) return null;
   if (item.kind === 'message') {
     const blocks = content(item.content);
+    const questions = item.questions;
+    if (questions !== undefined && (item.role !== 'assistant' || !Array.isArray(questions) || !questions.length
+      || !questions.every((q) => record(q) && bounded(q.id, 128) && bounded(q.prompt, 262_144)
+        && (q.options === undefined || (Array.isArray(q.options) && q.options.every((o: unknown) => bounded(o, 4096))))
+        && (q.answered === undefined || q.answered === true)))) return null;
     return blocks && ['user', 'assistant', 'system'].includes(String(item.role))
-      ? { kind: item.kind, ...base, role: item.role as 'user' | 'assistant' | 'system', content: blocks }
+      ? { kind: item.kind, ...base, role: item.role as 'user' | 'assistant' | 'system', content: blocks,
+        ...(questions ? { questions: questions.map(({ id, prompt, options, answered }) => ({
+          id, prompt, ...(options ? { options: [...options] } : {}), ...(answered ? { answered } : {}),
+        })) } : {}) }
       : null;
   }
   if (item.kind === 'reasoning_summary') {
@@ -614,7 +622,7 @@ function sendReceipt(value: unknown): ConversationSendReceipt {
 
 export async function sendAgentConversationMessage(
   run: AgentRunRef,
-  request: { clientRequestId: string; text: string; delivery: 'prompt' | 'steer' | 'follow_up' },
+  request: { questionId?: string; clientRequestId: string; text: string; delivery: 'prompt' | 'steer' | 'follow_up' },
 ): Promise<ConversationSendReceipt> {
   return sendReceipt(await post('/api/agents/conversation/send', { run, request }));
 }

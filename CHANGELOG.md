@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- Codex 的异步提问可在对话里回答，并与终端同步同一道题的答复状态。
+
 ### Fixed
 
 - Codex 发给用户的异步消息会在对话中直接显示正文。

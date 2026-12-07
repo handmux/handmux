@@ -203,6 +203,7 @@ export function projectConversationMessages(
         ...base,
         type: 'text', role: item.role,
         text: conversationContentText(item.content),
+        ...(item.questions ? { questions: item.questions } : {}),
         conversationResources: resources(item.content),
         streaming: value.provisional && item.role === 'assistant',
         completed: !value.provisional,

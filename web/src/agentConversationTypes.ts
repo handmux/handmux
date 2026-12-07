@@ -3,6 +3,17 @@ import type { AgentRunRef } from './agentCatalog.js';
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
+export interface ConversationQuestion {
+  id: string;
+  prompt: string;
+  options?: string[];
+  answered?: true;
+}
+
+export function questionSubmissionId(questionId: string): string {
+  return 'question-answer:' + questionId;
+}
+
 export interface ConversationCapabilities {
   history: true;
   live: 'delta' | 'settled' | 'poll';
@@ -54,6 +65,7 @@ interface ConversationItemBase<K extends string> {
 
 export type ConversationItem =
   | (ConversationItemBase<'message'> & {
+    questions?: ConversationQuestion[];
     role: 'user' | 'assistant' | 'system'; content: ConversationContentBlock[];
   })
   | (ConversationItemBase<'reasoning_summary'> & { text: string })
@@ -81,6 +93,7 @@ interface ConversationItemDraftBase<K extends ConversationItem['kind']> {
 
 export type ConversationItemDraft =
   | (ConversationItemDraftBase<'message'> & {
+    questions?: ConversationQuestion[];
     role: 'user' | 'assistant' | 'system'; content: ConversationContentBlock[];
   })
   | (ConversationItemDraftBase<'reasoning_summary'> & { text: string })

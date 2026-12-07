@@ -820,6 +820,9 @@ export class ConversationService {
     }
     if (!isRecord(request) || !bounded(request.clientRequestId, 256)
       || !bounded(request.text, 256 * 1024) || request.delivery !== 'prompt'
+      || (request.questionId === undefined ? request.clientRequestId.startsWith('question-answer:')
+        : !bounded(request.questionId, 128) || !request.text.trim()
+          || request.clientRequestId !== 'question-answer:' + request.questionId)
       || !run.ref.sessionId) {
       return { status: 'rejected', reason: 'invalid_request', nativeMutation: false };
     }
@@ -859,12 +862,30 @@ export class ConversationService {
           : receipt.status === 'unknown' ? { nativeMutation: 'unknown' as const } : {}),
       };
     }
+    if (request.questionId && !this.#submission(session.agentId, session.sessionId, request.clientRequestId)) {
+      if (!adapter.canAnswerQuestion) return { status: 'rejected', reason: 'unsupported', nativeMutation: false };
+      try {
+        if (!await adapter.canAnswerQuestion(run, request.questionId)) {
+          return { status: 'rejected', reason: 'conflict', nativeMutation: false };
+        }
+      } catch { return { status: 'rejected', reason: 'temporarily_unavailable', nativeMutation: false }; }
+    }
     if (source && !this.#submission(session.agentId, session.sessionId, request.clientRequestId)) {
       const reason = await this.#checkSource(source, run, request.clientRequestId, request.text);
       if (reason) return { status: 'rejected', reason, nativeMutation: false };
     }
     const activity = await this.#activitySource.read(run);
     const begin = await this.#withWrite(() => {
+      if (request.questionId && (run.signal.aborted || this.#runs.resolve(run.ref) !== run)) {
+        return { kind: 'receipt' as const, value: { status: 'rejected', reason: 'stale_run', nativeMutation: false } as const };
+      }
+      const completed = this.#deliveryReceipt(session.agentId, session.sessionId, request.clientRequestId);
+      if (completed) {
+        const value = completed.payloadHash === payloadHash || completed.payloadHash === legacyPayloadHash
+          ? this.#deliveryReceiptView(completed)
+          : { status: 'rejected', reason: 'conflict', nativeMutation: false } as const;
+        return { kind: 'receipt' as const, value };
+      }
       const existing = this.#submission(session.agentId, session.sessionId, request.clientRequestId);
       if (existing) {
         if (existing.payloadHash !== payloadHash || existing.text !== request.text) {
@@ -906,6 +927,7 @@ export class ConversationService {
       const submission: PersistedConversationSubmission = {
         agentId: session.agentId, sessionId: session.sessionId,
         clientRequestId: request.clientRequestId, text: request.text, payloadHash,
+        ...(request.questionId ? { questionId: request.questionId } : {}),
         state: direct ? 'dispatching' : 'queued', revision,
         ...(direct ? { dispatchOrigin: 'direct' as const } : {
           queueOrderKey: this.#queueOrderKey(now, revision),
@@ -1020,7 +1042,8 @@ export class ConversationService {
       throw new ConversationContractError('Invalid queue action', 'invalid_request');
     }
     const itemId = request.itemId;
-    if(this.#source(itemId) && request.action!=='remove') throw new ConversationContractError('This message belongs to its source; change or restart it there', 'invalid_request');
+    if ((this.#source(itemId) || this.#submission(run.ref.agentId, run.ref.sessionId, itemId)?.questionId)
+      && request.action !== 'remove') throw new ConversationContractError('This message belongs to its source; change or restart it there', 'invalid_request');
     if (request.action === 'remove') {
       await this.#mutateQueued(run, itemId, (item) => {
         this.#source(itemId)?.cancel({agentId:run.ref.agentId,sessionId:run.ref.sessionId!},itemId);
@@ -1417,6 +1440,7 @@ export class ConversationService {
       if (item && event.durableItemId && item.id !== event.durableItemId) {
         throw new ConversationContractError('Conversation settlement ids disagree');
       }
+      if (item) await this.#retireAnsweredQuestions(state.session, [item]);
       state.provisional.delete(event.provisionalId);
       if (!item && !event.durableItemId) {
         await this.#emitGap(state);
@@ -1554,12 +1578,32 @@ export class ConversationService {
     this.#store.save(structuredClone(this.#state));
   }
 
+  async #retireAnsweredQuestions(session: AgentSessionRef, items: readonly ConversationItem[]): Promise<void> {
+    const answered = new Set(items.flatMap((item) => {
+      if (item.kind !== 'message') return [];
+      const ids = item.extensions?.['conversation.answeredQuestions'];
+      return item.role === 'user' && Array.isArray(ids) ? ids.filter((id) => typeof id === 'string')
+        : item.questions?.filter((q) => q.answered).map((q) => q.id) ?? [];
+    }));
+    if (answered.size) await this.#withWrite(() => {
+      const retained = this.#state.submissions.filter((entry) => !(entry.agentId === session.agentId
+        && entry.sessionId === session.sessionId && entry.state === 'queued'
+        && entry.questionId && answered.has(entry.questionId)));
+      if (retained.length === this.#state.submissions.length) return;
+      const before = this.#state.submissions;
+      this.#state.submissions = retained;
+      try { this.#save(); } catch (error) { this.#state.submissions = before; throw error; }
+      this.#wake(sessionKey(session.agentId, session.sessionId));
+    });
+  }
+
   async #observeCanonicalItems(
     session: AgentSessionRef,
     items: readonly ConversationItem[],
     projection?: Projection,
     previousFrontier?: Projection,
   ): Promise<void> {
+    await this.#retireAnsweredQuestions(session, items);
     for (let index = 0; index < items.length; index += 1) {
       const item = items[index]!;
       if (item.kind !== 'message' || item.role !== 'user') continue;
@@ -1591,8 +1635,12 @@ export class ConversationService {
       const text = item.content.filter((block) => block.type === 'text')
         .map((block) => block.text).join('');
       if (!text) continue;
+      const ids = item.extensions?.['conversation.answeredQuestions'];
+      const matchesAnswer = (requestId: string) => Array.isArray(ids)
+        ? ids.some((id) => typeof id === 'string' && requestId === 'question-answer:' + id)
+        : !requestId.startsWith('question-answer:');
       const candidates = this.#state.submissions.filter((submission) => {
-        if (submission.agentId !== session.agentId || submission.sessionId !== session.sessionId
+        if (!matchesAnswer(submission.clientRequestId) || submission.agentId !== session.agentId || submission.sessionId !== session.sessionId
           || submission.state === 'queued'
           || submission.text !== text || submission.baseline?.viewId !== projection.viewId) return false;
         const tail = submission.baseline.tailItemId;
@@ -1610,7 +1658,7 @@ export class ConversationService {
       }
       const payloadHash = createHash('sha256').update(text).digest('hex');
       const settledCandidates = (this.#state.deliveryReceipts ?? []).filter((receipt) => {
-        if (receipt.agentId !== session.agentId || receipt.sessionId !== session.sessionId
+        if (!matchesAnswer(receipt.clientRequestId) || receipt.agentId !== session.agentId || receipt.sessionId !== session.sessionId
           || receipt.canonicalObservedAt !== undefined
           || receipt.payloadHash !== payloadHash || receipt.baseline?.viewId !== projection.viewId) {
           return false;
@@ -1761,7 +1809,7 @@ export class ConversationService {
 
   #snapshot(item: PersistedConversationSubmission): ConversationSubmissionSnapshot {
     return {
-      ...(this.#source(item.clientRequestId)?{sourceLocked:true as const}:{}),
+      ...((item.questionId || this.#source(item.clientRequestId)) ? { sourceLocked: true as const } : {}),
       id: item.clientRequestId, text: item.text, state: item.state, revision: item.revision,
       ...(item.dispatchOrigin === undefined ? {} : { dispatchOrigin: item.dispatchOrigin }),
       ...(item.nativeId === undefined ? {} : { nativeId: item.nativeId }),
@@ -1927,7 +1975,8 @@ export class ConversationService {
         })
         : adapter.dispatchPrompt?.(
           run,
-          { clientRequestId: item.clientRequestId, text: item.text },
+          { clientRequestId: item.clientRequestId, text: item.text,
+            ...(item.questionId ? { questionId: item.questionId } : {}) },
           {
             ...(source ? { sourceBound: true as const } : {}),
             validate: async () => {
@@ -1982,7 +2031,8 @@ export class ConversationService {
       && (receipt.outcome === 'accepted' || retryableSourceRefusal)) {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'stale_run' };
     }
-    const deferSource = origin === 'queue' && retryableSourceRefusal && receipt.outcome === 'rejected';
+    const deferSource = origin === 'queue' && receipt.outcome === 'rejected' && (retryableSourceRefusal
+      || (!!item.questionId && receipt.reason === 'temporarily_unavailable'));
     const result = await this.#withWrite<ConversationSubmitReceipt>(() => {
       const current = this.#submission(runRef.agentId, runRef.sessionId!, submissionId);
       if (!current) {
@@ -2131,7 +2181,8 @@ export class ConversationService {
         if (cycle.ownerSubmissionId === current.clientRequestId) delete cycle.ownerSubmissionId;
         this.#settleAccepted(current, receipt.nativeId);
       } else if (receipt.outcome === 'busy' || receipt.outcome === 'rejected') {
-        if (origin === 'direct' && receipt.outcome === 'rejected') {
+        if (receipt.outcome === 'rejected' && (origin === 'direct'
+          || (current.questionId && receipt.reason === 'conflict'))) {
           this.#state.submissions = this.#state.submissions.filter((candidate) => candidate !== current);
           cycle.state = 'closed'; delete cycle.ownerSubmissionId; cycle.revision += 1;
           try { this.#save(); } catch { this.#state = before; }

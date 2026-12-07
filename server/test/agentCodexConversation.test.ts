@@ -1,3 +1,4 @@
+import { MemoryConversationStateStore } from '../src/agent-runtime/conversationStore.js';
 import { describe, expect, it, vi } from 'vitest';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -87,6 +88,147 @@ async function setup(
 }
 
 describe('Codex Conversation adapter', () => {
+  it('binds each async answer to the native call identity and replays terminal answers as readable history', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-question-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>) => JSON.stringify({ type: 'response_item', payload }) + '\n';
+    const nativeId = 'call_async_1';
+    const questions = [{ title: 'Which region?', options: ['North', 'South'] }, { title: 'Why?' }];
+    try {
+      await writeFile(file, row({ type: 'function_call', id: 'fc_123', call_id: nativeId,
+        name: 'request_user_input_async', arguments: JSON.stringify({ questions }) })
+        + row({ type: 'function_call_output', call_id: nativeId, output: '{"accepted":true}' }));
+      const { service, lease, harness } = await setup([], 25, createTranscriptReader(),
+        15_000, null, async () => file);
+      const read = async () => {
+        const result = await service.readPage(lease.ref, { limit: 20 });
+        if (result.status !== 'ok') throw new Error('no page');
+        return result.page.items;
+      };
+      const [question] = await read();
+      expect(question).toMatchObject({ kind: 'message', role: 'assistant', questions: [
+        { prompt: 'Which region?', options: ['North', 'South'] }, { prompt: 'Why?' },
+      ] });
+      if (question?.kind !== 'message' || !question.questions) throw new Error('no questions');
+      const [first, second] = question.questions;
+      expect(first!.id).not.toBe(second!.id);
+      const req = (id: string) => ({ delivery: 'prompt' as const, clientRequestId: 'question-answer:' + id,
+        questionId: id, text: 'Near family' });
+      expect(await service.send(lease, req('missing'))).toMatchObject({ status: 'rejected' });
+      expect(await service.send(lease, { ...req(second!.id), text: '   ' })).toMatchObject({ status: 'rejected' });
+      const envelope = '<send_user_message_question_reply>\n'
+        + JSON.stringify([{ answer: 'Near family', question: 'Why?',
+          questionItemId: '["request_user_input_async","call_async_1",1]' }])
+        + '\n</send_user_message_question_reply>';
+      expect(await service.send(lease, req(second!.id))).toMatchObject({ status: 'accepted' });
+      expect(harness.app.dispatchPrompt).toHaveBeenCalledWith('%1', 'thread-1', envelope,
+        req(second!.id).clientRequestId, expect.any(Function));
+      const user = (text: string) => row({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+      await appendFile(file, user('Example: ' + envelope) + row({ type: 'message', role: 'user',
+        content: [{ type: 'input_image', image_url: 'image' }, { type: 'input_text', text: envelope }] }));
+      expect((await read())[0]).not.toHaveProperty('questions.1.answered');
+      await appendFile(file, user(envelope));
+      const history = await read();
+      expect(history[0]).toMatchObject({ questions: [{ id: first!.id }, { id: second!.id, answered: true }] });
+      expect(history[0]).not.toHaveProperty('questions.0.answered');
+      expect(history.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: 'Near family' }] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('withdraws a queued answer when the terminal answers first, preserving ordinary queued text', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-queued-answer-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>) => JSON.stringify({ type: 'response_item', payload }) + '\n';
+    try {
+      await writeFile(file, row({ type: 'function_call', call_id: 'call_q', name: 'request_user_input_async',
+        arguments: '{"questions":[{"title":"Why?"}]}' })
+        + row({ type: 'function_call_output', call_id: 'call_q', output: '{"accepted":true}' }));
+      const { lease, runtime, adapter, harness } = await setup([], 25, createTranscriptReader(), 15_000, null, async () => file);
+      const service = new ConversationService({ runs: runtime, adapters: { codex: adapter },
+        activitySource: { read: async () => ({ activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn' },
+          revision: 1, epoch: 'epoch' }) } });
+      const history = await service.readPage(lease.ref, { limit: 10 });
+      const item = history.status === 'ok' && history.page.items[0];
+      if (!item || item.kind !== 'message' || !item.questions) throw new Error('no question');
+      const questionId = item.questions[0]!.id;
+      const request = { questionId, text: 'my answer', delivery: 'prompt' as const,
+        clientRequestId: 'question-answer:' + questionId };
+      expect(await service.send(lease, request)).toMatchObject({ status: 'queued' });
+      await service.queueAction(lease, { action: 'remove', itemId: request.clientRequestId });
+      expect(await service.send(lease, { ...request, text: 'updated answer' })).toMatchObject({ status: 'queued' });
+      expect(await service.send(lease, { delivery: 'prompt', text: 'my answer', clientRequestId: 'ordinary' }))
+        .toMatchObject({ status: 'queued' });
+      expect((await service.queueSnapshot(lease)).items.map((entry) => entry.id)).toEqual([request.clientRequestId, 'ordinary']);
+      const answer = { questionItemId: '["request_user_input_async","call_q",0]', question: 'Why?', answer: 'PC answer' };
+      await appendFile(file, row({ type: 'message', role: 'user', content: [{ type: 'input_text',
+        text: '# Context from my IDE setup:\nContext\n## My request for Codex:\n<send_user_message_question_reply>\n'
+          + JSON.stringify(answer) + '\n</send_user_message_question_reply>' }] }));
+      const updated = await service.readPage(lease.ref, { limit: 10 });
+      expect(updated.status === 'ok' && updated.page.items[0]).toMatchObject({ questions: [{ answered: true }] });
+      expect((await service.queueSnapshot(lease)).items.map((entry) => entry.id)).toEqual(['ordinary']);
+      expect(harness.app.dispatchPrompt).not.toHaveBeenCalled();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('drains a restored question submission with the original native ID and answer text', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-restore-answer-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>) => JSON.stringify({ type: 'response_item', payload }) + '\n';
+    try {
+      await writeFile(file, row({ type: 'function_call', call_id: 'call_restore', name: 'request_user_input_async',
+        arguments: '{"questions":[{"title":"Proceed?"}]}' })
+        + row({ type: 'function_call_output', call_id: 'call_restore', output: '{"accepted":true}' }));
+      const { lease, runtime, adapter, harness } = await setup([], 25, createTranscriptReader(), 15_000, null, async () => file);
+      const store = new MemoryConversationStateStore();
+      const options = { runs: runtime, store, adapters: { codex: adapter },
+        activitySource: { read: async () => ({ activity: 'idle' as const, activeTurn: { state: 'none' as const },
+          revision: 1, epoch: 'epoch' }) } };
+      const first = new ConversationService(options);
+      await first.pauseSessionDelivery({ agentId: 'codex', sessionId: 'thread-1' });
+      const page = await first.readPage(lease.ref, { limit: 5 });
+      const item = page.status === 'ok' && page.page.items[0];
+      if (!item || item.kind !== 'message' || !item.questions) throw new Error('no question');
+      const questionId = item.questions[0]!.id;
+      const request = { questionId, clientRequestId: 'question-answer:' + questionId, text: 'Yes', delivery: 'prompt' as const };
+      expect(await first.send(lease, request)).toMatchObject({ status: 'queued' });
+      expect(harness.app.dispatchPrompt).not.toHaveBeenCalled();
+      const restored = new ConversationService(options);
+      await restored.queueSnapshot(lease);
+      await vi.waitFor(() => expect(harness.app.dispatchPrompt).toHaveBeenCalledWith('%1', 'thread-1',
+        '<send_user_message_question_reply>\n' + JSON.stringify([{ answer: 'Yes', question: 'Proceed?',
+          questionItemId: '["request_user_input_async","call_restore",0]' }]) + '\n</send_user_message_question_reply>',
+        request.clientRequestId, expect.any(Function)));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('reconciles one accepted question across a live item and a rollout without matching turn metadata', async () => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-question-overlay-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>) => JSON.stringify({ type: 'response_item', payload }) + '\n';
+    const questions = [{ title: 'Continue?' }];
+    let stream: Awaited<ReturnType<ConversationService['open']>> | undefined;
+    try {
+      await writeFile(file, row({ type: 'function_call', id: 'fc', call_id: 'native', name: 'request_user_input_async',
+        arguments: JSON.stringify({ questions }) }));
+      const { service, lease, harness } = await setup([], 25, createTranscriptReader(), 15_000, null, async () => file);
+      const events: ConversationEvent[] = [];
+      stream = await service.open(lease, {}, (event) => { events.push(event); });
+      const before = await service.readPage(lease.ref, { limit: 10 });
+      expect(before.status === 'ok' && before.page.items).toEqual([]);
+      harness.emit({ type: 'completed', threadId: 'thread-1', turnId: 'turn', itemId: 'native',
+        text: 'Continue?', delivery: 'async', questions });
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'item.settled')).toBe(true));
+      const settled = events.find((e) => e.type === 'item.settled');
+      await appendFile(file, row({ type: 'function_call_output', call_id: 'native', output: '{"accepted":true}' }));
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'history.changed')).toBe(true));
+      const page = await service.readPage(lease.ref, { limit: 10 });
+      expect(page.status === 'ok' && page.page.items).toMatchObject([{ id: settled?.durableItemId,
+        kind: 'message', questions: [{ prompt: 'Continue?' }] }]);
+    } finally { await stream?.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('shows accepted async messages in the conversation when the receipt arrives', async () => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-async-message-'));
     const file = resolve(dir, 'rollout.jsonl');

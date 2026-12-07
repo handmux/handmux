@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentConversationView from '../src/components/AgentConversationView.js';
 import { formatMessageTime } from '../src/components/ConversationEntry.js';
@@ -88,6 +88,41 @@ function timelineSignature(agentId: string): string {
 }
 
 describe('shared Conversation Timeline contract', () => {
+  it('opens async questions only on request, preserves cancellation, and tracks the same queued answer', async () => {
+    const conversation = controller('other-agent');
+    conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant',
+      content: [{ type: 'text', text: 'Choose' }], questions: [
+        { id: 'region', prompt: 'Choose', options: ['South', 'North'] }, { id: 'reason', prompt: 'Why?' },
+      ] } }];
+    const view = render(<AgentConversationView conversation={conversation} working />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const open = (index: number) => fireEvent.click(screen.getAllByRole('button', { name: /回答/ })[index]!);
+    open(0);
+    fireEvent.click(screen.getByRole('radio', { name: 'South' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(conversation.send).not.toHaveBeenCalled();
+    open(0);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'West' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(conversation.send).toHaveBeenCalledWith('West', { questionId: 'region', queueHint: true });
+    open(0);
+    view.rerender(<AgentConversationView conversation={conversation}
+      queueItems={[{ id: 'question-answer:region', text: 'West', createdAt: 10, state: 'queued' }]} />);
+    expect(screen.getByText('已排队')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    open(0);
+    expect(screen.getByRole('textbox').tagName).toBe('TEXTAREA');
+    const msg = conversation.items[0]!.item;
+    if (msg.kind !== 'message') throw new Error('expected message');
+    msg.questions![1]!.answered = true;
+    view.rerender(<AgentConversationView conversation={{ ...conversation, items: [...conversation.items] }} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('已回答')).toBeTruthy();
+    view.rerender(<AgentConversationView conversation={conversation} displayOnly />);
+    expect(screen.queryByRole('button', { name: /回答/ })).toBeNull();
+  });
+
   it('keeps provider turn grouping separate from submission correlation', () => {
     const items: AgentConversationController['items'] = [
       {

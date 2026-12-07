@@ -1,3 +1,5 @@
+import { codexAnswerInput, codexAnswerEntries, currentCodexQuestion } from './agents/codexAsyncQuestions.js';
+import type { CodexQuestion } from './agents/codexAsyncQuestions.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
@@ -308,6 +310,7 @@ interface PendingRpc {
 }
 
 interface StreamSubscription {
+  onQuestionAnswers?: (ids: string[]) => void;
   threadId: string;
   listener: StreamListener;
 }
@@ -553,10 +556,14 @@ function inputText(content: unknown): string {
   }).filter(Boolean).join('\n');
 }
 
+function displayUserPrompt(text: string): string {
+  return codexAnswerEntries(text)?.map((reply) => reply.answer).join('\n\n') ?? text;
+}
+
 function userPromptFromItem(item: AppItem | null | undefined): string {
   if (item?.type !== 'userMessage') return '';
   const text = inputText(item.content).trim();
-  return text && !isCodexSyntheticUserText(text) ? text : '';
+  return text && !isCodexSyntheticUserText(text) ? displayUserPrompt(text) : '';
 }
 
 function deliveredClientMessages(source: AppThread | AppTurn | AppItem | null | undefined): Map<string, string | null> {
@@ -707,7 +714,7 @@ export function projectCodexThread(value: unknown): CodexDebugMessage[] {
     for (const [itemIndex, item] of (turn.items || []).entries()) {
       const id = projectedMessageId(turn, turnIndex, item, itemIndex);
       if (item.type === 'userMessage') {
-        const text = inputText(item.content);
+        const text = displayUserPrompt(inputText(item.content));
         if (text.trim()) messages.push({ id, type: 'text', role: 'user', text, ts });
       } else if (item.type === 'agentMessage') {
         if (item.text?.trim()) messages.push({ id, type: 'text', role: 'assistant', text: item.text, ts });
@@ -1210,7 +1217,16 @@ class CodexAppConnection {
           turnId: params.turnId,
           itemId: params.item.id,
           text: params.item.text || '',
+          ...(params.item.delivery === 'async' && Array.isArray(params.item.questions)
+            ? { delivery: 'async', questions: params.item.questions } : {}),
         });
+      }
+      if (params.item.type === 'userMessage' && message.method === 'item/completed') {
+        const answers = codexAnswerInput(params.item.content, 'text');
+        if (answers) for (const subscription of this.streamListeners) {
+          if (subscription.threadId !== params.threadId) continue;
+          subscription.onQuestionAnswers?.(answers.map((reply) => reply.questionItemId));
+        }
       }
       const prompt = userPromptFromItem(params.item);
       if (prompt && state.activeTurnId === params.turnId) {
@@ -1832,7 +1848,7 @@ class CodexAppConnection {
     queue.starting = true;
     const state = this.state(threadId);
     const previousPrompt = state.activePrompt;
-    state.activePrompt = text.trim();
+    state.activePrompt = displayUserPrompt(text.trim());
     try {
       const result = await this.rpc('turn/start', {
         threadId, input: [{ type: 'text', text }],
@@ -2481,9 +2497,9 @@ class CodexAppConnection {
     return () => this.streamListeners.delete(subscription);
   }
 
-  observeStream(threadId: string, listener: StreamListener): { cursor: number; close(): boolean } {
+  observeStream(threadId: string, listener: StreamListener, onQuestionAnswers?: (ids: string[]) => void): { cursor: number; close(): boolean } {
     const journal = this.streamJournal(threadId);
-    const subscription = { threadId, listener };
+    const subscription = { threadId, listener, ...(onQuestionAnswers ? { onQuestionAnswers } : {}) };
     this.streamListeners.add(subscription);
     return {
       cursor: journal.sequence,
@@ -2507,6 +2523,8 @@ class CodexAppConnection {
         this.emitStream({
           type: 'snapshot', threadId, turnId: turn.id, itemId: item.id,
           text: item.text, completed: false,
+          ...(item.delivery === 'async' && Array.isArray(item.questions)
+            ? { delivery: 'async', questions: item.questions } : {}),
         });
       }
     }
@@ -3501,6 +3519,11 @@ export function createCodexAppServer({
         revision: state.revision,
       };
     },
+    currentQuestion(pane: string, threadId: string, questionId: string, durable?: CodexQuestion) {
+      const client = connections.get(pane);
+      const turns = client?.isCurrentThread(threadId) ? client.threadState.get(threadId)?.thread?.turns : undefined;
+      return currentCodexQuestion(turns ?? [], questionId, durable);
+    },
     async compactorItemKeys(pane: string, threadId: string): Promise<string[]> {
       const client = await connection(pane);
       if (!client) throw new Error('Codex session is not managed by Handmux');
@@ -3520,13 +3543,14 @@ export function createCodexAppServer({
       await client.ensureThread(threadId);
       return client.subscribeStream(threadId, listener, afterSequence);
     },
-    async observeConversation(pane: string, threadId: string, listener: StreamListener) {
+    async observeConversation(pane: string, threadId: string, listener: StreamListener, onQuestionAnswers?: (ids: string[]) => void) {
       // Reserve the journal suffix synchronously, before opening/resuming the native thread. Goal and
       // message notifications can arrive during any of those awaits and must not fall between the
       // returned baseline cursor and the installed listener.
       const client = connectionCandidate(pane);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       const setupEvents: CodexStreamEvent[] = [];
+      const setupAnswers = new Set<string>();
       let setup = true;
       let closed = false;
       let overflowed = false;
@@ -3538,6 +3562,12 @@ export function createCodexAppServer({
           return;
         }
         try { listener(event); } catch { /* isolate the Conversation adapter */ }
+      }, (ids) => {
+        if (!setup) { onQuestionAnswers?.(ids); return; }
+        for (const id of ids) {
+          if (setupAnswers.size >= MAX_OBSERVATION_SETUP_EVENTS) { overflowed = true; return; }
+          setupAnswers.add(id);
+        }
       });
       const close = () => {
         if (closed) return false;
@@ -3564,6 +3594,26 @@ export function createCodexAppServer({
             });
           } catch { /* Goal state is optional on older App Server versions */ }
         }
+        if (onQuestionAnswers) {
+          // Only repair the native frontier. Older turns already belong to paged durable history.
+          const turns = client.state(threadId).thread?.turns ?? [];
+          const latest = turns.at(-1);
+          const hasReply = latest?.items?.some((item) => item.type === 'userMessage' && codexAnswerInput(item.content, 'text'));
+          const recent = hasReply ? turns.slice(-2) : turns.slice(-1);
+          const buffered = new Set(setupEvents.flatMap((e) =>
+            (e.type === 'started' || e.type === 'completed') && e.delivery === 'async' ? [e.itemId] : []));
+          for (const turn of recent) {
+            for (const item of (turn.items ?? []).slice(-MAX_OBSERVATION_SETUP_EVENTS)) {
+              if (item.type === 'userMessage') {
+                for (const answer of codexAnswerInput(item.content, 'text') ?? []) setupAnswers.add(answer.questionItemId);
+              } else if (item.type === 'agentMessage' && item.delivery === 'async' && Array.isArray(item.questions)
+                && item.id && turn.id && !buffered.has(item.id)) {
+                listener({ type: 'completed', threadId, turnId: turn.id, itemId: item.id, text: item.text ?? '',
+                  delivery: 'async', questions: item.questions, observationSnapshot: true });
+              }
+            }
+          }
+        }
         client.emitLiveStreamOverlays(threadId);
         if (overflowed) throw new Error('Codex Conversation observation setup buffer overflowed');
 
@@ -3586,6 +3636,7 @@ export function createCodexAppServer({
           if (closed) throw new Error('Codex Conversation observation closed while opening');
           try { listener(event); } catch { /* adapter isolation */ }
         }
+        if (setupAnswers.size) onQuestionAnswers?.([...setupAnswers]);
         setup = false;
         return { cursor: observation.cursor, close };
       } catch (error) {

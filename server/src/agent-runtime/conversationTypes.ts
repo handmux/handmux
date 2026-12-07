@@ -55,6 +55,7 @@ export interface AgentConversationAdapterV1 {
     Promise<ConversationAdapterPage>;
   observeNative?(run: AgentRunLease, sink: ConversationAdapterEventSink):
     Promise<ConversationAdapterLiveHandle>;
+  canAnswerQuestion?(run: AgentRunLease, questionId: string): Promise<boolean>;
   dispatchPrompt?(
     run: AgentRunLease,
     request: ConversationPromptRequest,
@@ -157,7 +158,15 @@ export type ConversationContentBlock =
   | { type: 'resource'; resourceId: string; name?: string; mediaType?: string }
   | { type: 'external_link'; url: string; name?: string };
 
+export interface ConversationQuestion {
+  id: string;
+  prompt: string;
+  options?: string[];
+  answered?: true;
+}
+
 export interface ConversationMessageItem extends ConversationItemBase<'message'> {
+  questions?: ConversationQuestion[];
   role: 'user' | 'assistant' | 'system';
   content: ConversationContentBlock[];
 }
@@ -221,6 +230,7 @@ export interface ConversationItemDraftBase<K extends ConversationItem['kind']> {
 
 export type ConversationItemDraft =
   | (ConversationItemDraftBase<'message'> & {
+    questions?: ConversationQuestion[];
     role: 'user' | 'assistant' | 'system'; content: ConversationContentBlock[];
   })
   | (ConversationItemDraftBase<'reasoning_summary'> & { text: string })
@@ -285,12 +295,14 @@ export type ConversationEvent =
 export type ConversationEventSink = (event: ConversationEvent) => void | Promise<void>;
 
 export interface ConversationSendRequest {
+  questionId?: string;
   clientRequestId: string;
   text: string;
   delivery: 'prompt' | 'steer' | 'follow_up';
 }
 
 export interface ConversationPromptRequest {
+  questionId?: string;
   clientRequestId: string;
   text: string;
 }

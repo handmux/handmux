@@ -514,6 +514,37 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
+  it('uses the same question submission identity for a busy answer after removal and retry', async () => {
+    const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: { agentId: 'pi', sessionId: 'session-1' }, run,
+      viewId: 'view-1', historyVersion: 'history-1',
+      capabilities: { history: true, live: 'poll', send: ['prompt', 'steer', 'follow_up'] },
+    });
+    vi.mocked(readAgentConversationPage).mockResolvedValue({
+      status: 'ok', page: {
+        sessionId: 'session-1', viewId: 'view-1', historyVersion: 'history-1',
+        items: [], hasMore: false,
+      },
+    });
+    vi.mocked(sendAgentConversationMessage).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ status: 'queued' });
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    await act(async () => { await result.current.send('East', { questionId: 'q1', queueHint: true }).catch(() => {}); });
+    await act(async () => { await result.current.retryOutgoing!('question-answer:q1'); });
+    expect(vi.mocked(sendAgentConversationMessage).mock.calls.at(-1)?.[1]).toEqual({
+      questionId: 'q1', clientRequestId: 'question-answer:q1', delivery: 'prompt', text: 'East',
+    });
+    expect(result.current.localSubmissions).toMatchObject([{ status: 'accepted', owner: 'queue' }]);
+    expect(sendAgentConversationMessage).toHaveBeenCalledWith(run, {
+      questionId: 'q1', clientRequestId: 'question-answer:q1', delivery: 'prompt', text: 'East',
+    });
+    act(() => result.current.removeQueueSubmission!('question-answer:q1'));
+    await act(async () => { await result.current.send('West', { questionId: 'q1', queueHint: true }); });
+    expect(result.current.localSubmissions).toMatchObject([{ clientRequestId: 'question-answer:q1', text: 'West' }]);
+    unmount();
+  });
+
   it('puts a known-busy prompt in Queue ownership before the send request settles', async () => {
     const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({

@@ -166,9 +166,17 @@ function draft(
   };
   if (raw.kind === 'message') {
     const blocks = content(raw.content);
+    const questions = raw.questions;
+    if (questions !== undefined && (raw.role !== 'assistant' || !Array.isArray(questions) || !questions.length
+      || !questions.every((q) => isRecord(q) && text(q.id, 128) && text(q.prompt, MAX_BLOCK_BYTES)
+        && (q.options === undefined || (Array.isArray(q.options) && q.options.every((o) => text(o, 4096))))
+        && (q.answered === undefined || q.answered === true)))) return null;
     if (!blocks || !['user', 'assistant', 'system'].includes(String(raw.role))) return null;
     return {
       kind: 'message', ...base,
+      ...(questions ? { questions: questions.map(({ id, prompt, options, answered }) => ({
+        id, prompt, ...(options ? { options: [...options] } : {}), ...(answered ? { answered } : {}),
+      })) } : {}),
       role: raw.role as 'user' | 'assistant' | 'system', content: blocks,
     };
   }

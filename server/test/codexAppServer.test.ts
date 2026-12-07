@@ -1,3 +1,6 @@
+import { ConversationService } from '../src/agent-runtime/conversation.js';
+import { AgentRunRuntime } from '../src/agent-runtime/run.js';
+import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-runtime/conversationTypes.js';
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { createCodexAppServer, projectCodexThread } from '../src/codexAppServer.js';
@@ -4670,6 +4673,100 @@ describe('Codex App Server client', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await app.status('%1', 'thread-1')).toMatchObject({ activityKind: null });
     app.close();
+  });
+
+  it('retains native async question delivery and options for conversation observers', async () => {
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    const events: CodexStreamEvent[] = [];
+    const subscription = await app.observeConversation('%1', 'thread-1', (event) => events.push(event));
+    try {
+      const questions = [{ title: 'Region?', options: ['East', 'West'] }];
+      proxy.push({ jsonrpc: '2.0', method: 'item/completed', params: {
+        threadId: 'thread-1', turnId: 'turn-1',
+        item: { id: 'call_1', type: 'agentMessage', delivery: 'async', text: 'Region?\n- East\n- West', questions },
+      } });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        type: 'completed', itemId: 'call_1', delivery: 'async', questions,
+      })));
+    } finally { subscription.close(); app.close(); }
+  });
+
+  it('keeps the native answer envelope out of the normal working preview', async () => {
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    try {
+      const text = '<send_user_message_question_reply>' + JSON.stringify([{
+        questionItemId: '["request_user_input_async","call_a",0]', question: 'Why?', answer: 'For family',
+      }]) + '</send_user_message_question_reply>';
+      await app.dispatchPrompt('%1', 'thread-1', text, 'question-answer:a');
+      expect((await app.inboxStates([{ id: '%1' }]))['%1']).toMatchObject({ kind: 'working', msg: 'For family' });
+    } finally { app.close(); }
+  });
+
+  it('prevents an async answer dispatch after a terminal reply arrives before rollout flush', async () => {
+    const runtime = new AgentRunRuntime({ newRunId: () => 'async' });
+    const lease = await runtime.controller('codex', async () => true).attach({
+      paneId: '%1', attachmentId: 'async', sessionId: 'thread-1', process: { pid: 202 },
+    });
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    await app.discover('%1');
+    const adapter = createCodexConversationAdapter({ app, findRollout: async () => null });
+    const service = new ConversationService({ runs: runtime, adapters: { codex: adapter },
+      activitySource: { read: async () => ({ activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn-1' },
+        revision: 1, epoch: 'epoch' }) } });
+    const events: ConversationEvent[] = [];
+    const subscription = await service.open(lease, {}, (event) => { events.push(event); });
+    await service.readPage(lease.ref, { limit: 5 });
+    try {
+      const push = (item: Record<string, unknown>) => proxy.push({
+        jsonrpc: '2.0', method: 'item/completed', params: { threadId: 'thread-1', turnId: 'turn-1', item },
+      });
+      push({ type: 'agentMessage', id: 'call_a', text: 'Why?', delivery: 'async', questions: [{ title: 'Why?' }] });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'item.settled')).toBe(true));
+      const question = events.find((e) => e.type === 'item.settled');
+      if (question?.type !== 'item.settled' || question.item?.kind !== 'message') throw new Error('no question');
+      const id = question.item.questions![0]!.id;
+      expect(await service.send(lease, { questionId: id, clientRequestId: 'question-answer:' + id,
+        text: 'Phone', delivery: 'prompt' })).toMatchObject({ status: 'queued' });
+      push({ type: 'userMessage', id: 'answer_1', content: [{ type: 'text',
+        text: '<send_user_message_question_reply>' + JSON.stringify([{
+          answer: 'PC', question: 'Why?', questionItemId: '["request_user_input_async","call_a",0]',
+        }]) + '</send_user_message_question_reply>' }] });
+      await vi.waitFor(async () => expect(await adapter.canAnswerQuestion!(lease, id)).toBe(false));
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toMatchObject([
+        { item: { id: question.item!.id } },
+        { item: { id: question.item!.id, questions: [{ id, answered: true }] } },
+      ]));
+      expect((await service.queueSnapshot(lease)).items).toEqual([]);
+      expect(await adapter.dispatchPrompt!(lease, { questionId: id, text: 'Phone', clientRequestId: 'answer' }))
+        .toMatchObject({ outcome: 'rejected', nativeMutation: false });
+    } finally { await subscription.close(); app.close(); }
+  });
+
+  it('restores a cached async question and reply before the rollout has been flushed', async () => {
+    const runtime = new AgentRunRuntime();
+    const lease = await runtime.controller('codex', async () => true).attach({
+      paneId: '%1', attachmentId: 'async', sessionId: 'thread-1', process: { pid: 201 },
+    });
+    const thread = fixtureThread();
+    firstTurn(thread).items = [
+      { type: 'agentMessage', id: 'call_cached', delivery: 'async', text: 'Why?', questions: [{ title: 'Why?' }] },
+      { type: 'userMessage', id: 'user_cached', content: [{ type: 'text', text: '<send_user_message_question_reply>'
+        + JSON.stringify([{ questionItemId: '["request_user_input_async","call_cached",0]', question: 'Why?', answer: 'Because' }])
+        + '</send_user_message_question_reply>' }] },
+    ];
+    const proxy = fakeProxy({ resumeThread: () => thread, readThread: () => thread });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    const adapter = createCodexConversationAdapter({ app, findRollout: async () => null });
+    const events: ConversationAdapterEvent[] = [];
+    const subscription = await adapter.observeNative!(lease, (event) => { events.push(event); });
+    try {
+      const slots = events.filter((e) => e.type === 'item.settled');
+      expect(slots.at(-1)).toMatchObject({ item: { questions: [{ answered: true, prompt: 'Why?' }] } });
+      expect(new Set(slots.map((e) => e.durableItemId)).size).toBe(1);
+    } finally { await subscription.close(); app.close(); }
   });
 
   it('hides the compactor handoff and resumes streaming when the compaction item completes', async () => {
