@@ -15,7 +15,7 @@ export function softKeyboardUp(fullHeight = window.innerHeight): boolean {
 // hidden behind it; we read that overlap so the caller can shrink the app to the visible area
 // (height: calc(100% - inset)), lifting the whole column above the keyboard.
 // Returns 0 when there's no keyboard or when visualViewport is unsupported (safe fallback).
-export function useKeyboardInset(): number {
+export function useKeyboardInset(onVisibilityChange?: (visible: boolean) => void): number {
   const [inset, setInset] = useState(0);
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -38,14 +38,16 @@ export function useKeyboardInset(): number {
         baseline.fullHeight = Math.max(baseline.fullHeight, layoutHeight, visibleHeight);
       }
       const keyboardHeight = baseline.fullHeight - visibleHeight;
+      const keyboardVisible = keyboardHeight > 120;
       // Browser chrome can leave the keyboard-down baseline taller than the current layout. Use
       // the baseline to detect the keyboard, and the current overlap to position the app.
       const overlap = layoutHeight - visibleHeight;
       // Android commonly shrinks both the layout and visual viewports together. In that case the page
       // already fits above the keyboard and applying the same height as a transform would double-lift it.
       const layoutAlreadyFits = baseline.fullHeight - layoutHeight > 120 && Math.abs(overlap) < 80;
-      const next = keyboardHeight > 120 && !layoutAlreadyFits ? Math.max(0, Math.round(overlap)) : 0;
+      const next = keyboardVisible && !layoutAlreadyFits ? Math.max(0, Math.round(overlap)) : 0;
       setInset((current) => current === next ? current : next);
+      onVisibilityChange?.(keyboardVisible);
     };
     update();
     viewport.addEventListener('resize', update);
@@ -57,6 +59,6 @@ export function useKeyboardInset(): number {
       viewport.removeEventListener('resize', update);
       window.removeEventListener('resize', update);
     };
-  }, []);
+  }, [onVisibilityChange]);
   return inset;
 }

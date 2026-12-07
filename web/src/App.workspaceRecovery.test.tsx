@@ -226,7 +226,6 @@ vi.mock('./hooks/useBackButton.js', async () => {
   };
 });
 vi.mock('./hooks/useExitConfirm.js', () => ({ useExitConfirm: () => {} }));
-vi.mock('./hooks/useKeyboardInset.js', () => ({ useKeyboardInset: () => 0 }));
 vi.mock('./hooks/useOverlayActivity.js', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
@@ -4744,13 +4743,28 @@ describe('project ordinary terminal composition',()=>{
   expect(dock.getAttribute('data-input-allowed')).toBe('true');
   expect(terminalProps().writeEnabled).toBe(true);
  });
- it('defers the retry notice while the conversation draft is focused during a runtime API failure', async () => {
+ it.each(['overlapping', 'resized'])('keeps the %s keyboard and draft during a runtime error and defers retry until it closes', async (mode) => {
+  const fullHeight = window.innerHeight;
+  const viewport = Object.assign(new EventTarget(), { width: 390, height: fullHeight, offsetTop: 0 });
+  vi.stubGlobal('visualViewport', viewport);
+  const resizeKeyboardViewport = (height: number) => {
+    viewport.height = height;
+    if (mode === 'resized') vi.stubGlobal('innerHeight', height);
+    viewport.dispatchEvent(new Event('resize'));
+  };
+  const keyboardTransform = mode === 'overlapping' ? 'translateY(-300px)' : '';
   const f = await terminalFixture({savedChat:true, conversation:true});
   await flush(5_000);
+  const app = requiredElement<HTMLElement>(f.view.container,'.app');
   const composer = requiredElement<HTMLTextAreaElement>(f.view.container,'.cc-text');
   const sendButton = () => requiredElement<HTMLButtonElement>(f.view.container,'.cc-send');
   fireEvent.change(composer,{target:{value:'Keep this draft'}});
-  act(() => composer.focus());
+  act(() => {
+    composer.focus();
+    resizeKeyboardViewport(fullHeight - 300);
+  });
+  const blur = vi.spyOn(composer, 'blur');
+  expect(app.style.transform).toBe(keyboardTransform);
   expect(sendButton().disabled).toBe(false);
 
   projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
@@ -4766,8 +4780,21 @@ describe('project ordinary terminal composition',()=>{
   await flush(4_100);
   fireEvent.change(composer,{target:{value:'Keep this draft and keep typing'}});
   expect(document.activeElement).toBe(composer);
+  expect(blur).not.toHaveBeenCalled();
+  expect(app.style.transform).toBe(keyboardTransform);
   expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
+
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
+  await flush(2_000);
+  expect(document.activeElement).toBe(composer);
+  expect(app.style.transform).toBe(keyboardTransform);
+  expect(sendButton().disabled).toBe(false);
+
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
+  await flush(2_000);
   act(() => composer.blur());
+  expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
+  act(() => resizeKeyboardViewport(fullHeight));
   expect(within(requiredElement(f.view.container,'.workspace-toast')).getByRole('button',{name:'重试'})).toBeTruthy();
 
   projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);

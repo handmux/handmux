@@ -1248,7 +1248,8 @@ export default function App() {
   }, [clearRecoveryOperation]);
 
   usePageScrollLock(); // keyboard-up: stop the browser panning the whole page (see hook) — also keeps inset honest
-  const inset = useKeyboardInset();
+  const [softKeyboardVisible, setSoftKeyboardVisible] = useState(false);
+  const inset = useKeyboardInset(setSoftKeyboardVisible);
 
   // Hardware Back closes the open overlay (→ one level up) instead of exiting the app.
   // Multi-level tools pop one level at a time instead of closing mid-navigation. FileManager and GitPanel
@@ -4644,8 +4645,8 @@ export default function App() {
     }
   }
   const [workspaceEditor, setWorkspaceEditor] = useState<HTMLElement | null>(null);
-  // The bottom toast overlaps the workspace input. Defer both its display and its timeout while editing.
-  const workspaceNoticeBlocked = !!(docToast || restartToast)
+  // Keep the bottom toast away from the input until focus and the keyboard's closing animation settle.
+  const workspaceNoticeBlocked = softKeyboardVisible || !!(docToast || restartToast)
     || (workspaceEditor !== null && workspaceEditor === document.activeElement);
   const workspaceNotice = useWorkspaceNotice(needToken ? [] : workspaceFailures, workspaceNoticeBlocked);
 
