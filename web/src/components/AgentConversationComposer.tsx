@@ -25,6 +25,7 @@ import MicButton from './MicButton.jsx';
 import { usePushToTalk } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
 import { useUpload } from '../hooks/useUpload.js';
+import { clipboardImages } from '../clipboard.js';
 import { UPLOAD_ACCEPT } from '../uploadTypes.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { isConversationComposerCardPointerTarget } from '../conversationOverlayBoundary.js';
@@ -261,7 +262,7 @@ function AgentConversationComposer({
       : paths.join(' ');
     fill(text);
   };
-  const { uploadFiles } = useUpload({
+  const { upload, uploadFiles } = useUpload({
     cwd, onPaths: insertPaths, ...(onAuthFail ? { onAuthFail } : {}),
   });
 
@@ -429,7 +430,7 @@ function AgentConversationComposer({
           if (draftLockedRef.current || !isCurrent()) return;
           void uploadFiles(files, isCurrent);
         }} />
-      {(voice.error || error) && <div className="cc-notice" role="alert">{voice.error || error}</div>}
+      {(voice.error || error || upload?.label) && <div className="cc-notice" role="alert">{voice.error || error || upload?.label}</div>}
       {queueContent}
       <div className={`cc-card${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}
         onPointerDown={cardPointerDown} onPointerMove={cardPointerMove} onPointerUp={cardPointerUp}>
@@ -437,6 +438,14 @@ function AgentConversationComposer({
           aria-readonly={draftLocked}
           onBeforeInput={(event) => { if (draftLocked) event.preventDefault(); }}
           placeholder={t('chat.composer.placeholder')}
+          onPaste={(event) => {
+            const images = clipboardImages(event.clipboardData);
+            if (!images.length) return;
+            event.preventDefault();
+            const owner = uploadAccessRef.current;
+            if (draftLockedRef.current || !owner.allowed) return;
+            void uploadFiles(images, () => mountedRef.current && uploadAccessRef.current === owner);
+          }}
           onCompositionStart={() => { compositionOwnerRef.current = editOwner; }}
           onCompositionEnd={(event) => {
             const owner = compositionOwnerRef.current;

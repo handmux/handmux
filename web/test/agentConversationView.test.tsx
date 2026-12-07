@@ -34,7 +34,7 @@ import { projectConversationMessages } from '../src/conversationPresentation.js'
 
 const upload = vi.hoisted(() => ({
   onPaths: (_paths: string[]) => {},
-  uploadFiles: vi.fn(async () => {}),
+  uploadFiles: vi.fn(async (_files: File[], _isCurrent?: () => boolean) => {}),
 }));
 const voice = vi.hoisted(() => ({
   state: 'idle',
@@ -3893,6 +3893,30 @@ describe('generic Agent Conversation UI', () => {
     await act(async () => { reject(new Error('definitive failure')); await pending.catch(() => {}); });
     await waitFor(() => expect(input.value).toBe('do not lose this\n/work/late-file.ts'));
     expect(screen.getByRole('alert').textContent).not.toContain('programmatic overwrite');
+  });
+
+  it('uploads a pasted clipboard item into the conversation draft without submitting it', () => {
+    upload.uploadFiles.mockClear();
+    const conversation = controller();
+    const props = { agentId: 'pi', sessionId: 'paste-image', busy: false, conversation };
+    const view = render(<AgentConversationComposer {...props} />);
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'See screenshot' } });
+
+    const image = new File(['image'], '', { type: 'image/png' });
+    const clipboardData = { files: [], items: [{ kind: 'file', type: image.type, getAsFile: () => image }] };
+    expect(fireEvent.paste(input, { clipboardData })).toBe(false);
+    expect(upload.uploadFiles).toHaveBeenCalledOnce();
+    const [files, isCurrent] = upload.uploadFiles.mock.lastCall!;
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ name: 'clipboard.png', type: 'image/png' });
+    expect(isCurrent?.()).toBe(true);
+    act(() => upload.onPaths(['/uploads/clipboard.png']));
+    expect(input.value).toBe('See screenshot /uploads/clipboard.png');
+    expect(conversation.send).not.toHaveBeenCalled();
+
+    view.rerender(<AgentConversationComposer {...props} sessionId="other-session" />);
+    expect(isCurrent?.()).toBe(false);
   });
 
   it('keeps an async upload result as the next draft after a successful send', async () => {

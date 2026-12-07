@@ -23,6 +23,7 @@ import type { DockMode } from '../storage.js';
 import { UPLOAD_ACCEPT } from '../uploadTypes.js';
 import { ArrowUpIcon, UploadIcon, ClockIcon, KeyboardIcon, GearIcon } from './icons.jsx';
 import { useUpload } from '../hooks/useUpload.js';
+import { clipboardImages } from '../clipboard.js';
 import { usePushToTalk } from '../voice/usePushToTalk.js';
 import type { AsrMode } from '../voice/usePushToTalk.js';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock.js';
@@ -1280,6 +1281,13 @@ function BottomDock({
                   aria-readonly={submitting}
                   onBeforeInput={(e) => {
                     if (submitInFlightRef.current) e.preventDefault();
+                  }}
+                  onPaste={(event) => {
+                    const images = clipboardImages(event.clipboardData);
+                    if (!images.length) return;
+                    event.preventDefault();
+                    if (submitInFlightRef.current) return;
+                    void uploadFiles(images, () => isAccessCurrent(accessOwner));
                   }}
                   onChange={(e) => {
                     if (submitInFlightRef.current) {

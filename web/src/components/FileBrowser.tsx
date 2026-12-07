@@ -441,15 +441,17 @@ export default function FileBrowser({
     if (!dir) return [...list.map((file) => file.name), ...rejected];
     const firstFile = list[0];
     if (!firstFile) return rejected;
-    setUploading(true);
-    setErr('');
     const total = list.length;
     const failed: { name: string; reason: string }[] = [];
     // Active-transfer progress + Cancel live in the app-wide <UploadOverlay/> (uploadJob store); one
     // AbortController for the batch so Cancel aborts the in-flight file and breaks the loop. Download
     // keeps its own inline `progress` bar — only uploads move to the overlay.
     const ac = new AbortController();
-    startUpload(ac, t('filebrowser.uploading', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }));
+    if (!startUpload(ac, t('filebrowser.uploading', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) {
+      return [...list.map(file => file.name), ...rejected];
+    }
+    setUploading(true);
+    setErr('');
     try {
       for (let i = 0; i < total; i++) {
         if (ac.signal.aborted) break;

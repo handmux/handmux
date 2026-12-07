@@ -7,6 +7,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 ### Added
 
 - 网页链接弹窗可一键复制完整网址。
+- 对话和终端草稿输入框支持粘贴图片，自动上传并填入图片路径。
 
 ### Changed
 

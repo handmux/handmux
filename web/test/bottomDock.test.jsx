@@ -849,6 +849,34 @@ describe('BottomDock', () => {
     },
   );
 
+  it('uploads a pasted image once and leaves plain text paste to the browser', async () => {
+    const upload = deferred();
+    api.uploadFile.mockReturnValueOnce(upload.promise);
+    render({ pane: '%1', cwd: '/work', desktopUnified: true });
+    const input = container.querySelector('.input-text');
+    const paste = (clipboardData) => {
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: clipboardData });
+      act(() => input.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    const image = new File(['data'], 'screenshot.png', { type: 'image/png' });
+    expect(paste({ files: [], items: [{ kind: 'string', type: 'text/plain' }] })).toBe(false);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    const clipboard = { files: [image], items: [{ kind: 'file', type: image.type, getAsFile: () => image }] };
+    expect(paste(clipboard)).toBe(true);
+    expect(paste(clipboard)).toBe(true);
+    expect(api.uploadFile).toHaveBeenCalledOnce();
+    expect(api.uploadFile).toHaveBeenCalledWith('/work', image, expect.any(Function), true, expect.any(Object));
+
+    await act(async () => {
+      upload.resolve({ path: '/uploads/screenshot.png' });
+      await upload.promise;
+    });
+    expect(input.value).toBe('/uploads/screenshot.png');
+    expect(sendText).not.toHaveBeenCalled();
+  });
+
   it('uses the window-focus fallback when a system file picker closes without change or cancel', async () => {
     const onReturnToTerminal = vi.fn();
     render({

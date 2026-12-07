@@ -63,8 +63,6 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
       }
       return;
     }
-    clearUploadTimer();
-    setUpload(null);                                  // the inline note is only for post-run errors now
     const total = list.length;
     const paths: string[] = [];
     const failed: FailedUpload[] = [];
@@ -73,7 +71,9 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
     const ac = new AbortController();
     const firstFile = list[0];
     if (!firstFile) return;
-    startUpload(ac, t('dock.upload.progress', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }));
+    if (!startUpload(ac, t('dock.upload.progress', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) return;
+    clearUploadTimer();
+    setUpload(null);
     try {
       for (let i = 0; i < total; i++) {
         if (ac.signal.aborted || !isCurrent()) break;
@@ -95,7 +95,7 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
           if (path) paths.push(path);
         } catch (error: unknown) {
           if (error instanceof UploadAbort) break;      // user canceled → stop the batch, keep done files
-          if (error instanceof UnauthorizedError) { onAuthFail?.(); finishUpload(); setUpload(null); return; }
+          if (error instanceof UnauthorizedError) { onAuthFail?.(); setUpload(null); return; }
           // Keep the SPECIFIC reason (uploadFile maps it: too large / bad type / …) so the note explains why.
           failed.push({
             name: f.name,

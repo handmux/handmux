@@ -1,3 +1,31 @@
+import { isAllowedUploadName } from './uploadTypes.js';
+
+const clipboardImageExtensions: Record<string, string> = {
+  'svg+xml': 'svg',
+  'x-icon': 'ico',
+  'vnd.microsoft.icon': 'ico',
+  'x-ms-bmp': 'bmp',
+};
+
+function nameClipboardImage(file: File, type: string): File {
+  if (isAllowedUploadName(file.name)) return file;
+  const subtype = type.slice('image/'.length);
+  const name = `clipboard.${clipboardImageExtensions[subtype] ?? subtype}`;
+  return isAllowedUploadName(name) ? new File([file], name, { type, lastModified: file.lastModified }) : file;
+}
+
+export function clipboardImages(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files = Array.from(data.files).filter(file => file.type.startsWith('image/'));
+  if (files.length) return files.map(file => nameClipboardImage(file, file.type));
+  // A browser can expose the same image in both lists, or only through items.
+  return Array.from(data.items ?? []).flatMap(item => {
+    if (item.kind !== 'file' || !item.type.startsWith('image/')) return [];
+    const file = item.getAsFile();
+    return file ? [nameClipboardImage(file, item.type)] : [];
+  });
+}
+
 export async function copyText(text: string): Promise<boolean> {
   if (!text) return false;
   if (window.isSecureContext && navigator.clipboard?.writeText) {
