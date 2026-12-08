@@ -4619,13 +4619,14 @@ export default function App() {
   const projectFiles = directoryTool.active?.kind === 'files' ? directoryTool.active : null;
   const projectGit = directoryTool.active?.kind === 'git' ? directoryTool.active : null;
   const fileManagerOpen = directFilesOpen || !!projectFiles;
-  const conversationHandlesConnection = chatLens && !!displayWorkspace && !!normalizedConversationIdentity
-    && !durableConversationRecovery && !conversationRestartInProgress
+  const showingConversation = chatLens && !!displayWorkspace && !!normalizedConversationIdentity
+    && !durableConversationRecovery && !conversationRestartInProgress;
+  const conversationShowsConnectionFailure = showingConversation
     && (genericConversation.status === 'error' || (genericConversation.canonicalReady
       && (!conversationAccessReady || genericConversation.status === 'reconnecting')));
   const workspaceFailures: WorkspaceFailure[] = [];
   if (navigationError && !navigationRecovery) workspaceFailures.push(navigationError);
-  if (openingFailure && !openingRecovery && !conversationHandlesConnection) workspaceFailures.push({...openingFailure,
+  if (openingFailure && !openingRecovery && !conversationShowsConnectionFailure) workspaceFailures.push({...openingFailure,
     retry: projectTerminal.selection ? retryOpeningTerminal : retryOpeningAgent});
   const addProjectFailure = (kind: string, message: string, retry: WorkspaceFailure['retry'], pending = false): void => {
     workspaceFailures.push({key: `${projectNoticeScope}:${kind}`, message, retry, pending});
@@ -4633,10 +4634,10 @@ export default function App() {
   if (rootView === 'project' && displayWorkspace && projectTerminal.selection
     && (terminalCommandUnconfirmed
       || terminalRuntime?.error === 'identity-mismatch'
-      || (!conversationHandlesConnection && (projectTerminal.error || terminalRuntime?.status === 'unavailable')))) {
+      || (!showingConversation && (projectTerminal.error || terminalRuntime?.status === 'unavailable')))) {
     addProjectFailure('terminal', terminalRuntimeMessage, ownedProjectRetry(projectTerminal.refresh));
   }
-  if (rootView === 'project' && selectedProjectItem && !conversationHandlesConnection) {
+  if (rootView === 'project' && selectedProjectItem && !showingConversation) {
     if (projectAgent.readFailed && (displayWorkspace || selectedProjectItem.kind === 'project')) {
       addProjectFailure('agent', t(selectedProjectItem.kind === 'project' ? 'project.restoreFailed' : 'project.agent.runtimeReadFailed'),
         ownedProjectRetry(projectAgent.refresh));

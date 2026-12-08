@@ -4810,6 +4810,25 @@ describe('project ordinary terminal composition',()=>{
   expect(composer.value).toBe('Keep this draft and keep typing');
   expect(sendButton().disabled).toBe(false);
  });
+ it('keeps project list failures out of an already open conversation', async () => {
+  const f = await terminalFixture({savedChat:true, conversation:true});
+  await flush(5_000);
+  const composer = requiredElement<HTMLTextAreaElement>(f.view.container,'.cc-text');
+  fireEvent.change(composer,{target:{value:'Keep this draft'}});
+  expect(requiredElement<HTMLButtonElement>(f.view.container,'.cc-send').disabled).toBe(false);
+
+  fireEvent.click(requiredElement(f.view.container,'.hamburger'));
+  await flush();
+  expect(roleEntry.drawer!.open).toBe(true);
+  projectRoleApi.listProjectAgents.mockRejectedValue(new ApiError('Bad Gateway', 502));
+  projectTerminalApi.listProjectTerminals.mockRejectedValue(new Error('request timeout'));
+  act(() => roleEntry.drawer!.onClose());
+  await flush();
+
+  expect(screen.getByText('Existing terminal conversation')).toBeTruthy();
+  expect(requiredElement<HTMLButtonElement>(f.view.container,'.cc-send').disabled).toBe(false);
+  expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
+ });
  it('still reports an unconfirmed terminal command while its conversation is connected', async () => {
   const f = await terminalFixture({savedChat:true, conversation:true});
   await flush(5_000);
