@@ -514,7 +514,7 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
-  it('uses the same question submission identity for a busy answer after removal and retry', async () => {
+  it('checks an uncertain question response with the original identity and keeps it outside Queue', async () => {
     const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'pi', sessionId: 'session-1' }, run,
@@ -527,21 +527,19 @@ describe('useAgentConversation', () => {
         items: [], hasMore: false,
       },
     });
-    vi.mocked(sendAgentConversationMessage).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ status: 'queued' });
+    vi.mocked(sendAgentConversationMessage).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ status: 'accepted' });
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.status).toBe('ready'));
     await act(async () => { await result.current.send('East', { questionId: 'q1', queueHint: true }).catch(() => {}); });
+    expect(result.current.localSubmissions).toMatchObject([{ status: 'unknown', owner: 'timeline' }]);
     await act(async () => { await result.current.retryOutgoing!('question-answer:q1'); });
     expect(vi.mocked(sendAgentConversationMessage).mock.calls.at(-1)?.[1]).toEqual({
       questionId: 'q1', clientRequestId: 'question-answer:q1', delivery: 'prompt', text: 'East',
     });
-    expect(result.current.localSubmissions).toMatchObject([{ status: 'accepted', owner: 'queue' }]);
+    expect(result.current.localSubmissions).toMatchObject([{ status: 'accepted', owner: 'timeline' }]);
     expect(sendAgentConversationMessage).toHaveBeenCalledWith(run, {
       questionId: 'q1', clientRequestId: 'question-answer:q1', delivery: 'prompt', text: 'East',
     });
-    act(() => result.current.removeQueueSubmission!('question-answer:q1'));
-    await act(async () => { await result.current.send('West', { questionId: 'q1', queueHint: true }); });
-    expect(result.current.localSubmissions).toMatchObject([{ clientRequestId: 'question-answer:q1', text: 'West' }]);
     unmount();
   });
 

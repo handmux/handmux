@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { RuntimeConversationActivitySource } from '../src/agent-runtime/conversationActivity.js';
 import { ConversationService } from '../src/agent-runtime/conversation.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-runtime/conversationTypes.js';
@@ -4704,12 +4706,105 @@ describe('Codex App Server client', () => {
     } finally { app.close(); }
   });
 
+  it.each(['active', 'idle', 'changed', 'unknown'] as const)(
+    'routes a confirmed answer against the exact %s native turn state', async (mode) => {
+      const runtime = new AgentRunRuntime();
+      const lease = await runtime.controller('codex', async () => true).attach({
+        paneId: '%1', attachmentId: 'async', sessionId: 'thread-1', process: { pid: 202 },
+      });
+      const thread = fixtureThread();
+      const turn = firstTurn(thread);
+      thread.status = { type: mode === 'idle' ? 'idle' : 'active' };
+      turn.status = mode === 'idle' || mode === 'unknown' ? 'completed' : 'inProgress';
+      turn.items = [{ type: 'agentMessage', id: 'call_confirm', text: 'Region?', delivery: 'async',
+        questions: [{ title: 'Region?', options: ['West', 'East'] }] }];
+      const proxy = fakeProxy({ resumeThread: () => thread, readThread: () => thread });
+      const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+      try {
+        await app.status('%1', 'thread-1');
+        const adapter = createCodexConversationAdapter({ app, findRollout: async () => null });
+        const activity = createCodexConversationActivityReader(app);
+        const service = new ConversationService({ runs: runtime, adapters: { codex: adapter },
+          activitySource: new RuntimeConversationActivitySource({ codex: activity }) });
+        if (mode === 'active') {
+          expect(await service.send(lease, { delivery: 'prompt', clientRequestId: 'ordinary', text: 'later' }))
+            .toMatchObject({status: 'queued'});
+        }
+        if (mode === 'changed') {
+          const original = app.dispatchSteer.bind(app);
+          vi.spyOn(app, 'dispatchSteer').mockImplementationOnce(async (...args) => {
+            proxy.push({ method: 'turn/started', params: { threadId: 'thread-1',
+              turn: { id: 'replacement', status: 'inProgress', items: [] } } });
+            await vi.waitFor(async () => expect(await app.status('%1', 'thread-1')).toMatchObject({activeTurnId: 'replacement'}));
+            return original(...args);
+          });
+        }
+        const nativeId = '["request_user_input_async","call_confirm",0]';
+        const questionId = createHash('sha256').update(nativeId).digest('hex');
+        const clientRequestId = 'question-answer:' + questionId;
+        const request = { delivery: 'prompt' as const, questionId, clientRequestId, text: 'East' };
+        const result = await service.send(lease, request);
+        const mutations = proxy.sent.filter((msg) => msg.method === 'turn/start' || msg.method === 'turn/steer');
+        if (mode === 'active' || mode === 'idle') {
+          expect(result.status).toBe('accepted');
+          expect(mutations).toMatchObject([{method: mode === 'active' ? 'turn/steer' : 'turn/start',
+            params: { threadId: 'thread-1', clientUserMessageId: clientRequestId,
+              ...(mode === 'active' ? {expectedTurnId: 'turn-1'} : {}),
+              input: [{ type: 'text', text: '<send_user_message_question_reply>\n'
+                + JSON.stringify([{ answer: 'East', question: 'Region?', questionItemId: nativeId }])
+                + '\n</send_user_message_question_reply>' }] }}]);
+        } else {
+          expect(result).toMatchObject({status: 'rejected', nativeMutation: false});
+          expect(mutations).toEqual([]);
+        }
+        expect((await service.queueSnapshot(lease)).items.map((item) => item.id))
+          .toEqual(mode === 'active' ? ['ordinary'] : []);
+      } finally { app.close(); }
+    },
+  );
+
+  it.each([
+    { code: -32600, message: 'no active turn to steer' },
+    { code: -32600, message: 'expected active turn id `turn-1` but found `turn-2`' },
+    { code: -32000, message: 'This turn cannot accept input',
+      data: { codexErrorInfo: { activeTurnNotSteerable: { turnKind: 'review' } } } },
+  ])('allows reconfirmation after a native refusal: $message', async (error) => {
+    const runtime = new AgentRunRuntime();
+    const lease = await runtime.controller('codex', async () => true).attach({
+      paneId: '%1', attachmentId: 'async', sessionId: 'thread-1', process: { pid: 202 },
+    });
+    const thread = fixtureThread({ type: 'active' });
+    firstTurn(thread).status = 'inProgress';
+    firstTurn(thread).items = [{ type: 'agentMessage', id: 'call_retry', text: 'Why?', delivery: 'async',
+      questions: [{ title: 'Why?' }] }];
+    const proxy = fakeProxy({ resumeThread: () => thread, readThread: () => thread, turnSteerReply: false });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    try {
+      await app.status('%1', 'thread-1');
+      const service = new ConversationService({ runs: runtime,
+        adapters: { codex: createCodexConversationAdapter({ app, findRollout: async () => null }) },
+        activitySource: new RuntimeConversationActivitySource({ codex: createCodexConversationActivityReader(app) }) });
+      const questionId = createHash('sha256').update('["request_user_input_async","call_retry",0]').digest('hex');
+      const request = { delivery: 'prompt' as const, questionId, clientRequestId: 'question-answer:' + questionId, text: 'Family' };
+      const steers = () => proxy.sent.filter((msg) => msg.method === 'turn/steer');
+      const first = service.send(lease, request);
+      await vi.waitFor(() => expect(steers()).toHaveLength(1));
+      proxy.push({ jsonrpc: '2.0', id: steers()[0]!.id, error });
+      expect(await first).toMatchObject({ status: 'rejected', nativeMutation: false });
+      const retry = service.send(lease, request);
+      await vi.waitFor(() => expect(steers()).toHaveLength(2));
+      proxy.push({ jsonrpc: '2.0', id: steers()[1]!.id, result: { turnId: 'turn-1' } });
+      expect(await retry).toEqual({ status: 'accepted' });
+      expect(proxy.sent.filter((msg) => msg.method === 'turn/start')).toEqual([]);
+    } finally { app.close(); }
+  });
+
   it('prevents an async answer dispatch after a terminal reply arrives before rollout flush', async () => {
     const runtime = new AgentRunRuntime({ newRunId: () => 'async' });
     const lease = await runtime.controller('codex', async () => true).attach({
       paneId: '%1', attachmentId: 'async', sessionId: 'thread-1', process: { pid: 202 },
     });
-    const proxy = fakeProxy();
+    const proxy = fakeProxy({ status: { type: 'active' } });
     const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
     await app.discover('%1');
     const adapter = createCodexConversationAdapter({ app, findRollout: async () => null });
@@ -4728,20 +4823,23 @@ describe('Codex App Server client', () => {
       const question = events.find((e) => e.type === 'item.settled');
       if (question?.type !== 'item.settled' || question.item?.kind !== 'message') throw new Error('no question');
       const id = question.item.questions![0]!.id;
+      const dispatch = app.dispatchSteer.bind(app);
+      vi.spyOn(app, 'dispatchSteer').mockImplementationOnce(async (...args) => {
+        push({ type: 'userMessage', id: 'answer_1', content: [{ type: 'text',
+          text: '<send_user_message_question_reply>' + JSON.stringify([{
+            answer: 'PC', question: 'Why?', questionItemId: '["request_user_input_async","call_a",0]',
+          }]) + '</send_user_message_question_reply>' }] });
+        await vi.waitFor(() => expect(app.currentQuestion('%1', 'thread-1', id)).toBeUndefined());
+        return dispatch(...args);
+      });
       expect(await service.send(lease, { questionId: id, clientRequestId: 'question-answer:' + id,
-        text: 'Phone', delivery: 'prompt' })).toMatchObject({ status: 'queued' });
-      push({ type: 'userMessage', id: 'answer_1', content: [{ type: 'text',
-        text: '<send_user_message_question_reply>' + JSON.stringify([{
-          answer: 'PC', question: 'Why?', questionItemId: '["request_user_input_async","call_a",0]',
-        }]) + '</send_user_message_question_reply>' }] });
-      await vi.waitFor(async () => expect(await adapter.canAnswerQuestion!(lease, id)).toBe(false));
+        text: 'Phone', delivery: 'prompt' })).toMatchObject({ status: 'rejected', nativeMutation: false, reason: 'conflict' });
       await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toMatchObject([
         { item: { id: question.item!.id } },
         { item: { id: question.item!.id, questions: [{ id, answered: true }] } },
       ]));
       expect((await service.queueSnapshot(lease)).items).toEqual([]);
-      expect(await adapter.dispatchPrompt!(lease, { questionId: id, text: 'Phone', clientRequestId: 'answer' }))
-        .toMatchObject({ outcome: 'rejected', nativeMutation: false });
+      expect(proxy.sent.filter((msg) => msg.method === 'turn/start' || msg.method === 'turn/steer')).toEqual([]);
     } finally { await subscription.close(); app.close(); }
   });
 

@@ -5,6 +5,11 @@ export const ASYNC_QUESTION_TOOL = 'request_user_input_async';
 const OPEN = '<send_user_message_question_reply>';
 const CLOSE = '</send_user_message_question_reply>';
 
+export interface CodexAnswerGuard {
+  validate(): Promise<boolean>;
+  isCurrent(): boolean;
+}
+
 export interface CodexQuestion extends ConversationQuestion {
   nativeId: string;
   messageId: string;

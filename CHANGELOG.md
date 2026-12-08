@@ -6,7 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Added
 
-- Codex 的异步提问可在对话里回答，并与终端同步同一道题的答复状态。
+- Codex 的异步提问可在对话里直接回答，运行中也能立即提交，并与终端同步答复状态。
 - Codex 文件引用在对话中显示为文件名，文本和代码可从现有文件卡片打开。
 
 ### Fixed

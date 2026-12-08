@@ -88,7 +88,7 @@ function timelineSignature(agentId: string): string {
 }
 
 describe('shared Conversation Timeline contract', () => {
-  it('opens async questions only on request, preserves cancellation, and tracks the same queued answer', async () => {
+  it('confirms an async answer directly while the Agent is working and still allows cancellation', async () => {
     const conversation = controller('other-agent');
     conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant',
       content: [{ type: 'text', text: 'Choose' }], questions: [
@@ -105,11 +105,12 @@ describe('shared Conversation Timeline contract', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'West' } });
     fireEvent.click(screen.getByRole('button', { name: '确认' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(conversation.send).toHaveBeenCalledWith('West', { questionId: 'region', queueHint: true });
+    expect(conversation.send).toHaveBeenCalledWith('West', { questionId: 'region' });
     open(0);
-    view.rerender(<AgentConversationView conversation={conversation}
-      queueItems={[{ id: 'question-answer:region', text: 'West', createdAt: 10, state: 'queued' }]} />);
-    expect(screen.getByText('已排队')).toBeTruthy();
+    view.rerender(<AgentConversationView conversation={{ ...conversation,
+      submissionReceipts: [{ id: 'question-answer:region' }],
+    }} queueItems={[{ id: 'ordinary', text: 'Ordinary message', createdAt: 10, state: 'queued' }]} />);
+    expect(screen.getByText('已发送')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
     open(0);
     expect(screen.getByRole('textbox').tagName).toBe('TEXTAREA');

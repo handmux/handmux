@@ -156,6 +156,98 @@ describe('Conversation Core public queue', () => {
     });
   });
 
+  it.each([
+    ['question', false], ['question', true], ['ordinary', false], ['ordinary', true],
+  ] as const)('serializes a %s start with the other pane (canonical before ACK: %s)', async (first, earlyCanonical) => {
+    let finish!: (receipt: ConversationDispatchReceipt) => void;
+    const pending = new Promise<ConversationDispatchReceipt>((resolve) => { finish = resolve; });
+    const h = await harness({ prompt: () => pending, pageItems: [{
+      id: 'native-message', sessionId: 'session-1', kind: 'message', role: 'user', status: 'complete',
+      correlationId: first === 'question' ? 'question-answer:id' : 'ordinary', content: [{ type: 'text', text: 'text' }],
+    }] });
+    h.adapter.dispatchQuestionAnswer = vi.fn(async () => pending);
+    const second = await h.runs.controller('test', async () => true).attach({
+      paneId: '%2', attachmentId: 'second', sessionId: 'session-1', process: { pid: 202 },
+    });
+    const answer = { questionId: 'id', delivery: 'prompt' as const, clientRequestId: 'question-answer:id', text: 'yes' };
+    const chat = { delivery: 'prompt' as const, clientRequestId: 'ordinary', text: 'later' };
+    const started = h.service.send(h.lease, first === 'question' ? answer : chat);
+    await vi.waitFor(() => expect(first === 'question' ? h.adapter.dispatchQuestionAnswer : h.dispatchPrompt)
+      .toHaveBeenCalledTimes(1));
+    if (earlyCanonical) await h.service.readPage(h.lease.ref, { limit: 1 });
+    h.setActivity({ activity: 'idle', activeTurn: { state: 'none' }, revision: 1, epoch: second.ref.runId });
+    // Repeated reads of the second attachment can close a stale first-attachment activity cycle.
+    await h.service.queueSnapshot(second);
+    await h.service.queueSnapshot(second);
+    if (first === 'question') {
+      expect(await h.service.send(second, chat)).toMatchObject({ status: 'queued' });
+      expect((await h.service.queueSnapshot(second)).items.map((item) => item.id)).toEqual(['ordinary']);
+      expect((await h.service.send(second, answer)).status).toBe(earlyCanonical ? 'accepted' : 'unknown');
+      expect(h.dispatchPrompt).not.toHaveBeenCalled();
+      finish({ outcome: 'busy', nativeMutation: false });
+      expect((await started).status).toBe(earlyCanonical ? 'accepted' : 'rejected');
+    } else {
+      expect(await h.service.send(second, answer)).toMatchObject({ status: 'rejected', nativeMutation: false });
+      expect(h.adapter.dispatchQuestionAnswer).not.toHaveBeenCalled();
+      expect((await h.service.queueSnapshot(second)).items).toEqual([]);
+      finish({ outcome: 'accepted' });
+      expect((await started).status).toBe('accepted');
+    }
+  });
+
+  it('holds an idle start after run revocation until the native request settles', async () => {
+    let finish!: (receipt: ConversationDispatchReceipt) => void;
+    const h = await harness({ prompt: () => new Promise((resolve) => { finish = resolve; }) });
+    h.adapter.dispatchQuestionAnswer = vi.fn(async () => ({ outcome: 'accepted' as const }));
+    const controller = h.runs.controller('test', async () => true);
+    const second = await controller.attach({
+      paneId: '%2', attachmentId: 'second', sessionId: 'session-1', process: { pid: 202 },
+    });
+    const sent = h.service.send(h.lease, { delivery: 'prompt', clientRequestId: 'ordinary', text: 'first' });
+    await vi.waitFor(() => expect(h.dispatchPrompt).toHaveBeenCalledOnce());
+    await controller.revoke(h.lease, 'pane_detached');
+    expect((await sent).status).toBe('unknown');
+    h.setActivity({ activity: 'idle', activeTurn: { state: 'none' }, revision: 1, epoch: second.ref.runId });
+    await h.service.queueSnapshot(second);
+    await h.service.queueSnapshot(second);
+    const answer = { delivery: 'prompt' as const, questionId: 'id', clientRequestId: 'question-answer:id', text: 'yes' };
+    expect(await h.service.send(second, answer)).toMatchObject({ status: 'rejected', nativeMutation: false });
+    expect(h.adapter.dispatchQuestionAnswer).not.toHaveBeenCalled();
+    finish({ outcome: 'accepted' });
+    await vi.waitFor(async () => expect(await h.service.send(second, answer)).toMatchObject({ status: 'accepted' }));
+    expect(h.adapter.dispatchQuestionAnswer).toHaveBeenCalledOnce();
+  });
+
+  it.each(['fast-completion', 'canonical', 'active-then-canonical'] as const)(
+    'releases an unconfirmed answer start after %s without sending it again', async (proof) => {
+      const id = 'question-answer:question';
+      const idle = { activity: 'idle' as const, activeTurn: { state: 'none' as const }, epoch: 'run-1',
+        revision: 1, completionToken: 'previous' };
+      const h = await harness({ activity: idle, pageItems: [{ id: 'answer', sessionId: 'session-1', kind: 'message',
+        role: 'user', status: 'complete', correlationId: id, content: [{ type: 'text', text: 'yes' }] }] });
+      let finish!: (receipt: ConversationDispatchReceipt) => void;
+      h.adapter.dispatchQuestionAnswer = vi.fn(async () => new Promise<ConversationDispatchReceipt>((resolve) => { finish = resolve; }));
+      const send = h.service.send(h.lease, { questionId: 'question', clientRequestId: id, text: 'yes', delivery: 'prompt' });
+      await vi.waitFor(() => expect(h.adapter.dispatchQuestionAnswer).toHaveBeenCalledTimes(1));
+      if (proof === 'active-then-canonical') {
+        h.setActivity({ activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn' }, epoch: 'run-1', revision: 2 });
+        await h.service.queueSnapshot(h.lease);
+      }
+      finish({ outcome: 'unknown', nativeMutation: 'unknown' });
+      expect(await send).toMatchObject({ status: 'unknown' });
+      expect(await h.service.send(h.lease, { clientRequestId: 'ordinary', text: 'later', delivery: 'prompt' }))
+        .toMatchObject({ status: 'queued' });
+      if (proof !== 'fast-completion') {
+        await h.service.readPage(h.lease.ref, { limit: 10 });
+        expect(h.service.querySubmission(h.lease, id).status).toBe('accepted');
+      }
+      h.setActivity({ ...idle, revision: 3, completionToken: proof === 'active-then-canonical' ? 'previous' : 'finished' });
+      await h.service.queueSnapshot(h.lease);
+      await vi.waitFor(() => expect(h.dispatchPrompt).toHaveBeenCalledOnce());
+      expect(h.adapter.dispatchQuestionAnswer).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps one session queued during a restart while other sessions still send', async () => {
     const h = await harness({ steer: async () => ({ outcome: 'accepted' }) });
     const release = await h.service.pauseSessionDelivery({ agentId: 'test', sessionId: 'session-1' });

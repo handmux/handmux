@@ -1,5 +1,5 @@
 import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, codexQuestions, encodeCodexAnswer, publicQuestions, questionMessageId } from './codexAsyncQuestions.js';
-import type { CodexQuestion } from './codexAsyncQuestions.js';
+import type { CodexAnswerGuard, CodexQuestion } from './codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './codexUsageLimitRecovery.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -93,8 +93,18 @@ interface CodexConversationApp {
     text: string,
     requestId: string,
     plan: ConversationSteerRequest['plan'],
+    answerGuard?: CodexAnswerGuard,
   ): Promise<unknown>;
   interrupt(paneId: string, threadId: string): Promise<unknown>;
+}
+
+function codexDispatchReceipt(result: unknown): ConversationDispatchReceipt {
+  const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
+  if (record.busy === true) return { outcome: 'busy', nativeMutation: false };
+  const body = record.result && typeof record.result === 'object'
+    ? record.result as Record<string, unknown> : {};
+  const turn = body.turn && typeof body.turn === 'object' ? body.turn as Record<string, unknown> : body;
+  return { outcome: 'accepted', ...(typeof turn.id === 'string' ? { nativeId: turn.id } : {}) };
 }
 
 interface CodexConversationAdapterOptions {
@@ -1263,7 +1273,6 @@ export function createCodexConversationAdapter({
       };
     },
     readNativePage: readPage,
-    async canAnswerQuestion(run, questionId) { return !!await findQuestion(run, questionId); },
     async observeNative(run: AgentRunLease, sink: ConversationAdapterEventSink) {
       if (!run.ref.sessionId) throw new Error('Codex run has no thread');
       const sessionId = run.ref.sessionId;
@@ -1672,39 +1681,46 @@ export function createCodexConversationAdapter({
       if (!run.ref.sessionId) {
         return { outcome: 'rejected', nativeMutation: false, reason: 'invalid_request' };
       }
-      let text = request.text;
-      let validate = guard?.sourceBound ? () => guard.validate() : undefined;
-      let questionRefusal: 'conflict' | 'temporarily_unavailable' | undefined;
-      if (request.questionId) {
-        const id = request.questionId;
-        let question: CodexQuestion | undefined;
-        try { question = await findQuestion(run, id); } catch {
-          return { outcome: 'rejected', nativeMutation: false, reason: 'temporarily_unavailable' };
-        }
-        if (!question) return { outcome: 'rejected', nativeMutation: false, reason: 'conflict' };
-        text = encodeCodexAnswer(question, text);
-        validate = async () => {
-          if (guard && !await guard.validate()) return false;
-          try {
-            if (await findQuestion(run, id)) return !run.signal.aborted;
-            questionRefusal = 'conflict';
-          } catch { questionRefusal = 'temporarily_unavailable'; }
-          return false;
-        };
+      const args = [run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId] as const;
+      const result = guard?.sourceBound
+        ? await app.dispatchPrompt(...args, () => guard.validate()) : await app.dispatchPrompt(...args);
+      return codexDispatchReceipt(result);
+    },
+    async dispatchQuestionAnswer(run, request, isCurrent) {
+      const threadId = run.ref.sessionId;
+      if (!threadId || !isCurrent()) return { outcome: 'rejected', nativeMutation: false, reason: 'stale_run' };
+      let question: CodexQuestion | undefined;
+      const lookup = () => findQuestion(run, request.questionId);
+      try { question = await lookup(); } catch {
+        return { outcome: 'rejected', nativeMutation: false, reason: 'temporarily_unavailable' };
       }
-      const args = [run.ref.paneId, run.ref.sessionId, text, request.clientRequestId] as const;
-      const result = validate ? await app.dispatchPrompt(...args, validate) : await app.dispatchPrompt(...args);
-      if (questionRefusal) return { outcome: 'rejected', nativeMutation: false, reason: questionRefusal };
-      const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
-      if (record.busy === true) return { outcome: 'busy', nativeMutation: false };
-      const body = record.result && typeof record.result === 'object'
-        ? record.result as Record<string, unknown> : {};
-      const turn = body.turn && typeof body.turn === 'object'
-        ? body.turn as Record<string, unknown> : body;
-      return {
-        outcome: 'accepted',
-        ...(typeof turn.id === 'string' ? { nativeId: turn.id } : {}),
-      };
+      if (!question) return { outcome: 'rejected', nativeMutation: false, reason: 'conflict' };
+      let refusal: 'temporarily_unavailable' | 'conflict' = 'temporarily_unavailable';
+      const result = await app.dispatchSteer(
+        run.ref.paneId, threadId, encodeCodexAnswer(question, request.text), request.clientRequestId, request.plan,
+        {
+          validate: async () => {
+            try {
+              question = await lookup();
+              if (!question) refusal = 'conflict';
+              return !!question;
+            } catch { return false; }
+          },
+          isCurrent: () => {
+            if (!isCurrent()) return false;
+            if (app.currentQuestion && !app.currentQuestion(run.ref.paneId, threadId, request.questionId, question)) {
+              refusal = 'conflict';
+              return false;
+            }
+            return true;
+          },
+        },
+      );
+      const receipt = codexDispatchReceipt(result);
+      // turn/start and turn/steer identify the turn, which can contain several question replies.
+      // The client request and question identities correlate the answer to its own message.
+      return receipt.outcome === 'busy' ? { outcome: 'rejected', nativeMutation: false, reason: refusal }
+        : { outcome: 'accepted' };
     },
     async dispatchSteer(
       run: AgentRunLease,
@@ -1716,13 +1732,7 @@ export function createCodexConversationAdapter({
       const result = await app.dispatchSteer(
         run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId, request.plan,
       );
-      const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
-      if (record.busy === true) return { outcome: 'busy', nativeMutation: false };
-      const body = record.result && typeof record.result === 'object'
-        ? record.result as Record<string, unknown> : {};
-      const turn = body.turn && typeof body.turn === 'object'
-        ? body.turn as Record<string, unknown> : body;
-      return { outcome: 'accepted', ...(typeof turn.id === 'string' ? { nativeId: turn.id } : {}) };
+      return codexDispatchReceipt(result);
     },
     async dispatchInterrupt(run: AgentRunLease): Promise<InterruptReceipt> {
       if (!run.ref.sessionId) return { status: 'rejected', reason: 'invalid_request' };

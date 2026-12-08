@@ -1,4 +1,5 @@
 import { MemoryConversationStateStore } from '../src/agent-runtime/conversationStore.js';
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -121,8 +122,8 @@ describe('Codex Conversation adapter', () => {
           questionItemId: '["request_user_input_async","call_async_1",1]' }])
         + '\n</send_user_message_question_reply>';
       expect(await service.send(lease, req(second!.id))).toMatchObject({ status: 'accepted' });
-      expect(harness.app.dispatchPrompt).toHaveBeenCalledWith('%1', 'thread-1', envelope,
-        req(second!.id).clientRequestId, expect.any(Function));
+      expect(harness.app.dispatchSteer).toHaveBeenCalledWith('%1', 'thread-1', envelope,
+        req(second!.id).clientRequestId, expect.objectContaining({kind: 'start-turn-fallback'}), expect.any(Object));
       const user = (text: string) => row({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
       await appendFile(file, user('Example: ' + envelope) + row({ type: 'message', role: 'user',
         content: [{ type: 'input_image', image_url: 'image' }, { type: 'input_text', text: envelope }] }));
@@ -137,7 +138,7 @@ describe('Codex Conversation adapter', () => {
     }
   });
 
-  it('withdraws a queued answer when the terminal answers first, preserving ordinary queued text', async () => {
+  it('sends an answer immediately into the active turn while ordinary text stays queued', async () => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-queued-answer-'));
     const file = resolve(dir, 'rollout.jsonl');
     const row = (payload: Record<string, unknown>) => JSON.stringify({ type: 'response_item', payload }) + '\n';
@@ -155,12 +156,21 @@ describe('Codex Conversation adapter', () => {
       const questionId = item.questions[0]!.id;
       const request = { questionId, text: 'my answer', delivery: 'prompt' as const,
         clientRequestId: 'question-answer:' + questionId };
-      expect(await service.send(lease, request)).toMatchObject({ status: 'queued' });
-      await service.queueAction(lease, { action: 'remove', itemId: request.clientRequestId });
-      expect(await service.send(lease, { ...request, text: 'updated answer' })).toMatchObject({ status: 'queued' });
       expect(await service.send(lease, { delivery: 'prompt', text: 'my answer', clientRequestId: 'ordinary' }))
         .toMatchObject({ status: 'queued' });
-      expect((await service.queueSnapshot(lease)).items.map((entry) => entry.id)).toEqual([request.clientRequestId, 'ordinary']);
+      const resume = await service.pauseSessionDelivery({ agentId: 'codex', sessionId: 'thread-1' });
+      expect(await service.send(lease, request)).toMatchObject({ status: 'rejected', nativeMutation: false });
+      resume();
+      harness.app.dispatchSteer.mockResolvedValueOnce({busy: true});
+      expect(await service.send(lease, request)).toMatchObject({status: 'rejected', nativeMutation: false});
+      expect(await service.send(lease, request)).toMatchObject({ status: 'accepted' });
+      expect(await service.send(lease, request)).toMatchObject({ status: 'accepted' });
+      expect(await service.send(lease, {...request, text: 'changed'})).toMatchObject({ status: 'rejected', reason: 'conflict' });
+      expect(harness.app.dispatchSteer).toHaveBeenCalledTimes(2);
+      expect(harness.app.dispatchSteer).toHaveBeenCalledWith('%1', 'thread-1',
+        expect.stringContaining('my answer'), request.clientRequestId,
+        expect.objectContaining({ kind: 'steer-active-turn', nativeTurnId: 'turn' }), expect.any(Object));
+      expect((await service.queueSnapshot(lease)).items.map((entry) => entry.id)).toEqual(['ordinary']);
       const answer = { questionItemId: '["request_user_input_async","call_q",0]', question: 'Why?', answer: 'PC answer' };
       await appendFile(file, row({ type: 'message', role: 'user', content: [{ type: 'input_text',
         text: '# Context from my IDE setup:\nContext\n## My request for Codex:\n<send_user_message_question_reply>\n'
@@ -172,7 +182,7 @@ describe('Codex Conversation adapter', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
-  it('drains a restored question submission with the original native ID and answer text', async () => {
+  it('discards an unsent legacy queued answer and only submits after explicit reconfirmation', async () => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-restore-answer-'));
     const file = resolve(dir, 'rollout.jsonl');
     const row = (payload: Record<string, unknown>) => JSON.stringify({ type: 'response_item', payload }) + '\n';
@@ -192,14 +202,25 @@ describe('Codex Conversation adapter', () => {
       if (!item || item.kind !== 'message' || !item.questions) throw new Error('no question');
       const questionId = item.questions[0]!.id;
       const request = { questionId, clientRequestId: 'question-answer:' + questionId, text: 'Yes', delivery: 'prompt' as const };
-      expect(await first.send(lease, request)).toMatchObject({ status: 'queued' });
-      expect(harness.app.dispatchPrompt).not.toHaveBeenCalled();
+      const now = Date.now();
+      store.save({ version: 2, ledgerRevision: 1, cycles: [
+        { agentId: 'codex', sessionId: 'thread-1', state: 'awaiting_non_idle', revision: 1,
+          ownerSubmissionId: request.clientRequestId, activityEpoch: 'epoch', baselineRevision: 1 },
+      ], submissions: [
+        { agentId: 'codex', sessionId: 'thread-1', questionId, clientRequestId: request.clientRequestId,
+          text: 'Yes', payloadHash: createHash('sha256').update('Yes').digest('hex'), state: 'queued',
+          revision: 1, queueOrderKey: 'old-question', createdAt: now, updatedAt: now },
+      ] });
       const restored = new ConversationService(options);
-      await restored.queueSnapshot(lease);
-      await vi.waitFor(() => expect(harness.app.dispatchPrompt).toHaveBeenCalledWith('%1', 'thread-1',
-        '<send_user_message_question_reply>\n' + JSON.stringify([{ answer: 'Yes', question: 'Proceed?',
-          questionItemId: '["request_user_input_async","call_restore",0]' }]) + '\n</send_user_message_question_reply>',
-        request.clientRequestId, expect.any(Function)));
+      const nextStartup = new ConversationService(options);
+      expect((await nextStartup.queueSnapshot(lease)).items).toEqual([]);
+      expect(harness.app.dispatchSteer).not.toHaveBeenCalled();
+      harness.app.dispatchSteer.mockRejectedValueOnce(new Error('RPC acknowledgement lost'));
+      expect(await restored.send(lease, request)).toMatchObject({status: 'unknown'});
+      const again = new ConversationService(options);
+      expect(await again.send(lease, request)).toMatchObject({status: 'unknown'});
+      expect((await again.queueSnapshot(lease)).items).toEqual([]);
+      expect(harness.app.dispatchSteer).toHaveBeenCalledTimes(1);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

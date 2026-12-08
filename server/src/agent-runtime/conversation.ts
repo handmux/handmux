@@ -361,6 +361,7 @@ export class ConversationService {
   readonly #sessionReads = new Map<string, Promise<void>>();
   readonly #inFlightSends = new Map<string, InFlightSend>();
   readonly #sessionDispatches = new Map<string, Set<Promise<ConversationSubmitReceipt>>>();
+  readonly #startingSessions = new Set<string>();
   readonly #sessionPauseCounts = new Map<string, number>();
   readonly #dispatchers = new Map<string, DispatcherState>();
   readonly #lastRuns = new Map<string, AgentRunLease>();
@@ -390,6 +391,7 @@ export class ConversationService {
       if (!bounded(agentId, 64) || !adapter || adapter.apiVersion !== 1
         || typeof adapter.discoverNative !== 'function' || typeof adapter.readNativePage !== 'function'
         || (adapter.dispatchPrompt !== undefined && typeof adapter.dispatchPrompt !== 'function')
+        || (adapter.dispatchQuestionAnswer !== undefined && typeof adapter.dispatchQuestionAnswer !== 'function')
         || (adapter.dispatchSteer !== undefined && typeof adapter.dispatchSteer !== 'function')) {
         throw new TypeError(`Invalid Conversation adapter: ${agentId}`);
       }
@@ -438,6 +440,17 @@ export class ConversationService {
       } else retainedLegacy.push(legacy);
     }
     this.#state.legacySends = retainedLegacy;
+    // Earlier releases queued busy question answers. Only a new user confirmation may submit one.
+    const retained = this.#state.submissions.filter((item) => !(item.questionId && item.state === 'queued'));
+    if (retained.length !== this.#state.submissions.length) {
+      for (const cycle of this.#state.cycles) {
+        if (!cycle.ownerSubmissionId) continue;
+        const owner = this.#submission(cycle.agentId, cycle.sessionId, cycle.ownerSubmissionId);
+        if (owner?.questionId && owner.state === 'queued') delete cycle.ownerSubmissionId;
+      }
+      this.#state.submissions = retained;
+      changed = true;
+    }
     for (const record of this.#state.submissions) {
       if (record.state === 'dispatching' || record.state === 'steering') {
         record.state = 'unknown';
@@ -828,7 +841,7 @@ export class ConversationService {
     }
     const source = this.#source(request.clientRequestId);
     const adapter = this.#adapter(run.ref.agentId);
-    if (!adapter.dispatchPrompt) {
+    if (!request.questionId && !adapter.dispatchPrompt) {
       return { status: 'rejected', reason: 'unsupported', nativeMutation: false };
     }
     const session = { agentId: run.ref.agentId, sessionId: run.ref.sessionId };
@@ -862,13 +875,10 @@ export class ConversationService {
           : receipt.status === 'unknown' ? { nativeMutation: 'unknown' as const } : {}),
       };
     }
-    if (request.questionId && !this.#submission(session.agentId, session.sessionId, request.clientRequestId)) {
-      if (!adapter.canAnswerQuestion) return { status: 'rejected', reason: 'unsupported', nativeMutation: false };
-      try {
-        if (!await adapter.canAnswerQuestion(run, request.questionId)) {
-          return { status: 'rejected', reason: 'conflict', nativeMutation: false };
-        }
-      } catch { return { status: 'rejected', reason: 'temporarily_unavailable', nativeMutation: false }; }
+    if (request.questionId) {
+      return this.#trackDispatch(owner, this.#sendQuestionAnswer(run, session, {
+        questionId: request.questionId, clientRequestId: request.clientRequestId, text: request.text,
+      }, payloadHash));
     }
     if (source && !this.#submission(session.agentId, session.sessionId, request.clientRequestId)) {
       const reason = await this.#checkSource(source, run, request.clientRequestId, request.text);
@@ -876,9 +886,6 @@ export class ConversationService {
     }
     const activity = await this.#activitySource.read(run);
     const begin = await this.#withWrite(() => {
-      if (request.questionId && (run.signal.aborted || this.#runs.resolve(run.ref) !== run)) {
-        return { kind: 'receipt' as const, value: { status: 'rejected', reason: 'stale_run', nativeMutation: false } as const };
-      }
       const completed = this.#deliveryReceipt(session.agentId, session.sessionId, request.clientRequestId);
       if (completed) {
         const value = completed.payloadHash === payloadHash || completed.payloadHash === legacyPayloadHash
@@ -921,13 +928,12 @@ export class ConversationService {
       // provider whose own input would accept the text mid-turn, because joining a running turn is the
       // user's decision, not a side effect of pressing send (that is what steer / 「立刻引导」 is for).
       const direct = activity.activity === 'idle' && activity.activeTurn.state === 'none'
-        && cycle.state === 'closed' && !hasQueue
+        && this.#canStartTurn(cycle) && !hasQueue
         && !this.#isSessionDeliveryPaused(session);
       const revision = ++this.#state.ledgerRevision;
       const submission: PersistedConversationSubmission = {
         agentId: session.agentId, sessionId: session.sessionId,
         clientRequestId: request.clientRequestId, text: request.text, payloadHash,
-        ...(request.questionId ? { questionId: request.questionId } : {}),
         state: direct ? 'dispatching' : 'queued', revision,
         ...(direct ? { dispatchOrigin: 'direct' as const } : {
           queueOrderKey: this.#queueOrderKey(now, revision),
@@ -936,8 +942,8 @@ export class ConversationService {
         ...this.#currentBaseline(session.agentId, session.sessionId),
       };
       this.#state.submissions.push(submission);
-      if (direct) this.#claimCycle(cycle, submission, activity);
-      try { this.#save(); } catch {
+      if (direct) this.#claimCycle(cycle, submission.clientRequestId, activity);
+      try { this.#saveStartClaim(direct ? owner : undefined); } catch {
         this.#state = before;
         return { kind: 'receipt' as const, value: {
           status: 'rejected', reason: 'temporarily_unavailable', nativeMutation: false,
@@ -952,6 +958,103 @@ export class ConversationService {
       return begin.value;
     }
     return this.#dispatchClaim(run, begin.id, 'direct');
+  }
+
+  async #sendQuestionAnswer(
+    run: AgentRunLease, session: AgentSessionRef,
+    request: { questionId: string; clientRequestId: string; text: string }, payloadHash: string,
+  ): Promise<ConversationSubmitReceipt> {
+    const reject = (reason: ConversationReason): ConversationSubmitReceipt => ({
+      status: 'rejected', reason, nativeMutation: false,
+    });
+    const adapter = this.#adapter(session.agentId);
+    if (!adapter.dispatchQuestionAnswer) return reject('unsupported');
+    const id = request.clientRequestId;
+    // A pre-upgrade mutation may still be unconfirmed. Never submit it again.
+    const legacy = this.#submission(session.agentId, session.sessionId, id);
+    if (legacy) return legacy.payloadHash === payloadHash ? this.#submitReceipt(legacy) : reject('conflict');
+    const current = () => !run.signal.aborted && this.#runs.resolve(run.ref) === run
+      && !this.#dispatchFences.has(session.agentId) && !this.#isSessionDeliveryPaused(session);
+    if (!current()) return reject('temporarily_unavailable');
+    let activity: ConversationActivitySnapshot;
+    try { activity = await this.#activitySource.read(run); }
+    catch { return reject('temporarily_unavailable'); }
+    const plan: ConversationSteerPlan = {
+      activityEpoch: activity.epoch, activityRevision: activity.revision, kind: 'start-turn-fallback',
+    };
+    if (activity.activeTurn.state === 'active' && activity.activity !== 'unknown' && activity.activity !== 'idle') {
+      plan.kind = 'steer-active-turn';
+      plan.nativeTurnId = activity.activeTurn.nativeTurnId;
+    } else if (activity.activeTurn.state !== 'none' || activity.activity !== 'idle') {
+      return reject('temporarily_unavailable');
+    }
+    const startsTurn = plan.kind === 'start-turn-fallback';
+    const owner = sessionKey(session.agentId, session.sessionId);
+    if (startsTurn) await this.#observeActivity(run, activity);
+    const existing = await this.#withWrite(() => {
+      const receipt = this.#deliveryReceipt(session.agentId, session.sessionId, id);
+      if (receipt) return receipt.payloadHash === payloadHash ? this.#deliveryReceiptView(receipt) : reject('conflict');
+      if (!current()) return reject('temporarily_unavailable');
+      const before = structuredClone(this.#state);
+      const now = this.#now();
+      if (startsTurn) {
+        const cycle = this.#cycle(session.agentId, session.sessionId, activity);
+        if (!this.#canStartTurn(cycle)) return reject('temporarily_unavailable');
+        this.#claimCycle(cycle, id, activity);
+      }
+      this.#state.deliveryReceipts ??= [];
+      this.#state.deliveryReceipts.push({
+        ...session, clientRequestId: id, payloadHash, status: 'dispatching',
+        ...(startsTurn ? { steerDispatchPlan: plan } : {}),
+        acceptedAt: now, expiresAt: now + SEND_RETENTION_MS,
+        ...this.#currentBaseline(session.agentId, session.sessionId),
+      });
+      try { this.#saveStartClaim(startsTurn ? owner : undefined); }
+      catch { this.#state = before; return reject('temporarily_unavailable'); }
+      return undefined;
+    });
+    if (existing) return existing;
+    try {
+      let result: ConversationDispatchReceipt;
+      try { result = await adapter.dispatchQuestionAnswer(run, { ...request, plan }, current); }
+      catch { result = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'delivery_unconfirmed' }; }
+      return await this.#withWrite<ConversationSubmitReceipt>(() => {
+        const receipt = this.#deliveryReceipt(session.agentId, session.sessionId, id);
+        if (!receipt) return { status: 'unknown', nativeMutation: 'unknown', reason: 'delivery_unconfirmed' };
+        if (receipt.canonicalObservedAt !== undefined) result = { outcome: 'accepted' };
+        const before = structuredClone(this.#state);
+        if (startsTurn) {
+          const cycle = this.#cycle(session.agentId, session.sessionId, activity);
+          if (cycle.ownerSubmissionId === id) {
+            // An unknown ACK may have started the turn. Keep its normal completion gate while
+            // the bodyless receipt independently preserves uncertainty about this particular answer.
+            if (cycle.state === 'dispatching') {
+              cycle.state = result.outcome === 'busy' || result.outcome === 'rejected' ? 'closed' : 'awaiting_non_idle';
+            }
+            delete cycle.ownerSubmissionId;
+            cycle.revision += 1;
+          }
+        }
+        let response: ConversationSubmitReceipt;
+        if (result.outcome === 'rejected' || result.outcome === 'busy') {
+          this.#state.deliveryReceipts = this.#state.deliveryReceipts!.filter((row) => row !== receipt);
+          response = reject(result.outcome === 'rejected' ? result.reason : 'temporarily_unavailable');
+        } else {
+          receipt.status = result.outcome;
+          if (result.outcome === 'accepted' && result.nativeId) receipt.nativeId = result.nativeId;
+          response = this.#deliveryReceiptView(receipt);
+        }
+        try { this.#save(); return response; } catch {
+          this.#state = before;
+          return { status: 'unknown', nativeMutation: 'unknown', reason: 'temporarily_unavailable' };
+        }
+      });
+    } finally {
+      if (startsTurn) {
+        this.#startingSessions.delete(owner);
+        this.#wake(owner);
+      }
+    }
   }
 
   async pauseSessionDelivery(session: AgentSessionRef): Promise<() => void> {
@@ -1440,7 +1543,6 @@ export class ConversationService {
       if (item && event.durableItemId && item.id !== event.durableItemId) {
         throw new ConversationContractError('Conversation settlement ids disagree');
       }
-      if (item) await this.#retireAnsweredQuestions(state.session, [item]);
       state.provisional.delete(event.provisionalId);
       if (!item && !event.durableItemId) {
         await this.#emitGap(state);
@@ -1578,32 +1680,12 @@ export class ConversationService {
     this.#store.save(structuredClone(this.#state));
   }
 
-  async #retireAnsweredQuestions(session: AgentSessionRef, items: readonly ConversationItem[]): Promise<void> {
-    const answered = new Set(items.flatMap((item) => {
-      if (item.kind !== 'message') return [];
-      const ids = item.extensions?.['conversation.answeredQuestions'];
-      return item.role === 'user' && Array.isArray(ids) ? ids.filter((id) => typeof id === 'string')
-        : item.questions?.filter((q) => q.answered).map((q) => q.id) ?? [];
-    }));
-    if (answered.size) await this.#withWrite(() => {
-      const retained = this.#state.submissions.filter((entry) => !(entry.agentId === session.agentId
-        && entry.sessionId === session.sessionId && entry.state === 'queued'
-        && entry.questionId && answered.has(entry.questionId)));
-      if (retained.length === this.#state.submissions.length) return;
-      const before = this.#state.submissions;
-      this.#state.submissions = retained;
-      try { this.#save(); } catch (error) { this.#state.submissions = before; throw error; }
-      this.#wake(sessionKey(session.agentId, session.sessionId));
-    });
-  }
-
   async #observeCanonicalItems(
     session: AgentSessionRef,
     items: readonly ConversationItem[],
     projection?: Projection,
     previousFrontier?: Projection,
   ): Promise<void> {
-    await this.#retireAnsweredQuestions(session, items);
     for (let index = 0; index < items.length; index += 1) {
       const item = items[index]!;
       if (item.kind !== 'message' || item.role !== 'user') continue;
@@ -1710,6 +1792,17 @@ export class ConversationService {
         settled.canonicalObservedAt ??= now;
         settled.status = 'accepted';
         if (nativeId !== undefined) settled.nativeId = nativeId;
+        if (correlationId.startsWith('question-answer:') && settled.steerDispatchPlan?.kind === 'start-turn-fallback') {
+          const cycle = this.#state.cycles.find((entry) => entry.agentId === session.agentId
+            && entry.sessionId === session.sessionId && entry.ownerSubmissionId === correlationId);
+          if (cycle) {
+            delete cycle.ownerSubmissionId;
+            if (cycle.state === 'unknown' || cycle.state === 'dispatching') {
+              cycle.state = cycle.nonIdleRevision === undefined ? 'awaiting_non_idle' : 'awaiting_idle';
+            }
+            cycle.revision += 1;
+          }
+        }
         try { this.#save(); return true; } catch { this.#state = before; return false; }
       }
       const cycle = this.#state.cycles.find((candidate) => candidate.agentId === session.agentId
@@ -1780,13 +1873,24 @@ export class ConversationService {
     return cycle;
   }
 
+  #canStartTurn(cycle: PersistedConversationCycle): boolean {
+    return cycle.state === 'closed' && !this.#startingSessions.has(sessionKey(cycle.agentId, cycle.sessionId));
+  }
+
+  #saveStartClaim(owner?: string): void {
+    this.#save();
+    // Another pane can report idle, and history can prove acceptance before the RPC returns.
+    // Keep ownership of the in-flight start until its native operation actually settles.
+    if (owner) this.#startingSessions.add(owner);
+  }
+
   #claimCycle(
     cycle: PersistedConversationCycle,
-    submission: PersistedConversationSubmission,
+    submissionId: string,
     activity: ConversationActivitySnapshot,
   ): void {
     cycle.state = 'dispatching';
-    cycle.ownerSubmissionId = submission.clientRequestId;
+    cycle.ownerSubmissionId = submissionId;
     cycle.activityEpoch = activity.epoch;
     cycle.baselineRevision = activity.revision;
     this.#setCycleCompletionBaseline(cycle, activity.completionToken);
@@ -1905,9 +2009,23 @@ export class ConversationService {
       status: 'rejected', reason: 'invalid_request', nativeMutation: false,
     });
     const owner = sessionKey(run.ref.agentId, sessionId);
+    const startsTurn = origin !== 'steer' || detached?.steerDispatchPlan?.kind === 'start-turn-fallback';
+    if (!startsTurn) return this.#trackDispatch(owner, this.#dispatchClaimNow(run, submissionId, origin, detached));
+    let native: Promise<ConversationDispatchReceipt> | undefined;
+    const dispatch = this.#dispatchClaimNow(run, submissionId, origin, detached, (operation) => { native = operation; });
+    this.#trackDispatch(owner, dispatch.finally(async () => {
+      // Revocation returns an unknown receipt immediately. The old pane can still finish a native
+      // start, so both session restart and another pane's start must wait for the actual operation.
+      if (native && run.signal.aborted) await native.catch(() => {});
+      this.#startingSessions.delete(owner);
+      if (run.signal.aborted) this.#wake(owner);
+    }));
+    return dispatch;
+  }
+
+  #trackDispatch(owner: string, operation: Promise<ConversationSubmitReceipt>): Promise<ConversationSubmitReceipt> {
     const active = this.#sessionDispatches.get(owner) ?? new Set<Promise<ConversationSubmitReceipt>>();
     this.#sessionDispatches.set(owner, active);
-    const operation = this.#dispatchClaimNow(run, submissionId, origin, detached);
     active.add(operation);
     const remove = (): void => {
       active.delete(operation);
@@ -1924,6 +2042,7 @@ export class ConversationService {
     submissionId: string,
     origin: 'direct' | 'queue' | 'steer',
     detached?: PersistedConversationSubmission,
+    onNativeStart?: (operation: Promise<ConversationDispatchReceipt>) => void,
   ): Promise<ConversationSubmitReceipt> {
     const runRef = copyRun(run.ref);
     if (!runRef.sessionId) {
@@ -1975,8 +2094,7 @@ export class ConversationService {
         })
         : adapter.dispatchPrompt?.(
           run,
-          { clientRequestId: item.clientRequestId, text: item.text,
-            ...(item.questionId ? { questionId: item.questionId } : {}) },
+          { clientRequestId: item.clientRequestId, text: item.text },
           {
             ...(source ? { sourceBound: true as const } : {}),
             validate: async () => {
@@ -2012,9 +2130,12 @@ export class ConversationService {
           },
         );
       if (!operation) receipt = { outcome: 'rejected', nativeMutation: false, reason: 'unsupported' };
-      else receipt = await raceRunAbort(run.signal, operation, {
-        outcome: 'unknown', nativeMutation: 'unknown', reason: 'delivery_unconfirmed',
-      });
+      else {
+        onNativeStart?.(operation);
+        receipt = await raceRunAbort(run.signal, operation, {
+          outcome: 'unknown', nativeMutation: 'unknown', reason: 'delivery_unconfirmed',
+        });
+      }
     } catch {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'temporarily_unavailable' };
     }
@@ -2031,8 +2152,7 @@ export class ConversationService {
       && (receipt.outcome === 'accepted' || retryableSourceRefusal)) {
       receipt = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'stale_run' };
     }
-    const deferSource = origin === 'queue' && receipt.outcome === 'rejected' && (retryableSourceRefusal
-      || (!!item.questionId && receipt.reason === 'temporarily_unavailable'));
+    const deferSource = origin === 'queue' && retryableSourceRefusal;
     const result = await this.#withWrite<ConversationSubmitReceipt>(() => {
       const current = this.#submission(runRef.agentId, runRef.sessionId!, submissionId);
       if (!current) {
@@ -2181,8 +2301,7 @@ export class ConversationService {
         if (cycle.ownerSubmissionId === current.clientRequestId) delete cycle.ownerSubmissionId;
         this.#settleAccepted(current, receipt.nativeId);
       } else if (receipt.outcome === 'busy' || receipt.outcome === 'rejected') {
-        if (receipt.outcome === 'rejected' && (origin === 'direct'
-          || (current.questionId && receipt.reason === 'conflict'))) {
+        if (receipt.outcome === 'rejected' && origin === 'direct') {
           this.#state.submissions = this.#state.submissions.filter((candidate) => candidate !== current);
           cycle.state = 'closed'; delete cycle.ownerSubmissionId; cycle.revision += 1;
           try { this.#save(); } catch { this.#state = before; }
@@ -2335,7 +2454,7 @@ export class ConversationService {
             activityRevision: activity.revision, nativeTurnId: activity.activeTurn.nativeTurnId,
           };
         } else if (activity.activity === 'idle' && activity.activeTurn.state === 'none'
-          && cycle.state === 'closed') {
+          && this.#canStartTurn(cycle)) {
           plan = {
             kind: 'start-turn-fallback', activityEpoch: activity.epoch,
             activityRevision: activity.revision,
@@ -2355,7 +2474,7 @@ export class ConversationService {
           };
         } else item.steerAnchor = { viewId: 'current' };
         item.revision = ++this.#state.ledgerRevision; item.updatedAt = this.#now();
-        if (plan.kind === 'start-turn-fallback') this.#claimCycle(cycle, item, activity);
+        if (plan.kind === 'start-turn-fallback') this.#claimCycle(cycle, item.clientRequestId, activity);
         const detached = structuredClone(item);
         const now = this.#now();
         const delivery: PersistedConversationDeliveryReceipt = {
@@ -2377,7 +2496,10 @@ export class ConversationService {
         this.#state.submissions = this.#state.submissions.filter((candidate) => candidate !== item);
         this.#state.deliveryReceipts ??= [];
         this.#state.deliveryReceipts.push(delivery);
-        try { this.#save(); return detached; } catch { this.#state = before; throw new ConversationContractError('Conversation queue is temporarily unavailable'); }
+        try {
+          this.#saveStartClaim(plan.kind === 'start-turn-fallback' ? sessionKey(item.agentId, item.sessionId) : undefined);
+          return detached;
+        } catch { this.#state = before; throw new ConversationContractError('Conversation queue is temporarily unavailable'); }
       });
     } catch { return rejected(); }
     const receipt = await this.#dispatchClaim(run, planned.clientRequestId, 'steer', planned);
@@ -2517,7 +2639,7 @@ export class ConversationService {
           })) return null;
           if (activity.activity !== 'idle' || activity.activeTurn.state !== 'none') return null;
           const cycle = this.#cycle(run.ref.agentId, run.ref.sessionId!, activity);
-          if (cycle.state !== 'closed') return null;
+          if (!this.#canStartTurn(cycle)) return null;
           const editing = this.#editLeases.get(owner);
           if (editing && editing.expiresAt > this.#now()) return null;
           const head = this.#state.submissions.filter((item) => item.agentId === run.ref.agentId
@@ -2529,8 +2651,8 @@ export class ConversationService {
           head.state = 'dispatching'; head.dispatchOrigin = 'queue'; head.lastRunId = run.ref.runId;
           Object.assign(head, this.#currentBaseline(run.ref.agentId, run.ref.sessionId!));
           head.revision = ++this.#state.ledgerRevision; head.updatedAt = this.#now();
-          this.#claimCycle(cycle, head, activity);
-          try { this.#save(); return head.clientRequestId; } catch { this.#state = before; return null; }
+          this.#claimCycle(cycle, head.clientRequestId, activity);
+          try { this.#saveStartClaim(owner); return head.clientRequestId; } catch { this.#state = before; return null; }
         });
         if (claimed) await this.#dispatchClaim(run, claimed, 'queue');
       } while (state.wakePending);

@@ -882,7 +882,7 @@ export function useAgentConversation(
         {
           ...attempt, status: 'sending' as const, createdAt: Date.now(),
           ...(attempt.questionId ? { sourceLocked: true as const } : {}),
-          owner: options.queueHint ? 'queue' as const : 'timeline' as const,
+          owner: !attempt.questionId && options.queueHint ? 'queue' as const : 'timeline' as const,
           baselineKeys: baselineSlots.map((slot) => slot.key),
           ...(baselineTailKey ? { baselineTailKey } : {}),
         },
@@ -1233,7 +1233,7 @@ export function useAgentConversation(
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
     if (!attempt || attempt.status !== 'unknown' || !run?.sessionId) return false;
     if (attempt.questionId) {
-      await send(attempt.text, { questionId: attempt.questionId, queueHint: attempt.owner === 'queue' });
+      await send(attempt.text, { questionId: attempt.questionId });
       return false;
     }
     if (attempt.sourceLocked) return false;

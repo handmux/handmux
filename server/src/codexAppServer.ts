@@ -1,5 +1,5 @@
 import { codexAnswerInput, codexAnswerEntries, currentCodexQuestion } from './agents/codexAsyncQuestions.js';
-import type { CodexQuestion } from './agents/codexAsyncQuestions.js';
+import type { CodexAnswerGuard, CodexQuestion } from './agents/codexAsyncQuestions.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
@@ -304,6 +304,7 @@ interface InboxState {
 }
 
 interface PendingRpc {
+  method: string;
   resolve: (value: RpcResult) => void;
   reject: (reason?: unknown) => void;
   timer: NodeJS.Timeout;
@@ -474,6 +475,22 @@ function approvalDecision(value: unknown, index: number): string | StructuredDec
   return typeof value === 'string' && SIMPLE_DECISIONS.has(value)
     ? value
     : structuredDecision(value, index);
+}
+
+class CodexRpcError extends Error {
+  constructor(readonly method: string, response: unknown) {
+    super(asError(response).message, { cause: response });
+  }
+
+  get refusedTurnInput(): boolean {
+    if (this.method !== 'turn/steer' && this.method !== 'turn/start') return false;
+    const response = recordOf(this.cause);
+    const info = recordOf(recordOf(response?.data)?.codexErrorInfo);
+    if (recordOf(info?.activeTurnNotSteerable)) return true;
+    if ([-32600, -32601, -32602, -32001].includes(Number(response?.code))) return true;
+    return this.method === 'turn/steer' && (this.message === 'no active turn to steer'
+      || /^expected active turn id `[^`]+` but found `[^`]+`$/.test(this.message));
+  }
 }
 
 function asError(error: unknown): Error {
@@ -1148,7 +1165,7 @@ class CodexAppConnection {
       if (!waiter) return;
       this.pending.delete(message.id);
       clearTimeout(waiter.timer);
-      if (message.error) waiter.reject(asError(message.error));
+      if (message.error) waiter.reject(new CodexRpcError(waiter.method, message.error));
       else waiter.resolve(rpcResultOf(message.result));
       return;
     }
@@ -1938,9 +1955,23 @@ class CodexAppConnection {
     text: string,
     requestId: string,
     plan: { kind: 'steer-active-turn' | 'start-turn-fallback'; nativeTurnId?: string },
+    answerGuard?: CodexAnswerGuard,
   ): Promise<{ busy: true } | { busy: false; result: AppTurn | UnknownRecord | null }> {
-    await this.ensureThread(threadId);
-    this.requireCurrentThread(threadId);
+    try {
+      await this.ensureThread(threadId);
+      if (answerGuard && (!await answerGuard.validate() || !answerGuard.isCurrent())) return { busy: true };
+      this.requireCurrentThread(threadId);
+    } catch (error) {
+      if (answerGuard) return { busy: true };
+      throw error;
+    }
+    if (answerGuard) {
+      const state = this.state(threadId);
+      const status = state.status?.type ?? state.thread?.status?.type;
+      const canStart = status === 'idle' || (status === 'systemError' && state.thread?.canAcceptDirectInput === true
+        && ['completed', 'failed', 'interrupted'].includes(String(state.lastTurn?.status)));
+      if (plan.kind === 'steer-active-turn' ? status !== 'active' : !canStart) return { busy: true };
+    }
     const activeTurnId = this.activeTurn(threadId);
     if (plan.kind === 'steer-active-turn') {
       if (!plan.nativeTurnId || activeTurnId !== plan.nativeTurnId) return { busy: true };
@@ -2676,7 +2707,7 @@ class CodexAppConnection {
         reject(new Error(`Codex App Server timed out: ${method}`));
       }, this.timeoutMs);
       timer.unref?.();
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject, timer });
       if (resumeThreadId !== null) {
         this.pendingResumes.set(resumeThreadId, id);
         this.pendingResumeRequests.set(id, resumeThreadId);
@@ -3686,11 +3717,23 @@ export function createCodexAppServer({
       text: string,
       requestId: string,
       plan: { kind: 'steer-active-turn' | 'start-turn-fallback'; nativeTurnId?: string },
+      answerGuard?: CodexAnswerGuard,
     ) {
-      const client = await connection(pane);
-      if (!client) throw new Error('Codex session is not managed by Handmux');
-      await client.assertCurrentThread(threadId);
-      return client.dispatchSteerDirect(threadId, text, requestId, plan);
+      let client;
+      try {
+        client = await connection(pane);
+        if (!client) throw new Error('Codex session is not managed by Handmux');
+        await client.assertCurrentThread(threadId);
+      } catch (error) {
+        if (answerGuard) return { busy: true };
+        throw error;
+      }
+      try {
+        return await client.dispatchSteerDirect(threadId, text, requestId, plan, answerGuard);
+      } catch (error) {
+        if (answerGuard && error instanceof CodexRpcError && error.refusedTurnInput) return { busy: true };
+        throw error;
+      }
     },
     async steerQueued(pane: string, threadId: string, itemId: string) {
       const client = await connection(pane);

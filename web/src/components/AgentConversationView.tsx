@@ -762,7 +762,7 @@ export default function AgentConversationView({
             const answer = value.type === 'text' ? value.text : value.type === 'selection'
               ? openQuestion.options?.[Number(value.optionIds[0])] : undefined;
             if (!answer || questionStatus(openQuestion)) return;
-            await conversation.send(answer, { questionId: openQuestion.id, queueHint: working || (!!activity && activity !== 'idle') });
+            await conversation.send(answer, { questionId: openQuestion.id });
           }
           setQuestionTarget(null);
         }} />}

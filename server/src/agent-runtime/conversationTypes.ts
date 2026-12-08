@@ -55,7 +55,11 @@ export interface AgentConversationAdapterV1 {
     Promise<ConversationAdapterPage>;
   observeNative?(run: AgentRunLease, sink: ConversationAdapterEventSink):
     Promise<ConversationAdapterLiveHandle>;
-  canAnswerQuestion?(run: AgentRunLease, questionId: string): Promise<boolean>;
+  dispatchQuestionAnswer?(
+    run: AgentRunLease,
+    request: ConversationPromptRequest & { questionId: string; plan: ConversationSteerPlan },
+    isCurrent: () => boolean,
+  ): Promise<ConversationDispatchReceipt>;
   dispatchPrompt?(
     run: AgentRunLease,
     request: ConversationPromptRequest,
@@ -302,7 +306,6 @@ export interface ConversationSendRequest {
 }
 
 export interface ConversationPromptRequest {
-  questionId?: string;
   clientRequestId: string;
   text: string;
 }

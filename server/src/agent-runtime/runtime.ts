@@ -214,6 +214,7 @@ function validConversationAdapter(value: unknown): value is AgentConversationAda
   return adapter !== null && typeof adapter === 'object' && adapter.apiVersion === 1
     && typeof adapter.discoverNative === 'function' && typeof adapter.readNativePage === 'function'
     && (adapter.dispatchPrompt === undefined || typeof adapter.dispatchPrompt === 'function')
+    && (adapter.dispatchQuestionAnswer === undefined || typeof adapter.dispatchQuestionAnswer === 'function')
     && (adapter.dispatchSteer === undefined || typeof adapter.dispatchSteer === 'function');
 }
 
