@@ -110,6 +110,39 @@ describe('useAgentSessionControl', () => {
     expect(result.current.modelControl).toEqual(first);
   });
 
+  it('retains a read-only model only for the same conversation until a replacement run has a snapshot', async () => {
+    const replacementRead = deferred<AgentModelControlSnapshot>();
+    vi.mocked(readAgentModelControl).mockResolvedValueOnce(first).mockReturnValueOnce(replacementRead.promise);
+    const { result, rerender } = renderHook<ReturnType<typeof useAgentSessionControl>, {
+      active: typeof run | null;
+      display: typeof run;
+    }>(
+      ({ active, display }) => (
+        useAgentSessionControl(active, undefined, display)
+      ),
+      { initialProps: { active: run, display: run } },
+    );
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+
+    rerender({ active: null, display: run });
+    expect(result.current.modelControl).toEqual({ ...first, canUpdate: false });
+    await result.current.refresh();
+    await result.current.update({ effort: 'high' });
+    expect(readAgentModelControl).toHaveBeenCalledTimes(1);
+    expect(updateAgentModelControl).not.toHaveBeenCalled();
+
+    rerender({ active: null, display: { ...run, sessionId: 'session-2' } });
+    expect(result.current.modelControl).toBeNull();
+
+    const replacement = { ...run, runId: 'run-2' };
+    rerender({ active: replacement, display: replacement });
+    expect(result.current.modelControl).toEqual({ ...first, canUpdate: false });
+    await expect(result.current.update({ effort: 'high' })).rejects.toThrow('session_control_read_only');
+    expect(updateAgentModelControl).not.toHaveBeenCalled();
+    await act(async () => { replacementRead.resolve(updated); });
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
   it('serializes writes so a double activation cannot dispatch twice', async () => {
     vi.mocked(readAgentModelControl).mockResolvedValue(first);
     const pending = deferred<AgentModelControlSnapshot>();

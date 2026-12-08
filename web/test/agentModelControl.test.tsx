@@ -85,6 +85,20 @@ describe('AgentModelControl', () => {
     expect(control.update).not.toHaveBeenCalled();
   });
 
+  it('discards unfinished effort changes when the same conversation gets a new run', () => {
+    const first = controller();
+    const replacement = controller();
+    const view = render(<AgentModelControl control={first} busy={false} runId="old" />);
+    fireEvent.click(screen.getByRole('button', { name: '设置模型、服务等级和思考强度' }));
+    fireEvent.keyDown(screen.getByRole('slider', { name: '思考强度' }), { key: 'End' });
+    expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('high');
+
+    view.rerender(<AgentModelControl control={replacement} busy={false} runId="new" />);
+    fireEvent.keyUp(screen.getByRole('slider'), { key: 'End' });
+    expect(screen.getByRole('slider').getAttribute('aria-valuetext')).toBe('low');
+    expect(replacement.update).not.toHaveBeenCalled();
+  });
+
   it('uses a single non-fast tier own label and can return to the default tier', async () => {
     const control = controller({
       modelControl: {

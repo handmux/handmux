@@ -32,22 +32,24 @@ function isCurrentRun(current: AgentRunRef | null, expected: AgentRunRef): boole
 export function useAgentSessionControl(
   run: AgentRunRef | null,
   onAuthFail?: () => void,
+  displayIdentity?: Pick<AgentRunRef, 'agentId' | 'paneId' | 'sessionId'> | null,
 ): AgentSessionControlController {
   const [status, setStatus] = useState<AgentSessionControlController['status']>('idle');
   const [error, setError] = useState<string | null>(null);
-  const [modelControl, setModelControl] = useState<AgentModelControlSnapshot | null>(null);
   const [saving, setSaving] = useState(false);
   const generation = useRef(0);
   const operation = useRef(0);
   const writeToken = useRef(0);
+  const stateRunKey = useRef<string | null>(null);
   // Keep one snapshot per exact run identity; a cached null means this run has no control.
-  const snapshots = useRef(new Map<string, AgentModelControlSnapshot | null>());
+  const [snapshots, setSnapshots] = useState(() => new Map<string, AgentModelControlSnapshot | null>());
+  const snapshotsRef = useRef(snapshots);
+  snapshotsRef.current = snapshots;
   const savingRef = useRef(false);
   const runRef = useRef(run);
-  const modelControlRef = useRef(modelControl);
+  const lastSettledRun = useRef<AgentRunRef | null>(null);
   const authRef = useRef(onAuthFail);
   runRef.current = run;
-  modelControlRef.current = modelControl;
   authRef.current = onAuthFail;
 
   const load = useCallback(async (refresh: boolean, silent = false): Promise<void> => {
@@ -61,8 +63,7 @@ export function useAgentSessionControl(
       const next = await readAgentModelControl(active, { refresh });
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
-      snapshots.current.set(cacheKey(active), next);
-      setModelControl(next);
+      setSnapshots(current => new Map(current).set(cacheKey(active), next));
       setStatus(next ? 'ready' : 'unavailable');
     } catch (cause) {
       if (generation.current !== requestGeneration || operation.current !== requestOperation
@@ -78,8 +79,9 @@ export function useAgentSessionControl(
     operation.current += 1;
     writeToken.current += 1;
     savingRef.current = false;
-    const cached = run ? snapshots.current.get(cacheKey(run)) : undefined;
-    setModelControl(cached === undefined ? null : cached);
+    const key = run ? cacheKey(run) : null;
+    stateRunKey.current = key;
+    const cached = key ? snapshotsRef.current.get(key) : undefined;
     setError(null);
     setSaving(false);
     if (!run) {
@@ -94,7 +96,7 @@ export function useAgentSessionControl(
   const update = useCallback(async (patch: AgentModelControlPatch): Promise<void> => {
     const active = runRef.current;
     if (!active || savingRef.current) return;
-    if (!modelControlRef.current?.canUpdate) throw new Error('session_control_read_only');
+    if (!snapshotsRef.current.get(cacheKey(active))?.canUpdate) throw new Error('session_control_read_only');
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
     const requestWriteToken = ++writeToken.current;
@@ -105,8 +107,7 @@ export function useAgentSessionControl(
       const next = await updateAgentModelControl(active, patch);
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
-      snapshots.current.set(cacheKey(active), next);
-      setModelControl(next);
+      setSnapshots(current => new Map(current).set(cacheKey(active), next));
       setStatus('ready');
     } catch (cause) {
       if (generation.current !== requestGeneration || operation.current !== requestOperation
@@ -123,11 +124,20 @@ export function useAgentSessionControl(
     }
   }, []);
 
+  const key = run ? cacheKey(run) : null;
+  const current = key ? snapshots.get(key) : undefined;
+  // The visible conversation can outlive its live run during a reconnect. Its last model is read-only.
+  if (run && current !== undefined) lastSettledRun.current = run;
+  const previous = lastSettledRun.current;
+  const retained = current === undefined && displayIdentity?.sessionId && previous
+    && previous.agentId === displayIdentity.agentId && previous.paneId === displayIdentity.paneId
+    && previous.sessionId === displayIdentity.sessionId ? snapshots.get(cacheKey(previous)) : null;
+  const stateMatchesRun = key !== null && stateRunKey.current === key;
   return {
-    status,
-    error,
-    modelControl,
-    saving,
+    status: stateMatchesRun ? status : !key ? 'idle' : current === undefined ? 'loading' : current ? 'ready' : 'unavailable',
+    error: stateMatchesRun ? error : null,
+    modelControl: current ?? (retained ? { ...retained, canUpdate: false } : null),
+    saving: stateMatchesRun && saving,
     refresh: () => load(true),
     update,
   };

@@ -10,6 +10,7 @@ import type { WindowBarProps, WorkspaceWindow } from './components/WindowBar.jsx
 import type { WorkspaceRecoveryPlan, WorkspacePlanSession } from './workspaceRecovery.js';
 import type { AgentConversationController } from './hooks/useAgentConversation.js';
 import { parseConversationControls } from './agentConversationControlsApi.js';
+import { readAgentModelControl, updateAgentModelControl } from './agentSessionControlApi.js';
 import type { Project, ProjectAgentRole,ProjectAgentRuntimeState } from './projectTask/contracts.js';
 
 type MockWindowBarProps = Omit<WindowBarProps,
@@ -4502,7 +4503,7 @@ describe('project ordinary terminal composition',()=>{
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
   expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
  }
- async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean; description?: string} = {}){
+ async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean; sessionControl?: boolean; description?: string} = {}){
   const project={id:'terminal-project',name:'Terminal project',description:options.description??'',rootPath:'/work',version:1} as Project;
   const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
   const session={id:'$601',name:'hm-t-hidden',projectOwned:true};
@@ -4516,7 +4517,9 @@ describe('project ordinary terminal composition',()=>{
   if (options.savedChat) localStorage.setItem(`tw_lens_${pane.id}`, 'chat');
   if (options.conversation !== undefined) {
     const run = {agentId: 'pi', paneId: pane.id, runId: 'terminal-conversation-run', sessionId: 'terminal-conversation-session'};
-    api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: 'pi', label: 'Pi', capabilities: {conversation: options.conversation}}], runs: [run], health: []});
+    api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: 'pi', label: 'Pi', capabilities: {
+      conversation: options.conversation, sessionControl: options.sessionControl,
+    }}], runs: [run], health: []});
     conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', capabilities: {history: true, live: 'poll', send: ['prompt']}});
     conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: run.sessionId, viewId: 'terminal-view', historyVersion: '1', hasMore: false,
       items: [{id: 'terminal-answer', kind: 'message', role: 'assistant', content: [{type: 'text', text: 'Existing terminal conversation'}]}]}});
@@ -4743,7 +4746,7 @@ describe('project ordinary terminal composition',()=>{
   expect(dock.getAttribute('data-input-allowed')).toBe('true');
   expect(terminalProps().writeEnabled).toBe(true);
  });
- it.each(['overlapping', 'resized'])('keeps the %s keyboard and draft during a runtime error and defers retry until it closes', async (mode) => {
+ it.each(['overlapping', 'resized'])('keeps the %s keyboard and draft and shows runtime failures only in the conversation', async (mode) => {
   const fullHeight = window.innerHeight;
   const viewport = Object.assign(new EventTarget(), { width: 390, height: fullHeight, offsetTop: 0 });
   vi.stubGlobal('visualViewport', viewport);
@@ -4795,13 +4798,60 @@ describe('project ordinary terminal composition',()=>{
   act(() => composer.blur());
   expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
   act(() => resizeKeyboardViewport(fullHeight));
-  expect(within(requiredElement(f.view.container,'.workspace-toast')).getByRole('button',{name:'重试'})).toBeTruthy();
+  expect(screen.getByText('正在重新连接实时对话…')).toBeTruthy();
+  expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
 
   projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
   await flush(2_000);
   expect(f.view.container.querySelector('.cc-text')).toBe(composer);
   expect(composer.value).toBe('Keep this draft and keep typing');
   expect(sendButton().disabled).toBe(false);
+ });
+ it('still reports an unconfirmed terminal command while its conversation is connected', async () => {
+  const f = await terminalFixture({savedChat:true, conversation:true});
+  await flush(5_000);
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot, runtime:{...f.snapshot.runtime, commandUnconfirmed:true}});
+  await flush(2_000);
+  expect(screen.getByText('Existing terminal conversation')).toBeTruthy();
+  expect(within(requiredElement(f.view.container,'.workspace-toast'))
+    .getByText('启动命令结果未确认，请在终端检查。')).toBeTruthy();
+ });
+ it('retains the same model control and disables changes while the conversation reconnects', async () => {
+  const snapshot = {
+    models: [
+      { id: 'pi/one', label: 'Model One', efforts: [{ id: 'low' }] },
+      { id: 'pi/two', label: 'Model Two', efforts: [{ id: 'low' }] },
+    ],
+    selected: { model: 'pi/one', effort: 'low' },
+    canUpdate: true,
+  };
+  const readModel = vi.mocked(readAgentModelControl);
+  const updateModel = vi.mocked(updateAgentModelControl);
+  readModel.mockClear().mockResolvedValueOnce(snapshot);
+  updateModel.mockClear();
+  const f = await terminalFixture({savedChat:true, conversation:true, sessionControl:true});
+  await flush(5_000);
+  const trigger = screen.getByRole('button', {name:'设置模型、服务等级和思考强度'});
+  expect(trigger.textContent).toContain('Model One');
+  const reads = readModel.mock.calls.length;
+
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Gateway Timeout', 504));
+  await flush(2_000);
+  expect(screen.getByRole('button', {name:'设置模型、服务等级和思考强度'})).toBe(trigger);
+  expect(trigger.textContent).toContain('Model One');
+  fireEvent.click(trigger);
+  const menu = within(screen.getByRole('dialog', {name:'模型设置'}));
+  const otherModel = menu.getByRole<HTMLButtonElement>('button', {name:'Model Two'});
+  expect(otherModel.disabled).toBe(true);
+  fireEvent.click(otherModel);
+  expect(updateModel).not.toHaveBeenCalled();
+  expect(readModel).toHaveBeenCalledTimes(reads);
+
+  readModel.mockResolvedValueOnce({...snapshot, selected:{model:'pi/two', effort:'low'}});
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
+  await flush(2_000);
+  expect(screen.getByRole('button', {name:'设置模型、服务等级和思考强度'})).toBe(trigger);
+  expect(trigger.textContent).toContain('Model Two');
  });
  it('keeps the old terminal owned until a replacement is prepared and cancels a stale terminal notification',async()=>{
   const f=await terminalFixture();const next={...f.terminalResource,id:'terminal-other',name:'other'};const pending=deferred();

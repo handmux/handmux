@@ -4077,12 +4077,14 @@ export default function App() {
     projectLiveReady && currentAgentDescriptor?.capabilities.interaction === true,
     onAuthFail,
   );
-  const agentSessionControl = useAgentSessionControl(
-    chatLens && (!projectTerminal.selection||projectLiveReady) && currentAgentDescriptor?.capabilities.sessionControl === true
-      && !!currentAgentRun?.sessionId
-      ? currentAgentRun : null,
-    onAuthFail,
-  );
+  const sessionControlRun = chatLens && currentAgentDescriptor?.capabilities.sessionControl === true
+    && !!currentAgentRun?.sessionId && currentAgentRun.agentId === normalizedConversationIdentity?.agentId
+    && currentAgentRun.paneId === normalizedConversationIdentity.paneId
+    && currentAgentRun.sessionId === normalizedConversationIdentity.sessionId ? currentAgentRun : null;
+  const modelDisplayIdentity = !needToken && chatLens
+    && (!currentAgentDescriptor || currentAgentDescriptor.capabilities.sessionControl === true)
+    ? normalizedConversationIdentity : null;
+  const agentSessionControl = useAgentSessionControl(sessionControlRun, onAuthFail, modelDisplayIdentity);
   const conversationControlCapabilities = projectLiveReady ? currentAgentDescriptor?.capabilities : undefined;
   const conversationSendable = canSendConversation(genericConversation.descriptor?.capabilities);
   const conversationControlsEnabled = !!conversationControlCapabilities && [
@@ -4575,7 +4577,9 @@ export default function App() {
   const openingFailure = openingTarget && projectOpeningError?.key === projectOpeningOwner ? projectOpeningError : null;
   const openingRecovery = !displayWorkspace ? openingFailure : null;
   const navigationRecovery = !selectedProjectItem && !displayWorkspace ? navigationError : null;
-  const terminalRuntimeMessage = t(projectTerminal.snapshot?.runtime.commandUnconfirmed && !projectTerminal.error
+  const terminalRuntime = projectTerminal.snapshot?.runtime;
+  const terminalCommandUnconfirmed = terminalRuntime?.commandUnconfirmed && !projectTerminal.error;
+  const terminalRuntimeMessage = t(terminalCommandUnconfirmed
     ? 'project.terminal.commandUnconfirmed' : 'project.terminal.unavailable');
   const terminalListState = selectedProjectId ? projectTerminals.states[selectedProjectId] : undefined;
   const showResourceRecovery = !!visibleProjectPageId && !projectTabItems.length;
@@ -4615,18 +4619,24 @@ export default function App() {
   const projectFiles = directoryTool.active?.kind === 'files' ? directoryTool.active : null;
   const projectGit = directoryTool.active?.kind === 'git' ? directoryTool.active : null;
   const fileManagerOpen = directFilesOpen || !!projectFiles;
+  const conversationHandlesConnection = chatLens && !!displayWorkspace && !!normalizedConversationIdentity
+    && !durableConversationRecovery && !conversationRestartInProgress
+    && (genericConversation.status === 'error' || (genericConversation.canonicalReady
+      && (!conversationAccessReady || genericConversation.status === 'reconnecting')));
   const workspaceFailures: WorkspaceFailure[] = [];
   if (navigationError && !navigationRecovery) workspaceFailures.push(navigationError);
-  if (openingFailure && !openingRecovery) workspaceFailures.push({...openingFailure,
+  if (openingFailure && !openingRecovery && !conversationHandlesConnection) workspaceFailures.push({...openingFailure,
     retry: projectTerminal.selection ? retryOpeningTerminal : retryOpeningAgent});
   const addProjectFailure = (kind: string, message: string, retry: WorkspaceFailure['retry'], pending = false): void => {
     workspaceFailures.push({key: `${projectNoticeScope}:${kind}`, message, retry, pending});
   };
-  if (rootView === 'project' && selectedProjectItem) {
-    if (displayWorkspace && projectTerminal.selection && (projectTerminal.error
-      || projectTerminal.snapshot?.runtime.status === 'unavailable' || projectTerminal.snapshot?.runtime.commandUnconfirmed)) {
-      addProjectFailure('terminal', terminalRuntimeMessage, ownedProjectRetry(projectTerminal.refresh));
-    }
+  if (rootView === 'project' && displayWorkspace && projectTerminal.selection
+    && (terminalCommandUnconfirmed
+      || terminalRuntime?.error === 'identity-mismatch'
+      || (!conversationHandlesConnection && (projectTerminal.error || terminalRuntime?.status === 'unavailable')))) {
+    addProjectFailure('terminal', terminalRuntimeMessage, ownedProjectRetry(projectTerminal.refresh));
+  }
+  if (rootView === 'project' && selectedProjectItem && !conversationHandlesConnection) {
     if (projectAgent.readFailed && (displayWorkspace || selectedProjectItem.kind === 'project')) {
       addProjectFailure('agent', t(selectedProjectItem.kind === 'project' ? 'project.restoreFailed' : 'project.agent.runtimeReadFailed'),
         ownedProjectRetry(projectAgent.refresh));
@@ -5757,8 +5767,9 @@ export default function App() {
                     showContext={conversationControlCapabilities.conversationContext === true}
                     restartController={conversationRestart}
                     restartEnabled={conversationControlCapabilities.conversationRestart === true} /> : undefined}
-                sessionControl={projectLiveReady && currentAgentDescriptor?.capabilities.sessionControl === true
-                  ? <AgentModelControl control={agentSessionControl} busy={currentKind === 'working'
+                sessionControl={sessionControlRun || agentSessionControl.modelControl
+                  ? <AgentModelControl key={JSON.stringify([composerIdentity.agentId, composerIdentity.paneId, composerIdentity.sessionId])}
+                    control={agentSessionControl} runId={sessionControlRun?.runId} busy={currentKind === 'working'
                     || currentKind === 'permission' || currentKind === 'compacting'
                     || genericConversation.items.some((item) => item.provisional)}
                     openRequest={requestForCurrentConversation.model}

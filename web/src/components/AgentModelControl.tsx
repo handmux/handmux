@@ -14,11 +14,13 @@ function isFastTier(tier: { id: string } | null | undefined): boolean {
 export default function AgentModelControl({
   control,
   busy,
+  runId,
   openRequest = 0,
   onOpenRequestConsumed,
 }: {
   control: AgentSessionControlController;
   busy: boolean;
+  runId?: string | undefined;
   openRequest?: number;
   onOpenRequestConsumed?: (requestId: number) => void;
 }) {
@@ -77,13 +79,13 @@ export default function AgentModelControl({
             <header className="agent-model-head">
               <strong>{t('chat.config.title')}</strong>
               <button type="button" className={control.status === 'loading' ? 'is-refreshing' : ''}
-                aria-label={t('chat.config.refresh')} disabled={control.saving}
+                aria-label={t('chat.config.refresh')} disabled={control.saving || control.status === 'idle'}
                 onClick={() => { void control.refresh(); }}><RefreshIcon /></button>
             </header>
             <div className="agent-model-body">
               <div className="agent-model-section">
                 <div className="agent-model-label">{t('chat.config.model')}</div>
-                {(control.status === 'idle' || control.status === 'loading')
+                {!snapshot && (control.status === 'idle' || control.status === 'loading')
                   && <div className="agent-model-state">{t('chat.config.loading')}</div>}
                 {control.status === 'ready' && snapshot?.models.length === 0 && !control.error
                   && <div className="agent-model-state">{t('chat.config.empty')}</div>}
@@ -109,6 +111,7 @@ export default function AgentModelControl({
                 <div className="agent-model-label">{t('chat.config.effort')}</div>
                 <div className="agent-model-effort-list">
                   <DiscreteSlider
+                    key={runId}
                     options={(selectedModel?.efforts ?? []).map((effort) => ({
                       value: effort.id,
                       label: effort.label ?? effort.id,
