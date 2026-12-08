@@ -61,6 +61,9 @@ const PROMPT_ECHO_RE = /^\s*[❯›»>]\s*\D/; // ❯ NOT followed by a digit (t
 const BOX_CHARS_RE = /[\u2500-\u257F\u2580-\u259F]/;
 const BOX_ONLY_RE = /^[\s\u2500-\u257F\u2580-\u259F]+$/;
 const BOX_EDGE_RE = /^\s*[\u2502\u2503]/; // │ ┃ — the vertical edge of a drawn box
+const BOX_BOTTOM_RE = /^\s*╰─+╯$/;
+const BOX_ROW_RE = /^\s*│ (.*?)\s*│$/;
+const BOXED_PERMISSION_TITLE = 'Are you sure you want to do this?';
 const isBoxFrame = (line: string): boolean => BOX_CHARS_RE.test(line) && BOX_ONLY_RE.test(line);
 const isBoxChrome = (line: string): boolean => isBoxFrame(line) || BOX_EDGE_RE.test(line);
 const isTitleBoundary = (line: string): boolean =>
@@ -159,6 +162,7 @@ export interface PendingPrompt {
   options: PendingPromptOption[];
   cursor: number | null;
   localOnly?: true;
+  permissionContext?: string;
   leadIn?: string;
   multi?: true;
   step?: number;
@@ -176,7 +180,31 @@ export function pendingPromptIdentity(prompt: PendingPrompt): string {
     prompt.kind, prompt.question?.text ?? prompt.title.split(' — ').at(-1),
     prompt.options.map((option) => [option.n, option.label]), prompt.submit === true,
     prompt.question?.tabs, prompt.question?.other?.n,
+    ...(prompt.permissionContext === undefined ? [] : [prompt.permissionContext]),
   ]);
+}
+
+function unwrapBoxedPermission(lines: string[]): { menu: string[]; context: string } | null {
+  let bottom = lines.length - 1;
+  while (bottom >= 0 && !lines[bottom]) bottom--;
+  if (bottom < 0 || !BOX_BOTTOM_RE.test(lines[bottom]!)) return null;
+
+  // The pane may start inside the box. Read its contiguous suffix ending at the visible bottom border.
+  const rows: string[] = [];
+  for (let index = bottom - 1; index >= 0; index--) {
+    const row = lines[index]!.match(BOX_ROW_RE)?.[1];
+    if (row === undefined) break;
+    rows.push(row);
+  }
+  rows.reverse();
+  const title = rows.lastIndexOf(BOXED_PERMISSION_TITLE);
+  if (title < 0) return null;
+  const choices = rows.slice(title + 1).filter(Boolean);
+  if (choices.length < 2 || !/^yes\b/i.test(choices[0]?.match(OPTION_RE)?.[2] ?? '')
+    || !choices.every((line) => OPTION_RE.test(line)) || !choices.some((line) => CURSOR_RE.test(line))) return null;
+
+  // The title and choices repeat across commands. Include the visible tool preview in the response guard.
+  return { menu: [BOXED_PERMISSION_TITLE, ...choices], context: rows.slice(0, title).join('\n') };
 }
 
 function parseCheckboxQuestion(lines: string[]): PendingPrompt | null {
@@ -202,7 +230,9 @@ function parseCheckboxQuestion(lines: string[]): PendingPrompt | null {
 // `n` is the digit to send to pick that option. For multi, `step`/`total` drive the "第 i/N 题" progress and
 // `submit` marks the final review screen (options are Submit answers / Cancel).
 export function parsePendingPrompt(text: unknown, observedOther?: number): PendingPrompt | null {
-  const lines = stripAnsi(text).split('\n').map(stripRight);
+  const screen = stripAnsi(text).split('\n').map(stripRight);
+  const boxedPermission = unwrapBoxedPermission(screen);
+  const lines = boxedPermission?.menu ?? screen;
   // A checkbox picker can render with no numbered cursor in plain text. Its footer and controls identify
   // the current question, but the visible capture cannot tell us where remote keystrokes would land.
   const checkboxQuestion = parseCheckboxQuestion(lines);
@@ -309,7 +339,10 @@ export function parsePendingPrompt(text: unknown, observedOther?: number): Pendi
   const kind: PendingPrompt['kind'] = !question && (/do you want to proceed/i.test(title) || /^yes\b/i.test(firstOption.label))
     ? 'permission' : 'question';
 
-  const out: PendingPrompt = { kind, title, options, cursor, ...(question && { question }) };
+  const out: PendingPrompt = {
+    kind, title, options, cursor, ...(question && { question }),
+    ...(boxedPermission && { permissionContext: boxedPermission.context }),
+  };
   // Lead-in context the title walk didn't absorb (it stopped at a boundary or its 5-line cap) — the
   // assistant's last line(s) before the question, shown above the gate so the phone isn't asked blind.
   const leadIn = extractLeadIn(lines, headStop);

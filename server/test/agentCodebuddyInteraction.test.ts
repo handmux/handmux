@@ -66,6 +66,20 @@ const realPermissionScreen = [
   "   3. No, and tell CodeBuddy what to do differently (escape)",
 ].join('\n');
 
+// The bottom of test_cb's live CodeBuddy 2.190.0 permission dialog. The viewport cuts off the top border.
+const boxedPermissionScreen = [
+  '│   });", description: "问用户本次任务方向"                                    │',
+  '│                                                                              │',
+  '│ Are you sure you want to do this?                                            │',
+  '│                                                                              │',
+  '│ > 1. Yes                                                                     │',
+  "│   2. Yes, and don't ask again this session (shift + tab)                     │",
+  '│   3. No, and tell CodeBuddy what to do differently (escape)                  │',
+  '│                                                                              │',
+  '╰──────────────────────────────────────────────────────────────────────────────╯',
+  '',
+].join('\n');
+
 const normalEditor = [
   '────────────────────────────────────────────────────────────────────────────────────────────────────────',
   '>',
@@ -406,25 +420,39 @@ describe('CodeBuddy Interaction adapter', () => {
     } finally { await handle.close(); }
   });
 
-  it('answers the permission gate with its digit, the key that names the row', async () => {
+  it.each([
+    ['plain', realPermissionScreen],
+    ['boxed', boxedPermissionScreen],
+  ])('answers the %s permission gate with its digit, the key that names the row', async (_label, screen) => {
     const run = await lease();
-    const commands = menuCommands(realPermissionScreen);
+    const commands = menuCommands(screen);
     const adapter = createCodeBuddyInteractionAdapter({
       capturePlain: commands.capturePlain,
-      sendChoice: (pane, choice) => sendPaneMenuChoice(commands, pane, choice),
+      sendChoice: (pane, choice, expected, validate) => sendPaneMenuChoice(commands, pane, choice, expected, validate),
     }, 1_000);
     const handle = await adapter.observeNative(run, () => {});
     try {
-      const pending = handle.checkpoint.pending[0]!;
-      expect(pending.type).toBe('select');
+      const pending = handle.checkpoint.pending[0];
+      expect(pending).toMatchObject({ type: 'select', options: [
+        { id: 'choice:1', label: 'Yes' },
+        { id: 'choice:2', label: expect.stringMatching(/^Yes,/) },
+        { id: 'choice:3', label: expect.stringMatching(/^No,/) },
+      ] });
       expect(await adapter.dispatchResponse(run, {
-        interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:1'] },
+        interactionId: pending!.id, value: { type: 'selection', optionIds: ['choice:1'] },
       })).toEqual({ status: 'accepted' });
       // The gate takes the digit, and the digit is what it should get: it names the row instead of walking
       // to it, so on a gate — where the wrong row means approving something else — a misread cursor can
       // never change which answer is committed.
       expect(commands.keys).toEqual([['%1', '1']]);
     } finally { await handle.close(); }
+  });
+
+  it('does not answer a replacement boxed permission with the same title and choices', async () => {
+    const expected = parsePendingPrompt(boxedPermissionScreen)!;
+    const commands = menuCommands(boxedPermissionScreen.replace('问用户本次任务方向', '询问另一件事'));
+    await expect(sendPaneMenuChoice(commands, '%1', '1', expected)).resolves.toBe('conflict');
+    expect(commands.keys).toEqual([]);
   });
 
   it.each([
@@ -498,6 +526,7 @@ describe('CodeBuddy Interaction adapter', () => {
       '● 接下来要先检查日志吗？',
       normalEditor,
     ].join('\n')],
+    ['a previous boxed permission is above the current editor', `${boxedPermissionScreen}\n${normalEditor}`],
     ['the screen capture is empty', ''],
   ])('has no pending interaction with stale permission while %s', async (_label, screen) => {
     const run = await lease();
