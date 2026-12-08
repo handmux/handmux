@@ -7,6 +7,7 @@ import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import { t } from '../i18n';
 import DirPicker from './DirPicker.jsx';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
+import TerminalSessionName from './TerminalSessionName.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { ChevronRightIcon, CommandIcon, PlusIcon, XIcon } from './icons.jsx';
 
@@ -176,7 +177,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                         onClick={() => { void bindExisting(session); }}
                       >
                         <CommandIcon />
-                        <span>{terminalSessionLabel(session)}</span>
+                        <TerminalSessionName session={session} />
                         <ChevronRightIcon />
                       </button>
                     </li>

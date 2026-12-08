@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { parseArgs, resolveConfig, explainConfig } from '../src/cli/options.js';
+import { configuredTerminalBackends } from '../src/terminalBackendConfig.js';
 import { installationAuthDefaults, tokenWarning } from '../src/cli/authDefaults.js';
 import type { OptionRecord, ResolvedConfig } from '../src/cli/options.js';
 import { renderCompactQr } from '../src/cli/qr.js';
@@ -184,11 +185,16 @@ function describeConfig(p: string | null): string {
 function configChanges(
   cfg: ResolvedConfig,
   st: StoredState,
-): Array<{ key: 'tunnel' | 'port'; from: unknown; to: string | number }> {
-  const out: Array<{ key: 'tunnel' | 'port'; from: unknown; to: string | number }> = [];
+) {
+  const out: Array<{ key: string; from: unknown; to: string | number }> = [];
   for (const key of ['tunnel', 'port'] as const) {
     const running = st[key];
     if (running != null && String(cfg[key]) !== String(running)) out.push({ key, from: running, to: cfg[key] });
+  }
+  const currentSocket = st.terminalBackends?.rex?.socket;
+  const requestedSocket = cfg.terminalBackends.rex?.socket;
+  if (currentSocket !== requestedSocket) {
+    out.push({ key: 'rexSocket', from: currentSocket ?? t('setup.off'), to: requestedSocket ?? t('setup.off') });
   }
   return out;
 }
@@ -236,7 +242,9 @@ async function main(): Promise<unknown> {
     case 'open': return openCmd();
     case 'stop': return withLifecycleLock(stopAndWait);
     case 'restart': return withLifecycleLock(async () => {
-      const { path: cfgPath } = resolveFileConfig();
+      const { path: cfgPath, cfg: fileCfg } = resolveFileConfig();
+      try { configuredTerminalBackends(fileCfg); }
+      catch (error) { console.error(t('err.generic', { msg: errorMessage(error) })); process.exit(2); }
       const authDefaults = installationAuthDefaults(HOME, cfgPath ?? configPath(HOME), flags);
       if (!await stopAndWait()) return;
       return start(authDefaults);

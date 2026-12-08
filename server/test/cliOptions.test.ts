@@ -43,6 +43,27 @@ describe('resolveConfig', () => {
     expect(c.port).toBe(3000);
     expect(c.host).toBe('127.0.0.1');
   });
+  it('uses tmux alone by default and reads the optional Rex socket from the file', () => {
+    const file = { terminalBackends: { tmux: true, rex: { socket: '/tmp/file.sock' } } };
+    const disabled = { terminalBackends: { tmux: true } };
+    expect(resolveConfig({}, {}, {}, gen).terminalBackends).toEqual({ tmux: true });
+    expect(resolveConfig({}, file, {}, gen).terminalBackends).toEqual(file.terminalBackends);
+    expect(resolveConfig({}, disabled, {}, gen).terminalBackends).toEqual({ tmux: true });
+  });
+  it('rejects invalid explicit terminal backends and Rex paths', () => {
+    expect(() => resolveConfig({}, { terminalBackends: { tmux: false } }, {}, gen)).toThrow(/tmux: true/);
+    expect(() => resolveConfig({}, { terminalBackends: null }, {}, gen)).toThrow(/tmux: true/);
+    expect(() => resolveConfig({}, { terminalBackends: { tmux: true, rex: { socket: 'relative.sock' } } }, {}, gen)).toThrow(/absolute/);
+    expect(() => resolveConfig({}, { terminalBackends: { tmux: true, rex: { socket: '/tmp/rex\0.sock' } } }, {}, gen)).toThrow(/absolute/);
+  });
+  it('explains which source selected the terminal backends, including explicit tmux-only', () => {
+    const backendRow = (cfg = {}) => explainConfig({}, cfg, '/home/config.json', {}).find(row => row.key === 'terminalBackends');
+    expect(backendRow()).toMatchObject({ display: 'tmux', origin: 'default' });
+    expect(backendRow({ terminalBackends: { tmux: true } })).toMatchObject({ display: 'tmux', origin: '/home/config.json' });
+    expect(backendRow({ terminalBackends: { tmux: true, rex: { socket: '/tmp/file.sock' } } }))
+      .toMatchObject({ display: 'tmux + Rex · /tmp/file.sock', origin: '/home/config.json' });
+    expect(backendRow({ terminalBackends: {} })).toMatchObject({ display: expect.stringContaining('invalid'), origin: '/home/config.json' });
+  });
   it('keeps an explicit token instead of generating', () => {
     expect(resolveConfig({ token: 'abc' }, {}, {}, gen).token).toBe('abc');
   });

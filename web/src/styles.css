@@ -98,6 +98,10 @@ textarea { resize: none; }
 .session-name { display: block; width: max-content; max-width: 100%; min-height: 34px;
   padding: 0; border: none; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; touch-action: manipulation; }
+.terminal-session-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.terminal-session-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-session-backend-badge { flex: none; padding: 1px 5px; border-radius: 999px;
+  background: rgba(var(--blue-rgb),.16); color: #8fc5ff; font-size: 11px; font-weight: 600; line-height: 1.25; }
 .fontbtn { min-width: 36px; padding: 4px 10px; border: none; border-radius: 8px; background: #33353a; color: #e6e6e6; font-size: 14px; touch-action: manipulation; }
 .fontbtn[aria-pressed="true"] { background: #2a4060; color: #7ab4f5; }
 /* An <a> wearing the fontbtn skin (Settings feedback links): kill anchor styling so it reads as a button. */

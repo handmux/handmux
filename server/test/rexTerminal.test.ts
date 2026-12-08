@@ -44,11 +44,12 @@ const increment = Buffer.from([0, 255, 0x1b, 0x59]);
 function app(socket?: string, inspect?: RequestHandler) {
   const api = express();
   if (inspect) api.use(express.json(), inspect);
-  api.use('/api', createApiRouter({ token: 'good', ...(socket ? { rexSocket: socket } : {}), commands: {
+  const commands = {
     ...tmux, listSessions: async () => [tmuxSession], listWindows: async () => [tmuxWindow],
     listAllPanes: async () => [{ ...tmuxPane, tty: '/dev/pts/1', windowId: tmuxWindow.id }],
     exitCopyModeIfActive: async () => {}, sendKey: tmuxWrites,
-  } }));
+  };
+  api.use('/api', createApiRouter({ token: 'good', commands, terminalBackends: createTerminalBackends(commands, socket) }));
   return request(api);
 }
 

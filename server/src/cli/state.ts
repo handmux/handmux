@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { PrivateStateStore, ensurePrivateDirectorySync } from '../privateStateStore.js';
+import type { TerminalBackendsConfig } from '../terminalBackendConfig.js';
 
 export interface StoredState extends Record<string, unknown> {
   supervisorPid?: number;
@@ -11,6 +12,7 @@ export interface StoredState extends Record<string, unknown> {
   tunnel?: string;
   port?: number;
   host?: string;
+  terminalBackends?: TerminalBackendsConfig;
   token?: string;
   localUrl?: string;
   lanUrl?: string | null;

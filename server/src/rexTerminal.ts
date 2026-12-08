@@ -13,10 +13,6 @@ const API_REVISION = 31;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 1024;
 
-export function localRexSocket(value: unknown): string | undefined {
-  return typeof value === 'string' && isAbsolute(value) && !value.includes('\0') ? value : undefined;
-}
-
 export function rexRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown> : null;

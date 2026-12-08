@@ -151,6 +151,57 @@ describe('Drawer (bound sessions)', () => {
     expect(container.querySelector('.session-section-icon').innerHTML).toBe(renderToStaticMarkup(<CommandIcon />));
   });
 
+  it('retains the last good Rex directory on failure and restores a hidden binding when Rex returns', async () => {
+    const name = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const first = { id: 'rex:s:first:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', name, backend: 'rex', displayName: 'shared' };
+    const restarted = { ...first, id: 'rex:s:second:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f' };
+    const onUnbind = vi.fn();
+    const props = { bound: [name], onUnbind };
+    getSessions.mockResolvedValue([first]);
+    persistentTopology([{ session: first, windows: [shellWindow('first-window', 'first shell')] }]);
+    await render(props);
+    expect(container.querySelector('.session-section-title')?.textContent).toBe('shared Rex');
+    expect(container.querySelector('[data-window-id="first-window"]')).not.toBeNull();
+
+    getSessions.mockRejectedValueOnce(new Error('directory unavailable'));
+    await render({ ...props, windowOrderVersion: 1 });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('directory unavailable');
+    expect(container.querySelector('[data-window-id="first-window"]')).not.toBeNull();
+
+    getSessions.mockResolvedValue([]);
+    await render({ ...props, windowOrderVersion: 2 });
+    expect(container.querySelector('.session-section-title')).toBeNull();
+    expect(container.querySelector('.drawer-empty')).not.toBeNull();
+    expect(onUnbind).not.toHaveBeenCalled();
+
+    let resolveTopology;
+    getSessions.mockResolvedValue([restarted]);
+    getSessionTopology.mockImplementationOnce(() => new Promise((resolve) => { resolveTopology = resolve; }));
+    await render({ ...props, windowOrderVersion: 3 });
+    expect(getSessionTopology).toHaveBeenLastCalledWith([restarted.id]);
+    expect(container.querySelector('[data-window-id="first-window"]')).toBeNull();
+    await act(async () => resolveTopology([{ session: restarted, windows: [shellWindow('second-window', 'second shell')] }]));
+    expect(container.querySelector('.session-section-title')?.textContent).toBe('shared Rex');
+    expect(container.querySelector('[data-window-id="second-window"]')).not.toBeNull();
+    expect(container.querySelector('.drawer-empty')).toBeNull();
+  });
+
+  it('reveals a newly bound Rex section by its full binding key', async () => {
+    const name = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const session = { id: 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', name, backend: 'rex', displayName: 'shared' };
+    getSessions.mockResolvedValue([session]);
+    persistentTopology([{ session, windows: [] }]);
+    const props = { bound: [name] };
+    await render(props);
+    const scroll = container.querySelector('.drawer-scroll');
+    scroll.scrollTo = vi.fn();
+    vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 20 });
+    vi.spyOn(container.querySelector('.session-section'), 'getBoundingClientRect').mockReturnValue({ top: 25, bottom: 50 });
+
+    await render({ ...props, boundRevealRevision: 1 });
+    expect(scroll.scrollTo).toHaveBeenCalledWith({ top: scroll.scrollHeight, behavior: 'smooth' });
+  });
+
   it('requests topology only for expanded bound sessions', async () => {
     getSessionTopology.mockClear();
     localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({ main: true, server: false }));

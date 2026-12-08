@@ -115,6 +115,7 @@ import type { OrphanSession, OrphanTakeoverRequest } from './components/OrphanTa
 import AddToHome from './components/AddToHome.jsx';
 import { useClaudeHooks } from './useClaudeHooks.js';
 import BindSession from './components/BindSession.jsx';
+import TerminalSessionName from './components/TerminalSessionName.js';
 import NewWindowModal from './components/NewWindowModal.jsx';
 import RenameModal from './components/RenameModal.jsx';
 import ActionSheet from './components/ActionSheet.jsx';
@@ -5022,7 +5023,7 @@ export default function App() {
                 if (!event.defaultPrevented) openDrawer();
               }}
               aria-label={current ? terminalSessionLabel(current.session) : t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
-              {current ? terminalSessionLabel(current.session) : '—'}
+              {current ? <TerminalSessionName session={current.session} /> : '—'}
             </button>
           )}
         </div>

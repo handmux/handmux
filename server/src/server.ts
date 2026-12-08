@@ -49,7 +49,6 @@ import { createGracefulShutdown, createWorkspaceBackground } from './workspace/c
 import { createWorkspaceRuntime } from './workspace/runtime.js';
 import { createBrowserWorkerClient } from './browser/workerClient.js';
 import { createTerminalStream } from './terminalStream.js';
-import { localRexSocket } from './rexTerminal.js';
 import { createTerminalBackends } from './terminalBackends.js';
 import { createCodexAppServer } from './codexAppServer.js';
 import { migrateLegacyCodexOutbox } from './agent-runtime/migrateLegacyCodexOutbox.js';
@@ -89,6 +88,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // only process.env here (no .env files, no NODE_ENV branching). Running this file directly is not a
 // supported entry point — go through the CLI.
 const cfg = loadConfig();
+const terminalBackends = createTerminalBackends(commands, cfg.terminalBackends.rex?.socket);
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();
@@ -461,7 +461,7 @@ app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(),
 app.use('/api', createApiRouter({
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
   agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
-  rexSocket: process.env.HANDMUX_REX_SOCKET,
+  terminalBackends,
   agentIntegrationContext: defaultAgentIntegrationContext({
     home: agentHome,
     piEntryFile: path.resolve(here, '../connectors/pi/index.js'),
@@ -528,7 +528,7 @@ const server = app.listen(cfg.port, cfg.host, () => {
   console.log(`[handmux] listening on http://${cfg.host}:${cfg.port} (serving ${staticDir}) · version ${SERVER_VERSION ?? 'unknown'}`);
 });
 const terminalStream = createTerminalStream({ token, commands,
-  terminalBackends: createTerminalBackends(commands, localRexSocket(process.env.HANDMUX_REX_SOCKET)),
+  terminalBackends,
   deviceAuth: { service: auth, resolveOrigin: resolveAuthOrigin },
 });
 server.on('upgrade', (req, socket, head) => {

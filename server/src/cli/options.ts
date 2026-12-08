@@ -4,6 +4,8 @@
 import { generateToken } from '../auth.js';
 import { providerMode, voiceProviderRegistry } from '../asr/providerRegistry.js';
 import { normalizeShortcuts } from '../shortcutConfig.js';
+import { configuredTerminalBackends } from '../terminalBackendConfig.js';
+import type { TerminalBackendsConfig } from '../terminalBackendConfig.js';
 import type { ShortcutConfig } from '../shortcutConfig.js';
 
 export const TUNNELS = ['none', 'cloudflare', 'cloudflare-named', 'ssh', 'natapp', 'cpolar'] as const;
@@ -61,6 +63,7 @@ export interface ResolvedConfig {
   staticDir: string | null;
   uploadExts: string | null;
   previewDomain: string | null;
+  terminalBackends: TerminalBackendsConfig;
   vapid: VapidConfig | null;
   voice: VoiceConfig | null;
   /** Legacy top-level config, retained as an input compatibility surface. */
@@ -160,6 +163,7 @@ export function resolveConfig(
     staticDir: optionalString(pick('staticDir', env.HANDMUX_STATIC_DIR), 'static-dir'),
     uploadExts: optionalString(pick('uploadExts', env.HANDMUX_UPLOAD_EXTS), 'upload-exts'),
     previewDomain: optionalString(pick('previewDomain', env.HANDMUX_PREVIEW_DOMAIN), 'preview-domain'),
+    terminalBackends: configuredTerminalBackends(fileCfg),
     vapid: parseVapid(fileCfg.vapid),   // { public, private, subject } — push notifications
     voice: parseVoice(fileCfg.voice, fileCfg.xfyun),
     xfyun: parseXfyun(fileCfg.xfyun),   // legacy voice input; parseVoice migrates it at runtime
@@ -324,6 +328,16 @@ export function explainConfig(
 
   const previewDomain = trace(flags, fileCfg, env, cfgPath, 'previewDomain', 'HANDMUX_PREVIEW_DOMAIN', null);
   add('previewDomain', previewDomain, previewDomain.value == null ? '(none)' : String(previewDomain.value));
+
+  const backendOrigin = Object.hasOwn(fileCfg, 'terminalBackends') ? cfgPath || 'file' : 'default';
+  try {
+    const backend = configuredTerminalBackends(fileCfg);
+    rows.push({ key: 'terminalBackends', origin: backendOrigin,
+      display: backend.rex ? `tmux + Rex · ${backend.rex.socket}` : 'tmux' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    rows.push({ key: 'terminalBackends', origin: backendOrigin, display: `(invalid: ${message})` });
+  }
 
   if (t === 'ssh') {
     add('sshHost', trace(flags, fileCfg, env, cfgPath, 'sshHost', 'HANDMUX_SSH_HOST', null));

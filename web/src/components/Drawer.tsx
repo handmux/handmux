@@ -33,6 +33,7 @@ import type { MouseEvent } from 'react';
 import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
+import TerminalSessionName from './TerminalSessionName.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, HomeIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
 
@@ -125,12 +126,12 @@ function DrawerInboxDot({view, className}: {view: InboxView | null | undefined; 
   return view ? <span className={`${className} ${view}`} role="img" aria-label={VIEW_LABEL[view]}/> : null;
 }
 
-function SectionHeader({name, expanded, current, icon, onToggle, children}: {
-  name: string; expanded: boolean; current?: boolean; icon: ReactNode; onToggle: () => void; children?: ReactNode;
+function SectionHeader({name, label = name, expanded, current, icon, onToggle, children}: {
+  name: string; label?: ReactNode; expanded: boolean; current?: boolean; icon: ReactNode; onToggle: () => void; children?: ReactNode;
 }) {
   return <div className={`session-section-header${expanded ? ' is-open' : ''}`} role="treeitem" aria-expanded={expanded} onClick={onToggle}>
     <button type="button" aria-expanded={expanded} aria-current={current ? 'page' : undefined} className="session-section-title">
-      <span className="session-section-icon">{icon}</span><span className="session-section-label">{name}</span>
+      <span className="session-section-icon">{icon}</span><span className="session-section-label">{label}</span>
     </button>
     <button type="button" className={`session-section-toggle${expanded ? ' is-open' : ''}`} aria-expanded={expanded}
       aria-label={`${name} — ${t(expanded ? 'doc.tocCollapse' : 'doc.tocExpand')}`}><ChevronDownIcon /></button>
@@ -238,7 +239,9 @@ export default function Drawer({
     } catch { return []; }
   });
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
-  const [ownedSessionNames, setOwnedSessionNames] = useState<Set<string>>(() => new Set());
+  const [sessionDirectory, setSessionDirectory] = useState<Record<string, TmuxSession>>({});
+  const visibleBound = bound.filter((name) => !sessionDirectory[name]?.projectOwned
+    && (!isRexSessionBinding(name) || Boolean(sessionDirectory[name])));
   const [agentTarget, setAgentTarget] = useState<{projectId: string; role: ProjectAgentRole | null} | null>(null);
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const projectActionBusyRef = useRef(false);
@@ -394,6 +397,11 @@ export default function Drawer({
     ids: Record<string, string>; sessions: Record<string, TmuxSession>; sessionsAt: number;
     windows: Record<string, TmuxWindow[]>; fetchedAt: Record<string, number>; orderVersion: number;
   }>({ ids: {}, sessions: {}, sessionsAt: 0, windows: {}, fetchedAt: {}, orderVersion: -1 });
+  const hasCurrentRexTopology = (name: string): boolean => {
+    if (!isRexSessionBinding(name)) return true;
+    const id = sessionDirectory[name]?.id;
+    return Boolean(id && id === topologyCache.current.ids[name]);
+  };
   const [expandedPreferences, setExpandedPreferences] = useState<Record<string, boolean>>(() => readExpandedSessions(bound));
   const expandedSessions = new Set(bound.filter((name) => expandedPreferences[name] !== false));
   const [pendingWindow, setPendingWindow] = useState<{ sessionName: string; windowId: string } | null>(null);
@@ -699,8 +707,8 @@ export default function Drawer({
     const latestName = bound[bound.length - 1];
     if (!latestName) return;
     const scroll = drawerScrollRef.current;
-    const section = Array.from(scroll?.querySelectorAll<HTMLElement>('.session-section') || [])
-      .find((node) => node.querySelector('.session-section-label')?.textContent === latestName);
+    const section = Array.from(scroll?.querySelectorAll<HTMLElement>('.session-section[data-session-name]') || [])
+      .find((node) => node.dataset.sessionName === latestName);
     if (!scroll || !section) return;
     if (boundRevealKeyRef.current === boundRevealRevision) return;
     const rect = section.getBoundingClientRect();
@@ -708,7 +716,7 @@ export default function Drawer({
     const isVisible = rect.top >= scrollRect.top && rect.bottom <= scrollRect.bottom;
     if (!isVisible) scroll.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' });
     boundRevealKeyRef.current = boundRevealRevision;
-  }, [open, rootView, sessionsReady, boundRevealRevision, bound, sessionWindows[bound[bound.length - 1] || '']]);
+  }, [open, rootView, sessionsReady, boundRevealRevision, bound, sessionDirectory, sessionWindows[bound[bound.length - 1] || '']]);
 
   const boundKey = JSON.stringify(bound);
   const expandedKey = JSON.stringify([...expandedSessions]);
@@ -759,11 +767,16 @@ export default function Drawer({
         if (sessionsStale) {
           const sessions = await getSessions();
           if (!alive) return;
-          setOwnedSessionNames(new Set(sessions.filter(session=>session.projectOwned).map(session=>session.name)));
           sessionsByName = Object.fromEntries(sessions.map(session => [session.name, session]));
+          setSessionDirectory(sessionsByName);
           ids = Object.fromEntries(sessions.flatMap((session) => (
             !session.projectOwned && names.includes(session.name) ? [[session.name, session.id] as const] : []
           )));
+          for (const name of names) {
+            if (!isRexSessionBinding(name) || ids[name] === cached.ids[name]) continue;
+            delete windows[name];
+            delete fetchedAt[name];
+          }
         }
         const targets = expanded.filter((name) => {
           if (!ids[name]) return false;
@@ -989,6 +1002,7 @@ export default function Drawer({
   let paneMenuWindow: TmuxWindow | null = null;
   if (openPaneWindow) {
     for (const [name, windows] of Object.entries(sessionWindows)) {
+      if (!hasCurrentRexTopology(name)) continue;
       const target = windows.find((window) => window.id === openPaneWindow);
       if (target) {
         paneMenuSessionName = name;
@@ -1080,14 +1094,16 @@ export default function Drawer({
           {topologyError && <div className="workspace-load-error" role="alert">
             <span>{topologyError}</span><button type="button" onClick={() => { topologyCache.current.sessionsAt = 0; setRetry((value) => value + 1); }}>{t('common.retry')}</button>
           </div>}
-          {bound.length === 0 && <div className="drawer-empty">{t('drawer.empty')}</div>}
+          {visibleBound.length === 0 && (sessionsReady || bound.length === 0) && <div className="drawer-empty">{t('drawer.empty')}</div>}
           {sessionsReady && <div className="session-sections" role="tree" aria-label={t('drawer.sessionWindowTitle')}>
-          {bound.filter(name => !ownedSessionNames.has(name)).map((name) => {
+          {visibleBound.map((name) => {
             const session = topologyCache.current.sessions[name];
-            const label = terminalSessionLabel(session ?? { name });
-            const canManage = terminalSessionCapabilities(session ?? { name }).manage;
-            return <section key={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
-              <SectionHeader name={label} expanded={expandedSessions.has(name)} current={name === currentSessionName}
+            const identity = sessionDirectory[name] ?? session ?? { name };
+            const label = terminalSessionLabel(identity);
+            const canManage = terminalSessionCapabilities(identity).manage;
+            const outline = hasCurrentRexTopology(name) ? sessionWindows[name] : undefined;
+            return <section key={name} data-session-name={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
+              <SectionHeader name={label} label={<TerminalSessionName session={identity} />} expanded={expandedSessions.has(name)} current={name === currentSessionName}
                 onToggle={() => toggleSession(name)} icon={<><CommandIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
               {canManage && <button
                 type="button"
@@ -1110,8 +1126,8 @@ export default function Drawer({
               </SectionHeader>
               <div className={`session-section-body${expandedSessions.has(name) ? ' is-open' : ''}`} aria-hidden={!expandedSessions.has(name)}>
                 <div className="session-window-list">
-                  {expandedSessions.has(name) && topologyCache.current.ids[name] && !sessionWindows[name] && !topologyError && <WindowSkeleton />}
-                  {(sessionWindows[name] || []).map((window) => {
+                  {expandedSessions.has(name) && (session || sessionDirectory[name]) && !outline && !topologyError && <WindowSkeleton />}
+                  {(outline || []).map((window) => {
                     const windowIsCurrent = name === currentSessionName && window.id === currentWindowId;
                     const windowIsPending = pendingWindow?.sessionName === name && pendingWindow.windowId === window.id;
                     const panePickerOpen = openPaneWindow === window.id;

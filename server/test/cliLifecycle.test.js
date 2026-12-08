@@ -14,12 +14,12 @@ const CLI = path.resolve(here, '../bin/handmux.js');
 const require = createRequire(import.meta.url);
 const VERSION = require('../package.json').version;
 
-function status(home, psOut = '') {
+function runCli(home, args = ['status'], psOut = '') {
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   const fakePs = path.join(bin, 'ps');
-  fs.writeFileSync(fakePs, '#!/usr/bin/env node\nprocess.stdout.write(process.env.HANDMUX_TEST_PS || "");\n', { mode: 0o755 });
-  return spawnSync(process.execPath, [CLI, 'status'], {
+  fs.writeFileSync(fakePs, '#!/usr/bin/env node\nconst output = process.env.HANDMUX_TEST_PS;\nif (output === "fail-scan") process.exit(1);\nprocess.stdout.write(output || "");\n', { mode: 0o755 });
+  return spawnSync(process.execPath, [CLI, ...args], {
     env: {
       ...process.env,
       HOME: home,
@@ -176,7 +176,7 @@ describe('CLI lifecycle', () => {
   });
 
   it('status shows the installed version and exits when stopped', () => {
-    const r = status(tmpHome('hm-cli-'));
+    const r = runCli(tmpHome('hm-cli-'));
     expect(r.error).toBeUndefined();
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(`handmux ${VERSION} stopped`);
@@ -191,7 +191,7 @@ describe('CLI lifecycle', () => {
     fs.writeFileSync(file, '{"lang":"en"}', { mode: 0o644 });
     fs.chmodSync(file, 0o644);
 
-    const r = status(home);
+    const r = runCli(home);
 
     expect(r.status).toBe(0);
     expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
@@ -212,7 +212,7 @@ describe('CLI lifecycle', () => {
     // Keep status on its cache-only hot path, without spawning the detached update worker in this test.
     writeCache(home, { checkedAt: Date.now(), latest: VERSION, whatsNew: null });
 
-    const r = status(home, `${process.pid} S /usr/bin/node /x/handmux.js __supervise --payload test`);
+    const r = runCli(home, ['status'], `${process.pid} S /usr/bin/node /x/handmux.js __supervise --payload test`);
     expect(r.error).toBeUndefined();
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('handmux 0.1.0 running');
@@ -237,7 +237,7 @@ describe('CLI lifecycle', () => {
       `999999 S /usr/bin/node /old/handmux.js __supervise --payload ${supervisorConfig}`,
     ].join('\n');
 
-    const r = status(home, ps);
+    const r = runCli(home, ['status'], ps);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(`multiple handmux supervisors detected (pids: ${process.pid}, 999999)`);
     expect(r.stderr).toContain('run `handmux stop` to reap every copy');
@@ -246,8 +246,29 @@ describe('CLI lifecycle', () => {
   it('status reports a supervisor that exists without live state', () => {
     const home = tmpHome('hm-cli-');
     const supervisorConfig = path.join(home, '.handmux', 'supervisor-config.json');
-    const r = status(home, `888888 S /usr/bin/node /old/handmux.js __supervise --payload ${supervisorConfig}`);
+    const r = runCli(home, ['status'], `888888 S /usr/bin/node /old/handmux.js __supervise --payload ${supervisorConfig}`);
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('state is stale, but supervisor processes still exist (pids: 888888)');
+  });
+
+  it('reports a saved Rex socket change when a supervisor is already running', () => {
+    const home = tmpHome('hm-cli-rex-');
+    writeState({ supervisorPid: process.pid, tunnel: 'none', port: 19999, terminalBackends: { tmux: true, rex: { socket: '/tmp/live.sock' } } }, home);
+    const file = path.join(home, '.handmux', 'config.json');
+    fs.writeFileSync(file, JSON.stringify({ terminalBackends: { tmux: true, rex: { socket: '/tmp/next.sock' } } }), { mode: 0o600 });
+    writeCache(home, { checkedAt: Date.now(), latest: VERSION, whatsNew: null });
+    const r = runCli(home, ['start', '--no-qr']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('rexSocket: /tmp/live.sock → /tmp/next.sock');
+    expect(r.stdout).toContain('handmux restart');
+  });
+
+  it('rejects invalid saved backend settings before restart reaches process cleanup', () => {
+    const home = tmpHome('hm-cli-rex-');
+    const file = path.join(home, 'invalid.json');
+    fs.writeFileSync(file, JSON.stringify({ terminalBackends: { tmux: true, rex: { socket: 'relative' } } }), { mode: 0o600 });
+    const r = runCli(home, ['restart', '--config', file], 'fail-scan');
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('terminalBackends.rex.socket must be an absolute local Unix socket path');
   });
 });

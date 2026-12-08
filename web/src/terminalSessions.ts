@@ -14,9 +14,15 @@ export interface TerminalSessionIdentity {
 
 export { isRexSessionBinding };
 
+export function terminalSessionNameParts(session: TerminalSessionIdentity): { name: string; badge: string | null } {
+  const rex = session.backend === 'rex' || isRexSessionBinding(session.name);
+  if (!rex) return { name: session.name, badge: null };
+  return { name: session.displayName?.trim() ? session.displayName : '', badge: 'Rex' };
+}
+
 export function terminalSessionLabel(session: TerminalSessionIdentity): string {
-  if (session.backend !== 'rex' && !isRexSessionBinding(session.name)) return session.name;
-  return session.displayName ? `${session.displayName} · Rex` : 'Rex';
+  const { name, badge } = terminalSessionNameParts(session);
+  return name && badge ? `${name} · ${badge}` : name || badge || '';
 }
 
 export function terminalSessionCapabilities(session: TerminalSessionIdentity | undefined): TerminalBackendCapabilities {

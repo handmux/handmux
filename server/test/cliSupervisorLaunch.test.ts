@@ -35,6 +35,18 @@ describe('supervisor launch contract', () => {
     expect(readSupervisorLaunchConfig({ legacyPayload: payload }, home)).toEqual({ token: 'legacy' });
   });
 
+  it('round-trips the selected backends through the private payload used by background and autostart', () => {
+    const base = { tunnel: 'none', port: 19999, host: '127.0.0.1', token: 'secret' };
+    const terminalBackends = { tmux: true, rex: { socket: '/tmp/Rex Server.sock' } };
+    const args = supervisorLaunchArgs({ ...base, terminalBackends }, { home, entry: '/opt/handmux/bin/handmux.js' });
+    expect(args.join(' ')).not.toContain('/tmp/Rex Server.sock');
+    const config = readSupervisorLaunchConfig({ payloadFile: args.at(-1) }, home);
+    expect(parseSupervisorConfig(config).terminalBackends).toEqual(terminalBackends);
+    expect(parseSupervisorConfig({ ...base, terminalBackends: { tmux: true } }).terminalBackends).toEqual({ tmux: true });
+    expect(parseSupervisorConfig(base).terminalBackends).toEqual({ tmux: true });
+    expect(() => parseSupervisorConfig({ ...base, terminalBackends: { tmux: true, rex: { socket: 'relative' } } })).toThrow(/absolute/);
+  });
+
   it('validates persisted data before it reaches the supervisor', () => {
     expect(parseSupervisorConfig({
       tunnel: 'none', port: 19999, host: '0.0.0.0', token: 'secret',

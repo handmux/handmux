@@ -5,6 +5,8 @@
 import { t, getLocale } from './i18n/index.js';
 import { providerMode, voiceProviderRegistry } from '../asr/providerRegistry.js';
 import { TUNNELS } from './options.js';
+import { parseTerminalBackends } from '../terminalBackendConfig.js';
+import type { TerminalBackendsConfig } from '../terminalBackendConfig.js';
 import type {
   Tunnel, VapidConfig, VoiceConfig, VoiceProviderConfig, XfyunConfig,
 } from './options.js';
@@ -27,7 +29,10 @@ export interface ConnectionAnswers {
   voice?: VoiceConfig;
 }
 
-export interface SetupAnswers extends ConnectionAnswers { port: number }
+export interface SetupAnswers extends ConnectionAnswers {
+  port: number;
+  terminalBackends?: TerminalBackendsConfig;
+}
 export type SetupConfig = Record<string, unknown>;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -118,6 +123,7 @@ export function configFromAnswers(a: SetupAnswers): SetupConfig {
   if (a.name) cfg.name = a.name;
   if (a.token) cfg.token = a.token;
   if (a.previewDomain) cfg.previewDomain = a.previewDomain;
+  if (a.terminalBackends) cfg.terminalBackends = a.terminalBackends;
   // Direct mode can sit behind a user-managed reverse tunnel or proxy.  Keep
   // its public entry point in the same `publicUrl` field used by the built-in
   // tunnel drivers so origin validation and the URL shown by `handmux start`
@@ -164,6 +170,7 @@ export function answersFromConfig(config: unknown = {}): SetupAnswers {
     tunnel: isTunnel(cfg.tunnel) ? cfg.tunnel : 'none',
     port: Number(cfg.port) || 19999,
   };
+  if (Object.hasOwn(cfg, 'terminalBackends')) a.terminalBackends = parseTerminalBackends(cfg.terminalBackends);
   const stringKeys = ['sshHost', 'sshJump', 'cfHostname', 'cfTunnelName', 'publicUrl', 'authtoken', 'cpolarRegion'] as const;
   for (const key of stringKeys) {
     const value = optionalString(cfg[key]);

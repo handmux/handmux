@@ -19,6 +19,7 @@ import type { TunnelConfig, TunnelName } from './drivers.js';
 import type { SupervisorComponentName, SupervisorComponentState, SupervisorComponentEvent } from './supervisorState.js';
 import type { VapidConfig, VoiceConfig, XfyunConfig } from './options.js';
 import type { ShortcutConfig } from '../shortcutConfig.js';
+import type { TerminalBackendsConfig } from '../terminalBackendConfig.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.resolve(here, '../server.js');
@@ -36,6 +37,7 @@ export interface SupervisorConfig extends TunnelConfig {
   staticDir?: string | null;
   uploadExts?: string | null;
   previewDomain?: string | null;
+  terminalBackends?: TerminalBackendsConfig;
   shortcuts: ShortcutConfig;
   vapid?: VapidConfig | null;
   voice?: VoiceConfig | null;
@@ -81,6 +83,7 @@ interface SupervisorState {
   tunnel: TunnelName;
   port: number;
   host: string;
+  terminalBackends: TerminalBackendsConfig;
   token: string;
   localUrl: string;
   lanUrl: string | null;
@@ -141,6 +144,7 @@ export function supervise(cfg: SupervisorConfig, {
   processRef = process as unknown as SupervisorProcess,
 }: SuperviseOptions): { state: SupervisorState } {
   const driver = getDriver(cfg.tunnel);
+  const terminalBackends: TerminalBackendsConfig = cfg.terminalBackends ?? { tmux: true };
   const children: Partial<Record<SupervisorComponentName, SupervisorChild>> = {};
   let stopping = false;
   let urlBuf = '';
@@ -156,6 +160,7 @@ export function supervise(cfg: SupervisorConfig, {
     tunnel: cfg.tunnel,
     port: cfg.port,
     host: cfg.host,
+    terminalBackends,
     token: cfg.token,
     localUrl: `http://localhost:${cfg.port}`,
     lanUrl: lanUrl(cfg.port),
@@ -215,6 +220,7 @@ export function supervise(cfg: SupervisorConfig, {
     if (cfg.name) env.HANDMUX_APP_NAME = cfg.name;
     if (cfg.staticDir) env.HANDMUX_STATIC_DIR = cfg.staticDir;
     if (cfg.uploadExts) env.HANDMUX_UPLOAD_EXTS = cfg.uploadExts;
+    env.HANDMUX_TERMINAL_BACKENDS = JSON.stringify(terminalBackends);
     env.HANDMUX_SHORTCUTS = JSON.stringify(cfg.shortcuts);
     if (cfg.vapid) {
       if (cfg.vapid.public) env.VAPID_PUBLIC = cfg.vapid.public;

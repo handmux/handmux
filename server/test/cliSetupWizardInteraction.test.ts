@@ -56,6 +56,34 @@ describe('setup wizard authentication', () => {
     expect(authChoice).toBeUndefined();
   });
 
+  it('edits and clears the Rex backend in setup, keeping unrelated configuration', async () => {
+    const target = path.join(root, 'config.json');
+    const original = { token: 'current-token', tunnel: 'none', host: '127.0.0.1', port: 12345 };
+    new PrivateStateStore(target).write(original);
+    prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('save');
+    prompt.text.mockResolvedValueOnce('/tmp/Rex Server.sock');
+    const configured = await runSetup({ target, home: root });
+    expect(configured?.cfg).toMatchObject({ ...original, terminalBackends: { tmux: true, rex: { socket: '/tmp/Rex Server.sock' } } });
+    expect(prompt.text.mock.calls[0]?.[0].initialValue).toBe('');
+    expect(prompt.text.mock.calls[0]?.[0].validate('relative.sock')).toBeTruthy();
+
+    prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('start');
+    prompt.text.mockResolvedValueOnce('');
+    const disabled = await runSetup({ target, home: root, running: true });
+    expect(prompt.text.mock.calls[1]?.[0].initialValue).toBe('/tmp/Rex Server.sock');
+    expect(disabled?.start).toBe(true);
+    expect(disabled?.cfg.terminalBackends).toEqual({ tmux: true });
+    expect(new PrivateStateStore<Record<string, unknown>>(target).readStrict()).toMatchObject({ ...original, terminalBackends: { tmux: true } });
+  });
+
+  it('does not add backend configuration while saving a different setup section', async () => {
+    const target = path.join(root, 'config.json');
+    new PrivateStateStore(target).write({ token: 'current-token' });
+    prompt.select.mockResolvedValueOnce('name').mockResolvedValueOnce('save');
+    prompt.text.mockResolvedValueOnce('HQ');
+    expect((await runSetup({ target, home: root }))?.cfg).not.toHaveProperty('terminalBackends');
+  });
+
   it('keeps a disabled multi-provider voice config when Esc backs out of enable confirmation', async () => {
     const target = path.join(root, 'config.json');
     const voice = {

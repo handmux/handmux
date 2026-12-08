@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   getSessions: vi.fn(),
@@ -40,16 +40,37 @@ describe('BindSession bottom sheet', () => {
     await waitFor(() => expect(mocks.onBound).toHaveBeenCalledWith('dev'));
   });
 
-  it('binds a same-named Rex session without replacing the tmux binding', async () => {
+  it('shows a separate Rex badge after the name and binds by the full reference', async () => {
     const binding = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
     mocks.getSessions.mockResolvedValue([
       { id: '$1', name: 'main' },
       { id: 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', name: binding, backend: 'rex', displayName: 'main' },
     ]);
-    render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={['main']} />);
+    const props = { open: true, onClose: vi.fn(), onBound: mocks.onBound };
+    const view = render(<BindSession {...props} bound={[]} />);
+    const rexRow = await screen.findByRole('button', { name: 'main Rex' });
+    const badge = within(rexRow).getByText('Rex');
+    expect(badge.previousElementSibling).toBe(within(rexRow).getByText('main'));
+    expect(within(screen.getByRole('button', { name: 'main' })).queryByText('Rex')).toBeNull();
+
+    view.rerender(<BindSession {...props} bound={['main']} />);
     expect(screen.queryByRole('button', { name: 'main' })).toBeNull();
-    fireEvent.click(await screen.findByRole('button', { name: 'main · Rex' }));
+    fireEvent.click(screen.getByRole('button', { name: 'main Rex' }));
     expect(mocks.onBound).toHaveBeenCalledWith(binding, 'main · Rex');
+  });
+
+  it('keeps the full accessible name and uses the badge alone for an unnamed Rex session', async () => {
+    const longName = 'long-session-name-'.repeat(8);
+    mocks.getSessions.mockResolvedValue([
+      { name: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: longName },
+      { name: 'rex:session:2f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: '  ' },
+    ]);
+    render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
+
+    const longRow = await screen.findByRole('button', { name: `${longName} Rex` });
+    expect(within(longRow).getByText(longName).nextElementSibling).toBe(within(longRow).getByText('Rex'));
+    const unnamed = screen.getByRole('button', { name: 'Rex' });
+    expect(unnamed.textContent).toBe('Rex');
   });
 
   it('opens the existing create flow from its own list action', async () => {

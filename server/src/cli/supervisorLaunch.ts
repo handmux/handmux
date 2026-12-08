@@ -5,6 +5,7 @@ import {
 import { providerMode, voiceProviderRegistry } from '../asr/providerRegistry.js';
 import { TUNNELS } from './options.js';
 import { normalizeShortcuts } from '../shortcutConfig.js';
+import { configuredTerminalBackends } from '../terminalBackendConfig.js';
 import type { SupervisorConfig } from './supervisor.js';
 
 export interface SupervisorLaunchOptions {
@@ -109,6 +110,7 @@ export function parseSupervisorConfig(value: unknown): SupervisorConfig {
     host: record.host,
     token: record.token,
     shortcuts: normalizeShortcuts(record.shortcuts),
+    terminalBackends: configuredTerminalBackends(record),
   };
   const name = optionalString(record.name, 'name');
   const staticDir = optionalString(record.staticDir, 'staticDir');
