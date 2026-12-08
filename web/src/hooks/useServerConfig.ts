@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getConfig } from '../api.js';
 import { DEFAULT_SERVER_SHORTCUTS } from '../shortcutMerge.js';
 import type { ServerShortcuts, ShortcutPreset } from '../shortcutMerge.js';
+import type { TerminalBackend } from '../terminalSessions.js';
 
 export type ClaudeHooksStatus = 'installed' | 'absent' | 'no-claude';
 
@@ -13,6 +14,7 @@ export interface ServerConfig {
   claudeHooks?: ClaudeHooksStatus;
   managedCodex?: boolean;
   browserProxy?: boolean;
+  sessionCreateBackends?: readonly TerminalBackend[];
   shortcuts: ServerShortcuts;
 }
 
@@ -57,6 +59,10 @@ export function parseServerConfig(value: unknown): ServerConfig | null {
   const claudeHooks = typeof config.claudeHooks === 'string'
     && HOOK_STATUSES.has(config.claudeHooks as ClaudeHooksStatus)
     ? config.claudeHooks as ClaudeHooksStatus : undefined;
+  const advertised = config.sessionCreateBackends;
+  const sessionCreateBackends: TerminalBackend[] | undefined = Array.isArray(advertised) && advertised.includes('tmux')
+    ? (advertised.includes('rex') ? ['tmux', 'rex'] : ['tmux'])
+    : undefined;
   return {
     shortcuts: shortcutsOf(config.shortcuts) || DEFAULT_SERVER_SHORTCUTS,
     ...(typeof config.asr === 'boolean' ? { asr: config.asr } : {}),
@@ -68,6 +74,7 @@ export function parseServerConfig(value: unknown): ServerConfig | null {
     ...(claudeHooks ? { claudeHooks } : {}),
     ...(typeof config.managedCodex === 'boolean' ? { managedCodex: config.managedCodex } : {}),
     ...(typeof config.browserProxy === 'boolean' ? { browserProxy: config.browserProxy } : {}),
+    ...(sessionCreateBackends ? { sessionCreateBackends } : {}),
   };
 }
 

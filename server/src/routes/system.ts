@@ -26,6 +26,7 @@ import type { NextFunction, Request, RequestHandler, Response, Router } from 'ex
 import type { ShortcutConfig } from '../shortcutConfig.js';
 import type { AgentIntegrationContext, AgentName } from '../cli/agentIntegration.js';
 import type { FillerFilterLevel } from '../asr/providerRegistry.js';
+import type { TerminalBackends } from '../terminalBackends.js';
 import { RELEASE_VERSION } from '../version.js';
 
 type TakeoverCommands = Parameters<typeof takeoverOrphan>[0]['commands'];
@@ -49,6 +50,7 @@ interface SystemRouteOptions {
   home: string;
   stateFile: string;
   previewDomain?: string | null;
+  terminalBackends?: Pick<TerminalBackends, 'sessionCreateBackends'>;
   agentIntegrationContext?: AgentIntegrationContext;
 }
 
@@ -82,7 +84,7 @@ const requestFillerFilter = (value: unknown): FillerFilterLevel | null => {
 
 export function systemRoutes({
   commands, claudeEvents, agentRuntime, projectAgentLaunch, projectTerminals, asrEnv, shortcuts, home, stateFile, previewDomain,
-  agentIntegrationContext, shortcutState,
+  agentIntegrationContext, shortcutState, terminalBackends,
 }: SystemRouteOptions): Router {
   const r = express.Router();
   const activeShortcuts = shortcutState ?? { value: normalizeShortcuts(shortcuts) };
@@ -112,6 +114,7 @@ export function systemRoutes({
       managedCodex: true,
       shortcuts: activeShortcuts.value,
       browserProxy: !!previewDomain,
+      sessionCreateBackends: terminalBackends?.sessionCreateBackends ?? ['tmux'],
     });
   });
 

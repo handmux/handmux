@@ -190,7 +190,7 @@ interface DrawerProps {
   onManageWindow?: (sessionName: string, window: TmuxWindow, sessionId?: string, windows?: TmuxWindow[]) => void;
   onRenameSession?: (sessionName: string) => void;
   onDeleteSession?: (sessionName: string) => void;
-  onMoveSession?: (sessionName: string, direction: 'up' | 'down') => void;
+  onMoveSession?: (sessionName: string, direction: 'up' | 'down', neighbor?: string) => void;
   windowOrderVersion?: number;
   revealRevision?: number;
   boundRevealRevision?: number;
@@ -997,7 +997,9 @@ export default function Drawer({
   const backdropOpacity = swipeOffset === null
     ? (open ? 1 : 0)
     : (open ? 1 + swipeOffset / drawerWidth : swipeOffset / drawerWidth);
-  const menuSessionIndex = menuSession ? bound.indexOf(menuSession) : -1;
+  const menuSessionIndex = menuSession ? visibleBound.indexOf(menuSession) : -1;
+  const previousSession = visibleBound[menuSessionIndex - 1];
+  const nextSession = menuSessionIndex === -1 ? undefined : visibleBound[menuSessionIndex + 1];
   let paneMenuSessionName: string | null = null;
   let paneMenuWindow: TmuxWindow | null = null;
   if (openPaneWindow) {
@@ -1349,16 +1351,16 @@ export default function Drawer({
           : ''}
         onClose={() => setMenuSession(null)}
         actions={menuSession ? [
-          ...(bound.length > 1 ? [[
+          ...(visibleBound.length > 1 ? [[
             {
               key: 'move-session-up', icon: <ArrowUpIcon />, label: t('app.moveLeft'),
-              disabled: menuSessionIndex <= 0,
-              onClick: () => onMoveSession(menuSession, 'up'),
+              disabled: previousSession === undefined,
+              onClick: () => { if (previousSession !== undefined) onMoveSession(menuSession, 'up', previousSession); },
             },
             {
               key: 'move-session-down', icon: <span className="drawer-order-icon-down"><ArrowUpIcon /></span>, label: t('app.moveRight'),
-              disabled: menuSessionIndex < 0 || menuSessionIndex >= bound.length - 1,
-              onClick: () => onMoveSession(menuSession, 'down'),
+              disabled: nextSession === undefined,
+              onClick: () => { if (nextSession !== undefined) onMoveSession(menuSession, 'down', nextSession); },
             },
           ]] : []),
           ...(!terminalSessionCapabilities(topologyCache.current.sessions[menuSession] ?? { name: menuSession }).manage ? [] : [{ key: 'rename', icon: <PencilIcon />, label: t('common.rename'), onClick: () => { onRenameSession(menuSession); setMenuSession(null); } }]),

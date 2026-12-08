@@ -5609,6 +5609,37 @@ describe('project drawer Inbox status composition',()=>{
  });
 });
 
+it('reorders adjacent visible Drawer sessions while keeping hidden Rex bindings in their slots', async () => {
+  const main = { id: '$30', name: 'main' };
+  const server = { id: '$31', name: 'server' };
+  const hiddenFirst = 'rex:session:11c2d5c6-7c5d-4855-bd06-066c61f1bfe0';
+  const hiddenMiddle = 'rex:session:21c2d5c6-7c5d-4855-bd06-066c61f1bfe0';
+  const hiddenLast = 'rex:session:31c2d5c6-7c5d-4855-bd06-066c61f1bfe0';
+  localStorage.setItem('tw_bound', JSON.stringify([hiddenFirst, main.name, hiddenMiddle, server.name, hiddenLast]));
+  localStorage.setItem('hm_root_view', 'session');
+  window.history.replaceState({}, '', '#main');
+  api.getSessions.mockResolvedValue([main, server]);
+  api.getSessionTopology.mockResolvedValue([{ session: main, windows: [] }, { session: server, windows: [] }]);
+  await renderApp();
+  fireEvent.click(requiredElement(document, '.hamburger'));
+  await flush();
+
+  const drawer = requiredElement(document, '#session-drawer');
+  const visibleNames = () => Array.from(drawer.querySelectorAll<HTMLElement>('.session-section'), (row) => row.dataset.sessionName);
+  expect(visibleNames()).toEqual([main.name, server.name]);
+  fireEvent.click(within(drawer).getByRole('button', { name: 'main 更多操作' }));
+  expect(screen.getByRole('button', { name: '前移' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '后移' }));
+  await flush();
+
+  expect(getBoundSessions()).toEqual([hiddenFirst, server.name, hiddenMiddle, main.name, hiddenLast]);
+  expect(visibleNames()).toEqual([server.name, main.name]);
+  expect(screen.getByRole('button', { name: '后移' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '前移' }));
+  await flush();
+  expect(getBoundSessions()).toEqual([hiddenFirst, main.name, hiddenMiddle, server.name, hiddenLast]);
+});
+
 it('opens same-named tmux and Rex bindings in the shared terminal with their own transport capabilities', async () => {
   const tmuxSession = { id: '$17', name: 'shared' };
   const binding = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
@@ -5655,4 +5686,60 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   act(() => previousInput?.(rexPane.id, 'b'));
   await flush();
   expect(api.sendInput).toHaveBeenCalledTimes(1);
+});
+
+it('creates a Rex session in the original binding sheet and opens its returned binding', async () => {
+  const tmuxSession = { id: '$17', name: 'shared' };
+  const sessionRef = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+  const binding = `rex:session:${sessionRef}`;
+  const rexSession = {
+    id: `rex:s:fixture:${sessionRef}`, name: binding, backend: 'rex', displayName: 'shared',
+    capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: false },
+  };
+  const rexPane = { id: `rex:p:fixture:${sessionRef}:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe:975efde3-0fa4-45df-bea1-364dc6d4b0e0`, agent: null };
+  const rexWindow = {
+    id: `rex:w:fixture:${sessionRef}:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe`,
+    name: 'Rex window', panes: 1, paneList: [rexPane],
+  };
+  const tmuxPane = { id: '%17', agent: null };
+  const tmuxWindow = { id: '@17', name: 'tmux window', panes: 1, paneList: [tmuxPane] };
+  localStorage.setItem('tw_bound', JSON.stringify([tmuxSession.name]));
+  localStorage.setItem('hm_root_view', 'session');
+  window.history.replaceState({}, '', '#shared');
+  api.getSessions.mockResolvedValue([tmuxSession]);
+  api.getSessionTopology.mockResolvedValue([{ session: tmuxSession, windows: [tmuxWindow] }]);
+  api.getPanes.mockImplementation(async (id: string) => id === rexWindow.id ? [rexPane] : [tmuxPane]);
+  const createRequests: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/config') return Response.json({ sessionCreateBackends: ['tmux', 'rex'] });
+    if (url === '/api/sessions' && init?.method === 'POST') {
+      createRequests.push(JSON.parse(String(init.body)));
+      api.getSessions.mockResolvedValue([tmuxSession, rexSession]);
+      api.getSessionTopology.mockResolvedValue([
+        { session: tmuxSession, windows: [tmuxWindow] }, { session: rexSession, windows: [rexWindow] },
+      ]);
+      return Response.json({ ...rexSession, name: 'shared', binding }, { status: 201 });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+
+  await renderApp();
+  expect(terminalProps()).toMatchObject({ pane: tmuxPane.id });
+  fireEvent.click(requiredElement(document, '.hamburger'));
+  await flush();
+  fireEvent.click(requiredElement(document, '.drawer-bind'));
+  await flush();
+  const binder = within(screen.getByRole('dialog', { name: '绑定会话' }));
+  fireEvent.click(binder.getByRole('button', { name: '新建会话' }));
+  fireEvent.click(binder.getByRole('button', { name: 'Rex' }));
+  fireEvent.change(binder.getByLabelText('会话名称'), { target: { value: 'shared' } });
+  fireEvent.click(binder.getByRole('button', { name: '新建并打开' }));
+
+  await flush();
+  expect(createRequests).toEqual([{ name: 'shared', backend: 'rex' }]);
+  expect(terminalProps().pane).toBe(rexPane.id);
+  expect(terminalProps().writeEnabled).toBe(true);
+  expect(getBoundSessions()).toEqual(['shared', binding]);
+  expect(decodeURIComponent(location.hash)).toContain(binding);
+  expect(screen.queryByRole('dialog', { name: '绑定会话' })).toBeNull();
 });

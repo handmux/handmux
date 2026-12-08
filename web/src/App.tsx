@@ -2166,8 +2166,8 @@ export default function App() {
     }
   }, [current, onAuthFail]);
 
-  const moveSessionFromDrawer = useCallback((name: string, direction: 'up' | 'down'): void => {
-    setBound(moveBoundSessionInStorage(name, direction));
+  const moveSessionFromDrawer = useCallback((name: string, direction: 'up' | 'down', neighbor?: string): void => {
+    setBound(moveBoundSessionInStorage(name, direction, neighbor));
     reportBound();
   }, []);
 
@@ -5224,6 +5224,7 @@ export default function App() {
         open={bindOpen}
         bound={bound}
         onBound={bindSession}
+        canCreateRex={serverConfig?.sessionCreateBackends?.includes('rex') === true}
         onExistingBound={bindExistingSession}
         onClose={() => setBindOpen(false)}
         onAuthFail={onAuthFail}

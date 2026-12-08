@@ -225,6 +225,20 @@ describe('api request timeout', () => {
     }));
   });
 
+  it('createSession uses the existing request for Rex and omits the explicit default backend', async () => {
+    const created = { id: 'rex:s:fixture', name: 'new-sess', backend: 'rex', binding: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f' };
+    const fetchMock = vi.fn(async () => jsonRes(201, created));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(createSession('new-sess', '/home/u/proj', 'echo hi', 'rex')).resolves.toEqual(created);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/sessions', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ name: 'new-sess', cwd: '/home/u/proj', cmd: 'echo hi', backend: 'rex' }),
+    }));
+    await createSession('new-sess', undefined, undefined, 'tmux');
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/sessions', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ name: 'new-sess' }),
+    }));
+  });
+
   it('createWindow POSTs to /api/windows with session + pane + name', async () => {
     const fetchMock = vi.fn(async () => jsonRes(201, { id: '@9' }));
     vi.stubGlobal('fetch', fetchMock);

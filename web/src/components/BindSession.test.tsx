@@ -81,6 +81,75 @@ describe('BindSession bottom sheet', () => {
     fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
     expect(screen.getByLabelText('会话名称')).toBeTruthy();
     expect(screen.getByRole('button', { name: '返回' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: '终端后端' })).toBeNull();
+    expect(screen.getByText('这里的会话(包括手机新建的),电脑上一条命令即可接管:handmux open <会话名>')).toBeTruthy();
+  });
+
+  it('offers Rex even with no Rex sessions and binds the created Rex session by its reference', async () => {
+    const binding = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    mocks.getSessions.mockResolvedValue([{ id: '$1', name: 'shared' }]);
+    mocks.createSession.mockResolvedValue({ id: 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', name: 'shared', backend: 'rex', binding });
+    render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={['shared']} canCreateRex />);
+    await screen.findByText('暂无可绑定的会话');
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    const backends = within(screen.getByRole('group', { name: '终端后端' }));
+    expect(backends.getByRole('button', { name: 'tmux', pressed: true })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'shared' } });
+    fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
+    expect(screen.getByRole('alert').textContent).toBe('该会话已存在');
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    fireEvent.click(backends.getByRole('button', { name: 'Rex' }));
+    expect(backends.getByRole('button', { name: 'Rex', pressed: true })).toBeTruthy();
+    expect(screen.getByText('在电脑的 Rex 中打开这个会话')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
+    await waitFor(() => expect(mocks.onBound).toHaveBeenCalledWith(binding));
+    expect(mocks.createSession).toHaveBeenCalledWith('shared', undefined, undefined, 'rex');
+  });
+
+  it('checks the Rex display name within Rex and rejects a malformed returned binding', async () => {
+    mocks.getSessions.mockResolvedValue([{ name: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: 'shared' }]);
+    mocks.createSession.mockResolvedValue({ name: 'unique', backend: 'rex', binding: 'rex:session:invalid' });
+    render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} canCreateRex />);
+    await screen.findByRole('button', { name: 'shared Rex' });
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rex' }));
+    fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'shared' } });
+    fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
+    expect(screen.getByRole('alert').textContent).toBe('该会话已存在');
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'bad name' } });
+    fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
+    expect(screen.getByRole('alert').textContent).toBe('只能用字母、数字、横线(≤16)');
+    expect(mocks.createSession).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'unique' } });
+    fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('新建失败,请重试');
+    expect(mocks.onBound).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit Rex choice when the server capability disappears', async () => {
+    mocks.getSessions.mockResolvedValue([]);
+    mocks.createSession.mockRejectedValueOnce(new Error('Rex unavailable'));
+    const props = { open: true, onClose: vi.fn(), onBound: mocks.onBound, bound: [] };
+    const view = render(<BindSession {...props} canCreateRex />);
+    await screen.findByText('暂无可绑定的会话');
+    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rex' }));
+    fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'keep-target' } });
+
+    view.rerender(<BindSession {...props} />);
+    expect(screen.getByRole('button', { name: 'Rex', pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('新建失败,请重试');
+    expect(mocks.createSession.mock.calls).toEqual([['keep-target', undefined, undefined, 'rex']]);
+    expect(mocks.onBound).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'tmux' }));
+    expect(screen.queryByRole('group', { name: '终端后端' })).toBeNull();
+    expect(screen.getByText('这里的会话(包括手机新建的),电脑上一条命令即可接管:handmux open <会话名>')).toBeTruthy();
   });
 
   it('shows a friendly empty state and animates between picker and create pages', async () => {

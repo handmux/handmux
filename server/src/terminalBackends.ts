@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Response } from 'express';
 import { restoreCaptureBackgrounds } from './captureBackground.js';
 import { serializePaneInput } from './paneInput.js';
@@ -7,7 +7,7 @@ import { assertRequestAuthority } from './requestAuthority.js';
 import {
   createRexTerminal, isRexBlock, isRexInstance, isRexWindow, isRexSession, RexTerminalError,
 } from './rexTerminal.js';
-import type { RexInput, RexPaneTarget, RexSessionTarget } from './rexTerminal.js';
+import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget } from './rexTerminal.js';
 import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
 import type { TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
@@ -66,6 +66,7 @@ const missingRex = () => new RexTerminalError(503, 'REX_UNAVAILABLE', 'Rex Serve
 const missingWindow = () => new RexTerminalError(404, 'REX_WINDOW_MISSING', 'Rex window no longer exists');
 const badInput = () => new RexTerminalError(400, 'REX_BAD_INPUT', 'Invalid Rex terminal input');
 const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+const REX_CREATE_RECOVERY_MS = 30_000;
 
 async function tmuxHistory(commands: TmuxTerminalCommands, pane: string, lines: number): Promise<HistoryFrame> {
   const { width, height, cursorX, cursorY, cursorVisible, altScreen, mouseAware } = await commands.paneInfo(pane);
@@ -133,13 +134,14 @@ export function tmuxPaneBackend(commands: TmuxTerminalCommands, pane: string): T
   };
 }
 
-async function rexWrite(terminal: RexTerminal, target: RexPaneTarget, input: RexInput, response: RequestLifetime): Promise<boolean> {
+async function runRexRequest<T>(response: RequestLifetime, timeoutError: () => RexTerminalError,
+  operation: (lifetime: RexRequestLifetime) => Promise<T>): Promise<T> {
   const cancellation = new AbortController();
   const { signal } = cancellation;
   const disconnect = () => cancellation.abort();
   const timeoutMs = 7_000;
   const expires = performance.now() + timeoutMs;
-  const expire = () => cancellation.abort(new RexTerminalError(504, 'REX_INPUT_TIMED_OUT', 'Rex terminal input timed out'));
+  const expire = () => cancellation.abort(timeoutError());
   const assertActive = () => {
     if (response.destroyed) disconnect();
     else if (performance.now() >= expires) expire();
@@ -148,17 +150,21 @@ async function rexWrite(terminal: RexTerminal, target: RexPaneTarget, input: Rex
   const deadline = setTimeout(expire, timeoutMs);
   response.once('close', disconnect);
   try {
-    // This budget starts before waiting for the pane lock and survives every native RPC.
+    // Start the deadline before waiting for any per-pane queue and carry it through native RPCs.
     const aborted = new Promise<never>((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
-    const key = `rex:${JSON.stringify([target.instance, target.session, target.block])}`;
-    const queued = serializePaneInput(key, () => terminal.input(target, input, { signal, assertActive }));
-    return await Promise.race([aborted, queued]);
+    return await Promise.race([aborted, operation({ signal, assertActive })]);
   } finally {
     response.off('close', disconnect);
     clearTimeout(deadline);
   }
+}
+
+function rexWrite(terminal: RexTerminal, target: RexPaneTarget, input: RexInput, response: RequestLifetime): Promise<boolean> {
+  const key = `rex:${JSON.stringify([target.instance, target.session, target.block])}`;
+  return runRexRequest(response, () => new RexTerminalError(504, 'REX_INPUT_TIMED_OUT', 'Rex terminal input timed out'),
+    lifetime => serializePaneInput(key, () => terminal.input(target, input, lifetime)));
 }
 
 function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalPaneBackend {
@@ -187,11 +193,16 @@ function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalP
   };
 }
 
-const rexSessionId = ({ instance, session }: RexSessionTarget) => `rex:s:${instance}:${session.slice(8)}`;
+const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
+  id: `rex:s:${instance}:${session.slice(8)}`, name, backend: 'rex' as const,
+  binding: `rex:${session}`, capabilities: REX_TERMINAL_CAPABILITIES,
+});
 
 export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
   const rex = rexSocket ? createRexTerminal(rexSocket) : undefined;
   const requireRex = () => { if (!rex) throw missingRex(); return rex; };
+  const creatingRex = new Set<string>();
+  const unconfirmedRex = new Map<string, string>();
   const rexWindows = async (target: RexSessionTarget) => {
     const { windows } = await requireRex().windows(target);
     return windows.filter(window => window.panes.length).map(window => {
@@ -210,10 +221,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
       if (!rex) return [];
       try {
         const roster = await rex.sessions();
-        return roster.sessions.map(({ id, name }) => ({
-          id: rexSessionId({ instance: roster.instance, session: id }), name,
-          backend: 'rex', binding: `rex:${id}`, capabilities: REX_TERMINAL_CAPABILITIES,
-        }));
+        return roster.sessions.map(({ id, name }) => rexSession({ instance: roster.instance, session: id }, name));
       } catch (error) {
         if (error instanceof RexTerminalError) return [];
         throw error;
@@ -232,6 +240,47 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
     }
   };
   return {
+    sessionCreateBackends: rex ? ['tmux', 'rex'] as const : ['tmux'] as const,
+    async createRexSession(name: string, cwd: string | undefined, cmd: string | undefined, response: RequestLifetime) {
+      const terminal = requireRex();
+      if (creatingRex.has(name)) throw new RexTerminalError(409, 'REX_SESSION_CREATING', 'A Rex session with this name is being created');
+      creatingRex.add(name);
+      const idempotencyKey = randomUUID();
+      let pendingNativeResult = false;
+      const attempt = {
+        idempotencyKey,
+        sending() {
+          // A disconnected create can still become visible later. The roster is checked first,
+          // then a short hold prevents a second native create during that uncertainty.
+          if (unconfirmedRex.has(name)) throw new RexTerminalError(503, 'REX_CREATE_UNCONFIRMED',
+            'The previous Rex creation is unconfirmed. Refresh the session list before retrying.');
+          pendingNativeResult = true;
+        },
+        settled() { pendingNativeResult = false; },
+      };
+      try {
+        const target = await runRexRequest(response,
+          () => new RexTerminalError(504, 'REX_CREATE_UNCONFIRMED', 'Rex session creation timed out. Refresh the session list before retrying.'),
+          lifetime => terminal.createSession(name, cwd, attempt, lifetime));
+        if (cmd) {
+          try { await rexPaneBackend(terminal, target).send(cmd, true, response); }
+          catch (error) {
+            if (!(error instanceof RexTerminalError)) throw error;
+            throw new RexTerminalError(error.status === 504 ? 504 : 502, 'REX_STARTUP_UNCONFIRMED',
+              'The Rex session was created. Open it to check whether the startup command ran.');
+          }
+        }
+        return rexSession(target, name);
+      } finally {
+        if (pendingNativeResult) {
+          unconfirmedRex.set(name, idempotencyKey);
+          setTimeout(() => {
+            if (unconfirmedRex.get(name) === idempotencyKey) unconfirmedRex.delete(name);
+          }, REX_CREATE_RECOVERY_MS).unref();
+        }
+        creatingRex.delete(name);
+      }
+    },
     rexStream(id: unknown) {
       const target = rexResource(id);
       return rex && target?.kind === 'p'

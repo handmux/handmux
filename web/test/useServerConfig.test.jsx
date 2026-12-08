@@ -22,6 +22,14 @@ const setHidden = (hidden) => {
 };
 
 describe('useServerConfig', () => {
+  it('exposes only the supported session-creation backends advertised by the server', () => {
+    expect(parseServerConfig({}).sessionCreateBackends).toBeUndefined();
+    expect(parseServerConfig({ sessionCreateBackends: ['tmux'] }).sessionCreateBackends).toEqual(['tmux']);
+    expect(parseServerConfig({ sessionCreateBackends: ['tmux', 'rex'] }).sessionCreateBackends).toEqual(['tmux', 'rex']);
+    expect(parseServerConfig({ sessionCreateBackends: ['rex'] }).sessionCreateBackends).toBeUndefined();
+    expect(parseServerConfig({ sessionCreateBackends: 'rex' }).sessionCreateBackends).toBeUndefined();
+  });
+
   it('validates config capabilities and shortcut entries at the network boundary', () => {
     expect(parseServerConfig(null)).toBeNull();
     expect(parseServerConfig({

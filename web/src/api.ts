@@ -1,4 +1,4 @@
-import type { TerminalSessionIdentity } from './terminalSessions.js';
+import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
 import { isRexSessionBinding } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
@@ -422,8 +422,8 @@ export const applyWindowLayout = (window: string, layout: unknown): Promise<unkn
   req('/api/layout', { method: 'POST', body: JSON.stringify({ window, layout }) });
 export const restoreWindowSize = (window: string, layout?: unknown): Promise<unknown> =>
   req('/api/resize', { method: 'POST', body: JSON.stringify({ window, auto: true, layout }) });
-export const createSession = (name: string, cwd?: string, cmd?: string): Promise<unknown> =>
-  req('/api/sessions', { method: 'POST', body: JSON.stringify({ name, cwd, cmd }) });
+export const createSession = (name: string, cwd?: string, cmd?: string, backend?: TerminalBackend): Promise<unknown> =>
+  req('/api/sessions', { method: 'POST', body: JSON.stringify({ name, cwd, cmd, ...(backend === 'rex' ? { backend } : {}) }) });
 export interface TmuxLocationResult {
   id?: string;
   session?: string;

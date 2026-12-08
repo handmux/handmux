@@ -100,6 +100,16 @@ describe('bound session order', () => {
     expect(moveBoundSession('missing', 'down')).toEqual(['one', 'two', 'three']);
     expect(getBoundSessions()).toEqual(['one', 'two', 'three']);
   });
+
+  it('swaps explicit ordered neighbors without moving a pinned session between them', () => {
+    localStorage.setItem('tw_bound', JSON.stringify(['one', 'hidden', 'two']));
+    const moved = ['two', 'hidden', 'one'];
+    expect(moveBoundSession('two', 'up', 'one')).toEqual(moved);
+    expect(moveBoundSession('two', 'up', 'one')).toEqual(moved);
+    expect(moveBoundSession('one', 'up', 'missing')).toEqual(moved);
+    expect(moveBoundSession('one', 'up', 'one')).toEqual(moved);
+    expect(getBoundSessions()).toEqual(moved);
+  });
 });
 
 describe('workspace runtime mapping', () => {

@@ -72,13 +72,14 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
 
   r.post('/sessions', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
+    const { backend = 'tmux', cwd } = body;
+    if (backend !== 'tmux' && backend !== 'rex') return res.status(400).json({ error: 'bad terminal backend' });
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     if (!isValidSessionName(name)) return res.status(400).json({ error: 'bad session name' });
-    const { cwd } = body;
     const cmd = typeof body.cmd === 'string' ? body.cmd.trim() : '';
     if (cmd && !isValidStartupCmd(cmd)) return res.status(400).json({ error: 'bad startup command' });
     try {
-      if ((await commands.listSessions()).some((s) => s.name === name)) {
+      if (backend === 'tmux' && (await commands.listSessions()).some((s) => s.name === name)) {
         return res.status(409).json({ error: 'exists' });
       }
       let startDir; // undefined → newSession uses $HOME (old behavior)
@@ -87,10 +88,11 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
         if ('error' in out) return res.status(out.status).json({ error: out.error });
         startDir = out.real;
       }
+      if (backend === 'rex') return res.status(201).json(await terminalBackends.createRexSession(name, startDir, cmd || undefined, res));
       const id = await commands.newSession(name, startDir, cmd || undefined);
       notify('requestReconcile');
       return res.status(201).json({ id, name });
-    } catch (e) { return next(e); }
+    } catch (e) { if (backend !== 'rex' || !replyTerminalError(res, e)) return next(e); }
   });
 
   r.get('/windows', async (req: Request, res: Response, next: NextFunction) => {

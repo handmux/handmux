@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import WebSocket from 'ws';
 import { assertRequestAuthority } from './requestAuthority.js';
@@ -30,8 +31,9 @@ const notFound = () => new RexTerminalError(404, 'REX_PANE_MISSING', 'Rex sessio
 const changed = () => new RexTerminalError(409, 'REX_RESTARTED', 'Rex Server restarted; reopen the pane');
 const invalidResponse = () => new RexTerminalError(502, 'REX_INVALID_RESPONSE', 'Rex Server returned an invalid terminal response');
 
-type Call = (method: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>>;
-interface InputLifetime { signal: AbortSignal; assertActive(): void }
+type Call = (method: string, payload?: Record<string, unknown>, beforeSend?: () => void) => Promise<Record<string, unknown>>;
+export interface RexRequestLifetime { signal: AbortSignal; assertActive(): void }
+interface RexCreateAttempt { idempotencyKey: string; sending(): void; settled(): void }
 interface RexControlConnection {
   signal: AbortSignal;
   live(): void;
@@ -41,7 +43,7 @@ interface RexControlConnection {
 
 // Each HTTP operation has a bounded, private control connection. Do not take pane ownership,
 // switch Rex's focused window, reconnect an in-flight write, or forward Rex events to the browser.
-async function withControl<T>(path: string, operation: (call: Call, connection: RexControlConnection) => Promise<T>, lifetime?: InputLifetime): Promise<T> {
+async function withControl<T>(path: string, operation: (call: Call, connection: RexControlConnection) => Promise<T>, lifetime?: RexRequestLifetime): Promise<T> {
   lifetime?.assertActive();
   const signal = lifetime?.signal;
   let socket: WebSocket;
@@ -101,10 +103,11 @@ async function withControl<T>(path: string, operation: (call: Call, connection: 
     socket.once('open', () => send({ type: 'hello', api_revision: API_REVISION,
       client: { kind: 'agent', platform: process.platform === 'darwin' ? 'macos' : 'linux', name: 'Handmux' } }));
     await welcome;
-    return await operation((method, payload = {}) => {
+    return await operation((method, payload = {}, beforeSend) => {
       lifetime?.assertActive();
       assertRequestAuthority();
       if (socket.readyState !== WebSocket.OPEN) throw unavailable();
+      beforeSend?.();
       expectedId = String(++id);
       const response = receive();
       send({ type: 'request', id: expectedId, method, payload });
@@ -320,6 +323,39 @@ export function createRexTerminal(socket: string) {
       });
       return { instance, sessions };
     }),
+    createSession: (name: string, cwd: string | undefined, attempt: RexCreateAttempt, lifetime: RexRequestLifetime): Promise<RexPaneTarget> => withControl(socket, async (call) => {
+      const { instance } = await readInstance(call);
+      const { sessions } = await call('session.list');
+      if (sessions !== null && !Array.isArray(sessions)) throw invalidResponse();
+      if (rowsOf(sessions).some(row => rexRecord(row)?.label === name)) {
+        throw new RexTerminalError(409, 'REX_SESSION_EXISTS', 'exists');
+      }
+      const unconfirmed = () => new RexTerminalError(502, 'REX_CREATE_UNCONFIRMED',
+        'Could not confirm the new Rex session. Refresh the session list before retrying.');
+      let created: Record<string, unknown>;
+      try {
+        created = await call('session.create', { label: name, idempotency_key: attempt.idempotencyKey, initial_windows: [
+          { layout: { block: { flavor: `${TERMINAL}.shell`, options: { cwd: cwd ?? homedir() } } } },
+        ] }, attempt.sending);
+      } catch (error) {
+        if (error instanceof RexTerminalError) {
+          if (error.code === 'REX_REQUEST_FAILED' || error.code === 'REX_PANE_MISSING') attempt.settled();
+          if (error.code === 'REX_UNAVAILABLE' || error.code === 'REX_INVALID_RESPONSE') throw unconfirmed();
+        }
+        throw error;
+      }
+      const session = created.session_id;
+      const windows = rowsOf(created.initial_windows);
+      const initialWindow = rexRecord(windows[0]);
+      const window = initialWindow?.window_id;
+      const blocks = rowsOf(initialWindow?.block_ids);
+      const block = blocks[0];
+      if (!isRexSession(session) || windows.length !== 1 || !isRexWindow(window) || blocks.length !== 1 || !isRexBlock(block)) {
+        throw unconfirmed();
+      }
+      attempt.settled();
+      return { instance, session, window, block };
+    }, lifetime),
     windows: (target: RexSessionTarget) => withControl(socket, async (call) => {
       const { host } = await readInstance(call, target.instance);
       return { windows: await readWindows(call, target.session, host) };
@@ -339,7 +375,7 @@ export function createRexTerminal(socket: string) {
       }
       return cwd;
     }),
-    input: (target: RexPaneTarget, input: RexInput, lifetime: InputLifetime) => withControl(socket, async (call) => {
+    input: (target: RexPaneTarget, input: RexInput, lifetime: RexRequestLifetime) => withControl(socket, async (call) => {
       const { terminal, verifyWindow } = await openPane(call, target);
       const mode = 'raw' in input ? null : await terminal('modes');
       let data: string;

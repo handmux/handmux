@@ -4,6 +4,8 @@ import {
 } from '../../server/src/terminalBackendProtocol.js';
 import type { TerminalBackendCapabilities } from '../../server/src/terminalBackendProtocol.js';
 
+export type TerminalBackend = 'tmux' | 'rex';
+
 export interface TerminalSessionIdentity {
   // For a tmux session, this is its existing unique name. Other backends retain a binding reference.
   name: string;
@@ -14,9 +16,12 @@ export interface TerminalSessionIdentity {
 
 export { isRexSessionBinding };
 
+export function terminalSessionBackend(session: TerminalSessionIdentity): TerminalBackend {
+  return session.backend === 'rex' || isRexSessionBinding(session.name) ? 'rex' : 'tmux';
+}
+
 export function terminalSessionNameParts(session: TerminalSessionIdentity): { name: string; badge: string | null } {
-  const rex = session.backend === 'rex' || isRexSessionBinding(session.name);
-  if (!rex) return { name: session.name, badge: null };
+  if (terminalSessionBackend(session) === 'tmux') return { name: session.name, badge: null };
   return { name: session.displayName?.trim() ? session.displayName : '', badge: 'Rex' };
 }
 

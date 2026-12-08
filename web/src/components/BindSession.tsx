@@ -1,5 +1,5 @@
-import { terminalSessionLabel } from '../terminalSessions.js';
-import type { TerminalSessionIdentity } from '../terminalSessions.js';
+import { isRexSessionBinding, terminalSessionBackend, terminalSessionLabel } from '../terminalSessions.js';
+import type { TerminalBackend, TerminalSessionIdentity } from '../terminalSessions.js';
 import { useEffect, useRef, useState } from 'react';
 import { getSessions, createSession, UnauthorizedError } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
@@ -29,6 +29,7 @@ export interface BindSessionProps {
   onBound: (name: string) => void | Promise<void>;
   // Binding an existing host session also opens its first window and pane.
   onExistingBound?: (name: string, label?: string) => void | Promise<void>;
+  canCreateRex?: boolean;
   bound: readonly string[];
   onAuthFail?: () => void;
   inset?: number;
@@ -60,11 +61,12 @@ const startupCommand = (): string => {
 
 // Bind a session by picking it. The bottom sheet lists host sessions that are not already bound on this
 // device; its separate new-session row enters the existing name/start-dir/startup-command form.
-export default function BindSession({ open, onClose, onBound, onExistingBound = onBound, bound, onAuthFail, inset = 0 }: BindSessionProps) {
+export default function BindSession({ open, onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail, inset = 0 }: BindSessionProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [view, setView] = useState<'pick' | 'new'>('pick');
   const [name, setName] = useState('');        // new-session name (create mode)
+  const [backend, setBackend] = useState<TerminalBackend>('tmux');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null);
@@ -75,7 +77,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   useEffect(() => {
     if (!open) return undefined;
     let cancelled = false;
-    setName(''); setError(''); setBusy(false); setCwd(null); setPickerOpen(false);
+    setName(''); setError(''); setBusy(false); setCwd(null); setPickerOpen(false); setBackend('tmux');
     setView('pick');
     setSessionsLoading(true);
     getSessions()
@@ -123,13 +125,25 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     // Create mode: validate, create, then open.
     const n = name.trim();
     if (!n) return;
-    if (bound.includes(n) || sessions.some((s) => s.name === n)) { setError(t('bind.alreadyExists')); return; }
+    const alreadyBound = backend === 'tmux' && bound.includes(n);
+    const exists = sessions.some((s) => terminalSessionBackend(s) === backend
+      && (backend === 'rex' ? s.displayName : s.name) === n);
+    if (alreadyBound || exists) { setError(t('bind.alreadyExists')); return; }
     if (!NEW_NAME_RE.test(n)) { setError(t('bind.invalidName')); return; }
     setBusy(true); setError('');
     setLastStartupCmd(cmd); // remember the launcher for next time
     try {
-      await createSession(n, cwd || undefined, cmd || undefined);
-      void onBound(n); // session is now live → the create flow opens it
+      if (backend === 'rex') {
+        const created = await createSession(n, cwd || undefined, cmd || undefined, backend);
+        if (!created || typeof created !== 'object' || !('backend' in created) || created.backend !== 'rex'
+          || !('binding' in created) || typeof created.binding !== 'string' || !isRexSessionBinding(created.binding)) {
+          throw new Error('Invalid Rex session binding');
+        }
+        void onBound(created.binding);
+      } else {
+        await createSession(n, cwd || undefined, cmd || undefined);
+        void onBound(n);
+      }
     } catch (caught) {
       if (caught instanceof UnauthorizedError) onAuthFail?.();
       else setError(t('bind.createFailed'));
@@ -205,6 +219,17 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
           </div>
         ) : (
           <div key="new" className="bind-sheet-body bind-sheet-page bind-sheet-page-new bind-sheet-form-body">
+              {(canCreateRex || backend === 'rex') && <div className="opt">
+                <div className="settings-label">{t('bind.terminalBackend')}</div>
+                <div className="settings-btns" role="group" aria-label={t('bind.terminalBackend')}>
+                  {(['tmux', 'rex'] as const).map((value) => (
+                    <button key={value} type="button" className="fontbtn" aria-pressed={backend === value} disabled={busy}
+                      onClick={() => { setBackend(value); setError(''); }}>
+                      {value === 'rex' ? 'Rex' : 'tmux'}
+                    </button>
+                  ))}
+                </div>
+              </div>}
               <div className="opt">
                 <div className="settings-label">{t('bind.sessionName')}</div>
                 <input
@@ -229,9 +254,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 <StartupCmdPicker value={cmd} onChange={setCmd} />
               </div>
             {error && <div className="bind-error" role="alert">{error}</div>}
-            {/* Teach the reverse direction right where sessions are born: any session here (incl. ones
-                created from the phone) is one command away on the computer. */}
-            <div className="settings-hint">{t('bind.desktopHint')}</div>
+            <div className="settings-hint">{t(backend === 'rex' ? 'bind.rexDesktopHint' : 'bind.desktopHint')}</div>
             <div className="settings-btns bind-actions">
               <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
               <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim()}>

@@ -21,7 +21,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 - Codex 的异步提问可在对话里直接回答，运行中也能立即提交，并与终端同步答复状态。
 - Codex 文件引用在对话中显示为文件名，文本和代码可从现有文件卡片打开。
-- 可在 `handmux setup` 开启本机 Rex 终端（实验性）。绑定列表自动发现 Rex 会话并在会话名后显示标签，沿用窗口与分屏导航、输入和实时／快照模式。
+- 可在 `handmux setup` 开启本机 Rex 终端（实验性）。现有弹窗支持绑定和新建 Rex 会话，绑定列表在会话名后显示标签，沿用窗口与分屏导航、输入和实时／快照模式。
 - 手机可以轻点全屏终端应用中支持 SGR 鼠标的菜单和选项，滑动会将滚轮送到手势所在位置。
 
 ### Fixed

@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import express from 'express';
 import type { RequestHandler } from 'express';
@@ -9,6 +10,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createApiRouter } from '../src/httpApi.js';
+import { defaultDocs } from '../src/docs.js';
 import { createTerminalBackends } from '../src/terminalBackends.js';
 import { resolveRexSocket } from '../src/terminalBackendConfig.js';
 import { createTerminalStream } from '../src/terminalStream.js';
@@ -20,6 +22,9 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof
 const session = 'session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
 const window = 'window:975efde3-0fa4-45df-bea1-364dc6d4b0e0';
 const block = 'block:86db1c30-93fe-4b31-8fdd-4c562ffd2212';
+const createdSession = 'session:7f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+const createdWindow = 'window:775efde3-0fa4-45df-bea1-364dc6d4b0e0';
+const createdBlock = 'block:76db1c30-93fe-4b31-8fdd-4c562ffd2212';
 const instance = '8067a73d-cbef-4c94-9a9b-3dddd03103cc';
 const host = 'f891593f-35e0-40ec-ad62-b43108849a66';
 const tmuxWrites = vi.fn(async () => {});
@@ -42,26 +47,30 @@ const seed = Buffer.concat([
 ]);
 const increment = Buffer.from([0, 255, 0x1b, 0x59]);
 
-function app(socket?: string, inspect?: RequestHandler) {
+function app(socket?: string, inspect?: RequestHandler, resolveCwd = defaultDocs.resolveCwd) {
   const api = express();
   if (inspect) api.use(express.json(), inspect);
   const commands = {
     ...tmux, listSessions: async () => [tmuxSession], listWindows: async () => [tmuxWindow],
     listAllPanes: async () => [{ ...tmuxPane, tty: '/dev/pts/1', windowId: tmuxWindow.id }],
-    exitCopyModeIfActive: async () => {}, sendKey: tmuxWrites,
+    exitCopyModeIfActive: async () => {}, sendKey: tmuxWrites, newSession: async () => '$9',
   };
-  api.use('/api', createApiRouter({ token: 'good', commands, terminalBackends: createTerminalBackends(commands, socket) }));
+  api.use('/api', createApiRouter({ token: 'good', commands, docs: { ...defaultDocs, resolveCwd }, terminalBackends: createTerminalBackends(commands, socket) }));
   return request(api);
 }
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
-async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect }: {
+async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
+  empty = false, createGate, writeError, badCreateResult, resolveCwd,
+}: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
   mouseMode?: number; sgrMouse?: boolean; runtimeDirectory?: string;
   beforeDataConnect?: () => void;
+  empty?: boolean; createGate?: Promise<void>; writeError?: boolean; badCreateResult?: boolean;
+  resolveCwd?: typeof defaultDocs.resolveCwd;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -90,6 +99,8 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     });
   });
   const writes: Array<{ session_id: string; block_id: string; args: { data: string } }> = [];
+  const creates: Array<Record<string, unknown>> = [];
+  let createdName: string | undefined;
   let epoch = instance;
   let activeBlock = block;
   let activeWindow = window;
@@ -117,7 +128,22 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
       const reply = (value: unknown) => socket.send(JSON.stringify({ type: 'response', id, payload: value }));
       switch (method) {
         case 'server.status': return reply({ instance_id: epoch, host_id: host });
-        case 'session.list': return reply({ sessions: [{ session_id: session, label: 'shared' }] });
+        case 'session.list': {
+          const sessions = [
+            ...(empty ? [] : [{ session_id: session, label: 'shared' }]),
+            ...(createdName ? [{ session_id: createdSession, label: createdName }] : []),
+          ];
+          return reply({ sessions: sessions.length ? sessions : null });
+        }
+        case 'session.create':
+          creates.push(payload);
+          void (createGate ?? Promise.resolve()).then(() => {
+            createdName = payload.label;
+            if (socket.readyState === WebSocket.OPEN) reply({ session_id: createdSession, initial_windows: [
+              { window_id: createdWindow, block_ids: [badCreateResult ? 'malformed' : createdBlock], revision: 1 },
+            ] });
+          });
+          return;
         case 'data.connect':
           expect(attached).toBe(true);
           expect(payload).toEqual({ session_id: session, block_id: block, data_ref_id: 'terminal', subprotocol: dataProtocol });
@@ -125,14 +151,16 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           return reply({ ticket: ticket.toString('base64url') });
         case 'session.view':
         case 'session.attach': {
-          expect(payload).toEqual({ session_id: session });
+          const created = payload.session_id === createdSession && createdName;
+          const targetSession = created ? createdSession : session;
+          expect(payload).toEqual({ session_id: targetSession });
           if (attachError && method === 'session.attach') {
             socket.send(JSON.stringify({ type: 'response', id, error: { code: 'internal' } }));
             return;
           }
           attached = true;
-          const view = { session_id: session, windows: [{ window_id: activeWindow, label: 'shell', layers: [{ blocks: [
-            { block_id: activeBlock, label: 'Rex shell', creator_name: 'com.superlogical.terminal', host_id: host },
+          const view = { session_id: targetSession, windows: [{ window_id: created ? createdWindow : activeWindow, label: 'shell', layers: [{ blocks: [
+            { block_id: created ? createdBlock : activeBlock, label: 'Rex shell', creator_name: 'com.superlogical.terminal', host_id: host },
             { block_id: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbd', label: 'Files', creator_name: 'com.superlogical.fs', host_id: host },
             { block_id: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe', label: 'Remote', creator_name: 'com.superlogical.terminal', host_id: 'another-host' },
           ] }] }] };
@@ -157,6 +185,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         case 'com.superlogical.terminal.write':
           expect(attached).toBe(true);
           writes.push(payload);
+          if (writeError) return socket.send(JSON.stringify({ type: 'response', id, error: { code: 'internal' } }));
           if (writeGate && writes.length === 1) {
             void writeGate.then(() => reply({ bytes_written: Buffer.byteLength(payload.args.data) }));
             return;
@@ -178,7 +207,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     if (!runtimeDirectory) rmSync(directory, { recursive: true, force: true });
   });
   return {
-    api: app(path, inspect), path, nativeData, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, announceView,
+    api: app(path, inspect, resolveCwd), path, nativeData, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView,
     movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     restart: () => { epoch = 'different-server-instance'; },
@@ -225,6 +254,97 @@ async function discover(api: ReturnType<typeof app>) {
 }
 
 describe('shared terminal routes', () => {
+  it('advertises enabled Rex with no sessions and creates an interactive shell through the existing route', async () => {
+    const resolveCwd = vi.fn(async () => ({ real: '/canonical-project' }));
+    const { api, creates, writes } = await startRex({ empty: true, resolveCwd });
+    const unsupported = await app().get('/api/config').set(auth).expect(200);
+    expect(unsupported.body.sessionCreateBackends).toEqual(['tmux']);
+    const configured = await api.get('/api/config').set(auth).expect(200);
+    expect(configured.body.sessionCreateBackends).toEqual(['tmux', 'rex']);
+    await api.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+    const input = { backend: 'rex', name: 'shared', cwd: 'project', cmd: 'printf test' };
+    await api.post('/api/sessions').send(input).expect(401);
+    const { body } = await api.post('/api/sessions').set(auth).send(input).expect(201);
+    expect(body).toEqual({
+      id: `rex:s:${instance}:${createdSession.slice(8)}`, name: 'shared', backend: 'rex', binding: `rex:${createdSession}`,
+      capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: false },
+    });
+    expect(resolveCwd.mock.calls).toEqual([['project']]);
+    expect(creates).toEqual([{ label: 'shared', idempotency_key: expect.any(String), initial_windows: [
+      { layout: { block: { flavor: 'com.superlogical.terminal.shell', options: { cwd: '/canonical-project' } } } },
+    ] }]);
+    expect(writes).toEqual([{ session_id: createdSession, block_id: createdBlock, args: { data: '\x1b[200~printf test\x1b[201~\r' } }]);
+    await api.get('/api/sessions').set(auth).expect(200, [tmuxSession, body]);
+    await api.post('/api/sessions').set(auth).send(input).expect(409);
+    expect(creates).toHaveLength(1);
+  });
+
+  it('prevents overlapping Handmux creates for one Rex name and defaults the shell cwd to home', async () => {
+    let release!: () => void;
+    const createGate = new Promise<void>(resolve => { release = resolve; });
+    const { api, creates, writes } = await startRex({ empty: true, createGate });
+    const input = { backend: 'rex', name: 'new-session' };
+    const pending = Promise.resolve(api.post('/api/sessions').set(auth).send(input).expect(201));
+    try {
+      await vi.waitFor(() => expect(creates).toHaveLength(1));
+      await api.post('/api/sessions').set(auth).send(input).expect(409);
+    } finally { release(); await pending; }
+    expect(creates).toEqual([{ label: 'new-session', idempotency_key: expect.any(String), initial_windows: [
+      { layout: { block: { flavor: 'com.superlogical.terminal.shell', options: { cwd: homedir() } } } },
+    ] }]);
+    expect(writes).toEqual([]);
+  });
+
+  it('does not dispatch a duplicate create while a disconnected Rex request can still commit', async () => {
+    let release!: () => void;
+    const createGate = new Promise<void>(resolve => { release = resolve; });
+    const { api, creates, writes, controlClients } = await startRex({ empty: true, createGate });
+    const input = { backend: 'rex', name: 'pending', cmd: 'printf first' };
+    const first = api.post('/api/sessions').set(auth).send(input);
+    first.end(() => {});
+    try {
+      await vi.waitFor(() => expect(creates).toHaveLength(1));
+      first.abort();
+      await vi.waitFor(() => expect(controlClients.size).toBe(0));
+      const retry = await api.post('/api/sessions').set(auth).send(input).timeout({ response: 1_000 }).expect(503);
+      expect(retry.body.code).toBe('REX_CREATE_UNCONFIRMED');
+      expect(creates[0]?.idempotency_key).toEqual(expect.any(String));
+      expect(creates).toHaveLength(1);
+    } finally { release(); }
+    await api.post('/api/sessions').set(auth).send(input).expect(409);
+    expect(writes).toEqual([]);
+  });
+
+  it('rejects an invalid backend, shared name or command and reports an unavailable Rex', async () => {
+    const { api, creates } = await startRex({ empty: true });
+    await api.post('/api/sessions').set(auth).send({ backend: 'other', name: 'new-session' }).expect(400);
+    await api.post('/api/sessions').set(auth).send({ backend: 'rex', name: 'bad name' }).expect(400);
+    await api.post('/api/sessions').set(auth).send({ backend: 'rex', name: 'new-session', cmd: 'echo one\necho two' }).expect(400);
+    expect(creates).toEqual([]);
+    const unavailable = await app('/tmp/handmux-nonexistent-rex.sock').post('/api/sessions').set(auth)
+      .send({ backend: 'rex', name: 'new-session' }).expect(503);
+    expect(unavailable.body.code).toBe('REX_UNAVAILABLE');
+    await api.post('/api/sessions').set(auth).send({ name: 'default' }).expect(201, { id: '$9', name: 'default' });
+  });
+
+  it('does not issue input when Rex returns an invalid first block', async () => {
+    const { api, writes } = await startRex({ empty: true, badCreateResult: true });
+    await api.post('/api/sessions').set(auth).send({ backend: 'rex', name: 'new-session', cmd: 'printf test' }).expect(502);
+    expect(writes).toEqual([]);
+  });
+
+  it('keeps a created Rex shell and signals an unconfirmed command without automatic retries', async () => {
+    const { api, creates, writes } = await startRex({ empty: true, writeError: true });
+    const input = { backend: 'rex', name: 'new-session', cmd: 'printf test' };
+    const failed = await api.post('/api/sessions').set(auth).send(input).expect(502);
+    expect(failed.body.code).toBe('REX_STARTUP_UNCONFIRMED');
+    const { body: roster } = await api.get('/api/sessions').set(auth).expect(200);
+    expect(roster).toContainEqual(expect.objectContaining({ backend: 'rex', name: 'new-session' }));
+    await api.post('/api/sessions').set(auth).send(input).expect(409);
+    expect(creates).toHaveLength(1);
+    expect(writes).toHaveLength(1);
+  });
+
   it('delivers the native Rex seed metadata, complete snapshot and byte-exact output through the shared WebSocket', async () => {
     const fixture = await startRex();
     const { pane } = await discover(fixture.api);
