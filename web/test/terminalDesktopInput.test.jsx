@@ -1470,7 +1470,7 @@ describe('desktop terminal input', () => {
     term.buffer.active.viewportY = 0;
     const scroll = () => viewport.dispatchEvent(new Event('scroll'));
     await act(async () => scroll());
-    expect(mocks.getHistory).toHaveBeenLastCalledWith('%history', 100, 'history-44');
+    expect(mocks.getHistory).toHaveBeenLastCalledWith('%history', 100, 'history-44', expect.any(AbortSignal));
 
     await act(async () => scroll());
     expect(mocks.getHistory).toHaveBeenCalledTimes(2);
