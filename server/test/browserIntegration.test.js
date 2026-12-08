@@ -7,9 +7,11 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { createBrowserPreviewManager as createManager } from '../src/browser/manager.js';
 import { createBrowserPublicProxy } from '../src/browser/publicProxy.js';
 import { installHammerheadWebSocketUpgradeCompat } from '../src/browser/hammerheadCompat.js';
+import { createAuthOriginResolver, createDeviceAccess } from '../src/deviceAccess.js';
 
 const require = createRequire(import.meta.url);
 const { getProxyUrl } = require('testcafe-hammerhead/lib/utils/url');
+const { addAuthorizationPrefix } = require('testcafe-hammerhead/lib/utils/headers');
 
 const createBrowserPreviewManager = (options) => createManager({
   profilePersistence: { read: async () => null, write: async () => {}, remove: async () => {}, close: async () => {} },
@@ -27,17 +29,19 @@ function close(server) {
   });
 }
 
-function requestThrough(port, rawUrl, deviceId) {
+function requestThrough(port, rawUrl, deviceId, { method = 'GET', headers = {}, body } = {}) {
   const url = new URL(rawUrl);
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
       port,
       path: `${url.pathname}${url.search}`,
+      method,
       headers: {
         host: url.host,
         accept: 'text/html',
         cookie: `tw_browser_device=${deviceId}`,
+        ...headers,
       },
     }, (res) => {
       const chunks = [];
@@ -49,11 +53,63 @@ function requestThrough(port, rawUrl, deviceId) {
       }));
     });
     req.once('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
 describe('built-in browser vertical slice', () => {
+  it('preserves an authenticated terminal write through an HTTPS preview of a local HTTP instance', async () => {
+    const targetApp = express();
+    const target = http.createServer(targetApp);
+    const targetPort = await listen(target);
+    const targetOrigin = `http://127.0.0.1:${targetPort}`;
+    const access = createDeviceAccess({
+      service: {
+        trustedDeviceEnabled: false,
+        authenticateRequest: () => null,
+        authenticateToken: (provided) => provided === 'test-token' ? { deviceId: 'token_test' } : null,
+        isActive: () => true,
+        onRevoke: () => () => {},
+      },
+      resolveOrigin: createAuthOriginResolver({ port: targetPort, host: '127.0.0.1', trustedOriginEnabled: () => false }),
+    });
+    targetApp.use('/api', access.middleware, express.json());
+    targetApp.get('/api/sessions', (_req, res) => res.json([{ id: '$1' }]));
+    targetApp.post('/api/send', (req, res) => res.json({ accepted: req.body.text }));
+
+    const manager = await createBrowserPreviewManager({ hammerhead });
+    const outer = http.createServer(express().use(createBrowserPublicProxy({ browser: manager }).handler));
+    const outerPort = await listen(outer);
+    try {
+      const previewOrigin = 'https://browser-test.example';
+      const deviceId = 'device_local_test';
+      const tab = await manager.putLease({ tabId: 'terminal', url: `${targetOrigin}/`, origin: previewOrigin, deviceId });
+      const { sessionId, windowId } = hammerhead.parseProxyUrl(tab.url);
+      const proxyUrl = (path) => getProxyUrl(`${targetOrigin}${path}`, {
+        sessionId, windowId, resourceType: 'a', credentials: 1,
+        proxyProtocol: 'https:', proxyHostname: 'browser-test.example', proxyPort: '',
+      });
+      const headers = {
+        authorization: addAuthorizationPrefix('Bearer test-token'),
+        referer: tab.url,
+        'x-forwarded-proto': 'https',
+        'x-forwarded-host': 'browser-test.example',
+      };
+      const read = await requestThrough(outerPort, proxyUrl('/api/sessions'), deviceId, { headers });
+      expect(read.status).toBe(200);
+      const write = await requestThrough(outerPort, proxyUrl('/api/send'), deviceId, {
+        method: 'POST', headers: { ...headers, origin: previewOrigin, 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'terminal-input' }),
+      });
+      expect(write.status).toBe(200);
+      expect(JSON.parse(write.body)).toEqual({ accepted: 'terminal-input' });
+    } finally {
+      access.close();
+      await manager.close();
+      await Promise.all([close(outer), close(target)]);
+    }
+  });
+
   it('shares SSO cookies across app contexts for one device while isolating hosts and devices', async () => {
     const sessions = [];
     class Proxy extends hammerhead.Proxy {

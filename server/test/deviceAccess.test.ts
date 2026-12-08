@@ -22,11 +22,11 @@ import { assertRequestAuthority } from '../src/requestAuthority.js';
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 const cleanup: Array<() => unknown | Promise<unknown>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
-function fixture() {
+function fixture(publicUrl?: string) {
   const db = new DatabaseSync(':memory:'); migrateProjectDatabase(db);
   const service = new DeviceAuthService({ db, token: 'secret' });
   const origin = 'http://localhost:4000';
-  const resolveOrigin = createAuthOriginResolver({ port: 4000, host: '0.0.0.0' });
+  const resolveOrigin = createAuthOriginResolver({ port: 4000, host: '0.0.0.0', ...(publicUrl ? { publicUrl } : {}) });
   const access = createDeviceAccess({ service, resolveOrigin });
   const app = express();
   app.use((req, _res, next) => { if (!req.headers.authorization) req.headers.authorization = 'Bearer secret'; next(); });
@@ -92,6 +92,28 @@ describe('known auth entry points', () => {
     app.get('/api/private', (_req, res) => res.json({ ok: true }));
     cleanup.push(() => { access.close(); service.close(); db.close(); });
     await request(app).get('/api/private').set({ Host: 'custom.example', Origin: 'http://custom.example', Authorization: 'Bearer secret' }).expect(200, { ok: true });
+  });
+
+  it.each([
+    { publicUrl: 'https://mux.example', forwarded: { 'X-Forwarded-Host': 'mux.example' } },
+    { publicUrl: 'https://localhost:4000', forwarded: {} },
+  ])('accepts terminal input at the known local listener behind HTTPS forwarding to $publicUrl', async ({ publicUrl, forwarded }) => {
+    const { app, service, origin } = fixture(publicUrl);
+    service.setTrustedDeviceEnabled(false);
+    const sendText = vi.fn(async () => {});
+    app.get('/api/sessions', (_req, res) => res.json([{ id: '$1', name: 'test' }]));
+    app.use('/api', terminalRoutes({ commands: { ...commands, sendText, exitCopyModeIfActive: vi.fn(async () => {}) } }));
+    const headers = { Host: 'localhost:4000', 'X-Forwarded-Proto': 'https', ...forwarded, Authorization: 'Bearer secret' };
+    const input = { pane: '%1', text: 'terminal input', enter: false };
+
+    const browser = request.agent(app);
+    await browser.get('/api/sessions').set(headers).expect(200, [{ id: '$1', name: 'test' }]);
+    await browser.post('/api/send').set({ ...headers, Origin: origin }).send(input).expect(200, { ok: true });
+    await browser.post('/api/send').set({ ...headers, Origin: 'http://localhost:4001' }).send(input).expect(403);
+    await browser.post('/api/send').set({ ...headers, Host: 'unlisted.example:4000', Origin: 'http://unlisted.example:4000' }).send(input).expect(403);
+    await browser.post('/api/send').set({ ...headers, Origin: origin, Authorization: 'Bearer wrong' }).send(input).expect(401);
+    await browser.post('/api/send').set({ ...headers, Origin: publicUrl }).send(input).expect(200, { ok: true });
+    expect(sendText).toHaveBeenCalledTimes(2);
   });
 });
 describe('browser → CLI socket → protected HTTP / WebSocket', () => {

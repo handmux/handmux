@@ -40,16 +40,29 @@ function browserProtocol(req: IncomingMessage, hostHeader: string): 'http' | 'ht
   return null;
 }
 
-/** Parse the effective request origin without deciding whether it is allowed. */
-export function requestOrigin(req: IncomingMessage): string | null {
+function hostOrigin(host: string | undefined, protocol: 'http' | 'https'): string | null {
+  if (!host || /[\s,/@\\?#]/.test(host)) return null;
+  try { return new URL(`${protocol}://${host}`).origin; } catch { return null; }
+}
+
+/** Parse the effective request origin, using an explicit match to a known listener before proxy hints. */
+export function requestOrigin(req: IncomingMessage, localOrigins?: ReadonlySet<string>): string | null {
   const encrypted = 'encrypted' in req.socket && Boolean(req.socket.encrypted);
+  const transport = encrypted ? 'https' : 'http';
+  if (localOrigins && typeof req.headers.origin === 'string') {
+    const direct = hostOrigin(req.headers.host, transport);
+    // A browser proxy can rewrite Origin and Host to its local upstream while
+    // retaining the outer forwarding headers. Only an existing local origin
+    // matching both the actual Host and transport may take precedence.
+    if (direct === req.headers.origin && localOrigins.has(direct)) return direct;
+  }
   const forwarded = req.headers['x-forwarded-proto'];
   const forwardedHost = req.headers['x-forwarded-host'];
   const hasForwardedHost = typeof forwardedHost === 'string' && forwardedHost.length > 0;
   const hostHeader = hasForwardedHost
     ? ((forwardedHost as string).split(',')[0] ?? '').trim() : req.headers.host;
-  if (!hostHeader || /[\s,/@\\?#]/.test(hostHeader)) return null;
+  if (!hostHeader) return null;
   const protocol = !encrypted && (forwarded === 'http' || forwarded === 'https')
-    ? forwarded : encrypted ? 'https' : browserProtocol(req, hostHeader) ?? 'http';
-  try { return new URL(`${protocol}://${hostHeader}`).origin; } catch { return null; }
+    ? forwarded : encrypted ? transport : browserProtocol(req, hostHeader) ?? transport;
+  return hostOrigin(hostHeader, protocol);
 }

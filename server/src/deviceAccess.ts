@@ -48,7 +48,7 @@ export function createAuthOriginResolver({
     for (const entry of entries ?? []) if (!entry.address.includes('%')) add(entry.address);
   }
   return (req) => {
-    const origin = requestOrigin(req);
+    const origin = requestOrigin(req, local);
     if (!origin) return null;
     // Origin restriction is an independent policy. Even when disabled, return the
     // syntactically valid request origin so authentication can proceed with Token
