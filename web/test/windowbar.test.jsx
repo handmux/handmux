@@ -811,3 +811,32 @@ it('renders normalized Rex split geometry and marks placeholders without charact
   expect(options[1].getAttribute('aria-label')).toMatch(/Files.+暂不可显示/);
   expect(document.querySelector('.pane-map .pmc-dims')).toBeNull();
 });
+
+
+it('labels unnamed Rex windows and pane metadata without rendering native IDs', () => {
+  const address = 'fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+  const windowUuid = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+  const windowId = `rex:w:${address}:${windowUuid}`;
+  const rawPaneId = `rex:p:${address}:${windowUuid}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
+  const namedWindow = { id: `rex:w:${address}:ab39f690-43db-4cbe-a0a4-f8a7472b6fba`, name: 'Window notes', panes: 1 };
+  const rawWindowId = `rex:w:${address}:ab39f690-43db-4cbe-a0a4-f8a7472b6fbc`;
+  const rexWindows = [
+    { id: windowId, name: `Window window:${windowUuid}`, panes: 2 },
+    { id: rawWindowId, name: rawWindowId, panes: 1 },
+    namedWindow,
+  ];
+  const rexPanes = [{ id: rawPaneId }, { id: `rex:p:${address}:${windowUuid}:975efde3-0fa4-45df-bea1-364dc6d4b0e1`, name: 'Files', renderable: false }];
+  const onSelectWindow = vi.fn();
+  render({ ...base, windows: rexWindows, panes: rexPanes, currentWindowId: windowId, currentPaneId: rawPaneId, onSelectWindow });
+  const active = container.querySelector(`[data-win="${windowId}"]`);
+  expect(active.querySelector('.wt-name').textContent).toBe('终端');
+  expect(active.querySelector('.wt-pane').textContent).toBe('① 终端');
+  fire(active.querySelector('.wt-trigger'), 'click');
+  expect(document.querySelector('.wt-menu .dd-option[aria-selected="true"]').textContent).toContain('终端');
+  expect(document.querySelector('.wt-menu').textContent).not.toContain(rawPaneId);
+  expect(container.querySelector(`[data-win="${rawWindowId}"]`).textContent).toBe('终端');
+  const named = container.querySelector(`[data-win="${namedWindow.id}"]`);
+  expect(named.textContent).toBe('Window notes');
+  fire(named, 'click');
+  expect(onSelectWindow).toHaveBeenCalledWith(namedWindow);
+});

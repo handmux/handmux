@@ -1,4 +1,4 @@
-import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel } from '../terminalSessions.js';
+import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
 import {projectItems,type ProjectItem} from '../projectTask/projectItems.js';
 import type {ProjectTerminalSnapshot} from '../projectTask/contracts.js';
@@ -1133,6 +1133,7 @@ export default function Drawer({
                     const windowIsCurrent = name === currentSessionName && window.id === currentWindowId;
                     const windowIsPending = pendingWindow?.sessionName === name && pendingWindow.windowId === window.id;
                     const panePickerOpen = openPaneWindow === window.id;
+                    const windowLabel = terminalWindowLabel(window);
                     const panes = windowIsCurrent && currentPanes.length ? currentPanes : windowPanes[window.id] || [];
                     const rememberedPaneId = getLastPane(window.id);
                     const paneTargetId = windowIsCurrent ? currentPaneId
@@ -1176,7 +1177,7 @@ export default function Drawer({
                         >
                           <DrawerInboxDot view={selectedPaneInboxView} className="session-window-inbox-dot"/>
                           <NavigationMark agent={navigationPaneAgent(panes.find(pane => pane.id === paneTargetId), windowAgents[window.id])} />
-                          <span className="session-window-label">{window.name || window.id}</span>
+                          <span className="session-window-label">{windowLabel}</span>
                           <span className="session-window-actions">
                             {singletonPlaceholder && <span className="session-window-pane-value">{t('pane.unavailable')}</span>}
                             {window.panes > 1 && <button
@@ -1184,7 +1185,7 @@ export default function Drawer({
                               className={`session-window-pane-trigger${panePickerOpen ? ' is-open' : ''}`}
                               ref={(element) => { paneTriggerRefs.current[window.id] = element; }}
                               aria-expanded={panePickerOpen}
-                              aria-label={`${window.name || window.id} ${t('drawer.paneSwitcher')}`}
+                              aria-label={`${windowLabel} ${t('drawer.paneSwitcher')}`}
                               onClick={(event) => togglePanePicker(event, window)}
                               onKeyDown={(event) => event.stopPropagation()}
                             >
@@ -1195,7 +1196,7 @@ export default function Drawer({
                               />}
                               <span className="session-window-pane-value">{paneValue || paneSeq(0)}</span><ChevronDownIcon />
                             </button>}
-                            {canManage && <button type="button" className="session-window-menu" aria-label={`${window.name || window.id} ${t('common.more')}`} onClick={(event) => {
+                            {canManage && <button type="button" className="session-window-menu" aria-label={`${windowLabel} ${t('common.more')}`} onClick={(event) => {
                               event.stopPropagation();
                               onManageWindow(name, window, topologyCache.current.ids[name], sessionWindows[name] || []);
                             }}><MoreHorizontalIcon /></button>}
@@ -1275,7 +1276,7 @@ export default function Drawer({
           ref={paneMenuRef}
           className="dd-menu wt-menu drawer-pane-menu"
           role="listbox"
-          aria-label={`${paneMenuWindow.name || paneMenuWindow.id} panes`}
+          aria-label={`${terminalWindowLabel(paneMenuWindow)} panes`}
           style={{ top: paneMenuPosition.top, left: paneMenuPosition.left }}
         >
           {paneLoadingWindow === paneMenuWindow.id && !paneMenuPanes.length && (

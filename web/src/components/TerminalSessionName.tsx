@@ -4,9 +4,9 @@ export default function TerminalSessionName({ session }: { session: TerminalSess
   const { name, badge } = terminalSessionNameParts(session);
   return (
     <span className="terminal-session-name">
-      {name && <span className="terminal-session-name-text">{name}</span>}
-      {name && badge && ' '}
       {badge && <span className="terminal-session-backend-badge">{badge}</span>}
+      {name && badge && ' '}
+      {name && <span className="terminal-session-name-text">{name}</span>}
     </span>
   );
 }

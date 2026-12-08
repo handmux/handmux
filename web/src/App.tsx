@@ -78,7 +78,7 @@ import type { DrawerOrphan, DrawerSelection } from './components/Drawer.jsx';
 import WindowBar from './components/WindowBar.jsx';
 import type { WorkspacePane, WorkspaceWindow } from './components/WindowBar.jsx';
 import Terminal from './components/Terminal.jsx';
-import { isRexPaneAddress, isRexSessionBinding, isRexWindowAddress, terminalPaneLabel, terminalPaneTypeLabel, terminalSessionBackend, terminalSessionCapabilities, terminalSessionLabel, terminalSessionNameParts } from './terminalSessions.js';
+import { isRexPaneAddress, isRexSessionBinding, isRexWindowAddress, terminalPaneLabel, terminalPaneTypeLabel, terminalSessionBackend, terminalSessionCapabilities, terminalSessionLabel, terminalSessionNameParts, terminalWindowEditableName } from './terminalSessions.js';
 import type { TerminalSessionIdentity } from './terminalSessions.js';
 import type { TerminalHandle } from './components/Terminal.jsx';
 import type { TerminalOutputLink } from './terminalXterm.js';
@@ -347,7 +347,7 @@ const hostWindow = (
   window: WorkspaceWindow & Partial<Pick<HostWindow, 'width' | 'height' | 'activePaneId'>>,
 ): HostWindow => ({
   ...window,
-  name: window.name || window.id,
+  name: window.name || (isRexWindowAddress(window.id) ? '' : window.id),
 });
 
 function windowIdeaKey(window: Pick<HostWindow, 'id' | 'name'> | null | undefined): string {
@@ -355,10 +355,15 @@ function windowIdeaKey(window: Pick<HostWindow, 'id' | 'name'> | null | undefine
   return isRexWindowAddress(window.id) ? `rex:window:${window.id.split(':').at(-1)}` : window.name || window.id;
 }
 
+function legacyRexWindowIdeaName(window: Pick<HostWindow, 'name'>): string {
+  // Earlier API parsing supplied this label for unnamed Rex windows.
+  return window.name || t('settings.group_terminal');
+}
+
 function migrateRexWindowIdeas(sessionName: string, windows: readonly Pick<HostWindow, 'id' | 'name'>[], oldName: string): void {
   const legacy = getIdeas(sessionName, oldName);
   if (!legacy.length) return;
-  const matching = windows.filter(window => window.name === oldName && isRexWindowAddress(window.id));
+  const matching = windows.filter(window => isRexWindowAddress(window.id) && legacyRexWindowIdeaName(window) === oldName);
   if (!matching.length) return;
   for (const window of matching) {
     const key = windowIdeaKey(window);
@@ -1904,7 +1909,7 @@ export default function App() {
       const windows = await getWindows(sessionId);
       if (rex) {
         migrateRexWindowIdeas(sessionName,
-          windows.map(window => window.id === target.id ? { ...window, name: target.name } : window), target.name);
+          windows.map(window => window.id === target.id ? { ...window, name: target.name } : window), legacyRexWindowIdeaName(target));
       }
       if (currentRef.current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
@@ -3673,7 +3678,7 @@ export default function App() {
   // Sync idea count for the badge when the active window changes.
   const ideaSession = current?.session?.name;
   const ideaWin = windowIdeaKey(current?.window);
-  const ideaRexLegacyName = isRexWindowAddress(current?.window.id) ? current?.window.name : undefined;
+  const ideaRexLegacyName = current && isRexWindowAddress(current.window.id) ? legacyRexWindowIdeaName(current.window) : undefined;
   const ideaRexLegacyWindows = ideaRexLegacyName ? current?.windows : undefined;
   useEffect(() => {
     if (ideaSession && ideaRexLegacyName && ideaRexLegacyWindows) {
@@ -5364,7 +5369,7 @@ export default function App() {
       <RenameModal
         open={!!renameTarget}
         title={renameTarget?.kind === 'session' ? t('app.renameSession') : t('app.renameWindow')}
-        currentName={renameTarget?.name || ''}
+        currentName={renameTarget?.kind === 'window' ? terminalWindowEditableName(renameTarget) : renameTarget?.name || ''}
         onClose={() => setRenameTarget(null)}
         onSubmit={submitRename}
         inset={inset}
@@ -5522,7 +5527,7 @@ export default function App() {
         open={!!managePane}
         title={t('pane.manageTitle')}
         subtitle={managePane ? isRexPaneAddress(managePane)
-          ? managedPane ? terminalPaneLabel(managedPane) : ''
+          ? terminalPaneLabel(managedPane ?? { id: managePane })
           : `${paneManageSubtitle(current?.panes, managePane)} · ${managePane}` : ''}
         onClose={closePaneManagement}
         actions={managePane ? [

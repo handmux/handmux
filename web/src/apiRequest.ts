@@ -29,6 +29,18 @@ export interface AsrSignResponse {
   appId: string;
 }
 
+function fallbackRequestPath(path: string): string {
+  const query = path.indexOf('?');
+  if (query < 0) return path;
+  const params = new URLSearchParams(path.slice(query + 1));
+  for (const [key, value] of params) {
+    if ((key === 'session' || key === 'window' || key === 'pane') && /^rex:[swp]:/.test(value)) {
+      return path.slice(0, query);
+    }
+  }
+  return path;
+}
+
 export async function requestJson<T = unknown>(
   path: string,
   opts: JsonRequestOptions = {},
@@ -70,7 +82,7 @@ export async function requestJson<T = unknown>(
       let errorBody = null;
       try { errorBody = parseApiErrorBody(await response.json()); } catch { /* not json */ }
       throw new ApiError(
-        errorBody?.error || `${path} -> ${response.status}`,
+        errorBody?.error || `${fallbackRequestPath(path)} -> ${response.status}`,
         response.status,
         errorBody?.error,
         errorBody?.code,
@@ -83,7 +95,7 @@ export async function requestJson<T = unknown>(
     return await response.json() as T;
   } catch (error: unknown) {
     if (controller?.signal.aborted && !externalSignal?.aborted) {
-      throw new Error(`${path} -> timeout`);
+      throw new Error(`${fallbackRequestPath(path)} -> timeout`);
     }
     throw error;
   } finally {

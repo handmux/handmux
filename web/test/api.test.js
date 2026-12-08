@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { getHistory, getPanes, getStates, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
+import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
 import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -237,6 +237,19 @@ describe('api request timeout', () => {
     expect(fetchMock).toHaveBeenLastCalledWith('/api/sessions', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ name: 'new-sess' }),
     }));
+  });
+
+  it('retains native Rex window labels and keeps missing labels unset for presentation', async () => {
+    const session = 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const id = 'rex:w:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const name = 'Window window:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(200, [{ id, name, panes: 1 }]))
+      .mockResolvedValueOnce(jsonRes(200, [{ id, panes: 1 }]));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(getWindows(session)).resolves.toEqual([{ id, name, panes: 1 }]);
+    await expect(getWindows(session)).resolves.toEqual([{ id, name: '', panes: 1 }]);
+    expect(fetchMock).toHaveBeenLastCalledWith(`/api/windows?session=${encodeURIComponent(session)}`, expect.any(Object));
   });
 
   it('createWindow POSTs to /api/windows with session + pane + name', async () => {

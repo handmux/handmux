@@ -1,4 +1,4 @@
-import { terminalPaneNavigationLabel } from '../terminalSessions.js';
+import { terminalPaneNavigationLabel, terminalWindowLabel } from '../terminalSessions.js';
 import type {ReactNode} from 'react';
 // One-row nav strip below the topbar: the current session's windows scroll horizontally. A window
 // with a single pane is just a plain tab; the ACTIVE window with >1 panes expands inline into a
@@ -98,7 +98,7 @@ function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: Win
       }}>
       <span className="win-title">
         {icon ?? <NavigationMark agent={agent} />}
-        <span className={win.panes > 1 ? 'wt-name' : undefined}>{win.name || win.id}</span>
+        <span className={win.panes > 1 ? 'wt-name' : undefined}>{terminalWindowLabel(win)}</span>
       </span>
       {win.panes > 1 && <span className="win-panes">{win.panes}</span>}
     </button>
@@ -375,7 +375,7 @@ function PaneTab({
       >
         <span className="win-title">
           {icon ?? <NavigationMark agent={agent} />}
-          <span className="wt-name">{win.name || win.id}</span>
+          <span className="wt-name">{terminalWindowLabel(win)}</span>
         </span>
         <span className="wt-sep" aria-hidden="true">│</span>
         <span className="wt-pane">{paneLabel(cur, idx)}</span>

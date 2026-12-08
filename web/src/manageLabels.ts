@@ -1,3 +1,5 @@
+import { terminalWindowLabel } from './terminalSessions.js';
+
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨';
 
 interface SizedItem {
@@ -8,7 +10,7 @@ interface SizedItem {
 
 export function windowManageSubtitle(win: SizedItem | null | undefined): string {
   if (!win) return '';
-  return win.name || win.id || '';
+  return terminalWindowLabel(win);
 }
 
 export function paneManageSubtitle(

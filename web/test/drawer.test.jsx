@@ -160,7 +160,7 @@ describe('Drawer (bound sessions)', () => {
     getSessions.mockResolvedValue([first]);
     persistentTopology([{ session: first, windows: [shellWindow('first-window', 'first shell')] }]);
     await render(props);
-    expect(container.querySelector('.session-section-title')?.textContent).toBe('shared Rex');
+    expect(container.querySelector('.session-section-title')?.textContent).toBe('Rex shared');
     expect(container.querySelector('[data-window-id="first-window"]')).not.toBeNull();
 
     getSessions.mockRejectedValueOnce(new Error('directory unavailable'));
@@ -181,7 +181,7 @@ describe('Drawer (bound sessions)', () => {
     expect(getSessionTopology).toHaveBeenLastCalledWith([restarted.id]);
     expect(container.querySelector('[data-window-id="first-window"]')).toBeNull();
     await act(async () => resolveTopology([{ session: restarted, windows: [shellWindow('second-window', 'second shell')] }]));
-    expect(container.querySelector('.session-section-title')?.textContent).toBe('shared Rex');
+    expect(container.querySelector('.session-section-title')?.textContent).toBe('Rex shared');
     expect(container.querySelector('[data-window-id="second-window"]')).not.toBeNull();
     expect(container.querySelector('.drawer-empty')).toBeNull();
   });

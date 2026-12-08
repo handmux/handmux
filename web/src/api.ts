@@ -1,6 +1,6 @@
 import type { NormalizedPaneLayout } from './paneLayout.js';
 import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
-import { isRexSessionBinding } from './terminalSessions.js';
+import { isRexSessionBinding, isRexWindowAddress } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
 import { mimeFromName } from './mime.js';
@@ -281,8 +281,7 @@ function parseWindows(value: unknown): TmuxWindow[] {
     const paneList = Array.isArray(win.paneList) ? parsePanes(win.paneList) : undefined;
     return [{
       id: win.id,
-      name: typeof win.name === 'string' && win.name ? win.name
-        : win.id.startsWith('rex:w:') ? t('settings.group_terminal') : typeof win.name === 'string' ? win.name : win.id,
+      name: typeof win.name === 'string' ? win.name : isRexWindowAddress(win.id) ? '' : win.id,
       panes: finiteOrUndefined(win.panes) ?? 0,
       ...(typeof win.active === 'boolean' ? { active: win.active } : {}),
       ...(width !== undefined ? { width } : {}),

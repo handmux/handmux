@@ -5664,14 +5664,14 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   await flush();
   fireEvent.click(requiredElement(document, '.drawer-bind'));
   await flush();
-  fireEvent.click(screen.getByRole('button', { name: 'shared Rex' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Rex shared' }));
   await flush();
   expect(terminalProps()).toMatchObject({ pane: rexPane.id, stream: false, writeEnabled: true });
   expect(windowBarProps()).toMatchObject({ currentWindowId: rexWindow.id, managementEnabled: false });
   expect(decodeURIComponent(location.hash)).toContain(binding);
   expect(getBoundSessions()).toEqual([tmuxSession.name, binding]);
-  const title = within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'shared · Rex' });
-  expect(within(title).getByText('Rex').previousElementSibling?.textContent).toBe('shared');
+  const title = within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'Rex · shared' });
+  expect(within(title).getByText('Rex').nextElementSibling?.textContent).toBe('shared');
   const previousInput = terminalProps().onInputData;
   act(() => previousInput?.(rexPane.id, 'a'));
   await flush();
@@ -5679,8 +5679,8 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
   const drawer = within(requiredElement(document, '#session-drawer'));
-  const rexHeading = drawer.getByRole('button', { name: 'shared Rex' });
-  expect(within(rexHeading).getByText('Rex').previousElementSibling?.textContent).toBe('shared');
+  const rexHeading = drawer.getByRole('button', { name: 'Rex shared' });
+  expect(within(rexHeading).getByText('Rex').nextElementSibling?.textContent).toBe('shared');
   expect(within(drawer.getByRole('button', { name: 'shared' })).queryByText('Rex')).toBeNull();
   fireEvent.click(drawer.getByText(tmuxWindow.name));
   await flush();
@@ -5848,7 +5848,35 @@ it('prefills the Rex display name and preserves its binding, history, and deep l
   expect(getBoundSessions()).toEqual(['shared', session.name]);
   expect(decodeURIComponent(location.hash)).toContain(session.name);
   expect(JSON.parse(localStorage.getItem('tw_recent')!)).toEqual({ [session.name]: ['pwd'], shared: ['ls'] });
-  expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'renamed · Rex' })).toBeTruthy();
+  expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'Rex · renamed' })).toBeTruthy();
+});
+
+it('shows safe Rex window labels in the drawer and management sheet without pre-filling generated IDs', async () => {
+  const { session, mixed, only, shell } = rexManagementWorkspace();
+  const nativeUuid = mixed.id.split(':').at(-1);
+  const generated = { ...mixed, name: `Window ${nativeUuid}` };
+  const deliberate = { ...only, name: 'Window notes' };
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [generated, deliberate] }]);
+  api.getWindows.mockResolvedValue([generated, deliberate]);
+  await renderApp();
+  expect(terminalProps().pane).toBe(shell.id);
+  expect(windowBarProps().windows[0]).toMatchObject({ id: generated.id, name: generated.name });
+  fireEvent.click(requiredElement(document, '.hamburger'));
+  await flush();
+  const row = requiredElement(document, `#session-drawer [data-window-id="${generated.id}"]`);
+  expect(within(row).getByText('终端')).toBeTruthy();
+  expect(within(row).getByRole('button', { name: '终端 更多操作' })).toBeTruthy();
+  expect(screen.getByText('Window notes')).toBeTruthy();
+
+  await act(async () => { await windowBarProps().onManageWindow(generated); });
+  const menu = within(screen.getByRole('dialog', { name: '窗口管理，终端' }));
+  fireEvent.click(menu.getByRole('button', { name: '重命名' }));
+  const editor = within(screen.getByRole('dialog', { name: '重命名窗口' }));
+  expect(editor.getByRole('textbox')).toHaveProperty('value', '');
+  fireEvent.change(editor.getByRole('textbox'), { target: { value: 'dev' } });
+  fireEvent.click(editor.getByRole('button', { name: '保存' }));
+  await flush();
+  expect(api.renameWindow).toHaveBeenCalledWith(generated.id, 'dev');
 });
 
 it('refreshes Rex window scope after a conflict and requires a fresh whole-session confirmation', async () => {
@@ -5906,20 +5934,44 @@ it('opens the selectable Rex window while retaining an empty window in navigatio
   expect(windowBarProps().windows.map(row => row.id)).toEqual([empty.id, mixed.id]);
 });
 
-it('preserves legacy ideas for duplicate Rex window names without overwriting existing window ideas', async () => {
+it.each([{ label: 'Mixed', oldKey: 'Mixed' }, { label: '', oldKey: '终端' }])(
+  'preserves legacy ideas for duplicate Rex window names under $oldKey', async ({ label, oldKey }) => {
   const { session, mixed, only } = rexManagementWorkspace();
-  const sameName = { ...only, name: mixed.name };
+  const first = { ...mixed, name: label };
+  const sameName = { ...only, name: label };
   const firstKey = `rex:window:${mixed.id.split(':').at(-1)}`;
   const secondKey = `rex:window:${only.id.split(':').at(-1)}`;
   const legacy = [{ id: 'legacy', text: 'Legacy idea' }];
   const existing = [{ id: 'existing', text: 'Existing idea' }];
-  setIdeas(session.name, mixed.name, legacy);
+  setIdeas(session.name, oldKey, legacy);
   setIdeas(session.name, secondKey, existing);
-  api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed, sameName] }]);
-  api.getWindows.mockResolvedValue([mixed, sameName]);
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [first, sameName] }]);
+  api.getWindows.mockResolvedValue([first, sameName]);
   await renderApp();
   expect(getIdeas(session.name, firstKey)).toEqual(legacy);
   expect(getIdeas(session.name, secondKey)).toEqual(existing);
+});
+
+it('migrates an unnamed background Rex window’s legacy ideas when it is renamed', async () => {
+  const { session, mixed, only } = rexManagementWorkspace();
+  const unnamed = { ...only, name: '' };
+  const windowKey = `rex:window:${unnamed.id.split(':').at(-1)}`;
+  const legacy = [{ id: 'legacy', text: 'Legacy idea' }];
+  setIdeas(session.name, '终端', legacy);
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed, unnamed] }]);
+  api.getWindows.mockResolvedValue([mixed, unnamed]);
+  api.renameWindow.mockImplementation(async (_id, name) => {
+    api.getWindows.mockResolvedValue([mixed, { ...unnamed, name }]);
+  });
+
+  await renderApp();
+  await act(async () => { await windowBarProps().onManageWindow(unnamed); });
+  fireEvent.click(within(screen.getByRole('dialog', { name: '窗口管理，终端' })).getByRole('button', { name: '重命名' }));
+  const editor = within(screen.getByRole('dialog', { name: '重命名窗口' }));
+  fireEvent.change(editor.getByRole('textbox'), { target: { value: 'dev' } });
+  fireEvent.click(editor.getByRole('button', { name: '保存' }));
+  await flush();
+  expect(getIdeas(session.name, windowKey)).toEqual(legacy);
 });
 
 it('keeps the other Rex window selected after a pending pane close and reconciles its source window', async () => {

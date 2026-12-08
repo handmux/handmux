@@ -27,12 +27,32 @@ export function terminalSessionNameParts(session: TerminalSessionIdentity): { na
 
 export function terminalSessionLabel(session: TerminalSessionIdentity): string {
   const { name, badge } = terminalSessionNameParts(session);
-  return name && badge ? `${name} · ${badge}` : name || badge || '';
+  return name && badge ? `${badge} · ${name}` : name || badge || '';
 }
 
 export function terminalSessionCapabilities(session: TerminalSessionIdentity | undefined): TerminalBackendCapabilities {
   return session?.capabilities ?? (session && isRexSessionBinding(session.name)
     ? REX_TERMINAL_CAPABILITIES : TMUX_TERMINAL_CAPABILITIES);
+}
+
+interface TerminalWindowIdentity {
+  id?: string;
+  name?: string | null;
+}
+
+export function terminalWindowEditableName({ id, name }: TerminalWindowIdentity): string {
+  const label = name ?? '';
+  if (!id || !isRexWindowAddress(id)) return label;
+  if (!label.trim() || label === id) return '';
+  const uuid = id.slice(id.lastIndexOf(':') + 1);
+  const nativeId = `window:${uuid}`;
+  if (label === uuid || label === nativeId || label === `Window ${uuid}` || label === `Window ${nativeId}`) return '';
+  return label;
+}
+
+export function terminalWindowLabel(window: TerminalWindowIdentity): string {
+  return terminalWindowEditableName(window)
+    || (isRexWindowAddress(window.id) ? t('settings.group_terminal') : window.id || '');
 }
 
 interface TerminalPaneIdentity {
@@ -43,6 +63,11 @@ interface TerminalPaneIdentity {
 }
 
 export function terminalPaneLabel(pane: TerminalPaneIdentity): string {
+  if (isRexPaneAddress(pane.id)) {
+    const name = pane.name?.trim() && pane.name !== pane.id ? pane.name : '';
+    if (pane.renderable === false) return name || t('pane.unnamed');
+    return name || (pane.command !== pane.id && pane.command?.trim() ? pane.command : t('settings.group_terminal'));
+  }
   if (pane.renderable === false) return pane.name || t('pane.unnamed');
   if (pane.name !== undefined) return pane.name || t('settings.group_terminal');
   return pane.command || pane.id;

@@ -40,7 +40,7 @@ describe('BindSession bottom sheet', () => {
     await waitFor(() => expect(mocks.onBound).toHaveBeenCalledWith('dev'));
   });
 
-  it('shows a separate Rex badge after the name and binds by the full reference', async () => {
+  it('shows a separate Rex badge before the name and binds by the full reference', async () => {
     const binding = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
     mocks.getSessions.mockResolvedValue([
       { id: '$1', name: 'main' },
@@ -48,15 +48,15 @@ describe('BindSession bottom sheet', () => {
     ]);
     const props = { open: true, onClose: vi.fn(), onBound: mocks.onBound };
     const view = render(<BindSession {...props} bound={[]} />);
-    const rexRow = await screen.findByRole('button', { name: 'main Rex' });
+    const rexRow = await screen.findByRole('button', { name: 'Rex main' });
     const badge = within(rexRow).getByText('Rex');
-    expect(badge.previousElementSibling).toBe(within(rexRow).getByText('main'));
+    expect(badge.nextElementSibling).toBe(within(rexRow).getByText('main'));
     expect(within(screen.getByRole('button', { name: 'main' })).queryByText('Rex')).toBeNull();
 
     view.rerender(<BindSession {...props} bound={['main']} />);
     expect(screen.queryByRole('button', { name: 'main' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'main Rex' }));
-    expect(mocks.onBound).toHaveBeenCalledWith(binding, 'main · Rex');
+    fireEvent.click(screen.getByRole('button', { name: 'Rex main' }));
+    expect(mocks.onBound).toHaveBeenCalledWith(binding, 'Rex · main');
   });
 
   it('keeps the full accessible name and uses the badge alone for an unnamed Rex session', async () => {
@@ -67,8 +67,8 @@ describe('BindSession bottom sheet', () => {
     ]);
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
 
-    const longRow = await screen.findByRole('button', { name: `${longName} Rex` });
-    expect(within(longRow).getByText(longName).nextElementSibling).toBe(within(longRow).getByText('Rex'));
+    const longRow = await screen.findByRole('button', { name: `Rex ${longName}` });
+    expect(within(longRow).getByText(longName).previousElementSibling).toBe(within(longRow).getByText('Rex'));
     const unnamed = screen.getByRole('button', { name: 'Rex' });
     expect(unnamed.textContent).toBe('Rex');
   });
@@ -112,7 +112,7 @@ describe('BindSession bottom sheet', () => {
     mocks.getSessions.mockResolvedValue([{ name: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: 'shared' }]);
     mocks.createSession.mockResolvedValue({ name: 'unique', backend: 'rex', binding: 'rex:session:invalid' });
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} canCreateRex />);
-    await screen.findByRole('button', { name: 'shared Rex' });
+    await screen.findByRole('button', { name: 'Rex shared' });
     fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rex' }));
     fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'shared' } });
