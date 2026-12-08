@@ -17,7 +17,12 @@ export interface TerminalProbeMessage {
   id: number;
 }
 
-export type TerminalStreamMessage = TerminalSeedMessage | TerminalReadyMessage | TerminalProbeMessage;
+export interface RexTerminalSeedMessage {
+  type: 'rex-seed';
+  nonce: string;
+}
+
+export type TerminalStreamMessage = TerminalSeedMessage | TerminalReadyMessage | TerminalProbeMessage | RexTerminalSeedMessage;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -39,6 +44,12 @@ export function parseTerminalStreamMessage(value: unknown): TerminalStreamMessag
   if (!isRecord(value) || typeof value.type !== 'string') return null;
   if (value.type === 'probe') {
     return isInteger(value.id, 1) ? { type: 'probe', id: value.id } : null;
+  }
+  if (value.type === 'rex-seed') {
+    const { nonce } = value;
+    return typeof nonce === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(nonce)
+      && BigInt(nonce) <= 18446744073709551615n
+      ? { type: 'rex-seed', nonce } : null;
   }
   if (value.type === 'ready') {
     const cur = parseCursor(value.cur);

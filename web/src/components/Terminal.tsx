@@ -22,7 +22,9 @@ import type {
   TerminalStreamMirror,
   TerminalStreamSnapshot,
 } from '../terminalStreamMirror.js';
-import type { TerminalReadyMessage, TerminalSeedMessage } from '../terminalStreamProtocol.js';
+import type { RexTerminalStreamMirror } from '../rexTerminalStreamMirror.js';
+import type { TerminalSeedMessage } from '../terminalStreamProtocol.js';
+import { isRexPaneAddress } from '../terminalSessions.js';
 import TerminalOverlays from './TerminalOverlays.jsx';
 import type {TerminalOverlaysProps} from './TerminalOverlays.jsx';
 import { openXterm } from '../terminalXterm.js';
@@ -439,7 +441,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     let streamHistoryTimer: ReturnType<typeof setTimeout> | null = null;
     let streamBackgroundSuspended = false;
     let hiddenAt: number | null = null;
-    let streamMirror: TerminalStreamMirror | null = null;
+    let streamMirror: TerminalStreamMirror | RexTerminalStreamMirror | null = null;
     let streamMirrorReady = false;
     let streamPaintRaf: number | null = null;
     let streamPaintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1121,8 +1123,19 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         return;
       }
       const mirror = streamMirror;
-      const frame = mirror.snapshot();
+      let frame: TerminalStreamSnapshot | null;
+      try {
+        frame = mirror.snapshot();
+      } catch {
+        void fallbackToPolling('unavailable');
+        return;
+      }
       if (!frame) return;
+      if (frame.paneRows !== paneRows) {
+        paneRows = frame.paneRows;
+        scheduleFit();
+        return;
+      }
       const layoutGeneration = fitGeneration;
       let paintFinished = false;
       const finishStreamPaint = ({
@@ -1136,7 +1149,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         if (!disposed && streamMode && resync) streamClient?.resync();
         if (!reschedule || disposed || !streamMode || historyMode || selActiveRef.current
           || !streamLayoutSettled) return;
-        if (aborted || streamPaintQueued || mirror.revision > frame.revision) {
+        if (aborted || streamPaintQueued || streamMirror !== mirror || mirror.revision > frame.revision) {
           scheduleStreamRender();
         }
       };
@@ -1155,7 +1168,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       term.write(
         `\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H${padding}${frame.ansi}`,
         () => {
-          if (disposed || !streamMode) {
+          if (disposed || !streamMode || streamMirror !== mirror) {
             finishStreamPaint();
             return;
           }
@@ -1195,7 +1208,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           // Keep the native cursor hidden while content is replayed and the viewport is restored,
           // then place the cursor from the same immutable mirror revision in a second parser write.
           term.write(cursorMode, () => {
-            if (disposed || !streamMode) {
+            if (disposed || !streamMode || streamMirror !== mirror) {
               finishStreamPaint();
               return;
             }
@@ -1237,9 +1250,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       streamPaintRaf = requestAnimationFrame(paintStreamFrame);
     };
 
-    const applyStreamSeed = async (frame: TerminalSeedMessage): Promise<void> => {
-      const mirror = streamMirror;
-      if (disposed || !mirror) return;
+    const beginStreamSeed = (frame: Pick<TerminalSeedMessage, 'width' | 'height' | 'alt' | 'mouseAware' | 'historyLines'>) => {
       const fitVersion = fitRequestVersion;
       const recoveringInBackground = streamRecoveryInProgress && !streamMode;
       if (streamFallbackTimer) {
@@ -1263,15 +1274,26 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         mouseAwareRef.current = !!frame.mouseAware;
         setAltScreen((value) => (value === !!frame.alt ? value : !!frame.alt));
       }
-      await mirror.seed(frame);
+      return { fitVersion, recoveringInBackground };
+    };
+
+    const acceptStreamSeed = (ansi: string, { fitVersion, recoveringInBackground }: ReturnType<typeof beginStreamSeed>) => {
       if (disposed || fitVersion !== fitRequestVersion) return;
       streamSeedFitVersion = fitVersion;
       if (!recoveringInBackground) {
-        lastAnsi = frame.ansi;
+        lastAnsi = ansi;
         lastCur = '';
         curInfo = null;
         setPaused(false);
       }
+    };
+
+    const applyStreamSeed = async (frame: TerminalSeedMessage): Promise<void> => {
+      const mirror = streamMirror;
+      if (disposed || !mirror || !('seed' in mirror)) return;
+      const seed = beginStreamSeed(frame);
+      await mirror.seed(frame);
+      acceptStreamSeed(frame.ansi, seed);
     };
 
     const applyStreamData = async (data: Uint8Array): Promise<void> => {
@@ -1281,7 +1303,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (!disposed && streamMirrorReady && !historyMode) scheduleStreamRender();
     };
 
-    const finishStreamSeed = async ({ cur }: TerminalReadyMessage): Promise<void> => {
+    const finishStreamSeed = async ({ cur }: Pick<TerminalStreamSnapshot, 'cur'>): Promise<void> => {
       const mirror = streamMirror;
       if (disposed || !mirror) return;
       const fitVersion = streamSeedFitVersion;
@@ -1290,7 +1312,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         streamCursorVisible = !!cur?.vis;
         lastCur = cur ? `${cur.row},${cur.col},${cur.vis ? 1 : 0}` : '';
       }
-      await mirror.ready(cur);
+      if ('ready' in mirror) await mirror.ready(cur);
       if (disposed || fitVersion !== fitRequestVersion) return;
       streamMirrorReady = true;
       if (!recoveringInBackground) {
@@ -1310,6 +1332,31 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           }
         }, 400);
       }
+    };
+
+    const applyRexStreamSeed = async (nonce: string, bytes: Uint8Array, isCurrent: () => boolean): Promise<void> => {
+      const { loadRexTerminalDecoder, createRexTerminalStreamMirror } = await import('../rexTerminalStreamMirror.js');
+      const decoder = await loadRexTerminalDecoder();
+      if (disposed || !isCurrent()) return;
+      const mirror = await createRexTerminalStreamMirror(decoder, nonce, bytes);
+      if (disposed || !isCurrent()) {
+        mirror.dispose();
+        return;
+      }
+      let frame: TerminalStreamSnapshot;
+      try { frame = mirror.snapshot(); }
+      catch (error) { mirror.dispose(); throw error; }
+      const seed = beginStreamSeed({
+        width: frame.paneCols,
+        height: frame.paneRows,
+        alt: frame.alt,
+        mouseAware: frame.mouseAware,
+        historyLines: frame.boundaryLine ?? 0,
+      });
+      streamMirror?.dispose();
+      streamMirror = mirror;
+      acceptStreamSeed(frame.ansi, seed);
+      await finishStreamSeed({ cur: frame.cur });
     };
 
     const repaint = async (
@@ -1524,7 +1571,15 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       setTransportFallback(reason);
       telemetry.setMode('snapshot', { fallback: true });
       setConn(nextConnection(connState, 'reset'));
-      try { await drained; } catch { /* stream failure already surfaced */ }
+      if (isRexPaneAddress(pane)) {
+        // The socket and its render generation are retired synchronously by suspend().
+        // Capture can paint while an obsolete decoder download finishes in the background.
+        streamMirror?.dispose();
+        streamMirror = null;
+        void drained?.catch(() => {}); // stream failure already surfaced
+      } else {
+        try { await drained; } catch { /* stream failure already surfaced */ }
+      }
       if (disposed) return;
       scheduleFit();
       startLoop();
@@ -1588,7 +1643,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       }
     };
     const connectStream = async () => {
-      if (!streamMirror) {
+      const isRex = isRexPaneAddress(pane);
+      if (!streamMirror && !isRex) {
         streamMirror = createTerminalStreamMirror({ scrollback: MAX_LINES + 100 });
       }
       if (streamClient) {
@@ -1599,6 +1655,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       streamClient = openTerminalStream({
         pane,
         onSeed: applyStreamSeed,
+        ...(isRex ? { onRexSeed: applyRexStreamSeed } : {}),
         onData: applyStreamData,
         onReady: finishStreamSeed,
         onStatus: handleStreamStatus,

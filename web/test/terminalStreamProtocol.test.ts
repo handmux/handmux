@@ -19,6 +19,8 @@ describe('terminal stream protocol', () => {
     })).toEqual({ type: 'ready', cur: { row: 0, col: 4, vis: true } });
     expect(parseTerminalStreamMessage({ type: 'probe', id: 7 }))
       .toEqual({ type: 'probe', id: 7 });
+    expect(parseTerminalStreamMessage({ type: 'rex-seed', nonce: '18446744073709551615' }))
+      .toEqual({ type: 'rex-seed', nonce: '18446744073709551615' });
   });
 
   it('rejects partial, mistyped and unknown network frames', () => {
@@ -28,6 +30,8 @@ describe('terminal stream protocol', () => {
       cur: { row: -1, col: 0, vis: true },
     })).toBeNull();
     expect(parseTerminalStreamMessage({ type: 'probe', id: '7' })).toBeNull();
+    expect(parseTerminalStreamMessage({ type: 'rex-seed', nonce: '18446744073709551616' })).toBeNull();
+    expect(parseTerminalStreamMessage({ type: 'rex-seed', nonce: '1;other' })).toBeNull();
     expect(parseTerminalStreamMessage({ type: 'other' })).toBeNull();
     expect(parseTerminalStreamMessage(null)).toBeNull();
   });

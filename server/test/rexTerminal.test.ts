@@ -1,15 +1,21 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import express from 'express';
 import type { RequestHandler } from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebSocketServer } from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { createApiRouter } from '../src/httpApi.js';
+import { createTerminalBackends } from '../src/terminalBackends.js';
+import { createTerminalStream } from '../src/terminalStream.js';
+import { DeviceAuthService, sessionCookieName } from '../src/deviceAuth/service.js';
+import { migrateProjectDatabase } from '../src/projectTask/migrations.js';
 import * as tmux from '../src/tmux/commands.js';
 
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
 const session = 'session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
 const window = 'window:975efde3-0fa4-45df-bea1-364dc6d4b0e0';
 const block = 'block:86db1c30-93fe-4b31-8fdd-4c562ffd2212';
@@ -21,6 +27,19 @@ const tmuxWindow = { id: '@1', name: 'tmux window', width: 80, height: 24, panes
 const tmuxPane = { id: '%1', index: 0, active: true, width: 80, height: 24, command: 'sh', cwd: '/tmp', left: 0, top: 0 };
 const binding = `rex:${session}`;
 const auth = { Authorization: 'Bearer good' };
+const dataProtocol = 'rex.data.terminal.v1';
+const ticket = Buffer.alloc(16, 0xda);
+const nonce = 0xb7635ca374529285n;
+const chunk = (tag: number, payload: Buffer = Buffer.alloc(0)) => {
+  const header = Buffer.alloc(10);
+  header.writeUInt16LE(tag);
+  header.writeUInt32LE(payload.length, 2);
+  return Buffer.concat([header, payload]);
+};
+const seed = Buffer.concat([
+  Buffer.from('GHOSTSNP\x01\x00'), chunk(1, Buffer.alloc(80, 0xa5)), chunk(6), Buffer.from('\x1b_RexSize\x1b\\'),
+]);
+const increment = Buffer.from([0, 255, 0x1b, 0x59]);
 
 function app(socket?: string, inspect?: RequestHandler) {
   const api = express();
@@ -36,17 +55,48 @@ function app(socket?: string, inspect?: RequestHandler) {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
-async function startRex({ inspect, writeGate, modes, attachError }: {
-  inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean;
+async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView }: {
+  inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
+  beforeView?: () => Promise<void>;
 } = {}) {
   const directory = mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, 'rex server.sock');
   const server = createServer();
-  const sockets = new WebSocketServer({ server, path: '/api/control' });
+  const sockets = new WebSocketServer({ noServer: true });
+  const dataSockets = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    const channel = req.url === '/api/control' ? sockets : req.url === '/api/data' ? dataSockets : null;
+    if (!channel) { socket.destroy(); return; }
+    channel.handleUpgrade(req, socket, head, ws => channel.emit('connection', ws));
+  });
+  const nativeData: WebSocket[] = [];
+  dataSockets.on('connection', socket => {
+    nativeData.push(socket);
+    expect(socket.protocol).toBe(dataProtocol);
+    socket.once('message', (hello, binary) => {
+      expect(binary).toBe(true);
+      expect(hello).toEqual(Buffer.concat([Buffer.from([1]), ticket]));
+      const welcome = Buffer.alloc(32);
+      welcome[0] = invalidWelcome ? 0x82 : 0x81;
+      welcome.writeBigUInt64LE(nonce, 24);
+      socket.send(welcome);
+      // Split both the container header and the chunk header across native messages.
+      for (const part of [seed.subarray(0, 3), seed.subarray(3, 14), seed.subarray(14, 99), seed.subarray(99)]) socket.send(part);
+      socket.send(increment);
+    });
+  });
   const writes: Array<{ session_id: string; block_id: string; args: { data: string } }> = [];
   let epoch = instance;
   let activeBlock = block;
   let activeWindow = window;
+  let revision = 0;
+  const announceView = () => {
+    revision += 1;
+    const event = { type: 'event', seq: revision, payload: { type: 'session_event', payload: {
+      session_id: session, event: { type: 'session_view_changed', payload: { revision } },
+    } } };
+    for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
+  };
   sockets.on('connection', (socket) => {
     let attached = false;
     socket.on('message', (raw) => {
@@ -62,6 +112,10 @@ async function startRex({ inspect, writeGate, modes, attachError }: {
       switch (method) {
         case 'server.status': return reply({ instance_id: epoch, host_id: host });
         case 'session.list': return reply({ sessions: [{ session_id: session, label: 'shared' }] });
+        case 'data.connect':
+          expect(attached).toBe(true);
+          expect(payload).toEqual({ session_id: session, block_id: block, data_ref_id: 'terminal', subprotocol: dataProtocol });
+          return reply({ ticket: ticket.toString('base64url') });
         case 'session.view':
         case 'session.attach': {
           expect(payload).toEqual({ session_id: session });
@@ -75,6 +129,10 @@ async function startRex({ inspect, writeGate, modes, attachError }: {
             { block_id: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbd', label: 'Files', creator_name: 'com.superlogical.fs', host_id: host },
             { block_id: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe', label: 'Remote', creator_name: 'com.superlogical.terminal', host_id: 'another-host' },
           ] }] }] };
+          if (method === 'session.view' && beforeView) {
+            void beforeView().then(() => { if (socket.readyState === WebSocket.OPEN) reply(view); });
+            return;
+          }
           return reply(method === 'session.view' ? view : { client_id: 'client:fixture', view });
         }
         case 'com.superlogical.terminal.size':
@@ -105,19 +163,52 @@ async function startRex({ inspect, writeGate, modes, attachError }: {
   server.listen(path);
   await listening;
   cleanups.push(async () => {
-    for (const socket of sockets.clients) socket.terminate();
-    sockets.close();
+    for (const channel of [sockets, dataSockets]) {
+      for (const socket of channel.clients) socket.terminate();
+      channel.close();
+    }
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(directory, { recursive: true, force: true });
   });
-  return { api: app(path, inspect), writes, movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; }, replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; }, restart: () => { epoch = 'different-server-instance'; } };
+  return {
+    api: app(path, inspect), path, nativeData, controlClients: sockets.clients, writes, announceView,
+    movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
+    replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
+    restart: () => { epoch = 'different-server-instance'; },
+  };
 }
+
+async function startBrowserStream(socket: string, deviceAuth?: Parameters<typeof createTerminalStream>[0]['deviceAuth']) {
+  const server = createServer();
+  const paneSession = vi.fn(async () => { throw new Error('unexpected tmux dispatch'); });
+  const stream = createTerminalStream({
+    token: 'good', commands: { paneSession }, terminalBackends: createTerminalBackends(tmux, socket),
+    ...(deviceAuth ? { deviceAuth } : {}),
+  });
+  server.on('upgrade', (req, client, head) => { if (!stream.onUpgrade(req, client, head)) client.destroy(); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('missing browser WebSocket listener');
+  cleanups.unshift(async () => { stream.close(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  return { url: `ws://127.0.0.1:${address.port}/api/terminal-stream`, paneSession };
+}
+
+async function connectBrowser(url: string, options?: WebSocket.ClientOptions) {
+  const browser = new WebSocket(url, options);
+  const received: Array<string | Buffer> = [];
+  browser.on('message', (message, binary) => received.push(binary ? message as Buffer : message.toString()));
+  await once(browser, 'open');
+  return { browser, received };
+}
+
+const subscribe = (browser: WebSocket, pane: string, token = 'good') => browser.send(JSON.stringify({ type: 'subscribe', pane, token }));
+const sequence = [JSON.stringify({ type: 'rex-seed', nonce: String(nonce) }), seed, increment];
 
 async function discover(api: ReturnType<typeof app>) {
   const { body: sessions } = await api.get('/api/sessions').set(auth).expect(200);
   expect(sessions).toContainEqual(tmuxSession);
   const rex = sessions.find((row: { backend?: string }) => row.backend === 'rex');
-  expect(rex).toMatchObject({ name: 'shared', binding, capabilities: { snapshot: true, live: false, input: true, cwd: true, manage: false } });
+  expect(rex).toMatchObject({ name: 'shared', binding, capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: false } });
   const { body: windows } = await api.get('/api/windows').query({ session: rex.id }).set(auth).expect(200);
   expect(windows).toHaveLength(1);
   expect(windows[0]).toMatchObject({ name: 'shell', panes: 1 });
@@ -127,6 +218,167 @@ async function discover(api: ReturnType<typeof app>) {
 }
 
 describe('shared terminal routes', () => {
+  it('delivers the native Rex seed metadata, complete snapshot and byte-exact output through the shared WebSocket', async () => {
+    const fixture = await startRex();
+    const { pane } = await discover(fixture.api);
+    const { url, paneSession } = await startBrowserStream(fixture.path);
+    const { browser, received } = await connectBrowser(url);
+    try {
+      subscribe(browser, pane);
+      await vi.waitFor(() => expect(received).toEqual(sequence));
+      expect(paneSession).not.toHaveBeenCalled();
+      expect([...fixture.controlClients].some(socket => socket.readyState === WebSocket.OPEN)).toBe(true);
+    } finally { browser.terminate(); }
+  });
+
+  it('releases both Rex sockets when paused, opens a fresh seed on resync, and closes when native data ends', async () => {
+    const fixture = await startRex();
+    const { pane } = await discover(fixture.api);
+    const { url } = await startBrowserStream(fixture.path);
+    const { browser, received } = await connectBrowser(url);
+    try {
+      subscribe(browser, pane);
+      await vi.waitFor(() => expect(received).toEqual(sequence));
+      browser.send(JSON.stringify({ type: 'pause' }));
+      await vi.waitFor(() => {
+        expect(fixture.nativeData[0]?.readyState).toBe(WebSocket.CLOSED);
+        expect(fixture.controlClients.size).toBe(0);
+      });
+      browser.send(JSON.stringify({ type: 'resync' }));
+      await vi.waitFor(() => expect(received).toEqual([...sequence, ...sequence]));
+      expect(fixture.nativeData).toHaveLength(2);
+      const closed = once(browser, 'close');
+      fixture.nativeData[1]?.close();
+      expect((await closed)[0]).toBe(1011);
+      await vi.waitFor(() => expect(fixture.controlClients.size).toBe(0));
+    } finally { browser.terminate(); }
+  });
+
+  it('rejects an old service instance and closes a live tab after its Rex block moves to another window', async () => {
+    const fixture = await startRex();
+    const oldTarget = await discover(fixture.api);
+    const { url } = await startBrowserStream(fixture.path);
+    fixture.restart();
+    const oldBrowser = await connectBrowser(url);
+    const staleClosed = once(oldBrowser.browser, 'close');
+    subscribe(oldBrowser.browser, oldTarget.pane);
+    expect((await staleClosed)[0]).toBe(1011);
+    expect(fixture.nativeData).toHaveLength(0);
+
+    const { pane } = await discover(fixture.api);
+    const { browser, received } = await connectBrowser(url);
+    try {
+      subscribe(browser, pane);
+      await vi.waitFor(() => expect(received).toEqual(sequence));
+      fixture.announceView();
+      const marker = Buffer.from('pane unchanged');
+      fixture.nativeData[0]?.send(marker);
+      await vi.waitFor(() => expect(received.at(-1)).toEqual(marker));
+      const closed = once(browser, 'close');
+      fixture.movePane();
+      expect((await closed)[0]).toBe(1011);
+      await vi.waitFor(() => expect(fixture.nativeData[0]?.readyState).toBe(WebSocket.CLOSED));
+    } finally { browser.terminate(); }
+  });
+
+  it('never publishes a seed after an invalid Rex data welcome', async () => {
+    const fixture = await startRex({ invalidWelcome: true });
+    const { pane } = await discover(fixture.api);
+    const { url } = await startBrowserStream(fixture.path);
+    const { browser, received } = await connectBrowser(url);
+    const closed = once(browser, 'close');
+    subscribe(browser, pane);
+    expect((await closed)[0]).toBe(1011);
+    expect(received).toEqual([]);
+    await vi.waitFor(() => expect(fixture.controlClients.size).toBe(0));
+  });
+
+  it('caps the number of tiny Rex frames buffered during a topology check', async () => {
+    const beforeView = vi.fn(async () => {});
+    const fixture = await startRex({ beforeView });
+    const { pane } = await discover(fixture.api);
+    const { url } = await startBrowserStream(fixture.path);
+    const { browser, received } = await connectBrowser(url);
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    try {
+      subscribe(browser, pane);
+      await vi.waitFor(() => expect(received).toEqual(sequence));
+      beforeView.mockReturnValueOnce(blocked);
+      fixture.announceView();
+      await vi.waitFor(() => expect(beforeView).toHaveBeenCalledTimes(2));
+      const native = fixture.nativeData[0]!;
+      let closeCode: number | undefined;
+      browser.once('close', code => { closeCode = code; });
+      const oneByte = Buffer.of(0x78);
+      for (let index = 0; index < 1025; index++) native.send(oneByte);
+      await vi.waitFor(() => expect(closeCode).toBe(1011));
+      expect(received).toEqual(sequence);
+      await vi.waitFor(() => expect(fixture.controlClients.size).toBe(0));
+    } finally {
+      release();
+      browser.terminate();
+    }
+  });
+
+  it('closes the stream without relaying native increment bytes beyond the WebSocket output budget', async () => {
+    const fixture = await startRex();
+    const { pane } = await discover(fixture.api);
+    const { url } = await startBrowserStream(fixture.path);
+    const { browser, received } = await connectBrowser(url);
+    try {
+      subscribe(browser, pane);
+      await vi.waitFor(() => expect(received).toEqual(sequence));
+      const closed = once(browser, 'close');
+      fixture.nativeData[0]?.send(Buffer.alloc(1024 * 1024 + 1));
+      expect((await closed)[0]).toBe(1013);
+      expect(received).toEqual(sequence);
+      await vi.waitFor(() => expect(fixture.controlClients.size).toBe(0));
+    } finally { browser.terminate(); }
+  });
+
+  it('authenticates shared Rex upgrades and promptly releases native sockets on device revocation', async () => {
+    const fixture = await startRex();
+    const { pane } = await discover(fixture.api);
+    const origin = 'https://mux.example';
+    const db = new DatabaseSync(':memory:');
+    migrateProjectDatabase(db);
+    const service = new DeviceAuthService({ db, token: 'good' });
+    cleanups.push(async () => { service.close(); db.close(); });
+    const pair = service.createPairing(null, origin, 'Rex live test');
+    const claim = service.claim(pair.pairing.code, 'cli');
+    const device = service.authorize(claim.id, 'cli', { name: 'browser', expire: '1h' });
+    const { url } = await startBrowserStream(fixture.path, { service, resolveOrigin: () => origin });
+    const options = { origin, headers: { Cookie: `${sessionCookieName(origin)}=${pair.secret}` } };
+    const crossOrigin = new WebSocket(url, { ...options, origin: 'https://other.example' });
+    crossOrigin.on('error', () => {});
+    const rejected = await new Promise<number | undefined>(resolve => crossOrigin.once('unexpected-response', (_req, res) => {
+      resolve(res.statusCode);
+      res.resume();
+      crossOrigin.terminate();
+    }));
+    expect(rejected).toBe(401);
+
+    const wrongToken = await connectBrowser(url, options);
+    const denied = once(wrongToken.browser, 'close');
+    subscribe(wrongToken.browser, pane, 'wrong');
+    expect((await denied)[0]).toBe(4001);
+    expect(fixture.nativeData).toHaveLength(0);
+
+    const { browser, received } = await connectBrowser(url, options);
+    try {
+      subscribe(browser, pane);
+      await vi.waitFor(() => expect(received).toEqual(sequence));
+      const revoked = once(browser, 'close');
+      service.revoke(device.id);
+      expect((await revoked)[0]).toBe(4001);
+      await vi.waitFor(() => {
+        expect(fixture.nativeData[0]?.readyState).toBe(WebSocket.CLOSED);
+        expect(fixture.controlClients.size).toBe(0);
+      });
+    } finally { browser.terminate(); }
+  });
+
   it('keeps tmux available without Rex or when Rex cannot be reached', async () => {
     await app().get('/api/sessions').set(auth).expect(200, [tmuxSession]);
     const configured = app('/tmp/configured-rex.sock');

@@ -4,10 +4,13 @@ import { isAbsolute } from 'node:path';
 import WebSocket from 'ws';
 import { assertRequestAuthority } from './requestAuthority.js';
 import { capTrailingBlankRows } from './trimCapture.js';
+import { REX_DATA_PROTOCOL, receiveRexTerminalData, type RexDataReceiver } from './rexTerminalData.js';
+import { MAX_TERMINAL_STREAM_BUFFER_BYTES } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
+const MAX_PENDING_FRAMES = 1024;
 
 export function localRexSocket(value: unknown): string | undefined {
   return typeof value === 'string' && isAbsolute(value) && !value.includes('\0') ? value : undefined;
@@ -32,10 +35,16 @@ const invalidResponse = () => new RexTerminalError(502, 'REX_INVALID_RESPONSE', 
 
 type Call = (method: string, payload?: Record<string, unknown>) => Promise<Record<string, unknown>>;
 interface InputLifetime { signal: AbortSignal; assertActive(): void }
+interface RexControlConnection {
+  signal: AbortSignal;
+  live(): void;
+  observe(listener: (payload: unknown) => void): void;
+  fail(error: Error): void;
+}
 
 // Each HTTP operation has a bounded, private control connection. Do not take pane ownership,
 // switch Rex's focused window, reconnect an in-flight write, or forward Rex events to the browser.
-async function withControl<T>(path: string, operation: (call: Call) => Promise<T>, lifetime?: InputLifetime): Promise<T> {
+async function withControl<T>(path: string, operation: (call: Call, connection: RexControlConnection) => Promise<T>, lifetime?: InputLifetime): Promise<T> {
   lifetime?.assertActive();
   const signal = lifetime?.signal;
   const socket = new WebSocket('ws://localhost/api/control', 'rex.control.v1', {
@@ -46,20 +55,25 @@ async function withControl<T>(path: string, operation: (call: Call) => Promise<T
   let pending: ((error: Error | null, value?: Record<string, unknown>) => void) | undefined;
   let expectedId: string | undefined;
   let id = 0;
+  let observer: ((payload: unknown) => void) | undefined;
+  const stopped = new AbortController();
   const fail = (error: Error): void => {
+    if (stopped.signal.aborted) return;
+    stopped.abort(error);
     pending?.(error);
-    socket.terminate();
+    if (socket.readyState < WebSocket.CLOSING) socket.terminate();
   };
   const timer = setTimeout(() => fail(unavailable()), 5_000);
   const abort = () => fail(signal?.reason instanceof Error ? signal.reason : unavailable());
   signal?.addEventListener('abort', abort, { once: true });
-  socket.on('error', () => pending?.(unavailable()));
-  socket.on('close', () => pending?.(unavailable()));
+  socket.on('error', () => fail(unavailable()));
+  socket.on('close', () => fail(unavailable()));
   socket.on('message', (data, binary) => {
     let reply: Record<string, unknown> | null;
     try { reply = binary ? null : rexRecord(JSON.parse(data.toString())); }
     catch { fail(invalidResponse()); return; }
     if (!reply) { fail(invalidResponse()); return; }
+    if (reply.type === 'event') { observer?.(reply.payload); return; }
     if (expectedId === undefined) {
       if (reply.type === 'reject') {
         fail(new RexTerminalError(503, 'REX_UNSUPPORTED', 'Rex Server does not support API revision 31'));
@@ -100,7 +114,7 @@ async function withControl<T>(path: string, operation: (call: Call) => Promise<T
       const response = receive();
       send({ type: 'request', id: expectedId, method, payload });
       return response;
-    });
+    }, { signal: stopped.signal, live: () => clearTimeout(timer), observe: listener => { observer = listener; }, fail });
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
@@ -244,6 +258,64 @@ function keyBytes(key: string, applicationCursor: boolean): string {
 
 export function createRexTerminal(socket: string) {
   return {
+    stream: (target: RexPaneTarget, signal: AbortSignal, receiver: RexDataReceiver) => withControl(socket, async (call, connection) => {
+      const { verifyWindow } = await openPane(call, target);
+      let tracking = false;
+      let dirty = true;
+      let checking = false;
+      let pendingBytes = 0;
+      const pendingFrames: Array<() => void> = [];
+      const publish = (bytes: number, deliver: () => void) => {
+        if (connection.signal.aborted) return;
+        if (!checking) { deliver(); return; }
+        // Small PTY frames still retain a Buffer and a callback until the view is confirmed.
+        if (pendingFrames.length >= MAX_PENDING_FRAMES || pendingBytes + bytes > MAX_TERMINAL_STREAM_BUFFER_BYTES) {
+          throw new Error('Rex terminal stream fell behind');
+        }
+        pendingBytes += bytes;
+        pendingFrames.push(deliver);
+      };
+      const recheck = async () => {
+        if (checking || connection.signal.aborted) return;
+        checking = true;
+        const deadline = setTimeout(() => connection.fail(unavailable()), 5_000);
+        try {
+          // Only one RPC may be pending on a control connection. Coalesce another
+          // notification arriving mid-check and release frames once the latest view is verified.
+          do { dirty = false; await verifyWindow(true); } while (dirty);
+          for (const frame of pendingFrames) {
+            if (connection.signal.aborted) break;
+            frame();
+          }
+        } catch (error) {
+          connection.fail(error instanceof Error ? error : unavailable());
+        } finally {
+          clearTimeout(deadline);
+          pendingFrames.length = 0;
+          pendingBytes = 0;
+          checking = false;
+        }
+      };
+      connection.observe(payload => {
+        const envelope = rexRecord(payload);
+        const event = rexRecord(envelope?.payload);
+        if (envelope?.type !== 'session_event' || event?.session_id !== target.session
+          || rexRecord(event.event)?.type !== 'session_view_changed') return;
+        dirty = true;
+        if (tracking) void recheck();
+      });
+      const { ticket } = await call('data.connect', {
+        session_id: target.session, block_id: target.block, data_ref_id: 'terminal', subprotocol: REX_DATA_PROTOCOL,
+      });
+      tracking = true;
+      await recheck();
+      // Revision 31 closes the data channel if the client providing its ticket detaches.
+      await receiveRexTerminalData(socket, ticket, connection.signal, {
+        seed: (nonce, snapshot) => publish(0, () => { connection.live(); receiver.seed(nonce, snapshot); }),
+        output: bytes => publish(bytes.length, () => receiver.output(bytes)),
+      });
+      connection.signal.throwIfAborted();
+    }, { signal, assertActive: () => signal.throwIfAborted() }),
     sessions: () => withControl(socket, async (call) => {
       const { instance } = await readInstance(call);
       const result = await call('session.list');

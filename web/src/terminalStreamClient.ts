@@ -11,6 +11,7 @@ const CONNECT_TIMEOUT_MS = 3000;
 const READY_TIMEOUT_MS = 8000;
 const MAX_FRAME_LAG_MS = 300;
 const MAX_PENDING_DATA_BYTES = 256 * 1024;
+const MAX_REX_SEED_BYTES = 8 * 1024 * 1024;
 const PROBE_INTERVAL_MS = 10000;
 const PROBE_TIMEOUT_MS = 5000;
 
@@ -59,6 +60,7 @@ export interface TerminalWebSocketConstructor {
 export interface TerminalStreamOptions {
   pane: string;
   onSeed?: (message: TerminalSeedMessage) => AsyncCallback;
+  onRexSeed?: (nonce: string, snapshot: Uint8Array, isCurrent: () => boolean) => AsyncCallback;
   onData?: (data: Uint8Array) => AsyncCallback;
   onReady?: (message: TerminalReadyMessage) => AsyncCallback;
   onStatus?: (status: TerminalStreamStatus) => void;
@@ -86,6 +88,7 @@ export interface TerminalStreamController {
 export function openTerminalStream({
   pane,
   onSeed,
+  onRexSeed,
   onData,
   onReady,
   onStatus,
@@ -116,6 +119,8 @@ export function openTerminalStream({
   let pendingProbe: PendingProbe | null = null;
   let pendingDataBytes = 0;
   let awaitingSeed = true;
+  let rexSeedNonce: string | null = null;
+  let queuedRexSeed: { bytes: ArrayBuffer | null } | null = null;
   let streamReady = false;
   let queuedDataBatch: DataBatch | null = null;
   let hasBeenLive = false;
@@ -159,8 +164,17 @@ export function openTerminalStream({
   };
   const startProbes = (): void => {
     clearProbe();
+    if (closed || paused || !subscribedSocket) return;
     probe();
     probeTimer = setInterval(probe, probeIntervalMs);
+  };
+  const markLive = (): void => {
+    streamReady = true;
+    hasBeenLive = true;
+    startupFailures = 0;
+    clearConnectTimer();
+    onStatus?.('live');
+    startProbes();
   };
 
   const clearReconnectTimer = (): void => {
@@ -170,12 +184,22 @@ export function openTerminalStream({
     }
   };
 
+  const clearRexSeed = (): void => {
+    rexSeedNonce = null;
+    if (queuedRexSeed) queuedRexSeed.bytes = null;
+    queuedRexSeed = null;
+  };
+
   const detachSocket = (): void => {
     const target = socket;
     socket = null;
     if (subscribedSocket === target) subscribedSocket = null;
     pendingDataBytes = 0;
     awaitingSeed = true;
+    clearRexSeed();
+    // Rex restoration is scoped to its socket. A cancelled loader must neither delay
+    // snapshot polling nor sit ahead of the next socket's decoder on this queue.
+    if (onRexSeed) writes = Promise.resolve();
     streamReady = false;
     queuedDataBatch = null;
     clearConnectTimer();
@@ -185,13 +209,16 @@ export function openTerminalStream({
 
   let connect: () => void;
 
-  const requestFreshSeed = (): void => {
-    if (closed || paused || awaitingSeed) return;
+  const beginResync = (): void => {
     messageEpoch += 1;
     pendingDataBytes = 0;
     awaitingSeed = true;
+    clearRexSeed();
     streamReady = false;
     queuedDataBatch = null;
+    // Rex seed metadata has no resync generation on the wire. Replacing the socket
+    // makes a delayed seed from the previous native attachment unambiguous.
+    if (onRexSeed && socket && subscribedSocket === socket) detachSocket();
     if (socket?.readyState === WebSocketCtor.OPEN) {
       onStatus?.('connecting');
       armConnectTimer(socket, readyTimeoutMs);
@@ -204,6 +231,11 @@ export function openTerminalStream({
     } else connect();
   };
 
+  const requestFreshSeed = (): void => {
+    if (closed || paused || awaitingSeed) return;
+    beginResync();
+  };
+
   connect = (): void => {
     if (closed || paused) return;
     if (socket && (socket.readyState === 0 || socket.readyState === WebSocketCtor.OPEN)) return;
@@ -214,6 +246,7 @@ export function openTerminalStream({
     socket = nextSocket;
     pendingDataBytes = 0;
     awaitingSeed = true;
+    clearRexSeed();
     streamReady = false;
     queuedDataBatch = null;
     // The network handshake and the first tmux frame are different operations. Keep a short deadline
@@ -256,14 +289,52 @@ export function openTerminalStream({
         // A protocol frame is an ordering boundary. Binary output received after it must not merge
         // into a batch that will be parsed before it.
         queuedDataBatch = null;
+        if (message.type === 'rex-seed') {
+          if (!onRexSeed || !awaitingSeed || rexSeedNonce !== null || paused) {
+            if (!paused) nextSocket.close(1003, 'unexpected Rex seed');
+            return;
+          }
+          rexSeedNonce = message.nonce;
+          return;
+        }
         if (awaitingSeed && message.type !== 'seed') return;
         if (message.type === 'seed') {
+          if (rexSeedNonce !== null) {
+            nextSocket.close(1003, 'unexpected terminal seed');
+            return;
+          }
           awaitingSeed = false;
           streamReady = false;
         }
       } else {
         if (!(incoming instanceof ArrayBuffer)) {
           nextSocket.close(1003, 'bad stream frame');
+          return;
+        }
+        if (rexSeedNonce !== null && onRexSeed) {
+          if (!incoming.byteLength || incoming.byteLength > MAX_REX_SEED_BYTES) {
+            nextSocket.close(1009, 'Rex seed exceeds stream limit');
+            return;
+          }
+          const nonce = rexSeedNonce;
+          rexSeedNonce = null;
+          awaitingSeed = false;
+          const seedEpoch = messageEpoch;
+          const isCurrent = () => !closed && !paused && socket === nextSocket && seedEpoch === messageEpoch;
+          const snapshot: { bytes: ArrayBuffer | null } = { bytes: incoming };
+          queuedRexSeed = snapshot;
+          writes = writes.then(async () => {
+            if (queuedRexSeed === snapshot) queuedRexSeed = null;
+            const bytes = snapshot.bytes;
+            snapshot.bytes = null;
+            if (!bytes || !isCurrent()) return;
+            await onRexSeed(nonce, new Uint8Array(bytes), isCurrent);
+            if (isCurrent()) markLive();
+          }).catch(() => {
+            if (!isCurrent()) return;
+            onStatus?.('error');
+            nextSocket.close(1003, 'bad Rex seed');
+          });
           return;
         }
         if (awaitingSeed) return;
@@ -290,7 +361,7 @@ export function openTerminalStream({
       if (dataBatch) queuedDataBatch = dataBatch;
       writes = writes.then(async () => {
         if (dataBatch && queuedDataBatch === dataBatch) queuedDataBatch = null;
-        if (closed || paused || frameEpoch !== messageEpoch) return;
+        if (closed || paused || frameEpoch !== messageEpoch || socket !== nextSocket) return;
         pendingDataBytes = Math.max(0, pendingDataBytes - (dataBatch?.byteLength ?? 0));
         if (streamReady && dataBatch && Date.now() - dataBatch.queuedAt > maxFrameLagMs) {
           requestFreshSeed();
@@ -316,21 +387,19 @@ export function openTerminalStream({
         if (message.type === 'seed') await onSeed?.(message);
         else if (message.type === 'ready') {
           await onReady?.(message);
-          streamReady = true;
-          hasBeenLive = true;
-          startupFailures = 0;
-          clearConnectTimer();
-          onStatus?.('live');
-          startProbes();
+          if (!closed && !paused && frameEpoch === messageEpoch && socket === nextSocket) markLive();
         }
       }).catch(() => {
+        if (closed || paused || frameEpoch !== messageEpoch || socket !== nextSocket) return;
         onStatus?.('error');
-        if (socket === nextSocket) nextSocket.close(1003, 'bad stream frame');
+        nextSocket.close(1003, 'bad stream frame');
       });
     };
     nextSocket.onclose = (event) => {
       if (socket !== nextSocket) return;
       socket = null;
+      clearRexSeed();
+      if (onRexSeed) writes = Promise.resolve();
       if (subscribedSocket === nextSocket) subscribedSocket = null;
       clearConnectTimer();
       clearProbe();
@@ -364,6 +433,7 @@ export function openTerminalStream({
       messageEpoch += 1;
       pendingDataBytes = 0;
       awaitingSeed = true;
+      clearRexSeed();
       streamReady = false;
       queuedDataBatch = null;
       clearReconnectTimer();
@@ -388,21 +458,7 @@ export function openTerminalStream({
     resync() {
       if (closed) return;
       paused = false;
-      messageEpoch += 1;
-      pendingDataBytes = 0;
-      awaitingSeed = true;
-      streamReady = false;
-      queuedDataBatch = null;
-      if (socket?.readyState === WebSocketCtor.OPEN) {
-        onStatus?.('connecting');
-        armConnectTimer(socket, readyTimeoutMs);
-        clearProbe();
-        if (subscribedSocket === socket) send({ type: 'resync' });
-        else {
-          subscribedSocket = socket;
-          send({ type: 'subscribe', token, pane });
-        }
-      } else connect();
+      beginResync();
     },
     close() {
       closed = true;

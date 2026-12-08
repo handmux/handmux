@@ -49,6 +49,8 @@ import { createGracefulShutdown, createWorkspaceBackground } from './workspace/c
 import { createWorkspaceRuntime } from './workspace/runtime.js';
 import { createBrowserWorkerClient } from './browser/workerClient.js';
 import { createTerminalStream } from './terminalStream.js';
+import { localRexSocket } from './rexTerminal.js';
+import { createTerminalBackends } from './terminalBackends.js';
 import { createCodexAppServer } from './codexAppServer.js';
 import { migrateLegacyCodexOutbox } from './agent-runtime/migrateLegacyCodexOutbox.js';
 import { apiErrorBoundary, apiRequestContext } from './apiErrors.js';
@@ -526,6 +528,7 @@ const server = app.listen(cfg.port, cfg.host, () => {
   console.log(`[handmux] listening on http://${cfg.host}:${cfg.port} (serving ${staticDir}) · version ${SERVER_VERSION ?? 'unknown'}`);
 });
 const terminalStream = createTerminalStream({ token, commands,
+  terminalBackends: createTerminalBackends(commands, localRexSocket(process.env.HANDMUX_REX_SOCKET)),
   deviceAuth: { service: auth, resolveOrigin: resolveAuthOrigin },
 });
 server.on('upgrade', (req, socket, head) => {

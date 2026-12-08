@@ -9,10 +9,11 @@ import type WebSocket from 'ws';
 import { decodeControlData } from './tmux/controlProtocol.js';
 import { parseTmuxFields, tmuxFormat } from './tmux/format.js';
 import type { DeviceAccessService, DevicePrincipal } from './deviceAccess.js';
+import type { TerminalBackends } from './terminalBackends.js';
+import { MAX_TERMINAL_STREAM_BUFFER_BYTES as MAX_BUFFERED_BYTES } from './terminalBackendProtocol.js';
 
 export { decodeControlData } from './tmux/controlProtocol.js';
 
-const MAX_BUFFERED_BYTES = 1024 * 1024;
 const MAX_CLIENT_MESSAGE_BYTES = 16 * 1024;
 const START_TIMEOUT_MS = 5000;
 const SUBSCRIBE_TIMEOUT_MS = 5000;
@@ -72,11 +73,19 @@ interface TerminalCommands { paneSession(pane: string): Promise<string> }
 interface TerminalStreamOptions {
   token: string;
   commands: TerminalCommands;
+  terminalBackends?: Pick<TerminalBackends, 'rexStream'>;
   spawnControl?: SpawnControl;
   deviceAuth?: {
     service: DeviceAccessService;
     resolveOrigin(req: IncomingMessage): string | null;
   };
+}
+interface PaneStream {
+  readonly lastError?: string;
+  start(): Promise<void>;
+  pause(): void;
+  resync(): Promise<void>;
+  close(): void;
 }
 type LiveWebSocket = WebSocket & { isAlive?: boolean };
 
@@ -384,9 +393,68 @@ export class PaneControlStream {
   }
 }
 
+class RexPaneStream implements PaneStream {
+  private active: AbortController | null = null;
+  private closed = false;
+  private outputPending = 0;
+
+  constructor(private readonly ws: WebSocket, private readonly open: NonNullable<ReturnType<TerminalBackends['rexStream']>>) {}
+
+  start(): Promise<void> { return this.resync(); }
+
+  pause(): void {
+    this.active?.abort();
+    this.active = null;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.pause();
+  }
+
+  async resync(): Promise<void> {
+    if (this.closed || this.ws.readyState !== 1) return;
+    this.pause();
+    const controller = new AbortController();
+    this.active = controller;
+    let seeded = false;
+    const canSend = (buffered: number) => {
+      if (controller.signal.aborted || this.ws.readyState !== 1) return false;
+      if (buffered <= MAX_BUFFERED_BYTES) return true;
+      this.close();
+      this.ws.close(1013, 'stream fell behind');
+      return false;
+    };
+    try {
+      await this.open(controller.signal, {
+        seed: (nonce, snapshot) => {
+          if (!canSend(this.ws.bufferedAmount)) return;
+          this.ws.send(JSON.stringify({ type: 'rex-seed', nonce: nonce.toString() }));
+          this.ws.send(snapshot, { binary: true });
+          seeded = true;
+        },
+        output: bytes => {
+          // The bounded snapshot has its own budget. Count queued PTY bytes independently
+          // so output arriving while a large seed is in flight can use only the normal budget.
+          if (!canSend(this.outputPending + bytes.length)) return;
+          this.outputPending += bytes.length;
+          this.ws.send(bytes, { binary: true }, () => { this.outputPending -= bytes.length; });
+        },
+      });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (!seeded) throw error;
+      if (this.ws.readyState < 2) this.ws.close(1011, 'Rex stream ended');
+    } finally {
+      if (this.active === controller) this.active = null;
+    }
+  }
+}
+
 export function createTerminalStream({
   token,
   commands,
+  terminalBackends,
   spawnControl,
   deviceAuth,
 }: TerminalStreamOptions): {
@@ -394,10 +462,10 @@ export function createTerminalStream({
   close(): void;
 } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_CLIENT_MESSAGE_BYTES });
-  const streams = new Set<PaneControlStream>();
+  const streams = new Set<PaneStream>();
   const principals = new WeakMap<WebSocket, DevicePrincipal>();
   const origins = new WeakMap<WebSocket, string>();
-  const socketStreams = new Map<WebSocket, PaneControlStream>();
+  const socketStreams = new Map<WebSocket, PaneStream>();
   const unsubscribe = deviceAuth?.service.onRevoke((deviceId) => {
     for (const ws of wss.clients) {
       if (principals.get(ws)?.deviceId !== deviceId) continue;
@@ -437,7 +505,7 @@ export function createTerminalStream({
     });
     const cancelSubscribeDeadline = startSubscribeDeadline(ws);
     let authenticating = false;
-    let stream: PaneControlStream | null = null;
+    let stream: PaneStream | null = null;
     ws.on('message', async (raw, binary) => {
       if (principal && !stillAuthorized()) { ws.close(4001, 'unauthorized'); return; }
       if (principal) deviceAuth?.service.touch(principal);
@@ -456,7 +524,9 @@ export function createTerminalStream({
         return;
       }
       if (authenticating) return;
-      if (message.type !== 'subscribe' || !isPaneId(message.pane)) {
+      const openRex = terminalBackends?.rexStream(message.pane);
+      const tmuxPane = isPaneId(message.pane) ? message.pane : null;
+      if (message.type !== 'subscribe' || (!tmuxPane && !openRex)) {
         ws.close(1003, 'bad subscribe message');
         return;
       }
@@ -470,6 +540,7 @@ export function createTerminalStream({
           principal = tokenPrincipal;
         }
         if (!principal || !stillAuthorized()) { ws.close(4001, 'unauthorized'); return; }
+        principals.set(ws, principal);
       } else if (!tokenEquals(message.token ?? '', token)) {
         ws.close(4001, 'unauthorized'); return;
       }
@@ -478,14 +549,17 @@ export function createTerminalStream({
       let setupStage = 'paneSession';
       let setupSession: string | undefined;
       try {
-        const session = await commands.paneSession(message.pane);
-        setupSession = session;
-        if (ws.readyState !== 1 || !stillAuthorized()) return;
+        if (openRex) {
+          stream = new RexPaneStream(ws, openRex);
+        } else if (tmuxPane) {
+          setupSession = await commands.paneSession(tmuxPane);
+          if (ws.readyState !== 1 || !stillAuthorized()) return;
+          stream = new PaneControlStream({
+            ws, pane: tmuxPane, session: setupSession,
+            ...(spawnControl ? { spawnControl } : {}),
+          });
+        } else return;
         setupStage = 'stream.start';
-        stream = new PaneControlStream({
-          ws, pane: message.pane, session,
-          ...(spawnControl ? { spawnControl } : {}),
-        });
         streams.add(stream);
         socketStreams.set(ws, stream);
         await stream.start();

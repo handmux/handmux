@@ -2,6 +2,7 @@ import React from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import rexFrames from './fixtures/rex-live-frames.json';
 
 const styles = readFileSync(`${process.cwd()}/src/styles.css`, 'utf8');
 
@@ -689,6 +690,50 @@ describe('desktop terminal input', () => {
     expect(term.write.mock.calls.some(([data]) => data.includes('first-live-frame'))).toBe(true);
     expect(view.container.querySelector('.terminal').classList.contains('terminal--loading')).toBe(false);
     rect.mockRestore();
+  });
+
+  it('shows a Rex seed and native increment in the shared view before falling back to capture', async () => {
+    vi.useFakeTimers();
+    const from64 = value => Uint8Array.from(atob(value), character => character.charCodeAt(0));
+    const wasm = from64(readFileSync('src/vendor/ghostty/ghostty-vt.wasm', 'base64'));
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => wasm.buffer })));
+    let callbacks;
+    const suspend = vi.fn(() => new Promise(() => {}));
+    mocks.openTerminalStream.mockImplementation((options) => {
+      callbacks = options;
+      return { pause: vi.fn(), suspend, resync: vi.fn(), close: vi.fn(() => Promise.resolve()) };
+    });
+    mocks.getHistory.mockResolvedValue({
+      ansi: 'Rex capture fallback',
+      hash: 'rex-fallback',
+      width: 80,
+      height: 24,
+      alt: false,
+      mouseAware: false,
+      cur: { row: 23, col: 0, vis: true },
+    });
+    try {
+      render(<Terminal pane="rex:p:fixture" stream />);
+      await vi.waitFor(() => expect(callbacks?.onRexSeed).toBeTypeOf('function'));
+      const seed = from64(rexFrames.alternate);
+      const nonce = /\x1b_rex1;([0-9]+);/.exec(new TextDecoder().decode(seed))[1];
+      await act(async () => callbacks.onRexSeed(nonce, seed, () => true));
+      await act(async () => {
+        await callbacks.onData(from64(rexFrames.next));
+        vi.advanceTimersByTime(450);
+      });
+      const term = mocks.instances[0];
+      expect(mocks.instances).toHaveLength(1);
+      expect(term.write.mock.calls.some(([data]) => data.includes('NEXT_LIVE_PAYLOAD'))).toBe(true);
+      expect(mocks.getHistory).not.toHaveBeenCalled();
+
+      act(() => callbacks.onStatus('reconnecting'));
+      await act(async () => { vi.advanceTimersByTime(1200); });
+      expect(suspend).toHaveBeenCalledOnce();
+      expect(mocks.getHistory).toHaveBeenCalledWith('rex:p:fixture', expect.any(Number), null, expect.any(AbortSignal));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('falls back to snapshot polling when the real-time stream cannot recover', async () => {

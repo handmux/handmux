@@ -8,6 +8,7 @@ import {
   createRexTerminal, isRexBlock, isRexInstance, isRexWindow, isRexSession, RexTerminalError,
 } from './rexTerminal.js';
 import type { RexInput, RexPaneTarget, RexSessionTarget } from './rexTerminal.js';
+import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES } from './terminalBackendProtocol.js';
 import type { TerminalBackendCapabilities } from './terminalBackendProtocol.js';
 import { capTrailingBlankRows } from './trimCapture.js';
@@ -219,6 +220,12 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
     }
   };
   return {
+    rexStream(id: unknown) {
+      const target = rexResource(id);
+      return rex && target?.kind === 'p'
+        ? (signal: AbortSignal, receiver: RexDataReceiver) => rex.stream(target, signal, receiver)
+        : null;
+    },
     pane(pane: unknown): TerminalPaneBackend | null {
       if (isPaneId(pane)) return tmuxPaneBackend(commands, pane);
       const target = rexResource(pane);

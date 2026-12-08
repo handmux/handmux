@@ -6,12 +6,14 @@ export interface TerminalBackendCapabilities {
   manage: boolean;
 }
 
+export const MAX_TERMINAL_STREAM_BUFFER_BYTES = 1024 * 1024;
+
 export const TMUX_TERMINAL_CAPABILITIES: TerminalBackendCapabilities = {
   snapshot: true, live: true, input: true, cwd: true, manage: true,
 };
 
 export const REX_TERMINAL_CAPABILITIES: TerminalBackendCapabilities = {
-  snapshot: true, live: false, input: true, cwd: true, manage: false,
+  snapshot: true, live: true, input: true, cwd: true, manage: false,
 };
 
 export function isRexSessionBinding(value: string): boolean {

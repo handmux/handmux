@@ -111,6 +111,142 @@ describe('openTerminalStream', () => {
     window.history.replaceState({}, '', '/');
   });
 
+  it('restores a Rex snapshot larger than the increment budget before delivering PTY data', async () => {
+    const resumed = deferred();
+    const snapshots: Uint8Array[] = [];
+    const data: Uint8Array[] = [];
+    const statuses: TerminalStreamStatus[] = [];
+    const stream = openTerminalStream({
+      pane: 'rex-pane',
+      WebSocketCtor: FakeWebSocket,
+      maxPendingDataBytes: 4,
+      onRexSeed: (nonce, bytes) => {
+        expect(nonce).toBe('18446744073709551615');
+        snapshots.push(bytes);
+        return resumed.promise;
+      },
+      onData: (bytes) => { data.push(bytes); },
+      onStatus: (status) => { statuses.push(status); },
+    });
+    const ws = latestSocket();
+    try {
+      ws.open();
+      ws.message(JSON.stringify({ type: 'rex-seed', nonce: '18446744073709551615' }));
+      ws.message(new Uint8Array([1, 2, 3, 4, 5]).buffer);
+      ws.message(new Uint8Array([6, 7]).buffer);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(snapshots).toEqual([new Uint8Array([1, 2, 3, 4, 5])]);
+      expect(data).toEqual([]);
+      expect(statuses).not.toContain('live');
+      resumed.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(data).toEqual([new Uint8Array([6, 7])]);
+      expect(statuses).toContain('live');
+    } finally {
+      resumed.resolve();
+      await stream.close();
+    }
+  });
+
+  it('resubscribes Rex on a new socket so delayed seeds and output from the old socket are discarded', async () => {
+    const restore = deferred();
+    const committed: string[] = [];
+    const increments: number[] = [];
+    const statuses: TerminalStreamStatus[] = [];
+    const stream = openTerminalStream({
+      pane: 'rex-pane',
+      WebSocketCtor: FakeWebSocket,
+      onRexSeed: async (nonce, _bytes, isCurrent) => {
+        if (nonce === '1') await restore.promise;
+        if (isCurrent()) committed.push(nonce);
+      },
+      onData: (bytes) => { increments.push(...bytes); },
+      onStatus: status => { statuses.push(status); },
+    });
+    const ws = latestSocket();
+    try {
+      ws.open();
+      ws.message(JSON.stringify({ type: 'rex-seed', nonce: '1' }));
+      ws.message(new Uint8Array([1]).buffer);
+      ws.message(new Uint8Array([2]).buffer);
+      await Promise.resolve();
+      stream.resync();
+      const next = latestSocket();
+      expect(next).not.toBe(ws);
+      next.open();
+      ws.message(JSON.stringify({ type: 'rex-seed', nonce: '3' }));
+      ws.message(new Uint8Array([99]).buffer);
+      next.message(JSON.stringify({ type: 'rex-seed', nonce: '2' }));
+      next.message(new Uint8Array([3]).buffer);
+      next.message(new Uint8Array([4]).buffer);
+      restore.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(committed).toEqual(['2']);
+      expect(increments).toEqual([4]);
+      expect(statuses.filter(status => status === 'live')).toEqual(['live']);
+    } finally {
+      restore.resolve();
+      await stream.close();
+    }
+  });
+
+  it('suspends Rex without waiting for an unfinished decoder and opens a fresh generation independently', async () => {
+    const restore = deferred();
+    const statuses: TerminalStreamStatus[] = [];
+    const onRexSeed = vi.fn((nonce: string) => nonce === '1' ? restore.promise : undefined);
+    const stream = openTerminalStream({
+      pane: 'rex-pane',
+      WebSocketCtor: FakeWebSocket,
+      onRexSeed,
+      onStatus: status => { statuses.push(status); },
+    });
+    const ws = latestSocket();
+    try {
+      ws.open();
+      ws.message(JSON.stringify({ type: 'rex-seed', nonce: '1' }));
+      ws.message(new Uint8Array([1]).buffer);
+      await Promise.resolve();
+      expect(onRexSeed).toHaveBeenCalledTimes(1);
+      const suspended = await Promise.race([
+        stream.suspend().then(() => true),
+        new Promise<boolean>(resolve => setTimeout(() => resolve(false), 0)),
+      ]);
+      expect(suspended).toBe(true);
+      stream.resync();
+      const next = latestSocket();
+      next.open();
+      next.message(JSON.stringify({ type: 'rex-seed', nonce: '2' }));
+      next.message(new Uint8Array([2]).buffer);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(onRexSeed).toHaveBeenCalledTimes(2);
+      expect(statuses.filter(status => status === 'live')).toEqual(['live']);
+    } finally {
+      restore.resolve();
+      await stream.close();
+    }
+  });
+
+  it('replaces the Rex socket when queued increments exceed the stream budget', async () => {
+    const stream = openTerminalStream({
+      pane: 'rex-pane',
+      WebSocketCtor: FakeWebSocket,
+      onRexSeed: vi.fn(),
+      maxPendingDataBytes: 1,
+    });
+    const ws = latestSocket();
+    try {
+      ws.open();
+      ws.message(JSON.stringify({ type: 'rex-seed', nonce: '1' }));
+      ws.message(new Uint8Array([1]).buffer);
+      ws.message(new Uint8Array([2, 3]).buffer);
+      expect(latestSocket()).not.toBe(ws);
+      expect(ws.readyState).toBe(3);
+      expect(ws.sent).not.toContainEqual({ type: 'resync' });
+    } finally {
+      await stream.close();
+    }
+  });
+
   it('uses the browser cookie and Token in device mode, including reconnect', async () => {
     applyAuthStatus({ mode: 'trusted-device', authenticated: true, currentDeviceId: 'dev_test', serverTime: Date.now() });
     const stream = openTerminalStream({ pane: '%7', token: 'must-not-send', WebSocketCtor: FakeWebSocket });
