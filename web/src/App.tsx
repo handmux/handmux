@@ -78,7 +78,7 @@ import type { DrawerOrphan, DrawerSelection } from './components/Drawer.jsx';
 import WindowBar from './components/WindowBar.jsx';
 import type { WorkspacePane, WorkspaceWindow } from './components/WindowBar.jsx';
 import Terminal from './components/Terminal.jsx';
-import { isRexPaneAddress, isRexSessionBinding, isRexWindowAddress, terminalPaneLabel, terminalPaneTypeLabel, terminalSessionBackend, terminalSessionCapabilities, terminalSessionLabel, terminalSessionNameParts, terminalWindowEditableName } from './terminalSessions.js';
+import { isRexPaneAddress, isRexWindowAddress, terminalPaneLabel, terminalPaneTypeLabel, terminalSessionBackend, terminalSessionCapabilities, terminalSessionLabel, terminalSessionNameParts, terminalWindowEditableName } from './terminalSessions.js';
 import type { TerminalSessionIdentity } from './terminalSessions.js';
 import type { TerminalHandle } from './components/Terminal.jsx';
 import type { TerminalOutputLink } from './terminalXterm.js';
@@ -4854,7 +4854,7 @@ export default function App() {
       try { const saved:unknown=JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
         if(Array.isArray(saved)) projects=saved.filter((id):id is string=>typeof id==='string'); } catch { /* device storage unavailable */ }
       if(projectAgent.selection && !projects.includes(projectAgent.selection.projectId))projects.push(projectAgent.selection.projectId);
-      return getStates(bound.filter(name => !isRexSessionBinding(name)), projects);
+      return getStates(bound, projects);
     },
     apply: (s) => {
       const next = s || {};

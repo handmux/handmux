@@ -5807,6 +5807,24 @@ function rexManagementWorkspace() {
   return { session, shell, placeholder, otherPane, mixed, only, roster };
 }
 
+it('includes the existing Rex binding in the shared inbox and keeps its stable pane target', async () => {
+  const { session, shell, mixed } = rexManagementWorkspace();
+  api.getStates.mockResolvedValue({
+    [shell.id]: {
+      session: session.name, sessionLabel: session.displayName, window: mixed.id, windowName: mixed.name,
+      agent: 'codex', kind: 'permission', msg: 'Need approval', ts: 10,
+    },
+  });
+  await renderApp();
+  await flush(5_000);
+
+  expect(api.getStates).toHaveBeenCalledWith(['shared', session.name], []);
+  expect(roleEntry.inbox?.rows).toEqual([expect.objectContaining({
+    agent: 'codex', pane: shell.id, session: session.name, sessionLabel: session.displayName,
+    window: mixed.id, view: 'needs',
+  })]);
+});
+
 it('selects an unsupported Rex pane in the current window and suppresses terminal and cwd requests', async () => {
   const { shell, placeholder, only, otherPane } = rexManagementWorkspace();
   await renderApp();

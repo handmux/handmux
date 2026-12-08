@@ -20,6 +20,8 @@ function child({ exits = false }: { exits?: boolean } = {}): ManagedChild {
   return process;
 }
 
+const rexPane = 'rex:p:rex-test-1:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222:33333333-3333-3333-3333-333333333333';
+
 describe('managed Codex launcher', () => {
   it('resumes a verified daemon root through a pane-owned relay, never a second writer', async () => {
     const calls: Array<{ command: string; args: readonly string[] }> = [];
@@ -110,6 +112,53 @@ describe('managed Codex launcher', () => {
   it('uses a private deterministic socket per tmux pane', () => {
     expect(codexAppSocketPath('%42', '/home/me')).toBe('/home/me/.handmux/codex-app/42.sock');
     expect(() => codexAppSocketPath('42', '/home/me')).toThrow(/tmux pane/);
+  });
+
+  it('keeps the Rex socket on pane move and isolates Rex server generations', () => {
+    const socket = codexAppSocketPath(rexPane, '/home/me');
+    expect(socket).toMatch(/^\/home\/me\/\.handmux\/codex-app\/r-[a-f0-9]{24}\.sock$/);
+    expect(codexAppSocketPath(rexPane.replace('22222222', '44444444'), '/home/me')).toBe(socket);
+    expect(codexAppSocketPath(rexPane.replace('rex-test-1', 'rex-test-2'), '/home/me')).not.toBe(socket);
+    expect(codexAppSocketPath(rexPane.replace('33333333', '55555555'), '/home/me')).not.toBe(socket);
+  });
+
+  it('sends Rex resume through the pane-owned relay with the raw Codex arguments', async () => {
+    const id = '12345678-1234-1234-1234-123456789abc';
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    await runManagedCodex(['resume', id, '--model', 'test-model'], {
+      home: '/home/me', cwd: '/work/rex', env: { REX_BLOCK: 'block:33333333-3333-3333-3333-333333333333', TMUX_PANE: '%7' },
+      resolveRexPane: async () => rexPane,
+      mkdir: () => {}, unlink: () => {}, waitOptions: { exists: () => true },
+      sharedRoot: async () => 'loaded',
+      spawn: (command, args) => { calls.push({ command, args }); return calls.length === 1 ? child() : child({ exits: true }); },
+    });
+    const socket = calls[0]?.args[2];
+    expect(calls[0]?.command).toBe(process.execPath);
+    expect(socket).toMatch(/\/codex-app\/r-[a-f0-9]{24}\.sock$/);
+    expect(calls[0]?.args.slice(-2)).toEqual(['--thread', id]);
+    expect(calls[1]?.args).toEqual(['--remote', `unix://${socket}`, '--cd', '/work/rex', 'resume', id, '--model', 'test-model']);
+  });
+
+  it('uses a verified nested tmux pane when REX_BLOCK was inherited', async () => {
+    const calls: Array<readonly string[]> = [];
+    await runManagedCodex([], {
+      env: { REX_BLOCK: 'block:33333333-3333-3333-3333-333333333333', TMUX_PANE: '%7' },
+      resolveRexPane: async () => null, resolveTmuxPane: async () => '%7',
+      home: '/home/me', mkdir: () => {}, unlink: () => {}, waitOptions: { exists: () => true },
+      spawn: (_command, args) => { calls.push(args); return calls.length === 1 ? child() : child({ exits: true }); },
+    });
+    expect(calls[0]).toEqual(['app-server', '--listen', 'unix:///home/me/.handmux/codex-app/7.sock']);
+  });
+
+  it('rejects inherited terminal identifiers without a verified pane before changing sockets', async () => {
+    const mutations: string[] = [];
+    await expect(runManagedCodex([], {
+      env: { REX_BLOCK: 'block:33333333-3333-3333-3333-333333333333', TMUX_PANE: '%7' },
+      resolveRexPane: async () => null, resolveTmuxPane: async () => null,
+      home: '/home/me', mkdir: () => { mutations.push('mkdir'); }, unlink: () => { mutations.push('unlink'); },
+      waitOptions: { exists: () => true }, spawn: () => { mutations.push('spawn'); return child({ exits: true }); },
+    })).rejects.toThrow(/verified.*pane/);
+    expect(mutations).toEqual([]);
   });
 
   it('starts App Server first, then attaches the TUI to the same socket', async () => {

@@ -62,6 +62,7 @@ export interface AgentConversationAdapterV1 {
     run: AgentRunLease,
     request: ConversationPromptRequest & { questionId: string; plan: ConversationSteerPlan },
     isCurrent: () => boolean,
+    providerGeneration?: string,
   ): Promise<ConversationDispatchReceipt>;
   dispatchPrompt?(
     run: AgentRunLease,
@@ -69,7 +70,7 @@ export interface AgentConversationAdapterV1 {
     guard?: ConversationDispatchGuard,
   ):
     Promise<ConversationDispatchReceipt>;
-  dispatchSteer?(run: AgentRunLease, request: ConversationSteerRequest):
+  dispatchSteer?(run: AgentRunLease, request: ConversationSteerRequest, providerGeneration?: string):
     Promise<ConversationDispatchReceipt>;
   dispatchSend?(run: AgentRunLease, request: ConversationSendRequest):
     Promise<ConversationSendReceipt>;
@@ -106,6 +107,8 @@ export interface ConversationActivitySnapshot {
     | { state: 'unknown' };
   revision: number;
   epoch: string;
+  /** Opaque provider transport generation observed with this activity. */
+  providerGeneration?: string;
   completionToken?: string;
 }
 
@@ -113,9 +116,10 @@ export interface ConversationActivitySource {
   read(run: AgentRunLease): Promise<ConversationActivitySnapshot>;
 }
 
-/** Core-owned final validation. Source-bound delivery must check it at the native mutation boundary. */
+/** Core-owned final validation and the provider generation that authorized this dispatch. */
 export interface ConversationDispatchGuard {
   sourceBound?: true;
+  providerGeneration?: string;
   validate(): Promise<boolean>;
 }
 

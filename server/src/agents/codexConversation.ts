@@ -35,6 +35,8 @@ import type {
   CodexConversationHistoryMetadata, CodexConversationHistoryPage, CodexConversationRevertGuard,
 } from '../codexAppServer.js';
 import { projectCodexConversationMutation } from '../codexConversationProjection.js';
+import { captureCodexRunBinding, codexBindingArgs, CodexStaleBindingError } from '../codexAppServer.js';
+import type { CodexRunBinding, CodexRunBindingSource } from '../codexAppServer.js';
 import { parseCodexStreamEvent } from '../codexStreamProtocol.js';
 import type { CodexStreamEvent } from '../codexStreamProtocol.js';
 import { resolveCodexRollout, sessionsDir } from './codex.js';
@@ -86,7 +88,7 @@ const MAX_NATIVE_HISTORY_ANSWERS = 8_192;
 const STARTING_WINDOW_BYTES = 1024 * 1024;
 const HISTORY_HASH_SEED = 'codex-conversation-v1';
 
-interface CodexConversationApp {
+interface CodexConversationApp extends CodexRunBindingSource {
   discover(paneId: string): Promise<{ managed?: boolean | null; threadId?: string | null } | null | undefined>;
   observeConversation(
     paneId: string,
@@ -107,6 +109,7 @@ interface CodexConversationApp {
   dispatchPrompt(
     paneId: string, threadId: string, text: string, requestId: string,
     validate?: () => Promise<boolean>,
+    binding?: CodexRunBinding,
   ): Promise<unknown>;
   dispatchSteer(
     paneId: string,
@@ -115,12 +118,18 @@ interface CodexConversationApp {
     requestId: string,
     plan: ConversationSteerRequest['plan'],
     answerGuard?: CodexAnswerGuard,
+    binding?: CodexRunBinding,
   ): Promise<unknown>;
-  interrupt(paneId: string, threadId: string): Promise<unknown>;
+  interrupt(paneId: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+}
+
+function staleDispatch(): ConversationDispatchReceipt {
+  return { outcome: 'rejected', nativeMutation: false, reason: 'stale_run' };
 }
 
 function codexDispatchReceipt(result: unknown): ConversationDispatchReceipt {
   const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
+  if (record.stale === true) return staleDispatch();
   if (record.busy === true) return { outcome: 'busy', nativeMutation: false };
   const body = record.result && typeof record.result === 'object'
     ? record.result as Record<string, unknown> : {};
@@ -2168,13 +2177,26 @@ export function createCodexConversationAdapter({
         return { outcome: 'rejected', nativeMutation: false, reason: 'invalid_request' };
       }
       const args = [run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId] as const;
-      const result = guard?.sourceBound
-        ? await app.dispatchPrompt(...args, () => guard.validate()) : await app.dispatchPrompt(...args);
-      return codexDispatchReceipt(result);
+      try {
+        const binding = captureCodexRunBinding(app, run, guard?.providerGeneration);
+        const validate = guard ? () => guard.validate() : undefined;
+        const result = binding ? await app.dispatchPrompt(...args, validate, binding)
+          : guard?.sourceBound ? await app.dispatchPrompt(...args, validate) : await app.dispatchPrompt(...args);
+        return codexDispatchReceipt(result);
+      } catch (error) {
+        if (error instanceof CodexStaleBindingError) return staleDispatch();
+        throw error;
+      }
     },
-    async dispatchQuestionAnswer(run, request, isCurrent) {
+    async dispatchQuestionAnswer(run, request, isCurrent, providerGeneration) {
       const threadId = run.ref.sessionId;
-      if (!threadId || !isCurrent()) return { outcome: 'rejected', nativeMutation: false, reason: 'stale_run' };
+      if (!threadId || !isCurrent()) return staleDispatch();
+      let binding: CodexRunBinding | undefined;
+      try { binding = captureCodexRunBinding(app, run, providerGeneration); }
+      catch (error) {
+        if (error instanceof CodexStaleBindingError) return staleDispatch();
+        throw error;
+      }
       let question: CodexQuestion | undefined;
       const lookup = () => findQuestion(run, request.questionId);
       try { question = await lookup(); } catch {
@@ -2201,32 +2223,45 @@ export function createCodexConversationAdapter({
             return true;
           },
         },
+        ...codexBindingArgs(binding),
       );
       const receipt = codexDispatchReceipt(result);
       // turn/start and turn/steer identify the turn, which can contain several question replies.
       // The client request and question identities correlate the answer to its own message.
       return receipt.outcome === 'busy' ? { outcome: 'rejected', nativeMutation: false, reason: refusal }
-        : { outcome: 'accepted' };
+        : receipt.outcome === 'rejected' ? receipt : { outcome: 'accepted' };
     },
     async dispatchSteer(
       run: AgentRunLease,
       request: ConversationSteerRequest,
+      providerGeneration?: string,
     ): Promise<ConversationDispatchReceipt> {
       if (!run.ref.sessionId) {
         return { outcome: 'rejected', nativeMutation: false, reason: 'invalid_request' };
       }
-      const result = await app.dispatchSteer(
-        run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId, request.plan,
-      );
-      return codexDispatchReceipt(result);
+      try {
+        const binding = captureCodexRunBinding(app, run, providerGeneration);
+        const args = [run.ref.paneId, run.ref.sessionId, request.text, request.clientRequestId, request.plan] as const;
+        const result = binding ? await app.dispatchSteer(...args, undefined, binding) : await app.dispatchSteer(...args);
+        return codexDispatchReceipt(result);
+      } catch (error) {
+        if (error instanceof CodexStaleBindingError) return staleDispatch();
+        throw error;
+      }
     },
     async dispatchInterrupt(run: AgentRunLease): Promise<InterruptReceipt> {
       if (!run.ref.sessionId) return { status: 'rejected', reason: 'invalid_request' };
-      const result = await app.interrupt(run.ref.paneId, run.ref.sessionId);
-      const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
-      return record.interrupted === true
-        ? { status: 'accepted' }
-        : { status: 'rejected', reason: 'provider_rejected' };
+      try {
+        const binding = captureCodexRunBinding(app, run);
+        const result = await app.interrupt(run.ref.paneId, run.ref.sessionId, ...codexBindingArgs(binding));
+        const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
+        return record.interrupted === true
+          ? { status: 'accepted' }
+          : { status: 'rejected', reason: 'provider_rejected' };
+      } catch (error) {
+        if (error instanceof CodexStaleBindingError) return { status: 'rejected', reason: 'stale_run' };
+        throw error;
+      }
     },
   };
 }

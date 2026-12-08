@@ -26,6 +26,8 @@ import { createCodexSessionControlAdapter } from '../agents/codexSessionControl.
 import { createCodexConversationControls } from '../agents/codexConversationControls.js';
 import { resolveCodexRollout, sessionsDir as codexSessionsDir } from '../agents/codex.js';
 import { readLatestContextUsage } from '../codexUsageSnapshot.js';
+import { CODEX_APP_CONNECTION_GENERATION, codexRunBinding } from '../codexAppServer.js';
+import type { CodexRunBinding } from '../codexAppServer.js';
 import { createCodexConversationActivationController } from '../agents/codexConversationActivation.js';
 import type { CodexActivationCommands } from '../agents/codexConversationActivation.js';
 import type { CodexActivationReceiptStore } from '../agents/codexActivationReceipt.js';
@@ -74,7 +76,7 @@ export interface BuiltinAgentRuntimeOptions
   claudeConversationControl?: ClaudeConversationControl;
   claudeInteractionControl?: ClaudeInteractionControl;
   codexApp?: CodexRuntimeApp;
-  codexClear?: (pane: string, threadId: string) => Promise<void>;
+  codexClear?: (pane: string, threadId: string, binding?: CodexRunBinding) => Promise<void>;
   codexActivationCommands?: CodexActivationCommands;
   codexActivationReceipts?: CodexActivationReceiptStore;
   codexRestartCommands?: CodexRestartCommands;
@@ -142,8 +144,9 @@ export function createCodexConversationActivityReader(
       if (!run.ref.sessionId) {
         return { activity: 'unknown' as const, activeTurn: { state: 'unknown' as const } };
       }
-      const raw = await app.status(run.ref.paneId, run.ref.sessionId);
-      const status = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+      const binding = codexRunBinding(run);
+      const raw = await app.status(run.ref.paneId, run.ref.sessionId, ...(binding ? [binding] as const : []));
+      const status = raw && typeof raw === 'object' ? raw as Record<PropertyKey, unknown> : {};
       const native = status.status && typeof status.status === 'object'
         ? status.status as Record<string, unknown> : {};
       const lastTurn = status.lastTurn && typeof status.lastTurn === 'object'
@@ -166,11 +169,13 @@ export function createCodexConversationActivityReader(
       const activeTurnId = typeof status.activeTurnId === 'string' && status.activeTurnId
         ? status.activeTurnId : null;
       const terminalTurnId = terminalLastTurn;
+      const providerGeneration = status[CODEX_APP_CONNECTION_GENERATION];
       return {
         activity,
         activeTurn: activeTurnId
           ? { state: 'active' as const, nativeTurnId: activeTurnId }
           : activity === 'idle' ? { state: 'none' as const } : { state: 'unknown' as const },
+        ...(typeof providerGeneration === 'string' ? { providerGeneration } : {}),
         ...(!activeTurnId && terminalTurnId
           ? { completionToken: `codex-completed:${terminalTurnId}:${String(lastTurn.status)}` }
           : {}),

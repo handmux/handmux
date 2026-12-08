@@ -21,7 +21,11 @@ export type TmuxTerminalCommands = Pick<Tmux,
 > & Partial<Pick<Tmux, 'capturePaneRow'>>;
 type RexTerminal = ReturnType<typeof createRexTerminal>;
 type HistoryFrame = Awaited<ReturnType<RexTerminal['history']>>;
-type RequestLifetime = Pick<Response, 'destroyed' | 'once' | 'off'>;
+interface RequestLifetime {
+  destroyed: boolean;
+  once(event: 'close', listener: () => void): unknown;
+  off(event: 'close', listener: () => void): unknown;
+}
 
 export interface TerminalPaneBackend {
   readonly capabilities: TerminalBackendCapabilities;
@@ -166,10 +170,11 @@ async function runRexRequest<T>(response: RequestLifetime, timeoutError: () => R
 }
 
 function rexWrite(terminal: RexTerminal, target: RexPaneTarget, input: RexInput, response: RequestLifetime): Promise<boolean> {
-  const key = `rex:${JSON.stringify([target.instance, target.session, target.block])}`;
   return runRexRequest(response, () => new RexTerminalError(504, 'REX_INPUT_TIMED_OUT', 'Rex terminal input timed out'),
-    lifetime => serializePaneInput(key, () => terminal.input(target, input, lifetime)));
+    lifetime => serializePaneInput(rexInputKey(target), () => terminal.input(target, input, lifetime)));
 }
+
+const rexInputKey = ({ instance, block }: RexPaneTarget): string => `rex:${instance}:${block}`;
 
 function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalPaneBackend {
   const write = (input: RexInput, response: RequestLifetime) => rexWrite(terminal, target, input, response);
@@ -197,10 +202,20 @@ function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalP
   };
 }
 
-const rexWindowId = ({ instance, session, window }: RexWindowTarget) =>
+export const rexWindowId = ({ instance, session, window }: RexWindowTarget) =>
   `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
-const rexPaneId = ({ instance, session, window, block }: RexPaneTarget) =>
+export const rexPaneId = ({ instance, session, window, block }: RexPaneTarget): string =>
   `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+
+export function parseRexPaneAddress(value: unknown): RexPaneTarget | null {
+  const target = rexResource(value);
+  if (target?.kind !== 'p') return null;
+  const { instance, session, window, block } = target;
+  return { instance, session, window, block };
+}
+
+export const rexSessionId = ({ instance, session }: RexSessionTarget): string =>
+  `rex:s:${instance}:${session.slice(8)}`;
 
 function requireResource<K extends RexResource['kind']>(id: unknown, kind: K): Extract<RexResource, { kind: K }> {
   const target = rexResource(id);
@@ -215,7 +230,7 @@ function assertSameSession(a: RexSessionTarget, b: RexSessionTarget): void {
 }
 
 const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
-  id: `rex:s:${instance}:${session.slice(8)}`, name, backend: 'rex' as const,
+  id: rexSessionId({ instance, session }), name, backend: 'rex' as const,
   binding: `rex:${session}`, capabilities: REX_TERMINAL_CAPABILITIES,
 });
 
@@ -247,7 +262,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     return windows.map(window => {
       const address = { ...target, window: window.id };
       const paneList = window.panes.map(({ id, ...pane }, index) => ({
-        ...pane, id: rexPaneId({ ...address, block: id }), index, agent: null,
+        ...pane, id: rexPaneId({ ...address, block: id }), index, ...(!pane.renderable ? { agent: null } : {}),
       }));
       const activePaneId = paneList.find(pane => pane.active)?.id ?? paneList[0]?.id;
       return {
@@ -379,6 +394,45 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       if (target?.kind !== 'p') return null;
       const rex = rexAtCurrentSocket();
       return rex ? (signal: AbortSignal, receiver: RexDataReceiver) => rex.stream(target, signal, receiver) : null;
+    },
+    async rexAgentPaneEpoch(pane: string): Promise<string | null> {
+      const target = parseRexPaneAddress(pane);
+      if (!target) return null;
+      try {
+        await requireRex().verifyPane(target);
+        return target.instance;
+      } catch (error) {
+        if (error instanceof RexTerminalError) return null;
+        throw error;
+      }
+    },
+    rexAgentWrite(pane: string, input: RexInput, signal: AbortSignal, assertActive: () => void,
+      verifyProcess: () => Promise<void>, beforeSend?: () => void): Promise<boolean> {
+      const target = requireResource(pane, 'p');
+      const lifetime = { signal, assertActive: () => { signal.throwIfAborted(); assertActive(); } };
+      return serializePaneInput(rexInputKey(target), () => requireRex().input(target, input, lifetime, verifyProcess, beforeSend));
+    },
+    rexAgentInputSequence<T>(pane: string, signal: AbortSignal, assertActive: () => void,
+      verifyProcess: () => Promise<void>, sequence: (write: (input: RexInput) => Promise<boolean>) => Promise<T>): Promise<T> {
+      const target = requireResource(pane, 'p');
+      const lifetime = { signal, assertActive: () => { signal.throwIfAborted(); assertActive(); } };
+      return serializePaneInput(rexInputKey(target), () => sequence(input => (
+        requireRex().input(target, input, lifetime, verifyProcess)
+      )));
+    },
+    rexAgentWithPane<T>(pane: string, signal: AbortSignal, verify: () => Promise<void>,
+      operation: () => T | Promise<T>): Promise<T> {
+      const target = requireResource(pane, 'p');
+      const lifetime = { signal, assertActive: () => signal.throwIfAborted() };
+      return serializePaneInput(rexInputKey(target), async () => {
+        const terminal = requireRex();
+        await terminal.verifyPane(target, lifetime);
+        await verify();
+        await terminal.verifyPane(target, lifetime);
+        signal.throwIfAborted();
+        assertRequestAuthority();
+        return operation();
+      });
     },
     pane(pane: unknown): TerminalPaneBackend | null {
       if (isPaneId(pane)) return tmuxPaneBackend(commands, pane);

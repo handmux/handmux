@@ -34,7 +34,7 @@ function body(event: InboxUserNotificationEvent): string {
 }
 
 function paneFor(event: InboxUserNotificationEvent, panes: readonly LivePane[]): LivePane | undefined {
-  return panes.find((pane) => pane.paneId === event.run.paneId && pane.sessionName.length > 0);
+  return panes.find((pane) => pane.paneId === event.run.paneId && pane.sessionName.length > 0 && pane.availability !== 'unknown');
 }
 
 // Delivery-only projection. Inbox Core owns persistence, acceptedAt, unread, and deduplication; tmux is
@@ -81,7 +81,7 @@ export class InboxPushProjection {
     const label = LABELS[event.state];
     const send=projectAgent ? this.#push.sendToProject!.bind(this.#push,projectAgent.projectId) : this.#push.sendToSession.bind(this.#push,pane.sessionName);
     await send({
-      title: `${label} · ${projectAgent ? `${projectAgent.projectName} · ${'roleName' in projectAgent?projectAgent.roleName:projectAgent.terminalName}` : pane.sessionName}`,
+      title: `${label} · ${projectAgent ? `${projectAgent.projectName} · ${'roleName' in projectAgent?projectAgent.roleName:projectAgent.terminalName}` : pane.sessionLabel ?? pane.sessionName}`,
       body: body(event),
       tag: `pane-${event.run.paneId}`,
       data: {

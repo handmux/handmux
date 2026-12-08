@@ -43,7 +43,8 @@ interface SystemRouteOptions {
   claudeEvents: ClaudeEvents;
   projectAgentLaunch?: ProjectAgentLaunchService | null;
   projectTerminals?:ProjectTerminalRuntime|null;
-  agentRuntime?: Pick<AgentRuntime, 'activeRuns' | 'inbox' | 'deprecatedSubscriptionUsage'> | null;
+  agentRuntime?: (Pick<AgentRuntime, 'activeRuns' | 'inbox' | 'deprecatedSubscriptionUsage'>
+    & Partial<Pick<AgentRuntime, 'livePanes'>>) | null;
   asrEnv: NodeJS.ProcessEnv;
   shortcuts: unknown;
   shortcutState?: { value: ShortcutConfig };
@@ -94,7 +95,10 @@ export function systemRoutes({
     hooksSrcDir: HOOKS_SRC,
     claudeStateFile: stateFile,
   });
-  const orphanScanOpts = { projectsDir: defaultProjectsDir(home) };
+  const orphanScanOpts = {
+    projectsDir: defaultProjectsDir(home),
+    ...(agentRuntime?.livePanes ? { listManagedPanes: () => agentRuntime.livePanes!() } : {}),
+  };
 
   // --- Capabilities probe ---------------------------------------------------------------------
   // Optional integrations are configured per-install (open-source installs ship without keys), so the
@@ -303,16 +307,17 @@ export function systemRoutes({
       // diagnostic state, not proof that this Runtime has completed its first provider baseline.
       const coreReady = snapshot !== undefined && snapshot.revision > 0;
       if (coreReady) {
-        let panes: LivePane[] = [];
+        let panes: readonly LivePane[] = [];
         try {
-          panes = commands.listLivePanes ? (await commands.listLivePanes()).map((pane) => ({
+          if (agentRuntime?.livePanes) panes = await agentRuntime.livePanes();
+          else if (commands.listLivePanes) panes = (await commands.listLivePanes()).map((pane) => ({
             paneId: pane.id,
             sessionName: pane.session,
             windowId: pane.window,
             windowName: pane.windowName,
             currentCommand: pane.cmd,
             ...(pane.tty ? { tty: pane.tty } : {}),
-          })) : [];
+          }));
         } catch { /* Core state remains authoritative; location degrades to unknown. */ }
         return res.json(annotate(projectLegacyInboxStates({ snapshot, runs, panes, allowedSessions: allowed })));
       }

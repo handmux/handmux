@@ -57,6 +57,15 @@ describe('conversation restart API', () => {
       expect.objectContaining({ timeoutMs: 8_000 }));
   });
 
+  it('accepts a recovery for the selected Rex pane and rejects an invalid Rex address', async () => {
+    const api = await import('./agentConversationRestartApi.js');
+    const paneId = 'rex:p:instance:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:975efde3-0fa4-45df-bea1-364dc6d4b0e0:86db1c30-93fe-4b31-8fdd-4c562ffd2212';
+    const rex = { ...receipt, paneId };
+    vi.mocked(requestJson).mockResolvedValue({ receipt: rex });
+    await expect(api.getConversationRestartRecovery(paneId)).resolves.toEqual(rex);
+    expect(api.parseConversationRestartReceipt({ ...rex, paneId: 'rex:p:instance:invalid' })).toBeNull();
+  });
+
   it('accepts a non-Codex recovery command but rejects mismatched pane identity and control characters', async () => {
     const api = await import('./agentConversationRestartApi.js');
     const other = { ...receipt, agentId: 'pi',

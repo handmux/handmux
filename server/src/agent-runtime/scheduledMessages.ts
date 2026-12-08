@@ -30,6 +30,9 @@ function requiredScope(scope: ScheduledScope): ScheduledScope {
   return scope;
 }
 function inScope(target: ScheduledTarget, scope: ScheduledScope) { return target.tmuxSession === scope.tmuxSession && target.paneId === scope.paneId; }
+function sameTarget(first: ScheduledTarget, second: ScheduledTarget): boolean {
+  return first.agentId === second.agentId && first.sessionId === second.sessionId && inScope(first, second);
+}
 interface State { version: 1; tasks: ScheduledTask[]; exceptions: ScheduledException[] }
 export interface ScheduledStore { load(): unknown; save(state: State): void }
 export class MemoryScheduledStore implements ScheduledStore {
@@ -149,8 +152,29 @@ export class ScheduledMessagesService {
     if (loaded !== undefined) this.#store.save(this.#state);
   }
   activeTargets(): ScheduledTarget[] { return this.#state.tasks.filter((task) => (task.state === 'active' && task.enabled) || task.blocked).map((task) => structuredClone(task.target)); }
+  targets(): ScheduledTarget[] {
+    return structuredClone([...this.#state.tasks, ...this.#state.exceptions].map(item => item.target));
+  }
   paneIds(): ReadonlySet<string> {
     return new Set([...this.#state.tasks.map((task) => task.target.paneId), ...this.#state.exceptions.map((item) => item.target.paneId)]);
+  }
+  /** Runtime must independently verify the physical pane move and the current root before rebinding. */
+  rebindTarget(previous: ScheduledTarget, destination: ScheduledTarget): void {
+    if (previous.agentId !== destination.agentId || previous.sessionId !== destination.sessionId
+      || inScope(previous, destination)) return;
+    const candidateTasks = this.#state.tasks.filter(task => sameTarget(task.target, previous));
+    const claimed = new Set(candidateTasks.filter(task => task.claim).map(task => task.id));
+    const entries = [
+      ...candidateTasks.filter(task => !claimed.has(task.id)),
+      ...this.#state.exceptions.filter(item => !claimed.has(item.taskId) && sameTarget(item.target, previous)),
+    ];
+    if (!entries.length) return;
+    this.#transaction(() => {
+      for (const entry of entries) {
+        entry.target = structuredClone(destination);
+        entry.revision++;
+      }
+    });
   }
   /** Only call with a successful, complete tmux topology; failed reads are not deletion evidence. */
   reconcilePanes(livePaneIds: ReadonlySet<string>, candidatePaneIds = this.paneIds()): void {
@@ -241,13 +265,13 @@ export class ScheduledMessagesService {
     const id = `${task.id}:${task.immediateAt === at ? 'immediate:' : ''}${at}`;
     if (!this.#state.exceptions.some((item) => item.id === id)) this.#state.exceptions.push({ id, revision: 1, taskId: task.id, target: structuredClone(task.target), text, timeZone: task.timeZone, scheduledAt: at, reason, unknown, ...(count ? { count } : {}) });
   }
-  tick(): Promise<void> { if (this.#closed) return Promise.resolve(); if (this.#running) return this.#running; const operation = this.#tick(); this.#running = operation; return operation.finally(() => { if (this.#running === operation) this.#running = undefined; }); }
+  tick(canSubmit: (target: ScheduledTarget) => boolean = () => true): Promise<void> { if (this.#closed) return Promise.resolve(); if (this.#running) return this.#running; const operation = this.#tick(canSubmit); this.#running = operation; return operation.finally(() => { if (this.#running === operation) this.#running = undefined; }); }
   async close() { this.#closed = true; await Promise.allSettled([this.#running, ...this.#manual]); }
-  async #tick() {
+  async #tick(canSubmit: (target: ScheduledTarget) => boolean) {
     for (const id of this.#state.tasks.map((task) => task.id)) {
       if (this.#closed) return;
       const existing = this.#state.tasks.find((item) => item.id === id);
-      if (!existing) continue;
+      if (!existing || !canSubmit(existing.target)) continue;
       let task = existing;
       if (task.blocked && task.blockedAt !== undefined && this.#reconcile) {
         const exceptionId = `${task.id}:${task.immediateAt === task.blockedAt ? 'immediate:' : ''}${task.blockedAt}`;
@@ -265,7 +289,7 @@ export class ScheduledMessagesService {
             delete task.immediateAt; task.revision++;
           });
         }
-        if (!current) continue;
+        if (!current || !canSubmit(current.target)) continue;
       }
       // Older versions could persist the cutoff itself as the next occurrence. It is not a missed send.
       if (task.state === 'active' && !task.claim && task.rule.frequency !== 'once' && task.nextAt !== null && task.nextAt >= Date.parse(task.rule.endsAt)) {
@@ -278,7 +302,7 @@ export class ScheduledMessagesService {
       const now = this.#now(); if (task.nextAt > now) continue;
       if (task.rule.frequency === 'once') {
         // Each absolute slot is independent: a recovery window may contain several intentional sends.
-        while (this.#state.tasks.includes(task) && task.nextAt !== null && task.nextAt <= now && task.enabled && !task.blocked) {
+        while (this.#state.tasks.includes(task) && task.nextAt !== null && task.nextAt <= now && task.enabled && !task.blocked && canSubmit(task.target)) {
           const scheduledAt = task.nextAt;
           this.#transaction(() => {
             task.cursor = scheduledAt; task.lastAt = scheduledAt;

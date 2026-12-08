@@ -5,6 +5,7 @@ import type { ScheduledTarget } from './scheduledMessages.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { PrivateStateStore } from '../privateStateStore.js';
+import { parseRexPaneAddress } from '../terminalBackends.js';
 import {
   resolveAgentIdentity,
   validateAgentAdapters,
@@ -77,6 +78,30 @@ const DEFAULT_ACTIVATION_TIMEOUT_MS = 5_000;
 const PANE_IDENTITY_CACHE_MS = 2_000;
 const MAX_PANE_IDENTITY_CACHE = 512;
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,1024}$/;
+
+function rexScheduledBlock(paneId: string): string | undefined {
+  const pane = parseRexPaneAddress(paneId);
+  return pane ? `${pane.instance}\0${pane.block}` : undefined;
+}
+
+function scheduledRexMoves(panes: ReadonlyMap<string, LivePane>, targets: readonly ScheduledTarget[]): Map<string, ScheduledTarget[]> {
+  const physicalPanes = new Map<string, LivePane | null>();
+  for (const pane of panes.values()) {
+    const block = rexScheduledBlock(pane.paneId);
+    if (block) physicalPanes.set(block, physicalPanes.has(block) ? null : pane);
+  }
+  const moves = new Map<string, ScheduledTarget[]>();
+  for (const target of targets) {
+    const block = rexScheduledBlock(target.paneId);
+    if (!block || panes.has(target.paneId)) continue;
+    const pane = physicalPanes.get(block);
+    if (!pane || pane.availability === 'unknown' || !pane.agentIds?.includes(target.agentId)) continue;
+    const candidates = moves.get(pane.paneId);
+    if (candidates) candidates.push(target);
+    else moves.set(pane.paneId, [target]);
+  }
+  return moves;
+}
 
 interface StoredBridgeCredential {
   version: 1;
@@ -706,6 +731,13 @@ export class AgentRuntime {
         if (descriptor?.session.sessionId !== target.sessionId || !descriptor.capabilities.sendable) {
           return { status: 'rejected', reason: 'target_changed' };
         }
+        if (rexScheduledBlock(target.paneId)) {
+          const current = (await this.#panes.list()).find(value => value.paneId === target.paneId);
+          if (!current || current.sessionName !== target.tmuxSession || this.runs.resolve(lease.ref) !== lease
+            || lease.ref.sessionId !== target.sessionId || await this.#verifyTracked(tracked, current) !== 'valid') {
+            return { status: 'rejected', reason: 'target_changed' };
+          }
+        }
         return lifecycleWithin(this.conversation!.sendScheduled(lease, {
           clientRequestId: id, text, delivery: 'prompt',
         }, recurring), 20_000, 'Scheduled message delivery');
@@ -833,6 +865,10 @@ export class AgentRuntime {
     return [...this.#health.values()].map((entry) => structuredClone(entry));
   }
 
+  livePanes(): Promise<readonly LivePane[]> {
+    return this.#panes.list();
+  }
+
   activeRuns(): AgentRunRef[] {
     return [...this.#tracked.values()]
       .filter((tracked) => !tracked.lease.signal.aborted
@@ -870,14 +906,16 @@ export class AgentRuntime {
     const resolved = await Promise.all(panes.map(async (
       pane,
     ): Promise<[string, string | null] | null> => {
-      const hasExactOwner = activeAdapters.some((adapter) => adapter.process.commands.includes(pane.currentCommand));
+      if (pane.availability === 'unknown') return null;
+      const adapters = activeAdapters.filter(adapter => pane.agentIds?.includes(adapter.id) ?? true);
+      const hasExactOwner = adapters.some((adapter) => adapter.process.commands.includes(pane.currentCommand));
       const cacheKey = `${pane.paneId}\0${pane.tty ?? ''}\0${pane.currentCommand}`;
       if (!hasExactOwner) {
         const cached = this.#paneIdentityCache.get(cacheKey);
         if (cached && cached.expiresAt > Date.now()) return [pane.paneId, cached.value];
       }
       const context = this.#processContext(pane);
-      const identity = await resolveAgentIdentity(pane, activeAdapters, context, {
+      const identity = await resolveAgentIdentity(pane, adapters, context, {
         verifyTimeoutMs: this.#verifyTimeoutMs,
       });
       const cache = (value: string | null): [string, string | null] => {
@@ -1026,6 +1064,22 @@ export class AgentRuntime {
     return { agentId: ref.agentId, sessionId: lease.ref.sessionId, paneId: ref.paneId, tmuxSession: pane.sessionName };
   }
 
+  async #rebindMovedSchedules(lease: AgentRunLease, candidates: readonly ScheduledTarget[]): Promise<void> {
+    const ref = lease.ref;
+    const block = rexScheduledBlock(ref.paneId);
+    if (!block || !ref.sessionId || !this.scheduledMessages) return;
+    const targets = candidates.filter(target => target.agentId === ref.agentId && target.sessionId === ref.sessionId);
+    if (!targets.length) return;
+    const matching = (await this.#panes.list()).filter(pane => rexScheduledBlock(pane.paneId) === block);
+    const pane = matching[0];
+    const tracked = this.#tracked.get(ref.runId);
+    if (matching.length !== 1 || !pane || pane.paneId !== ref.paneId || !pane.agentIds?.includes(ref.agentId)
+      || !tracked || await this.#verifyTracked(tracked, pane) !== 'valid'
+      || this.runs.resolve(ref) !== lease || lease.ref.sessionId !== ref.sessionId) return;
+    const destination = { agentId: ref.agentId, sessionId: ref.sessionId, paneId: ref.paneId, tmuxSession: pane.sessionName };
+    for (const target of targets) this.scheduledMessages.rebindTarget(target, destination);
+  }
+
   // Runtime owns discovery, reconciliation and Queue activity even with no browser subscriptions.
   #scheduleMessagesPoll(): void {
     if (this.#closed || !this.scheduledMessages) return;
@@ -1033,21 +1087,36 @@ export class AgentRuntime {
       try {
         const panes = await this.#panes.list();
         await this.#waitForReconcile(panes);
-        const targets = this.scheduledMessages!.activeTargets();
+        const scheduled = this.scheduledMessages!;
+        const targets = scheduled.activeTargets();
+        const panesById = new Map(panes.map(pane => [pane.paneId, pane]));
+        const moves = scheduledRexMoves(panesById, scheduled.targets());
         const pending = this.conversation?.pendingScheduledSessions() ?? [];
-        await Promise.allSettled(this.activeRuns().filter((ref) => targets.some((target) => target.agentId === ref.agentId && target.paneId === ref.paneId)
-          || pending.some((target) => target.agentId === ref.agentId && target.sessionId === ref.sessionId)).map(async (ref) => {
+        await Promise.allSettled(this.activeRuns().map(async (ref) => {
+          const candidates = moves.get(ref.paneId)?.filter(target => target.agentId === ref.agentId) ?? [];
+          const needsQueuePoll = targets.some(target => target.agentId === ref.agentId && target.paneId === ref.paneId)
+            || pending.some(target => target.agentId === ref.agentId && target.sessionId === ref.sessionId);
+          if (!needsQueuePoll && !candidates.length) return;
           const lease = this.runs.resolve(ref);
           if (!lease || !this.conversation) return;
           const descriptor = await lifecycleWithin(this.conversation.discover(lease.ref), 8_000, 'Conversation discovery');
           if (!descriptor) return;
           if (!lease.ref.sessionId) await this.#controllers.get(ref.agentId)?.associateSession(lease, descriptor.session.sessionId);
           if (lease.ref.sessionId === descriptor.session.sessionId) {
-            await lifecycleWithin(this.conversation.readPage(lease.ref, { limit: 20 }), 8_000, 'Conversation reconciliation');
-            await lifecycleWithin(this.conversation.queueSnapshot(lease), 8_000, 'Conversation queue activity');
+            if (candidates.length) await this.#rebindMovedSchedules(lease, candidates);
+            if (needsQueuePoll) {
+              await lifecycleWithin(this.conversation.readPage(lease.ref, { limit: 20 }), 8_000, 'Conversation reconciliation');
+              await lifecycleWithin(this.conversation.queueSnapshot(lease), 8_000, 'Conversation queue activity');
+            }
           }
         }));
-        await this.scheduledMessages!.tick();
+        // A missing Rex address may be a move awaiting the original root or a temporary outage.
+        // Wait to claim the occurrence until its location is verified; never deliver via the old address.
+        await scheduled.tick(target => {
+          if (!rexScheduledBlock(target.paneId)) return true;
+          const pane = panesById.get(target.paneId);
+          return !!pane && pane.availability !== 'unknown';
+        });
         await this.conversationMaintenance?.();
       } catch (error) { this.#logger.warn('Scheduled message reconciliation unavailable', { error: error instanceof Error ? error.message : String(error) }); }
     })();
@@ -1354,7 +1423,7 @@ export class AgentRuntime {
     let panes: readonly LivePane[];
     try { panes = await this.#panes.list(); } catch { return false; }
     const pane = panes.find((value) => value.paneId === candidate.paneId);
-    if (!pane) return false;
+    if (!pane || pane.availability === 'unknown' || pane.agentIds?.includes(adapter.id) === false) return false;
     if (await this.#anchorStillOwnsPane(candidate, pane)) return true;
     return (await this.#verifyAgainst(adapter, candidate, pane)) === 'valid';
   }
@@ -1390,6 +1459,8 @@ export class AgentRuntime {
     tracked: TrackedRun,
     pane: LivePane,
   ): Promise<'valid' | 'invalid' | 'unknown'> {
+    if (pane.availability === 'unknown') return 'unknown';
+    if (pane.agentIds?.includes(tracked.adapter.id) === false) return 'invalid';
     const anchor = tracked.candidate.process;
     const inspectProcess = this.#process.inspectProcess;
     if (inspectProcess) {
@@ -1400,7 +1471,9 @@ export class AgentRuntime {
         // scan the pane's foreground group, find the TOOL the Agent is running rather than the Agent, and
         // revoke a run that is plainly still there.
         if (alive !== null && (anchor.startedAt === undefined || alive.startedAt === anchor.startedAt)) {
-          return 'valid';
+          if (pane.sessionId === undefined) return 'valid';
+          const tty = alive.tty ?? anchor.tty;
+          if (anchor.startedAt !== undefined && tty && tty === pane.tty) return 'valid';
         }
       } catch { /* fall through to the full verification */ }
     }
@@ -1415,7 +1488,8 @@ export class AgentRuntime {
     const context = this.#processContext(pane);
     try {
       return await lifecycleWithin((async (): Promise<'valid' | 'invalid' | 'unknown'> => {
-        const identity = await resolveAgentIdentity(pane, this.adapters, context, {
+        const adapters = this.adapters.filter(candidate => pane.agentIds?.includes(candidate.id) ?? true);
+        const identity = await resolveAgentIdentity(pane, adapters, context, {
           verifyTimeoutMs: this.#verifyTimeoutMs,
         });
         if (identity.kind === 'unknown') return 'unknown';
@@ -1440,7 +1514,14 @@ export class AgentRuntime {
         // Queued subscription/command snapshots may be old. Re-read only when deletion is possible,
         // and do not include newly scheduled panes that appeared while this read was in flight.
         const fresh = await this.#panes.list();
-        this.scheduledMessages?.reconcilePanes(new Set(fresh.map((pane) => pane.paneId)), scheduledPaneIds);
+        const present = new Set(fresh.map((pane) => pane.paneId));
+        const verifyMissing = this.#panes.isPaneMissing?.bind(this.#panes);
+        if (verifyMissing) {
+          await Promise.all([...scheduledPaneIds].filter(paneId => !present.has(paneId)).map(async paneId => {
+            if (!await verifyMissing(paneId)) present.add(paneId);
+          }));
+        }
+        this.scheduledMessages?.reconcilePanes(present, scheduledPaneIds);
       } catch (error) {
         this.#logger.warn('Scheduled pane cleanup unavailable', {
           error: error instanceof Error ? error.message : String(error),
@@ -1460,9 +1541,10 @@ export class AgentRuntime {
       !this.#lifecycles.get(adapter.id)?.abort.signal.aborted
     ));
     for (const pane of panes.values()) {
-      if (this.#closed || this.runs.currentForPane(pane.paneId)) continue;
+      if (this.#closed || pane.availability === 'unknown' || this.runs.currentForPane(pane.paneId)) continue;
       const context = this.#processContext(pane);
-      const identity = await resolveAgentIdentity(pane, activeAdapters, context, {
+      const adapters = activeAdapters.filter(adapter => pane.agentIds?.includes(adapter.id) ?? true);
+      const identity = await resolveAgentIdentity(pane, adapters, context, {
         verifyTimeoutMs: this.#verifyTimeoutMs,
       });
       if (identity.kind !== 'matched' || identity.adapter.process.runtimeAttach !== true) continue;

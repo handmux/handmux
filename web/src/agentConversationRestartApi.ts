@@ -1,5 +1,6 @@
 import { requestJson } from './apiRequest.js';
 import type { AgentRunRef } from './agentCatalog.js';
+import { isRexTerminalPaneId } from '../../server/src/terminalBackendProtocol.js';
 
 export interface ConversationRestartReceipt {
   agentId: string;
@@ -24,7 +25,7 @@ export function parseConversationRestartReceipt(value: unknown): ConversationRes
   const receipt = record(value);
   const recovery = record(receipt?.recovery);
   if (!receipt || typeof receipt.agentId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(receipt.agentId)
-    || typeof receipt.paneId !== 'string' || !/^%\d+$/.test(receipt.paneId)
+    || typeof receipt.paneId !== 'string' || (!/^%\d+$/.test(receipt.paneId) && !isRexTerminalPaneId(receipt.paneId))
     || typeof receipt.operationId !== 'string' || !/^[0-9a-f]{64}$/.test(receipt.operationId)
     || !recovery || typeof recovery.kind !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(recovery.kind)
     || typeof recovery.sessionId !== 'string' || !recovery.sessionId

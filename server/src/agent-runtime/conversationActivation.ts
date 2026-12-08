@@ -1,4 +1,5 @@
 import type { AgentRunLease } from './run.js';
+import { isTerminalPaneId } from '../terminalBackends.js';
 
 export type ConversationActivationEffect = 'replace-process-preserve-session';
 
@@ -200,7 +201,7 @@ export class AgentConversationActivationService {
   }
 
   async recovery(paneId: string): Promise<ConversationActivationRecoveryReceipt | null> {
-    if (!/^%\d+$/.test(paneId)) {
+    if (!isTerminalPaneId(paneId)) {
       throw new ConversationActivationError('Invalid Conversation activation pane', 'contract_violation');
     }
     for (const controller of this.#controllers.values()) {
@@ -227,7 +228,7 @@ export class AgentConversationActivationService {
     paneId: string,
     operationId: string,
   ): Promise<{ recovery?: ConversationActivationRecovery } | undefined> {
-    if (!/^%\d+$/.test(paneId) || !/^[0-9a-f]{64}$/.test(operationId)) {
+    if (!isTerminalPaneId(paneId) || !/^[0-9a-f]{64}$/.test(operationId)) {
       throw new ConversationActivationError('Invalid Conversation recovery request', 'contract_violation');
     }
     const controller = [...this.#controllers.values()].find((candidate) => candidate.recover);

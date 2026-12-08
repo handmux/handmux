@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fsyncDirectorySync, PrivateStateStore } from '../privateStateStore.js';
 import { isSessionUuid } from './scanUtils.js';
+import { validCodexReceiptPane, type CodexReceiptPane } from './codexTerminalLifecycle.js';
 
 export type CodexActivationPhase = 'prepared' | 'interrupted' | 'resuming';
 const CODEX_AGENT_ID = 'codex' as const;
@@ -9,12 +10,7 @@ const CODEX_AGENT_ID = 'codex' as const;
 export interface CodexActivationReceipt {
   operationId: string;
   agentId: typeof CODEX_AGENT_ID;
-  pane: {
-    paneId: string;
-    sessionName: string;
-    windowId: string;
-    tmuxEpoch: string;
-  };
+  pane: CodexReceiptPane;
   process: {
     pid: number;
     startedAt: number;
@@ -51,8 +47,6 @@ interface PersistedReceipts {
 
 const MAX_RECEIPTS = 128;
 const OPERATION_ID_RE = /^[0-9a-f]{64}$/;
-const PANE_ID_RE = /^%\d+$/;
-const WINDOW_ID_RE = /^@\d+$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -64,10 +58,7 @@ function validReceipt(value: unknown): value is CodexActivationReceipt {
   const process = value.process;
   return typeof value.operationId === 'string' && OPERATION_ID_RE.test(value.operationId)
     && value.agentId === CODEX_AGENT_ID
-    && typeof pane.paneId === 'string' && PANE_ID_RE.test(pane.paneId)
-    && typeof pane.sessionName === 'string' && pane.sessionName.length > 0 && pane.sessionName.length <= 1_024
-    && typeof pane.windowId === 'string' && WINDOW_ID_RE.test(pane.windowId)
-    && typeof pane.tmuxEpoch === 'string' && pane.tmuxEpoch.length > 0 && pane.tmuxEpoch.length <= 1_024
+    && validCodexReceiptPane(pane)
     && typeof process.pid === 'number' && Number.isSafeInteger(process.pid) && process.pid > 0
     && typeof process.startedAt === 'number' && Number.isSafeInteger(process.startedAt) && process.startedAt > 0
     && typeof process.tty === 'string' && process.tty.length > 0 && process.tty.length <= 1_024
@@ -283,6 +274,18 @@ export class CodexActivationReceiptStore {
     this.#flush(next);
     this.#state = next;
     return structuredClone(updated);
+  }
+
+  clearPrepared(id: string): boolean {
+    this.#assertAvailable();
+    const receipts = this.#state.receipts.filter((receipt) => !(
+      receipt.operationId === id && receipt.phase === 'prepared'
+    ));
+    if (receipts.length === this.#state.receipts.length) return false;
+    const next = { ...this.#state, receipts };
+    this.#flush(next);
+    this.#state = next;
+    return true;
   }
 
   clearManaged(

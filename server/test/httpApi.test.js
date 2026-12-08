@@ -863,6 +863,32 @@ describe('claude events + push bound', () => {
     expect(res.body).toEqual({ '%1': { session: 'proj', kind: 'idle' } });
   });
 
+  it('scopes Rex inbox by stable binding alongside a same-named tmux session', async () => {
+    const session = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const window = '975efde3-0fa4-45df-bea1-364dc6d4b0e0';
+    const block = '86db1c30-93fe-4b31-8fdd-4c562ffd2212';
+    const binding = `rex:session:${session}`;
+    const windowId = `rex:w:instance:${session}:${window}`;
+    const paneId = `rex:p:instance:${session}:${window}:${block}`;
+    const rex = { paneId, sessionName: binding, sessionLabel: 'work', windowId, windowName: 'Rex shell', currentCommand: 'codex' };
+    const tmux = { paneId: '%8', sessionName: 'work', windowId: '@8', windowName: 'tmux shell', currentCommand: 'codex' };
+    const runtime = {
+      livePanes: async () => [rex, tmux],
+      activeRuns: () => [
+        { agentId: 'codex', paneId, runId: 'rex-run' },
+        { agentId: 'codex', paneId: '%8', runId: 'tmux-run' },
+      ],
+      inbox: { read: () => ({ revision: 1, records: [], terminalNotifications: [] }) },
+    };
+    const app = appWithEvents({}, runtime);
+    const rexResponse = await auth(request(app).get('/api/states').query({ sessions: binding })).expect(200);
+    expect(rexResponse.body).toEqual({
+      [paneId]: { session: binding, sessionLabel: 'work', window: windowId, windowName: 'Rex shell', agent: 'codex', kind: null, msg: '' },
+    });
+    const tmuxResponse = await auth(request(app).get('/api/states').query({ sessions: 'work' })).expect(200);
+    expect(Object.keys(tmuxResponse.body)).toEqual(['%8']);
+  });
+
   it('GET /panes uses Runtime identity instead of the legacy Claude event resolver', async () => {
     const identifyPanes = vi.fn(async () => ({ '%1': 'pi' }));
     const legacyIdentify = vi.fn(async () => ({ '%1': 'claude' }));

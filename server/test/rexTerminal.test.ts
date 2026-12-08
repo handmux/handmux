@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
-import { once } from 'node:events';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -12,6 +12,9 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { createApiRouter } from '../src/httpApi.js';
 import { defaultDocs } from '../src/docs.js';
 import { createTerminalBackends } from '../src/terminalBackends.js';
+import * as backendsModule from '../src/terminalBackends.js';
+import * as backendProtocol from '../src/terminalBackendProtocol.js';
+import { createRexTerminal } from '../src/rexTerminal.js';
 import { resolveRexSocket } from '../src/terminalBackendConfig.js';
 import { createTerminalStream } from '../src/terminalStream.js';
 import { DeviceAuthService, sessionCookieName } from '../src/deviceAuth/service.js';
@@ -69,6 +72,36 @@ const seed = Buffer.concat([
   Buffer.from('GHOSTSNP\x01\x00'), chunk(1, Buffer.alloc(80, 0xa5)), chunk(6), Buffer.from('\x1b_RexSize\x1b\\'),
 ]);
 const increment = Buffer.from([0, 255, 0x1b, 0x59]);
+const childPid = 710001;
+const foregroundPid = 710002;
+const callerPid = 710003;
+const shellPid = 710004;
+const processFixture = () => ({
+  child: { pid: childPid, user_id: process.getuid!(), path: '/bin/zsh', name: 'zsh' },
+  foreground: { pid: foregroundPid, user_id: process.getuid!(), path: '/opt/bin/codex', name: 'codex' },
+  last_exit: null,
+});
+const localProcessFixture = (tty = 'ttys077', tmuxTty = '', parent = childPid, login = false) => async (command: string, args: string[]) => {
+  const uid = process.getuid!();
+  if (command === 'tmux') return tmuxTty
+    ? (args.includes('-S') ? `%1\t/dev/${tmuxTty}\n` : `/tmp/tmux-fixture\t%1\t/dev/${tmuxTty}\n`) : '';
+  if (command === 'lsof') {
+    if (login && args[2] === String(childPid)) return '';
+    return `n${[String(childPid), String(shellPid)].includes(args[2]!) ? '/bin/zsh' : '/opt/bin/codex'}\n`;
+  }
+  if (args.includes('lstart=')) return 'Wed Dec  9 04:00:00 2026\n';
+  if (args.includes('comm=')) return login ? '/usr/bin/login\n' : '';
+  const caller = `${uid} ${callerPid} ${foregroundPid} S+ 00:01 ${tty} /usr/local/bin/node handmux`;
+  const shell = `${uid} ${shellPid} ${childPid} Ss 00:04 ttys077 /bin/zsh`;
+  const child = `${login ? 0 : uid} ${childPid} 1 Ss 00:05 ttys077 ${login ? '/usr/bin/login' : '/bin/zsh'}`;
+  const foreground = `${uid} ${foregroundPid} ${parent} S+ 00:03 ttys077 /opt/bin/codex`;
+  const records = [child, shell, foreground, caller];
+  if (args[0] === '-p' && args[1]?.includes(',')) return '';
+  if (args[0] === '-p' && args.includes('tty=')) return records.find(row => args[1] === row.split(' ')[1])?.split(' ')[5] ?? '';
+  if (args[0] === '-p') return records.filter(row => args[1]?.split(',').includes(row.split(' ')[1]!)).join('\n');
+  if (args[0] === '-t') return records.filter(row => args[1]?.split(',').includes(row.split(' ')[5]!)).join('\n');
+  return '';
+};
 
 function app(socket?: Parameters<typeof createTerminalBackends>[1], inspect?: RequestHandler, resolveCwd = defaultDocs.resolveCwd) {
   const api = express();
@@ -86,7 +119,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
-  empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false,
+  empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false, terminalProcess,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
@@ -96,6 +129,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   resolveCwd?: typeof defaultDocs.resolveCwd; management?: boolean;
   renameGate?: Promise<void>; closeSiblingDuringDelete?: boolean;
   welcomeRevision?: number; stallRoster?: boolean; malformedRoster?: boolean;
+  terminalProcess?: () => unknown;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -132,6 +166,8 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   let epoch = instance;
   let activeBlock = block;
   let activeWindow = window;
+  let movedToOtherSession = false;
+  let rosterMalformed = malformedRoster;
   let revision = 0;
   let controlConnections = 0;
   const announceView = () => {
@@ -158,7 +194,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         case 'server.status': return reply({ instance_id: epoch, host_id: host });
         case 'session.list': {
           if (stallRoster) return;
-          if (malformedRoster) return reply({ sessions: 'broken' });
+          if (rosterMalformed) return reply({ sessions: 'broken' });
           const sessions = [
             ...(empty || sharedName === undefined ? [] : [{ session_id: session, label: sharedName }]),
             ...(createdName ? [{ session_id: createdSession, label: createdName }] : []),
@@ -188,13 +224,17 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
             socket.send(JSON.stringify({ type: 'response', id, error: { code: 'internal' } }));
             return;
           }
+          if (movedToOtherSession && !created) {
+            socket.send(JSON.stringify({ type: 'response', id, error: { code: 'session_not_found' } }));
+            return;
+          }
           attached = true;
           if (management) {
             const view = { session_id: targetSession, active_window_id: window, windows: managedWindows };
             return reply(method === 'session.view' ? view : { client_id: 'client:fixture', view });
           }
           const view = { session_id: targetSession, windows: [{ window_id: created ? createdWindow : activeWindow, label: 'shell', layers: [{ blocks: [
-            { block_id: created ? createdBlock : activeBlock, label: 'Rex shell', creator_name: 'com.superlogical.terminal', host_id: host },
+            { block_id: created && !movedToOtherSession ? createdBlock : activeBlock, label: 'Rex shell', creator_name: 'com.superlogical.terminal', host_id: host },
           ] }] }] };
           if (method === 'session.view' && beforeView) {
             void beforeView().then(() => { if (socket.readyState === WebSocket.OPEN) reply(view); });
@@ -240,7 +280,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           expect(attached).toBe(true);
           void (modes?.() ?? Promise.resolve()).then(() => reply({ screen: 'alternate', modes: [{ name: 'cursor_visible', number: 25, set: false }, { name: 'bracketed_paste', number: 2004, set: true }, { name: 'mouse', number: mouseMode, set: true }, { name: 'sgr_mouse', number: 1006, set: sgrMouse }] }));
           return;
-        case 'com.superlogical.terminal.process': return reply({ foreground: { cwd: '/rex/fixture' } });
+        case 'com.superlogical.terminal.process': return reply(terminalProcess?.() ?? { foreground: { cwd: '/rex/fixture' } });
         case 'com.superlogical.terminal.format':
           expect(attached).toBe(true);
           expect(payload.block_id).toBe(block);
@@ -272,7 +312,9 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   return {
     api: app(path, inspect, resolveCwd), path, nativeData, operations, setWindows: (windows: ReturnType<typeof mixedWindows>) => { managedWindows = windows; }, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView,
     movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
+    movePaneToOtherSession: () => { movedToOtherSession = true; sharedName = undefined; createdName = 'moved'; },
     replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
+    breakRoster: () => { rosterMalformed = true; },
     restart: () => { epoch = 'different-server-instance'; },
   };
 }
@@ -313,10 +355,222 @@ async function discover(api: ReturnType<typeof app>) {
   expect(windows[0]).toMatchObject({ name: 'shell', panes: 1 });
   const { body: panes } = await api.get('/api/panes').query({ window: windows[0].id }).set(auth).expect(200);
   expect(panes).toHaveLength(1);
+  expect(panes[0]).not.toHaveProperty('agent');
   return { rex, pane: panes[0].id };
 }
 
 describe('shared terminal routes', () => {
+  it.skipIf(process.platform !== 'darwin')('verifies the macOS Rex login child and its same-account background shell', async () => {
+    const { verifyRexAgentPane } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex({ terminalProcess: () => ({ ...processFixture(),
+      child: { pid: childPid, user_id: 0, name: 'login', path: '/usr/bin/login' },
+    }) });
+    const id = backendsModule.rexPaneId({ instance, session, window, block });
+    const evidence = await verifyRexAgentPane(fixture.path, id, undefined, localProcessFixture('ttys077', '', shellPid, true));
+    expect(evidence?.child).toMatchObject({ pid: childPid, tty: '/dev/ttys077', executable: '/usr/bin/login' });
+    await expect(evidence?.inspectProcess(shellPid)).resolves.toMatchObject({ pid: shellPid, ppid: childPid, executable: '/bin/zsh' });
+    await expect(evidence?.inspectProcess(childPid)).resolves.toBeNull();
+  });
+  it('accepts locally verified Rex panes alongside same-label tmux, preserving only trusted identities on disconnect', async () => {
+    const { createRexAgentPaneSource, verifyRexAgentPane } = await import('../src/agent-runtime/rexPaneSource.js');
+    let processState: unknown = processFixture();
+    const fixture = await startRex({ management: true, terminalProcess: () => processState });
+    const legacy = { paneId: '%1', sessionName: 'shared', currentCommand: 'codex', windowId: '@1', windowName: 'Tmux' };
+    let socket: string | undefined = fixture.path;
+    const source = createRexAgentPaneSource({ tmux: { list: async () => [legacy], subscribe: () => () => {} },
+      socket: () => socket, run: localProcessFixture(), agentIds: ['codex'] });
+    const target = { instance, session, window, block };
+    const id = backendsModule.rexPaneId(target);
+    const panes = await source.list();
+    expect(panes).toEqual([legacy, expect.objectContaining({ paneId: id, sessionName: binding,
+      sessionLabel: 'shared', currentCommand: 'codex', tty: '/dev/ttys077', foregroundPid, agentIds: ['codex'] })]);
+    socket = undefined;
+    await expect(source.list()).resolves.toEqual([legacy, { ...panes[1], availability: 'unknown' }]);
+    socket = fixture.path;
+    processState = { ...processFixture(), foreground: null };
+    await expect(verifyRexAgentPane(socket, id, undefined, localProcessFixture())).resolves.toBeNull();
+    await expect(source.list()).resolves.toEqual([legacy, { ...panes[1], availability: 'unknown' }]);
+    processState = processFixture();
+    await expect(verifyRexAgentPane(socket, id, undefined, localProcessFixture('ttys077', '', 1))).resolves.toBeNull();
+    fixture.restart();
+    const nextId = backendsModule.rexPaneId({ ...target, instance: 'different-server-instance' });
+    await expect(source.list()).resolves.toEqual([legacy, expect.objectContaining({ paneId: nextId, foregroundPid })]);
+  });
+
+  it('does not report authoritative pane deletion during a source outage', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex();
+    let socket: string | undefined = fixture.path;
+    const source = createRexAgentPaneSource({ socket: () => socket,
+      tmux: { list: async () => { throw new Error('tmux unavailable'); }, subscribe: () => () => {} } });
+    const pane = backendsModule.rexPaneId({ instance, session, window, block });
+    await expect(source.list()).rejects.toThrow('tmux unavailable');
+    await expect(source.isPaneMissing?.(pane)).resolves.toBe(false);
+    socket = undefined;
+    await expect(source.isPaneMissing?.(pane)).resolves.toBe(false);
+    socket = fixture.path;
+    fixture.movePane();
+    fixture.breakRoster();
+    await expect(source.isPaneMissing?.(pane)).resolves.toBe(false);
+  });
+
+  it('retains missing Rex scheduled pane addresses until the server instance changes', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex();
+    const source = createRexAgentPaneSource({ socket: () => fixture.path,
+      tmux: { list: async () => [], subscribe: () => () => {} } });
+    const pane = backendsModule.rexPaneId({ instance, session, window, block });
+    fixture.movePane();
+    await expect(source.isPaneMissing?.(pane)).resolves.toBe(false);
+    fixture.movePaneToOtherSession();
+    await expect(source.isPaneMissing?.(pane)).resolves.toBe(false);
+    fixture.replacePane();
+    await expect(source.isPaneMissing?.(pane)).resolves.toBe(false);
+    const replacement = backendsModule.rexPaneId({ instance, session: createdSession, window: createdWindow,
+      block: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba' });
+    await expect(source.isPaneMissing?.(replacement)).resolves.toBe(false);
+    fixture.restart();
+    await expect(source.isPaneMissing?.(replacement)).resolves.toBe(true);
+  });
+
+  it('binds a CLI launch to a Rex pane only on its verified local TTY and leaves a nested tmux alone', async () => {
+    const { resolveRexLaunchPane, resolveTmuxLaunchPane } = await import('../src/agent-runtime/rexPaneSource.js');
+    const runtimeDirectory = mkdtempSync('/tmp/hm-rex-launch-');
+    cleanups.push(async () => rmSync(runtimeDirectory, { recursive: true, force: true }));
+    const fixture = await startRex({ runtimeDirectory, terminalProcess: processFixture });
+    const env = { REX_RUNTIME_DIR: runtimeDirectory, REX_BLOCK: block, TMUX_PANE: '%1', TMUX: '/tmp/tmux-fixture,123,0' };
+    const context = { env, home: runtimeDirectory, pid: callerPid };
+    expect(await resolveRexLaunchPane(context, localProcessFixture('ttys077', 'ttys085'))).toEqual(
+      backendsModule.rexPaneId({ instance, session, window, block }),
+    );
+    expect(await resolveRexLaunchPane(context, localProcessFixture('ttys085'))).toBeNull();
+    const connections = fixture.controlConnections();
+    const nested = localProcessFixture('ttys085', 'ttys085');
+    expect(await resolveRexLaunchPane(context, nested)).toBeNull();
+    expect(await resolveTmuxLaunchPane(context, nested)).toEqual('%1');
+    expect(fixture.controlConnections()).toBe(connections);
+    const configDir = join(runtimeDirectory, '.handmux');
+    mkdirSync(configDir, { mode: 0o700 });
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({ terminalBackends: { tmux: true, rex: false } }), { mode: 0o600 });
+    expect(await resolveRexLaunchPane(context, localProcessFixture())).toBeNull();
+    expect(fixture.controlConnections()).toBe(connections);
+  });
+
+  it('does not bind a nested tmux pane from another server with the same pane ID', async () => {
+    const { resolveTmuxLaunchPane } = await import('../src/agent-runtime/rexPaneSource.js');
+    const env = { REX_BLOCK: block, TMUX_PANE: '%1', TMUX: '/tmp/alternate-server,123,0' };
+    const localProcess = localProcessFixture('ttys085', 'ttys085');
+    await expect(resolveTmuxLaunchPane({ env, pid: callerPid }, localProcess)).resolves.toBeNull();
+  });
+
+  it('round-trips a complete Rex pane address and rejects invalid browser input', () => {
+    const target = { instance, session, window, block };
+    const id = backendsModule.rexPaneId(target);
+    expect(backendsModule.parseRexPaneAddress(id)).toEqual(target);
+    expect(backendProtocol.isRexTerminalPaneId(id)).toBe(true);
+    for (const invalid of [`${id}:extra`, id.replace(instance, 'bad@instance'), id.replace(block.slice(6), 'bad'), '%1']) {
+      expect(backendsModule.parseRexPaneAddress(invalid)).toBeNull();
+      expect(backendProtocol.isRexTerminalPaneId(invalid)).toBe(false);
+    }
+  });
+
+  it('gates Rex process queries on the exact local window and server instance', async () => {
+    const uid = process.getuid!();
+    const fixture = await startRex({ management: true, terminalProcess: () => ({
+      child: { pid: 171, user_id: uid, path: '/bin/zsh', name: 'zsh' },
+      foreground: { pid: 172, user_id: uid, path: '/opt/bin/codex', name: 'codex' }, last_exit: null,
+    }) });
+    const terminal = createRexTerminal(fixture.path);
+    const target = { instance, session, window, block };
+    await expect(terminal.process(target)).resolves.toEqual({
+      child: { pid: 171, uid, executable: '/bin/zsh' }, foreground: { pid: 172, uid, executable: '/opt/bin/codex' },
+    });
+    await expect(terminal.process({ ...target, window: filesWindow })).rejects.toMatchObject({ code: 'REX_PANE_MISSING' });
+    await expect(terminal.process({ ...target, block: remoteBlock })).rejects.toMatchObject({ code: 'REX_PANE_MISSING' });
+    fixture.restart();
+    await expect(terminal.process(target)).rejects.toMatchObject({ code: 'REX_RESTARTED' });
+  });
+
+  it('runs Agent process proof inside the shared ordinary-input lock and honors cancellation', async () => {
+    let releaseWrite!: () => void;
+    const fixture = await startRex({ writeGate: new Promise<void>(resolve => { releaseWrite = resolve; }) });
+    const backends = createTerminalBackends(tmux, fixture.path);
+    const { pane } = await discover(fixture.api);
+    const firstWrite = fixture.api.post('/api/keys').set(auth).send({ pane, keys: ['Enter'] }).then(response => response);
+    try {
+      await vi.waitFor(() => expect(fixture.writes).toHaveLength(1));
+      const controller = new AbortController();
+      const verify = vi.fn(async () => {});
+      const secondWrite = backends.rexAgentWrite(pane, { keys: ['C-c'] }, controller.signal, () => {}, verify);
+      const rejected = expect(secondWrite).rejects.toThrow('canceled');
+      controller.abort(new Error('canceled'));
+      releaseWrite();
+      await rejected;
+      expect(verify).not.toHaveBeenCalled();
+      expect(fixture.writes).toHaveLength(1);
+    } finally { releaseWrite(); await firstWrite; }
+  });
+
+  it('rejects a Rex Agent operation if the block moves during process verification', async () => {
+    const fixture = await startRex();
+    const backends = createTerminalBackends(tmux, fixture.path);
+    const { pane } = await discover(fixture.api);
+    const signal = new AbortController().signal;
+    const operation = vi.fn(() => 'stopped');
+    await expect(backends.rexAgentPaneEpoch(pane)).resolves.toBe(instance);
+    await expect(backends.rexAgentWithPane(pane, signal, async () => { fixture.movePane(); }, operation))
+      .rejects.toMatchObject({ code: 'REX_PANE_MISSING' });
+    expect(operation).not.toHaveBeenCalled();
+    await expect(backends.rexAgentPaneEpoch(pane)).resolves.toBeNull();
+  });
+
+  it('keeps a Rex Agent input sequence together and rechecks process evidence before every write', async () => {
+    const fixture = await startRex();
+    const backends = createTerminalBackends(tmux, fixture.path);
+    const pane = backendsModule.rexPaneId({ instance, session, window, block });
+    const signal = new AbortController().signal;
+    let continueSequence!: () => void;
+    const pause = new Promise<void>(resolve => { continueSequence = resolve; });
+    const verify = vi.fn(async () => {});
+    const sequence = backends.rexAgentInputSequence(pane, signal, () => {}, verify, async write => {
+      await write({ keys: ['C-u'] });
+      await pause;
+      await write({ text: '/clear', enter: false });
+      await write({ keys: ['Enter'] });
+    });
+    await vi.waitFor(() => expect(fixture.writes).toHaveLength(1));
+    const response = Object.assign(new EventEmitter(), { destroyed: false });
+    const ordinaryInput = backends.pane(pane)!.raw('78', response);
+    continueSequence();
+    await sequence;
+    await ordinaryInput;
+    expect(verify).toHaveBeenCalledTimes(3);
+    expect(fixture.writes.map(write => write.args.data)).toEqual(['\x15', '\x1b[200~/clear\x1b[201~', '\r', 'x']);
+
+    verify.mockResolvedValueOnce().mockRejectedValueOnce(new Error('Codex process changed'));
+    await expect(backends.rexAgentInputSequence(pane, signal, () => {}, verify, async write => {
+      await write({ keys: ['C-u'] });
+      await write({ keys: ['Enter'] });
+    })).rejects.toThrow('Codex process changed');
+    expect(fixture.writes.map(write => write.args.data).slice(4)).toEqual(['\x15']);
+  });
+
+  it('persists Rex write intent only after the final topology check', async () => {
+    const fixture = await startRex();
+    const backends = createTerminalBackends(tmux, fixture.path);
+    const pane = backendsModule.rexPaneId({ instance, session, window, block });
+    const signal = new AbortController().signal;
+    const beforeSend = vi.fn(() => { expect(fixture.writes).toHaveLength(0); });
+    await expect(backends.rexAgentWrite(pane, { keys: ['Enter'] }, signal, () => {}, async () => {}, beforeSend))
+      .resolves.toBe(true);
+    expect(beforeSend).toHaveBeenCalledOnce();
+    beforeSend.mockClear();
+    await expect(backends.rexAgentWrite(pane, { keys: ['Enter'] }, signal, () => {}, async () => {
+      fixture.movePane();
+    }, beforeSend)).rejects.toMatchObject({ code: 'REX_PANE_MISSING' });
+    expect(beforeSend).not.toHaveBeenCalled();
+  });
+
   it('advertises enabled Rex with no sessions and creates an interactive shell through the existing route', async () => {
     const resolveCwd = vi.fn(async () => ({ real: '/canonical-project' }));
     const { api, creates, writes } = await startRex({ empty: true, resolveCwd });

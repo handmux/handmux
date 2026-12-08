@@ -153,6 +153,15 @@ describe('scanOrphans (injected run)', () => {
     expect(rows[0].startedAt).toBe(NOW - 7384 * 1000);
     expect(calls).toContainEqual(['tmux', ['list-panes', '-a', '-F', '#{q:pane_tty}|#{q:pane_pid}']]);
   });
+
+  it('excludes a running Agent in a freshly identified local terminal', async () => {
+    const run = async (cmd) => cmd === 'ps' ? PS : cmd === 'tmux' ? PANES : '';
+    const rows = await scanOrphans({
+      run,
+      listManagedPanes: async () => [{ foregroundPid: 4717 }],
+    });
+    expect(rows).toEqual([]);
+  });
 });
 
 describe('etimeToMs', () => {

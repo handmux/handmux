@@ -5,6 +5,7 @@ import type { AgentRunRef } from './run.js';
 
 export interface LegacyPaneAgentState {
   session?: string;
+  sessionLabel?: string;
   window?: string;
   windowName?: string;
   kind: 'working' | 'permission' | 'done' | 'error' | null;
@@ -66,6 +67,7 @@ export function projectLegacyInboxStates({
     out[run.paneId] = {
       ...(pane === undefined ? {} : {
         session: pane.sessionName,
+        ...(pane.sessionLabel !== undefined ? { sessionLabel: pane.sessionLabel } : {}),
         window: pane.windowId,
         windowName: pane.windowName,
       }),

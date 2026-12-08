@@ -9,6 +9,7 @@ export interface AgentConversationActivityReader {
   read(run: AgentRunLease): Promise<{
     activity: ConversationActivity;
     activeTurn?: { state: 'active'; nativeTurnId: string } | { state: 'none' } | { state: 'unknown' };
+    providerGeneration?: string;
     completionToken?: string;
   }>;
 }
@@ -50,12 +51,15 @@ export class RuntimeConversationActivitySource implements ConversationActivitySo
     const reader = this.#readers.get(run.ref.agentId);
     let activity: ConversationActivity = 'unknown';
     let activeTurn: ConversationActivitySnapshot['activeTurn'] = { state: 'unknown' };
+    let providerGeneration: string | undefined;
     let completionToken: string | undefined;
     try {
       const raw = await reader?.read(run);
       if (raw && validActivity(raw.activity)) {
         activity = raw.activity;
         activeTurn = normalizeActiveTurn(raw.activeTurn);
+        if (typeof raw.providerGeneration === 'string' && raw.providerGeneration
+          && raw.providerGeneration.length <= 1024) providerGeneration = raw.providerGeneration;
         if (typeof raw.completionToken === 'string' && raw.completionToken
           && raw.completionToken.length <= 1024) completionToken = raw.completionToken;
       }
@@ -73,10 +77,11 @@ export class RuntimeConversationActivitySource implements ConversationActivitySo
       ? `${previous.activity}\0${previous.activeTurn.state}\0${previous.activeTurn.state === 'active'
         ? previous.activeTurn.nativeTurnId : ''}\0${previous.completionToken ?? ''}` : '';
     const revision = previous?.epoch === epoch
-      ? previous.revision + (semantic === previousSemantic ? 0 : 1)
+      ? previous.revision + (semantic === previousSemantic && providerGeneration === previous.providerGeneration ? 0 : 1)
       : 1;
     const snapshot: ConversationActivitySnapshot = {
       activity, activeTurn, revision, epoch,
+      ...(providerGeneration === undefined ? {} : { providerGeneration }),
       ...(completionToken === undefined ? {} : { completionToken }),
     };
     this.#snapshots.set(owner, snapshot);

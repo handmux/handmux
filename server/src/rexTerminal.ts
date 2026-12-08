@@ -132,6 +132,7 @@ async function withControl<T>(
 export interface RexSessionTarget { instance: string; session: string }
 export interface RexWindowTarget extends RexSessionTarget { window: string }
 export interface RexPaneTarget extends RexWindowTarget { block: string }
+export interface RexProcessEntry { pid: number; uid: number; executable?: string }
 export type RexInput = { text: string; enter: boolean } | { keys: string[] } | { raw: string }
   | { click: TerminalPoint } | { wheel: { direction: 'up' | 'down'; count: number; point?: TerminalPoint } };
 
@@ -217,7 +218,7 @@ function findPane(window: RexWindows[number], id: string) {
 }
 
 function terminalCall(call: Call, { session, block }: RexPaneTarget): Call {
-  return (method, args = {}) => call(`${TERMINAL}.${method}`, { session_id: session, block_id: block, args });
+  return (method, args = {}, beforeSend) => call(`${TERMINAL}.${method}`, { session_id: session, block_id: block, args }, beforeSend);
 }
 
 async function terminalCwd(terminal: Call): Promise<string> {
@@ -227,6 +228,16 @@ async function terminalCwd(terminal: Call): Promise<string> {
     throw new RexTerminalError(404, 'REX_CWD_UNAVAILABLE', 'Rex terminal working directory is unavailable');
   }
   return cwd;
+}
+
+function readProcessEntry(value: unknown): RexProcessEntry | null {
+  const entry = rexRecord(value);
+  if (!entry || typeof entry.pid !== 'number' || !Number.isSafeInteger(entry.pid) || entry.pid < 1
+    || typeof entry.user_id !== 'number' || !Number.isSafeInteger(entry.user_id) || entry.user_id < 0) return null;
+  return {
+    pid: entry.pid, uid: entry.user_id,
+    ...(typeof entry.path === 'string' && isAbsolute(entry.path) ? { executable: entry.path } : {}),
+  };
 }
 
 const shellLayout = (cwd: string) => ({ block: { flavor: `${TERMINAL}.shell`, options: { cwd } } });
@@ -525,10 +536,10 @@ export function createRexTerminal(socket: string) {
       attempt.settled();
       return { instance, session, window, block };
     }, lifetime),
-    windows: (target: RexSessionTarget) => withControl(socket, async (call) => {
+    windows: (target: RexSessionTarget, lifetime?: RexRequestLifetime) => withControl(socket, async (call) => {
       const { host } = await readInstance(call, target.instance);
       return { windows: await readWindows(call, target.session, host) };
-    }),
+    }, lifetime),
     history: (target: RexPaneTarget, depth: number) => withControl(socket, async (call) => {
       const { terminal } = await openPane(call, target);
       const { width, height } = readSize(await terminal('size'));
@@ -539,7 +550,17 @@ export function createRexTerminal(socket: string) {
       const { terminal } = await openPane(call, target);
       return terminalCwd(terminal);
     }),
-    input: (target: RexPaneTarget, input: RexInput, lifetime: RexRequestLifetime) => withControl(socket, async (call) => {
+    verifyPane: (target: RexPaneTarget, lifetime?: RexRequestLifetime) => withControl(socket, async (call) => {
+      await openPane(call, target);
+    }, lifetime, DISCOVERY_TIMEOUT_MS),
+    process: (target: RexPaneTarget, lifetime?: RexRequestLifetime) => withControl(socket, async (call) => {
+      const { terminal, verifyWindow } = await openPane(call, target);
+      const process = await terminal('process');
+      await verifyWindow(true);
+      return { child: readProcessEntry(process.child), foreground: readProcessEntry(process.foreground) };
+    }, lifetime, DISCOVERY_TIMEOUT_MS),
+    input: (target: RexPaneTarget, input: RexInput, lifetime: RexRequestLifetime,
+      verifyProcess?: () => Promise<void>, beforeSend?: () => void) => withControl(socket, async (call) => {
       const { terminal, verifyWindow } = await openPane(call, target);
       const mode = 'raw' in input ? null : await terminal('modes');
       let data: string;
@@ -562,9 +583,10 @@ export function createRexTerminal(socket: string) {
         data = input.text && mode && modeSet(mode, 2004) ? `\x1b[200~${input.text}\x1b[201~` : input.text;
         if (input.enter) data += '\r';
       }
-      // Resize/mode reads can take time. Recheck the addressed window immediately before writing.
+      await verifyProcess?.();
+      // Resize/mode and process reads can take time. Recheck the addressed window immediately before writing.
       await verifyWindow(true);
-      const result = await terminal('write', { data });
+      const result = await terminal('write', { data }, beforeSend);
       if (result.bytes_written !== Buffer.byteLength(data)) throw invalidResponse();
       return true;
     }, lifetime),

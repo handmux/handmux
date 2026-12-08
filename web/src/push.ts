@@ -1,4 +1,3 @@
-import { isRexSessionBinding } from './terminalSessions.js';
 // Client side of Web Push (minimal slice): request permission, subscribe through the service
 // worker, hand the subscription to the server. The actual notification delivery is server →
 // FCM/APNs → SW (see public/sw.js); this module only manages the subscription lifecycle.
@@ -244,7 +243,7 @@ export async function enableNotifications() {
     boundSessions: string[];
     boundProjects: string[];
     pushKey?: string;
-  } = { subscription: sub, boundSessions: getBoundSessions().filter(name => !isRexSessionBinding(name)), boundProjects: getBoundProjects() };
+  } = { subscription: sub, boundSessions: getBoundSessions(), boundProjects: getBoundProjects() };
   const previousPushKey = storedPushKey();
   if (previousPushKey) subscribeBody.pushKey = previousPushKey;
   const r = await fetchWithTimeout(
@@ -312,7 +311,7 @@ export async function reportBound() {
     await fetchWithTimeout('/api/push/bound', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ endpoint: sub.endpoint, boundSessions: getBoundSessions().filter(name => !isRexSessionBinding(name)), boundProjects: getBoundProjects() }),
+      body: JSON.stringify({ endpoint: sub.endpoint, boundSessions: getBoundSessions(), boundProjects: getBoundProjects() }),
     }, 'push.reportTimeout');
   } catch { /* best effort */ }
 }

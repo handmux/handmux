@@ -10,6 +10,7 @@ export interface CodexTerminalControlCommands {
 }
 
 type Wait = (ms: number) => Promise<unknown>;
+type InputSequence = (send: (commands: CodexTerminalControlCommands) => Promise<void>) => Promise<void>;
 
 const INPUT_SETTLE_MS = 100;
 const CLEAR_SWITCH_ATTEMPTS = 60;
@@ -19,17 +20,21 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 // native action keeps terminal and Conversation on one session; a direct thread/start would split them.
 export async function clearCodexConversationThroughTui(
   codexApp: CodexTerminalControlApp,
-  commands: CodexTerminalControlCommands,
+  input: CodexTerminalControlCommands | InputSequence,
   pane: string,
   previousThreadId: string,
   wait: Wait = pause,
 ): Promise<{ threadId: string }> {
-  await commands.exitCopyModeIfActive(pane);
-  await commands.sendKey(pane, 'C-u');
-  await wait(INPUT_SETTLE_MS);
-  await commands.sendText(pane, '/clear');
-  await wait(INPUT_SETTLE_MS);
-  await commands.sendEnter(pane);
+  const send = async (commands: CodexTerminalControlCommands) => {
+    await commands.exitCopyModeIfActive(pane);
+    await commands.sendKey(pane, 'C-u');
+    await wait(INPUT_SETTLE_MS);
+    await commands.sendText(pane, '/clear');
+    await wait(INPUT_SETTLE_MS);
+    await commands.sendEnter(pane);
+  };
+  if (typeof input === 'function') await input(send);
+  else await send(input);
 
   for (let attempt = 0; attempt < CLEAR_SWITCH_ATTEMPTS; attempt += 1) {
     const discovered = await codexApp.discover(pane);

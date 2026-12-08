@@ -4,6 +4,7 @@ import { VIEW_LABEL, relTime, viewCounts } from '../inbox.js';
 import { t } from '../i18n';
 import type { InboxRow, InboxView } from '../inbox.js';
 import type { ClaudeHooksStatus } from '../hooks/useServerConfig.js';
+import { terminalSessionLabel } from '../terminalSessions.js';
 
 interface InboxGroup {
   key: string;
@@ -39,7 +40,12 @@ export default function Inbox({
   for (const row of rows) {
     const project=row.projectAgent??row.projectTerminal;const key=project ? `project:${project.projectId}` : `session:${row.session}`;
     let group=byKey.get(key);
-    if(!group){group={key,title:project?.projectName || row.session,items:[]};byKey.set(key,group);groups.push(group)}
+    if (!group) {
+      const session = { name: row.session, ...(row.sessionLabel === undefined ? {} : { displayName: row.sessionLabel }) };
+      group = { key, title: project?.projectName || terminalSessionLabel(session), items: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
     group.items.push(row);
   }
   const now = Date.now();

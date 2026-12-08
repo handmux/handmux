@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn as spawnChild } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { isSessionUuid } from '../agents/scanUtils.js';
+import { parseRexPaneAddress } from '../terminalBackends.js';
 import { probeSharedCodexRoot } from './codexPaneRelay.js';
+import type { resolveRexLaunchPane, resolveTmuxLaunchPane } from '../agent-runtime/rexPaneSource.js';
 
 const PANE_RE = /^%\d+$/;
 
@@ -45,6 +48,8 @@ interface RunManagedCodexOptions {
   unlink?: (file: string) => unknown;
   waitOptions?: WaitForSocketOptions;
   sharedRoot?: (socketPath: string, threadId: string) => Promise<'loaded' | 'absent'>;
+  resolveRexPane?: typeof resolveRexLaunchPane;
+  resolveTmuxPane?: typeof resolveTmuxLaunchPane;
 }
 
 function hasExplicitCwd(args: readonly string[]): boolean {
@@ -65,8 +70,15 @@ const errorCode = (error: unknown): string | null => {
 };
 
 export function codexAppSocketPath(pane: unknown, home: string = os.homedir()): string {
-  if (typeof pane !== 'string' || !PANE_RE.test(pane)) throw new Error('managed Codex requires a tmux pane');
-  return path.join(home, '.handmux', 'codex-app', `${pane.slice(1)}.sock`);
+  const dir = path.join(home, '.handmux', 'codex-app');
+  if (typeof pane === 'string' && PANE_RE.test(pane)) {
+    return path.join(dir, `${pane.slice(1)}.sock`);
+  }
+  const rex = parseRexPaneAddress(pane);
+  if (!rex) throw new Error('managed Codex requires a tmux pane or verified Rex pane');
+  // A block can move to another tab without replacing the App Server listening on its socket.
+  const key = createHash('sha256').update(JSON.stringify([rex.instance, rex.block])).digest('hex').slice(0, 24);
+  return path.join(dir, `r-${key}.sock`);
 }
 
 export function codexUsesPaneSocket(commandLine: string | undefined, socketPath: string): boolean {
@@ -106,7 +118,7 @@ function finish(child: ManagedChild): Promise<{ code: number | null; signal: Nod
   });
 }
 
-// One App Server belongs to one tmux pane. The TUI and Handmux connect to that pane-owned Unix socket,
+// One App Server belongs to one terminal pane. The TUI and Handmux connect to that pane-owned Unix socket,
 // so thread identity, messages, approvals, settings, interrupts and inbox state share one runtime.
 export async function runManagedCodexProcess(args: readonly string[] = [], {
   appServerArgs = [],
@@ -118,6 +130,8 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   mkdir = (dir: string) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }),
   unlink = (file: string) => { try { fs.unlinkSync(file); } catch (error) { if (errorCode(error) !== 'ENOENT') throw error; } },
   waitOptions,
+  resolveRexPane = async (input) => (await import('../agent-runtime/rexPaneSource.js')).resolveRexLaunchPane(input),
+  resolveTmuxPane = async (input) => (await import('../agent-runtime/rexPaneSource.js')).resolveTmuxLaunchPane(input),
   sharedRoot = async (socket, id) => {
     let isSocket: boolean;
     try { isSocket = fs.lstatSync(socket).isSocket(); }
@@ -133,7 +147,13 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   },
 }: RunManagedCodexOptions = {}): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   signal?.throwIfAborted();
-  const pane = env.TMUX_PANE;
+  let pane = env.TMUX_PANE;
+  if (env.REX_BLOCK !== undefined) {
+    const context = { env, home, pid: process.pid };
+    const verified = await resolveRexPane(context) ?? await resolveTmuxPane(context);
+    if (!verified) throw new Error('managed Codex requires a verified tmux or Rex pane; launch it from the terminal pane');
+    pane = verified;
+  }
   const socketPath = codexAppSocketPath(pane, home);
   const resumeIndex = args.indexOf('resume');
   const resumeId = resumeIndex >= 0 ? args[resumeIndex + 1] : undefined;

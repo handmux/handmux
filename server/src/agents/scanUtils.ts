@@ -151,7 +151,7 @@ export function parsePaneMembership(tmuxOut: unknown): PaneMembership {
 // those aren't interactive sessions a user would "take over".
 export function findOrphans(procs: readonly AgentProcess[], membership: PaneMembership): AgentProcess[] {
   return procs.filter(
-    (p) => p.tty && !membership.ttys.has(p.tty) && !membership.pids.has(p.ppid),
+    (p) => p.tty && !membership.ttys.has(p.tty) && !membership.pids.has(p.pid) && !membership.pids.has(p.ppid),
   );
 }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { nextOccurrence, validateRule, ScheduledMessagesService, MemoryScheduledStore } from '../src/agent-runtime/scheduledMessages.js';
 
 describe('scheduled message calendar', () => {
@@ -317,6 +317,45 @@ describe('exclusive recurring cutoff', () => {
 });
 
 describe('pane-owned scheduled records', () => {
+  it('preserves task and exception history while rebinding a verified scope and invalidating stale edits', async () => {
+    const h = harness();
+    const destination = { ...target, paneId: '%2', tmuxSession: 'moved' };
+    h.service.create(target, { text: 'recurring', frequency: 'hourly', slots: [{ minute: 1 }], endsAt: '2026-10-21T00:00:00Z' });
+    h.advance(125);
+    await h.service.tick();
+    const previous = h.service.snapshot(scope);
+    h.service.rebindTarget(target, { ...destination, sessionId: 'wrong' });
+    expect(h.service.snapshot(destination).tasks).toEqual([]);
+    h.service.rebindTarget(target, destination);
+    const moved = h.service.snapshot(destination);
+    expect(moved.tasks).toEqual(previous.tasks.map(task => ({ ...task, target: destination, revision: task.revision + 1 })));
+    expect(moved.exceptions).toEqual(previous.exceptions.map(item => ({ ...item, target: destination, revision: item.revision + 1 })));
+    expect(h.service.snapshot(scope)).toMatchObject({ tasks: [], exceptions: [] });
+    expect(() => h.service.update(destination, previous.tasks[0]!.id, previous.tasks[0]!.revision, { enabled: false })).toThrow(/another client/);
+    expect(() => h.service.resolveException(destination, previous.exceptions[0]!.id, previous.exceptions[0]!.revision, { action: 'discard' })).toThrow(/already changed/);
+    h.service.rebindTarget(target, destination);
+    expect(h.service.snapshot(destination)).toEqual(moved);
+  });
+
+  it('keeps an in-flight claim and its result at the original scope until delivery settles', async () => {
+    const destination = { ...target, paneId: '%2', tmuxSession: 'moved' };
+    let finish!: (result: { status: string }) => void;
+    const deliver = vi.fn(async () => await new Promise<{ status: string }>(resolve => { finish = resolve; }));
+    const service = new ScheduledMessagesService({ store: new MemoryScheduledStore(), timeZone: 'UTC',
+      now: () => Date.parse('2026-10-20T00:00:00Z'), deliver });
+    const task = service.create(target, { text: 'claimed', frequency: 'once', slots: [{ date: '2026-10-21', time: '09:00' }] });
+    const pending = service.trigger(scope, task.id, task.revision);
+    const claimed = service.snapshot(scope).tasks[0]!;
+    service.rebindTarget(target, destination);
+    expect(service.snapshot(scope).tasks).toEqual([claimed]);
+    expect(service.snapshot(destination).tasks).toEqual([]);
+    finish({ status: 'queued' });
+    await pending;
+    service.rebindTarget(target, destination);
+    expect(service.snapshot(destination).tasks[0]).toMatchObject({ id: task.id, target: destination, state: 'ended', lastResult: 'submitted' });
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
   it('isolates existing tasks, exceptions and every mutation by tmux plus pane', async () => {
     const h = harness(); const other = { ...scope, paneId: '%2' };
     const task = h.service.create(target, { text: 'original pane', frequency: 'hourly', slots: [{ minute: 1 }], endsAt: '2026-10-21T00:00:00Z' });

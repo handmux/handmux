@@ -1,0 +1,309 @@
+import { execFile } from 'node:child_process';
+import { basename, isAbsolute } from 'node:path';
+import { executablePath, stripDeletedMarker } from '../agents/processIdentity.js';
+import { isForegroundProcess, normTty, parseTtyProcessRows, TTY_PROCESS_FORMAT } from '../agents/scanUtils.js';
+import type { RunCommand, TtyProcessRow } from '../agents/scanUtils.js';
+import { configPath } from '../cli/state.js';
+import { PrivateStateStore } from '../privateStateStore.js';
+import { createRexTerminal, isRexBlock, rexRecord, RexTerminalError } from '../rexTerminal.js';
+import type { RexPaneTarget, RexRequestLifetime } from '../rexTerminal.js';
+import { configuredTerminalBackends, parseTerminalBackends, resolveRexSocket } from '../terminalBackendConfig.js';
+import { parseRexPaneAddress, rexPaneId, rexSessionId, rexWindowId } from '../terminalBackends.js';
+import { isPaneId } from '../tmux/commands.js';
+import type { ForegroundProcessIdentity, LivePane, ReadonlyPaneSource } from './adapter.js';
+import { processStartedAt } from './tmuxRuntime.js';
+
+type RexTerminal = ReturnType<typeof createRexTerminal>;
+type TerminalProcess = Awaited<ReturnType<RexTerminal['process']>>;
+type PaneLocation = { target: RexPaneTarget; sessionLabel?: string; windowName?: string };
+type LocalIdentity = Required<Pick<ForegroundProcessIdentity, 'pid' | 'startedAt' | 'tty' | 'executable'>>
+  & ForegroundProcessIdentity;
+type LocalProcessRow = TtyProcessRow & { uid: number };
+
+const DISCOVERY_TIME_MS = 1_000;
+const LOCAL_PROCESS_FORMAT = `uid=,${TTY_PROCESS_FORMAT}`;
+const MACOS_LOGIN = '/usr/bin/login';
+
+const runBounded = (command: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> => new Promise(resolve => {
+  execFile(command, args, { env: { ...env, LC_ALL: 'C' }, maxBuffer: 8 * 1024 * 1024,
+    timeout: DISCOVERY_TIME_MS }, (error, stdout) => resolve(error ? '' : stdout));
+});
+
+function processTable(output: string): ReadonlyMap<number, LocalProcessRow> {
+  const rows = new Map<number, LocalProcessRow>();
+  for (const line of output.split('\n')) {
+    const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+    if (!match) continue;
+    const row = parseTtyProcessRows(match[2])[0];
+    if (row) rows.set(row.pid, { ...row, uid: Number(match[1]) });
+  }
+  return rows;
+}
+
+async function localTerminalProcesses(pids: number[], run: RunCommand): Promise<ReadonlyMap<number, LocalProcessRow>> {
+  // On macOS a multi-PID ps query scans the whole process table. Single-PID queries are targeted.
+  const candidates = await Promise.all([...new Set(pids)].map(async pid =>
+    normTty(await run('ps', ['-p', String(pid), '-o', 'tty=']))));
+  const groups = await Promise.all([...new Set(candidates.filter(Boolean))].map(tty =>
+    run('ps', ['-t', tty, '-o', LOCAL_PROCESS_FORMAT])));
+  return processTable(groups.join('\n'));
+}
+
+const nativeChildPids = ({ child, foreground }: TerminalProcess): number[] =>
+  child && foreground ? [child.pid] : [];
+
+function descendant(rows: ReadonlyMap<number, TtyProcessRow>, row: TtyProcessRow, child: TtyProcessRow): boolean {
+  const visited = new Set<number>();
+  let ancestor: TtyProcessRow | undefined = row;
+  while (ancestor?.tty === child.tty && !visited.has(ancestor.pid)) {
+    if (ancestor.pid === child.pid) return true;
+    visited.add(ancestor.pid);
+    ancestor = rows.get(ancestor.ppid);
+  }
+  return false;
+}
+
+async function localIdentity(row: LocalProcessRow, run: RunCommand, expectedPath?: string,
+  macOSLogin = false): Promise<LocalIdentity | null> {
+  const startedAt = await processStartedAt(run, row.pid);
+  if (startedAt === undefined) return null;
+  // The system login process is elevated. lsof cannot inspect it as the Rex account, but macOS
+  // ps reports its kernel executable path. The caller has already checked its uid and Rex's path.
+  const executable = macOSLogin ? (await run('ps', ['-p', String(row.pid), '-o', 'comm='])).trim()
+    : await executablePath(run, row.pid);
+  if (!isAbsolute(executable) || (expectedPath && stripDeletedMarker(expectedPath) !== executable)
+    || await processStartedAt(run, row.pid) !== startedAt) return null;
+  return { pid: row.pid, ppid: row.ppid, tty: `/dev/${row.tty}`, startedAt, executable, commandLine: row.command };
+}
+
+function unverifiedPane({ target, sessionLabel, windowName }: PaneLocation): LivePane {
+  return {
+    paneId: rexPaneId(target), sessionId: rexSessionId(target), sessionName: `rex:${target.session}`,
+    ...(sessionLabel === undefined ? {} : { sessionLabel }), windowId: rexWindowId(target), windowName: windowName ?? '',
+    currentCommand: '', availability: 'unknown',
+  };
+}
+
+async function verifyProcess(
+  location: PaneLocation, native: TerminalProcess, rows: ReadonlyMap<number, LocalProcessRow>, run: RunCommand,
+) {
+  const { child, foreground } = native;
+  const uid = process.getuid?.();
+  if (!child || !foreground || uid === undefined || foreground.uid !== uid) return null;
+  const macOSLogin = process.platform === 'darwin' && child.uid === 0 && child.executable === MACOS_LOGIN;
+  if (child.uid !== uid && !macOSLogin) return null;
+  const childRow = rows.get(child.pid);
+  const foregroundRow = rows.get(foreground.pid);
+  if (!childRow || childRow.uid !== child.uid || !foregroundRow || foregroundRow.uid !== uid || !isForegroundProcess(foregroundRow)
+    || !descendant(rows, foregroundRow, childRow)) return null;
+  const sameProcess = child.pid === foreground.pid && child.executable === foreground.executable;
+  const [verifiedChild, verifiedForeground] = await Promise.all([
+    localIdentity(childRow, run, child.executable, macOSLogin),
+    sameProcess ? null : localIdentity(foregroundRow, run, foreground.executable),
+  ]);
+  const foregroundIdentity = sameProcess ? verifiedChild : verifiedForeground;
+  if (!verifiedChild || !foregroundIdentity) return null;
+  const { availability: _availability, ...pane } = unverifiedPane(location);
+  return {
+    pane: { ...pane, tty: foregroundIdentity.tty, foregroundPid: foregroundIdentity.pid,
+      currentCommand: basename(foregroundIdentity.executable) },
+    child: verifiedChild, foreground: foregroundIdentity,
+    async inspectProcess(pid: number): Promise<LocalIdentity | null> {
+      const row = rows.get(pid);
+      if (!row || row.uid !== uid || !descendant(rows, row, childRow)) return null;
+      const current = processTable(await run('ps', ['-p', String(pid), '-o', LOCAL_PROCESS_FORMAT])).get(pid);
+      if (!current || current.uid !== uid || current.tty !== row.tty || current.ppid !== row.ppid) return null;
+      return localIdentity(current, run);
+    },
+  };
+}
+
+function paneMissing(error: unknown): boolean {
+  return error instanceof RexTerminalError && ['REX_PANE_MISSING', 'REX_RESTARTED'].includes(error.code);
+}
+
+export async function verifyRexAgentPane(
+  socket: string, paneId: string, lifetime?: RexRequestLifetime, run: RunCommand = runBounded,
+) {
+  const target = parseRexPaneAddress(paneId);
+  if (!target) return null;
+  try {
+    const native = await createRexTerminal(socket).process(target, lifetime);
+    const rows = await localTerminalProcesses(nativeChildPids(native), run);
+    lifetime?.assertActive();
+    const evidence = await verifyProcess({ target }, native, rows, run);
+    lifetime?.assertActive();
+    return evidence;
+  } catch (error) {
+    if (paneMissing(error)) return null;
+    throw error;
+  }
+}
+
+interface LaunchContext { env: NodeJS.ProcessEnv; pid: number; home: string }
+
+export async function resolveTmuxLaunchPane({ env, pid }: Pick<LaunchContext, 'env' | 'pid'>,
+  run: RunCommand = (command, args) => runBounded(command, args, { ...env, TMUX: undefined, TMUX_PANE: undefined })): Promise<string | null> {
+  const pane = env.TMUX_PANE;
+  const socket = /^(.*),\d+,\d+$/.exec(env.TMUX ?? '')?.[1];
+  if (!isPaneId(pane) || !socket || !isAbsolute(socket) || socket.includes('\0') || !Number.isSafeInteger(pid) || pid < 1) return null;
+  const [processOutput, tmuxOutput] = await Promise.all([
+    run('ps', ['-p', String(pid), '-o', LOCAL_PROCESS_FORMAT]),
+    // Pane numbers are scoped to the tmux server. Resolve on Handmux's default socket only.
+    run('tmux', ['display-message', '-p', '-t', pane, '#{socket_path}\t#{pane_id}\t#{pane_tty}']),
+  ]);
+  const caller = processTable(processOutput).get(pid);
+  const [resolvedSocket, resolvedPane, tty] = tmuxOutput.trim().split('\t');
+  return caller && resolvedSocket === socket && resolvedPane === pane && normTty(tty) === caller.tty ? pane : null;
+}
+
+function resolveLaunchSocket({ env, home }: LaunchContext): string | undefined {
+  const value = new PrivateStateStore<unknown>(configPath(home)).readStrict();
+  const fileConfig = rexRecord(value) ?? {};
+  const fileBackends = configuredTerminalBackends(fileConfig);
+  const backends = Object.hasOwn(fileConfig, 'terminalBackends') || env.HANDMUX_TERMINAL_BACKENDS === undefined
+    ? fileBackends : parseTerminalBackends(JSON.parse(env.HANDMUX_TERMINAL_BACKENDS));
+  return resolveRexSocket(backends, { env, home });
+}
+
+function discoveryLifetime(): RexRequestLifetime {
+  const signal = AbortSignal.timeout(DISCOVERY_TIME_MS);
+  return { signal, assertActive: () => signal.throwIfAborted() };
+}
+
+async function locatePanes(terminal: RexTerminal, instance: string, session: string, sessionLabel: string,
+  lifetime: RexRequestLifetime): Promise<PaneLocation[]> {
+  const { windows } = await terminal.windows({ instance, session }, lifetime);
+  return windows.flatMap(window => window.panes.filter(pane => pane.renderable).map(pane => ({
+    target: { instance, session, window: window.id, block: pane.id }, sessionLabel, windowName: window.name,
+  })));
+}
+
+export async function resolveRexLaunchPane(context: LaunchContext, run?: RunCommand): Promise<string | null> {
+  const { env, pid } = context;
+  const block = env.REX_BLOCK;
+  if (!isRexBlock(block) || !Number.isSafeInteger(pid) || pid < 1) return null;
+  // A tmux client may inherit REX_BLOCK from its outer shell. The inner PTY owns the launch.
+  if (await resolveTmuxLaunchPane(context, run)) return null;
+  const inspect = run ?? runBounded;
+  try {
+    const socket = resolveLaunchSocket(context);
+    if (!socket) return null;
+    const terminal = createRexTerminal(socket);
+    const roster = await terminal.sessions();
+    const lifetime = discoveryLifetime();
+    const windows = await Promise.all(roster.sessions.map(session =>
+      locatePanes(terminal, roster.instance, session.id, session.name, lifetime)));
+    const candidates = windows.flat().filter(pane => pane.target.block === block);
+    if (candidates.length !== 1) return null;
+    const matches = await terminal.process(candidates[0]!.target, lifetime);
+    const rows = await localTerminalProcesses(nativeChildPids(matches), inspect);
+    const caller = rows.get(pid);
+    const child = matches.child && rows.get(matches.child.pid);
+    if (!caller || !child || !isForegroundProcess(caller) || !descendant(rows, caller, child)) return null;
+    const evidence = await verifyProcess(candidates[0]!, matches, rows, inspect);
+    lifetime.assertActive();
+    return evidence?.pane.paneId ?? null;
+  } catch { return null; }
+}
+
+function unavailable(pane: LivePane): LivePane {
+  return { ...pane, availability: 'unknown' };
+}
+
+async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[], run: RunCommand): Promise<LivePane[]> {
+  const roster = await terminal.sessions();
+  const lifetime = discoveryLifetime();
+  const previousById = new Map(previous.map(pane => [pane.paneId, pane]));
+  const sessions = await Promise.all(roster.sessions.map(async session => {
+    try { return { locations: await locatePanes(terminal, roster.instance, session.id, session.name, lifetime) }; }
+    catch {
+      const id = rexSessionId({ instance: roster.instance, session: session.id });
+      return { preserved: previous.filter(pane => pane.sessionId === id).map(unavailable) };
+    }
+  }));
+  const locations = sessions.flatMap(session => session.locations ?? []);
+  const native = await Promise.all(locations.map(async location => {
+    try { return await terminal.process(location.target, lifetime); }
+    catch { return null; }
+  }));
+  const rows = await localTerminalProcesses(native.flatMap(process => process ? nativeChildPids(process) : []), run);
+  const verified = await Promise.all(locations.map(async (location, index) => {
+    const prior = previousById.get(rexPaneId(location.target));
+    const unknown = () => prior ? unavailable(prior) : unverifiedPane(location);
+    const report = native[index];
+    if (!report) return unknown();
+    try { return (await verifyProcess(location, report, rows, run))?.pane ?? unknown(); }
+    catch { return unknown(); }
+  }));
+  return [...verified, ...sessions.flatMap(session => session.preserved ?? [])];
+}
+
+export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBounded, pollMs = 1_000 }: {
+  tmux: ReadonlyPaneSource; socket: () => string | undefined; agentIds?: readonly string[]; run?: RunCommand; pollMs?: number;
+}): ReadonlyPaneSource {
+  const listeners = new Set<(snapshot: readonly LivePane[]) => void>();
+  let tmuxSnapshot: readonly LivePane[] = [];
+  let rexPanes: readonly LivePane[] = [];
+  let rexPending: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let unsubscribeTmux: (() => void) | undefined;
+  const snapshot = () => [...tmuxSnapshot, ...rexPanes];
+  const publish = () => {
+    const state = snapshot();
+    for (const listener of listeners) {
+      try { listener(structuredClone(state)); } catch { /* another subscriber can still receive the snapshot */ }
+    }
+  };
+  const refreshRex = (): Promise<void> => {
+    rexPending ??= (async () => {
+      try {
+        const path = socket();
+        const panes = path ? await rexSnapshot(createRexTerminal(path), rexPanes, run) : rexPanes.map(unavailable);
+        rexPanes = agentIds === undefined ? panes : panes.map(pane => ({ ...pane, agentIds: [...agentIds] }));
+      } catch { rexPanes = rexPanes.map(unavailable); }
+    })().finally(() => { rexPending = undefined; });
+    return rexPending;
+  };
+  const poll = () => { void refreshRex().then(publish); };
+  return {
+    async list() {
+      await Promise.all([
+        tmux.list().then(value => { tmuxSnapshot = value; }),
+        refreshRex(),
+      ]);
+      return structuredClone(snapshot());
+    },
+    async isPaneMissing(paneId: string): Promise<boolean> {
+      const target = parseRexPaneAddress(paneId);
+      if (!target) {
+        try { return !(await tmux.list()).some(pane => pane.paneId === paneId); }
+        catch { return false; }
+      }
+      try {
+        const path = socket();
+        if (!path) return false;
+        // Revision 31 reads block placement per session. A concurrent transfer can evade all
+        // those reads, so only an independently verified instance change authorizes cleanup.
+        return (await createRexTerminal(path).sessions()).instance !== target.instance;
+      } catch { return false; }
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      if (listeners.size === 1 && !timer) {
+        unsubscribeTmux = tmux.subscribe(value => { tmuxSnapshot = value; publish(); });
+        poll();
+        timer = setInterval(poll, pollMs);
+        timer.unref();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        unsubscribeTmux?.();
+        unsubscribeTmux = undefined;
+        clearInterval(timer);
+        timer = undefined;
+      };
+    },
+  };
+}

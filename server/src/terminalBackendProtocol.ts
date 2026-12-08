@@ -32,3 +32,10 @@ export const REX_TERMINAL_CAPABILITIES: TerminalBackendCapabilities = {
 export function isRexSessionBinding(value: string): boolean {
   return /^rex:session:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 }
+
+const REX_RESOURCE_UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const REX_TERMINAL_PANE_ID = new RegExp(`^rex:p:[a-z0-9-]{1,128}(?::${REX_RESOURCE_UUID}){3}$`, 'i');
+
+export function isRexTerminalPaneId(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('rex:p:') && REX_TERMINAL_PANE_ID.test(value);
+}

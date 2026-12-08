@@ -34,7 +34,7 @@ function fallbackRequestPath(path: string): string {
   if (query < 0) return path;
   const params = new URLSearchParams(path.slice(query + 1));
   for (const [key, value] of params) {
-    if ((key === 'session' || key === 'window' || key === 'pane') && /^rex:[swp]:/.test(value)) {
+    if ((key === 'session' || key === 'window' || key === 'pane' || key === 'paneId') && /^rex:[swp]:/.test(value)) {
       return path.slice(0, query);
     }
   }

@@ -22,7 +22,7 @@ import { isSessionId } from './tmux/commands.js';
 import { tmuxFormat } from './tmux/format.js';
 import {
   defaultRun, parseAgentProcs, parsePaneMembership, findOrphans,
-  takeoverSessionName, sanitizeSessionName, freeSessionName, isShell, lsofCwd, isSessionUuid,
+  takeoverSessionName, sanitizeSessionName, freeSessionName, isShell, lsofCwd, isSessionUuid, normTty,
 } from './agents/scanUtils.js';
 import type { AgentDriver } from './agents/index.js';
 import type { AgentProcess, RunCommand } from './agents/scanUtils.js';
@@ -64,6 +64,7 @@ interface ScanOptions {
   sessionsDir?: string;
   /** Additional tmux server sockets whose panes should count as managed too. */
   tmuxSockets?: readonly string[];
+  listManagedPanes?: () => Promise<readonly { tty?: string; foregroundPid?: number }[]>;
   [key: string]: unknown;
 }
 type ScanFunction = (options?: ScanOptions) => Promise<OrphanCandidate[]>;
@@ -208,13 +209,14 @@ export async function takeoverOrphan(
 // server, which pin the dir off the resolved $HOME).
 export async function scanOrphans({
   run = defaultRun, home = os.homedir(), busyMs = 8000, now = Date.now, agents = AGENTS,
-  tmuxSockets = [], ...dirOverrides
+  tmuxSockets = [], listManagedPanes, ...dirOverrides
 }: ScanOptions = {}): Promise<OrphanScanResult[]> {
   const tmuxArgs = ['list-panes', '-a', '-F', tmuxFormat(['pane_tty', 'pane_pid'])];
   const extraSockets = [...new Set(tmuxSockets.filter((socket): socket is string => (
     typeof socket === 'string' && socket.length > 0
   )))];
-  const [psOut, ...tmuxOutputs] = await Promise.all([
+  const [managedPanes, psOut, ...tmuxOutputs] = await Promise.all([
+    listManagedPanes?.().catch(() => []) ?? [],
     run('ps', ['-Ao', 'pid=,ppid=,stat=,etime=,tty=,args=']),
     run('tmux', tmuxArgs),
     ...extraSockets.map((socket) => run('tmux', ['-S', socket, ...tmuxArgs])),
@@ -226,6 +228,11 @@ export async function scanOrphans({
     const part = parsePaneMembership(output);
     for (const tty of part.ttys) membership.ttys.add(tty);
     for (const pid of part.pids) membership.pids.add(pid);
+  }
+  for (const pane of managedPanes) {
+    const tty = normTty(pane.tty);
+    if (tty) membership.ttys.add(tty);
+    if (pane.foregroundPid !== undefined) membership.pids.add(pane.foregroundPid);
   }
   const orphans = findOrphans(parseAgentProcs(psOut, agents), membership);
   const results: OrphanScanResult[] = [];

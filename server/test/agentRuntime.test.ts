@@ -174,6 +174,56 @@ describe('AgentRuntime composition root', () => {
     expect(JSON.parse(fs.readFileSync(path.join(stateDirectory, 'scheduled-messages.json'), 'utf8'))).toMatchObject({ tasks: [], exceptions: [] });
   });
 
+  it.each(['original', 'different-root'] as const)('rebinds a moved Rex schedule only to its verified original root (%s)', async root => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+    const oldSession = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const newSession = '7f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const block = '86db1c30-93fe-4b31-8fdd-4c562ffd2212';
+    const old = { agentId: 'codex', sessionId: 'original', tmuxSession: `rex:session:${oldSession}`,
+      paneId: `rex:p:instance:${oldSession}:975efde3-0fa4-45df-bea1-364dc6d4b0e0:${block}` };
+    const moved = { ...old, paneId: `rex:p:instance:${newSession}:775efde3-0fa4-45df-bea1-364dc6d4b0e0:${block}`,
+      tmuxSession: `rex:session:${newSession}` };
+    const panes = new TestPanes([{ ...pane('codex'), paneId: moved.paneId, sessionName: moved.tmuxSession,
+      sessionId: `rex:s:instance:${newSession}`, agentIds: ['codex'] }]);
+    const definition = adapter('codex', { conversation: { apiVersion: 1 } });
+    definition.process.runtimeAttach = true;
+    const discover: AgentConversationAdapterV1['discoverNative'] = async target => ({
+      session: { agentId: 'codex', sessionId: root }, sourceViewId: 'view',
+      ...('runId' in target ? { run: { ...target, sessionId: root } } : {}),
+      capabilities: { history: true, live: 'poll', sendable: true },
+    });
+    const runtime = new AgentRuntime({ adapters: [definition],
+      panes: { list: () => panes.list(), subscribe: listener => panes.subscribe(listener), isPaneMissing: async () => false },
+      process: { inspectForeground: async () => ({ pid: 101, startedAt: 1000, tty: '/dev/ttys001' }) },
+      stateDirectory: directory(), authToken: AUTH_TOKEN,
+      adapterFactories: { codex: () => ({ conversation: { apiVersion: 1, discoverNative: discover,
+        readNativePage: async () => ({ sessionId: root, sourceViewId: 'view', sourceHistoryToken: 'history', items: [], hasMore: false }),
+        dispatchPrompt: async () => ({ outcome: 'accepted' }),
+      } }) },
+    });
+    runtimes.push(runtime);
+    const afterScheduledTick = vi.fn(async () => {});
+    runtime.conversationMaintenance = afterScheduledTick;
+    const scheduled = runtime.scheduledMessages!.create(old, { text: 'relocated message', frequency: 'once', slots: [{ date: '2030-01-02', time: '12:00' }] });
+    vi.setSystemTime(scheduled.nextAt!);
+    await runtime.start();
+    await vi.waitFor(() => expect(runtime.activeRuns()[0]?.sessionId).toBe(root));
+    await vi.waitFor(() => expect(afterScheduledTick).toHaveBeenCalled());
+    const lease = runtime.runs.currentForPane(moved.paneId)!;
+    if (root === old.sessionId) {
+      await vi.waitFor(() => expect(runtime.scheduledMessages!.snapshot(moved).tasks[0]).toMatchObject({
+        id: scheduled.id, target: moved, state: 'ended', lastResult: 'submitted',
+      }));
+      expect(runtime.scheduledMessages!.snapshot(old).tasks).toEqual([]);
+      expect((await runtime.conversation!.queueSnapshot(lease)).items[0]?.text).toBe('relocated message');
+    } else {
+      expect(runtime.scheduledMessages!.snapshot(old).tasks[0]).toMatchObject({ id: scheduled.id, enabled: true, nextAt: scheduled.nextAt });
+      expect(runtime.scheduledMessages!.snapshot(moved).tasks).toEqual([]);
+      expect((await runtime.conversation!.queueSnapshot(lease)).items).toEqual([]);
+    }
+  });
+
   it('retains schedules when initial topology fails and cleans on the next successful empty snapshot', async () => {
     const panes = new TestPanes([]); const list = vi.spyOn(panes, 'list').mockRejectedValue(new Error('tmux disconnected'));
     const runtime = new AgentRuntime({ adapters: [adapter('test', { conversation: { apiVersion: 1 } })], panes,
@@ -1273,6 +1323,23 @@ describe('AgentRuntime composition root', () => {
     ])).resolves.toEqual({ '%1': 'first', '%2': null, '%3': null });
     expect(first.process.verify).toHaveBeenCalledOnce();
     expect(second.process.verify).toHaveBeenCalledOnce();
+  });
+
+  it('offers only the adapters implemented for a terminal backend and omits unknown pane identity', async () => {
+    const runtime = new AgentRuntime({
+      adapters: [adapter('codex'), adapter('pi')],
+      panes: new TestPanes([]),
+      process: { inspectForeground: async () => null },
+      stateDirectory: directory(),
+      authToken: AUTH_TOKEN,
+    });
+    runtimes.push(runtime);
+    await expect(runtime.identifyPanes([
+      pane('pi'),
+      { ...pane('pi'), paneId: 'restricted', agentIds: ['codex'] },
+      { ...pane('codex'), paneId: 'eligible', agentIds: ['codex'] },
+      { ...pane('codex'), paneId: 'unavailable', availability: 'unknown' },
+    ])).resolves.toEqual({ '%1': 'pi', restricted: null, eligible: 'codex' });
   });
 
   it('reuses an ambiguous pane identity for the short UI projection window', async () => {

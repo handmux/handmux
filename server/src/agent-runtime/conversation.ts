@@ -1041,7 +1041,10 @@ export class ConversationService {
     if (existing) return existing;
     try {
       let result: ConversationDispatchReceipt;
-      try { result = await adapter.dispatchQuestionAnswer(run, { ...request, plan }, current); }
+      try {
+        result = await adapter.dispatchQuestionAnswer(run, { ...request, plan }, current,
+          ...(activity.providerGeneration === undefined ? [] : [activity.providerGeneration] as const));
+      }
       catch { result = { outcome: 'unknown', nativeMutation: 'unknown', reason: 'delivery_unconfirmed' }; }
       return await this.#withWrite<ConversationSubmitReceipt>(() => {
         const receipt = this.#deliveryReceipt(session.agentId, session.sessionId, id);
@@ -2212,12 +2215,14 @@ export class ConversationService {
           clientRequestId: item.clientRequestId, text: item.text,
           plan: item.steerDispatchPlan!,
           anchor: item.steerAnchor!,
-        })
+        }, ...(preDispatchActivity.providerGeneration === undefined ? [] : [preDispatchActivity.providerGeneration] as const))
         : adapter.dispatchPrompt?.(
           run,
           { clientRequestId: item.clientRequestId, text: item.text },
           {
             ...(source ? { sourceBound: true as const } : {}),
+            ...(preDispatchActivity.providerGeneration === undefined ? {}
+              : { providerGeneration: preDispatchActivity.providerGeneration }),
             validate: async () => {
               if (run.signal.aborted || this.#runs.resolve(runRef) !== run) return false;
               if (this.#isSessionDeliveryPaused(session)) {

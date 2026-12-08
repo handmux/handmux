@@ -10,11 +10,15 @@ export interface AgentPresentation {
 export interface LivePane {
   paneId: string;
   sessionName: string;
+  sessionId?: string;
+  sessionLabel?: string;
   windowId: string;
   windowName: string;
   currentCommand: string;
   tty?: string;
   foregroundPid?: number;
+  availability?: 'unknown';
+  agentIds?: readonly string[];
 }
 
 export interface ForegroundProcessIdentity {
@@ -59,6 +63,8 @@ export interface ProcessContext {
 export interface ReadonlyPaneSource {
   list(): Promise<readonly LivePane[]>;
   subscribe(listener: (snapshot: readonly LivePane[]) => void): () => void;
+  // Some backends can omit a pane during a partial inventory failure.
+  isPaneMissing?(paneId: string): Promise<boolean>;
 }
 
 export type AdapterJsonValue =

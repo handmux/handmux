@@ -1,5 +1,8 @@
+import { codexBindingArgs, codexRunBinding } from '../codexAppServer.js';
 import type {
+  CodexInteractionObservation,
   CodexInteractionSnapshot,
+  CodexRunBinding,
   NormalizedApproval,
   NormalizedUserInput,
 } from '../codexAppServer.js';
@@ -20,7 +23,8 @@ interface CodexInteractionApp {
     pane: string,
     threadId: string,
     listener: (snapshot: CodexInteractionSnapshot) => void,
-  ): Promise<CodexInteractionSnapshot & { close(): void }>;
+    binding?: CodexRunBinding,
+  ): Promise<CodexInteractionObservation>;
   decide(pane: string, threadId: string, requestId: string, decision: string): Promise<unknown>;
   answerInput(
     pane: string,
@@ -48,6 +52,7 @@ interface NativeInteraction {
 interface RunBinding {
   run: AgentRunLease;
   interactions: Map<string, NativeInteraction>;
+  respond: CodexInteractionObservation['respond'];
   detachAbort: () => void;
 }
 
@@ -271,11 +276,11 @@ export function createCodexInteractionAdapter(app: CodexInteractionApp): AgentIn
           await emitSnapshot(snapshot);
           if (snapshot.disconnected) { phase = 'closed'; observed.close(); }
         }).catch(failClosed);
-      });
+      }, ...codexBindingArgs(codexRunBinding(run)));
       current = normalizeSnapshot(observed);
       const previous = bindings.get(run.ref.runId);
       previous?.detachAbort();
-      const binding: RunBinding = { run, interactions: current, detachAbort: () => {} };
+      const binding: RunBinding = { run, interactions: current, respond: observed.respond, detachAbort: () => {} };
       const onAbort = (): void => {
         phase = 'closed';
         observed.close();
@@ -316,11 +321,13 @@ export function createCodexInteractionAdapter(app: CodexInteractionApp): AgentIn
           if (request.value.type !== 'approval' || !native.decisionIds?.has(request.value.optionId)) {
             return { status: 'rejected', reason: 'invalid_value' };
           }
-          await app.decide(run.ref.paneId, threadId, native.requestId, request.value.optionId);
+          if (binding.respond) await binding.respond.decide(native.requestId, request.value.optionId, run.signal);
+          else await app.decide(run.ref.paneId, threadId, native.requestId, request.value.optionId);
         } else {
           const answers = inputAnswers(native, request.value);
           if (answers === null) return { status: 'rejected', reason: 'invalid_value' };
-          await app.answerInput(run.ref.paneId, threadId, native.requestId, answers);
+          if (binding.respond) await binding.respond.answerInput(native.requestId, answers, run.signal);
+          else await app.answerInput(run.ref.paneId, threadId, native.requestId, answers);
         }
         binding.interactions.delete(request.interactionId);
         return { status: 'accepted' };

@@ -1,34 +1,30 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fsyncDirectorySync, PrivateStateStore } from '../privateStateStore.js';
-import { isSessionUuid } from './scanUtils.js';
+import { isSessionUuid, normTty } from './scanUtils.js';
+import { validCodexReceiptPane, type CodexReceiptPane } from './codexTerminalLifecycle.js';
 
 const CODEX_AGENT_ID = 'codex' as const;
 const MAX_RECEIPTS = 128;
 const OPERATION_ID_RE = /^[0-9a-f]{64}$/;
-const PANE_ID_RE = /^%\d+$/;
-const WINDOW_ID_RE = /^@\d+$/;
 
 export type CodexRestartPhase = 'prepared' | 'stopped' | 'resuming' | 'ready';
 
-export interface CodexRestartProcessIdentity {
+export interface CodexRestartGeneration {
   pid: number;
-  ppid: number;
   startedAt: number;
   tty: string;
   executable: string;
 }
 
+export interface CodexRestartProcessIdentity extends CodexRestartGeneration {
+  ppid: number;
+}
+
 export interface CodexRestartReceipt {
   operationId: string;
   agentId: typeof CODEX_AGENT_ID;
-  pane: {
-    paneId: string;
-    sessionName: string;
-    windowId: string;
-    tty: string;
-    tmuxEpoch: string;
-  };
+  pane: CodexReceiptPane & { tty: string };
   process: {
     tui: CodexRestartProcessIdentity;
     wrapper: CodexRestartProcessIdentity;
@@ -38,6 +34,7 @@ export interface CodexRestartReceipt {
     // Optional only for receipts written by an earlier in-development build. Such receipts stay recoverable
     // manually but cannot authorize an automatic resume or queue release without this generation.
     appServer?: CodexRestartProcessIdentity;
+    returnShell?: CodexRestartGeneration;
   };
   sessionId: string;
   previousRunId: string;
@@ -57,6 +54,7 @@ export type CodexRestartReceiptInput = Omit<
     tuiShim?: CodexRestartProcessIdentity;
     appServerShim?: CodexRestartProcessIdentity;
     appServer: CodexRestartProcessIdentity;
+    returnShell?: CodexRestartGeneration;
   };
 };
 
@@ -69,13 +67,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function validProcess(value: unknown): value is CodexRestartProcessIdentity {
+function validGeneration(value: unknown): value is CodexRestartGeneration & Record<string, unknown> {
   if (!isRecord(value)) return false;
   return Number.isSafeInteger(value.pid) && Number(value.pid) > 0
-    && Number.isSafeInteger(value.ppid) && Number(value.ppid) >= 0
     && Number.isSafeInteger(value.startedAt) && Number(value.startedAt) > 0
     && typeof value.tty === 'string' && value.tty.length > 0 && value.tty.length <= 1_024
     && typeof value.executable === 'string' && value.executable.length > 0 && value.executable.length <= 8_192;
+}
+
+function validProcess(value: unknown): value is CodexRestartProcessIdentity {
+  return validGeneration(value) && Number.isSafeInteger(value.ppid) && Number(value.ppid) >= 0;
 }
 
 function validReceipt(value: unknown): value is CodexRestartReceipt {
@@ -84,11 +85,8 @@ function validReceipt(value: unknown): value is CodexRestartReceipt {
   const process = value.process;
   return typeof value.operationId === 'string' && OPERATION_ID_RE.test(value.operationId)
     && value.agentId === CODEX_AGENT_ID
-    && typeof pane.paneId === 'string' && PANE_ID_RE.test(pane.paneId)
-    && typeof pane.sessionName === 'string' && pane.sessionName.length > 0 && pane.sessionName.length <= 1_024
-    && typeof pane.windowId === 'string' && WINDOW_ID_RE.test(pane.windowId)
+    && validCodexReceiptPane(pane)
     && typeof pane.tty === 'string' && pane.tty.length > 0 && pane.tty.length <= 1_024
-    && typeof pane.tmuxEpoch === 'string' && pane.tmuxEpoch.length > 0 && pane.tmuxEpoch.length <= 1_024
     && validProcess(process.tui) && validProcess(process.wrapper)
     && (process.tuiShim === undefined
       ? process.tui.ppid === process.wrapper.pid
@@ -100,6 +98,11 @@ function validReceipt(value: unknown): value is CodexRestartReceipt {
         : (validProcess(process.appServerShim) && process.appServerShim.ppid === process.wrapper.pid
           && process.appServer.ppid === process.appServerShim.pid))))
     && (process.appServerShim === undefined || process.appServer !== undefined)
+    && (pane.backend === 'rex'
+      ? (process.appServer !== undefined && validGeneration(process.returnShell)
+        && process.wrapper.ppid === process.returnShell.pid
+        && normTty(pane.tty) !== '' && normTty(pane.tty) === normTty(process.returnShell.tty))
+      : process.returnShell === undefined)
     && typeof value.sessionId === 'string' && isSessionUuid(value.sessionId)
     && typeof value.previousRunId === 'string' && value.previousRunId.length > 0 && value.previousRunId.length <= 1_024
     && value.command === `handmux codex resume ${value.sessionId}`
@@ -118,7 +121,16 @@ function persistedReceipt(receipt: CodexRestartReceipt): CodexRestartReceipt {
       sessionName: receipt.pane.sessionName,
       windowId: receipt.pane.windowId,
       tty: receipt.pane.tty,
-      tmuxEpoch: receipt.pane.tmuxEpoch,
+      ...(receipt.pane.backend === 'rex' ? {
+        backend: 'rex' as const,
+        rexInstance: receipt.pane.rexInstance,
+        rexSessionId: receipt.pane.rexSessionId,
+        rexWindowId: receipt.pane.rexWindowId,
+        rexBlockId: receipt.pane.rexBlockId,
+      } : {
+        ...(receipt.pane.backend === 'tmux' ? { backend: 'tmux' as const } : {}),
+        tmuxEpoch: receipt.pane.tmuxEpoch,
+      }),
     },
     process: {
       tui: persistedProcessIdentity(receipt.process.tui),
@@ -130,6 +142,7 @@ function persistedReceipt(receipt: CodexRestartReceipt): CodexRestartReceipt {
       ...(receipt.process.appServer
         ? { appServer: persistedProcessIdentity(receipt.process.appServer) }
         : {}),
+      ...(receipt.process.returnShell ? { returnShell: persistedGeneration(receipt.process.returnShell) } : {}),
     },
     sessionId: receipt.sessionId,
     previousRunId: receipt.previousRunId,
@@ -158,6 +171,7 @@ function operationId(input: CodexRestartReceiptInput): string {
       ...(input.process.tuiShim ? { tuiShim: persistedProcessIdentity(input.process.tuiShim) } : {}),
       ...(input.process.appServerShim ? { appServerShim: persistedProcessIdentity(input.process.appServerShim) } : {}),
       appServer: persistedProcessIdentity(input.process.appServer),
+      ...(input.process.returnShell ? { returnShell: persistedGeneration(input.process.returnShell) } : {}),
     },
     sessionId: input.sessionId,
     previousRunId: input.previousRunId,
@@ -175,6 +189,10 @@ function persistedProcessIdentity(identity: CodexRestartProcessIdentity): CodexR
   };
 }
 
+function persistedGeneration(identity: CodexRestartGeneration): CodexRestartGeneration {
+  return { pid: identity.pid, startedAt: identity.startedAt, tty: identity.tty, executable: identity.executable };
+}
+
 function persistedInput(input: CodexRestartReceiptInput): CodexRestartReceiptInput {
   return {
     pane: structuredClone(input.pane),
@@ -184,6 +202,7 @@ function persistedInput(input: CodexRestartReceiptInput): CodexRestartReceiptInp
       ...(input.process.tuiShim ? { tuiShim: persistedProcessIdentity(input.process.tuiShim) } : {}),
       ...(input.process.appServerShim ? { appServerShim: persistedProcessIdentity(input.process.appServerShim) } : {}),
       appServer: persistedProcessIdentity(input.process.appServer),
+      ...(input.process.returnShell ? { returnShell: persistedGeneration(input.process.returnShell) } : {}),
     },
     sessionId: input.sessionId,
     previousRunId: input.previousRunId,

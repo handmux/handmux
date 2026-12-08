@@ -18,6 +18,7 @@ export interface PaneInboxState {
   projectTerminal?:ProjectTerminalInboxIdentity;
   kind?: string | null;
   session?: string | null;
+  sessionLabel?: string;
   window?: string | null;
   windowName?: string | null;
   msg?: string | null;
@@ -32,6 +33,7 @@ export interface InboxRow {
   projectTerminal?:ProjectTerminalInboxIdentity;
   pane: string;
   session: string;
+  sessionLabel?: string;
   window: string;
   windowName: string;
   view: InboxView;
@@ -83,6 +85,7 @@ export function inboxRows(
       ...(st.projectAgent ? {projectAgent: st.projectAgent} : {}),
       ...(st.projectTerminal?{projectTerminal:st.projectTerminal}:{}),
       session: st.session || '',
+      ...(st.sessionLabel === undefined ? {} : { sessionLabel: st.sessionLabel }),
       window: st.window || '',
       windowName: st.windowName || '',
       view,
@@ -95,7 +98,7 @@ export function inboxRows(
         ? {} : { terminalNotificationId: st.terminalNotificationId }),
     });
   }
-  const groupOrder=(row:InboxRow):string=>{const project=row.projectAgent??row.projectTerminal;return project?`${project.projectName}\0project:${project.projectId}`:`${row.session}\0session:${row.session}`;};
+  const groupOrder=(row:InboxRow):string=>{const project=row.projectAgent??row.projectTerminal;return project?`${project.projectName}\0project:${project.projectId}`:`${row.sessionLabel ?? row.session}\0session:${row.session}`;};
   rows.sort((a,b)=>{
     const first=groupOrder(a),second=groupOrder(b);
     return first<second ? -1 : first>second ? 1

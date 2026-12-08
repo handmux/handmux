@@ -3,6 +3,7 @@ import type { CodexAnswerGuard, CodexQuestion } from './agents/codexAsyncQuestio
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import net from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import WebSocket from 'ws';
 import { codexPlanSnapshot } from './codexPlan.js';
@@ -13,6 +14,8 @@ import {
 } from './codexStreamProtocol.js';
 import { reconcileCodexRolloutMessages } from './codexConversationProjection.js';
 import { codexAppSocketPath } from './cli/codexManaged.js';
+import { parseRexPaneAddress } from './terminalBackends.js';
+import type { AgentRunLease } from './agent-runtime/run.js';
 import { isCodexSyntheticUserText } from './codexTranscriptParse.js';
 import type { CodexTranscriptMessage } from './codexTranscriptParse.js';
 import { parseCodexToolProjection } from './codexToolProtocol.js';
@@ -27,6 +30,9 @@ import type {
 
 const RPC_TIMEOUT_MS = 8_000;
 const SOCKET_SCAN_MS = 2_000;
+const READ_ONLY_RPCS = new Set([
+  'initialize', 'model/list', 'thread/goal/get', 'thread/loaded/list', 'thread/read', 'thread/turns/list',
+]);
 const MAX_QUEUED_MESSAGES = 20;
 const MAX_SUBMISSION_RECEIPTS = 256;
 const SUBMISSION_RECEIPT_TTL_MS = 24 * 60 * 60 * 1_000;
@@ -349,6 +355,8 @@ interface StreamSubscription {
 interface CodexAppConnectionOptions {
   pane: string;
   socketPath: string;
+  rexSocketIdentity?: string;
+  verifyBinding?: (client: CodexAppConnection, binding?: CodexRunBinding) => Promise<void>;
   connect?: typeof connectUnixWebSocket;
   timeoutMs?: number;
   now?: () => number;
@@ -412,6 +420,42 @@ export interface CodexInteractionSnapshot {
   disconnected?: true;
 }
 
+export interface CodexInteractionObservation extends CodexInteractionSnapshot {
+  close(): void;
+  respond?: {
+    decide(requestId: string, decision: string, signal: AbortSignal): Promise<void>;
+    answerInput(requestId: string, answers: Record<string, string[]>, signal: AbortSignal): Promise<void>;
+  };
+}
+
+export const CODEX_APP_CONNECTION_GENERATION = Symbol('Codex App Server connection generation');
+
+export interface CodexRunBinding {
+  providerGeneration?: string;
+  signal: AbortSignal;
+  process?: NonNullable<AgentRunLease['process']>;
+}
+
+export function codexRunBinding(run: AgentRunLease, providerGeneration?: string): CodexRunBinding | undefined {
+  return parseRexPaneAddress(run.ref.paneId) ? {
+    signal: run.signal,
+    ...(providerGeneration === undefined ? {} : { providerGeneration }),
+    ...(run.process === undefined ? {} : { process: run.process }),
+  } : undefined;
+}
+
+export interface CodexRunBindingSource {
+  captureRunBinding?(run: AgentRunLease, providerGeneration?: string): CodexRunBinding | undefined;
+}
+
+export function captureCodexRunBinding(app: CodexRunBindingSource, run: AgentRunLease, providerGeneration?: string) {
+  return app.captureRunBinding ? app.captureRunBinding(run, providerGeneration) : codexRunBinding(run, providerGeneration);
+}
+
+export function codexBindingArgs(binding?: CodexRunBinding): [CodexRunBinding] | [] {
+  return binding ? [binding] : [];
+}
+
 type InteractionSnapshotListener = (snapshot: CodexInteractionSnapshot) => void;
 interface InteractionSubscription {
   threadId: string;
@@ -423,6 +467,11 @@ interface CodexAppServerOptions {
   connect?: typeof connectUnixWebSocket;
   exists?: typeof fs.existsSync;
   readdir?: (path: fs.PathLike) => string[];
+  // Only addresses whose current foreground Codex is verified to use its pane-owned socket.
+  // A failed backend probe must reject so it cannot be mistaken for a native or retired pane.
+  listRexPanes?: (paneId?: string) => Promise<readonly string[]>;
+  verifyRexRun?: (paneId: string, process: NonNullable<AgentRunLease['process']>) => Promise<boolean>;
+  rexSocketIdentity?: (socketPath: string) => string | null;
   now?: () => number;
   onStateChange?: (pane: string) => unknown;
   scanIntervalMs?: number;
@@ -440,6 +489,7 @@ interface CodexAppServerOptions {
 interface LivePane extends UnknownRecord { id: string }
 
 interface CodexAppStatus extends UnknownRecord {
+  [CODEX_APP_CONNECTION_GENERATION]?: string;
   managed: boolean;
   queue: CodexQueueItem[];
   receipts: CodexSubmissionReceiptView[];
@@ -521,6 +571,10 @@ class CodexRpcError extends Error {
     return this.method === 'turn/steer' && (this.message === 'no active turn to steer'
       || /^expected active turn id `[^`]+` but found `[^`]+`$/.test(this.message));
   }
+}
+
+export class CodexStaleBindingError extends Error {
+  constructor() { super('Codex App Server binding is stale'); }
 }
 
 function asError(error: unknown): Error {
@@ -1109,9 +1163,26 @@ function connectUnixWebSocket(socketPath: string): WebSocket {
   });
 }
 
+function readRexSocketIdentity(socketPath: string): string | null {
+  const entry = fs.lstatSync(socketPath, { bigint: true, throwIfNoEntry: false });
+  const uid = process.geteuid?.();
+  if (!entry || uid === undefined || entry.uid !== BigInt(uid)) return null;
+  const entryIdentity = `${entry.dev}:${entry.ino}:${entry.ctimeNs}`;
+  if (entry.isSocket()) return entryIdentity;
+  if (!entry.isSymbolicLink()) return null;
+  // Native Codex can put the listener in a private temporary directory and publish a symlink.
+  // Both the advertised link and the actual listening socket belong to this connection generation.
+  const target = fs.statSync(socketPath, { bigint: true, throwIfNoEntry: false });
+  return target?.isSocket() && target.uid === entry.uid
+    ? `${entryIdentity}/${target.dev}:${target.ino}:${target.ctimeNs}` : null;
+}
+
 class CodexAppConnection {
   readonly pane: string;
   readonly socketPath: string;
+  readonly rexSocketIdentity: string | undefined;
+  readonly rexGeneration: string | undefined;
+  readonly verifyBinding: CodexAppConnectionOptions['verifyBinding'];
   readonly connect: typeof connectUnixWebSocket;
   readonly timeoutMs: number;
   readonly onClose: (connection: CodexAppConnection) => void;
@@ -1149,7 +1220,7 @@ class CodexAppConnection {
   ws?: WebSocket;
 
   constructor({
-    pane, socketPath, connect = connectUnixWebSocket, timeoutMs = RPC_TIMEOUT_MS,
+    pane, socketPath, rexSocketIdentity, verifyBinding, connect = connectUnixWebSocket, timeoutMs = RPC_TIMEOUT_MS,
     now = () => Date.now(), baseline = true, onStateChange = () => {}, onClose = () => {},
     onThreadBind = () => {},
     queueStore = new Map(), submissionStore = new Map(), nextQueueId = () => `${Date.now()}`,
@@ -1157,6 +1228,9 @@ class CodexAppConnection {
   }: CodexAppConnectionOptions) {
     this.pane = pane;
     this.socketPath = socketPath;
+    this.rexSocketIdentity = rexSocketIdentity;
+    this.rexGeneration = rexSocketIdentity === undefined ? undefined : randomUUID();
+    this.verifyBinding = verifyBinding;
     this.connect = connect;
     this.timeoutMs = timeoutMs;
     this.onClose = onClose;
@@ -1243,6 +1317,7 @@ class CodexAppConnection {
   }
 
   onLine(line: string): void {
+    if (this.closed) return;
     let value: unknown;
     try { value = JSON.parse(line) as unknown; } catch { return; }
     const message = rpcMessageOf(value);
@@ -2079,6 +2154,7 @@ class CodexAppConnection {
     threadId: string,
     text: string,
     clientUserMessageId: string | null = null,
+    binding?: CodexRunBinding,
   ): Promise<RpcResult> {
     // Keep the ownership check adjacent to the native mutation. Callers may have awaited resume/read after
     // their initial assertion, during which a TUI-originated /clear can switch this pane to another thread.
@@ -2092,7 +2168,7 @@ class CodexAppConnection {
       const result = await this.rpc('turn/start', {
         threadId, input: [{ type: 'text', text }],
         ...(clientUserMessageId ? { clientUserMessageId } : {}),
-      });
+      }, binding);
       state.activeTurnId = result.turn?.id || null;
       state.status = { type: 'active', activeFlags: [] };
       this.currentThreadId ||= threadId;
@@ -2103,7 +2179,11 @@ class CodexAppConnection {
       this.bump(threadId);
       if (state.loadedOnly) {
         // turn/start normally persists the first rollout synchronously; attach this observer immediately.
-        await this.ensureThread(threadId);
+        try { await this.ensureThread(threadId); }
+        catch (error) {
+          // A new binding cannot invalidate the acknowledgement for an already accepted turn.
+          if (!(error instanceof CodexStaleBindingError)) throw error;
+        }
       }
       return result;
     } catch (error) {
@@ -2149,6 +2229,7 @@ class CodexAppConnection {
     text: string,
     requestId: string,
     validate?: () => Promise<boolean>,
+    binding?: CodexRunBinding,
   ): Promise<{ busy: true } | { busy: false; result: AppTurn | UnknownRecord | null }> {
     this.requireCurrentThread(threadId);
     const queue = this.queueState(threadId);
@@ -2169,7 +2250,7 @@ class CodexAppConnection {
       || currentQueue.items.length || currentQueue.starting || currentQueue.draining || currentQueue.steering.size) {
       return { busy: true };
     }
-    return { busy: false, result: await this.startTurn(threadId, text, requestId) };
+    return { busy: false, result: await this.startTurn(threadId, text, requestId, binding) };
   }
 
   async dispatchSteerDirect(
@@ -2178,12 +2259,14 @@ class CodexAppConnection {
     requestId: string,
     plan: { kind: 'steer-active-turn' | 'start-turn-fallback'; nativeTurnId?: string },
     answerGuard?: CodexAnswerGuard,
+    binding?: CodexRunBinding,
   ): Promise<{ busy: true } | { busy: false; result: AppTurn | UnknownRecord | null }> {
     try {
       await this.ensureThread(threadId);
       if (answerGuard && (!await answerGuard.validate() || !answerGuard.isCurrent())) return { busy: true };
       this.requireCurrentThread(threadId);
     } catch (error) {
+      if (error instanceof CodexStaleBindingError) throw error;
       if (answerGuard) return { busy: true };
       throw error;
     }
@@ -2200,7 +2283,7 @@ class CodexAppConnection {
       const result = await this.rpc('turn/steer', {
         threadId, expectedTurnId: plan.nativeTurnId,
         input: [{ type: 'text', text }], clientUserMessageId: requestId,
-      });
+      }, binding);
       return { busy: false, result };
     }
     const queue = this.queueState(threadId);
@@ -2208,7 +2291,7 @@ class CodexAppConnection {
       || queue.items.length || queue.starting || queue.draining || queue.steering.size) {
       return { busy: true };
     }
-    return { busy: false, result: await this.startTurn(threadId, text, requestId) };
+    return { busy: false, result: await this.startTurn(threadId, text, requestId, binding) };
   }
 
   pruneSubmissionReceipts() {
@@ -2919,7 +3002,18 @@ class CodexAppConnection {
     this.ws.send(JSON.stringify(message));
   }
 
-  rpc(method: string, params: UnknownRecord = {}): Promise<RpcResult> {
+  rpc(method: string, params: UnknownRecord = {}, binding?: CodexRunBinding): Promise<RpcResult> {
+    if (binding?.signal.aborted) return Promise.reject(new CodexStaleBindingError());
+    if (!this.verifyBinding || READ_ONLY_RPCS.has(method)) return this.sendRpc(method, params);
+    const thread = this.currentThreadId;
+    return this.verifyBinding(this, binding).then(() => {
+      if (binding?.signal.aborted) throw new CodexStaleBindingError();
+      if (this.currentThreadId !== thread) throw new Error('Codex session changed');
+      return this.sendRpc(method, params);
+    });
+  }
+
+  private sendRpc(method: string, params: UnknownRecord): Promise<RpcResult> {
     const resumeThreadId = method === 'thread/resume' && typeof params.threadId === 'string'
       ? params.threadId : null;
     if (resumeThreadId !== null && this.pendingResumes.has(resumeThreadId)) {
@@ -3305,6 +3399,9 @@ export function createCodexAppServer({
   connect = connectUnixWebSocket,
   exists = fs.existsSync,
   readdir = fs.readdirSync,
+  listRexPanes,
+  verifyRexRun,
+  rexSocketIdentity = readRexSocketIdentity,
   now = () => Date.now(),
   onStateChange = () => {},
   scanIntervalMs = SOCKET_SCAN_MS,
@@ -3410,14 +3507,25 @@ export function createCodexAppServer({
     const movable: string[] = [];
     let blocked = false;
     for (const sourcePane of sourcePanes) {
+      const socketPath = codexAppSocketPath(sourcePane, home);
+      const rex = parseRexPaneAddress(sourcePane);
+      let shouldProbe = exists(socketPath);
+      if (rex) {
+        try {
+          const address = (await refreshRexPanes(sourcePane)).get(socketPath);
+          if (address === null) { blocked = true; continue; }
+          shouldProbe = address === sourcePane;
+        } catch { blocked = true; continue; }
+      }
       let owner = connections.get(sourcePane);
-      if ((!owner || owner.closed) && exists(codexAppSocketPath(sourcePane, home))) {
+      if ((!owner || owner.closed) && shouldProbe) {
         // A socket pathname can survive SIGKILL. Prove that it still accepts and initializes a client
         // before treating it as live ownership; otherwise a dead file would strand this thread's durable
         // queue forever. A newly reachable source stays blocked until its own thread binding is known.
         try { owner = await connection(sourcePane) ?? undefined; }
         catch { owner = undefined; }
         assertOutboxBindTarget(boundConnection, threadId);
+        if (rex && !owner) { blocked = true; continue; }
       }
       if (owner && !owner.closed) {
         // `null` means two different things until discovery completes: not inspected yet, or an
@@ -3429,6 +3537,8 @@ export function createCodexAppServer({
       movable.push(sourcePane);
     }
     if (blocked || !movable.length) return;
+    if (boundConnection.verifyBinding) await boundConnection.verifyBinding(boundConnection);
+    assertOutboxBindTarget(boundConnection, threadId);
     movable.sort();
     const movableSet = new Set(movable);
     const targetQueue = queues.get(targetQueueKey);
@@ -3583,14 +3693,76 @@ export function createCodexAppServer({
   let queueSequence = 0;
   let scanTimer: ScanTimer | null = null;
   let started = false;
+  let lifecycle = 0;
+  const rexProbes = new Map<string | undefined, Promise<Map<string, string | null>>>();
+  // A WebSocket can reconnect to the same listening socket. A replaced listening socket has a
+  // different endpoint identity and cannot inherit authorization from an existing Agent run.
+  const rexRunSockets = new WeakMap<AbortSignal, string>();
 
-  function connectionCandidate(pane: string): CodexAppConnection | null {
-    const socketPath = codexAppSocketPath(pane, home);
-    if (!exists(socketPath)) return null;
+  function retireRexConnection(client: CodexAppConnection): void {
+    if (connections.get(client.pane) === client) connections.delete(client.pane);
+    client.close();
+  }
+
+  function refreshRexPanes(scope?: string): Promise<Map<string, string | null>> {
+    if (!listRexPanes) return Promise.reject(new Error('Rex pane verification is unavailable'));
+    const pending = rexProbes.get(scope);
+    if (pending) return pending;
+    const generation = lifecycle;
+    const probe = Promise.resolve().then(() => listRexPanes(scope)).then((panes) => {
+      if (generation !== lifecycle) throw new Error('Codex App Server observation was closed');
+      const bySocket = new Map<string, string | null>();
+      for (const pane of panes) {
+        if (!parseRexPaneAddress(pane)) continue;
+        const socketPath = codexAppSocketPath(pane, home);
+        // More than one address for a physical block cannot authorize either location.
+        bySocket.set(socketPath, bySocket.has(socketPath) && bySocket.get(socketPath) !== pane ? null : pane);
+      }
+      const scopedSocket = scope === undefined ? null : codexAppSocketPath(scope, home);
+      for (const client of connections.values()) {
+        const owner = bySocket.get(client.socketPath);
+        const inScope = scope === undefined || client.pane === scope
+          || (client.socketPath === scopedSocket && owner === scope);
+        if (inScope && client.rexSocketIdentity !== undefined && owner !== client.pane) {
+          retireRexConnection(client);
+        }
+      }
+      return bySocket;
+    }).finally(() => { if (rexProbes.get(scope) === probe) rexProbes.delete(scope); });
+    rexProbes.set(scope, probe);
+    return probe;
+  }
+
+  async function verifyRexConnection(client: CodexAppConnection, binding?: CodexRunBinding): Promise<void> {
+    const panes = await refreshRexPanes(client.pane);
+    if (binding && verifyRexRun && (!binding.process || !await verifyRexRun(client.pane, binding.process))) {
+      throw new CodexStaleBindingError();
+    }
+    if (client.closed || connections.get(client.pane) !== client || panes.get(client.socketPath) !== client.pane) {
+      throw new CodexStaleBindingError();
+    }
+    const socket = rexSocketIdentity(client.socketPath);
+    if (socket === null || socket !== client.rexSocketIdentity) {
+      retireRexConnection(client);
+      throw new CodexStaleBindingError();
+    }
+    if (binding) {
+      const original = rexRunSockets.get(binding.signal);
+      if (binding.signal.aborted || (original !== undefined && original !== socket)) throw new CodexStaleBindingError();
+      rexRunSockets.set(binding.signal, socket);
+    }
+  }
+
+  function connectionCandidate(pane: string, socketPath: string, rexIdentity?: string): CodexAppConnection {
     let current = connections.get(pane);
+    if (current && rexIdentity !== undefined && current.rexSocketIdentity !== rexIdentity) {
+      retireRexConnection(current);
+      current = undefined;
+    }
     if (!current || current.closed) {
       current = new CodexAppConnection({
         pane, socketPath, connect, now, baseline: true, onStateChange, timeoutMs: rpcTimeoutMs,
+        ...(rexIdentity === undefined ? {} : { rexSocketIdentity: rexIdentity, verifyBinding: verifyRexConnection }),
         queueStore: queues, submissionStore: submissions,
         persistOutbox, streamEventStore: streamEvents,
         onThreadBind: bindOutboxToCurrentPane,
@@ -3602,18 +3774,59 @@ export function createCodexAppServer({
     return current;
   }
 
+  function tmuxConnectionCandidate(pane: string): CodexAppConnection | null {
+    const socketPath = codexAppSocketPath(pane, home);
+    return exists(socketPath) ? connectionCandidate(pane, socketPath) : null;
+  }
+
+  function verifiedRexConnectionCandidate(pane: string, socketPath: string): CodexAppConnection | null {
+    const identity = rexSocketIdentity(socketPath);
+    if (identity !== null) return connectionCandidate(pane, socketPath, identity);
+    const current = connections.get(pane);
+    if (current) retireRexConnection(current);
+    return null;
+  }
+
+  async function rexConnectionCandidate(pane: string): Promise<CodexAppConnection | null> {
+    const socketPath = codexAppSocketPath(pane, home);
+    const panes = await refreshRexPanes(pane);
+    return panes.get(socketPath) === pane ? verifiedRexConnectionCandidate(pane, socketPath) : null;
+  }
+
   async function connection(pane: string): Promise<CodexAppConnection | null> {
-    const current = connectionCandidate(pane);
+    const current = parseRexPaneAddress(pane) ? await rexConnectionCandidate(pane) : tmuxConnectionCandidate(pane);
     if (!current) return null;
     await current.open();
     return current;
   }
 
-  async function observe(pane: string): Promise<{
+  function captureRunBinding(run: AgentRunLease, providerGeneration?: string): CodexRunBinding | undefined {
+    const binding = codexRunBinding(run, providerGeneration);
+    if (!binding) return undefined;
+    const client = connections.get(run.ref.paneId);
+    const original = rexRunSockets.get(binding.signal);
+    if (binding.signal.aborted || !client || client.closed || !client.rexGeneration
+      || !client.isCurrentThread(run.ref.sessionId)
+      || (providerGeneration !== undefined && client.rexGeneration !== providerGeneration)
+      || (original !== undefined && client.rexSocketIdentity !== original)) throw new CodexStaleBindingError();
+    return { ...binding, providerGeneration: client.rexGeneration };
+  }
+
+  async function clientForOperation(pane: string, binding?: CodexRunBinding): Promise<CodexAppConnection | null> {
+    const generation = binding?.providerGeneration;
+    const client = generation === undefined ? await connection(pane) : connections.get(pane);
+    if (binding?.signal.aborted || (generation !== undefined && client?.rexGeneration !== generation)) {
+      throw new CodexStaleBindingError();
+    }
+    if (binding && client?.verifyBinding) await client.verifyBinding(client, binding);
+    return client ?? null;
+  }
+
+  async function observe(pane: string, candidate?: CodexAppConnection): Promise<{
     client: CodexAppConnection;
     threadId: string | null;
   } | null> {
-    const client = await connection(pane);
+    const client = candidate ? await candidate.open() : await connection(pane);
     if (!client) return null;
     const threadId = await client.discoverThread();
     if (threadId) {
@@ -3629,11 +3842,20 @@ export function createCodexAppServer({
   async function scan(): Promise<void> {
     const dir = codexAppSocketPath('%0', home).replace(/\/0\.sock$/, '');
     let names: string[] = [];
-    try { names = readdir(dir); } catch { return; }
-    await Promise.all(names.filter((name) => /^\d+\.sock$/.test(name)).map((name) => {
+    try { names = readdir(dir); } catch { /* Rex discovery does not depend on directory enumeration */ }
+    const tmux = names.filter((name) => /^\d+\.sock$/.test(name)).map((name) => {
       const pane = `%${name.slice(0, -5)}`;
       return observe(pane).catch(() => {});
-    }));
+    });
+    const rex = listRexPanes ? refreshRexPanes().then(async (panes) => {
+      if (!started) return;
+      await Promise.all([...panes].map(async ([socketPath, pane]) => {
+        if (!pane) return;
+        const candidate = verifiedRexConnectionCandidate(pane, socketPath);
+        if (candidate) await observe(pane, candidate);
+      }));
+    }) : null;
+    await Promise.all([...tmux, rex?.catch(() => {})]);
   }
 
   function sameGoalSnapshot(left: CodexGoal | null, right: CodexGoal | null): boolean {
@@ -3708,6 +3930,12 @@ export function createCodexAppServer({
   }
 
   return {
+    captureRunBinding,
+    async verifyRunBinding(pane: string, threadId: string, binding?: CodexRunBinding): Promise<void> {
+      const client = await clientForOperation(pane, binding);
+      if (!client) throw new CodexStaleBindingError();
+      client.requireCurrentThread(threadId);
+    },
     async read(pane: string, threadId: string) {
       const client = await connection(pane);
       if (!client) return null;
@@ -3717,9 +3945,20 @@ export function createCodexAppServer({
       // Absence of the pane-owned socket is the only authoritative unmanaged verdict. If the
       // socket exists but its App Server is still starting or reconnecting, ownership is unknown;
       // callers must not offer to replace that Codex process as though it were native/unmanaged.
-      if (!exists(codexAppSocketPath(pane, home))) return { managed: false, threadId: null };
+      const socketPath = codexAppSocketPath(pane, home);
+      const rex = parseRexPaneAddress(pane);
+      if (!rex && !exists(socketPath)) return { managed: false, threadId: null };
       try {
-        const observed = await observe(pane);
+        let candidate: CodexAppConnection | undefined;
+        if (rex) {
+          const panes = await refreshRexPanes(pane);
+          if (panes.get(socketPath) !== pane) {
+            return { managed: panes.has(socketPath) || exists(socketPath) ? null : false, threadId: null };
+          }
+          candidate = verifiedRexConnectionCandidate(pane, socketPath) ?? undefined;
+          if (!candidate) return { managed: null, threadId: null };
+        }
+        const observed = await observe(pane, candidate);
         return observed
           ? { managed: true, threadId: observed.threadId }
           : { managed: null, threadId: null };
@@ -3797,8 +4036,8 @@ export function createCodexAppServer({
       }));
       return out;
     },
-    async status(pane: string, threadId: string): Promise<CodexAppStatus> {
-      const client = await connection(pane);
+    async status(pane: string, threadId: string, binding?: CodexRunBinding): Promise<CodexAppStatus> {
+      const client = await clientForOperation(pane, binding);
       if (!client) return { managed: false, queue: [], receipts: [], approvals: [], userInputs: [] };
       await client.assertCurrentThread(threadId);
       const state = await client.ensureThread(threadId);
@@ -3806,6 +4045,7 @@ export function createCodexAppServer({
       return {
         managed: true,
         threadId,
+        ...(client.rexGeneration === undefined ? {} : { [CODEX_APP_CONNECTION_GENERATION]: client.rexGeneration }),
         gitBranch: state.thread?.gitInfo?.branch || null,
         status: state.status || state.thread?.status,
         canAcceptDirectInput: state.thread?.canAcceptDirectInput === true,
@@ -3858,7 +4098,7 @@ export function createCodexAppServer({
       // Reserve the journal suffix synchronously, before opening/resuming the native thread. Goal and
       // message notifications can arrive during any of those awaits and must not fall between the
       // returned baseline cursor and the installed listener.
-      const client = connectionCandidate(pane);
+      const client = parseRexPaneAddress(pane) ? await rexConnectionCandidate(pane) : tmuxConnectionCandidate(pane);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       const setupEvents: CodexStreamEvent[] = [];
       const setupAnswers = new Set<string>();
@@ -3964,14 +4204,39 @@ export function createCodexAppServer({
       pane: string,
       threadId: string,
       listener: InteractionSnapshotListener,
-    ) {
-      const client = await connection(pane);
+      binding?: CodexRunBinding,
+    ): Promise<CodexInteractionObservation> {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       await client.ensureThread(threadId);
       // Subscribe and capture synchronously after the final await, so no request can open or resolve
       // between the baseline and observer installation.
-      return client.observeInteractions(threadId, listener);
+      const observation = client.observeInteractions(threadId, listener);
+      let closed = false;
+      const assertCurrent = (signal: AbortSignal): void => {
+        if (closed || client.closed || signal.aborted || !client.isCurrentThread(threadId)) {
+          throw new CodexStaleBindingError();
+        }
+      };
+      return {
+        ...observation,
+        close() { closed = true; observation.close(); },
+        respond: {
+          async decide(requestId, decision, signal) {
+            assertCurrent(signal);
+            if (client.verifyBinding) await client.verifyBinding(client, binding);
+            assertCurrent(signal);
+            client.decide(threadId, requestId, decision);
+          },
+          async answerInput(requestId, answers, signal) {
+            assertCurrent(signal);
+            if (client.verifyBinding) await client.verifyBinding(client, binding);
+            assertCurrent(signal);
+            client.answerInput(threadId, requestId, answers);
+          },
+        },
+      };
     },
     async reconcileTranscript(pane: string, threadId: string, messages: unknown) {
       const client = await connection(pane);
@@ -3988,11 +4253,17 @@ export function createCodexAppServer({
     async dispatchPrompt(
       pane: string, threadId: string, text: string, requestId: string,
       validate?: () => Promise<boolean>,
+      binding?: CodexRunBinding,
     ) {
-      const client = await connection(pane);
-      if (!client) throw new Error('Codex session is not managed by Handmux');
-      await client.assertCurrentThread(threadId);
-      return client.dispatchPromptDirect(threadId, text, requestId, validate);
+      try {
+        const client = await clientForOperation(pane, binding);
+        if (!client) throw new Error('Codex session is not managed by Handmux');
+        await client.assertCurrentThread(threadId);
+        return await client.dispatchPromptDirect(threadId, text, requestId, validate, binding);
+      } catch (error) {
+        if (error instanceof CodexStaleBindingError) return { stale: true as const };
+        throw error;
+      }
     },
     async dispatchSteer(
       pane: string,
@@ -4001,19 +4272,22 @@ export function createCodexAppServer({
       requestId: string,
       plan: { kind: 'steer-active-turn' | 'start-turn-fallback'; nativeTurnId?: string },
       answerGuard?: CodexAnswerGuard,
+      binding?: CodexRunBinding,
     ) {
       let client;
       try {
-        client = await connection(pane);
+        client = await clientForOperation(pane, binding);
         if (!client) throw new Error('Codex session is not managed by Handmux');
         await client.assertCurrentThread(threadId);
       } catch (error) {
+        if (error instanceof CodexStaleBindingError) return { stale: true as const };
         if (answerGuard) return { busy: true };
         throw error;
       }
       try {
-        return await client.dispatchSteerDirect(threadId, text, requestId, plan, answerGuard);
+        return await client.dispatchSteerDirect(threadId, text, requestId, plan, answerGuard, binding);
       } catch (error) {
+        if (error instanceof CodexStaleBindingError) return { stale: true as const };
         if (answerGuard && error instanceof CodexRpcError && error.refusedTurnInput) return { busy: true };
         throw error;
       }
@@ -4054,13 +4328,13 @@ export function createCodexAppServer({
       await client.assertCurrentThread(threadId);
       return client.cancelQueuedEdit(threadId, itemId, token);
     },
-    async compact(pane: string, threadId: string) {
-      const client = await connection(pane);
+    async compact(pane: string, threadId: string, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       const state = await client.ensureThread(threadId);
       client.requireCurrentThread(threadId);
-      const result = await client.rpc('thread/compact/start', { threadId });
+      const result = await client.rpc('thread/compact/start', { threadId }, binding);
       state.status = { type: 'active', activeFlags: [] };
       if (client.isCurrentThread(threadId)) {
         client.setInbox('compacting', '', `thread:${threadId}:compacting`);
@@ -4068,8 +4342,8 @@ export function createCodexAppServer({
       client.bump(threadId);
       return result;
     },
-    async models(pane: string, threadId: string) {
-      const client = await connection(pane);
+    async models(pane: string, threadId: string, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       await client.ensureThread(threadId);
@@ -4082,8 +4356,8 @@ export function createCodexAppServer({
       } while (cursor && data.length < 1_000);
       return data;
     },
-    async getGoal(pane: string, threadId: string) {
-      const client = await connection(pane);
+    async getGoal(pane: string, threadId: string, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       await client.ensureThread(threadId);
@@ -4093,8 +4367,8 @@ export function createCodexAppServer({
         emitFor: (goal) => !!goal && TERMINAL_GOAL_STATUSES.has(goal.status),
       });
     },
-    async startGoal(pane: string, threadId: string, objective: string) {
-      const client = await connection(pane);
+    async startGoal(pane: string, threadId: string, objective: string, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       return client.withGoalWrite(threadId, async () => {
         await client.assertCurrentThread(threadId);
@@ -4108,13 +4382,13 @@ export function createCodexAppServer({
           // Codex's built-in automatic Goal continuation; Handmux does not synthesize a turn or Goal object.
           const clearRevision = client.conversationGoalRevision(threadId);
           client.requireCurrentThread(threadId);
-          await client.rpc('thread/goal/clear', { threadId });
+          await client.rpc('thread/goal/clear', { threadId }, binding);
           await reconcileGoalWriteStage({
             client, threadId, mutation, revision: clearRevision, goal: null, turnId: null, emit: false,
           });
           const setRevision = client.conversationGoalRevision(threadId);
           client.requireCurrentThread(threadId);
-          const result = await client.rpc('thread/goal/set', { threadId, objective, status: 'active' });
+          const result = await client.rpc('thread/goal/set', { threadId, objective, status: 'active' }, binding);
           const goal = goalFromRpcResult(result);
           if (!goal) throw new Error('Codex App Server returned an invalid Goal');
           await reconcileGoalWriteStage({
@@ -4128,8 +4402,8 @@ export function createCodexAppServer({
         }
       });
     },
-    async updateGoal(pane: string, threadId: string, updates: UnknownRecord) {
-      const client = await connection(pane);
+    async updateGoal(pane: string, threadId: string, updates: UnknownRecord, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       return client.withGoalWrite(threadId, async () => {
         await client.assertCurrentThread(threadId);
@@ -4138,7 +4412,7 @@ export function createCodexAppServer({
         try {
           const goalRevision = client.conversationGoalRevision(threadId);
           client.requireCurrentThread(threadId);
-          const result = await client.rpc('thread/goal/set', { threadId, ...updates });
+          const result = await client.rpc('thread/goal/set', { threadId, ...updates }, binding);
           const goal = goalFromRpcResult(result);
           await reconcileGoalWriteStage({
             client, threadId, mutation, revision: goalRevision,
@@ -4151,8 +4425,8 @@ export function createCodexAppServer({
         }
       });
     },
-    async clearGoal(pane: string, threadId: string) {
-      const client = await connection(pane);
+    async clearGoal(pane: string, threadId: string, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       return client.withGoalWrite(threadId, async () => {
         await client.assertCurrentThread(threadId);
@@ -4161,7 +4435,7 @@ export function createCodexAppServer({
         try {
           const goalRevision = client.conversationGoalRevision(threadId);
           client.requireCurrentThread(threadId);
-          await client.rpc('thread/goal/clear', { threadId });
+          await client.rpc('thread/goal/clear', { threadId }, binding);
           await reconcileGoalWriteStage({
             client, threadId, mutation, revision: goalRevision, goal: null, turnId: null, emit: false,
           });
@@ -4172,20 +4446,20 @@ export function createCodexAppServer({
         }
       });
     },
-    async updateSettings(pane: string, threadId: string, updates: UnknownRecord) {
-      const client = await connection(pane);
+    async updateSettings(pane: string, threadId: string, updates: UnknownRecord, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       const state = await client.ensureThread(threadId);
       client.requireCurrentThread(threadId);
-      await client.rpc('thread/settings/update', { threadId, ...updates });
+      await client.rpc('thread/settings/update', { threadId, ...updates }, binding);
       state.settings = { ...(state.settings || {}), ...updates };
       state.settingsRevision += 1;
       client.bump(threadId);
       return state.settings;
     },
-    async interrupt(pane: string, threadId: string) {
-      const client = await connection(pane);
+    async interrupt(pane: string, threadId: string, binding?: CodexRunBinding) {
+      const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       await client.ensureThread(threadId);
@@ -4197,7 +4471,7 @@ export function createCodexAppServer({
       }
       if (!turnId) return { interrupted: false };
       client.requireCurrentThread(threadId);
-      await client.rpc('turn/interrupt', { threadId, turnId });
+      await client.rpc('turn/interrupt', { threadId, turnId }, binding);
       return { interrupted: true, turnId };
     },
     async decide(pane: string, threadId: string, requestId: string | number, decision: string) {
@@ -4205,6 +4479,7 @@ export function createCodexAppServer({
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       await client.ensureThread(threadId);
+      if (client.verifyBinding) await client.verifyBinding(client);
       client.decide(threadId, requestId, decision);
       return { ok: true };
     },
@@ -4218,6 +4493,7 @@ export function createCodexAppServer({
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       await client.ensureThread(threadId);
+      if (client.verifyBinding) await client.verifyBinding(client);
       client.answerInput(threadId, requestId, answers);
       return { ok: true };
     },
@@ -4230,6 +4506,8 @@ export function createCodexAppServer({
     },
     close() {
       started = false;
+      lifecycle += 1;
+      rexProbes.clear();
       if (scanTimer) clearTimer(scanTimer);
       scanTimer = null;
       for (const client of connections.values()) client.close();

@@ -1,5 +1,6 @@
 import { ScheduledError } from '../agent-runtime/scheduledMessages.js';
 import express from 'express';
+import { isTerminalPaneId } from '../terminalBackends.js';
 import { ConversationContractError } from '../agent-runtime/conversation.js';
 import { ConversationActivationError } from '../agent-runtime/conversationActivation.js';
 import { ConversationControlError } from '../agent-runtime/conversationControls.js';
@@ -245,7 +246,7 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
         return res.status(409).json({ error: 'conversation restart unsupported', code: 'unsupported' });
       }
       const paneId = typeof req.query.paneId === 'string' ? req.query.paneId : '';
-      if (!/^%\d+$/.test(paneId)) {
+      if (!isTerminalPaneId(paneId)) {
         return res.status(400).json({ error: 'invalid conversation recovery pane' });
       }
       return res.json({ receipt: await runtime.conversationRestart.recovery(paneId) });
@@ -262,7 +263,7 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
       }
       const paneId = typeof req.body?.paneId === 'string' ? req.body.paneId : '';
       const operationId = typeof req.body?.operationId === 'string' ? req.body.operationId : '';
-      if (!/^%\d+$/.test(paneId) || !/^[0-9a-f]{64}$/.test(operationId)) {
+      if (!isTerminalPaneId(paneId) || !/^[0-9a-f]{64}$/.test(operationId)) {
         return res.status(400).json({ error: 'invalid conversation recovery request' });
       }
       const receipt = await runtime.conversationRestart.recover(paneId, operationId);
@@ -321,7 +322,7 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
         return res.status(409).json({ error: 'conversation recovery unsupported', code: 'unsupported' });
       }
       const paneId = typeof req.query.paneId === 'string' ? req.query.paneId : '';
-      if (!/^%\d+$/.test(paneId)) {
+      if (!isTerminalPaneId(paneId)) {
         return res.status(400).json({ error: 'invalid conversation recovery pane' });
       }
       return res.json({ receipt: await runtime.conversationActivation.recovery(paneId) });
@@ -338,7 +339,7 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
       }
       const paneId = typeof req.body?.paneId === 'string' ? req.body.paneId : '';
       const operationId = typeof req.body?.operationId === 'string' ? req.body.operationId : '';
-      if (!/^%\d+$/.test(paneId) || !/^[0-9a-f]{64}$/.test(operationId)) {
+      if (!isTerminalPaneId(paneId) || !/^[0-9a-f]{64}$/.test(operationId)) {
         return res.status(400).json({ error: 'invalid conversation recovery request' });
       }
       const result = await runtime.conversationActivation.recover(paneId, operationId);

@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import path, { join } from 'node:path';
+import { codexAppSocketPath } from '../src/cli/codexManaged.js';
 import { RuntimeConversationActivitySource } from '../src/agent-runtime/conversationActivity.js';
 import { ConversationService } from '../src/agent-runtime/conversation.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
@@ -11,6 +14,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCodexAppServer, projectCodexThread } from '../src/codexAppServer.js';
 import { createCodexConversationActivityReader } from '../src/agent-runtime/builtinRuntime.js';
 import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
+import { createCodexInteractionAdapter } from '../src/agents/codexInteraction.js';
+import { createCodexConversationControls } from '../src/agents/codexConversationControls.js';
+import { createCodexSessionControlAdapter } from '../src/agents/codexSessionControl.js';
 import type { CodexInteractionSnapshot } from '../src/codexAppServer.js';
 import type WebSocket from 'ws';
 import type { CodexStreamEvent } from '../src/codexStreamProtocol.js';
@@ -459,6 +465,373 @@ describe('Codex App Server projection', () => {
     firstTurn(thread).status = 'interrupted';
     expect(projectCodexThread(thread).at(-1)?.type).toBe('interrupt');
   });
+});
+
+describe('Codex App Server Rex bindings', () => {
+  const pane = 'rex:p:rex-test-1:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222:33333333-3333-3333-3333-333333333333';
+  const movedPane = pane.replace('22222222', '44444444');
+
+  it('scans only the verified Rex addresses alongside legacy tmux sockets', async () => {
+    const paths: string[] = [];
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true,
+      readdir: () => ['1.sock', 'r-eeeeeeeeeeeeeeeeeeeeeeee.sock'],
+      listRexPanes: async () => [pane],
+      rexSocketIdentity: () => 'socket-1',
+      connect: (socketPath) => { paths.push(socketPath); return fakeProxy().ws; },
+      setTimer: () => ({ unref() {} }), clearTimer: () => {},
+    });
+    try {
+      app.start();
+      await vi.waitFor(() => expect(paths).toHaveLength(2));
+      expect(paths).toContain('/home/test/.handmux/codex-app/1.sock');
+      expect(paths).toContainEqual(expect.stringMatching(/\/codex-app\/r-[a-f0-9]{24}\.sock$/));
+      expect(paths).not.toContain('/home/test/.handmux/codex-app/r-eeeeeeeeeeeeeeeeeeeeeeee.sock');
+    } finally { app.close(); }
+  });
+
+  it('keeps a loose Rex socket unbound and distinguishes a reliable native pane without a socket', async () => {
+    let socketExists = true;
+    const verifiedScopes: Array<string | undefined> = [];
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => socketExists,
+      listRexPanes: async (scope?: string) => { verifiedScopes.push(scope); return []; },
+      rexSocketIdentity: () => socketExists ? 'socket-1' : null,
+      connect: () => { throw new Error('unexpected socket connection'); },
+    });
+    try {
+      expect(await app.discover(pane)).toEqual({ managed: null, threadId: null });
+      socketExists = false;
+      expect(await app.discover(pane)).toEqual({ managed: false, threadId: null });
+      expect(verifiedScopes).toEqual([pane, pane]);
+    } finally { app.close(); }
+  });
+
+  it('preserves an unreachable Rex outbox while observing the same root in tmux', async () => {
+    const item = { id: 'rex-queued', text: 'wait for the old pane', createdAt: 1 };
+    const outboxStore = memoryStore({ version: 1, queues: [
+      { pane, threadId: 'thread-1', items: [item] },
+    ], receipts: [] });
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, outboxStore,
+      listRexPanes: async () => { throw new Error('Rex is offline'); },
+      connect: () => proxy.ws,
+    });
+    try {
+      expect(await app.discover('%1')).toEqual({ managed: true, threadId: 'thread-1' });
+      expect((await app.status('%1', 'thread-1')).queue).toEqual([]);
+      expect(outboxStore.snapshot()).toMatchObject({
+        queues: [{ pane, threadId: 'thread-1', items: [item] }],
+      });
+    } finally { app.close(); }
+  });
+
+  it('keeps a Rex outbox when its second endpoint check fails', async () => {
+    const item = { id: 'rex-queued', text: 'wait for the previous owner', createdAt: 1 };
+    const outboxStore = memoryStore({ version: 1, queues: [
+      { pane, threadId: 'thread-1', items: [item] },
+    ], receipts: [] });
+    let rexChecks = 0;
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, outboxStore,
+      listRexPanes: async () => {
+        if (++rexChecks !== 1) throw new Error('Rex disconnected during owner probe');
+        return [pane];
+      },
+      rexSocketIdentity: () => 'rex-old',
+      connect: () => proxy.ws,
+    });
+    try {
+      expect(await app.discover('%1')).toEqual({ managed: true, threadId: 'thread-1' });
+      expect(outboxStore.snapshot()).toMatchObject({ queues: [{ pane, threadId: 'thread-1', items: [item] }] });
+    } finally { app.close(); }
+  });
+
+  it('does not send a queued turn when the Rex address becomes unverified', async () => {
+    let verified = [pane];
+    let proxy!: ReturnType<typeof fakeProxy>;
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true,
+      listRexPanes: async () => verified,
+      rexSocketIdentity: () => 'socket-1',
+      connect: () => (proxy = fakeProxy({ status: { type: 'active', activeFlags: [] } })).ws,
+    });
+    try {
+      expect(await app.send(pane, 'thread-1', 'wait for verification')).toMatchObject({ queued: true });
+      verified = [];
+      proxy.push({
+        method: 'turn/completed',
+        params: { threadId: 'thread-1', turn: { id: 'completed', status: 'completed', items: [] } },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(proxy.sent.some(({ method }) => method === 'turn/start')).toBe(false);
+      await expect(app.send(pane, 'thread-1', 'stale send')).rejects.toThrow(/not managed|unavailable/);
+    } finally { app.close(); }
+  });
+
+  it('rebinds a moved Rex pane to the same socket and keeps the old address unavailable', async () => {
+    let verified = [pane];
+    let original!: ReturnType<typeof fakeProxy>;
+    const paths: string[] = [];
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true,
+      listRexPanes: async () => verified,
+      rexSocketIdentity: () => 'socket-1',
+      connect: (socketPath) => {
+        paths.push(socketPath);
+        if (paths.length === 1) return (original = fakeProxy({ status: { type: 'active', activeFlags: [] } })).ws;
+        return fakeProxy({ status: { type: 'active', activeFlags: [] } }).ws;
+      },
+    });
+    try {
+      const item = queueItemOf(await app.send(pane, 'thread-1', 'migrate me'));
+      verified = [movedPane];
+      expect((await app.status(movedPane, 'thread-1')).queue).toEqual([item]);
+      expect(paths).toEqual([paths[0], paths[0]]);
+      expect(original.ws.readyState).toBe(3);
+      expect(await app.discover(pane)).toEqual({ managed: null, threadId: null });
+    } finally { app.close(); }
+  });
+
+  it('never emits an approval reply on a replaced Rex socket', async () => {
+    let identity = 'socket-1';
+    let oldProxy!: ReturnType<typeof fakeProxy>;
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane],
+      rexSocketIdentity: () => identity,
+      connect: () => identity === 'socket-1' ? (oldProxy = fakeProxy()).ws : fakeProxy().ws,
+    });
+    try {
+      await app.discover(pane);
+      oldProxy.push({
+        id: 'old-approval', method: 'item/commandExecution/requestApproval',
+        params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'command-1', command: 'ls' },
+      });
+      await vi.waitFor(async () => expect((await app.status(pane, 'thread-1')).approvals).toHaveLength(1));
+      identity = 'socket-2';
+      await expect(app.decide(pane, 'thread-1', 'old-approval', 'accept')).rejects.toThrow(/no longer pending/);
+      expect(oldProxy.sent.some(({ id }) => id === 'old-approval')).toBe(false);
+    } finally { app.close(); }
+  });
+
+  it('discovers Codex through its socket symlink and retires the connection when the target changes', async () => {
+    const home = mkdtempSync('/tmp/hm-rex-link-');
+    const alias = codexAppSocketPath(pane, home);
+    const target = path.join(home, 'codex.sock');
+    const servers = [createServer(), createServer()];
+    const listen = (server: ReturnType<typeof createServer>) => new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(target, resolve);
+    });
+    let original!: ReturnType<typeof fakeProxy>;
+    const connect = vi.fn(() => fakeProxy().ws).mockImplementationOnce(() => (original = fakeProxy()).ws);
+    const app = createCodexAppServer({ home, listRexPanes: async () => [pane], connect });
+    try {
+      await listen(servers[0]!);
+      mkdirSync(path.dirname(alias), { recursive: true });
+      symlinkSync(target, alias);
+      await expect(app.discover(pane)).resolves.toEqual({ managed: true, threadId: 'thread-1' });
+      renameSync(target, `${target}.previous`);
+      await listen(servers[1]!);
+      await expect(app.discover(pane)).resolves.toEqual({ managed: true, threadId: 'thread-1' });
+      expect(connect.mock.calls).toEqual([[alias], [alias]]);
+      expect(original.ws.readyState).toBe(3);
+    } finally {
+      app.close();
+      await Promise.all(servers.map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an observed approval when the replacement Rex socket reuses its native ID', async () => {
+    type Proxy = ReturnType<typeof fakeProxy>;
+    let identity = 'old';
+    let original!: Proxy;
+    let replacement!: Proxy;
+    const approval = (command: string) => ({
+      id: 'local-approval', method: 'item/commandExecution/requestApproval',
+      params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'command-1', command },
+    });
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => identity,
+      connect: () => (identity === 'old' ? (original = fakeProxy())
+        : (replacement = fakeProxy({ resumeThread: () => {
+          replacement.push(approval('new command'));
+          return fixtureThread();
+        } }))).ws,
+    });
+    const run = { ref: { agentId: 'codex', paneId: pane, runId: 'old-run', sessionId: 'thread-1' },
+      signal: new AbortController().signal };
+    try {
+      await app.discover(pane);
+      original.push(approval('reviewed command'));
+      const adapter = createCodexInteractionAdapter(app);
+      const observation = await adapter.observeNative(run, () => {});
+      const pending = observation.checkpoint.pending[0];
+      expect(pending?.prompt).toBe('reviewed command');
+      identity = 'replacement';
+      expect(await adapter.dispatchResponse(run, { interactionId: pending!.id,
+        value: { type: 'approval', optionId: 'accept' },
+      })).toEqual({ status: 'stale_run' });
+      expect((await app.status(pane, 'thread-1')).approvals).toHaveLength(1);
+      expect(replacement.sent.some(({ id }) => id === 'local-approval')).toBe(false);
+    } finally { app.close(); }
+  });
+
+  it('rejects an ordinary prompt when the same idle root is observed on a replacement Rex socket', async () => {
+    let identity = 'old';
+    let replacement!: ReturnType<typeof fakeProxy>;
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => identity,
+      connect: () => identity === 'old' ? fakeProxy().ws : (replacement = fakeProxy()).ws,
+    });
+    const runtime = new AgentRunRuntime();
+    const run = await runtime.controller('codex', async () => true).attach({
+      paneId: pane, attachmentId: 'old-attachment', sessionId: 'thread-1', process: { pid: 202 },
+    });
+    const service = new ConversationService({ runs: runtime,
+      adapters: { codex: createCodexConversationAdapter({ app, findRollout: async () => null }) },
+      activitySource: new RuntimeConversationActivitySource({ codex: createCodexConversationActivityReader(app) }) });
+    const dispatch = app.dispatchPrompt.bind(app);
+    vi.spyOn(app, 'dispatchPrompt').mockImplementationOnce((...args) => {
+      identity = 'replacement';
+      return dispatch(...args);
+    });
+    try {
+      expect(await service.send(run, { delivery: 'prompt', clientRequestId: 'test-prompt', text: 'Send once' }))
+        .toMatchObject({ status: 'rejected', reason: 'stale_run', nativeMutation: false });
+      expect(await app.status(pane, 'thread-1')).toMatchObject({ status: { type: 'idle' } });
+      expect(replacement.sent.some(({ method }) => method === 'turn/start')).toBe(false);
+    } finally { app.close(); }
+  });
+
+  it('keeps an accepted first turn acknowledged when Rex replaces the socket during observation setup', async () => {
+    let identity = 'old';
+    let original!: ReturnType<typeof fakeProxy>;
+    let releaseTurn!: () => void;
+    const turnStartWait = new Promise<void>((resolve) => { releaseTurn = resolve; });
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => identity,
+      connect: () => identity === 'old' ? (original = fakeProxy({ empty: true, turnStartWait })).ws : fakeProxy().ws,
+    });
+    try {
+      await app.status(pane, 'thread-1');
+      const dispatch = app.dispatchPrompt(pane, 'thread-1', 'First turn', 'first-prompt');
+      await vi.waitFor(() => expect(original.sent.some(({ method }) => method === 'turn/start')).toBe(true));
+      identity = 'replacement';
+      releaseTurn();
+      expect(await dispatch).toMatchObject({ busy: false, result: { turn: { id: 'turn-2' } } });
+    } finally { releaseTurn(); app.close(); }
+  });
+
+  it.each(['startGoal', 'updateGoal', 'clearGoal', 'permission', 'model', 'compact'] as const)(
+    'refuses stale Rex %s control on a replacement socket for the same root', async (operation) => {
+      let identity = 'old';
+      let replacement!: ReturnType<typeof fakeProxy>;
+      const app = createCodexAppServer({
+        home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => identity,
+        connect: () => identity === 'old' ? fakeProxy().ws : (replacement = fakeProxy()).ws,
+      });
+      const run = { ref: { agentId: 'codex', paneId: pane, runId: 'old-run', sessionId: 'thread-1' },
+        signal: new AbortController().signal };
+      const controls = createCodexConversationControls(app, async () => {});
+      const models = createCodexSessionControlAdapter(app);
+      try {
+        await app.status(pane, 'thread-1');
+        const method = operation === 'permission' || operation === 'model' ? 'updateSettings' : operation;
+        const native = app[method].bind(app);
+        // The request passed its adapter/lease checks, then the physical endpoint was replaced.
+        vi.spyOn(app, method).mockImplementationOnce((...args) => {
+          identity = 'replacement';
+          return Reflect.apply(native, app, args);
+        });
+        const action = {
+          startGoal: () => controls.goal.start!(run, 'Objective'),
+          updateGoal: () => controls.goal.update!(run, { objective: 'Different objective' }),
+          clearGoal: () => controls.goal.clear!(run),
+          permission: () => controls.permission.update!(run, 'full-access'),
+          model: () => models.updateModelControl!(run, { model: 'gpt-test' }),
+          compact: () => controls.commands.execute(run, 'compact'),
+        }[operation];
+        let failure: unknown;
+        try { await action(); } catch (error) { failure = error; }
+        await app.status(pane, 'thread-1');
+        expect({ error: String(failure), writes: replacement.sent.flatMap(({ method: rpc }) => (
+          rpc?.match(/^thread\/(goal\/(clear|set)|settings\/update|compact\/start)$/) ? [rpc] : []
+        )) }).toEqual({ error: expect.stringMatching(/stale/i), writes: [] });
+      } finally { app.close(); }
+    },
+  );
+
+  it('retains the old run binding when a viewed permission snapshot outlives its Rex socket', async () => {
+    let identity = 'old';
+    let replacement!: ReturnType<typeof fakeProxy>;
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => identity,
+      connect: () => identity === 'old' ? fakeProxy().ws : (replacement = fakeProxy()).ws,
+    });
+    const run = { ref: { agentId: 'codex', paneId: pane, runId: 'old-run', sessionId: 'thread-1' },
+      signal: new AbortController().signal };
+    const controls = createCodexConversationControls(app, async () => {});
+    try {
+      await controls.permission.read(run);
+      identity = 'replacement';
+      await app.status(pane, 'thread-1');
+      await expect(controls.permission.update!(run, 'full-access')).rejects.toThrow(/stale/i);
+      expect(replacement.sent.some(({ method }) => method === 'thread/settings/update')).toBe(false);
+    } finally { app.close(); }
+  });
+
+  it('reports unknown on the first activity read for a replaced Rex process', async () => {
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => 'replacement',
+      verifyRexRun: async (_pane: string, process: { pid: number }) => process.pid === 303,
+      connect: () => fakeProxy().ws,
+    });
+    const activity = new RuntimeConversationActivitySource({ codex: createCodexConversationActivityReader(app) });
+    const run = { ref: { agentId: 'codex', paneId: pane, runId: 'old-run', sessionId: 'thread-1' },
+      signal: new AbortController().signal, process: { pid: 202, startedAt: 1, tty: '/dev/ttys003' } };
+    try {
+      expect(await activity.read(run)).toMatchObject({ activity: 'unknown' });
+    } finally { app.close(); }
+  });
+
+  it.each(['interrupt', 'steer'] as const)(
+    'refuses Rex %s when the replacement socket reuses the native turn ID', async (operation) => {
+      let identity = 'old';
+      let replacement!: ReturnType<typeof fakeProxy>;
+      const active = fixtureThread({ type: 'active' });
+      firstTurn(active).status = 'inProgress';
+      const connect = () => fakeProxy({ resumeThread: () => active, readThread: () => active });
+      const app = createCodexAppServer({
+        home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => identity,
+        connect: () => identity === 'old' ? connect().ws : (replacement = connect()).ws,
+      });
+      const run = { ref: { agentId: 'codex', paneId: pane, runId: 'old-run', sessionId: 'thread-1' },
+        signal: new AbortController().signal };
+      const adapter = createCodexConversationAdapter({ app });
+      try {
+        expect(await app.status(pane, 'thread-1')).toMatchObject({ activeTurnId: 'turn-1' });
+        const method = operation === 'steer' ? 'dispatchSteer' : operation;
+        const native = app[method].bind(app);
+        vi.spyOn(app, method).mockImplementationOnce((...args) => {
+          identity = 'replacement';
+          return Reflect.apply(native, app, args);
+        });
+        const result = operation === 'interrupt' ? await adapter.dispatchInterrupt!(run)
+          : await adapter.dispatchSteer!(run, {
+            text: 'Steer', clientRequestId: 'steer-1', anchor: { viewId: 'view' },
+            plan: { kind: 'steer-active-turn', activityEpoch: run.ref.runId,
+              activityRevision: 1, nativeTurnId: 'turn-1' },
+          });
+        await app.status(pane, 'thread-1');
+        expect(result).toMatchObject({ reason: 'stale_run' });
+        expect(replacement.sent.some(({ method: rpc }) => rpc === `turn/${operation}`)).toBe(false);
+      } finally { app.close(); }
+    },
+  );
 });
 
 describe('Codex App Server client', () => {

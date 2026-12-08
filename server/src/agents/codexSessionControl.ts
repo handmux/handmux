@@ -6,13 +6,15 @@ import type {
   AgentServiceTierOption,
   AgentSessionControlAdapterV1,
 } from '../agent-runtime/sessionControl.js';
+import { captureCodexRunBinding, codexBindingArgs, codexRunBinding } from '../codexAppServer.js';
+import type { CodexRunBinding, CodexRunBindingSource } from '../codexAppServer.js';
 
 type JsonRecord = Record<string, unknown>;
 
-export interface CodexSessionControlApp {
-  models(pane: string, threadId: string): Promise<unknown>;
-  status(pane: string, threadId: string): Promise<unknown>;
-  updateSettings(pane: string, threadId: string, updates: JsonRecord): Promise<unknown>;
+export interface CodexSessionControlApp extends CodexRunBindingSource {
+  models(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+  status(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+  updateSettings(pane: string, threadId: string, updates: JsonRecord, binding?: CodexRunBinding): Promise<unknown>;
 }
 
 const record = (value: unknown): JsonRecord | null => (
@@ -113,10 +115,11 @@ export function createCodexSessionControlAdapter(
   const read = async (
     pane: string,
     threadId: string,
+    binding?: CodexRunBinding,
   ): Promise<AgentModelControlSnapshot> => {
     const [models, status] = await Promise.all([
-      app.models(pane, threadId),
-      app.status(pane, threadId),
+      app.models(pane, threadId, ...codexBindingArgs(binding)),
+      app.status(pane, threadId, ...codexBindingArgs(binding)),
     ]);
     return snapshot(models, status);
   };
@@ -128,14 +131,15 @@ export function createCodexSessionControlAdapter(
       // Codex App Server's model/list is already a live native read and exposes no stronger refresh
       // operation. `refresh` therefore has the same semantics instead of being backed by a Web cache.
       void options?.refresh;
-      return read(run.ref.paneId, threadId);
+      return read(run.ref.paneId, threadId, codexRunBinding(run));
     },
     async updateModelControl(run, patch: AgentModelControlPatch) {
       const threadId = run.ref.sessionId;
       if (!threadId || run.signal.aborted) throw new Error('Codex run is unavailable');
-      await app.updateSettings(run.ref.paneId, threadId, { ...patch });
+      const binding = captureCodexRunBinding(app, run);
+      await app.updateSettings(run.ref.paneId, threadId, { ...patch }, ...codexBindingArgs(binding));
       if (run.signal.aborted) throw new Error('Codex run is unavailable');
-      return read(run.ref.paneId, threadId);
+      return read(run.ref.paneId, threadId, binding);
     },
   };
 }

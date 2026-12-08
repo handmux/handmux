@@ -49,7 +49,7 @@ import { createGracefulShutdown, createWorkspaceBackground } from './workspace/c
 import { createWorkspaceRuntime } from './workspace/runtime.js';
 import { createBrowserWorkerClient } from './browser/workerClient.js';
 import { createTerminalStream } from './terminalStream.js';
-import { createTerminalBackends } from './terminalBackends.js';
+import { createTerminalBackends, parseRexPaneAddress } from './terminalBackends.js';
 import { resolveRexSocket } from './terminalBackendConfig.js';
 import { createCodexAppServer } from './codexAppServer.js';
 import { migrateLegacyCodexOutbox } from './agent-runtime/migrateLegacyCodexOutbox.js';
@@ -65,6 +65,10 @@ import {
   createLocalAgentProcessContext,
   TmuxAgentPaneSource,
 } from './agent-runtime/tmuxRuntime.js';
+import { createRexAgentPaneSource, verifyRexAgentPane } from './agent-runtime/rexPaneSource.js';
+import { codexAppSocketPath } from './cli/codexManaged.js';
+import type { ForegroundProcessIdentity } from './agent-runtime/adapter.js';
+import type { AgentRunLease } from './agent-runtime/run.js';
 import { InboxPushProjection } from './agent-runtime/inboxPushProjection.js';
 import { defaultGit } from './git.js';
 import {createProjectTaskExecutionService} from './projectTask/taskExecution.js';
@@ -75,6 +79,7 @@ import { inspectCodexOpenRootSession } from './agents/codexOpenSession.js';
 import { inspectSharedCodexEmptyRoot } from './cli/codexPaneRelay.js';
 import { CodexActivationReceiptStore } from './agents/codexActivationReceipt.js';
 import { CodexRestartReceiptStore } from './agents/codexRestartReceipt.js';
+import { verifyManagedCodexProcessFamily } from './agents/codexConversationRestart.js';
 import { ApiAccountService, apiAccountsPath } from './apiAccounts.js';
 import { ClaudeHookBridgeConnector } from '../connectors/claude/index.js';
 import { CodeBuddyHookBridgeConnector } from '../connectors/codebuddy/index.js';
@@ -90,7 +95,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // supported entry point — go through the CLI.
 const cfg = loadConfig();
 // Linux can provide the private runtime directory only after the user logs in.
-const terminalBackends = createTerminalBackends(commands, () => resolveRexSocket(cfg.terminalBackends));
+const rexSocket = () => resolveRexSocket(cfg.terminalBackends);
+const terminalBackends = createTerminalBackends(commands, rexSocket);
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();
@@ -198,11 +204,47 @@ const workspace = createWorkspaceRuntime({
   home,
 });
 
+// Reconciliation uses a shared pane roster. The legacy Hook sources still inspect tmux.
+const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: 3_000 });
+const agentPanes = createRexAgentPaneSource({ tmux: tmuxAgentPanes, socket: rexSocket, agentIds: ['codex'] });
+const agentProcess = createLocalAgentProcessContext();
+
+async function verifyManagedRexCodexPane(socket: string, pane: string, anchor?: NonNullable<AgentRunLease['process']>) {
+  const current = await verifyRexAgentPane(socket, pane);
+  if (!current) return false;
+  const group = await agentProcess.inspectForegroundGroupFresh?.(current.pane) ?? [];
+  const family = verifyManagedCodexProcessFamily(group, codexAppSocketPath(pane, agentHome));
+  if (!family) return false;
+  const members = [family.tui, family.appServer];
+  if (anchor && (anchor.startedAt === undefined || !anchor.tty || !members.some(member => (
+    member.pid === anchor.pid && member.startedAt === anchor.startedAt && member.tty === anchor.tty
+  )))) return false;
+  const verified = await Promise.all(members.map(async member => (
+    sameTerminalProcess(await current.inspectProcess(member.pid) ?? undefined, member)
+  )));
+  return verified.every(Boolean);
+}
+
+async function listManagedRexCodexPanes(paneId?: string): Promise<string[]> {
+  const socket = rexSocket();
+  if (!socket) return [];
+  const candidates = paneId ? [paneId] : (await agentPanes.list())
+    .filter(pane => pane.availability !== 'unknown' && parseRexPaneAddress(pane.paneId) !== null)
+    .map(pane => pane.paneId);
+  const verified = await Promise.all(candidates.map(async id => await verifyManagedRexCodexPane(socket, id) ? id : null));
+  return verified.filter((pane): pane is string => pane !== null);
+}
+
 // Claude states come from Hooks; Codex states come only from App Server. Both feed the same inbox and
 // workspace checkpointer, but no Codex Hook state is accepted as a fallback.
 let events: ReturnType<typeof createClaudeEvents> | null = null;
 codexApp = createCodexAppServer({
   home: agentHome,
+  listRexPanes: listManagedRexCodexPanes,
+  async verifyRexRun(pane, process) {
+    const socket = rexSocket();
+    return socket ? verifyManagedRexCodexPane(socket, pane, process) : false;
+  },
   // Conversation Core is the only queue owner. The legacy file is migrated above and retained as a backup.
   outboxStore: null,
   onStateChange: () => {
@@ -220,11 +262,6 @@ try {
 } catch {
   health.set('codex', 'degraded', 'codex-start-failed');
 }
-// This snapshot drives Runtime reconciliation, and every reconciliation re-probes each pane it tracks: the
-// tmux read is ~13ms, but a `node` pane costs 100ms+ once ps/lsof run, so a 1s cadence burned 1-2.5
-// core-seconds per second on a 35-pane host. Nothing the UI needs comes from that frequency, so the snapshot
-// runs at 3s: an Agent starting or exiting is noticed within that window.
-const agentPanes = new TmuxAgentPaneSource({ commands, pollMs: 3_000 });
 // CodeBuddy's state file is read by the Inbox Connector below AND by the conversation lens's pane → session
 // bind, so it is resolved once here, above both.
 // A refused send is the hardest report to act on: the user sees "终端有未确认的草稿" over an editor they
@@ -242,7 +279,31 @@ function reportUnreadableEditor(label: string, paneId: string, detail: string): 
 const codebuddyStateFile = process.env.CODEBUDDY_STATE_FILE || codebuddyStatePath(home);
 const codebuddyProjectsRoot = path.join(agentHome, '.codebuddy', 'projects');
 const codebuddyEvents = createCodebuddyEvents({ stateFile: codebuddyStateFile, projectsRoot: codebuddyProjectsRoot });
-const agentProcess = createLocalAgentProcessContext();
+
+const rexPaneControl = {
+  paneEpoch: terminalBackends.rexAgentPaneEpoch,
+  async runPaneCommand(pane: string, command: string, verify: () => Promise<void>, signal: AbortSignal, beforeSend: () => void) {
+    if (!commands.isValidStartupCmd(command)) throw new Error('Invalid terminal recovery command');
+    await terminalBackends.rexAgentWrite(pane, { text: command, enter: true }, signal, () => {}, verify, beforeSend);
+  },
+};
+
+function sameTerminalProcess(actual: ForegroundProcessIdentity | undefined, expected: ForegroundProcessIdentity): boolean {
+  return !!actual && actual.pid === expected.pid && actual.startedAt === expected.startedAt
+    && actual.tty === expected.tty && actual.executable === expected.executable;
+}
+
+async function verifyRexForeground(pane: string, expected: ForegroundProcessIdentity): Promise<void> {
+  const socket = rexSocket();
+  const current = socket ? await verifyRexAgentPane(socket, pane) : null;
+  if (sameTerminalProcess(current?.foreground, expected)) return;
+  const group = current ? await agentProcess.inspectForegroundGroupFresh?.(current.pane) ?? [] : [];
+  if (!current || !group.some(actual => sameTerminalProcess(actual, expected))
+    || !sameTerminalProcess(await current.inspectProcess(expected.pid) ?? undefined, expected)) {
+    throw new Error('Rex terminal process changed');
+  }
+}
+
 const agentRuntime = createBuiltinAgentRuntime({
   onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
   home: agentHome,
@@ -311,6 +372,15 @@ const agentRuntime = createBuiltinAgentRuntime({
         id, path.join(codexHome, 'sessions'));
     },
     runPaneCommand: (pane, command) => commands.runPaneCommand(pane, command),
+    rex: {
+      ...rexPaneControl,
+      async interrupt(pane, target, verify, signal, beforeSend) {
+        await terminalBackends.rexAgentWrite(pane, { keys: ['C-c'] }, signal, () => {}, async () => {
+          await verify();
+          await verifyRexForeground(pane, target);
+        }, beforeSend);
+      },
+    },
   },
   codexRestartCommands: {
     paneEpoch: async () => {
@@ -319,9 +389,43 @@ const agentRuntime = createBuiltinAgentRuntime({
     },
     runPaneCommand: (pane, command) => commands.runPaneCommand(pane, command),
     terminate: (pid, signal) => process.kill(pid, signal),
+    rex: {
+      ...rexPaneControl,
+      async returnShell(pane, wrapper) {
+        const socket = rexSocket();
+        const current = socket ? await verifyRexAgentPane(socket, pane) : null;
+        const shell = current && wrapper.ppid !== undefined ? await current.inspectProcess(wrapper.ppid) : null;
+        if (!shell || shell.pid !== wrapper.ppid || shell.tty !== wrapper.tty
+          || !/^(?:sh|bash|zsh|fish|dash|ksh|tcsh)$/.test(path.basename(shell.executable))) return null;
+        return shell;
+      },
+      terminate(pane, target, verify, signal, beforeSend) {
+        return terminalBackends.rexAgentWithPane(pane, signal, async () => {
+          await verify();
+          await verifyRexForeground(pane, target);
+        }, () => {
+          beforeSend();
+          return process.kill(target.pid, 'SIGTERM');
+        });
+      },
+    },
   },
-  codexClear: async (pane, threadId) => {
-    await clearCodexConversationThroughTui(codexApp, commands, pane, threadId);
+  codexClear: async (pane, threadId, binding) => {
+    if (!parseRexPaneAddress(pane)) {
+      await clearCodexConversationThroughTui(codexApp, commands, pane, threadId);
+      return;
+    }
+    if (!binding) throw new Error('Codex session changed');
+    const signal = AbortSignal.any([binding.signal, AbortSignal.timeout(8_000)]);
+    const verify = () => codexApp.verifyRunBinding(pane, threadId, binding);
+    await clearCodexConversationThroughTui(codexApp, send => (
+      terminalBackends.rexAgentInputSequence(pane, signal, () => {}, verify, write => send({
+        exitCopyModeIfActive: () => Promise.resolve(),
+        sendKey: (_pane, key) => write({ keys: [key] }),
+        sendText: (_pane, text) => write({ text, enter: false }),
+        sendEnter: () => write({ text: '', enter: true }),
+      }))
+    ), pane, threadId);
   },
 });
 const claudeInboxBridge = new ClaudeHookBridgeConnector({
@@ -331,7 +435,7 @@ const claudeInboxBridge = new ClaudeHookBridgeConnector({
   stateDirectory: path.join(agentRuntimeDirectory, 'connectors', 'claude'),
   hookStateFile: stateFile,
   eventDirectory: `${stateFile}.events`,
-  panes: agentPanes,
+  panes: tmuxAgentPanes,
   process: agentProcess,
   logger: (message, error) => {
     const detail = logDetail(error);
@@ -347,7 +451,7 @@ const codebuddyInboxBridge = new CodeBuddyHookBridgeConnector({
   stateDirectory: path.join(agentRuntimeDirectory, 'connectors', 'codebuddy'),
   hookStateFile: codebuddyStateFile,
   eventDirectory: `${codebuddyStateFile}.events`,
-  panes: agentPanes,
+  panes: tmuxAgentPanes,
   process: agentProcess,
   logger: (message, error) => {
     const detail = logDetail(error);
@@ -370,7 +474,11 @@ const inboxPush = new InboxPushProjection({
   runs: agentRuntime.runs,
   panes: agentPanes,
   push,
-  projectLocation: async pane=>{const role=await projectAgentLaunch.notificationLocation(pane.paneId,pane.sessionName);return role===undefined?projectTerminals.notificationLocation(pane.paneId,pane.sessionName):role;},
+  projectLocation: async pane => {
+    if (parseRexPaneAddress(pane.paneId)) return undefined;
+    const role = await projectAgentLaunch.notificationLocation(pane.paneId, pane.sessionName);
+    return role === undefined ? projectTerminals.notificationLocation(pane.paneId, pane.sessionName) : role;
+  },
 });
 inboxPush.start();
 agentRuntime.start().catch((error) => {

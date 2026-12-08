@@ -2,6 +2,9 @@ import { stat as statFile } from 'node:fs/promises';
 import { parseCodexGoal } from '../codexStreamProtocol.js';
 import { readLatestContextUsage } from '../codexUsageSnapshot.js';
 import type { CodexContextUsage } from '../codexUsageSnapshot.js';
+import { captureCodexRunBinding, codexBindingArgs, codexRunBinding } from '../codexAppServer.js';
+import type { CodexRunBinding, CodexRunBindingSource } from '../codexAppServer.js';
+import type { AgentRunLease } from '../agent-runtime/run.js';
 import { resolveCodexRollout, sessionsDir } from './codex.js';
 import type {
   AgentConversationCommandControllerV1,
@@ -16,14 +19,14 @@ import type {
 
 type JsonRecord = Record<string, unknown>;
 
-export interface CodexConversationControlApp {
-  status(pane: string, threadId: string): Promise<unknown>;
-  compact(pane: string, threadId: string): Promise<unknown>;
-  getGoal(pane: string, threadId: string): Promise<unknown>;
-  startGoal(pane: string, threadId: string, objective: string): Promise<unknown>;
-  updateGoal(pane: string, threadId: string, updates: JsonRecord): Promise<unknown>;
-  clearGoal(pane: string, threadId: string): Promise<unknown>;
-  updateSettings(pane: string, threadId: string, updates: JsonRecord): Promise<unknown>;
+export interface CodexConversationControlApp extends CodexRunBindingSource {
+  status(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+  compact(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+  getGoal(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+  startGoal(pane: string, threadId: string, objective: string, binding?: CodexRunBinding): Promise<unknown>;
+  updateGoal(pane: string, threadId: string, updates: JsonRecord, binding?: CodexRunBinding): Promise<unknown>;
+  clearGoal(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
+  updateSettings(pane: string, threadId: string, updates: JsonRecord, binding?: CodexRunBinding): Promise<unknown>;
 }
 
 export interface CodexConversationControls {
@@ -150,7 +153,7 @@ function planSnapshot(value: unknown) {
 
 export function createCodexConversationControls(
   app: CodexConversationControlApp,
-  clear: (pane: string, threadId: string) => Promise<void>,
+  clear: (pane: string, threadId: string, binding?: CodexRunBinding) => Promise<void>,
   {
     sessionsRoot = sessionsDir(),
     findRollout = resolveCodexRollout,
@@ -159,7 +162,7 @@ export function createCodexConversationControls(
     now = Date.now,
   }: CodexConversationControlOptions = {},
 ): CodexConversationControls {
-  let cached: { key: string; expiresAt: number; value: Promise<unknown> } | undefined;
+  let cached: { key: string; owner: AbortSignal | undefined; expiresAt: number; value: Promise<unknown> } | undefined;
   type RecoveredContext = {
     checkedAt: number;
     file: string | null;
@@ -231,11 +234,13 @@ export function createCodexConversationControls(
     });
     return pending;
   };
-  const status = (pane: string, threadId: string): Promise<unknown> => {
+  const status = (run: AgentRunLease): Promise<unknown> => {
+    const { pane, threadId } = target(run);
+    const binding = codexRunBinding(run);
     const key = `${pane}\0${threadId}`;
-    if (cached?.key === key && cached.expiresAt >= now()) return cached.value;
-    const value = app.status(pane, threadId);
-    cached = { key, expiresAt: now() + 100, value };
+    if (cached?.key === key && cached.owner === binding?.signal && cached.expiresAt >= now()) return cached.value;
+    const value = app.status(pane, threadId, ...codexBindingArgs(binding));
+    cached = { key, owner: binding?.signal, expiresAt: now() + 100, value };
     void value.catch(() => { if (cached?.value === value) cached = undefined; });
     return value;
   };
@@ -245,37 +250,40 @@ export function createCodexConversationControls(
       apiVersion: 1,
       async read(run) {
         const { pane, threadId } = target(run);
-        return parseCodexGoal(await app.getGoal(pane, threadId));
+        return parseCodexGoal(await app.getGoal(pane, threadId, ...codexBindingArgs(codexRunBinding(run))));
       },
       async start(run, objective) {
         const { pane, threadId } = target(run);
-        const goal = parseCodexGoal(await app.startGoal(pane, threadId, objective));
+        const binding = captureCodexRunBinding(app, run);
+        const goal = parseCodexGoal(await app.startGoal(pane, threadId, objective, ...codexBindingArgs(binding)));
         if (!goal) throw new Error('Codex returned an invalid Goal');
         invalidate(); return goal;
       },
       async update(run, patch) {
         const { pane, threadId } = target(run);
-        const goal = parseCodexGoal(await app.updateGoal(pane, threadId, patch));
+        const binding = captureCodexRunBinding(app, run);
+        const goal = parseCodexGoal(await app.updateGoal(pane, threadId, patch, ...codexBindingArgs(binding)));
         if (!goal) throw new Error('Codex returned an invalid Goal');
         invalidate(); return goal;
       },
       async clear(run) {
         const { pane, threadId } = target(run);
-        await app.clearGoal(pane, threadId); invalidate();
+        const binding = captureCodexRunBinding(app, run);
+        await app.clearGoal(pane, threadId, ...codexBindingArgs(binding));
+        invalidate();
       },
     },
     plan: {
       apiVersion: 1,
       async read(run) {
-        const { pane, threadId } = target(run);
-        return planSnapshot(await status(pane, threadId));
+        return planSnapshot(await status(run));
       },
     },
     context: {
       apiVersion: 1,
       async read(run) {
-        const { pane, threadId } = target(run);
-        const snapshot = contextSnapshot(await status(pane, threadId));
+        const { threadId } = target(run);
+        const snapshot = contextSnapshot(await status(run));
         if (snapshot.usedTokens !== undefined && snapshot.totalTokens !== undefined) return snapshot;
         const recovered = await recoverContext(threadId);
         return recovered ? {
@@ -288,14 +296,14 @@ export function createCodexConversationControls(
     permission: {
       apiVersion: 1,
       async read(run) {
-        const { pane, threadId } = target(run);
-        return permissionSnapshot(await status(pane, threadId));
+        return permissionSnapshot(await status(run));
       },
       async update(run, mode) {
         const { pane, threadId } = target(run);
-        await app.updateSettings(pane, threadId, PERMISSION_SETTINGS[mode]);
+        const binding = captureCodexRunBinding(app, run);
+        await app.updateSettings(pane, threadId, PERMISSION_SETTINGS[mode], ...codexBindingArgs(binding));
         invalidate();
-        return permissionSnapshot(await status(pane, threadId));
+        return permissionSnapshot(await status(run));
       },
     },
     commands: {
@@ -303,8 +311,9 @@ export function createCodexConversationControls(
       commands: ['compact', 'clear'],
       async execute(run, command) {
         const { pane, threadId } = target(run);
-        if (command === 'compact') await app.compact(pane, threadId);
-        else await clear(pane, threadId);
+        const args = codexBindingArgs(captureCodexRunBinding(app, run));
+        if (command === 'compact') await app.compact(pane, threadId, ...args);
+        else await clear(pane, threadId, ...args);
         invalidate();
       },
     },
