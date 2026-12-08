@@ -14,7 +14,7 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('const paneSurfaceOwnerKey =');
     expect(source).toContain('<PaneSurfaceHost');
     expect(source).toContain('primary={displayWorkspace.paneId && (');
-    expect(source).toContain('controls={chatLens ? (');
+    expect(source).toContain('controls={placeholderPane ? null : chatLens ? (');
     expect(source).toContain('key={`conversation-view\\0');
     expect(surfaceHost).toContain('key={`controls\\0${controlsKey}`}');
   });
