@@ -259,7 +259,7 @@ describe('CLI lifecycle', () => {
     writeCache(home, { checkedAt: Date.now(), latest: VERSION, whatsNew: null });
     const r = runCli(home, ['start', '--no-qr']);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain(`Rex terminal (experimental): ${rex ? 'off → on' : 'on → off'}`);
+    expect(r.stdout).toContain(`Rex terminal (experimental): ${rex ? 'off → automatic discovery' : 'automatic discovery → off'}`);
     expect(r.stdout).toContain('handmux restart');
   });
 
