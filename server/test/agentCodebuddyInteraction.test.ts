@@ -309,6 +309,50 @@ describe('CodeBuddy Interaction adapter', () => {
     await handle.close();
   });
 
+  it('shows a terminal-only card for the live checkbox question without a numbered cursor', async () => {
+    // CodeBuddy 2.190.0 runs this picker with checkbox markers and no visible cursor on a numbered row.
+    const checkboxScreen = [
+      '────────────────────────────────',
+      '←  ☐ Colors  ✔ Submit  →',
+      '',
+      'Which colors do you want?',
+      '',
+      '☐ 1. Red',
+      '     Select the color Red',
+      '☐ 2. Blue',
+      '     Select the color Blue',
+      '☐ 3. Green',
+      '     Select the color Green',
+      '☐ 4. Type something',
+      '  Submit',
+      '',
+      '  Chat about this',
+      '',
+      'Enter to select · ↑/↓ to navigate · Esc to cancel',
+    ].join('\n');
+    const run = await lease();
+    let screen = checkboxScreen;
+    const events = vi.fn();
+    const sendChoice = vi.fn();
+    const adapter = createCodeBuddyInteractionAdapter({
+      capturePlain: async () => screen, sendChoice,
+    }, 10);
+    const handle = await adapter.observeNative(run, events);
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      expect(pending).toMatchObject({ type: 'local_only', prompt: 'Which colors do you want?' });
+      expect(pending.options).toBeUndefined();
+      expect(await adapter.dispatchResponse(run, {
+        interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:1'] },
+      })).toEqual({ status: 'rejected', reason: 'local_only' });
+      expect(sendChoice).not.toHaveBeenCalled();
+      screen = `${checkboxScreen}\n${normalEditor}`;
+      await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'resolved', interactionId: pending.id,
+      })));
+    } finally { await handle.close(); }
+  });
+
   it('reads the permission gate, whose cursor is `>` rather than `❯`', async () => {
     const run = await lease();
     const adapter = createCodeBuddyInteractionAdapter({

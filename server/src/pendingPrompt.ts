@@ -45,6 +45,7 @@ const ASK_CHROME_RE = /^\s*(?:[❯›»>]\s*)?(?:Next|Submit|Chat about this|Ski
 const ASK_ADVANCE_RE = /^\s*(?:[❯›»>]\s*)?(?:Next|Submit)\s*$/i;
 const MODE_HINT_RE = /^\s*(?:[⏵»>]+\s*)?[\w -]+ mode on(?:\s+·\s+.*)?\s*$/i;
 const CHECKBOX_OPTION_RE = /^\s*(?:[❯›»>]\s*)?[☐☑☒□■]\s*\d+\./;
+const CHECKBOX_TAB_RE = /^\s*←\s+.*✔\s*Submit\s+→\s*$/;
 // Leading decoration on the header line.
 const HEADER_DECOR_RE = /^[\s☐☑☒◯●○·•\-*]+/;
 // A menu footer (single-question / permission), used only as a title boundary — NOT required to detect a menu.
@@ -157,6 +158,7 @@ export interface PendingPrompt {
   title: string;
   options: PendingPromptOption[];
   cursor: number | null;
+  localOnly?: true;
   leadIn?: string;
   multi?: true;
   step?: number;
@@ -177,6 +179,23 @@ export function pendingPromptIdentity(prompt: PendingPrompt): string {
   ]);
 }
 
+function parseCheckboxQuestion(lines: string[]): PendingPrompt | null {
+  let footer = lines.length - 1;
+  while (footer >= 0 && (!lines[footer] || MODE_HINT_RE.test(lines[footer]!))) footer--;
+  if (footer < 0 || !ASK_FOOTER_RE.test(lines[footer]!)) return null;
+  let tab = footer - 1;
+  while (tab >= 0 && !CHECKBOX_TAB_RE.test(lines[tab]!)) tab--;
+  if (tab < 0) return null;
+  const body = lines.slice(tab + 1, footer);
+  const firstOption = body.findIndex((line) => CHECKBOX_OPTION_RE.test(line));
+  if (firstOption < 1) return null;
+  const options = body.slice(firstOption);
+  if (!options.some((line) => ASK_ADVANCE_RE.test(line))
+    || options.some((line) => !CHECKBOX_OPTION_RE.test(line) && !isDesc(line) && !ASK_CHROME_RE.test(line))) return null;
+  const title = body.slice(0, firstOption).map((line) => line.trim()).filter(Boolean).join(' ');
+  return title ? { kind: 'question', title, options: [], cursor: null, localOnly: true } : null;
+}
+
 // capture-pane text → a normalized pending prompt, or null when no interactive menu is on screen.
 //   { kind:'question'|'permission', title, options:[{n,label,description}], cursor,
 //     multi, step, total, submit }
@@ -184,6 +203,10 @@ export function pendingPromptIdentity(prompt: PendingPrompt): string {
 // `submit` marks the final review screen (options are Submit answers / Cancel).
 export function parsePendingPrompt(text: unknown, observedOther?: number): PendingPrompt | null {
   const lines = stripAnsi(text).split('\n').map(stripRight);
+  // A checkbox picker can render with no numbered cursor in plain text. Its footer and controls identify
+  // the current question, but the visible capture cannot tell us where remote keystrokes would land.
+  const checkboxQuestion = parseCheckboxQuestion(lines);
+  if (checkboxQuestion) return checkboxQuestion;
 
   // Anchor on the cursor-selected option (present in every menu: question, permission, review). Take the
   // LAST one so stale menus higher in the scrollback are ignored — the live menu is at the bottom.

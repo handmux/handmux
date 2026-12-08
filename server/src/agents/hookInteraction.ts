@@ -50,6 +50,7 @@ function normalizedPrompt(prompt: PendingPrompt, providerId: string, questionAct
   // which this adapter cannot know (a fresh observation has no memory of what it saw before).
   const signature = pendingPromptIdentity(prompt);
   const id = `${providerId}-prompt:${createHash('sha256').update(signature).digest('hex').slice(0, 24)}`;
+  if (prompt.localOnly) return { id, type: 'local_only', prompt: prompt.title };
   return {
     id,
     type: 'select',
@@ -177,6 +178,7 @@ export function createHookInteractionAdapter(
       if (!pending || pending.interaction.id !== request.interactionId || binding.dispatching) {
         return { status: 'already_resolved' };
       }
+      if (pending.native.localOnly) return { status: 'rejected', reason: 'local_only' };
       const validate = (): boolean => !run.signal.aborted && active.get(run.ref.runId) === binding && binding.pending === pending;
       if (request.value.type === 'cancel' || request.value.type === 'text') {
         if (!control.sendQuestionResponse || (request.value.type === 'cancel' ? !pending.interaction.canCancel
