@@ -1368,6 +1368,28 @@ describe('desktop terminal input', () => {
     );
   });
 
+  it.each(['unchanged', 'short'])('stops asking for older rows after a %s history reply', async (reply) => {
+    vi.useFakeTimers();
+    const frame = (historyLines) => ({
+      width: 80, height: 24, alt: false, historyLines, hash: `history-${historyLines}`,
+      ansi: Array.from({ length: 24 + historyLines }, (_, i) => `line-${i}`).join('\n'),
+    });
+    mocks.getHistory.mockResolvedValueOnce(frame(44))
+      .mockResolvedValueOnce(reply === 'unchanged' ? { unchanged: true } : frame(60));
+    const view = render(<Terminal pane="%history" desktop />);
+    await act(async () => {});
+    const term = mocks.instances[0];
+    const viewport = view.container.querySelector('.terminal__live .xterm-viewport');
+    term.buffer.active.baseY = 44;
+    term.buffer.active.viewportY = 0;
+    const scroll = () => viewport.dispatchEvent(new Event('scroll'));
+    await act(async () => scroll());
+    expect(mocks.getHistory).toHaveBeenLastCalledWith('%history', 100, 'history-44');
+
+    await act(async () => scroll());
+    expect(mocks.getHistory).toHaveBeenCalledTimes(2);
+  });
+
   it('pauses only past the 15-line live zone and resyncs when returning to it', async () => {
     vi.useFakeTimers();
     let callbacks;

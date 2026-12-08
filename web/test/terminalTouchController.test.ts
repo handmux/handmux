@@ -185,6 +185,22 @@ describe('terminal touch history pull', () => {
     controller.dispose();
   });
 
+  it('lets a swipe towards newer rows reach xterm when starting at the top', () => {
+    const { controller, screen, maybePullMore } = setup();
+    const reachedXterm = vi.fn();
+    screen.addEventListener('touchmove', reachedXterm);
+    try {
+      screen.dispatchEvent(touchEvent('touchstart', 170));
+      const move = touchEvent('touchmove', 130);
+      screen.dispatchEvent(move);
+      expect(maybePullMore).not.toHaveBeenCalled();
+      expect(move.defaultPrevented).toBe(false);
+      expect(reachedXterm).toHaveBeenCalledOnce();
+    } finally {
+      controller.dispose();
+    }
+  });
+
   it('never blocks continuous wheel scrolling', () => {
     const { controller, screen, maybePullMore } = setup();
     const reachedXterm = vi.fn();
@@ -203,10 +219,10 @@ describe('terminal touch history pull', () => {
     expect(reachedXterm).toHaveBeenCalledTimes(2);
 
     screen.dispatchEvent(new WheelEvent('wheel', {
-      deltaY: -40, bubbles: true, cancelable: true,
+      deltaY: 40, bubbles: true, cancelable: true,
     }));
 
-    expect(maybePullMore).toHaveBeenCalledTimes(3);
+    expect(maybePullMore).toHaveBeenCalledTimes(2);
     expect(reachedXterm).toHaveBeenCalledTimes(3);
     controller.dispose();
   });

@@ -145,7 +145,7 @@ export function createTerminalTouchController({
       const hitEdge = Math.abs(step.delta) >= 1 && element[property] === before;
       if (property === 'scrollTop') {
         showScrollPosition();
-        maybePullMore();
+        if (step.delta < 0) maybePullMore();
       }
       if (step.done || hitEdge || flingRAF == null) {
         flingRAF = null;
@@ -294,8 +294,11 @@ export function createTerminalTouchController({
       event.stopPropagation();
       return;
     }
+    const y = touch.clientY;
+    const stepY = y - wheelPreviousY;
+    wheelPreviousY = y;
     showScrollPosition();
-    maybePullMore();
+    if (stepY > 0) maybePullMore();
     if (historyPullFrozen) {
       scrollVelocityY = 0;
       event.preventDefault();
@@ -303,9 +306,6 @@ export function createTerminalTouchController({
       return;
     }
 
-    const y = touch.clientY;
-    const stepY = y - wheelPreviousY;
-    wheelPreviousY = y;
     if (getStreamExact()) {
       event.preventDefault();
       event.stopPropagation();
@@ -459,7 +459,7 @@ export function createTerminalTouchController({
       return;
     }
     showScrollPosition();
-    maybePullMore();
+    if (event.deltaY < 0) maybePullMore();
   };
 
   const onPointerDown = (event: PointerEvent): void => {

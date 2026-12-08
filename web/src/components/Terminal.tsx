@@ -454,6 +454,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     // only what's shown plus a little scroll-up slack. Floor 24 covers a not-yet-fit grid; cap at MAX_LINES.
     const liveDepth = () => Math.min(MAX_LINES, Math.max(24, term.rows + LIVE_MARGIN));
     let depth = liveDepth();
+    let reachedHistoryStart = false;
     let historyPullRetryAfter = 0;
     let freezeTouchForHistoryPull = () => {};
     let settleHistoryAnchor = (target: number): void => term.scrollToLine(target);
@@ -575,13 +576,13 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       }, STREAM_HISTORY_SUSPEND_MS);
       setStreamStatus('paused');
     };
-    // Pull a deeper history slice when sitting at the top. Driven from term.onScroll, the touch handler AND
+    // Pull a deeper history slice at the top while older rows are available. Driven from term.onScroll, touch AND
     // the fling coast: xterm owns the 1:1 drag and its onScroll can miss the very top on mobile during a fast
     // glide, so the touch/fling paths are the dependable triggers. `busy` serializes requests, while
     // `depth` advances only after success: continuous scrolling can load page after page without issuing
     // the same page concurrently or skipping a failed page.
     const maybePullMore = () => {
-      if (!seeded || busy || Date.now() < historyPullRetryAfter
+      if (!seeded || busy || reachedHistoryStart || altScreenRef.current || Date.now() < historyPullRetryAfter
         || depth >= MAX_LINES || !atTop()) return;
       if (streamMode && !historyMode) return;
       pauseStreamForHistory();
@@ -1227,6 +1228,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       historyMode = false;
       lastHash = null;
       depth = Math.max(liveDepth(), Number(frame.historyLines) || 0);
+      reachedHistoryStart = false;
       if (!recoveringInBackground) {
         streamSeedNeedsFit = !revealed
           || frame.width !== term.cols
@@ -1311,7 +1313,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         // snapshot: rewriting xterm would erase the selection before the user can copy it.
         if (selActiveRef.current) return false;
         // 204: server says the screen is identical to lastHash — keep what's drawn, transmit nothing.
-        if (hist.unchanged) { setPaused(keepPosition); return true; }
+        if (hist.unchanged) {
+          if (preserveLatestPosition) reachedHistoryStart = true;
+          setPaused(keepPosition);
+          return true;
+        }
+        reachedHistoryStart = typeof hist.historyLines === 'number' && hist.historyLines < lines;
         const fitFreshFrame = fitRequestPending && typeof hist.height === 'number'
           && Number.isFinite(hist.height) && hist.height > 0;
         if (fitFreshFrame) {
