@@ -5,7 +5,8 @@ import WebSocket from 'ws';
 import { assertRequestAuthority } from './requestAuthority.js';
 import { capTrailingBlankRows } from './trimCapture.js';
 import { REX_DATA_PROTOCOL, receiveRexTerminalData, type RexDataReceiver } from './rexTerminalData.js';
-import { MAX_TERMINAL_STREAM_BUFFER_BYTES } from './terminalBackendProtocol.js';
+import { MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
+import type { TerminalPoint } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
@@ -125,7 +126,7 @@ async function withControl<T>(path: string, operation: (call: Call, connection: 
 export interface RexSessionTarget { instance: string; session: string }
 export interface RexPaneTarget extends RexSessionTarget { block: string; window: string }
 export type RexInput = { text: string; enter: boolean } | { keys: string[] } | { raw: string }
-  | { wheel: { direction: 'up' | 'down'; count: number } };
+  | { click: TerminalPoint } | { wheel: { direction: 'up' | 'down'; count: number; point?: TerminalPoint } };
 
 const idPattern = (kind: string) => new RegExp(`^${kind}:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`, 'i');
 const sessionPattern = idPattern('session');
@@ -184,7 +185,7 @@ function modeSet(value: Record<string, unknown>, number: number): boolean {
   });
 }
 
-function mouseWheelMode(value: Record<string, unknown>): boolean {
+function sgrMouseMode(value: Record<string, unknown>): boolean {
   return value.screen === 'alternate' && modeSet(value, 1006) && [9, 1000, 1002, 1003].some(number => modeSet(value, number));
 }
 
@@ -224,7 +225,7 @@ function snapshot(content: string, width: number, height: number, mode: Record<s
     col: Math.min(width - 1, (Number(cursor[2]) || 1) - 1),
     vis: modeSet(mode, 25),
   } : null;
-  const frame = { ansi, width, height, historyLines, alt, cur, mouseAware: mouseWheelMode(mode) };
+  const frame = { ansi, width, height, historyLines, alt, cur, mouseAware: sgrMouseMode(mode) };
   return { ...frame, hash: createHash('sha1').update(JSON.stringify(frame)).digest('hex').slice(0, 16) };
 }
 
@@ -352,11 +353,17 @@ export function createRexTerminal(socket: string) {
         data = input.raw;
       } else if ('keys' in input) {
         data = input.keys.map(key => keyBytes(key, mode !== null && modeSet(mode, 1))).join('');
-      } else if ('wheel' in input) {
-        if (!mode || !mouseWheelMode(mode)) return false;
+      } else if ('wheel' in input || 'click' in input) {
+        if (!mode || !sgrMouseMode(mode)) return false;
         const { width, height } = readSize(await terminal('size'));
-        const button = input.wheel.direction === 'up' ? 64 : 65;
-        data = `\x1b[<${button};${Math.max(1, width >> 1)};${Math.max(1, height >> 1)}M`.repeat(input.wheel.count);
+        const coords = resolveTerminalPoint(width, height, 'wheel' in input ? input.wheel.point : input.click);
+        if (!coords) return false;
+        if ('wheel' in input) {
+          data = sgrMouseReport(input.wheel.direction === 'up' ? 64 : 65, coords).repeat(input.wheel.count);
+        } else {
+          data = sgrMouseReport(0, coords);
+          if (!modeSet(mode, 9)) data += sgrMouseReport(0, coords, true);
+        }
       } else {
         data = input.text && mode && modeSet(mode, 2004) ? `\x1b[200~${input.text}\x1b[201~` : input.text;
         if (input.enter) data += '\r';

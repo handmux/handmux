@@ -4,10 +4,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { Terminal as XTerm } from '@xterm/xterm';
 import type { TerminalStreamOptions } from '../src/terminalStreamClient.js';
 import { readFileSync } from 'node:fs';
+import rexFrames from './fixtures/rex-live-frames.json';
 
 const harness = vi.hoisted(() => ({
   callbacks: null as TerminalStreamOptions | null,
   term: null as XTerm | null,
+  height: 480,
   getHistory: vi.fn(() => new Promise(() => {})),
 }));
 
@@ -54,10 +56,10 @@ beforeAll(async () => {
     return this.classList.contains('xterm-char-measure-element') ? 320 : 800;
   });
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    return this.classList.contains('xterm-char-measure-element') ? 20 : 480;
+    return this.classList.contains('xterm-char-measure-element') ? 20 : harness.height;
   });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const height = this.classList.contains('xterm-screen') ? harness.term!.rows * 20 : 480;
+    const height = this.classList.contains('xterm-screen') ? harness.term!.rows * 20 : harness.height;
     return { x: 0, y: 0, top: 0, bottom: height, left: 0, right: 800, width: 800, height, toJSON() {} };
   });
   ({ default: Terminal } = await import('../src/components/Terminal.js'));
@@ -66,8 +68,11 @@ beforeEach(() => localStorage.removeItem('tw_terminal_pager'));
 afterEach(() => {
   cleanup();
   localStorage.removeItem('tw_terminal_pager');
+  localStorage.removeItem('tw_font');
+  vi.unstubAllGlobals();
   harness.callbacks = null;
   harness.term = null;
+  harness.height = 480;
   harness.getHistory.mockReset().mockImplementation(() => new Promise(() => {}));
 });
 
@@ -86,6 +91,72 @@ const start = async () => {
 };
 
 describe('live full-screen Locate with the real xterm renderer', () => {
+  it('preserves Rex full-screen rows and the scrolled position across live paints in a short viewport', async () => {
+    harness.height = 240;
+    localStorage.setItem('tw_font', '14');
+    const wasm = Uint8Array.from(atob(readFileSync('src/vendor/ghostty/ghostty-vt.wasm', 'base64')), (byte) => byte.charCodeAt(0));
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response(wasm)));
+    const frame = Uint8Array.from(atob(rexFrames.alternate), (byte) => byte.charCodeAt(0));
+    const nonce = /\x1b_rex1;([0-9]+);/.exec(new TextDecoder().decode(frame))![1]!;
+    const view = render(<Terminal pane="rex:p:fixture" stream />);
+    await act(async () => { await harness.callbacks!.onRexSeed!(nonce, frame, () => true); });
+    await feed('\x1b[24;1Hlast pane row\x1b[3;7H\x1b[?25h');
+
+    await waitFor(() => {
+      const terminal = harness.term!;
+      expect(terminal.rows).toBe(12);
+      expect(terminal.buffer.active.getLine(2)?.translateToString(true)).toContain('ALT_BOUNDARY_中文');
+      expect(terminal.buffer.active.getLine(2)?.getCell(3)?.getBgColor()).toBe(2);
+      expect(terminal.buffer.active.getLine(23)?.translateToString(true)).toBe('last pane row');
+      expect(terminal.buffer.active.viewportY).toBe(0);
+    });
+    fireEvent.click(await view.findByRole('button', { name: '展开终端工具' }));
+    fireEvent.click(view.getByRole('button', { name: '定位光标行' }));
+    await waitFor(() => expect(view.container.querySelector<HTMLElement>('.locate-deco')?.style.top).toBe('40px'));
+
+    const terminal = harness.term!;
+    const write = terminal.write.bind(terminal);
+    const writeSpy = vi.spyOn(terminal, 'write').mockImplementation((data, callback) => {
+      if (typeof data === 'string' && data.includes('new last row')) {
+        writeSpy.mockRestore();
+        terminal.scrollToLine(6);
+      }
+      write(data, callback);
+    });
+    await feed('\x1b[24;1H\x1b[2Knew last row\x1b[3;7H');
+    await waitFor(() => {
+      expect(harness.term!.buffer.active.getLine(23)?.translateToString(true)).toBe('new last row');
+      expect(harness.term!.buffer.active.viewportY).toBe(6);
+    });
+    expect(view.container.querySelector('.locate-deco')).toBeNull();
+  }, 15_000);
+
+  it('keeps the tmux alternate grid scrollable when its serializer omits empty rows', async () => {
+    harness.height = 240;
+    localStorage.setItem('tw_font', '14');
+    render(<Terminal pane="%sparse" stream />);
+    await start();
+    await waitFor(() => {
+      const terminal = harness.term!;
+      expect(terminal.rows).toBe(12);
+      expect(terminal.buffer.active.baseY).toBe(12);
+      expect(terminal.buffer.active.viewportY).toBe(0);
+      expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('top');
+      expect(terminal.buffer.active.getLine(23)?.translateToString(true)).toBe('');
+    });
+
+    act(() => harness.term!.scrollToBottom());
+    await feed(`\x1b[12;1H\x1b[42m${'a'.repeat(80)}\x1b[0mwrapped\x1b[14;1H\x1b[42m\x1b[2Kgreen\x1b[15;1H\x1b[0mplain\x1b[24;1Hstatus`);
+    await waitFor(() => {
+      const buffer = harness.term!.buffer.active;
+      expect(buffer.getLine(23)?.translateToString(true)).toBe('status');
+      expect(buffer.viewportY).toBe(12);
+      expect(buffer.getLine(12)?.getCell(20)?.getBgColor()).toBe(-1);
+      expect(buffer.getLine(13)?.getCell(20)?.getBgColor()).toBe(2);
+      expect(buffer.getLine(14)?.getCell(20)?.getBgColor()).toBe(-1);
+    });
+  }, 15_000);
+
   it('shows the selected cursor row in alternate buffer and follows live cursor movement', async () => {
     const view = render(<Terminal pane="%locate" stream />);
     await start();

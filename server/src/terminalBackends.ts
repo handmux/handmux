@@ -9,11 +9,11 @@ import {
 } from './rexTerminal.js';
 import type { RexInput, RexPaneTarget, RexSessionTarget } from './rexTerminal.js';
 import type { RexDataReceiver } from './rexTerminalData.js';
-import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES } from './terminalBackendProtocol.js';
-import type { TerminalBackendCapabilities } from './terminalBackendProtocol.js';
+import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
+import type { TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
 import { capTrailingBlankRows } from './trimCapture.js';
-import { isPaneId, isSessionId, isWindowId } from './tmux/commands.js';
-import type { TmuxPane, TmuxSession, TmuxWindow, WheelDirection } from './tmux/commands.js';
+import { isPaneId, isSessionId, isWindowId, LEGACY_MOUSE_MAX_COORDINATE } from './tmux/commands.js';
+import type { PaneInfo, TmuxPane, TmuxSession, TmuxWindow, WheelDirection } from './tmux/commands.js';
 
 type Tmux = typeof import('./tmux/commands.js');
 export type TmuxTerminalCommands = Pick<Tmux,
@@ -28,8 +28,9 @@ export interface TerminalPaneBackend {
   history(lines: number): Promise<HistoryFrame>;
   send(text: string, enter: boolean, request: RequestLifetime): Promise<void>;
   raw(hex: string, request: RequestLifetime): Promise<void>;
+  click(point: TerminalPoint, request: RequestLifetime): Promise<boolean>;
   keys(keys: string[], request: RequestLifetime): Promise<void>;
-  scroll(direction: WheelDirection, lines: number, request: RequestLifetime): Promise<boolean>;
+  scroll(direction: WheelDirection, lines: number, request: RequestLifetime, point?: TerminalPoint): Promise<boolean>;
 }
 
 export type TerminalSession = TmuxSession | (TmuxSession & {
@@ -92,6 +93,14 @@ export function tmuxPaneBackend(commands: TmuxTerminalCommands, pane: string): T
     assertRequestAuthority();
     await action();
   });
+  const mouseWrite = (point: TerminalPoint | undefined, action: (coords: TerminalPoint, info: PaneInfo) => Promise<boolean>) => serializePaneInput(pane, async () => {
+    const info = await commands.paneInfo(pane);
+    if (!info.altScreen || !info.mouseAware) return false;
+    const coords = resolveTerminalPoint(info.width, info.height, point);
+    if (!coords) return false;
+    assertRequestAuthority();
+    return action(coords, info);
+  });
   return {
     capabilities: TMUX_TERMINAL_CAPABILITIES,
     history: depth => tmuxHistory(commands, pane, depth),
@@ -105,20 +114,22 @@ export function tmuxPaneBackend(commands: TmuxTerminalCommands, pane: string): T
       }
     }),
     raw: hex => write(() => commands.sendHexInput(pane, hex)),
+    click: point => mouseWrite(point, async (coords, info) => {
+      if (!info.mouseSgr) return false;
+      const sequence = sgrMouseReport(0, coords) + sgrMouseReport(0, coords, true);
+      await commands.sendHexInput(pane, Buffer.from(sequence).toString('hex'));
+      return true;
+    }),
     keys: keys => write(async () => {
       for (const key of keys) { assertRequestAuthority(); await commands.sendKey(pane, key); }
     }),
-    scroll: async (direction, lines) => {
-      const { altScreen, mouseAware, mouseSgr, width, height } = await commands.paneInfo(pane);
-      if (!altScreen || !mouseAware) return false;
-      assertRequestAuthority();
+    scroll: (direction, lines, _response, point) => mouseWrite(point, async (coords, { mouseSgr, mouseUtf8 }) => {
+      if (point && !mouseSgr && (coords.col > LEGACY_MOUSE_MAX_COORDINATE || coords.row > LEGACY_MOUSE_MAX_COORDINATE)) return false;
       await commands.sendWheel(pane, direction, lines, {
-        sgr: mouseSgr,
-        col: Math.max(1, Math.floor((width || 2) / 2)),
-        row: Math.max(1, Math.floor((height || 2) / 2)),
+        sgr: mouseSgr, ...coords, ...(!mouseSgr && mouseUtf8 ? { utf8: true } : {}),
       });
       return true;
-    },
+    }),
   };
 }
 
@@ -165,12 +176,13 @@ function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalP
       if (!Buffer.from(raw).equals(bytes)) throw badInput();
       await write({ raw }, response);
     },
+    click: (point, response) => write({ click: point }, response),
     keys: async (keys, response) => {
       if (keys.length > 40) throw badInput();
       if (keys.length) await write({ keys }, response);
     },
-    scroll: (direction, lines, response) => write({
-      wheel: { direction, count: Math.min(40, Math.max(1, Math.trunc(lines) || 1)) },
+    scroll: (direction, lines, response, point) => write({
+      wheel: { direction, count: Math.min(40, Math.max(1, Math.trunc(lines) || 1)), ...(point ? { point } : {}) },
     }, response),
   };
 }

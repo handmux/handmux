@@ -371,7 +371,11 @@ describe('REST API', () => {
     expect(cmds.sendEnter).toHaveBeenCalledWith('%1');
   });
 
-  it('serializes whole input operations for the same pane', async () => {
+  it.each([
+    ['/api/input', { hex: '61' }, ['exit-copy', 'hex']],
+    ['/api/input', { click: { col: 3, row: 4 } }, ['mouse-state', 'hex']],
+    ['/api/scroll', { dir: 'down', lines: 3, point: { col: 3, row: 4 } }, ['mouse-state', 'wheel']],
+  ])('serializes %s %j behind a text submission for the same pane', async (endpoint, payload, eventsAfterText) => {
     const events = [];
     let releaseText;
     let markTextStarted;
@@ -387,6 +391,11 @@ describe('REST API', () => {
       }),
       sendEnter: vi.fn(async () => { events.push('enter'); }),
       sendHexInput: vi.fn(async () => { events.push('hex'); }),
+      paneInfo: vi.fn(async () => {
+        events.push('mouse-state');
+        return { width: 80, height: 24, altScreen: true, mouseAware: true, mouseSgr: true };
+      }),
+      sendWheel: vi.fn(async () => { events.push('wheel'); }),
     };
     const app = appWith(cmds);
     const sendRequest = auth(request(app).post('/api/send'))
@@ -394,15 +403,15 @@ describe('REST API', () => {
     const sendPromise = Promise.resolve(sendRequest);
     await textStarted;
 
-    const inputRequest = auth(request(app).post('/api/input'))
-      .send({ pane: '%1', hex: '61' });
+    const inputRequest = auth(request(app).post(endpoint))
+      .send({ pane: '%1', ...payload });
     const inputPromise = Promise.resolve(inputRequest);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(events).toEqual(['exit-copy', 'text']);
 
     releaseText();
     await Promise.all([sendPromise, inputPromise]);
-    expect(events).toEqual(['exit-copy', 'text', 'enter', 'exit-copy', 'hex']);
+    expect(events).toEqual(['exit-copy', 'text', 'enter', ...eventsAfterText]);
   });
 
   it('POST /input exits copy mode and sends validated hex bytes', async () => {
@@ -410,6 +419,26 @@ describe('REST API', () => {
       .send({ pane: '%1', hex: '61e4bda0e5a5bd0d' }).expect(200);
     expect(baseCommands.exitCopyModeIfActive).toHaveBeenCalledWith('%1');
     expect(baseCommands.sendHexInput).toHaveBeenCalledWith('%1', '61e4bda0e5a5bd0d');
+  });
+
+  it('POST /input reports a click in the addressed mouse-reporting cell', async () => {
+    const cmds = {
+      ...baseCommands,
+      paneInfo: vi.fn(async () => ({ width: 80, height: 24, altScreen: true, mouseAware: true, mouseSgr: true })),
+      sendHexInput: vi.fn(async () => {}),
+    };
+    const api = request(appWith(cmds));
+    const click = { col: 15, row: 9 };
+    await api.post('/api/input').send({ pane: '%1', click }).expect(401);
+    await auth(api.post('/api/input')).send({ pane: '%1', click }).expect(200, { ok: true });
+    await auth(api.post('/api/input')).send({ pane: '%1', click, hex: '61' }).expect(400);
+    for (const invalid of [null, [], { col: '15', row: 9 }, { col: 0, row: 9 }, { col: 1.5, row: 9 }]) {
+      await auth(api.post('/api/input')).send({ pane: '%1', click: invalid }).expect(400);
+    }
+    await auth(api.post('/api/input')).send({ pane: '%1', click: { col: 81, row: 9 } }).expect(200, { ok: false, reason: 'no-mouse' });
+    cmds.paneInfo.mockResolvedValueOnce({ width: 80, height: 24, altScreen: false, mouseAware: true, mouseSgr: true });
+    await auth(api.post('/api/input')).send({ pane: '%1', click }).expect(200, { ok: false, reason: 'no-mouse' });
+    expect(cmds.sendHexInput.mock.calls).toEqual([['%1', Buffer.from('\x1b[<0;15;9M\x1b[<0;15;9m').toString('hex')]]);
   });
 
   it('POST /input returns an actionable 404 token when the target pane disappeared', async () => {
@@ -531,6 +560,16 @@ describe('REST API', () => {
     const res = await auth(request(appWith(cmds)).post('/api/scroll')).send({ pane: '%1', dir: 'down', lines: 3 }).expect(200);
     expect(res.body).toEqual({ ok: true });
     expect(cmds.sendWheel).toHaveBeenCalledWith('%1', 'down', 3, { sgr: true, col: 40, row: 12 });
+  });
+
+  it.each([true, false])('POST /scroll uses a valid supplied point with SGR=%s', async (mouseSgr) => {
+    const cmds = { ...baseCommands, paneInfo: vi.fn(async () => ({ width: 120, height: 24, altScreen: true, mouseAware: true, mouseSgr })), sendWheel: vi.fn(async () => {}) };
+    const api = request(appWith(cmds));
+    const input = { pane: '%1', dir: 'up', lines: 3 };
+    await auth(api.post('/api/scroll')).send({ ...input, point: { col: 100, row: 23 } }).expect(200, { ok: true });
+    await auth(api.post('/api/scroll')).send({ ...input, point: { col: 100, row: 25 } }).expect(200, { ok: false, reason: 'no-mouse' });
+    await auth(api.post('/api/scroll')).send({ ...input, point: { col: 2, row: Number.MAX_SAFE_INTEGER + 1 } }).expect(400);
+    expect(cmds.sendWheel.mock.calls).toEqual([['%1', 'up', 3, { sgr: mouseSgr, col: 100, row: 23 }]]);
   });
 
   it('POST /scroll REFUSES to inject when the pane is not mouse-reporting (bytes would leak as text)', async () => {

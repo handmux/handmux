@@ -6,6 +6,19 @@ export interface TerminalBackendCapabilities {
   manage: boolean;
 }
 
+export interface TerminalPoint { col: number; row: number }
+
+export function resolveTerminalPoint(width: number, height: number, point?: TerminalPoint): TerminalPoint | null {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return null;
+  const { col, row } = point ?? { col: Math.max(1, Math.floor(width / 2)), row: Math.max(1, Math.floor(height / 2)) };
+  return Number.isSafeInteger(col) && col >= 1 && col <= width && Number.isSafeInteger(row) && row >= 1 && row <= height
+    ? { col, row } : null;
+}
+
+export function sgrMouseReport(button: number, { col, row }: TerminalPoint, release = false): string {
+  return `\x1b[<${button};${col};${row}${release ? 'm' : 'M'}`;
+}
+
 export const MAX_TERMINAL_STREAM_BUFFER_BYTES = 1024 * 1024;
 
 export const TMUX_TERMINAL_CAPABILITIES: TerminalBackendCapabilities = {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import { parseTmuxRows, tmuxFormat } from './format.js';
 import { TmuxPaneOutputCapture } from './paneOutputCapture.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
+import { sgrMouseReport } from '../terminalBackendProtocol.js';
 
 export interface TmuxSession { id: string; name: string; projectOwned?: boolean }
 export interface TmuxWindow {
@@ -44,10 +45,12 @@ export interface PaneInfo {
   altScreen: boolean;
   mouseAware: boolean;
   mouseSgr: boolean;
+  mouseUtf8?: boolean;
 }
 export interface PaneLocation { session: string; window: string; windowName: string }
-export interface WheelOptions { sgr?: boolean; col?: number; row?: number }
+export interface WheelOptions { sgr?: boolean; utf8?: boolean; col?: number; row?: number }
 export type WheelDirection = 'up' | 'down';
+export const LEGACY_MOUSE_MAX_COORDINATE = 223;
 
 export const isPaneId = (value: unknown): value is string => typeof value === 'string' && /^%\d+$/.test(value);
 export const isWindowId = (value: unknown): value is string => typeof value === 'string' && /^@\d+$/.test(value);
@@ -219,15 +222,15 @@ export async function capturePlain(paneId: string): Promise<string> {
 // client translate a swipe into wheel events the app scrolls on (sendWheel) instead of a dead swipe.
 export async function paneInfo(paneId: string): Promise<PaneInfo> {
   const out = await runTmux(['display-message', '-p', '-t', paneId,
-    tmuxFormat(['pane_width', 'pane_height', 'cursor_x', 'cursor_y', 'cursor_flag', 'alternate_on', 'mouse_any_flag', 'mouse_sgr_flag'])]);
-  const [width, height, cx, cy, cflag, alt, mAny, mSgr] = firstRow(
-    parseTmuxRows(out, 8, 'pane info'),
+    tmuxFormat(['pane_width', 'pane_height', 'cursor_x', 'cursor_y', 'cursor_flag', 'alternate_on', 'mouse_any_flag', 'mouse_sgr_flag', 'mouse_utf8_flag'])]);
+  const [width, height, cx, cy, cflag, alt, mAny, mSgr, mUtf8] = firstRow(
+    parseTmuxRows(out, 9, 'pane info'),
     'pane info',
   );
   return {
     width: Number(width), height: Number(height),
     cursorX: Number(cx), cursorY: Number(cy), cursorVisible: cflag === '1',
-    altScreen: alt === '1', mouseAware: mAny === '1', mouseSgr: mSgr === '1',
+    altScreen: alt === '1', mouseAware: mAny === '1', mouseSgr: mSgr === '1', mouseUtf8: mUtf8 === '1',
   };
 }
 
@@ -235,16 +238,15 @@ export async function paneInfo(paneId: string): Promise<PaneInfo> {
 // desktop wheel does. dir 'up' scrolls toward earlier content (SGR button 64), 'down' toward later (65);
 // `count` notches go out in ONE send-keys as a repeated escape run. Only meaningful when the app requested
 // mouse reporting — the CALLER MUST verify paneInfo().mouseAware first, or these escape bytes land in the
-// shell as literal text. `sgr` picks the 1006 encoding the app negotiated (else the legacy X10 form);
-// `col`/`row` are the 1-based pointer position the event reports at (the pane centre — irrelevant to a lone
-// full-screen app, but lets a split-aware app scroll the region under the finger).
+// shell as literal text. Use the app's SGR, UTF-8 or legacy byte encoding and the 1-based pointer position.
 export async function sendWheel(
   paneId: string,
   dir: WheelDirection,
   count: number,
   opts: WheelOptions = {},
 ): Promise<void> {
-  await runTmux(['send-keys', '-t', paneId, '-l', '--', wheelSeq(dir, count, opts)]);
+  const sequence = wheelSeq(dir, count, opts);
+  await sendHexInput(paneId, Buffer.from(sequence, opts.utf8 ? 'utf8' : 'latin1').toString('hex'));
 }
 
 // Pure: build the terminal byte run for `count` wheel notches (kept separate so the encoding is unit-
@@ -259,9 +261,9 @@ export function wheelSeq(
   const c = Math.max(1, Math.trunc(col) || 1);
   const r = Math.max(1, Math.trunc(row) || 1);
   const unit = sgr
-    ? `\x1b[<${btn};${c};${r}M`
+    ? sgrMouseReport(btn, { col: c, row: r })
     // legacy X10: ESC [ M  <btn+32> <col+32> <row+32>, each coordinate byte capped at 223.
-    : `\x1b[M${String.fromCharCode(btn + 32, Math.min(c, 223) + 32, Math.min(r, 223) + 32)}`;
+    : `\x1b[M${String.fromCharCode(btn + 32, Math.min(c, LEGACY_MOUSE_MAX_COORDINATE) + 32, Math.min(r, LEGACY_MOUSE_MAX_COORDINATE) + 32)}`;
   return unit.repeat(n);
 }
 

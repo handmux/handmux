@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react';
 import { scrollPane, sendKeys } from './api.js';
+import type { TerminalMousePoint } from './api.js';
 import { shouldKeepKeyboard } from './dockKeyboard.js';
 import { drainWheel, notchDir } from './wheelScroll.js';
 import { flingStep, shouldFling } from './momentum.js';
@@ -38,6 +39,7 @@ export interface TerminalTouchControllerOptions {
   getStreamExact: () => boolean;
   getAltScreen: () => boolean;
   getMouseAware: () => boolean;
+  getMousePoint?: (x: number, y: number) => TerminalMousePoint | undefined;
   onActivity: () => void;
   onUserScroll: () => void;
   showScrollPosition: () => void;
@@ -46,6 +48,7 @@ export interface TerminalTouchControllerOptions {
   scheduleFit: () => void;
   wake: () => void;
   onTap: () => void;
+  onContentTap?: (x: number, y: number) => boolean;
   onKeepKeyboard?: () => boolean;
 }
 
@@ -62,6 +65,7 @@ export function createTerminalTouchController({
   getStreamExact,
   getAltScreen,
   getMouseAware,
+  getMousePoint,
   onActivity,
   onUserScroll,
   showScrollPosition,
@@ -70,6 +74,7 @@ export function createTerminalTouchController({
   scheduleFit,
   wake,
   onTap,
+  onContentTap,
   onKeepKeyboard,
 }: TerminalTouchControllerOptions): TerminalTouchController {
   const buffer = () => term.buffer.active;
@@ -94,7 +99,7 @@ export function createTerminalTouchController({
   let flingRAF: number | null = null;
   let wheelAccum = 0;
   let wheelPreviousY = 0;
-  let wheelPending = 0;
+  let wheelPending: { notches: number; mouse: boolean; point: TerminalMousePoint | undefined } | undefined;
   let wheelBusy = false;
   let historyAnchorSettling = false;
   let historyAnchorRAF: number | null = null;
@@ -157,22 +162,34 @@ export function createTerminalTouchController({
   };
 
   const flushWheel = async (): Promise<void> => {
-    if (!canWrite()) { wheelPending = 0; return; }
-    if (wheelBusy || wheelPending === 0) return;
+    if (wheelBusy || !wheelPending) return;
+    const { notches, mouse, point } = wheelPending;
+    wheelPending = undefined;
+    if (!notches || !canWrite() || !getAltScreen() || mouse !== getMouseAware()) return;
     wheelBusy = true;
-    const direction = notchDir(wheelPending);
-    const count = Math.min(Math.abs(wheelPending), 40);
-    wheelPending = 0;
+    const direction = notchDir(notches);
+    const count = Math.min(Math.abs(notches), 40);
     try {
-      if (getMouseAware()) await scrollPane(pane, direction, count);
+      if (mouse) await scrollPane(pane, direction, count, point);
       else await sendKeys(pane, Array(count).fill(direction === 'up' ? 'Up' : 'Down'));
       wake();
     } catch {
       // A later gesture can retry after a transient network failure.
     } finally {
       wheelBusy = false;
-      if (wheelPending !== 0) void flushWheel();
+      if (wheelPending) void flushWheel();
     }
+  };
+
+  const queueWheel = (notches: number, point?: TerminalMousePoint): void => {
+    const mouse = getMouseAware();
+    if (wheelPending?.mouse === mouse
+      && wheelPending.point?.col === point?.col && wheelPending.point?.row === point?.row) {
+      wheelPending.notches += notches;
+    } else {
+      wheelPending = { notches, mouse, point };
+    }
+    void flushWheel();
   };
 
   const onTouchStart = (event: TouchEvent): void => {
@@ -337,8 +354,7 @@ export function createTerminalTouchController({
       const drained = drainWheel(wheelAccum + stepY, FORWARDED_WHEEL_PX);
       wheelAccum = drained.rem;
       if (drained.notches) {
-        wheelPending += drained.notches;
-        void flushWheel();
+        queueWheel(drained.notches, getMousePoint?.(startX, startY));
       }
       return;
     }
@@ -351,6 +367,7 @@ export function createTerminalTouchController({
   const onTouchEnd = (event: TouchEvent): void => {
     cancelLongPress();
     const ended = event.touches.length === 0;
+    const wasActive = touchActive;
     if (ended) touchActive = false;
     if (gestureClaimedElsewhere) {
       if (ended) gestureClaimedElsewhere = false;
@@ -380,9 +397,17 @@ export function createTerminalTouchController({
         startFling(getStreamExact() ? host : liveViewport(), 'scrollTop', scrollVelocityY);
       }
     }
-    if (event.touches.length === 0 && !selecting && !pinching && axis === 0) {
+    if (ended && wasActive && !selecting && !pinching && axis === 0) {
       if (selectionOnDown) selection.clear();
-      else onTap();
+      else {
+        const point = event.changedTouches?.[0];
+        if (!desktop && point && Math.abs(point.clientX - startX) < 6
+          && Math.abs(point.clientY - startY) < 6 && onContentTap?.(point.clientX, point.clientY)) {
+          // Skip the compatibility mouse click after handling the terminal cell directly.
+          event.preventDefault();
+        }
+        onTap();
+      }
     }
     if (ended) historyPullFrozen = false;
   };
@@ -446,8 +471,7 @@ export function createTerminalTouchController({
       const drained = drainWheel(wheelAccum - pixels, WHEEL_PX);
       wheelAccum = drained.rem;
       if (drained.notches) {
-        wheelPending += drained.notches;
-        void flushWheel();
+        queueWheel(drained.notches);
       }
       return;
     }
@@ -483,7 +507,7 @@ export function createTerminalTouchController({
   host.addEventListener('wheel', onWheel, { capture: true, passive: false });
   host.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
   host.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
-  host.addEventListener('touchend', onTouchEnd, { capture: true, passive: true });
+  host.addEventListener('touchend', onTouchEnd, { capture: true, passive: false });
   host.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true });
 
   return {
@@ -508,6 +532,7 @@ export function createTerminalTouchController({
       });
     },
     dispose() {
+      wheelPending = undefined;
       cancelLongPress();
       stopFling();
       if (historyAnchorRAF != null) cancelAnimationFrame(historyAnchorRAF);

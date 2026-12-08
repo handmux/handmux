@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { scrollPane, sendKeys } from '../src/api.js';
 import {
   createTerminalTouchController,
   type TerminalTouchController,
 } from '../src/terminalTouchController.js';
 import { claimTouchGesture } from '../src/touchGestureClaim.js';
+
+vi.mock('../src/api.js', () => ({ scrollPane: vi.fn(), sendKeys: vi.fn() }));
 
 const touchEvent = (type: string, y: number, touches = 1): Event => {
   const event = new Event(type, { bubbles: true, cancelable: true });
@@ -13,7 +16,11 @@ const touchEvent = (type: string, y: number, touches = 1): Event => {
   return event;
 };
 
-function setup({ streamExact = false } = {}) {
+function setup({
+  streamExact = false,
+  alt = (): boolean => false,
+  mouse = (): boolean => false,
+} = {}) {
   const host = document.createElement('div');
   const live = document.createElement('div');
   live.className = 'terminal__live';
@@ -51,8 +58,8 @@ function setup({ streamExact = false } = {}) {
     selectionActiveRef: { current: false },
     stopFlingRef: { current: null },
     getStreamExact: () => streamExact,
-    getAltScreen: () => false,
-    getMouseAware: () => false,
+    getAltScreen: alt,
+    getMouseAware: mouse,
     onActivity: vi.fn(),
     onUserScroll,
     showScrollPosition: vi.fn(),
@@ -68,7 +75,30 @@ function setup({ streamExact = false } = {}) {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.clearAllMocks();
   document.body.replaceChildren();
+});
+
+it('discards queued mouse scrolling when the app exits the alternate screen', async () => {
+  let fullScreen = true;
+  const { controller, screen, term, maybePullMore } = setup({ alt: () => fullScreen, mouse: () => fullScreen });
+  term.buffer.active.baseY = 0;
+  maybePullMore.mockImplementation(() => {});
+  let finish!: () => void;
+  vi.mocked(scrollPane).mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  try {
+    screen.dispatchEvent(touchEvent('touchstart', 100));
+    screen.dispatchEvent(touchEvent('touchmove', 80));
+    screen.dispatchEvent(touchEvent('touchmove', 60));
+    expect(scrollPane).toHaveBeenCalledOnce();
+    fullScreen = false;
+    finish();
+    await Promise.resolve();
+    expect(scrollPane).toHaveBeenCalledOnce();
+    expect(sendKeys).not.toHaveBeenCalled();
+  } finally {
+    controller.dispose();
+  }
 });
 
 describe('terminal touch history pull', () => {

@@ -7,7 +7,7 @@ import {
   paneInfo, paneLocation, sendText, sendHexInput, sendEnter, sendKey,
   openPaneOutputCapture,
   resizeWindow, resizePane, restoreWindowSize, newSession, paneCurrentPath, newWindow,
-  renameSession, renameWindow, sessionWindowCount, killWindow, swapWindows, wheelSeq,
+  renameSession, renameWindow, sessionWindowCount, killWindow, swapWindows, wheelSeq, sendWheel,
   splitPane, windowPaneCount, killPane, runPaneCommand, listAllPanes,
 } from '../src/tmux/commands.js';
 import { codexExitNoticeSessionId } from '../src/agents/codexExitNotice.js';
@@ -684,5 +684,30 @@ describe('wheelSeq (mouse-wheel byte encoding)', () => {
   });
   it('clamps a non-positive position to 1', () => {
     expect(wheelSeq('up', 1, { sgr: true, col: 0, row: -5 })).toBe(`${ESC}[<64;1;1M`);
+  });
+  it('delivers high legacy X10 coordinate bytes intact to a real pane', async () => {
+    if (!hasTmux) return;
+    const source = [
+      'process.stdin.setRawMode(true);process.stdin.resume();',
+      'process.stdout.write("\\x1b[?1049h\\x1b[?1000hWHEEL_READY\\n");',
+      'let input=Buffer.alloc(0);process.stdin.on("data",data=>{input=Buffer.concat([input,data]);',
+      'if(input.length>=6)process.stdout.write("WHEEL_HEX:"+input.toString("hex")+"\\n")});',
+    ].join('');
+    const command = `node -e "eval(Buffer.from('${Buffer.from(source).toString('base64')}', 'base64').toString())"`;
+    const { stdout } = await execFile('tmux', ['new-window', '-dP', '-F', '#{pane_id}', '-t', SES, command]);
+    const pane = stdout.trim();
+    const readUntil = async (marker) => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const screen = await capturePane(pane, 24);
+        if (screen.includes(marker)) return screen;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      throw new Error(`did not see ${marker}`);
+    };
+    try {
+      await readUntil('WHEEL_READY');
+      await sendWheel(pane, 'up', 1, { sgr: false, col: 100, row: 12 });
+      expect(await readUntil('WHEEL_HEX:')).toContain('WHEEL_HEX:1b5b4d60842c');
+    } finally { await killPane(pane); }
   });
 });

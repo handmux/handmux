@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   instances: [],
   getHistory: vi.fn(() => new Promise(() => {})),
   sendInput: vi.fn(),
+  sendTerminalClick: vi.fn(async () => ({ ok: true })),
+  scrollPane: vi.fn(async () => ({ ok: true })),
   openTerminalStream: vi.fn(),
   createStreamMirror: vi.fn(() => {
     let revision = 0;
@@ -64,16 +66,19 @@ const deferred = () => {
 
 const touchEvent = (type, x, y) => {
   const event = new Event(type, { bubbles: true, cancelable: true });
+  const point = { clientX: x, clientY: y };
   Object.defineProperty(event, 'touches', {
-    value: [{ clientX: x, clientY: y }],
+    value: type === 'touchend' ? [] : [point],
   });
+  Object.defineProperty(event, 'changedTouches', { value: [point] });
   return event;
 };
 
 vi.mock('../src/api.js', () => ({
   UnauthorizedError: mocks.UnauthorizedError,
   getHistory: mocks.getHistory,
-  scrollPane: vi.fn(),
+  scrollPane: mocks.scrollPane,
+  sendTerminalClick: mocks.sendTerminalClick,
   sendInput: mocks.sendInput,
   sendKeys: vi.fn(),
 }));
@@ -243,6 +248,8 @@ describe('desktop terminal input', () => {
     mocks.instances.length = 0;
     mocks.getHistory.mockReset().mockImplementation(() => new Promise(() => {}));
     mocks.sendInput.mockReset();
+    mocks.sendTerminalClick.mockClear();
+    mocks.scrollPane.mockClear();
     mocks.createStreamMirror.mockClear();
     mocks.openTerminalStream.mockReset().mockReturnValue({
       pause: vi.fn(),
@@ -713,7 +720,11 @@ describe('desktop terminal input', () => {
       cur: { row: 23, col: 0, vis: true },
     });
     try {
-      render(<Terminal pane="rex:p:fixture" stream />);
+      const onTap = vi.fn();
+      const onDocLinkTap = vi.fn();
+      const view = render(<Terminal pane="rex:p:fixture" stream onTap={onTap} onDocLinkTap={onDocLinkTap} />);
+      const screen = view.container.querySelector('.xterm-screen');
+      screen.getBoundingClientRect = () => ({ left: -80, top: 20, width: 640, height: 384 });
       await vi.waitFor(() => expect(callbacks?.onRexSeed).toBeTypeOf('function'));
       const seed = from64(rexFrames.alternate);
       const nonce = /\x1b_rex1;([0-9]+);/.exec(new TextDecoder().decode(seed))[1];
@@ -726,6 +737,36 @@ describe('desktop terminal input', () => {
       expect(mocks.instances).toHaveLength(1);
       expect(term.write.mock.calls.some(([data]) => data.includes('NEXT_LIVE_PAYLOAD'))).toBe(true);
       expect(mocks.getHistory).not.toHaveBeenCalled();
+
+      const point = { col: 11, row: 3 };
+      const tap = () => {
+        screen.dispatchEvent(touchEvent('touchstart', 4, 56));
+        return screen.dispatchEvent(touchEvent('touchend', 4, 56));
+      };
+      expect(tap()).toBe(true);
+      expect(mocks.sendTerminalClick).not.toHaveBeenCalled();
+      await act(async () => {
+        await callbacks.onData(new TextEncoder().encode('\x1b[?1000h\x1b[?1006h'));
+        vi.advanceTimersByTime(450);
+      });
+      expect(tap()).toBe(false);
+      expect(mocks.sendTerminalClick.mock.calls).toEqual([['rex:p:fixture', point]]);
+      expect(onTap).toHaveBeenCalledTimes(2);
+
+      screen.dispatchEvent(touchEvent('touchstart', 4, 56));
+      screen.dispatchEvent(touchEvent('touchmove', 4, 32));
+      screen.dispatchEvent(touchEvent('touchend', 4, 32));
+      expect(mocks.scrollPane).toHaveBeenCalledWith('rex:p:fixture', 'down', 2, point);
+      expect(mocks.sendTerminalClick).toHaveBeenCalledTimes(1);
+
+      const linkText = 'docs/README.md';
+      term.buffer.active.getLine = (row) => row === 2 ? {
+        isWrapped: false,
+        getCell: col => ({ getChars: () => linkText[col] ?? '', getWidth: () => 1 }),
+      } : undefined;
+      expect(tap()).toBe(false);
+      expect(onDocLinkTap).toHaveBeenCalledWith(expect.objectContaining({ path: linkText }), 4, 56);
+      expect(mocks.sendTerminalClick).toHaveBeenCalledTimes(1);
 
       act(() => callbacks.onStatus('reconnecting'));
       await act(async () => { vi.advanceTimersByTime(1200); });
@@ -1555,6 +1596,28 @@ describe('desktop terminal input', () => {
     expect(host.scrollLeft).toBe(120);
     expect(move.defaultPrevented).toBe(true);
     expect(reachedXterm).not.toHaveBeenCalled();
+  });
+
+  it('pans a clipped full-screen snapshot from the top without pulling history', async () => {
+    mocks.getHistory.mockResolvedValueOnce({
+      ansi: 'Full-screen app', hash: 'alt', width: 80, height: 40, alt: true, mouseAware: true,
+    });
+    let view;
+    await act(async () => { view = render(<Terminal pane="rex:p:fixture" />); });
+    expect(mocks.instances[0].scrollToTop).toHaveBeenCalled();
+    const { active } = mocks.instances[0].buffer;
+    active.viewportY = 0;
+    active.baseY = 16;
+    const screen = view.container.querySelector('.xterm-screen');
+    const viewport = view.container.querySelector('.xterm-viewport');
+    await act(async () => {
+      screen.dispatchEvent(touchEvent('touchstart', 4, 56));
+      screen.dispatchEvent(touchEvent('touchmove', 4, 32));
+      screen.dispatchEvent(touchEvent('touchend', 4, 32));
+    });
+    expect(viewport.scrollTop).toBe(24);
+    expect(mocks.getHistory).toHaveBeenCalledTimes(1);
+    expect(mocks.scrollPane).not.toHaveBeenCalled();
   });
 
   it('routes a horizontal trackpad gesture past xterm to the outer terminal scroller', () => {

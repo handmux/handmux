@@ -55,9 +55,10 @@ function app(socket?: string, inspect?: RequestHandler) {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
-async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView }: {
+async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
+  mouseMode?: number; sgrMouse?: boolean;
 } = {}) {
   const directory = mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, 'rex server.sock');
@@ -140,7 +141,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           return reply({ columns: 80, rows: 24 });
         case 'com.superlogical.terminal.modes':
           expect(attached).toBe(true);
-          void (modes?.() ?? Promise.resolve()).then(() => reply({ screen: 'alternate', modes: [{ name: 'cursor_visible', number: 25, set: false }, { name: 'bracketed_paste', number: 2004, set: true }, { name: 'mouse', number: 1000, set: true }, { name: 'sgr_mouse', number: 1006, set: true }] }));
+          void (modes?.() ?? Promise.resolve()).then(() => reply({ screen: 'alternate', modes: [{ name: 'cursor_visible', number: 25, set: false }, { name: 'bracketed_paste', number: 2004, set: true }, { name: 'mouse', number: mouseMode, set: true }, { name: 'sgr_mouse', number: 1006, set: sgrMouse }] }));
           return;
         case 'com.superlogical.terminal.process': return reply({ foreground: { cwd: '/rex/fixture' } });
         case 'com.superlogical.terminal.format':
@@ -432,6 +433,24 @@ describe('shared terminal routes', () => {
     expect(restarted.rex.binding).toBe(rex.binding);
     expect(restarted.rex.id).not.toBe(rex.id);
     expect(writes).toHaveLength(4);
+  });
+
+  it.each([[9, ''], [1000, '\x1b[<0;15;9m']])('writes mode %i clicks and positioned wheel through shared routes', async (mouseMode, release) => {
+    const { api, writes } = await startRex({ mouseMode });
+    const { pane } = await discover(api);
+    await api.post('/api/input').set(auth).send({ pane, click: { col: 15, row: 9 } }).expect(200, { ok: true });
+    await api.post('/api/scroll').set(auth).send({ pane, dir: 'down', lines: 2, point: { col: 80, row: 24 } }).expect(200, { ok: true });
+    await api.post('/api/input').set(auth).send({ pane, click: { col: 15, row: 25 } }).expect(200, { ok: false, reason: 'no-mouse' });
+    expect(writes.map(write => write.args.data)).toEqual([`\x1b[<0;15;9M${release}`, '\x1b[<65;80;24M'.repeat(2)]);
+  });
+
+  it('refuses structured pointer input when Rex has not negotiated SGR', async () => {
+    const { api, writes } = await startRex({ sgrMouse: false });
+    const { pane } = await discover(api);
+    const point = { col: 1, row: 1 };
+    await api.post('/api/input').set(auth).send({ pane, click: point }).expect(200, { ok: false, reason: 'no-mouse' });
+    await api.post('/api/scroll').set(auth).send({ pane, dir: 'up', point }).expect(200, { ok: false, reason: 'no-mouse' });
+    expect(writes).toEqual([]);
   });
 
   it('refuses a pane detached from its addressed window while preparing the write', async () => {

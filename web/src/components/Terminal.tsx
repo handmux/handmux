@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { IDecoration, IMarker, Terminal as XTerm } from '@xterm/xterm';
-import { getHistory, sendKeys, UnauthorizedError } from '../api.js';
+import { getHistory, sendKeys, sendTerminalClick, UnauthorizedError } from '../api.js';
 import { authHandled } from '../authGuard.js';
 import { prepareSeed, cursorSeq } from '../terminalSeed.js';
 import { getFont, setFont, clearFont, getDocHighlight } from '../storage.js';
@@ -8,7 +8,7 @@ import { backoffDelay } from '../backoff.js';
 import { idleDelay } from '../cadence.js';
 import { initialConnection, nextConnection } from '../connection.js';
 import type { TerminalConnectionState } from '../connection.js';
-import { scanDocLinks } from '../docDecorations.js';
+import { docLinksOnLine, scanDocLinks } from '../docDecorations.js';
 import type { TerminalDecorationSegment } from '../docDecorations.js';
 import {
   fitRows, bottomPadRows, scrollDecision, cursorBufferLine, followTarget, viewportAtTop, clippedRows,
@@ -652,7 +652,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     };
     const cursorDisplayState = () => {
       const b = term.buffer.active;
-      if (streamMode && streamCursorOwned) {
+      const liveOwned = streamMode && streamCursorOwned;
+      if (liveOwned && !curInfo) {
         return {
           cur: {
             row: Math.max(0, term.rows - 1 - b.cursorY),
@@ -667,7 +668,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       return {
         cur,
         line: cur ? (seedRows - 1) - (cur.row | 0) : null,
-        liveOwned: false,
+        liveOwned,
       };
     };
     // xterm renders its native cursor ONLY while the viewport sits at the live bottom (ydisp === ybase). For
@@ -1009,6 +1010,17 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       setUI: setSelUI,
       setInfo: setSelInfo,
     });
+    const screenCellAt = (x: number, y: number) => {
+      const rect = liveHost.querySelector('.xterm-screen')?.getBoundingClientRect();
+      if (!seeded || !rect?.width || !rect.height) return undefined;
+      const relativeX = (x - rect.left) / rect.width;
+      const relativeY = (y - rect.top) / rect.height;
+      if (relativeX < 0 || relativeX >= 1 || relativeY < 0 || relativeY >= 1) return undefined;
+      return {
+        col: 1 + Math.floor(relativeX * term.cols),
+        row: 1 + buf().viewportY + Math.floor(relativeY * term.rows),
+      };
+    };
     const touch = createTerminalTouchController({
       term,
       host: terminalHost,
@@ -1022,6 +1034,10 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       getStreamExact: () => false,
       getAltScreen: () => altScreenRef.current,
       getMouseAware: () => mouseAwareRef.current,
+      getMousePoint: (x, y) => {
+        const cell = screenCellAt(x, y);
+        return cell && cell.row <= paneRows ? cell : undefined;
+      },
       onActivity: () => { idleSince = Date.now(); },
       onUserScroll: () => { userScrolledRef.current = true; },
       showScrollPosition: showScrollPos,
@@ -1029,6 +1045,27 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       scheduleFit,
       wake: () => wakeRef.current?.(),
       onTap: () => onTapRef.current?.(),
+      onContentTap: (x, y) => {
+        if (!mayRead()) return false;
+        const cell = screenCellAt(x, y);
+        if (!cell) return false;
+        const openLink = onDocLinkTapRef.current;
+        if (openLink) {
+          const link = docLinksOnLine(term, cell.row).find(({ range }) => (
+            (cell.row > range.start.y || cell.col >= range.start.x)
+            && (cell.row < range.end.y || cell.col <= range.end.x)
+          ));
+          if (link) {
+            openLink(link, x, y);
+            return true;
+          }
+        }
+        if (!writableRef.current || !altScreenRef.current || !mouseAwareRef.current || cell.row > paneRows) return false;
+        void sendTerminalClick(pane, cell)
+          .then(() => { if (!disposed) wakeRef.current?.(); })
+          .catch(error => { if (!disposed) authHandled(error, onAuthFailRef.current); });
+        return true;
+      },
       onKeepKeyboard: () => onKeepKeyboardRef.current?.() ?? false,
     });
     freezeTouchForHistoryPull = touch.freezeHistoryGesture;
@@ -1103,8 +1140,10 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     const followLiveCursor = () => {
       if (!streamMode || insetRef.current <= 0 || !altScreenRef.current) return;
       const b = buf();
+      const { line } = cursorDisplayState();
+      if (line == null) return;
       const target = followTarget({
-        cursorLine: b.baseY + b.cursorY,
+        cursorLine: line,
         viewportY: b.viewportY,
         visibleRows: term.rows,
         baseY: b.baseY,
@@ -1158,74 +1197,110 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       lastStreamPaintAt = Date.now();
       const firstFrame = !seeded;
       const keepPosition = !firstFrame && !atBottom();
+      let viewportLine = buf().viewportY;
       const anchorFromBottom = keepPosition ? buf().length - buf().viewportY : 0;
       if (frame.paneCols && frame.paneCols !== term.cols) {
         term.resize(frame.paneCols, term.rows);
       }
       const pad = frame.alt ? 0 : Math.max(0, term.rows - frame.bufferRows);
       const padding = pad ? '\r\n'.repeat(pad) : '';
-      const cursorMode = cursorSeq(frame.cur, term.rows, frame.bufferRows + pad);
-      term.write(
-        `\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H${padding}${frame.ansi}`,
-        () => {
+      // The xterm alternate buffer drops any rows beyond the fitted grid. Keep the whole app screen
+      // in the scrollable normal buffer when the local viewport is shorter than the source pane.
+      const scrollableAlt = frame.alt && frame.paneRows > term.rows;
+      const keepAltPosition = !firstFrame && altScreenRef.current;
+      const altStart = '\x1b[?1049h\x1b[H';
+      const altIndex = scrollableAlt ? frame.ansi.indexOf(altStart) : -1;
+      // A line advance can erase the newly exposed row in the previous row's background. Clear it
+      // in the default background before drawing its cells, then restore the serializer's attributes.
+      // The cursor-left/erase pair is how xterm's serializer removes its placeholder after a forced wrap.
+      const ansi = altIndex < 0 ? frame.ansi : frame.ansi.slice(altIndex + altStart.length)
+        .replace(/\r\n|\x1b\[1D\x1b\[1X/g, '$&\x1b7\x1b[49m\x1b[2K\x1b8');
+      const cursorMode = scrollableAlt && frame.cur && frame.cur.row >= term.rows
+        ? '\x1b[?25l'
+        : cursorSeq(frame.cur, term.rows, frame.bufferRows + pad);
+      // xterm queues parser writes. Read the scroll position when the first frame command is
+      // parsed so a gesture between scheduling the paint and rewriting the grid keeps its place.
+      const anchorCapture = scrollableAlt && keepAltPosition
+        ? term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, ([mode]) => {
+            if (mode === 1049) {
+              viewportLine = buf().viewportY;
+              anchorCapture?.dispose();
+            }
+            return false;
+          })
+        : null;
+      const commitFrame = (padAltRows: boolean) => {
+        if (disposed || !streamMode || streamMirror !== mirror) {
+          finishStreamPaint();
+          return;
+        }
+        if (!streamLayoutSettled || layoutGeneration !== fitGeneration) {
+          finishStreamPaint({ aborted: true });
+          return;
+        }
+        // The tmux serializer may omit trailing default blank rows. Materialize them so the
+        // viewport and absolute cursor still refer to the source pane's complete row range.
+        const blankRows = padAltRows ? Math.max(0, frame.bufferRows - buf().length) : 0;
+        if (blankRows > 0) {
+          const blankTail = '\r\n'.repeat(blankRows);
+          term.write(`\x1b[0m\x1b[${term.rows};1H${blankTail}`, () => commitFrame(false));
+          return;
+        }
+        const leftAltScreen = applyStreamModes(frame);
+        paneRows = frame.paneRows;
+        seedRows = frame.bufferRows + pad;
+        curInfo = scrollableAlt ? frame.cur : null;
+        streamCursorVisible = frame.cursorVisible;
+        streamCursorOwned = true;
+        liveBoundaryLine = frame.boundaryLine != null
+          && Number.isFinite(frame.boundaryLine) && frame.boundaryLine > 0
+          ? frame.boundaryLine + pad
+          : null;
+        if (scrollableAlt) {
+          term.scrollToLine(keepAltPosition ? viewportLine : 0);
+        } else if (keepPosition) {
+          term.scrollToLine(Math.max(0, buf().length - anchorFromBottom));
+        } else if (frame.alt && firstFrame) {
+          term.scrollToTop();
+        } else {
+          term.scrollToBottom();
+        }
+        if (!streamLayoutSettled || layoutGeneration !== fitGeneration) {
+          finishStreamPaint({ aborted: true, resync: leftAltScreen });
+          return;
+        }
+        if (streamPaintQueued || mirror.revision > frame.revision) {
+          finishStreamPaint({ aborted: true, resync: leftAltScreen });
+          return;
+        }
+        // Decorations belong to the content replay, not the cursor restoration. Register them before
+        // the second parser write so xterm cannot paint a transient decoration-free frame in between.
+        try { refreshDocDecorations(term); } catch { /* cosmetic */ }
+        // Keep the native cursor hidden while content is replayed and the viewport is restored,
+        // then place the cursor from the same immutable mirror revision in a second parser write.
+        term.write(cursorMode, () => {
           if (disposed || !streamMode || streamMirror !== mirror) {
             finishStreamPaint();
             return;
           }
-          if (!streamLayoutSettled || layoutGeneration !== fitGeneration) {
-            finishStreamPaint({ aborted: true });
+          if (!streamLayoutSettled || layoutGeneration !== fitGeneration
+            || streamPaintQueued || mirror.revision > frame.revision) {
+            finishStreamPaint({ aborted: true, resync: leftAltScreen });
             return;
-          }
-          const leftAltScreen = applyStreamModes(frame);
-          paneRows = frame.paneRows;
-          seedRows = frame.bufferRows + pad;
-          curInfo = null;
-          streamCursorVisible = frame.cursorVisible;
-          streamCursorOwned = true;
-          liveBoundaryLine = frame.boundaryLine != null
-            && Number.isFinite(frame.boundaryLine) && frame.boundaryLine > 0
-            ? frame.boundaryLine + pad
-            : null;
-          if (keepPosition) {
-            term.scrollToLine(Math.max(0, buf().length - anchorFromBottom));
-          } else if (frame.alt && firstFrame) {
-            term.scrollToTop();
-          } else {
-            term.scrollToBottom();
           }
           followLiveCursor();
-          if (!streamLayoutSettled || layoutGeneration !== fitGeneration) {
-            finishStreamPaint({ aborted: true, resync: leftAltScreen });
-            return;
-          }
-          if (streamPaintQueued || mirror.revision > frame.revision) {
-            finishStreamPaint({ aborted: true, resync: leftAltScreen });
-            return;
-          }
-          // Decorations belong to the content replay, not the cursor restoration. Register them before
-          // the second parser write so xterm cannot paint a transient decoration-free frame in between.
-          try { refreshDocDecorations(term); } catch { /* cosmetic */ }
-          // Keep the native cursor hidden while content is replayed and the viewport is restored,
-          // then place the cursor from the same immutable mirror revision in a second parser write.
-          term.write(cursorMode, () => {
-            if (disposed || !streamMode || streamMirror !== mirror) {
-              finishStreamPaint();
-              return;
-            }
-            if (!streamLayoutSettled || layoutGeneration !== fitGeneration
-              || streamPaintQueued || mirror.revision > frame.revision) {
-              finishStreamPaint({ aborted: true, resync: leftAltScreen });
-              return;
-            }
-            seeded = true;
-            setPaused(false);
-            setConn(nextConnection(connState, 'ok'));
-            drawHistoryBoundary();
-            placeCursor();
-            reveal();
-            finishStreamPaint({ resync: leftAltScreen });
-          });
-        },
+          seeded = true;
+          setPaused(false);
+          setConn(nextConnection(connState, 'ok'));
+          drawHistoryBoundary();
+          placeCursor();
+          reveal();
+          finishStreamPaint({ resync: leftAltScreen });
+        });
+      };
+      term.write(
+        `\x1b[?1049l\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H${padding}${ansi}`,
+        () => commitFrame(scrollableAlt),
       );
     };
     scheduleStreamRender = ({ immediate = false } = {}) => {
@@ -1796,6 +1871,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       syncLocate();
       syncYScrollbar();
       if (streamPaintBusy) return;
+      if (streamMode && streamCursorOwned && curInfo) placeCursor();
       if (atBottom()) {
         setPaused(false);
         setScrollInfo('');

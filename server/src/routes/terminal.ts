@@ -6,6 +6,7 @@ import { isPaneId, isWindowId } from '../tmux/commands.js';
 import { isAllowedKey } from '../keyNames.js';
 import { replyTerminalError, tmuxPaneBackend } from '../terminalBackends.js';
 import type { TerminalBackends } from '../terminalBackends.js';
+import type { TerminalPoint } from '../terminalBackendProtocol.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import type { NextFunction, Request, Response, Router } from 'express';
 
@@ -20,6 +21,10 @@ interface TerminalRouteOptions { commands: TerminalCommands; terminalBackends?: 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const requestBody = (req: Request): Record<string, unknown> => isRecord(req.body) ? req.body : {};
+const isTerminalPoint = (value: unknown): value is TerminalPoint => isRecord(value)
+  && typeof value.col === 'number' && Number.isSafeInteger(value.col) && value.col >= 1
+  && typeof value.row === 'number' && Number.isSafeInteger(value.row) && value.row >= 1;
+const mouseResult = (sent: boolean) => sent ? { ok: true } : { ok: false, reason: 'no-mouse' };
 
 export { isAllowedKey } from '../keyNames.js';
 
@@ -81,10 +86,15 @@ export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOpti
   });
 
   r.post('/input', async (req: Request, res: Response, next: NextFunction) => {
-    const { pane, hex } = requestBody(req);
+    const body = requestBody(req);
+    const { pane, hex, click } = body;
     try {
       const target = paneBackend(pane);
       if (!target) return res.status(400).json({ error: 'bad pane id' });
+      if ('click' in body) {
+        if ('hex' in body || !isTerminalPoint(click)) return res.status(400).json({ error: 'bad click' });
+        return res.json(mouseResult(await target.click(click, res)));
+      }
       if (!validHexInput(hex)) return res.status(400).json({ error: 'bad input bytes' });
       await target.raw(hex, res);
       return res.json({ ok: true });
@@ -155,13 +165,13 @@ export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOpti
   });
 
   r.post('/scroll', async (req: Request, res: Response, next: NextFunction) => {
-    const { pane, dir, lines } = requestBody(req);
+    const { pane, dir, lines, point } = requestBody(req);
     try {
       const target = paneBackend(pane);
       if (!target) return res.status(400).json({ error: 'bad pane id' });
       if (dir !== 'up' && dir !== 'down') return res.status(400).json({ error: 'bad dir' });
-      const sent = await target.scroll(dir, Number(lines), res);
-      return res.json(sent ? { ok: true } : { ok: false, reason: 'no-mouse' });
+      if (point !== undefined && !isTerminalPoint(point)) return res.status(400).json({ error: 'bad point' });
+      return res.json(mouseResult(await target.scroll(dir, Number(lines), res, point)));
     } catch (error) { return fail(res, next, error); }
   });
 

@@ -405,10 +405,13 @@ export const sendKeys = (pane: string, keys: unknown): Promise<unknown> =>
   req('/api/keys', { method: 'POST', body: JSON.stringify({ pane, keys }) });
 export const sendInput = (pane: string, hex: string): Promise<unknown> =>
   req('/api/input', { method: 'POST', body: JSON.stringify({ pane, hex }) });
+export interface TerminalMousePoint { col: number; row: number }
+export const sendTerminalClick = (pane: string, click: TerminalMousePoint): Promise<unknown> =>
+  req('/api/input', { method: 'POST', body: JSON.stringify({ pane, click }) });
 // Forward a swipe over a full-screen (alt-screen) pane as `lines` wheel notches; the server injects the
 // mouse-wheel events the app scrolls on (no-op reply when the app isn't mouse-reporting — see /scroll).
-export const scrollPane = (pane: string, dir: string, lines = 1): Promise<unknown> =>
-  req('/api/scroll', { method: 'POST', body: JSON.stringify({ pane, dir, lines }) });
+export const scrollPane = (pane: string, dir: string, lines = 1, point?: TerminalMousePoint): Promise<unknown> =>
+  req('/api/scroll', { method: 'POST', body: JSON.stringify({ pane, dir, lines, point }) });
 export const resizeWindow = (window: string, cols: number | null, rows?: number | null): Promise<unknown> =>
   req('/api/resize', { method: 'POST', body: JSON.stringify({ window, ...(cols == null ? {} : { cols }), ...(rows == null ? {} : { rows }) }) });
 export const resizePane = (pane: string, cols: number | null, rows?: number): Promise<unknown> =>
