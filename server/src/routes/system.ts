@@ -102,20 +102,23 @@ export function systemRoutes({
   // ASR engine is configured. Add more flags here as optional integrations land.
   // `claudeHooks` is intentionally Claude-only. Codex is always App Server-backed and never affects
   // this setup prompt or endpoint.
-  r.get('/config', (_req: Request, res: Response) => {
-    const voice = asrConfig(asrEnv);
-    const voiceAdapter = voice ? voiceProviderRegistry.get(voice.provider) : undefined;
-    return res.json({
-      asr: voice !== null,
-      asrProvider: voice?.provider ?? null,
-      asrMode: voice?.mode ?? null,
-      asrFillerFilter: voiceAdapter?.capabilities?.fillerFilter === true,
-      claudeHooks: hooksStatus(home),
-      managedCodex: true,
-      shortcuts: activeShortcuts.value,
-      browserProxy: !!previewDomain,
-      sessionCreateBackends: terminalBackends?.sessionCreateBackends ?? ['tmux'],
-    });
+  r.get('/config', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const voice = asrConfig(asrEnv);
+      const voiceAdapter = voice ? voiceProviderRegistry.get(voice.provider) : undefined;
+      const sessionCreateBackends = await terminalBackends?.sessionCreateBackends() ?? ['tmux'];
+      return res.set('Cache-Control', 'no-store').json({
+        asr: voice !== null,
+        asrProvider: voice?.provider ?? null,
+        asrMode: voice?.mode ?? null,
+        asrFillerFilter: voiceAdapter?.capabilities?.fillerFilter === true,
+        claudeHooks: hooksStatus(home),
+        managedCodex: true,
+        shortcuts: activeShortcuts.value,
+        browserProxy: !!previewDomain,
+        sessionCreateBackends,
+      });
+    } catch (error) { return next(error); }
   });
 
   r.put('/config/shortcuts', (req: Request, res: Response) => {

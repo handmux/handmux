@@ -89,6 +89,38 @@ describe('useServerConfig', () => {
     expect(api.getConfig).toHaveBeenCalledTimes(2);
   });
 
+  it('follows up when the binding sheet opens during the startup request', async () => {
+    let resolveInitial;
+    const initial = new Promise(resolve => { resolveInitial = resolve; });
+    api.getConfig.mockReturnValueOnce(initial).mockResolvedValue({ sessionCreateBackends: ['tmux', 'rex'] });
+    const { result, rerender } = renderHook(
+      ({ open }) => useServerConfig({ refreshOnOpen: open }),
+      { initialProps: { open: false } },
+    );
+    expect(api.getConfig).toHaveBeenCalledTimes(1);
+    rerender({ open: true });
+    expect(api.getConfig).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveInitial({ sessionCreateBackends: ['tmux'] }); await initial; });
+    expect(api.getConfig).toHaveBeenCalledTimes(2);
+    expect(result.current.sessionCreateBackends).toEqual(['tmux', 'rex']);
+  });
+
+  it('hides a prior Rex capability while a reopened binding sheet verifies availability', async () => {
+    let resolveProbe;
+    const pending = new Promise(resolve => { resolveProbe = resolve; });
+    api.getConfig.mockResolvedValueOnce({ sessionCreateBackends: ['tmux', 'rex'] }).mockReturnValueOnce(pending);
+    const { result, rerender } = renderHook(
+      ({ open }) => useServerConfig({ refreshOnOpen: open }),
+      { initialProps: { open: false } },
+    );
+    await flush();
+    expect(result.current.sessionCreateBackends).toEqual(['tmux', 'rex']);
+    rerender({ open: true });
+    expect(result.current.sessionCreateBackends).toEqual(['tmux']);
+    await act(async () => { resolveProbe({ sessionCreateBackends: ['tmux', 'rex'] }); await pending; });
+    expect(result.current.sessionCreateBackends).toEqual(['tmux', 'rex']);
+  });
+
   it('does not request through a stale visibility listener after authentication is disabled', async () => {
     const addListener = vi.spyOn(document, 'addEventListener');
     api.getConfig.mockResolvedValue({ shortcuts: { command: [], chat: [] } });

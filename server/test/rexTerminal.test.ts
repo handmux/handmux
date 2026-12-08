@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -70,7 +70,7 @@ const seed = Buffer.concat([
 ]);
 const increment = Buffer.from([0, 255, 0x1b, 0x59]);
 
-function app(socket?: string, inspect?: RequestHandler, resolveCwd = defaultDocs.resolveCwd) {
+function app(socket?: Parameters<typeof createTerminalBackends>[1], inspect?: RequestHandler, resolveCwd = defaultDocs.resolveCwd) {
   const api = express();
   if (inspect) api.use(express.json(), inspect);
   const commands = {
@@ -86,7 +86,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
-  empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false,
+  empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
@@ -95,6 +95,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   empty?: boolean; createGate?: Promise<void>; writeError?: boolean; badCreateResult?: boolean;
   resolveCwd?: typeof defaultDocs.resolveCwd; management?: boolean;
   renameGate?: Promise<void>; closeSiblingDuringDelete?: boolean;
+  welcomeRevision?: number; stallRoster?: boolean; malformedRoster?: boolean;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -148,7 +149,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
       if (message.type === 'hello') {
         expect(message.api_revision).toBe(31);
         expect(socket.protocol).toBe('rex.control.v1');
-        socket.send(JSON.stringify({ type: 'welcome', api_revision: 31 }));
+        socket.send(JSON.stringify({ type: 'welcome', api_revision: welcomeRevision }));
         return;
       }
       const { method, id, payload } = message;
@@ -156,6 +157,8 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
       switch (method) {
         case 'server.status': return reply({ instance_id: epoch, host_id: host });
         case 'session.list': {
+          if (stallRoster) return;
+          if (malformedRoster) return reply({ sessions: 'broken' });
           const sessions = [
             ...(empty || sharedName === undefined ? [] : [{ session_id: session, label: sharedName }]),
             ...(createdName ? [{ session_id: createdSession, label: createdName }] : []),
@@ -570,24 +573,70 @@ describe('shared terminal routes', () => {
     await app().get('/api/sessions').set(auth).expect(200, [tmuxSession]);
     const configured = app('/tmp/configured-rex.sock');
     await configured.get('/api/sessions').expect(401);
+    expect((await configured.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
     await configured.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
     await configured.post('/api/keys').set(auth).send({ pane: '%19', keys: ['Enter'] }).expect(200);
     expect(tmuxWrites).toHaveBeenCalledWith('%19', 'Enter');
   });
 
-  it('leaves the local Rex socket alone when off and discovers Rex after it starts when enabled', async () => {
+  it('leaves the local Rex socket alone when off and discovers a late start with default configuration', async () => {
     const directory = mkdtempSync('/tmp/hm-rex-late-');
     try {
       const context = { platform: 'darwin' as const, env: { REX_RUNTIME_DIR: directory } };
       const disabled = app(resolveRexSocket({ tmux: true, rex: false }, context));
+      const automatic = app(resolveRexSocket({ tmux: true }, context));
       const enabled = app(resolveRexSocket({ tmux: true, rex: true }, context));
-      await enabled.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      await automatic.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      expect((await automatic.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
       const fixture = await startRex({ runtimeDirectory: directory });
       await disabled.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      expect((await disabled.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
+      await automatic.get('/api/config').expect(401);
       expect(fixture.controlConnections()).toBe(0);
+      await discover(automatic);
+      expect((await automatic.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux', 'rex']);
       await discover(enabled);
-      expect(fixture.controlConnections()).toBeGreaterThan(0);
     } finally { cleanups.push(async () => { rmSync(directory, { recursive: true, force: true }); }); }
+  });
+
+  it('finds Rex after the Linux runtime directory appears after Handmux startup', async () => {
+    const directory = mkdtempSync('/tmp/hm-rex-runtime-');
+    const runtime = join(directory, 'runtime');
+    const rexDirectory = join(runtime, 'rex');
+    try {
+      const api = app(() => resolveRexSocket({ tmux: true }, {
+        platform: 'linux',
+        env: { XDG_RUNTIME_DIR: runtime },
+        home: directory,
+        statRuntimeDirectory: candidate => candidate === runtime && existsSync(runtime) ? lstatSync(runtime) : undefined,
+      }));
+      expect((await api.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
+      mkdirSync(runtime, { mode: 0o700 });
+      mkdirSync(rexDirectory, { mode: 0o700 });
+      await startRex({ runtimeDirectory: rexDirectory });
+      await discover(api);
+      expect((await api.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux', 'rex']);
+    } finally { cleanups.push(async () => { rmSync(directory, { recursive: true, force: true }); }); }
+  });
+
+  it('keeps a stalled Rex inventory within the one-second discovery budget', async () => {
+    const { api, controlClients } = await startRex({ stallRoster: true });
+    const start = performance.now();
+    const [, capabilities] = await Promise.all([
+      api.get('/api/sessions').set(auth).expect(200, [tmuxSession]),
+      api.get('/api/config').set(auth).expect(200),
+    ]);
+    // Allow HTTP and test-runner overhead while distinguishing the original 5-second operation limit.
+    expect(performance.now() - start).toBeLessThan(1_850);
+    expect(capabilities.body.sessionCreateBackends).toEqual(['tmux']);
+    await vi.waitFor(() => expect(controlClients.size).toBe(0));
+  }, 8_000);
+
+  it.each([{ welcomeRevision: 99 }, { malformedRoster: true }])('does not advertise an incompatible Rex capability (%j)', async (options) => {
+    const { api } = await startRex(options);
+    await api.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+    const { body } = await api.get('/api/config').set(auth).expect(200);
+    expect(body.sessionCreateBackends).toEqual(['tmux']);
   });
 
   it('refuses a socket symlink and a group-writable parent before opening Rex control', async () => {
@@ -596,6 +645,7 @@ describe('shared terminal routes', () => {
     const alias = join(directory, 'alias.sock');
     symlinkSync(fixture.path, alias);
     await app(alias).get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+    expect((await app(alias).get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
     chmodSync(directory, 0o770);
     try {
       await fixture.api.get('/api/sessions').set(auth).expect(200, [tmuxSession]);

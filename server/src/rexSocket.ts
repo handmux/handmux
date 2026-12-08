@@ -16,11 +16,9 @@ function isOwnedRexSocket(path: string): boolean {
 }
 
 export function openRexSocket(path: string, route: '/api/control' | '/api/data', protocol: string, maxPayload: number): WebSocket {
+  if (!isOwnedRexSocket(path)) throw new Error('Rex socket is unavailable');
   return new WebSocket(`ws://localhost${route}`, protocol, {
-    createConnection: () => {
-      if (!isOwnedRexSocket(path)) throw new Error('Rex socket is unavailable');
-      return createConnection({ path });
-    },
+    createConnection: () => createConnection({ path }),
     handshakeTimeout: 2_000,
     maxPayload,
   });

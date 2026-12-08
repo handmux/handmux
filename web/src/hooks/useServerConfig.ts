@@ -78,12 +78,18 @@ export function parseServerConfig(value: unknown): ServerConfig | null {
   };
 }
 
-// Load the app-wide config after authentication and whenever the app returns to the foreground.
-// Consumers share this snapshot; there is no timer-based polling.
-export function useServerConfig({ enabled = true }: { enabled?: boolean } = {}): ServerConfig | null {
+function withoutRex(config: ServerConfig | null): ServerConfig | null {
+  return config?.sessionCreateBackends?.includes('rex') ? { ...config, sessionCreateBackends: ['tmux'] } : config;
+}
+
+// Load the shared config on authentication, foreground return, and when the binding sheet opens.
+export function useServerConfig(
+  { enabled = true, refreshOnOpen = false }: { enabled?: boolean; refreshOnOpen?: boolean } = {},
+): ServerConfig | null {
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const requested = useRef(false);
   const inFlight = useRef(false);
+  const queuedOpenEpoch = useRef<number | null>(null);
   const mounted = useRef(true);
   const enabledRef = useRef(enabled);
   const enabledEpoch = useRef(0);
@@ -100,10 +106,14 @@ export function useServerConfig({ enabled = true }: { enabled?: boolean } = {}):
     enabledEpoch.current += 1;
   }, [enabled]);
 
-  const refresh = useCallback(() => {
-    if (!mounted.current || !enabledRef.current || inFlight.current) return;
-    inFlight.current = true;
+  const refresh = useCallback(function load(queueIfBusy = false) {
+    if (!mounted.current || !enabledRef.current) return;
     const epoch = enabledEpoch.current;
+    if (inFlight.current) {
+      if (queueIfBusy) queuedOpenEpoch.current = epoch;
+      return;
+    }
+    inFlight.current = true;
     let request: Promise<unknown>;
     try { request = getConfig(); } catch { inFlight.current = false; return; }
     Promise.resolve(request).then((value: unknown) => {
@@ -112,9 +122,21 @@ export function useServerConfig({ enabled = true }: { enabled?: boolean } = {}):
         !mounted.current || !enabledRef.current || enabledEpoch.current !== epoch
         || !cfg
       ) return;
-      setConfig(cfg);
-    }).catch(() => {}).finally(() => { inFlight.current = false; });
+      setConfig(queuedOpenEpoch.current === epoch ? withoutRex(cfg) : cfg);
+    }).catch(() => {}).finally(() => {
+      inFlight.current = false;
+      const queuedEpoch = queuedOpenEpoch.current;
+      queuedOpenEpoch.current = null;
+      if (queuedEpoch === enabledEpoch.current) load();
+    });
   }, []);
+
+  useLayoutEffect(() => {
+    if (!enabled || !refreshOnOpen) return;
+    // The prior probe can predate this opening. Keep other capabilities while Rex is checked again.
+    setConfig(withoutRex);
+    refresh(true);
+  }, [enabled, refresh, refreshOnOpen]);
 
   useEffect(() => {
     if (!enabled || requested.current) return;

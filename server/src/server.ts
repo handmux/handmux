@@ -89,7 +89,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // only process.env here (no .env files, no NODE_ENV branching). Running this file directly is not a
 // supported entry point — go through the CLI.
 const cfg = loadConfig();
-const terminalBackends = createTerminalBackends(commands, resolveRexSocket(cfg.terminalBackends));
+// Linux can provide the private runtime directory only after the user logs in.
+const terminalBackends = createTerminalBackends(commands, () => resolveRexSocket(cfg.terminalBackends));
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();

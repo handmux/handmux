@@ -5747,6 +5747,39 @@ it('creates a Rex session in the original binding sheet and opens its returned b
   expect(screen.queryByRole('dialog', { name: '绑定会话' })).toBeNull();
 });
 
+it('refreshes Rex availability when reopening the existing binding sheet', async () => {
+  let reachable = false;
+  const getConfig = vi.fn(async () => Response.json({ sessionCreateBackends: reachable ? ['tmux', 'rex'] : ['tmux'] }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/config') return getConfig();
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+
+  await renderApp();
+  fireEvent.click(requiredElement(document, '.hamburger'));
+  await flush();
+  const openNewSessionForm = async () => {
+    fireEvent.click(requiredElement(document, '.drawer-bind'));
+    await flush();
+    const binder = within(screen.getByRole('dialog', { name: '绑定会话' }));
+    fireEvent.click(binder.getByRole('button', { name: '新建会话' }));
+    return binder;
+  };
+
+  const first = await openNewSessionForm();
+  expect(first.queryByRole('button', { name: 'Rex' })).toBeNull();
+  fireEvent.click(first.getByRole('button', { name: '关闭' }));
+  reachable = true;
+  const second = await openNewSessionForm();
+  expect(second.getByRole('button', { name: 'Rex' })).toBeTruthy();
+  expect(second.getByRole('button', { name: 'tmux' }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(second.getByRole('button', { name: '关闭' }));
+  reachable = false;
+  const third = await openNewSessionForm();
+  expect(third.queryByRole('button', { name: 'Rex' })).toBeNull();
+  expect(getConfig).toHaveBeenCalledTimes(4);
+});
+
 function rexManagementWorkspace() {
   const sid = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
   const binding = `rex:session:${sid}`;

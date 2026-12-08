@@ -109,7 +109,7 @@ export async function runSetup({
       } catch (e) { if (e !== CANCELLED) throw e; }
     }
     for (;;) {
-      const rexEnabled = a.terminalBackends?.rex === true;
+      const rexEnabled = a.terminalBackends?.rex !== false;
       // Esc / Ctrl-C AT THE HUB (or during first-run onboarding) exits setup — caught by the outer try.
       const choice = await ask(select({
         message: t('setup.hubTitle'),
@@ -117,7 +117,8 @@ export async function runSetup({
           { value: 'connection', label: t('setup.secConnection'), hint: summarizeConnection(a) },
           { value: 'name', label: t('setup.secName'), hint: a.name || t('setup.default') },
           { value: 'port', label: t('setup.secPort'), hint: String(a.port) },
-          { value: 'terminalBackends', label: t('setup.secTerminalBackends'), hint: rexEnabled ? 'tmux + Rex' : 'tmux' },
+          { value: 'terminalBackends', label: t('setup.secTerminalBackends'),
+            hint: rexEnabled ? `tmux + Rex (${t('setup.rexDiscovery')})` : `tmux · Rex ${t('setup.off')}` },
           { value: 'auth', label: t('auth.section'), hint: a.token ? maskSecret(a.token) : t('setup.tokenAuto') },
           { value: 'browser', label: t('setup.secBrowser'), hint: a.previewDomain || t('setup.browserOff') },
           { value: 'push', label: t('setup.secPush'), hint: a.vapid ? (a.vapid.subject || t('setup.on')) : t('setup.off') },
@@ -150,7 +151,7 @@ export async function runSetup({
         if (choice === 'connection') a = await editConnection(a, { home, log });
         else if (choice === 'name') a.name = await editName(a);
         else if (choice === 'port') a.port = await editPort(a);
-        else if (choice === 'terminalBackends') a.terminalBackends = await editTerminalBackends(rexEnabled);
+        else if (choice === 'terminalBackends') a.terminalBackends = await editTerminalBackends(a.terminalBackends);
         else if (choice === 'auth') await editAuth(a);
         else if (choice === 'browser') a.previewDomain = await editBrowserDomain(a);
         else if (choice === 'language') a.lang = await editLanguage(a);
@@ -201,10 +202,14 @@ async function editPort(a: SetupAnswers): Promise<number> {
   return Number(v);
 }
 
-async function editTerminalBackends(enabled: boolean): Promise<TerminalBackendsConfig> {
+async function editTerminalBackends(current?: TerminalBackendsConfig): Promise<TerminalBackendsConfig> {
   note(t('setup.backendsAbout'));
-  const rex = await ask(confirm({ message: withBack(t('setup.rexExperimental')), initialValue: enabled }));
-  return { tmux: true, rex };
+  const discover = await ask(confirm({
+    message: withBack(`${t('setup.rexExperimental')} · ${t('setup.rexDiscovery')}`),
+    initialValue: current?.rex !== false,
+  }));
+  if (!discover) return { tmux: true, rex: false };
+  return current?.rex === true ? current : { tmux: true };
 }
 
 async function editBrowserDomain(a: SetupAnswers): Promise<string> {

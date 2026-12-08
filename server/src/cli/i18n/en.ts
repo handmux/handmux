@@ -267,6 +267,7 @@ export default {
   'setup.secPort': 'Port',
   'setup.secTerminalBackends': 'Terminal backends',
   'setup.backendsAbout': 'tmux is required. Rex sessions are available when the local Rex Server is running.',
+  'setup.rexDiscovery': 'automatic discovery',
   'setup.rexExperimental': 'Rex terminal (experimental)',
   'setup.secToken': 'Token login',
   'setup.secBrowser': 'Web preview',

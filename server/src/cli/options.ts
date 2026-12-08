@@ -332,7 +332,8 @@ export function explainConfig(
   const backendOrigin = Object.hasOwn(fileCfg, 'terminalBackends') ? cfgPath || 'file' : 'default';
   try {
     const backend = configuredTerminalBackends(fileCfg);
-    rows.push({ key: 'terminalBackends', origin: backendOrigin, display: backend.rex ? 'tmux + Rex' : 'tmux' });
+    const display = backend.rex === false ? 'tmux (Rex off)' : backend.rex === true ? 'tmux + Rex' : 'tmux + Rex (auto)';
+    rows.push({ key: 'terminalBackends', origin: backendOrigin, display });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     rows.push({ key: 'terminalBackends', origin: backendOrigin, display: `(invalid: ${message})` });

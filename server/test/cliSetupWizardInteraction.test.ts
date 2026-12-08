@@ -56,15 +56,18 @@ describe('setup wizard authentication', () => {
     expect(authChoice).toBeUndefined();
   });
 
-  it('switches experimental Rex on and off without a path prompt, keeping unrelated configuration', async () => {
+  it('starts with automatic Rex discovery and restores it after an explicit opt-out', async () => {
     const target = path.join(root, 'config.json');
     const original = { token: 'current-token', tunnel: 'none', host: '127.0.0.1', port: 12345, lang: 'en' };
     new PrivateStateStore(target).write(original);
     prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('save');
     prompt.confirm.mockResolvedValueOnce(true);
     const configured = await runSetup({ target, home: root });
-    expect(configured?.cfg).toMatchObject({ ...original, terminalBackends: { tmux: true, rex: true } });
-    expect(prompt.confirm.mock.calls[0]?.[0]).toMatchObject({ message: expect.stringContaining('Rex terminal (experimental)'), initialValue: false });
+    expect(configured?.cfg).toMatchObject(original);
+    expect(configured?.cfg.terminalBackends).toEqual({ tmux: true });
+    expect(prompt.confirm.mock.calls[0]?.[0]).toMatchObject({
+      message: expect.stringMatching(/Rex terminal \(experimental\).*automatic discovery/), initialValue: true,
+    });
 
     prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('start');
     prompt.confirm.mockResolvedValueOnce(false);
@@ -74,6 +77,12 @@ describe('setup wizard authentication', () => {
     expect(disabled?.start).toBe(true);
     expect(disabled?.cfg.terminalBackends).toEqual({ tmux: true, rex: false });
     expect(new PrivateStateStore<Record<string, unknown>>(target).readStrict()).toMatchObject({ ...original, terminalBackends: { tmux: true, rex: false } });
+
+    prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('save');
+    prompt.confirm.mockResolvedValueOnce(true);
+    const automatic = await runSetup({ target, home: root });
+    expect(prompt.confirm.mock.calls[2]?.[0].initialValue).toBe(false);
+    expect(automatic?.cfg.terminalBackends).toEqual({ tmux: true });
   });
 
   it('does not add backend configuration while saving a different setup section', async () => {

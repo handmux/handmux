@@ -219,9 +219,16 @@ const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
   binding: `rex:${session}`, capabilities: REX_TERMINAL_CAPABILITIES,
 });
 
-export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
-  const rex = rexSocket ? createRexTerminal(rexSocket) : undefined;
-  const requireRex = () => { if (!rex) throw missingRex(); return rex; };
+export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() => string | undefined)) {
+  const rexAtCurrentSocket = () => {
+    const socket = typeof rexSocket === 'function' ? rexSocket() : rexSocket;
+    return socket ? createRexTerminal(socket) : undefined;
+  };
+  const requireRex = () => {
+    const rex = rexAtCurrentSocket();
+    if (!rex) throw missingRex();
+    return rex;
+  };
   const reservedRexLabels = new Set<string>();
   const unconfirmedRex = new Map<string, string>();
   const reserveRexLabel = (name: string) => {
@@ -249,18 +256,19 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
       };
     });
   };
+  const probeRex = async () => {
+    const rex = rexAtCurrentSocket();
+    if (!rex) return null;
+    try { return await rex.sessions(); }
+    catch (error) {
+      if (error instanceof RexTerminalError) return null;
+      throw error;
+    }
+  };
   const sessions = async (released?: ReleasedProjectCarriers): Promise<TerminalSession[]> => {
-    const readRex = async (): Promise<TerminalSession[]> => {
-      if (!rex) return [];
-      try {
-        const roster = await rex.sessions();
-        return roster.sessions.map(({ id, name }) => rexSession({ instance: roster.instance, session: id }, name));
-      } catch (error) {
-        if (error instanceof RexTerminalError) return [];
-        throw error;
-      }
-    };
-    const [tmuxSessions, rexSessions] = await Promise.all([commands.listSessions(released), readRex()]);
+    const [tmuxSessions, roster] = await Promise.all([commands.listSessions(released), probeRex()]);
+    const rexSessions = roster?.sessions.map(({ id, name }) =>
+      rexSession({ instance: roster.instance, session: id }, name)) ?? [];
     return [...tmuxSessions, ...rexSessions];
   };
   const topologyWindows = async (id: string) => {
@@ -273,7 +281,9 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
     }
   };
   return {
-    sessionCreateBackends: rex ? ['tmux', 'rex'] as const : ['tmux'] as const,
+    async sessionCreateBackends() {
+      return await probeRex() ? ['tmux', 'rex'] as const : ['tmux'] as const;
+    },
     async createRexSession(name: string, cwd: string | undefined, cmd: string | undefined, response: RequestLifetime) {
       const terminal = requireRex();
       reserveRexLabel(name);
@@ -366,9 +376,9 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
     },
     rexStream(id: unknown) {
       const target = rexResource(id);
-      return rex && target?.kind === 'p'
-        ? (signal: AbortSignal, receiver: RexDataReceiver) => rex.stream(target, signal, receiver)
-        : null;
+      if (target?.kind !== 'p') return null;
+      const rex = rexAtCurrentSocket();
+      return rex ? (signal: AbortSignal, receiver: RexDataReceiver) => rex.stream(target, signal, receiver) : null;
     },
     pane(pane: unknown): TerminalPaneBackend | null {
       if (isPaneId(pane)) return tmuxPaneBackend(commands, pane);

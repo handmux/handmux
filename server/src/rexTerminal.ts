@@ -11,6 +11,7 @@ import type { TerminalPoint } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
+const DISCOVERY_TIMEOUT_MS = 1_000;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 1024;
 
@@ -46,7 +47,12 @@ interface RexControlConnection {
 
 // Each HTTP operation has a bounded, private control connection. Do not take pane ownership,
 // switch Rex's focused window, reconnect an in-flight write, or forward Rex events to the browser.
-async function withControl<T>(path: string, operation: (call: Call, connection: RexControlConnection) => Promise<T>, lifetime?: RexRequestLifetime): Promise<T> {
+async function withControl<T>(
+  path: string,
+  operation: (call: Call, connection: RexControlConnection) => Promise<T>,
+  lifetime?: RexRequestLifetime,
+  timeoutMs = 5_000,
+): Promise<T> {
   lifetime?.assertActive();
   const signal = lifetime?.signal;
   let socket: WebSocket;
@@ -63,7 +69,7 @@ async function withControl<T>(path: string, operation: (call: Call, connection: 
     pending?.(error);
     if (socket.readyState < WebSocket.CLOSING) socket.terminate();
   };
-  const timer = setTimeout(() => fail(unavailable()), 5_000);
+  const timer = setTimeout(() => fail(unavailable()), timeoutMs);
   const abort = () => fail(signal?.reason instanceof Error ? signal.reason : unavailable());
   signal?.addEventListener('abort', abort, { once: true });
   socket.on('error', () => fail(unavailable()));
@@ -479,14 +485,17 @@ export function createRexTerminal(socket: string) {
       connection.signal.throwIfAborted();
     }, { signal, assertActive: () => signal.throwIfAborted() }),
     sessions: () => withControl(socket, async (call) => {
-      const { instance } = await readInstance(call);
+      const { instance, host } = await readInstance(call);
+      if (!host) throw invalidResponse();
       const result = await call('session.list');
-      const sessions = rowsOf(result.sessions).flatMap(raw => {
+      if (result.sessions !== null && !Array.isArray(result.sessions)) throw invalidResponse();
+      const sessions = rowsOf(result.sessions).map(raw => {
         const session = rexRecord(raw);
-        return isRexSession(session?.session_id) ? [{ id: session.session_id, name: nameOf(session.label) }] : [];
+        if (!isRexSession(session?.session_id)) throw invalidResponse();
+        return { id: session.session_id, name: nameOf(session.label) };
       });
       return { instance, sessions };
-    }),
+    }, undefined, DISCOVERY_TIMEOUT_MS),
     createSession: (name: string, cwd: string | undefined, attempt: RexCreateAttempt, lifetime: RexRequestLifetime): Promise<RexPaneTarget> => withControl(socket, async (call) => {
       const { instance } = await readInstance(call);
       await assertSessionNameAvailable(call, name);

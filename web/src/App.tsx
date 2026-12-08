@@ -478,7 +478,8 @@ export default function App() {
   const [logoutConfirm, setLogoutConfirm] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
-  const serverConfig = useServerConfig({ enabled: !needToken });
+  const [bindOpen, setBindOpen] = useState(false);
+  const serverConfig = useServerConfig({ enabled: !needToken, refreshOnOpen: bindOpen });
   const serverShortcuts = serverConfig?.shortcuts || DEFAULT_SERVER_SHORTCUTS;
   const micAvailable = useAsrAvailable(serverConfig);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -602,7 +603,6 @@ export default function App() {
   };
   const [conversationEnabledByAgent, setConversationEnabledByAgent] = useState<Record<string, boolean>>({});
   const [usageOpen, setUsageOpen] = useState(false);
-  const [bindOpen, setBindOpen] = useState(false);
   const [newWinOpen, setNewWinOpen] = useState(false);
   const [projectAddTarget, setProjectAddTarget] = useState<{project: Project; kind: 'agent'|'terminal'|'all'} | null>(null);
   const openProjectAddMenu = (project: Project, kind:'agent'|'terminal'|'all' = 'all'): void => {
