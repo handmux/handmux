@@ -43,25 +43,25 @@ describe('resolveConfig', () => {
     expect(c.port).toBe(3000);
     expect(c.host).toBe('127.0.0.1');
   });
-  it('uses tmux alone by default and reads the optional Rex socket from the file', () => {
-    const file = { terminalBackends: { tmux: true, rex: { socket: '/tmp/file.sock' } } };
-    const disabled = { terminalBackends: { tmux: true } };
+  it('uses tmux alone by default and reads the optional Rex switch from the file', () => {
+    const file = { terminalBackends: { tmux: true, rex: true } };
+    const disabled = { terminalBackends: { tmux: true, rex: false } };
     expect(resolveConfig({}, {}, {}, gen).terminalBackends).toEqual({ tmux: true });
     expect(resolveConfig({}, file, {}, gen).terminalBackends).toEqual(file.terminalBackends);
-    expect(resolveConfig({}, disabled, {}, gen).terminalBackends).toEqual({ tmux: true });
+    expect(resolveConfig({}, disabled, {}, gen).terminalBackends).toEqual(disabled.terminalBackends);
   });
-  it('rejects invalid explicit terminal backends and Rex paths', () => {
+  it('rejects invalid explicit terminal backends and non-boolean Rex settings', () => {
     expect(() => resolveConfig({}, { terminalBackends: { tmux: false } }, {}, gen)).toThrow(/tmux: true/);
     expect(() => resolveConfig({}, { terminalBackends: null }, {}, gen)).toThrow(/tmux: true/);
-    expect(() => resolveConfig({}, { terminalBackends: { tmux: true, rex: { socket: 'relative.sock' } } }, {}, gen)).toThrow(/absolute/);
-    expect(() => resolveConfig({}, { terminalBackends: { tmux: true, rex: { socket: '/tmp/rex\0.sock' } } }, {}, gen)).toThrow(/absolute/);
+    expect(() => resolveConfig({}, { terminalBackends: { tmux: true, rex: { socket: '/tmp/old.sock' } } }, {}, gen)).toThrow(/rex must be a boolean/);
+    expect(() => resolveConfig({}, { terminalBackends: { tmux: true, rex: null } }, {}, gen)).toThrow(/rex must be a boolean/);
   });
   it('explains which source selected the terminal backends, including explicit tmux-only', () => {
     const backendRow = (cfg = {}) => explainConfig({}, cfg, '/home/config.json', {}).find(row => row.key === 'terminalBackends');
     expect(backendRow()).toMatchObject({ display: 'tmux', origin: 'default' });
     expect(backendRow({ terminalBackends: { tmux: true } })).toMatchObject({ display: 'tmux', origin: '/home/config.json' });
-    expect(backendRow({ terminalBackends: { tmux: true, rex: { socket: '/tmp/file.sock' } } }))
-      .toMatchObject({ display: 'tmux + Rex · /tmp/file.sock', origin: '/home/config.json' });
+    expect(backendRow({ terminalBackends: { tmux: true, rex: true } }))
+      .toMatchObject({ display: 'tmux + Rex', origin: '/home/config.json' });
     expect(backendRow({ terminalBackends: {} })).toMatchObject({ display: expect.stringContaining('invalid'), origin: '/home/config.json' });
   });
   it('keeps an explicit token instead of generating', () => {

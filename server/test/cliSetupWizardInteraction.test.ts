@@ -56,24 +56,24 @@ describe('setup wizard authentication', () => {
     expect(authChoice).toBeUndefined();
   });
 
-  it('edits and clears the Rex backend in setup, keeping unrelated configuration', async () => {
+  it('switches experimental Rex on and off without a path prompt, keeping unrelated configuration', async () => {
     const target = path.join(root, 'config.json');
-    const original = { token: 'current-token', tunnel: 'none', host: '127.0.0.1', port: 12345 };
+    const original = { token: 'current-token', tunnel: 'none', host: '127.0.0.1', port: 12345, lang: 'en' };
     new PrivateStateStore(target).write(original);
     prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('save');
-    prompt.text.mockResolvedValueOnce('/tmp/Rex Server.sock');
+    prompt.confirm.mockResolvedValueOnce(true);
     const configured = await runSetup({ target, home: root });
-    expect(configured?.cfg).toMatchObject({ ...original, terminalBackends: { tmux: true, rex: { socket: '/tmp/Rex Server.sock' } } });
-    expect(prompt.text.mock.calls[0]?.[0].initialValue).toBe('');
-    expect(prompt.text.mock.calls[0]?.[0].validate('relative.sock')).toBeTruthy();
+    expect(configured?.cfg).toMatchObject({ ...original, terminalBackends: { tmux: true, rex: true } });
+    expect(prompt.confirm.mock.calls[0]?.[0]).toMatchObject({ message: expect.stringContaining('Rex terminal (experimental)'), initialValue: false });
 
     prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('start');
-    prompt.text.mockResolvedValueOnce('');
+    prompt.confirm.mockResolvedValueOnce(false);
     const disabled = await runSetup({ target, home: root, running: true });
-    expect(prompt.text.mock.calls[1]?.[0].initialValue).toBe('/tmp/Rex Server.sock');
+    expect(prompt.confirm.mock.calls[1]?.[0].initialValue).toBe(true);
+    expect(prompt.text).not.toHaveBeenCalled();
     expect(disabled?.start).toBe(true);
-    expect(disabled?.cfg.terminalBackends).toEqual({ tmux: true });
-    expect(new PrivateStateStore<Record<string, unknown>>(target).readStrict()).toMatchObject({ ...original, terminalBackends: { tmux: true } });
+    expect(disabled?.cfg.terminalBackends).toEqual({ tmux: true, rex: false });
+    expect(new PrivateStateStore<Record<string, unknown>>(target).readStrict()).toMatchObject({ ...original, terminalBackends: { tmux: true, rex: false } });
   });
 
   it('does not add backend configuration while saving a different setup section', async () => {

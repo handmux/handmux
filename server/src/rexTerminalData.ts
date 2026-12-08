@@ -1,5 +1,5 @@
-import { createConnection } from 'node:net';
 import WebSocket from 'ws';
+import { openRexSocket } from './rexSocket.js';
 
 export const REX_DATA_PROTOCOL = 'rex.data.terminal.v1';
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -57,11 +57,7 @@ export async function receiveRexTerminalData(path: string, ticket: unknown, sign
   if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(ticket)) throw new Error('invalid Rex data ticket');
   const ticketBytes = Buffer.from(ticket, 'base64url');
   if (ticketBytes.length !== 16 || ticketBytes.toString('base64url') !== ticket) throw new Error('invalid Rex data ticket');
-  const socket = new WebSocket('ws://localhost/api/data', REX_DATA_PROTOCOL, {
-    createConnection: () => createConnection({ path }),
-    handshakeTimeout: 2_000,
-    maxPayload: MAX_SNAPSHOT_BYTES,
-  });
+  const socket = openRexSocket(path, '/api/data', REX_DATA_PROTOCOL, MAX_SNAPSHOT_BYTES);
   await new Promise<void>((resolve, reject) => {
     let nonce: bigint | undefined;
     let snapshot: SnapshotFrames | null = new SnapshotFrames();

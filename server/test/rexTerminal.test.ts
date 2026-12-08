@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import express from 'express';
 import type { RequestHandler } from 'express';
 import request from 'supertest';
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createApiRouter } from '../src/httpApi.js';
 import { createTerminalBackends } from '../src/terminalBackends.js';
+import { resolveRexSocket } from '../src/terminalBackendConfig.js';
 import { createTerminalStream } from '../src/terminalStream.js';
 import { DeviceAuthService, sessionCookieName } from '../src/deviceAuth/service.js';
 import { migrateProjectDatabase } from '../src/projectTask/migrations.js';
@@ -56,13 +57,14 @@ function app(socket?: string, inspect?: RequestHandler) {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
-async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true }: {
+async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
-  mouseMode?: number; sgrMouse?: boolean;
+  mouseMode?: number; sgrMouse?: boolean; runtimeDirectory?: string;
+  beforeDataConnect?: () => void;
 } = {}) {
-  const directory = mkdtempSync('/tmp/hm-rex-');
-  const path = join(directory, 'rex server.sock');
+  const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
+  const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
   const server = createServer();
   const sockets = new WebSocketServer({ noServer: true });
   const dataSockets = new WebSocketServer({ noServer: true });
@@ -92,6 +94,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   let activeBlock = block;
   let activeWindow = window;
   let revision = 0;
+  let controlConnections = 0;
   const announceView = () => {
     revision += 1;
     const event = { type: 'event', seq: revision, payload: { type: 'session_event', payload: {
@@ -100,6 +103,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     for (const socket of sockets.clients) if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
   };
   sockets.on('connection', (socket) => {
+    controlConnections++;
     let attached = false;
     socket.on('message', (raw) => {
       const message = JSON.parse(raw.toString());
@@ -117,6 +121,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         case 'data.connect':
           expect(attached).toBe(true);
           expect(payload).toEqual({ session_id: session, block_id: block, data_ref_id: 'terminal', subprotocol: dataProtocol });
+          beforeDataConnect?.();
           return reply({ ticket: ticket.toString('base64url') });
         case 'session.view':
         case 'session.attach': {
@@ -170,10 +175,10 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
       channel.close();
     }
     await new Promise<void>(resolve => server.close(() => resolve()));
-    rmSync(directory, { recursive: true, force: true });
+    if (!runtimeDirectory) rmSync(directory, { recursive: true, force: true });
   });
   return {
-    api: app(path, inspect), path, nativeData, controlClients: sockets.clients, writes, announceView,
+    api: app(path, inspect), path, nativeData, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, announceView,
     movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     restart: () => { epoch = 'different-server-instance'; },
@@ -388,6 +393,56 @@ describe('shared terminal routes', () => {
     await configured.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
     await configured.post('/api/keys').set(auth).send({ pane: '%19', keys: ['Enter'] }).expect(200);
     expect(tmuxWrites).toHaveBeenCalledWith('%19', 'Enter');
+  });
+
+  it('leaves the local Rex socket alone when off and discovers Rex after it starts when enabled', async () => {
+    const directory = mkdtempSync('/tmp/hm-rex-late-');
+    try {
+      const context = { platform: 'darwin' as const, env: { REX_RUNTIME_DIR: directory } };
+      const disabled = app(resolveRexSocket({ tmux: true, rex: false }, context));
+      const enabled = app(resolveRexSocket({ tmux: true, rex: true }, context));
+      await enabled.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      const fixture = await startRex({ runtimeDirectory: directory });
+      await disabled.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      expect(fixture.controlConnections()).toBe(0);
+      await discover(enabled);
+      expect(fixture.controlConnections()).toBeGreaterThan(0);
+    } finally { cleanups.push(async () => { rmSync(directory, { recursive: true, force: true }); }); }
+  });
+
+  it('refuses a socket symlink and a group-writable parent before opening Rex control', async () => {
+    const fixture = await startRex();
+    const directory = dirname(fixture.path);
+    const alias = join(directory, 'alias.sock');
+    symlinkSync(fixture.path, alias);
+    await app(alias).get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+    chmodSync(directory, 0o770);
+    try {
+      await fixture.api.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+    } finally { chmodSync(directory, 0o700); }
+    expect(fixture.controlConnections()).toBe(0);
+    await discover(fixture.api);
+  });
+
+  it('rechecks socket permissions after requesting a Rex data ticket', async () => {
+    const directory = mkdtempSync('/tmp/hm-rex-ticket-');
+    try {
+      const fixture = await startRex({ runtimeDirectory: directory, beforeDataConnect: () => chmodSync(directory, 0o777) });
+      const { pane } = await discover(fixture.api);
+      const { url } = await startBrowserStream(fixture.path);
+      const { browser, received } = await connectBrowser(url);
+      let closeCode: number | undefined;
+      browser.once('close', code => { closeCode = code; });
+      subscribe(browser, pane);
+      try {
+        await vi.waitFor(() => expect(closeCode).toBe(1011));
+        expect(fixture.nativeData).toHaveLength(0);
+        expect(received).toHaveLength(0);
+      } finally { browser.terminate(); }
+    } finally {
+      chmodSync(directory, 0o700);
+      cleanups.push(async () => { rmSync(directory, { recursive: true, force: true }); });
+    }
   });
 
   it('discovers same-named sessions and reads the Rex pane through shared routes', async () => {

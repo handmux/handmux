@@ -19,7 +19,6 @@ import { t, setLocale } from './i18n/index.js';
 import { intro, outro, note, cancel, select, text, password, confirm, ask, CANCELLED } from './prompt.js';
 import { PrivateStateStore } from '../privateStateStore.js';
 import { installationAuthDefaults } from './authDefaults.js';
-import { localRexSocket, parseTerminalBackends } from '../terminalBackendConfig.js';
 import type { TerminalBackendsConfig } from '../terminalBackendConfig.js';
 import type { Tunnel, VapidConfig, VoiceConfig, VoiceProviderConfig } from './options.js';
 import type { SetupAnswers, SetupConfig } from './setupModel.js';
@@ -110,7 +109,7 @@ export async function runSetup({
       } catch (e) { if (e !== CANCELLED) throw e; }
     }
     for (;;) {
-      const rexSocket = a.terminalBackends?.rex?.socket;
+      const rexEnabled = a.terminalBackends?.rex === true;
       // Esc / Ctrl-C AT THE HUB (or during first-run onboarding) exits setup — caught by the outer try.
       const choice = await ask(select({
         message: t('setup.hubTitle'),
@@ -118,7 +117,7 @@ export async function runSetup({
           { value: 'connection', label: t('setup.secConnection'), hint: summarizeConnection(a) },
           { value: 'name', label: t('setup.secName'), hint: a.name || t('setup.default') },
           { value: 'port', label: t('setup.secPort'), hint: String(a.port) },
-          { value: 'terminalBackends', label: t('setup.secTerminalBackends'), hint: rexSocket ? 'tmux + Rex' : 'tmux' },
+          { value: 'terminalBackends', label: t('setup.secTerminalBackends'), hint: rexEnabled ? 'tmux + Rex' : 'tmux' },
           { value: 'auth', label: t('auth.section'), hint: a.token ? maskSecret(a.token) : t('setup.tokenAuto') },
           { value: 'browser', label: t('setup.secBrowser'), hint: a.previewDomain || t('setup.browserOff') },
           { value: 'push', label: t('setup.secPush'), hint: a.vapid ? (a.vapid.subject || t('setup.on')) : t('setup.off') },
@@ -151,7 +150,7 @@ export async function runSetup({
         if (choice === 'connection') a = await editConnection(a, { home, log });
         else if (choice === 'name') a.name = await editName(a);
         else if (choice === 'port') a.port = await editPort(a);
-        else if (choice === 'terminalBackends') a.terminalBackends = await editTerminalBackends(home, rexSocket);
+        else if (choice === 'terminalBackends') a.terminalBackends = await editTerminalBackends(rexEnabled);
         else if (choice === 'auth') await editAuth(a);
         else if (choice === 'browser') a.previewDomain = await editBrowserDomain(a);
         else if (choice === 'language') a.lang = await editLanguage(a);
@@ -202,15 +201,10 @@ async function editPort(a: SetupAnswers): Promise<number> {
   return Number(v);
 }
 
-async function editTerminalBackends(home: string, socket?: string): Promise<TerminalBackendsConfig> {
+async function editTerminalBackends(enabled: boolean): Promise<TerminalBackendsConfig> {
   note(t('setup.backendsAbout'));
-  const value = await ask(text({
-    message: withBack(t('setup.askRexSocket')),
-    initialValue: socket ?? '',
-    placeholder: process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'rex', 'server.sock') : '/path/to/rex/server.sock',
-    validate: input => !input?.trim() || localRexSocket(input) ? undefined : t('setup.valRexSocket'),
-  }));
-  return parseTerminalBackends(value.trim() ? { tmux: true, rex: { socket: value } } : { tmux: true });
+  const rex = await ask(confirm({ message: withBack(t('setup.rexExperimental')), initialValue: enabled }));
+  return { tmux: true, rex };
 }
 
 async function editBrowserDomain(a: SetupAnswers): Promise<string> {

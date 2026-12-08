@@ -50,6 +50,7 @@ import { createWorkspaceRuntime } from './workspace/runtime.js';
 import { createBrowserWorkerClient } from './browser/workerClient.js';
 import { createTerminalStream } from './terminalStream.js';
 import { createTerminalBackends } from './terminalBackends.js';
+import { resolveRexSocket } from './terminalBackendConfig.js';
 import { createCodexAppServer } from './codexAppServer.js';
 import { migrateLegacyCodexOutbox } from './agent-runtime/migrateLegacyCodexOutbox.js';
 import { apiErrorBoundary, apiRequestContext } from './apiErrors.js';
@@ -88,7 +89,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // only process.env here (no .env files, no NODE_ENV branching). Running this file directly is not a
 // supported entry point — go through the CLI.
 const cfg = loadConfig();
-const terminalBackends = createTerminalBackends(commands, cfg.terminalBackends.rex?.socket);
+const terminalBackends = createTerminalBackends(commands, resolveRexSocket(cfg.terminalBackends));
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();

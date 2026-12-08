@@ -33,24 +33,22 @@ describe('browser public origin supervisor environment', () => {
 
 describe('Supervisor process state wiring', () => {
   it.each([
-    [{ tmux: true as const, rex: { socket: '/tmp/selected.sock' } }, '/tmp/selected.sock'],
-    [{ tmux: true as const }, undefined],
-    [undefined, undefined],
-  ])('passes the selected Rex socket to the server and records applied settings (%j)', (terminalBackends, expected) => {
+    { tmux: true as const, rex: true }, { tmux: true as const, rex: false }, undefined,
+  ])('passes the selected Rex switch to the server and records applied settings (%j)', (terminalBackends) => {
     const spawnChild = vi.fn((
       _command: string,
       _args: readonly string[],
       _options: { env?: NodeJS.ProcessEnv; stdio: ['ignore', 'inherit' | 'pipe', 'inherit' | 'pipe'] },
     ) => new FakeChild(100));
     const processRef = {
-      pid: 50, env: { HANDMUX_TERMINAL_BACKENDS: '{"tmux":true,"rex":{"socket":"/tmp/stale.sock"}}' }, execPath: '/usr/bin/node', stdout: { write: vi.fn() },
+      pid: 50, env: { HANDMUX_TERMINAL_BACKENDS: '{"tmux":true,"rex":true}' }, execPath: '/usr/bin/node', stdout: { write: vi.fn() },
       on: vi.fn(), kill: vi.fn(), exit: vi.fn(),
     };
     const { state } = supervise({
       tunnel: 'none', port: 19_999, host: '127.0.0.1', token: 'secret', shortcuts: { command: [], chat: [] },
       ...(terminalBackends ? { terminalBackends } : {}),
     }, { home: tmpHome('hm-supervisor-rex-'), processRef, spawnChild, probeServerReady: () => false, setTimer: () => 1 });
-    const applied = { tmux: true, ...(expected ? { rex: { socket: expected } } : {}) };
+    const applied = terminalBackends ?? { tmux: true };
     expect(spawnChild.mock.calls[0]?.[2].env?.HANDMUX_TERMINAL_BACKENDS).toBe(JSON.stringify(applied));
     expect(state.terminalBackends).toEqual(applied);
   });

@@ -191,10 +191,10 @@ function configChanges(
     const running = st[key];
     if (running != null && String(cfg[key]) !== String(running)) out.push({ key, from: running, to: cfg[key] });
   }
-  const currentSocket = st.terminalBackends?.rex?.socket;
-  const requestedSocket = cfg.terminalBackends.rex?.socket;
-  if (currentSocket !== requestedSocket) {
-    out.push({ key: 'rexSocket', from: currentSocket ?? t('setup.off'), to: requestedSocket ?? t('setup.off') });
+  const currentRex = st.terminalBackends?.rex === true;
+  const requestedRex = cfg.terminalBackends.rex === true;
+  if (currentRex !== requestedRex) {
+    out.push({ key: t('setup.rexExperimental'), from: t(currentRex ? 'setup.on' : 'setup.off'), to: t(requestedRex ? 'setup.on' : 'setup.off') });
   }
   return out;
 }

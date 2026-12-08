@@ -251,24 +251,24 @@ describe('CLI lifecycle', () => {
     expect(r.stdout).toContain('state is stale, but supervisor processes still exist (pids: 888888)');
   });
 
-  it('reports a saved Rex socket change when a supervisor is already running', () => {
+  it.each([true, false])('reports a saved Rex switch (%s) when a supervisor is already running', (rex) => {
     const home = tmpHome('hm-cli-rex-');
-    writeState({ supervisorPid: process.pid, tunnel: 'none', port: 19999, terminalBackends: { tmux: true, rex: { socket: '/tmp/live.sock' } } }, home);
+    writeState({ supervisorPid: process.pid, tunnel: 'none', port: 19999, terminalBackends: { tmux: true, rex: !rex } }, home);
     const file = path.join(home, '.handmux', 'config.json');
-    fs.writeFileSync(file, JSON.stringify({ terminalBackends: { tmux: true, rex: { socket: '/tmp/next.sock' } } }), { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify({ terminalBackends: { tmux: true, rex } }), { mode: 0o600 });
     writeCache(home, { checkedAt: Date.now(), latest: VERSION, whatsNew: null });
     const r = runCli(home, ['start', '--no-qr']);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain('rexSocket: /tmp/live.sock → /tmp/next.sock');
+    expect(r.stdout).toContain(`Rex terminal (experimental): ${rex ? 'off → on' : 'on → off'}`);
     expect(r.stdout).toContain('handmux restart');
   });
 
   it('rejects invalid saved backend settings before restart reaches process cleanup', () => {
     const home = tmpHome('hm-cli-rex-');
     const file = path.join(home, 'invalid.json');
-    fs.writeFileSync(file, JSON.stringify({ terminalBackends: { tmux: true, rex: { socket: 'relative' } } }), { mode: 0o600 });
+    fs.writeFileSync(file, JSON.stringify({ terminalBackends: { tmux: true, rex: 'enabled' } }), { mode: 0o600 });
     const r = runCli(home, ['restart', '--config', file], 'fail-scan');
     expect(r.status).toBe(2);
-    expect(r.stderr).toContain('terminalBackends.rex.socket must be an absolute local Unix socket path');
+    expect(r.stderr).toContain('terminalBackends.rex must be a boolean');
   });
 });

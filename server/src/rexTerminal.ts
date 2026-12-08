@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { createConnection } from 'node:net';
 import { isAbsolute } from 'node:path';
 import WebSocket from 'ws';
 import { assertRequestAuthority } from './requestAuthority.js';
 import { capTrailingBlankRows } from './trimCapture.js';
 import { REX_DATA_PROTOCOL, receiveRexTerminalData, type RexDataReceiver } from './rexTerminalData.js';
+import { openRexSocket } from './rexSocket.js';
 import { MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
 import type { TerminalPoint } from './terminalBackendProtocol.js';
 
@@ -44,11 +44,9 @@ interface RexControlConnection {
 async function withControl<T>(path: string, operation: (call: Call, connection: RexControlConnection) => Promise<T>, lifetime?: InputLifetime): Promise<T> {
   lifetime?.assertActive();
   const signal = lifetime?.signal;
-  const socket = new WebSocket('ws://localhost/api/control', 'rex.control.v1', {
-    createConnection: () => createConnection({ path }),
-    handshakeTimeout: 2_000,
-    maxPayload: CAPTURE_LIMIT,
-  });
+  let socket: WebSocket;
+  try { socket = openRexSocket(path, '/api/control', 'rex.control.v1', CAPTURE_LIMIT); }
+  catch { throw unavailable(); }
   let pending: ((error: Error | null, value?: Record<string, unknown>) => void) | undefined;
   let expectedId: string | undefined;
   let id = 0;
