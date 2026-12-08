@@ -255,6 +255,9 @@ function update() {
   catch { /* fresh / corrupt / half-written → start clean */ }
   const previous = obj[pane];
   const prevSrc = previous && previous.src;
+  const permissionSuggestions = previous?.payload?.permission_suggestions;
+  const previousRequestShowsPermission = AGENT !== 'codebuddy'
+    || (Array.isArray(permissionSuggestions) && permissionSuggestions.length > 0);
   const sequenceFloor = Object.values(obj).reduce((maximum, value) => (
     Number.isSafeInteger(value?.sequence) ? Math.max(maximum, value.sequence) : maximum
   ), 0);
@@ -279,12 +282,12 @@ function update() {
     // same prompt. Timestamp + prompt/session scope keeps later independent compactions intact.
     applied = false;
   } else if (src === 'notify' && payload?.notification_type === 'permission_prompt'
-    && prevSrc === 'permreq'
+    && prevSrc === 'permreq' && previousRequestShowsPermission
     && sameSourceProcess(previous)
     && (!previous?.payload?.session_id || !payload?.session_id
       || previous.payload.session_id === payload.session_id)) {
-    // PermissionRequest is the authoritative opening edge. Claude later emits a generic Notification for
-    // the same blocked gate; retaining the earlier detailed row also prevents a second canonical unread.
+    // Keep the earlier detailed request only if it already records a gate. CodeBuddy can emit an
+    // ambiguous request with no suggestions; its subsequent notification is evidence of a real prompt.
     applied = false;
   } else if (src === 'notify' && !PANE_STATE_NOTIFICATIONS.has(payload?.notification_type)) {
     // A Notification this pipeline does not act on — measured live: `auth_success`, which CodeBuddy fires

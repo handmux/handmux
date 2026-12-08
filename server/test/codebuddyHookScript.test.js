@@ -223,6 +223,38 @@ describe('handmux-codebuddy-notify.sh → shared handmux-write.cjs', () => {
     expect(obj['%263'].payload.transcript_path).toBe('/p/abc.jsonl');
   });
 
+  it.each([undefined, []])('keeps the real permission notification when the request carried %j suggestions', (suggestions) => {
+    const file = freshFile();
+    const procRoot = procFixture(['4242']);
+    run('permreq', {
+      file, mode: 'ancestor', procRoot,
+      stdin: JSON.stringify({ session_id: 'cb-s1', tool_name: 'Bash', permission_suggestions: suggestions }),
+    });
+
+    const obj = run('notify', {
+      file, mode: 'ancestor', procRoot,
+      stdin: '{"notification_type":"permission_prompt","message":"needs permission"}',
+    });
+    expect(obj['%263']).toMatchObject({ src: 'notify', sequence: 2, payload: { session_id: 'cb-s1' } });
+    expect(events(file).map(event => event.src)).toEqual(['permreq', 'notify']);
+  });
+
+  it('deduplicates notifications after a CodeBuddy request that already reported an approval gate', () => {
+    const file = freshFile();
+    const procRoot = procFixture(['4242']);
+    run('permreq', {
+      file, mode: 'ancestor', procRoot,
+      stdin: '{"session_id":"cb-s1","tool_name":"Bash","permission_suggestions":[{"behavior":"allow"}]}',
+    });
+
+    const obj = run('notify', {
+      file, mode: 'ancestor', procRoot,
+      stdin: '{"notification_type":"permission_prompt","message":"needs permission"}',
+    });
+    expect(obj['%263']).toMatchObject({ src: 'permreq', sequence: 1 });
+    expect(events(file)).toHaveLength(1);
+  });
+
   it('does not carry it onto a different process', () => {
     const file = freshFile();
     run('start', {

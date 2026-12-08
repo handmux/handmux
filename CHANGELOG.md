@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- CodeBuddy 真实等待授权时会显示「需要你」，即使最初的权限请求没有附带选项。
 - Codex 发给用户的异步消息会在对话中直接显示正文。
 - 对话和工具详情会分别显示并发工具的执行状态。
 - 对话断线时在页面内提示，保留正在编辑的草稿，以及已显示的模型、权限和上下文用量。
