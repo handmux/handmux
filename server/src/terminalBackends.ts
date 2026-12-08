@@ -1,0 +1,281 @@
+import { createHash } from 'node:crypto';
+import type { Response } from 'express';
+import { restoreCaptureBackgrounds } from './captureBackground.js';
+import { serializePaneInput } from './paneInput.js';
+import type { ReleasedProjectCarriers } from './projectTask/agentLaunchStore.js';
+import { assertRequestAuthority } from './requestAuthority.js';
+import {
+  createRexTerminal, isRexBlock, isRexInstance, isRexWindow, isRexSession, RexTerminalError,
+} from './rexTerminal.js';
+import type { RexInput, RexPaneTarget, RexSessionTarget } from './rexTerminal.js';
+import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES } from './terminalBackendProtocol.js';
+import type { TerminalBackendCapabilities } from './terminalBackendProtocol.js';
+import { capTrailingBlankRows } from './trimCapture.js';
+import { isPaneId, isSessionId, isWindowId } from './tmux/commands.js';
+import type { TmuxPane, TmuxSession, TmuxWindow, WheelDirection } from './tmux/commands.js';
+
+type Tmux = typeof import('./tmux/commands.js');
+export type TmuxTerminalCommands = Pick<Tmux,
+  'paneInfo' | 'capturePane' | 'exitCopyModeIfActive' | 'sendText' | 'sendEnter' | 'sendHexInput' | 'sendKey' | 'sendWheel'
+> & Partial<Pick<Tmux, 'capturePaneRow'>>;
+type RexTerminal = ReturnType<typeof createRexTerminal>;
+type HistoryFrame = Awaited<ReturnType<RexTerminal['history']>>;
+type RequestLifetime = Pick<Response, 'destroyed' | 'once' | 'off'>;
+
+export interface TerminalPaneBackend {
+  readonly capabilities: TerminalBackendCapabilities;
+  history(lines: number): Promise<HistoryFrame>;
+  send(text: string, enter: boolean, request: RequestLifetime): Promise<void>;
+  raw(hex: string, request: RequestLifetime): Promise<void>;
+  keys(keys: string[], request: RequestLifetime): Promise<void>;
+  scroll(direction: WheelDirection, lines: number, request: RequestLifetime): Promise<boolean>;
+}
+
+export type TerminalSession = TmuxSession | (TmuxSession & {
+  backend: 'rex'; binding: string; capabilities: TerminalBackendCapabilities;
+});
+
+type RexResource = (RexSessionTarget & { kind: 's' })
+  | (RexSessionTarget & { kind: 'w'; window: string })
+  | (RexPaneTarget & { kind: 'p'; window: string });
+
+function rexResource(value: unknown): RexResource | null {
+  if (typeof value !== 'string' || !value.startsWith('rex:')) return null;
+  const [, kind, instance, sid, wid, bid, extra] = value.split(':');
+  const session = `session:${sid}`;
+  if (!isRexInstance(instance) || !isRexSession(session) || extra !== undefined) return null;
+  if (kind === 's' && wid === undefined) return { kind, instance, session };
+  const window = `window:${wid}`;
+  if (!isRexWindow(window)) return null;
+  if (kind === 'w' && bid === undefined) return { kind, instance, session, window };
+  const block = `block:${bid}`;
+  return kind === 'p' && isRexBlock(block) ? { kind, instance, session, window, block } : null;
+}
+
+export function isTerminalSessionId(value: unknown): value is string {
+  return isSessionId(value) || rexResource(value)?.kind === 's';
+}
+
+export function isTerminalWindowId(value: unknown): value is string {
+  return isWindowId(value) || rexResource(value)?.kind === 'w';
+}
+
+const missingRex = () => new RexTerminalError(503, 'REX_UNAVAILABLE', 'Rex Server is unavailable');
+const missingWindow = () => new RexTerminalError(404, 'REX_WINDOW_MISSING', 'Rex window no longer exists');
+const badInput = () => new RexTerminalError(400, 'REX_BAD_INPUT', 'Invalid Rex terminal input');
+const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
+
+async function tmuxHistory(commands: TmuxTerminalCommands, pane: string, lines: number): Promise<HistoryFrame> {
+  const { width, height, cursorX, cursorY, cursorVisible, altScreen, mouseAware } = await commands.paneInfo(pane);
+  // Alternate screens have no history of their own. Keep their complete viewport.
+  const captured = await commands.capturePane(pane, altScreen ? 0 : lines);
+  const captureRow = commands.capturePaneRow;
+  const rowsOf = (value: string) => (value.endsWith('\n') ? value.slice(0, -1) : value).split('\n').length;
+  const restored = typeof captureRow === 'function'
+    ? await restoreCaptureBackgrounds(captured, height, row => captureRow(pane, row))
+    : { ansi: captured, historyLines: Math.max(0, rowsOf(captured) - height) };
+  const raw = restored.ansi;
+  const ansi = altScreen ? raw : capTrailingBlankRows(raw);
+  const historyLines = altScreen ? 0 : restored.historyLines;
+  const cur = { row: Math.max(0, height - 1 - cursorY - (rowsOf(raw) - rowsOf(ansi))), col: cursorX, vis: cursorVisible };
+  // A cursor-only movement or changed mouse mode must produce a new frame too.
+  const hash = createHash('sha1')
+    .update(`${width}x${height}\n${cur.col},${cursorY},${cur.vis ? 1 : 0}\n${altScreen ? 1 : 0}${mouseAware ? 'm' : ''}\n${ansi}`)
+    .digest('hex').slice(0, 16);
+  return { ansi, width, height, historyLines, hash, cur, alt: altScreen, mouseAware };
+}
+
+export function tmuxPaneBackend(commands: TmuxTerminalCommands, pane: string): TerminalPaneBackend {
+  const write = (action: () => Promise<void>) => serializePaneInput(pane, async () => {
+    await commands.exitCopyModeIfActive(pane);
+    assertRequestAuthority();
+    await action();
+  });
+  return {
+    capabilities: TMUX_TERMINAL_CAPABILITIES,
+    history: depth => tmuxHistory(commands, pane, depth),
+    send: (text, enter) => write(async () => {
+      await commands.sendText(pane, text);
+      if (enter) {
+        // Supporting TUIs receive the explicit bracketed boundary. The gap helps older shells.
+        if (text) await delay(120);
+        assertRequestAuthority();
+        await commands.sendEnter(pane);
+      }
+    }),
+    raw: hex => write(() => commands.sendHexInput(pane, hex)),
+    keys: keys => write(async () => {
+      for (const key of keys) { assertRequestAuthority(); await commands.sendKey(pane, key); }
+    }),
+    scroll: async (direction, lines) => {
+      const { altScreen, mouseAware, mouseSgr, width, height } = await commands.paneInfo(pane);
+      if (!altScreen || !mouseAware) return false;
+      assertRequestAuthority();
+      await commands.sendWheel(pane, direction, lines, {
+        sgr: mouseSgr,
+        col: Math.max(1, Math.floor((width || 2) / 2)),
+        row: Math.max(1, Math.floor((height || 2) / 2)),
+      });
+      return true;
+    },
+  };
+}
+
+async function rexWrite(terminal: RexTerminal, target: RexPaneTarget, input: RexInput, response: RequestLifetime): Promise<boolean> {
+  const cancellation = new AbortController();
+  const { signal } = cancellation;
+  const disconnect = () => cancellation.abort();
+  const timeoutMs = 7_000;
+  const expires = performance.now() + timeoutMs;
+  const expire = () => cancellation.abort(new RexTerminalError(504, 'REX_INPUT_TIMED_OUT', 'Rex terminal input timed out'));
+  const assertActive = () => {
+    if (response.destroyed) disconnect();
+    else if (performance.now() >= expires) expire();
+    signal.throwIfAborted();
+  };
+  const deadline = setTimeout(expire, timeoutMs);
+  response.once('close', disconnect);
+  try {
+    // This budget starts before waiting for the pane lock and survives every native RPC.
+    const aborted = new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const key = `rex:${JSON.stringify([target.instance, target.session, target.block])}`;
+    const queued = serializePaneInput(key, () => terminal.input(target, input, { signal, assertActive }));
+    return await Promise.race([aborted, queued]);
+  } finally {
+    response.off('close', disconnect);
+    clearTimeout(deadline);
+  }
+}
+
+function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalPaneBackend {
+  const write = (input: RexInput, response: RequestLifetime) => rexWrite(terminal, target, input, response);
+  return {
+    capabilities: REX_TERMINAL_CAPABILITIES,
+    history: depth => terminal.history(target, depth),
+    send: async (text, enter, response) => {
+      if (Buffer.byteLength(text) > 16 * 1024 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw badInput();
+      if (text || enter) await write({ text, enter }, response);
+    },
+    raw: async (hex, response) => {
+      const bytes = Buffer.from(hex, 'hex');
+      const raw = bytes.toString('utf8');
+      if (!Buffer.from(raw).equals(bytes)) throw badInput();
+      await write({ raw }, response);
+    },
+    keys: async (keys, response) => {
+      if (keys.length > 40) throw badInput();
+      if (keys.length) await write({ keys }, response);
+    },
+    scroll: (direction, lines, response) => write({
+      wheel: { direction, count: Math.min(40, Math.max(1, Math.trunc(lines) || 1)) },
+    }, response),
+  };
+}
+
+const rexSessionId = ({ instance, session }: RexSessionTarget) => `rex:s:${instance}:${session.slice(8)}`;
+
+export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
+  const rex = rexSocket ? createRexTerminal(rexSocket) : undefined;
+  const requireRex = () => { if (!rex) throw missingRex(); return rex; };
+  const rexWindows = async (target: RexSessionTarget) => {
+    const { windows } = await requireRex().windows(target);
+    return windows.filter(window => window.panes.length).map(window => {
+      const address = `${target.instance}:${target.session.slice(8)}:${window.id.slice(7)}`;
+      const paneList = window.panes.map((pane, index) => ({
+        id: `rex:p:${address}:${pane.id.slice(6)}`, name: pane.name, index, active: pane.active, agent: null,
+      }));
+      return {
+        id: `rex:w:${address}`, name: window.name, active: window.active, panes: paneList.length,
+        activePaneId: paneList.find(pane => pane.active)?.id ?? paneList[0]!.id, paneList,
+      };
+    });
+  };
+  const sessions = async (released?: ReleasedProjectCarriers): Promise<TerminalSession[]> => {
+    const readRex = async (): Promise<TerminalSession[]> => {
+      if (!rex) return [];
+      try {
+        const roster = await rex.sessions();
+        return roster.sessions.map(({ id, name }) => ({
+          id: rexSessionId({ instance: roster.instance, session: id }), name,
+          backend: 'rex', binding: `rex:${id}`, capabilities: REX_TERMINAL_CAPABILITIES,
+        }));
+      } catch (error) {
+        if (error instanceof RexTerminalError) return [];
+        throw error;
+      }
+    };
+    const [tmuxSessions, rexSessions] = await Promise.all([commands.listSessions(released), readRex()]);
+    return [...tmuxSessions, ...rexSessions];
+  };
+  const topologyWindows = async (id: string) => {
+    const target = rexResource(id);
+    if (target?.kind !== 's') return commands.listWindows(id);
+    try { return await rexWindows(target); }
+    catch (error) {
+      if (error instanceof RexTerminalError) return [];
+      throw error;
+    }
+  };
+  return {
+    pane(pane: unknown): TerminalPaneBackend | null {
+      if (isPaneId(pane)) return tmuxPaneBackend(commands, pane);
+      const target = rexResource(pane);
+      return target?.kind === 'p' ? rexPaneBackend(requireRex(), target) : null;
+    },
+    sessions,
+    async topology(targetIds: ReadonlySet<string> | null, released?: ReleasedProjectCarriers) {
+      const roster = await sessions(released);
+      const selected = (id: string) => targetIds === null || targetIds.has(id);
+      const legacySessions = roster.filter(session => isSessionId(session.id) && selected(session.id));
+      const [legacyPanes, windowRows] = await Promise.all([
+        Promise.all(legacySessions.map(session => commands.listAllPanes(session.id))),
+        Promise.all(roster.map(session => selected(session.id) ? topologyWindows(session.id) : Promise.resolve([] as TmuxWindow[]))),
+      ]);
+      // tmux may link one window into several sessions. Resolve pane lists by its native window id.
+      const panesByWindow = new Map<string, Array<Omit<TmuxPane, 'tty'>>>();
+      for (const panes of legacyPanes) {
+        for (const { windowId, tty: _tty, ...pane } of panes) {
+          const group = panesByWindow.get(windowId) || [];
+          group.push(pane);
+          panesByWindow.set(windowId, group);
+        }
+      }
+      return roster.map((session, index) => ({
+        session,
+        windows: (windowRows[index] ?? []).map(window => ({
+          ...window, paneList: 'paneList' in window ? window.paneList : panesByWindow.get(window.id) ?? [],
+        })),
+      }));
+    },
+    async windows(id: string) {
+      const target = rexResource(id);
+      if (target?.kind !== 's') return commands.listWindows(id);
+      return (await rexWindows(target)).map(({ paneList: _panes, ...window }) => window);
+    },
+    async panes(id: string) {
+      if (isWindowId(id)) return { panes: await commands.listPanes(id), identify: true as const };
+      const target = rexResource(id);
+      if (target?.kind !== 'w') throw missingWindow();
+      const window = (await rexWindows(target)).find(window => window.id === id);
+      if (!window) throw missingWindow();
+      return { panes: window.paneList, identify: false as const };
+    },
+    async cwd(id: unknown) {
+      if (isPaneId(id)) return commands.paneCurrentPath(id);
+      const target = rexResource(id);
+      if (target?.kind === 'p') return requireRex().cwd(target);
+      return null;
+    },
+  };
+}
+
+export type TerminalBackends = ReturnType<typeof createTerminalBackends>;
+
+export function replyTerminalError(response: Response, error: unknown): boolean {
+  if (response.destroyed) return true;
+  if (!(error instanceof RexTerminalError)) return false;
+  response.status(error.status).set('Cache-Control', 'no-store').json({ error: error.message, code: error.code });
+  return true;
+}

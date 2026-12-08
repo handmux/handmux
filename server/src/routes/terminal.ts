@@ -1,13 +1,11 @@
 // Terminal pane I/O routes: read the screen (/history), type text/keys, resize/reflow, and forward
 // wheel scroll to full-screen apps. This is the hot path the phone polls. Mounted under /api.
 import express from 'express';
-import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { isPaneId, isWindowId } from '../tmux/commands.js';
-import { capTrailingBlankRows } from '../trimCapture.js';
 import { isAllowedKey } from '../keyNames.js';
-import { restoreCaptureBackgrounds } from '../captureBackground.js';
-import { serializePaneInput } from '../paneInput.js';
+import { replyTerminalError, tmuxPaneBackend } from '../terminalBackends.js';
+import type { TerminalBackends } from '../terminalBackends.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import type { NextFunction, Request, Response, Router } from 'express';
 
@@ -17,7 +15,7 @@ type TerminalCommands = Pick<CommandsModule,
   | 'sendHexInput' | 'getWindowLayout' | 'applyWindowLayout' | 'restoreWindowSize'
   | 'resizePane' | 'resizeWindow' | 'sendKey' | 'sendWheel'
 > & { capturePaneRow?: CommandsModule['capturePaneRow'] };
-interface TerminalRouteOptions { commands: TerminalCommands }
+interface TerminalRouteOptions { commands: TerminalCommands; terminalBackends?: TerminalBackends }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -34,8 +32,6 @@ export { isAllowedKey } from '../keyNames.js';
 // Keep a short fallback gap for applications that do not negotiate bracketed paste. Supporting TUIs get
 // an explicit paste boundary from commands.sendText; the delay is no longer the correctness mechanism.
 const RAW_INPUT_MAX_BYTES = 16 * 1024;
-const SUBMIT_GAP_MS = 120;
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const validHexInput = (hex: unknown): hex is string => typeof hex === 'string'
   && hex.length >= 2
   && hex.length <= RAW_INPUT_MAX_BYTES * 2
@@ -45,63 +41,22 @@ const isMissingPane = (error: unknown): boolean =>
   /(?:can't find|cannot find|no such|unknown|not found).*\bpane\b|\bpane\b.*(?:can't find|cannot find|no such|unknown|not found)/i
     .test(error instanceof Error ? error.message : String(error));
 
-export function terminalRoutes({ commands }: TerminalRouteOptions): Router {
+export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOptions): Router {
   const r = express.Router();
+  const paneBackend = (value: unknown) => terminalBackends ? terminalBackends.pane(value)
+    : isPaneId(value) ? tmuxPaneBackend(commands, value) : null;
+  const fail = (res: Response, next: NextFunction, error: unknown) => {
+    if (!replyTerminalError(res, error)) next(error);
+  };
 
   r.get('/history', async (req: Request, res: Response, next: NextFunction) => {
-    const paneId = req.query.pane;
-    if (!isPaneId(paneId)) return res.status(400).json({ error: 'bad pane id' });
     const lines = Math.min(Math.max(Number(req.query.lines) || 1000, 1), 5000);
     try {
-      // Read the pane's state FIRST — whether it's on the alternate screen decides how we capture it.
-      const { width, height, cursorX, cursorY, cursorVisible, altScreen, mouseAware } = await commands.paneInfo(paneId);
-      // An ALT-screen pane (a full-screen app: vim/less/htop) is a fixed height×width screen with NO
-      // scrollback. Asking tmux for history (-S -lines) there bleeds the MAIN screen's scrollback in
-      // ABOVE the app — you'd scroll up into terminal history that isn't the app's — and capping its
-      // trailing blank rows mangles the fixed screen (those blanks are real cells). So capture an alt
-      // pane as exactly its visible screen (lines=0) and skip the blank-trim. A normal pane still pulls
-      // `lines` of scrollback and caps the empty grid below the cursor (fresh shell = "prompt + a wall of
-      // blank rows") so the phone's bottom-anchored render shows content, not blank. See trimCapture.js.
-      const captured = await commands.capturePane(paneId, altScreen ? 0 : lines);
-      const capturePaneRow = commands.capturePaneRow;
-      const restored = typeof capturePaneRow === 'function'
-        ? await restoreCaptureBackgrounds(
-          captured,
-          height,
-          (row) => capturePaneRow(paneId, row),
-        )
-        : {
-          ansi: captured,
-          historyLines: Math.max(
-            0,
-            (captured.endsWith('\n') ? captured.slice(0, -1) : captured).split('\n').length - height,
-          ),
-        };
-      const raw = restored.ansi;
-      const ansi = altScreen ? raw : capTrailingBlankRows(raw);
-      // The cursor's row counted from the BOTTOM of the (trimmed) capture. The live screen is the
-      // capture's last `height` rows, so the cursor sits `height-1-cursorY` rows above the bottom —
-      // less however many trailing blank rows capTrailingBlankRows dropped (all of them below the
-      // cursor). The client re-places xterm's cursor this many rows up from the seed's last row.
-      const rowsOf = (value: string): number => (value.endsWith('\n') ? value.slice(0, -1) : value).split('\n').length;
-      const historyLines = altScreen ? 0 : restored.historyLines;
-      const cur = {
-        row: Math.max(0, (height - 1 - cursorY) - (rowsOf(raw) - rowsOf(ansi))),
-        col: cursorX, vis: cursorVisible,
-      };
-      // Short content hash over size + cursor + ansi. The client echoes its last hash as ?since=… ;
-      // an unchanged screen returns 204 (empty) so an idle pane stops re-sending the whole capture.
-      // The cursor is folded in so a bare left/right (which moves the cursor but not the text) still
-      // yields a fresh frame — otherwise the move would 204 and the cursor would never visibly track.
-      // mouseAware is folded in too: toggling an app's mouse mode (e.g. `:set mouse=a` in vim) changes
-      // whether a swipe should wheel-scroll or just hint, and the client only re-reads it on a fresh frame.
-      const hash = createHash('sha1')
-        .update(`${width}x${height}\n${cur.col},${cursorY},${cur.vis ? 1 : 0}\n${altScreen ? 1 : 0}${mouseAware ? 'm' : ''}\n${ansi}`)
-        .digest('hex').slice(0, 16);
-      if (req.query.since === hash) return res.status(204).end();
-      const json = JSON.stringify({
-        ansi, width, height, historyLines, hash, cur, alt: altScreen, mouseAware,
-      });
+      const target = paneBackend(req.query.pane);
+      if (!target) return res.status(400).json({ error: 'bad pane id' });
+      const frame = await target.history(lines);
+      if (req.query.since === frame.hash) return res.status(204).end();
+      const json = JSON.stringify(frame);
       res.set('Content-Type', 'application/json');
       res.set('Vary', 'Accept-Encoding'); // both 200 branches vary on encoding (correct for any caching proxy)
       // Capture text is mostly SGR codes + spaces — gzip crushes it ~10x. (204s are empty, never gzipped.)
@@ -112,40 +67,29 @@ export function terminalRoutes({ commands }: TerminalRouteOptions): Router {
       } else {
         return res.end(json);
       }
-    } catch (e) { return next(e); }
+    } catch (error) { return fail(res, next, error); }
   });
 
   r.post('/send', async (req: Request, res: Response, next: NextFunction) => {
     const { pane, text, enter } = requestBody(req);
-    if (!isPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
-    const body = typeof text === 'string' ? text : '';
     try {
-      await serializePaneInput(pane, async () => {
-        await commands.exitCopyModeIfActive(pane);
-        assertRequestAuthority();
-        await commands.sendText(pane, body);
-        if (enter) {
-          if (body) await delay(SUBMIT_GAP_MS); // a bare Enter has nothing to settle — send at once
-          assertRequestAuthority();
-          await commands.sendEnter(pane);
-        }
-      });
+      const target = paneBackend(pane);
+      if (!target) return res.status(400).json({ error: 'bad pane id' });
+      await target.send(typeof text === 'string' ? text : '', !!enter, res);
       return res.json({ ok: true });
-    } catch (e) { return next(e); }
+    } catch (error) { return fail(res, next, error); }
   });
 
   r.post('/input', async (req: Request, res: Response, next: NextFunction) => {
     const { pane, hex } = requestBody(req);
-    if (!isPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
-    if (!validHexInput(hex)) return res.status(400).json({ error: 'bad input bytes' });
     try {
-      await serializePaneInput(pane, async () => {
-        await commands.exitCopyModeIfActive(pane);
-        assertRequestAuthority();
-        await commands.sendHexInput(pane, hex);
-      });
+      const target = paneBackend(pane);
+      if (!target) return res.status(400).json({ error: 'bad pane id' });
+      if (!validHexInput(hex)) return res.status(400).json({ error: 'bad input bytes' });
+      await target.raw(hex, res);
       return res.json({ ok: true });
     } catch (error) {
+      if (replyTerminalError(res, error)) return;
       if (isMissingPane(error)) return res.status(404).json({ error: 'pane not found' });
       return next(error);
     }
@@ -201,41 +145,24 @@ export function terminalRoutes({ commands }: TerminalRouteOptions): Router {
 
   r.post('/keys', async (req: Request, res: Response, next: NextFunction) => {
     const { pane, keys } = requestBody(req);
-    if (!isPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
-    if (!Array.isArray(keys) || keys.some((k) => !isAllowedKey(k))) {
-      return res.status(400).json({ error: 'disallowed key' });
-    }
     try {
-      await serializePaneInput(pane, async () => {
-        await commands.exitCopyModeIfActive(pane);
-        for (const k of keys) { assertRequestAuthority(); await commands.sendKey(pane, k); }
-      });
+      const target = paneBackend(pane);
+      if (!target) return res.status(400).json({ error: 'bad pane id' });
+      if (!Array.isArray(keys) || !keys.every(isAllowedKey)) return res.status(400).json({ error: 'disallowed key' });
+      await target.keys(keys, res);
       return res.json({ ok: true });
-    } catch (e) { return next(e); }
+    } catch (error) { return fail(res, next, error); }
   });
 
-  // Swipe-to-scroll for full-screen (ALT-screen) apps: the client can't scroll the alt buffer itself
-  // (no scrollback), so it forwards the finger travel here and we inject wheel events the app scrolls on.
-  // SAFETY: we re-read the pane's mouse state at inject time and REFUSE unless it's actually reporting
-  // mouse — otherwise the raw escape bytes would print into the shell as literal `<65;…M` garbage. The
-  // client's cached mouseAware is only a UX hint; this check is the real guard (mouse mode can toggle
-  // between the poll and the gesture). Positioned at the pane centre so a split-aware app scrolls the
-  // region the finger is over; a lone full-screen app ignores the position.
   r.post('/scroll', async (req: Request, res: Response, next: NextFunction) => {
     const { pane, dir, lines } = requestBody(req);
-    if (!isPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
-    if (dir !== 'up' && dir !== 'down') return res.status(400).json({ error: 'bad dir' });
     try {
-      const { altScreen, mouseAware, mouseSgr, width, height } = await commands.paneInfo(pane);
-      if (!altScreen || !mouseAware) return res.json({ ok: false, reason: 'no-mouse' });
-      assertRequestAuthority();
-      await commands.sendWheel(pane, dir, Number(lines), {
-        sgr: mouseSgr,
-        col: Math.max(1, Math.floor((width || 2) / 2)),
-        row: Math.max(1, Math.floor((height || 2) / 2)),
-      });
-      return res.json({ ok: true });
-    } catch (e) { return next(e); }
+      const target = paneBackend(pane);
+      if (!target) return res.status(400).json({ error: 'bad pane id' });
+      if (dir !== 'up' && dir !== 'down') return res.status(400).json({ error: 'bad dir' });
+      const sent = await target.scroll(dir, Number(lines), res);
+      return res.json(sent ? { ok: true } : { ok: false, reason: 'no-mouse' });
+    } catch (error) { return fail(res, next, error); }
   });
 
   return r;

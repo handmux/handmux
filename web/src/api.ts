@@ -1,3 +1,5 @@
+import type { TerminalSessionIdentity } from './terminalSessions.js';
+import { isRexSessionBinding } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
 import { mimeFromName } from './mime.js';
@@ -210,10 +212,9 @@ export async function markAgentTerminalNotificationsRead(
   return { markedIds, ...(readAt === undefined ? {} : { readAt }) };
 }
 
-export interface TmuxSession {
+export interface TmuxSession extends TerminalSessionIdentity {
   projectOwned?: boolean;
   id: string;
-  name: string;
 }
 
 export interface TmuxWindow {
@@ -229,6 +230,7 @@ export interface TmuxWindow {
 
 export interface TmuxPane {
   id: string;
+  name?: string;
   agentIdentityPending?: boolean;
   index?: number;
   active?: boolean;
@@ -248,8 +250,20 @@ function parseSessions(value: unknown): TmuxSession[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((candidate): TmuxSession[] => {
     const session = recordOf(candidate);
-    return typeof session?.id === 'string' && typeof session.name === 'string'
-      ? [{ id: session.id, name: session.name, ...(session.projectOwned === true ? {projectOwned:true} : {}) }] : [];
+    if (typeof session?.id !== 'string' || typeof session.name !== 'string') return [];
+    if (session.backend === undefined) return [
+      { id: session.id, name: session.name, ...(session.projectOwned === true ? { projectOwned: true } : {}) },
+    ];
+    const capabilities = recordOf(session.capabilities);
+    if (session.backend !== 'rex' || typeof session.binding !== 'string' || !isRexSessionBinding(session.binding)
+      || typeof capabilities?.snapshot !== 'boolean' || typeof capabilities.live !== 'boolean'
+      || typeof capabilities.input !== 'boolean' || typeof capabilities.cwd !== 'boolean'
+      || typeof capabilities.manage !== 'boolean') return [];
+    return [{
+      id: session.id, name: session.binding, displayName: session.name, backend: 'rex',
+      capabilities: { snapshot: capabilities.snapshot, live: capabilities.live, input: capabilities.input,
+        cwd: capabilities.cwd, manage: capabilities.manage },
+    }];
   });
 }
 
@@ -263,7 +277,8 @@ function parseWindows(value: unknown): TmuxWindow[] {
     const paneList = Array.isArray(win.paneList) ? parsePanes(win.paneList) : undefined;
     return [{
       id: win.id,
-      name: typeof win.name === 'string' ? win.name : win.id,
+      name: typeof win.name === 'string' && win.name ? win.name
+        : win.id.startsWith('rex:w:') ? t('settings.group_terminal') : typeof win.name === 'string' ? win.name : win.id,
       panes: finiteOrUndefined(win.panes) ?? 0,
       ...(typeof win.active === 'boolean' ? { active: win.active } : {}),
       ...(width !== undefined ? { width } : {}),
@@ -286,6 +301,7 @@ function parsePanes(value: unknown): TmuxPane[] {
     const index = finiteOrUndefined(pane.index);
     return [{
       id: pane.id,
+      ...(typeof pane.name === 'string' ? { name: pane.name } : {}),
       ...(index !== undefined && Number.isInteger(index) && index >= 0 ? { index } : {}),
       ...(typeof pane.active === 'boolean' ? { active: pane.active } : {}),
       ...(typeof pane.command === 'string' || pane.command === null ? { command: pane.command } : {}),
@@ -376,10 +392,11 @@ export const getHistory = (
   pane: string,
   lines = 1_500,
   since?: string | null,
+  signal?: AbortSignal,
 ): Promise<TerminalHistoryResponse> => (
   req<TerminalHistoryResponse>(
     `/api/history?pane=${encodeURIComponent(pane)}&lines=${lines}${since ? `&since=${since}` : ''}`,
-    { timeoutMs: 8_000 },
+    { timeoutMs: 8_000, ...(signal ? { signal } : {}) },
   )
 );
 export const sendText = (pane: string, text: string, enter = true): Promise<unknown> =>

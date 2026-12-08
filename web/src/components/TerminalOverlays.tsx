@@ -55,6 +55,7 @@ export interface TerminalOverlaysProps {
   onTransportToggle: () => void;
   connected: boolean;
   inputFailure: 'pane-missing' | 'disconnected' | null;
+  inputNotice?: string | null;
   dbgVisible: boolean;
   dbg: string;
   scrollInfo: string;
@@ -84,6 +85,7 @@ export default function TerminalOverlays({
   onTransportToggle,
   connected,
   inputFailure,
+  inputNotice,
   dbgVisible,
   dbg,
   scrollInfo,
@@ -209,9 +211,9 @@ export default function TerminalOverlays({
           )}
         </div>
       )}
-      {!connected && !statusAction && !selInfo && (
-        <div className="term-banner term-banner--err">
-          ⚠ {inputFailure === 'pane-missing' ? t('terminal.paneMissing') : t('terminal.disconnected')}
+      {(inputNotice || !connected) && !statusAction && !selInfo && (
+        <div className="term-banner term-banner--err" role={inputNotice ? 'status' : undefined}>
+          ⚠ {t(inputNotice ?? (inputFailure === 'pane-missing' ? 'terminal.paneMissing' : 'terminal.disconnected'))}
         </div>
       )}
       {dbgVisible && <div className="dbg">{dbg}</div>}
@@ -219,9 +221,9 @@ export default function TerminalOverlays({
         className="term-banner term-banner--hist term-banner--action" onClick={statusAction.onAction}>
         {statusAction.label}{' · '}{statusAction.actionLabel}
       </button>:<div className="term-banner term-banner--hist">{statusAction.label}</div>)}
-      {connected && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
+      {connected && !inputNotice && scrollInfo && !selInfo && !statusAction && <div className="term-banner term-banner--hist">{scrollInfo}</div>}
       {selInfo && <div className="term-banner term-banner--sel">{selInfo}</div>}
-      {clipHint && !selInfo && !statusAction && !scrollInfo && (
+      {clipHint && !inputNotice && !selInfo && !statusAction && !scrollInfo && (
         // Full-screen app taller than this grid: one non-blocking strip that names the numbers and the
         // existing 「适配高度」 escape hatch. Dismissable; the pager underneath is what actually fits it.
         <div className="term-banner term-banner--clip" role="status">

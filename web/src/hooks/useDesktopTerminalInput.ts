@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react';
-import { sendInput, sendKeys as sendKeyBatch, UnauthorizedError } from '../api.js';
+import { sendInput, sendKeys as sendKeyBatch } from '../api.js';
+import { authHandled } from '../authGuard.js';
 import {
   createTerminalInputQueue,
   type TerminalInputData,
@@ -16,8 +17,9 @@ export interface DesktopTerminalInputOptions {
   enabled: boolean;
   canInput?: (pane: string) => boolean;
   currentPane?: string | null;
+  owner?: string;
   terminalRef: RefObject<DesktopTerminalHandle | null>;
-  onAuthFail?: () => void;
+  onAuthFail?: (error: unknown) => void;
   onSubmitted?: (pane: string) => void;
   send?: TerminalInputQueueOptions['send'];
   sendKeys?: TerminalInputQueueOptions['sendKeys'];
@@ -37,6 +39,7 @@ export function useTerminalInput({
   enabled,
   canInput,
   currentPane,
+  owner,
   terminalRef,
   onAuthFail,
   onSubmitted,
@@ -65,10 +68,8 @@ export function useTerminalInput({
         }
       },
       onError: (error, pane) => {
-        if (disposed) return;
-        if (error instanceof UnauthorizedError) {
-          onAuthFailRef.current?.();
-        } else if (pane === currentPaneRef.current) {
+        if (disposed || authHandled(error, onAuthFailRef.current)) return;
+        if (pane === currentPaneRef.current) {
           terminalRef.current?.inputFailed?.(error);
         }
       },
@@ -79,7 +80,7 @@ export function useTerminalInput({
       queueRef.current = null;
       queue.dispose();
     };
-  }, [enabled, send, sendKeys, terminalRef]);
+  }, [enabled, owner, send, sendKeys, terminalRef]);
 
   const enqueueInput = useCallback<EnqueueDesktopTerminalInput>((pane, data) => {
     if (pane && canInputRef.current?.(pane) !== false) queueRef.current?.enqueue(pane, data);

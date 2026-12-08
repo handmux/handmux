@@ -11,7 +11,8 @@ import type {
   CompositionEvent,
   KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { sendText, UnauthorizedError } from '../api.js';
+import { sendText } from '../api.js';
+import { authHandled } from '../authGuard.js';
 import KeyBar from './KeyBar.jsx';
 import FavDrawer from './FavDrawer.jsx';
 import CmdFavEditor from './CmdFavEditor.jsx';
@@ -42,7 +43,8 @@ type GhostTarget = 'send' | 'mic';
 export interface BottomDockProps {
   pane: string;
   access?: { key: string; allowed: boolean };
-  onAuthFail?: () => void;
+  onAuthFail?: (error?: unknown) => void;
+  onInputError?: (error: unknown) => void;
   onKey: (key: string) => void;
   onText: (text: string) => void;
   cwd?: string | null;
@@ -185,7 +187,7 @@ function HoldButton({ className, onTap, onHold, children, ...rest }: HoldButtonP
 }
 
 function BottomDock({
-  pane, access, onAuthFail, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
+  pane, access, onAuthFail, onInputError, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
   recent = [], onSent, onRemoveRecent, inset = 0, shortcuts = null, micAvailable = false,
   voiceMode = 'streaming',
   desktopUnified = false, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
@@ -205,6 +207,9 @@ function BottomDock({
   }, []);
   const isAccessCurrent = (owner: typeof accessOwner | null): boolean =>
     mountedRef.current && owner === accessRef.current && owner?.allowed === true;
+  const reportInputError = (error: unknown): void => {
+    if (!authHandled(error, onAuthFail) && isAccessCurrent(accessOwner)) onInputError?.(error);
+  };
   const onKey = (key: string): void => { if (isAccessCurrent(accessOwner)) onKeyProp(key); };
   const onText = (text: string): void => { if (isAccessCurrent(accessOwner)) onTextProp(text); };
   const uploadPickerRef = useRef<typeof accessOwner | null>(null);
@@ -827,8 +832,8 @@ function BottomDock({
         autoGrow(ref.current); // shrink back to one line once cleared
         if (enter && desktopUnified) ref.current?.focus({ preventScroll: true });
       });
-    } catch (err) {
-      if (err instanceof UnauthorizedError) onAuthFail?.();
+    } catch (error) {
+      reportInputError(error);
     } finally {
       submitInFlightRef.current = false;
       setSubmitting(false);
@@ -925,7 +930,7 @@ function BottomDock({
   const sendFav = async (text: string): Promise<void> => {
     if (!isAccessCurrent(accessOwner) || !pane) return;
     try { await sendText(pane, text, true); if (isAccessCurrent(accessOwner)) onSent?.(text); }
-    catch (err) { if (err instanceof UnauthorizedError) onAuthFail?.(); }
+    catch (error) { reportInputError(error); }
   };
   const fillFav = (text: string): void => pick(text);
 

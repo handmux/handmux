@@ -8,8 +8,9 @@ import { UnauthorizedError, ApiError } from './api.js';
 //   catch (e) { if (authHandled(e, onAuthFail)) throw e; throw new Error(friendly); }
 //   catch (e) { authHandled(e, onAuthFail); }            // swallow non-auth
 export function isOriginRejectedError(error: unknown): boolean {
-  return error instanceof ApiError
-    && (error.code === 'origin_rejected' || error.code === 'AUTH_ORIGIN_REJECTED');
+  return typeof error === 'object' && error !== null && 'code' in error
+    && (error.code === 'origin_rejected' || error.code === 'AUTH_ORIGIN_REJECTED')
+    && error instanceof ApiError;
 }
 
 export type AuthPrompt = 'device' | 'token' | 'origin';

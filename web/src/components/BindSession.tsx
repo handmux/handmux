@@ -1,3 +1,5 @@
+import { terminalSessionLabel } from '../terminalSessions.js';
+import type { TerminalSessionIdentity } from '../terminalSessions.js';
 import { useEffect, useRef, useState } from 'react';
 import { getSessions, createSession, UnauthorizedError } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
@@ -13,7 +15,7 @@ import { ChevronRightIcon, CommandIcon, PlusIcon, XIcon } from './icons.jsx';
 // regex is needed on that path.
 const NEW_NAME_RE = /^[A-Za-z0-9-]{1,16}$/;
 
-interface HostSession {
+interface HostSession extends TerminalSessionIdentity {
   projectOwned?: boolean;
   id?: string;
   name: string;
@@ -25,7 +27,7 @@ export interface BindSessionProps {
   // Create flow callback (kept as the original public callback contract).
   onBound: (name: string) => void | Promise<void>;
   // Binding an existing host session also opens its first window and pane.
-  onExistingBound?: (name: string) => void | Promise<void>;
+  onExistingBound?: (name: string, label?: string) => void | Promise<void>;
   bound: readonly string[];
   onAuthFail?: () => void;
   inset?: number;
@@ -43,6 +45,7 @@ const parseSessions = (value: unknown): HostSession[] => {
     }
     return {
       name: session.name,
+      ...(session.backend === 'rex' ? { backend: 'rex', displayName: typeof session.displayName === 'string' ? session.displayName : '' } : {}),
       ...(session.projectOwned === true ? {projectOwned:true} : {}),
       ...(typeof session.id === 'string' ? { id: session.id } : {}),
     };
@@ -100,11 +103,12 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
 
   const avail = sessions.filter((s) => !s.projectOwned && !bound.includes(s.name)); // 已绑定的不再展示
 
-  const bindExisting = async (sessionName: string): Promise<void> => {
+  const bindExisting = async (session: HostSession): Promise<void> => {
     if (busy) return;
     setBusy(true); setError('');
     try {
-      await onExistingBound(sessionName);
+      if (session.backend) await onExistingBound(session.name, terminalSessionLabel(session));
+      else await onExistingBound(session.name);
     } catch (caught) {
       if (caught instanceof UnauthorizedError) onAuthFail?.();
       else setError(caught instanceof Error ? caught.message : t('bind.checkFailed'));
@@ -169,10 +173,10 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                         type="button"
                         className="bind-session-row"
                         disabled={busy}
-                        onClick={() => { void bindExisting(session.name); }}
+                        onClick={() => { void bindExisting(session); }}
                       >
                         <CommandIcon />
-                        <span>{session.name}</span>
+                        <span>{terminalSessionLabel(session)}</span>
                         <ChevronRightIcon />
                       </button>
                     </li>

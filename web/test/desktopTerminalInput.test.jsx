@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useDesktopTerminalInput } from '../src/hooks/useDesktopTerminalInput.js';
-import { UnauthorizedError } from '../src/api.js';
+import { ApiError, UnauthorizedError } from '../src/api.js';
 
 const deferred = () => {
   let resolve;
@@ -30,6 +30,19 @@ function Harness({ pane, send, onAuthFail, terminal, expose }) {
 afterEach(() => cleanup());
 
 describe('useDesktopTerminalInput', () => {
+  it('forwards a rejected request origin to the authentication handler', async () => {
+    const error = new ApiError('untrusted request origin', 403, 'untrusted request origin', 'origin_rejected');
+    const send = vi.fn().mockRejectedValue(error);
+    const onAuthFail = vi.fn();
+    const terminal = { inputFailed: vi.fn() };
+    const expose = { current: null };
+    render(<Harness pane="%1" send={send} terminal={terminal} onAuthFail={onAuthFail} expose={expose} />);
+
+    act(() => expose.current('%1', 'a'));
+    await vi.waitFor(() => expect(onAuthFail).toHaveBeenCalledWith(error));
+    expect(terminal.inputFailed).not.toHaveBeenCalled();
+  });
+
   it('keeps one ordered queue across pane remounts without waking the replacement for old delivery', async () => {
     const first = deferred();
     const send = vi.fn()

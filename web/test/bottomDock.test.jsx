@@ -318,21 +318,24 @@ describe('BottomDock', () => {
     expect(input.getAttribute('aria-readonly')).toBe('false');
   });
 
-  it('unlocks the original draft after a send failure', async () => {
+  it('reports a send failure and unlocks the original draft', async () => {
     const request = deferred();
+    const error = new Error('offline');
+    const onInputError = vi.fn();
     sendText.mockReturnValueOnce(request.promise);
-    render({ pane: '%1', agent: 'claude', onAuthFail: vi.fn(), onKey: vi.fn(), onText: vi.fn() });
+    render({ pane: '%1', agent: 'claude', onInputError, onKey: vi.fn(), onText: vi.fn() });
     const input = container.querySelector('.input-text');
     const button = container.querySelector('.input-send');
     typeInto(input, '失败后保留');
     fire(button, 'pointerup');
 
     await act(async () => {
-      request.reject(new Error('offline'));
+      request.reject(error);
       await request.promise.catch(() => {});
       await Promise.resolve();
     });
 
+    expect(onInputError).toHaveBeenCalledWith(error);
     expect(input.value).toBe('失败后保留');
     expect(button.disabled).toBe(false);
     typeInto(input, '可以继续编辑');

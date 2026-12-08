@@ -39,6 +39,8 @@ import type { ApiAccountService } from './apiAccounts.js';
 import type { AgentIntegrationContext } from './cli/agentIntegration.js';
 import { apiAccountRoutes } from './routes/apiAccounts.js';
 import { SERVER_VERSION, SERVER_VERSION_HEADER } from './version.js';
+import { localRexSocket } from './rexTerminal.js';
+import { createTerminalBackends } from './terminalBackends.js';
 
 type NativeClaudeEvents = ReturnType<typeof createClaudeEvents>;
 type RoutedClaudeEvents = NativeClaudeEvents
@@ -76,6 +78,7 @@ export interface CreateApiRouterOptions {
   projectAgentLaunch?: ProjectAgentLaunchService | null;
   projectTerminals?: ProjectTerminalRuntime | null;
   apiAccounts?: ApiAccountService;
+  rexSocket?: string | undefined;
   home?: string;
   stateFile?: string;
   agentIntegrationContext?: AgentIntegrationContext;
@@ -101,6 +104,7 @@ export function createApiRouter({
   projectAgentLaunch,
   projectTerminals,
   apiAccounts,
+  rexSocket,
   apiErrors,
   agentIntegrationContext,
   home = homedir(), stateFile = process.env.CLAUDE_STATE_FILE || claudeStatePath(homedir()),
@@ -142,6 +146,7 @@ export function createApiRouter({
       })))
     ),
   };
+  const rexPath = localRexSocket(rexSocket);
   const deps = {
     token, commands, docs, git, push, notifications, claudeEvents, deviceAuth,
     agentIdentity: agentRuntime ?? legacyAgentIdentity,
@@ -156,6 +161,7 @@ export function createApiRouter({
     ...(previewDomain !== undefined ? { previewDomain } : {}),
     ...(agentIntegrationContext !== undefined ? { agentIntegrationContext } : {}),
     ...(shortcutState ? { shortcutState } : {}),
+    terminalBackends: createTerminalBackends(commands, rexPath),
   };
 
   r.use(sessionRoutes(deps));

@@ -459,6 +459,7 @@ app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(),
 app.use('/api', createApiRouter({
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
   agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
+  rexSocket: process.env.HANDMUX_REX_SOCKET,
   agentIntegrationContext: defaultAgentIntegrationContext({
     home: agentHome,
     piEntryFile: path.resolve(here, '../connectors/pi/index.js'),

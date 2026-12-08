@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { IDecoration, IMarker, Terminal as XTerm } from '@xterm/xterm';
-import { getHistory, scrollPane, sendKeys, UnauthorizedError } from '../api.js';
+import { getHistory, sendKeys, UnauthorizedError } from '../api.js';
+import { authHandled } from '../authGuard.js';
 import { prepareSeed, cursorSeq } from '../terminalSeed.js';
 import { getFont, setFont, clearFont, getDocHighlight } from '../storage.js';
 import { backoffDelay } from '../backoff.js';
@@ -41,6 +42,16 @@ import { copyText } from '../clipboard.js';
 
 type TerminalTransportFallback = 'network' | 'unavailable';
 type TerminalInputFailure = 'pane-missing' | 'disconnected';
+const INPUT_ERROR_MESSAGES = new Map([
+  ['REX_BAD_INPUT', 'terminal.inputRexBadInput'],
+  ['REX_PANE_MISSING', 'terminal.inputRexPaneMissing'],
+  ['REX_RESTARTED', 'terminal.inputRexRestarted'],
+  ['REX_UNAVAILABLE', 'terminal.inputRexUnavailable'],
+  ['REX_UNSUPPORTED', 'terminal.inputRexUnsupported'],
+  ['REX_REQUEST_FAILED', 'terminal.inputRexUnconfirmed'],
+  ['REX_INVALID_RESPONSE', 'terminal.inputRexUnconfirmed'],
+  ['REX_INPUT_TIMED_OUT', 'terminal.inputRexTimedOut'],
+]);
 type TerminalDecoration = { deco: IDecoration; marker: IMarker };
 type DocDecoration = TerminalDecoration & Pick<TerminalDecorationSegment, 'x' | 'width' | 'kind' | 'path'>;
 type TerminalVerticalScrollbar = { top: number; height: number };
@@ -61,7 +72,7 @@ export interface TerminalProps {
   inset?: number;
   desktop?: boolean;
   autoFocusInput?: boolean;
-  onAuthFail?: () => void;
+  onAuthFail?: (error: unknown) => void;
   onDocLinkTap?: TerminalDocLinkHandler;
   onTap?: () => void;
   onKeepKeyboard?: () => boolean;
@@ -196,6 +207,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const [transportOpen, setTransportOpen] = useState(false);
   const [transportNow, setTransportNow] = useState(() => Date.now());
   const [inputFailure, setInputFailure] = useState<TerminalInputFailure | null>(null);
+  const [inputNotice, setInputNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!inputNotice) return;
+    const timer = setTimeout(() => setInputNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [inputNotice]);
   // Touch selection: long-press starts a selection on the real grid (xterm draws the highlight
   // on its own layer, WebGL included), drag extends it, then a "复制" bubble copies it. selActive
   // is a ref so liveTick (effect scope) and the bubble (render scope) share the "don't repaint /
@@ -291,6 +308,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     },
     wake: () => wakeRef.current?.(),
     inputFailed: (error) => {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
+      const notice = typeof code === 'string' ? INPUT_ERROR_MESSAGES.get(code) : undefined;
+      if (notice) {
+        setInputNotice(notice);
+        return;
+      }
       setInputFailure(serverErrorOf(error) === 'pane not found' ? 'pane-missing' : 'disconnected');
       setConnected(false);
     },
@@ -380,6 +403,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
 
   useEffect(() => {
     let disposed = false;
+    const snapshotReads = new AbortController();
     const mayRead = () => readEnabled && readableRef.current && !disposed;
     // Fit-height is pane-local and is armed only by a frame obtained after the user's request.
     let fitScreenPending = false;
@@ -1302,7 +1326,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       // the request-start position; deeper history refreshes replace it with the latest position on arrival.
       let anchorFromBottom = keepPosition ? buf().length - buf().viewportY : 0;
       try {
-        const hist = await getHistory(pane, lines, lastHash);
+        const hist = await getHistory(pane, lines, lastHash, snapshotReads.signal);
         if (disposed || fitVersion !== fitRequestVersion) return false;
         // A background WebSocket recovery may have completed while this snapshot request was in flight.
         // Never let the older snapshot overwrite the newly activated live frame.
@@ -1428,8 +1452,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         return true;
       } catch (e) {
         telemetry.sample({ ok: false, rttMs: Date.now() - requestStartedAt });
-        if (e instanceof UnauthorizedError) onAuthFailRef.current?.();
-        else if (!disposed) setConn(nextConnection(connState, 'fail')); // network/500/timeout → maybe disconnect
+        if (!disposed && !authHandled(e, onAuthFailRef.current)) setConn(nextConnection(connState, 'fail')); // network/500/timeout → maybe disconnect
         return false;
       } finally {
         busy = false;
@@ -1580,7 +1603,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         onReady: finishStreamSeed,
         onStatus: handleStreamStatus,
         onProbe: (sample) => telemetry.sample(sample),
-        onAuthFail: () => onAuthFailRef.current?.(),
+        onAuthFail: () => onAuthFailRef.current?.(new UnauthorizedError()),
       });
     };
     maybeRecoverStream = () => {
@@ -1742,6 +1765,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     const cleanup = () => {
       if (disposed) return;
       disposed = true;
+      snapshotReads.abort();
       fitRef.current = null;
       settleLayoutFitRef.current = null;
       wakeRef.current = null;
@@ -1877,6 +1901,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         }}
         connected={connected}
         inputFailure={inputFailure}
+        inputNotice={inputNotice}
         dbgVisible={dbgVisible}
         dbg={dbg}
         scrollInfo={scrollInfo}

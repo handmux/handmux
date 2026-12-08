@@ -21,6 +21,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 - Codex 的异步提问可在对话里直接回答，运行中也能立即提交，并与终端同步答复状态。
 - Codex 文件引用在对话中显示为文件名，文本和代码可从现有文件卡片打开。
+- 可选接入本机 Rex。Rex 会话在现有列表中带标记，沿用现有窗口与分屏导航、终端输入，画面使用快照模式。
 
 ### Fixed
 

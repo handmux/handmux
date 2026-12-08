@@ -1,3 +1,4 @@
+import { terminalPaneLabel } from '../terminalSessions.js';
 import type {ReactNode} from 'react';
 // One-row nav strip below the topbar: the current session's windows scroll horizontally. A window
 // with a single pane is just a plain tab; the ACTIVE window with >1 panes expands inline into a
@@ -32,6 +33,7 @@ export interface WorkspaceWindow {
 }
 
 export interface WorkspacePane extends PaneLayoutSource {
+  name?: string;
   agentIdentityPending?: boolean;
   agent?: string | null;
 }
@@ -55,6 +57,7 @@ export interface WindowBarProps {
   onNewWindow: () => void;
   newWindowLabel?: string;
   newWindowDisabled?: boolean;
+  managementEnabled?: boolean;
   onManageWindow: (window: WorkspaceWindow) => void;
   onManagePane?: (paneId: string) => void;
   onBeforePaneMapOpen?: (windowId: string) => void | Promise<void>;
@@ -70,7 +73,7 @@ export interface WindowBarProps {
 
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨';
 const seq = (index: number): string => CIRCLED[index] ?? String(index + 1);
-const paneLabel = (pane: WorkspacePane | undefined, index: number): string => `${seq(index)} ${pane?.command || pane?.id || ''}`;
+const paneLabel = (pane: WorkspacePane | undefined, index: number): string => `${seq(index)} ${pane ? terminalPaneLabel(pane) : ''}`;
 
 // `agent` is the agent id running in this window; when set, its logo prefixes the tab name.
 interface WindowTabProps {
@@ -79,17 +82,17 @@ interface WindowTabProps {
   agent?: string | null | undefined;
   icon?:ReactNode;
   onSelect: (window: WorkspaceWindow) => void;
-  onManage: (window: WorkspaceWindow) => void;
+  onManage?: ((window: WorkspaceWindow) => void) | undefined;
 }
 
 function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: WindowTabProps) {
-  const lp = useLongPress<HTMLButtonElement>(() => onManage(win), { onClick: () => onSelect(win) });
+  const lp = useLongPress<HTMLButtonElement>(onManage ? () => onManage(win) : undefined, { onClick: () => onSelect(win) });
   return (
-    <button data-win={win.id} className={`win-tab ${active ? 'active' : ''}${win.panes > 1 ? ' win-multi' : ''}`} {...lp}
+    <button data-win={win.id} className={`win-tab ${active ? 'active' : ''}${win.panes > 1 ? ' win-multi' : ''}`} {...(onManage ? lp : { onClick: () => onSelect(win) })}
       onPointerDown={event => {
         // Selecting a tab must not hand the current terminal input's focus to a button.
         if (event.cancelable) event.preventDefault();
-        lp.onPointerDown(event);
+        if (onManage) lp.onPointerDown(event);
       }}>
       <span className="win-title">
         {icon ?? <NavigationMark agent={agent} />}
@@ -175,7 +178,7 @@ interface PaneTabProps {
   paneInboxViews?: PaneInboxMap;
   currentPaneId: string;
   agent?: string | null | undefined;
-  onManage: (window: WorkspaceWindow) => void;
+  onManage?: ((window: WorkspaceWindow) => void) | undefined;
   onManagePane?: (paneId: string) => void;
   onSelectPane: (paneId: string) => void;
   onBeforePaneMapOpen?: (windowId: string) => void | Promise<void>;
@@ -277,18 +280,15 @@ function PaneTab({
     // `place` intentionally reads the current render's map dimensions and anchor ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mapW, mapH]);
-  const lp = useLongPress<HTMLButtonElement>(() => onManage(win), {
-    onClick: () => {
-      if (open) { setOpen(false); return; }
-      const show = () => { place(); setOpen(true); };
-      // Cached panes are already enough to draw a useful map. Open now and refresh in the background;
-      // a slow request must neither delay this tap nor reopen a map the user has since closed.
-      show();
-      if (onBeforePaneMapOpen) {
-        try { void Promise.resolve(onBeforePaneMapOpen(win.id)).catch(() => {}); } catch { /* optional refresh */ }
-      }
-    },
-  });
+  const toggle = () => {
+    if (open) { setOpen(false); return; }
+    place(); setOpen(true);
+    // Cached panes are already enough to draw a useful picker. Refresh in the background.
+    if (onBeforePaneMapOpen) {
+      try { void Promise.resolve(onBeforePaneMapOpen(win.id)).catch(() => {}); } catch { /* optional refresh */ }
+    }
+  };
+  const lp = useLongPress<HTMLButtonElement>(onManage ? () => onManage(win) : undefined, { onClick: toggle });
 
   // "管理分屏" in the window sheet asks (by our window id) to open the map: anchor + show it, then clear
   // the request so it fires once. Only the active window mounts a PaneTab, so App switches to us first.
@@ -334,7 +334,7 @@ function PaneTab({
         className="win-tab active wt-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
-        {...lp}
+        {...(onManage ? lp : { onClick: toggle })}
       >
         <span className="win-title">
           {icon ?? <NavigationMark agent={agent} />}
@@ -380,7 +380,7 @@ function PaneTab({
                 <span className="dd-option-label">
                   <span className="dd-pane-seq" aria-hidden="true">{seq(i)}</span>
                   <NavigationMark agent={navigationPaneAgent(p, paneAgents[p.id])} />
-                  <span className="dd-pane-cmd">{p.command || p.id}{paneInboxViews[p.id] && <span className={`pane-menu-inbox-dot ${paneInboxViews[p.id]}`} role="img"
+                  <span className="dd-pane-cmd">{terminalPaneLabel(p)}{paneInboxViews[p.id] && <span className={`pane-menu-inbox-dot ${paneInboxViews[p.id]}`} role="img"
                     aria-label={VIEW_LABEL[paneInboxViews[p.id] as InboxView]} />}</span>
                 </span>
                 {p.id === currentPaneId && <span className="dd-check" aria-hidden="true">✓</span>}
@@ -398,7 +398,7 @@ export default function WindowBar({
   windows, windowAgents = {},windowIcons={}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
   onManagePane, onBeforePaneMapOpen, paneSheetOpen = false, openMapFor = null, onMapOpened, onPaneMapOpenChange, trackWindowId,
   lens = 'terminal', onLensChange = () => {}, chatLensEnabled = false,
-  newWindowLabel = t('windowbar.newWindow'), newWindowDisabled = false,
+  newWindowLabel = t('windowbar.newWindow'), newWindowDisabled = false, managementEnabled = true,
 }: WindowBarProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [closeMapRequest, setCloseMapRequest] = useState(0);
@@ -449,7 +449,7 @@ export default function WindowBar({
                 paneInboxViews={paneInboxViews}
                 currentPaneId={currentPaneId}
                 agent={agent}
-                onManage={manageWindow}
+                onManage={managementEnabled ? manageWindow : undefined}
                 {...(onManagePane ? { onManagePane } : {})}
                 onSelectPane={onSelectPane}
                 {...(onBeforePaneMapOpen ? { onBeforePaneMapOpen } : {})}
@@ -468,11 +468,11 @@ export default function WindowBar({
               active={active}
               agent={agent}
               onSelect={onSelectWindow}
-              onManage={manageWindow}
+              onManage={managementEnabled ? manageWindow : undefined}
             />
           );
         })}
-        <button className="win-tab win-new" onClick={onNewWindow} disabled={newWindowDisabled} aria-label={newWindowLabel} title={newWindowLabel}>＋</button>
+        {managementEnabled && <button className="win-tab win-new" onClick={onNewWindow} disabled={newWindowDisabled} aria-label={newWindowLabel} title={newWindowLabel}>＋</button>}
       </div>
       {/* The 对话 lens is experimental (Settings opt-in): no switch until it's enabled. */}
       {chatLensEnabled && <LensSwitch value={lens} onChange={onLensChange} />}

@@ -40,6 +40,18 @@ describe('BindSession bottom sheet', () => {
     await waitFor(() => expect(mocks.onBound).toHaveBeenCalledWith('dev'));
   });
 
+  it('binds a same-named Rex session without replacing the tmux binding', async () => {
+    const binding = 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    mocks.getSessions.mockResolvedValue([
+      { id: '$1', name: 'main' },
+      { id: 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', name: binding, backend: 'rex', displayName: 'main' },
+    ]);
+    render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={['main']} />);
+    expect(screen.queryByRole('button', { name: 'main' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'main · Rex' }));
+    expect(mocks.onBound).toHaveBeenCalledWith(binding, 'main · Rex');
+  });
+
   it('opens the existing create flow from its own list action', async () => {
     mocks.getSessions.mockResolvedValue([]);
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);

@@ -78,6 +78,8 @@ import type { DrawerOrphan, DrawerSelection } from './components/Drawer.jsx';
 import WindowBar from './components/WindowBar.jsx';
 import type { WorkspacePane, WorkspaceWindow } from './components/WindowBar.jsx';
 import Terminal from './components/Terminal.jsx';
+import { isRexPaneAddress, isRexSessionBinding, terminalSessionCapabilities, terminalSessionLabel } from './terminalSessions.js';
+import type { TerminalSessionIdentity } from './terminalSessions.js';
 import type { TerminalHandle } from './components/Terminal.jsx';
 import type { TerminalOutputLink } from './terminalXterm.js';
 import BottomDock from './components/BottomDock.jsx';
@@ -187,7 +189,7 @@ import {
   terminalStreamEnabled,
 } from './terminalTransport.js';
 
-interface HostSession {
+interface HostSession extends TerminalSessionIdentity {
   projectOwned?: boolean;
   id: string;
   name: string;
@@ -757,7 +759,8 @@ export default function App() {
   const projectDocumentPane = selectedProjectItem && selectedProjectItem.kind !== 'project' && projectCarrierReady ? current : null;
   // An owned dead carrier still supplies real output, but cannot accept terminal input.
   const projectCarrierEnded = projectCarrierReady && ((!!projectAgent.selection && projectAgent.runtime?.carrierDead === true)|| (!!projectTerminal.selection&&projectTerminal.snapshot?.runtime.status==='dead'));
-  const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded;
+  const terminalCapabilities = terminalSessionCapabilities(current?.session);
+  const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded && terminalCapabilities.input;
   const projectConversationDisplayIdentity:AgentConversationIdentity|null = projectAgent.selection && projectCarrierReady
     && projectDiscoveryHealthy && liveProjectRun?.sessionId
     && ['running','starting'].includes(projectAgent.runtime?.status??'')
@@ -1035,9 +1038,11 @@ export default function App() {
     enqueueKeys: enqueueTerminalKeys,
   } = useTerminalInput({
     enabled: projectCarrierWritable,
+    owner: current?.session.backend ? current.paneId : 'tmux',
     canInput: pane => {
       const live = projectAccessRef.current;
-      return live.terminalReady && (!live.selection || live.paneId === pane);
+      const requiresCurrentPane = live.selection || isRexPaneAddress(pane) || isRexPaneAddress(live.paneId);
+      return live.terminalReady && (!requiresCurrentPane || live.paneId === pane);
     },
     currentPane: current?.paneId ?? null,
     terminalRef: termRef,
@@ -1375,6 +1380,7 @@ export default function App() {
     }
     if (privateTarget && row && row.session.name !== session.name) return null;
     if (!privateTarget && row?.session.projectOwned) return null;
+    if (!privateTarget && row) session = row.session;
     const windows = row?.windows.map(hostWindow) || [];
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
     if (!windows.length || (privateTarget && !windows.some(w => w.id === target?.window))) return null;
@@ -1499,7 +1505,7 @@ export default function App() {
       }
       if(projectTerminal.selection)void projectTerminal.refresh();else void projectAgent.refresh(); return;
     }
-    if (!(error instanceof ApiError) || error.status !== 404 || topologyRecoveryRef.current) return;
+    if (!(error instanceof ApiError) || (error.status !== 404 && error.code !== 'REX_RESTARTED') || topologyRecoveryRef.current) return;
     const expected = currentRef.current;
     if (!expected) return;
     const navigationEpoch=sessionSelectionRef.current;
@@ -1930,7 +1936,7 @@ export default function App() {
   // Short-tap the topbar session name → open the drawer; long-press still renames it. The shared
   // gesture helper swallows the synthetic click after a long-press so the two actions cannot chain.
   const sessionNameLongPress = useLongPress<HTMLButtonElement>(() => {
-    if (current?.session) setRenameTarget({ kind: 'session', id: current.session.id, name: current.session.name });
+    if (current?.session && terminalCapabilities.manage) setRenameTarget({ kind: 'session', id: current.session.id, name: current.session.name });
   });
 
   // Drawer rows carry a session/window outline, but their paneList can be a transient topology gap.
@@ -2986,12 +2992,12 @@ export default function App() {
   }, [states, seen, readTs, markCanonicalTerminalRead]);
 
   // Existing sessions bind and open their first window/pane through the normal navigation owner.
-  const bindExistingSession = useCallback(async (name: string): Promise<void> => {
+  const bindExistingSession = useCallback(async (name: string, label = name): Promise<void> => {
     setBound(addBoundSession(name));
     reportBound();
     setDrawerBoundRevealRevision((revision) => revision + 1);
     setBindOpen(false);
-    setBindToast({ text: t('bind.bound', { name }) });
+    setBindToast({ text: t('bind.bound', { name: label }) });
     await selectSession(name,undefined,undefined,undefined,'first');
   }, [reportBound,selectSession]);
 
@@ -3920,7 +3926,8 @@ export default function App() {
   const chatLens = lens === 'chat' && !projectTerminalChatUnsupported
     && (projectAgent.selection ? projectChatAllowed
       : (currentPaneIdentityPending || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
-        || composerRetainedForSurface || composerSurfaceTransitionPending));
+        || composerRetainedForSurface || composerSurfaceTransitionPending))
+    && !current?.session.backend;
   terminalActivityOwnerRef.current = {paneId:current?.paneId ?? null,
     allowed:!needToken && projectCarrierWritable && !chatLens};
   const conversationActivation = useAgentConversationActivation(
@@ -4021,7 +4028,7 @@ export default function App() {
     ? (recoveryLookupUncertain ? rememberedConversationIdentity : null)
       ?? retainedComposerIdentityAcrossSurface ?? retainedComposerIdentity
     : null);
-  const chatLensAvailable = currentAgentDescriptor?.capabilities.conversation === true
+  const chatLensAvailable = !current?.session.backend && currentAgentDescriptor?.capabilities.conversation === true
     && conversationEnabled
     && (!!normalizedConversationRun || !!normalizedConversationIdentity
       || !!durableConversationRecovery
@@ -4694,7 +4701,7 @@ export default function App() {
     },
     apply: ({ sessions, plan, protection }) => {
       if (protection !== undefined) setWorkspaceProtection(protection);
-      if (Array.isArray(sessions)) liveSessionCountRef.current = sessions.length;
+      if (Array.isArray(sessions)) liveSessionCountRef.current = sessions.filter(session => !session.backend).length;
       if (plan?.mapping && liveSessionCountRef.current === null) applyRecoveryMapping(plan.mapping);
       if (plan !== undefined && liveSessionCountRef.current !== null) {
         consumeRecoveryPlan(plan, liveSessionCountRef.current);
@@ -4723,7 +4730,7 @@ export default function App() {
       try { const saved:unknown=JSON.parse(localStorage.getItem('handmux.drawer.bound-projects') || '[]');
         if(Array.isArray(saved)) projects=saved.filter((id):id is string=>typeof id==='string'); } catch { /* device storage unavailable */ }
       if(projectAgent.selection && !projects.includes(projectAgent.selection.projectId))projects.push(projectAgent.selection.projectId);
-      return getStates(bound,projects);
+      return getStates(bound.filter(name => !isRexSessionBinding(name)), projects);
     },
     apply: (s) => {
       const next = s || {};
@@ -4818,7 +4825,7 @@ export default function App() {
   });
 
   useNavigationIdentityRefresh({
-    windows: current?.windows ?? [],
+    windows: current?.session.backend ? [] : current?.windows ?? [],
     excludedWindowId: current?.window.id,
     confirmation: current && navigationIdentitySourceReadyRef.current && navigationCanonicalRef.current?.sessionId === current.session.id
       && navigationCanonicalRef.current.window.id === current.window.id ? navigationCanonicalRef.current : undefined,
@@ -4958,6 +4965,7 @@ export default function App() {
       access={{ key: projectTerminalSurfaceKey ?? dockPaneId, allowed: projectCarrierWritable }}
       pane={dockPaneId}
       onAuthFail={onAuthFail}
+      onInputError={(error) => termRef.current?.inputFailed(error)}
       onKey={sendKey}
       onText={sendLiveText}
       cwd={projectCarrierReady ? currentPaneCwd : null}
@@ -5008,13 +5016,13 @@ export default function App() {
             <button type="button" className="session-name" onClick={openDrawer}
               aria-expanded={drawerOpen} aria-controls="session-drawer">{selectedProject?.name || t('project.root.projects')}</button>
           ) : (
-            <button type="button" className="session-name" {...sessionNameLongPress}
+            <button type="button" className="session-name" {...(terminalCapabilities.manage ? sessionNameLongPress : {})}
               onClick={(event) => {
-                sessionNameLongPress.onClick(event);
+                if (terminalCapabilities.manage) sessionNameLongPress.onClick(event);
                 if (!event.defaultPrevented) openDrawer();
               }}
-              aria-label={current?.session?.name ?? t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
-              {current?.session?.name ?? '—'}
+              aria-label={current ? terminalSessionLabel(current.session) : t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer">
+              {current ? terminalSessionLabel(current.session) : '—'}
             </button>
           )}
         </div>
@@ -5622,9 +5630,10 @@ export default function App() {
             currentPaneId={displayWorkspace.paneId}
             onSelectWindow={selectWindow}
             onSelectPane={selectPane}
+            managementEnabled={terminalSessionCapabilities(displayWorkspace.session).manage}
             onNewWindow={openNewWindowForCurrentSession}
             onManageWindow={openWindowManagement}
-            onManagePane={openPaneManagement}
+            {...(terminalSessionCapabilities(displayWorkspace.session).manage ? { onManagePane: openPaneManagement } : {})}
             onBeforePaneMapOpen={refreshPaneMap}
             paneSheetOpen={!!managePane}
             openMapFor={openMapFor}
@@ -5706,10 +5715,10 @@ export default function App() {
                 ref={termRef}
                 key={displayWorkspace.paneId}
                 pane={displayWorkspace.paneId}
-                readEnabled={projectCarrierReady}
+                readEnabled={projectCarrierReady && terminalSessionCapabilities(displayWorkspace.session).snapshot}
                 writeEnabled={projectCarrierWritable}
                 {...(projectStoppedAction ? {statusAction:projectStoppedAction} : {})}
-                stream={terminalStream}
+                stream={terminalStream && terminalSessionCapabilities(displayWorkspace.session).live}
                 snapshotIntervalMs={snapshotInterval}
                 desktop={desktopInput}
                 autoFocusInput={!terminalOverlayOpen && !(projectAgent.selection && dockRef.current?.composerFocused())}

@@ -904,7 +904,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .new-output { position: absolute; right: 12px; bottom: 12px; z-index: 5; touch-action: manipulation; padding: 8px 14px; border: none; border-radius: 16px; background: var(--blue); color: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
 .dbg { position: absolute; left: 6px; top: 6px; z-index: 6; font: 12px/1.4 monospace; color: #9fe; background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 4px; pointer-events: none; }
 /* Status banners: a full-width strip across the head of the terminal area. Yellow = browsing history
-   (live refresh paused — shows 历史模式 · 行 x/x); red = disconnected/reconnecting. They're mutually
+   (live refresh paused — shows 历史模式 · 行 x/x); red = input or connection error. They're mutually
    exclusive in the render; selection wins and a known stopped carrier keeps the yellow strip.
    pointer-events:none so taps pass straight through, except an explicit status action. */
 .term-banner {
@@ -917,7 +917,8 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
   pointer-events: none;
 }
 .term-banner--hist { background: #e0a800; color: #1a1400; } /* history mode */
-.term-banner--err  { background: #d32f2f; color: #fff; }    /* disconnected */
+.term-banner--err  { background: #d32f2f; color: #fff; }
+.term-banner--err[role="status"] { height: auto; white-space: normal; }
 .term-banner--sel  { background: var(--blue); color: #fff; } /* selection mode: rows/chars selected */
 .term-banner--action { pointer-events: auto; appearance: none; border: 0; border-radius: 0; margin: 0; cursor: pointer; }
 /* Full-screen app taller than this grid: an informational strip (blue, not yellow — that's history mode)
@@ -2207,6 +2208,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .file-min svg { width: 20px; height: 20px; }
 
 .file-body { flex: 1; overflow: hidden; display: flex; }
+
 /* Built-in browser — tabs above the address row, matching mobile Safari's compact system chrome. */
 .browser-sheet { background: #0b0f14; }
 .browser-tabs {

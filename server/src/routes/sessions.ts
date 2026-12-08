@@ -4,14 +4,15 @@ import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js
 import express from 'express';
 import { isPaneId, isWindowId, isSessionId, isValidSessionName, isValidStartupCmd } from '../tmux/commands.js';
 import type { NextFunction, Request, Response, Router } from 'express';
-import type { TmuxPane, TmuxSession, TmuxWindow } from '../tmux/commands.js';
+import type { TmuxSession } from '../tmux/commands.js';
 import type { RealPathResult } from '../docs.js';
+import { isTerminalSessionId, isTerminalWindowId, replyTerminalError } from '../terminalBackends.js';
+import type { TerminalBackends } from '../terminalBackends.js';
 import type { LivePane } from '../agent-runtime/adapter.js';
 
 interface SessionCommands {
   listSessions(released?: ReleasedProjectCarriers): Promise<TmuxSession[]>;
   newSession(name: string, cwd?: string | null, command?: string | null): Promise<string>;
-  listWindows(sessionId: string): Promise<TmuxWindow[]>;
   newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null): Promise<string>;
   paneCurrentPath(paneId: string): Promise<string>;
   renameSession(sessionId: string, name: string): Promise<unknown>;
@@ -19,8 +20,6 @@ interface SessionCommands {
   renameWindow(windowId: string, name: string): Promise<unknown>;
   swapWindows(firstWindowId: string, secondWindowId: string): Promise<unknown>;
   killWindow(windowId: string): Promise<unknown>;
-  listPanes(windowId: string): Promise<TmuxPane[]>;
-  listAllPanes(sessionId?: string): Promise<Array<TmuxPane & { windowId: string }>>;
   splitPane(paneId: string, direction: 'h' | 'v', cwd: string): Promise<string>;
   windowPaneCount(paneId: string): Promise<number>;
   killPane(paneId: string): Promise<unknown>;
@@ -36,6 +35,7 @@ interface AgentIdentity {
 interface SessionRouteOptions {
   projectAgentLaunch?: {releasedCarriers: ReleasedProjectCarriers} | null;
   commands: SessionCommands;
+  terminalBackends: TerminalBackends;
   docs: SessionDocs;
   workspace?: WorkspaceNotifier | null;
   agentIdentity?: AgentIdentity | null;
@@ -48,7 +48,7 @@ const missingTmuxTarget = (error: unknown, kind: 'session' | 'window'): boolean 
   error instanceof Error && error.message.includes(`can't find ${kind}:`)
 );
 
-export function sessionRoutes({ commands, docs, workspace, agentIdentity, projectAgentLaunch }: SessionRouteOptions): Router {
+export function sessionRoutes({ commands, terminalBackends, docs, workspace, agentIdentity, projectAgentLaunch }: SessionRouteOptions): Router {
   const r = express.Router();
 
   function notify(method: keyof WorkspaceNotifier): void {
@@ -56,55 +56,18 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity, projec
   }
 
   r.get('/sessions', async (_req: Request, res: Response, next: NextFunction) => {
-    try { return res.json(await commands.listSessions(projectAgentLaunch?.releasedCarriers)); } catch (e) { return next(e); }
+    try { return res.json(await terminalBackends.sessions(projectAgentLaunch?.releasedCarriers)); } catch (e) { return next(e); }
   });
 
   r.get('/sessions/topology', async (req: Request, res: Response, next: NextFunction) => {
+    // The roster is complete even when only expanded sessions need their windows and panes.
+    const rawTargets = req.query.session;
+    const targets = req.query.sessionsOnly === '1' ? []
+      : rawTargets === undefined ? null : (Array.isArray(rawTargets) ? rawTargets : [rawTargets]);
+    if (targets?.some(value => !isTerminalSessionId(value))) return res.status(400).json({ error: 'bad session id' });
     try {
-      const sessions = await commands.listSessions(projectAgentLaunch?.releasedCarriers);
-      if (!sessions.length) return res.json([]);
-      // A topology response always carries the complete session roster so the
-      // drawer can reconcile renamed/deleted sessions. When `session` is
-      // present, only those expanded sessions are read for windows and panes;
-      // collapsed sessions are represented by an empty window list.
-      const rawTargets = req.query.session;
-      const sessionsOnly = req.query.sessionsOnly === '1';
-      const targetValues = sessionsOnly
-        ? []
-        : rawTargets === undefined
-          ? null
-          : (Array.isArray(rawTargets) ? rawTargets : [rawTargets]);
-      if (targetValues && targetValues.some((value) => !isSessionId(value))) {
-        return res.status(400).json({ error: 'bad session id' });
-      }
-      const targetIds = targetValues ? new Set(targetValues as string[]) : null;
-      const selected = sessions.filter((session) => !targetIds || targetIds.has(session.id));
-      const [panesBySession, windowRows] = await Promise.all([
-        Promise.all(selected.map((session) => commands.listAllPanes(session.id))),
-        Promise.all(sessions.map((session) => (
-          !targetIds || targetIds.has(session.id)
-            ? commands.listWindows(session.id)
-            : Promise.resolve([] as TmuxWindow[])
-        ))),
-      ]);
-      const panesByWindow = new Map<string, Array<Omit<TmuxPane, 'tty'>>>();
-      for (const panes of panesBySession) {
-        for (const { windowId, tty: _tty, ...pane } of panes) {
-          const group = panesByWindow.get(windowId) || [];
-          group.push(pane);
-          panesByWindow.set(windowId, group);
-        }
-      }
-      const topology = sessions.map((session, index) => ({
-        session,
-        windows: (windowRows[index] || []).map((window) => ({
-          ...window,
-          // Agent identity detection stays on the selected Window's /panes route.
-          paneList: panesByWindow.get(window.id) || [],
-        })),
-      }));
-      return res.json(topology);
-    } catch (e) { return next(e); }
+      return res.json(await terminalBackends.topology(targets ? new Set(targets as string[]) : null, projectAgentLaunch?.releasedCarriers));
+    } catch (error) { if (!replyTerminalError(res, error)) return next(error); }
   });
 
   r.post('/sessions', async (req: Request, res: Response, next: NextFunction) => {
@@ -132,13 +95,14 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity, projec
 
   r.get('/windows', async (req: Request, res: Response, next: NextFunction) => {
     const rawSessions = Array.isArray(req.query.session) ? req.query.session : [req.query.session];
-    if (!rawSessions.length || rawSessions.some((id) => !isSessionId(id))) return res.status(400).json({ error: 'bad session id' });
+    if (!rawSessions.length || rawSessions.some((id) => !isTerminalSessionId(id))) return res.status(400).json({ error: 'bad session id' });
     const ids = rawSessions as string[];
     try {
-      if (ids.length === 1) return res.json(await commands.listWindows(ids[0]!));
-      const rows = await Promise.all(ids.map(async (id) => ({ session: id, windows: await commands.listWindows(id) })));
+      if (ids.length === 1) return res.json(await terminalBackends.windows(ids[0]!));
+      const rows = await Promise.all(ids.map(async (id) => ({ session: id, windows: await terminalBackends.windows(id) })));
       return res.json(rows);
     } catch (e) {
+      if (replyTerminalError(res, e)) return;
       if (missingTmuxTarget(e, 'session')) return res.status(404).json({ error: 'session not found' });
       return next(e);
     }
@@ -235,9 +199,11 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity, projec
   });
 
   r.get('/panes', async (req: Request, res: Response, next: NextFunction) => {
-    if (!isWindowId(req.query.window)) return res.status(400).json({ error: 'bad window id' });
+    if (!isTerminalWindowId(req.query.window)) return res.status(400).json({ error: 'bad window id' });
     try {
-      const panes = await commands.listPanes(req.query.window);
+      const result = await terminalBackends.panes(req.query.window);
+      if (!result.identify) return res.json(result.panes);
+      const { panes } = result;
       // Terminal navigation needs fresh topology before optional Agent identity.
       // Pending is explicit: an unqueried identity is neither a shell nor legacy data.
       if (req.query.identity === '0') {
@@ -263,6 +229,7 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity, projec
         Object.hasOwn(agents, pane.id) ? { ...pane, agent: agents[pane.id] } : pane
       )));
     } catch (e) {
+      if (replyTerminalError(res, e)) return;
       if (missingTmuxTarget(e, 'window')) return res.status(404).json({ error: 'window not found' });
       return next(e);
     }
@@ -272,8 +239,10 @@ export function sessionRoutes({ commands, docs, workspace, agentIdentity, projec
   // session's dir. Absolute path; the client folds it to a home-relative path and lets the existing
   // /dir listing enforce the under-$HOME boundary (a cwd outside $HOME just fails to browse).
   r.get('/pane-cwd', async (req: Request, res: Response, next: NextFunction) => {
-    if (!isPaneId(req.query.pane)) return res.status(400).json({ error: 'bad pane id' });
-    try { return res.json({ cwd: await commands.paneCurrentPath(req.query.pane) }); } catch (e) { return next(e); }
+    try {
+      const cwd = await terminalBackends.cwd(req.query.pane);
+      return cwd === null ? res.status(400).json({ error: 'bad pane id' }) : res.json({ cwd });
+    } catch (error) { if (!replyTerminalError(res, error)) return next(error); }
   });
 
   r.post('/panes/split', async (req: Request, res: Response, next: NextFunction) => {

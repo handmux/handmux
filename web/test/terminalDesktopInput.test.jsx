@@ -1918,6 +1918,16 @@ describe('desktop terminal input', () => {
     expect(term.helper.closest('.terminal').classList.contains('desktop-input')).toBe(true);
   });
 
+  it('asks the user to check the split before retrying timed-out terminal input', () => {
+    const ref = React.createRef();
+    const view = render(<Terminal ref={ref} pane="%1" desktop />);
+
+    act(() => ref.current.inputFailed({ status: 504, code: 'REX_INPUT_TIMED_OUT' }));
+
+    expect(view.container.querySelector('.term-banner--err[role="status"]')?.textContent).toContain('先检查分屏');
+    expect(view.container.textContent).not.toContain('连接断开');
+  });
+
   it('disposes desktop input subscriptions and the queue on unmount', async () => {
     mocks.sendInput.mockResolvedValue({ ok: true });
     const view = render(<Terminal pane="%1" desktop />);
