@@ -1,3 +1,4 @@
+import type { NormalizedPaneLayout } from './paneLayout.js';
 import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
 import { isRexSessionBinding } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
@@ -230,6 +231,9 @@ export interface TmuxWindow {
 
 export interface TmuxPane {
   id: string;
+  paneType?: string;
+  renderable?: boolean;
+  layout?: NormalizedPaneLayout;
   name?: string;
   agentIdentityPending?: boolean;
   index?: number;
@@ -289,6 +293,18 @@ function parseWindows(value: unknown): TmuxWindow[] {
   });
 }
 
+function parseNormalizedPaneLayout(value: unknown): NormalizedPaneLayout | undefined {
+  const rect = recordOf(value);
+  const x = finiteOrUndefined(rect?.x);
+  const y = finiteOrUndefined(rect?.y);
+  const width = finiteOrUndefined(rect?.width);
+  const height = finiteOrUndefined(rect?.height);
+  const layer = finiteOrUndefined(rect?.layer);
+  if (x === undefined || y === undefined || width === undefined || width <= 0 || height === undefined
+    || height <= 0 || layer === undefined || !Number.isSafeInteger(layer) || layer < 0) return undefined;
+  return { x, y, width, height, layer };
+}
+
 function parsePanes(value: unknown): TmuxPane[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((candidate): TmuxPane[] => {
@@ -299,9 +315,13 @@ function parsePanes(value: unknown): TmuxPane[] {
     const width = finiteOrUndefined(pane.width);
     const height = finiteOrUndefined(pane.height);
     const index = finiteOrUndefined(pane.index);
+    const layout = parseNormalizedPaneLayout(pane.layout);
     return [{
       id: pane.id,
       ...(typeof pane.name === 'string' ? { name: pane.name } : {}),
+      ...(typeof pane.paneType === 'string' ? { paneType: pane.paneType } : {}),
+      ...(typeof pane.renderable === 'boolean' ? { renderable: pane.renderable } : {}),
+      ...(layout ? { layout } : {}),
       ...(index !== undefined && Number.isInteger(index) && index >= 0 ? { index } : {}),
       ...(typeof pane.active === 'boolean' ? { active: pane.active } : {}),
       ...(typeof pane.command === 'string' || pane.command === null ? { command: pane.command } : {}),
@@ -430,6 +450,7 @@ export interface TmuxLocationResult {
   name?: string;
   window?: string;
   pane?: string;
+  startupUnconfirmed?: boolean;
 }
 
 const parseTmuxLocation = (value: unknown): TmuxLocationResult => {
@@ -440,12 +461,13 @@ const parseTmuxLocation = (value: unknown): TmuxLocationResult => {
     ...(typeof result.name === 'string' ? { name: result.name } : {}),
     ...(typeof result.window === 'string' ? { window: result.window } : {}),
     ...(typeof result.pane === 'string' ? { pane: result.pane } : {}),
+    ...(result.startupUnconfirmed === true ? { startupUnconfirmed: true } : {}),
   } : {};
 };
 
 export const createWindow = async (
   session: string,
-  pane: string,
+  pane: string | undefined,
   name?: string,
   cwd?: string,
   cmd?: string,
@@ -458,8 +480,8 @@ export const deleteSession = (id: string): Promise<unknown> =>
   req(`/api/sessions?session=${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const renameWindow = (id: string, name: string): Promise<unknown> =>
   req('/api/windows', { method: 'PATCH', body: JSON.stringify({ id, name }) });
-export const deleteWindow = (id: string): Promise<unknown> =>
-  req(`/api/windows?window=${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const deleteWindow = (id: string, scope?: 'window' | 'session'): Promise<unknown> =>
+  req(`/api/windows?window=${encodeURIComponent(id)}${scope ? `&scope=${scope}` : ''}`, { method: 'DELETE' });
 export const swapWindows = (a: string, b: string): Promise<unknown> =>
   req('/api/windows/swap', { method: 'POST', body: JSON.stringify({ a, b }) });
 export const splitPane = (pane: string, dir: string): Promise<unknown> =>

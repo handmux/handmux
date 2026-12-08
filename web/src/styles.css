@@ -711,6 +711,13 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
   border: 1px solid rgba(255,255,255,0.14); border-radius: 14px;
   box-shadow: 0 12px 34px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
   transform-origin: top; animation: dd-pop .12s ease; }
+.pane-map-geometry { position: relative; }
+.pane-map-layer-options { overflow-y: auto; border-top: 1px solid rgba(255,255,255,.14); }
+.pane-map-layer-options .dd-option { min-height: 44px; }
+.pane-map-cell.is-unavailable .pmc-surf { border-style: dashed; }
+.pane-placeholder { flex: 1; min-height: 0; display: grid; place-content: center; gap: 6px; padding: 16px;
+  color: var(--ink, #e6e6e6); text-align: center; overflow-wrap: anywhere; }
+.pane-placeholder span { font-size: 13px; opacity: .72; }
 .pane-map-cell { position: absolute; padding: 0; border: 0; background: none; color: inherit;
   font: inherit; box-sizing: border-box; -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

@@ -15,6 +15,7 @@ export interface NewWindowModalProps {
   onClose: () => void;
   onCreate: (name: string, cwd?: string, command?: string) => void | Promise<void>;
   paneId?: string | null;
+  useHomeDirectory?: boolean;
   inset?: number;
   defaultCwd?:string;initialCommand?:string;rememberCommand?:boolean;title?:string;
   className?:string;
@@ -35,7 +36,7 @@ const startupCommand = (): string => {
 // a non-blank name must match the same rule as session names. onCreate(name, cwd) does the actual
 // create+switch (in App) and may throw — we re-enable the button so the user can retry.
 // cwd=undefined means "inherit the pane's current dir" (same as today's behavior when not picked).
-export default function NewWindowModal({ open, onClose, onCreate, paneId, inset = 0,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
+export default function NewWindowModal({ open, onClose, onCreate, paneId, useHomeDirectory = false, inset = 0,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -101,10 +102,10 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, inset 
           <div className="opt">
             <div className="settings-label">{t('newwindow.start_dir')}</div>
             <button type="button" className="field cwd-field" onClick={() => setPickerOpen(true)}>
-              <span className="cwd-path">{cwd || (defaultCwd ? t('newwindow.session_dir_named', { dir: defaultCwd }) : t('newwindow.session_dir_default'))}</span>
+              <span className="cwd-path">{cwd || (defaultCwd ? t('newwindow.session_dir_named', { dir: defaultCwd }) : t(useHomeDirectory ? 'bind.homeDirDefault' : 'newwindow.session_dir_default'))}</span>
               <span className="cwd-action">{t('newwindow.choose')}</span>
             </button>
-            {cwd && <button type="button" className="cwd-reset" onClick={() => setCwd(null)}>{t('newwindow.reset_to_session_dir')}</button>}
+            {cwd && <button type="button" className="cwd-reset" onClick={() => setCwd(null)}>{t(useHomeDirectory ? 'newwindow.reset_to_home' : 'newwindow.reset_to_session_dir')}</button>}
           </div>
           <div className="opt">
             <StartupCmdPicker value={cmd} onChange={setCmd} />

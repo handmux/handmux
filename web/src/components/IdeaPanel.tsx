@@ -220,7 +220,7 @@ export default function IdeaPanel({
                 onPointerCancel={onHandleUp}
               >≡</button>
               <span className="idea-text" onClick={() => startEdit(idea)}>{idea.text}</span>
-              <button className="idea-send" onClick={() => onSend?.(idea.text)} aria-label={t('idea.fillInput')}>{t('idea.send')}</button>
+              {onSend && <button className="idea-send" onClick={() => onSend(idea.text)} aria-label={t('idea.fillInput')}>{t('idea.send')}</button>}
               <button className="idea-del" onClick={() => remove(idea.id)} aria-label={t('common.delete')}>✕</button>
             </div>
           ))}

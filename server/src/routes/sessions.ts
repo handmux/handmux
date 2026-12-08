@@ -1,12 +1,11 @@
-// Session / window / pane management routes. Each validates its tmux ids/names at the boundary, then
-// delegates to the tmux command layer (which self-guards too). Mounted under /api by createApiRouter.
+// Session / window / pane management routes shared by tmux and Rex.
 import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js';
 import express from 'express';
 import { isPaneId, isWindowId, isSessionId, isValidSessionName, isValidStartupCmd } from '../tmux/commands.js';
 import type { NextFunction, Request, Response, Router } from 'express';
 import type { TmuxSession } from '../tmux/commands.js';
 import type { RealPathResult } from '../docs.js';
-import { isTerminalSessionId, isTerminalWindowId, replyTerminalError } from '../terminalBackends.js';
+import { isTerminalPaneId, isTerminalSessionId, isTerminalWindowId, replyTerminalError } from '../terminalBackends.js';
 import type { TerminalBackends } from '../terminalBackends.js';
 import type { LivePane } from '../agent-runtime/adapter.js';
 
@@ -56,7 +55,7 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
   }
 
   r.get('/sessions', async (_req: Request, res: Response, next: NextFunction) => {
-    try { return res.json(await terminalBackends.sessions(projectAgentLaunch?.releasedCarriers)); } catch (e) { return next(e); }
+    try { return res.json(await terminalBackends.sessions(projectAgentLaunch?.releasedCarriers)); } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.get('/sessions/topology', async (req: Request, res: Response, next: NextFunction) => {
@@ -113,8 +112,11 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
   r.post('/windows', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
     const { session, pane, name, cwd } = body;
-    if (!isSessionId(session)) return res.status(400).json({ error: 'bad session id' });
-    if (!isPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
+    if (!isTerminalSessionId(session)) return res.status(400).json({ error: 'bad session id' });
+    const tmux = isSessionId(session);
+    if (tmux ? !isPaneId(pane) : pane !== undefined && (isPaneId(pane) || !isTerminalPaneId(pane))) {
+      return res.status(400).json({ error: 'bad pane id' });
+    }
     // The window name is optional (blank → tmux auto-names); when given it shares the session name rule.
     const wname = typeof name === 'string' ? name.trim() : '';
     if (wname && !isValidSessionName(wname)) return res.status(400).json({ error: 'bad window name' });
@@ -126,22 +128,28 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
         const out = await docs.resolveCwd(cwd);
         if ('error' in out) return res.status(out.status).json({ error: out.error });
         startDir = out.real;
-      } else {
-        startDir = await commands.paneCurrentPath(pane); // old behavior: inherit the pane's dir
       }
+      if (!tmux) return res.status(201).json(await terminalBackends.newRexWindow(
+        session, typeof pane === 'string' ? pane : undefined, startDir, wname || undefined, cmd || undefined, res,
+      ));
+      startDir ??= await commands.paneCurrentPath(pane as string);
       const id = await commands.newWindow(session, startDir, wname || undefined, cmd || undefined);
       notify('requestReconcile');
       return res.status(201).json({ id });
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.patch('/sessions', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
     const { id } = body;
     const name = typeof body.name === 'string' ? body.name.trim() : '';
-    if (!isSessionId(id)) return res.status(400).json({ error: 'bad session id' });
+    if (!isTerminalSessionId(id)) return res.status(400).json({ error: 'bad session id' });
     if (!isValidSessionName(name)) return res.status(400).json({ error: 'bad session name' });
     try {
+      if (!isSessionId(id)) {
+        await terminalBackends.renameRexSession(id, name, res);
+        return res.json({ id, name });
+      }
       // Block only a collision with a DIFFERENT session — renaming to the current name is a no-op,
       // not a conflict (the user may have opened the modal and kept the name).
       if ((await commands.listSessions()).some((s) => s.name === name && s.id !== id)) {
@@ -150,54 +158,67 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
       await commands.renameSession(id, name);
       notify('requestReconcile');
       return res.json({ id, name });
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.delete('/sessions', async (req: Request, res: Response, next: NextFunction) => {
-    if (!isSessionId(req.query.session)) return res.status(400).json({ error: 'bad session id' });
+    const { session } = req.query;
+    if (!isTerminalSessionId(session)) return res.status(400).json({ error: 'bad session id' });
     try {
-      await commands.killSession(req.query.session);
-      notify('confirmEmpty');
+      if (isSessionId(session)) {
+        await commands.killSession(session);
+        notify('confirmEmpty');
+      } else await terminalBackends.closeRexSession(session, res);
       return res.status(204).end();
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.patch('/windows', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
     const { id } = body;
     const name = typeof body.name === 'string' ? body.name.trim() : '';
-    if (!isWindowId(id)) return res.status(400).json({ error: 'bad window id' });
+    if (!isTerminalWindowId(id)) return res.status(400).json({ error: 'bad window id' });
     // Window names share the session-name rule. tmux allows duplicate window names, so no 409 check.
     if (!isValidSessionName(name)) return res.status(400).json({ error: 'bad window name' });
     try {
-      await commands.renameWindow(id, name);
-      notify('requestReconcile');
+      if (isWindowId(id)) {
+        await commands.renameWindow(id, name);
+        notify('requestReconcile');
+      } else await terminalBackends.renameRexWindow(id, name, res);
       return res.json({ id, name });
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.post('/windows/swap', async (req: Request, res: Response, next: NextFunction) => {
     const { a, b } = requestBody(req);
-    if (!isWindowId(a) || !isWindowId(b)) return res.status(400).json({ error: 'bad window id' });
+    if (!isTerminalWindowId(a) || !isTerminalWindowId(b)) return res.status(400).json({ error: 'bad window id' });
     if (a === b) return res.status(400).json({ error: 'same window' });
     // swap-window is non-destructive and reversible, so unlike DELETE we don't re-verify the windows
     // server-side — the client only ever swaps adjacent windows of the open session.
     try {
-      await commands.swapWindows(a, b);
-      notify('requestReconcile');
+      if (isWindowId(a) && isWindowId(b)) {
+        await commands.swapWindows(a, b);
+        notify('requestReconcile');
+      } else await terminalBackends.moveRexWindow(a, b, res);
       return res.json({ ok: true });
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.delete('/windows', async (req: Request, res: Response, next: NextFunction) => {
-    if (!isWindowId(req.query.window)) return res.status(400).json({ error: 'bad window id' });
+    const { window, scope } = req.query;
+    if (!isTerminalWindowId(window)) return res.status(400).json({ error: 'bad window id' });
     try {
-      // Killing the only window takes the whole session down with it — that's allowed and intended.
-      // The client warns ("确认后将删除整个会话") before sending, so there's no last-window guard here.
-      await commands.killWindow(req.query.window);
-      notify('confirmEmpty');
+      if (isWindowId(window)) {
+        await commands.killWindow(window);
+        notify('confirmEmpty');
+      } else {
+        if (scope !== undefined && scope !== 'session' && scope !== 'window') {
+          return res.status(400).json({ error: 'bad delete scope' });
+        }
+        await terminalBackends.closeRexWindow(window, scope === 'session', res);
+      }
       return res.status(204).end();
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.get('/panes', async (req: Request, res: Response, next: NextFunction) => {
@@ -250,28 +271,34 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
   r.post('/panes/split', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
     const { pane, dir } = body;
-    if (!isPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
+    if (!isTerminalPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
     if (dir !== 'h' && dir !== 'v') return res.status(400).json({ error: 'bad direction' });
     try {
+      if (!isPaneId(pane)) return res.status(201).json({ id: await terminalBackends.splitRexPane(pane, dir, res) });
       const cwd = await commands.paneCurrentPath(pane); // new pane inherits the pane's dir
       const id = await commands.splitPane(pane, dir, cwd);
       notify('requestReconcile');
       return res.status(201).json({ id });
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   r.delete('/panes', async (req: Request, res: Response, next: NextFunction) => {
-    if (!isPaneId(req.query.pane)) return res.status(400).json({ error: 'bad pane id' });
+    const { pane } = req.query;
+    if (!isTerminalPaneId(pane)) return res.status(400).json({ error: 'bad pane id' });
     try {
+      if (!isPaneId(pane)) {
+        await terminalBackends.closeRexPane(pane, res);
+        return res.status(204).end();
+      }
       // Never let the phone collapse a window/session: refuse to kill the last pane. The map UI only
       // offers close at ≥2 panes, so this is a defensive boundary, not a normal path.
-      if (await commands.windowPaneCount(req.query.pane) <= 1) {
+      if (await commands.windowPaneCount(pane) <= 1) {
         return res.status(409).json({ error: 'last pane' });
       }
-      await commands.killPane(req.query.pane);
+      await commands.killPane(pane);
       notify('requestReconcile');
       return res.status(204).end();
-    } catch (e) { return next(e); }
+    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
   return r;

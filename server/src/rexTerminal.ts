@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import WebSocket from 'ws';
@@ -29,6 +29,9 @@ export class RexTerminalError extends Error {
 const unavailable = () => new RexTerminalError(503, 'REX_UNAVAILABLE', 'Rex Server is unavailable');
 const notFound = () => new RexTerminalError(404, 'REX_PANE_MISSING', 'Rex session or pane no longer exists');
 const changed = () => new RexTerminalError(409, 'REX_RESTARTED', 'Rex Server restarted; reopen the pane');
+const missingWindow = () => new RexTerminalError(404, 'REX_WINDOW_MISSING', 'Rex window no longer exists');
+const lastPane = () => new RexTerminalError(409, 'REX_LAST_PANE', 'last pane');
+const topologyChanged = () => new RexTerminalError(409, 'REX_TOPOLOGY_CHANGED', 'The Rex layout changed. Confirm the target again.');
 const invalidResponse = () => new RexTerminalError(502, 'REX_INVALID_RESPONSE', 'Rex Server returned an invalid terminal response');
 
 type Call = (method: string, payload?: Record<string, unknown>, beforeSend?: () => void) => Promise<Record<string, unknown>>;
@@ -121,7 +124,8 @@ async function withControl<T>(path: string, operation: (call: Call, connection: 
 }
 
 export interface RexSessionTarget { instance: string; session: string }
-export interface RexPaneTarget extends RexSessionTarget { block: string; window: string }
+export interface RexWindowTarget extends RexSessionTarget { window: string }
+export interface RexPaneTarget extends RexWindowTarget { block: string }
 export type RexInput = { text: string; enter: boolean } | { keys: string[] } | { raw: string }
   | { click: TerminalPoint } | { wheel: { direction: 'up' | 'down'; count: number; point?: TerminalPoint } };
 
@@ -145,26 +149,105 @@ async function readWindows(call: Call, session: string, host: string, attached =
   const response = await call(attached ? 'session.view' : 'session.attach', { session_id: session });
   const view = attached ? response : rexRecord(response.view);
   if (view?.session_id !== session) throw invalidResponse();
-  return rowsOf(view.windows).flatMap((row) => {
+  return topologyRows(view.windows).map((row) => {
     const window = rexRecord(row);
-    if (!isRexWindow(window?.window_id)) return [];
-    const panes = rowsOf(window.layers).flatMap(layer => rowsOf(rexRecord(layer)?.blocks).flatMap((raw) => {
-      const block = rexRecord(raw);
-      return isRexBlock(block?.block_id) && block.creator_name === TERMINAL && host && block.host_id === host
-        ? [{ id: block.block_id, name: nameOf(block.label), active: block.block_id === window.focused_block_id }] : [];
-    }));
-    return [{ id: window.window_id, name: nameOf(window.label), active: window.window_id === view.active_window_id, panes }];
+    if (!isRexWindow(window?.window_id)) throw invalidResponse();
+    const panes = topologyRows(window.layers).flatMap((rawLayer, layerIndex) => {
+      const layer = rexRecord(rawLayer);
+      if (!layer) throw invalidResponse();
+      const rectangles = layoutRectangles(layer.layout);
+      return topologyRows(layer.blocks).map(raw => {
+        const block = rexRecord(raw);
+        if (!isRexBlock(block?.block_id)) throw invalidResponse();
+        const paneType = nameOf(block.creator_name);
+        const renderable = paneType === TERMINAL && host !== '' && block.host_id === host;
+        const layout = rectangles.get(block.block_id);
+        return {
+          id: block.block_id, name: nameOf(block.label), active: block.block_id === window.focused_block_id,
+          paneType, renderable, ...(layout ? { layout: { ...layout, layer: layerIndex } } : {}),
+        };
+      });
+    });
+    return { id: window.window_id, name: nameOf(window.label), active: window.window_id === view.active_window_id, panes };
   });
+}
+
+function topologyRows(value: unknown): unknown[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) throw invalidResponse();
+  return value;
+}
+
+type LayoutRect = { x: number; y: number; width: number; height: number };
+function layoutRectangles(layout: unknown): Map<string, LayoutRect> {
+  const result = new Map<string, LayoutRect>();
+  const nodes = [layout];
+  while (nodes.length) {
+    const node = rexRecord(nodes.pop());
+    if (!node) continue;
+    if (isRexBlock(node.block_id)) {
+      const value = rowsOf(node.rect);
+      if (value.length === 4 && value.every((part): part is number => typeof part === 'number' && Number.isFinite(part))) {
+        const [x, y, width, height] = value as [number, number, number, number];
+        if (width > 0 && height > 0) result.set(node.block_id, { x, y, width, height });
+      }
+    }
+    const split = rexRecord(node.split);
+    if (split) nodes.push(split.after, split.before);
+  }
+  return result;
+}
+
+type RexWindows = Awaited<ReturnType<typeof readWindows>>;
+function findWindow(windows: RexWindows, id: string) {
+  const window = windows.find(candidate => candidate.id === id);
+  if (!window) throw missingWindow();
+  return window;
+}
+function findPane(window: RexWindows[number], id: string) {
+  const pane = window.panes.find(candidate => candidate.id === id);
+  if (!pane) throw notFound();
+  return pane;
+}
+
+function terminalCall(call: Call, { session, block }: RexPaneTarget): Call {
+  return (method, args = {}) => call(`${TERMINAL}.${method}`, { session_id: session, block_id: block, args });
+}
+
+async function terminalCwd(terminal: Call): Promise<string> {
+  const process = await terminal('process');
+  const cwd = rexRecord(process.foreground)?.cwd ?? rexRecord(process.child)?.cwd;
+  if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
+    throw new RexTerminalError(404, 'REX_CWD_UNAVAILABLE', 'Rex terminal working directory is unavailable');
+  }
+  return cwd;
+}
+
+const shellLayout = (cwd: string) => ({ block: { flavor: `${TERMINAL}.shell`, options: { cwd } } });
+function createdBlock(result: Record<string, unknown>): string {
+  const blocks = rowsOf(result.block_ids);
+  if (blocks.length !== 1 || !isRexBlock(blocks[0])) throw invalidResponse();
+  return blocks[0];
+}
+
+async function assertSessionNameAvailable(call: Call, label: string, ownSession?: string) {
+  const { sessions } = await call('session.list');
+  if (sessions !== null && !Array.isArray(sessions)) throw invalidResponse();
+  if (rowsOf(sessions).some(row => {
+    const session = rexRecord(row);
+    return session?.label === label && session.session_id !== ownSession;
+  })) throw new RexTerminalError(409, 'REX_SESSION_EXISTS', 'exists');
 }
 
 async function openPane(call: Call, { instance, session, block, window }: RexPaneTarget) {
   const { host } = await readInstance(call, instance);
   const verifyWindow = async (attached: boolean) => {
     const windows = await readWindows(call, session, host, attached);
-    if (!windows.some(candidate => candidate.id === window && candidate.panes.some(pane => pane.id === block))) throw notFound();
+    const pane = windows.find(candidate => candidate.id === window)?.panes.find(candidate => candidate.id === block);
+    if (!pane?.renderable) throw notFound();
   };
   await verifyWindow(false);
-  const terminal: Call = (method, args = {}) => call(`${TERMINAL}.${method}`, { session_id: session, block_id: block, args });
+  const terminal = terminalCall(call, { instance, session, window, block });
   return { terminal, verifyWindow };
 }
 
@@ -255,7 +338,88 @@ function keyBytes(key: string, applicationCursor: boolean): string {
 }
 
 export function createRexTerminal(socket: string) {
+  const manage = <T>(target: RexSessionTarget, lifetime: RexRequestLifetime,
+    operation: (request: Call, windows: RexWindows, readView: () => Promise<RexWindows>, call: Call) => Promise<T>) =>
+    withControl(socket, async (call) => {
+      const { host } = await readInstance(call, target.instance);
+      const windows = await readWindows(call, target.session, host);
+      const request: Call = (method, payload = {}) => call(method, { session_id: target.session, ...payload });
+      return operation(request, windows, () => readWindows(call, target.session, host, true), call);
+    }, lifetime);
   return {
+    renameSession: (target: RexSessionTarget, label: string, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, async (request, _windows, _readView, call) => {
+        await assertSessionNameAvailable(call, label, target.session);
+        await request('session.set_label', { label });
+      }),
+    closeSession: (target: RexSessionTarget, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, request => request('session.destroy', { undoable: false })),
+    renameWindow: (target: RexWindowTarget, label: string, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, (request, windows) => {
+        findWindow(windows, target.window);
+        return request('session.set_window_label', { window_id: target.window, label });
+      }),
+    moveWindow: (target: RexWindowTarget, neighbor: RexWindowTarget, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, (request, windows) => {
+        findWindow(windows, target.window);
+        findWindow(windows, neighbor.window);
+        const index = windows.findIndex(window => window.id === target.window);
+        const adjacent = windows.findIndex(window => window.id === neighbor.window);
+        if (Math.abs(index - adjacent) !== 1) throw topologyChanged();
+        const before = adjacent < index ? neighbor.window : windows[adjacent + 1]?.id;
+        return request('session.move_window', { window_id: target.window, ...(before ? { before_window_id: before } : {}) });
+      }),
+    closeWindow: (target: RexWindowTarget, wholeSession: boolean, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, (request, windows) => {
+        findWindow(windows, target.window);
+        if ((windows.length === 1) !== wholeSession) throw topologyChanged();
+        return wholeSession ? request('session.destroy', { undoable: false })
+          : request('session.close_window', { window_id: target.window, undoable: false });
+      }),
+    newWindow: (target: RexSessionTarget, source: RexPaneTarget | undefined, cwd: string | undefined,
+      label: string | undefined, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, async (request, windows, readView, call) => {
+        let startDir = cwd ?? homedir();
+        if (source) {
+          const pane = findPane(findWindow(windows, source.window), source.block);
+          if (cwd === undefined && pane.renderable) {
+            startDir = await terminalCwd(terminalCall(call, source));
+            findPane(findWindow(await readView(), source.window), source.block);
+          }
+        }
+        const result = await request('session.new_window', {
+          ...(label ? { window_label: label } : {}), focus: false, layout: shellLayout(startDir), idempotency_key: randomUUID(),
+        });
+        if (!isRexWindow(result.window_id)) throw invalidResponse();
+        return { ...target, window: result.window_id, block: createdBlock(result) };
+      }),
+    splitPane: (target: RexPaneTarget, direction: 'h' | 'v', lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, async (request, windows, readView, call) => {
+        const anchor = findPane(findWindow(windows, target.window), target.block);
+        const cwd = anchor.renderable ? await terminalCwd(terminalCall(call, target)) : homedir();
+        if (anchor.renderable) findPane(findWindow(await readView(), target.window), target.block);
+        const result = await request('session.new_split', {
+          anchor_id: target.block, direction: direction === 'h' ? 'horizontal' : 'vertical',
+          side: 'after', focus: false, layout: shellLayout(cwd), idempotency_key: randomUUID(),
+        });
+        return { ...target, block: createdBlock(result) };
+      }),
+    closePane: (target: RexPaneTarget, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, async (request, windows, readView) => {
+        const window = findWindow(windows, target.window);
+        findPane(window, target.block);
+        if (window.panes.length <= 1) throw lastPane();
+        try {
+          await request('block.close', { block_id: target.block, keep_last: true, undoable: false });
+        } catch (error) {
+          if (error instanceof RexTerminalError && error.code === 'REX_REQUEST_FAILED') {
+            const latest = findWindow(await readView(), target.window);
+            findPane(latest, target.block);
+            if (latest.panes.length <= 1) throw lastPane();
+          }
+          throw error;
+        }
+      }),
     stream: (target: RexPaneTarget, signal: AbortSignal, receiver: RexDataReceiver) => withControl(socket, async (call, connection) => {
       const { verifyWindow } = await openPane(call, target);
       let tracking = false;
@@ -325,17 +489,13 @@ export function createRexTerminal(socket: string) {
     }),
     createSession: (name: string, cwd: string | undefined, attempt: RexCreateAttempt, lifetime: RexRequestLifetime): Promise<RexPaneTarget> => withControl(socket, async (call) => {
       const { instance } = await readInstance(call);
-      const { sessions } = await call('session.list');
-      if (sessions !== null && !Array.isArray(sessions)) throw invalidResponse();
-      if (rowsOf(sessions).some(row => rexRecord(row)?.label === name)) {
-        throw new RexTerminalError(409, 'REX_SESSION_EXISTS', 'exists');
-      }
+      await assertSessionNameAvailable(call, name);
       const unconfirmed = () => new RexTerminalError(502, 'REX_CREATE_UNCONFIRMED',
         'Could not confirm the new Rex session. Refresh the session list before retrying.');
       let created: Record<string, unknown>;
       try {
         created = await call('session.create', { label: name, idempotency_key: attempt.idempotencyKey, initial_windows: [
-          { layout: { block: { flavor: `${TERMINAL}.shell`, options: { cwd: cwd ?? homedir() } } } },
+          { layout: shellLayout(cwd ?? homedir()) },
         ] }, attempt.sending);
       } catch (error) {
         if (error instanceof RexTerminalError) {
@@ -368,12 +528,7 @@ export function createRexTerminal(socket: string) {
     }),
     cwd: (target: RexPaneTarget) => withControl(socket, async (call) => {
       const { terminal } = await openPane(call, target);
-      const process = await terminal('process');
-      const cwd = rexRecord(process.foreground)?.cwd ?? rexRecord(process.child)?.cwd;
-      if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
-        throw new RexTerminalError(404, 'REX_CWD_UNAVAILABLE', 'Rex terminal working directory is unavailable');
-      }
-      return cwd;
+      return terminalCwd(terminal);
     }),
     input: (target: RexPaneTarget, input: RexInput, lifetime: RexRequestLifetime) => withControl(socket, async (call) => {
       const { terminal, verifyWindow } = await openPane(call, target);

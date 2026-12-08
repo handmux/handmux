@@ -794,3 +794,20 @@ describe('WindowBar', () => {
     expect(onManageWindow).not.toHaveBeenCalled();
   });
 });
+
+
+it('renders normalized Rex split geometry and marks placeholders without character grid dimensions', () => {
+  const rexPanes = [
+    { id: 'rex:p:left', name: 'Shell', renderable: true, layout: { x: 0, y: 0, width: .65, height: 1, layer: 0 } },
+    { id: 'rex:p:right-top', name: 'Files', renderable: false, layout: { x: .65, y: 0, width: .35, height: .5, layer: 0 } },
+    { id: 'rex:p:right-bottom', name: 'Shell 2', renderable: true, layout: { x: .65, y: .5, width: .35, height: .5, layer: 0 } },
+  ];
+  render({ ...base, windows: [{ ...windows[0], panes: 3 }], panes: rexPanes, currentPaneId: rexPanes[0].id });
+  fire(container.querySelector('.wt-trigger'), 'click');
+  const options = [...document.querySelectorAll('.pane-map [role="option"]')];
+  expect(options.map(node => [node.style.left, node.style.top, node.style.width, node.style.height])).toEqual([
+    ['6px', '6px', '153.4px', '146px'], ['159.4px', '6px', '82.6px', '73px'], ['159.4px', '79px', '82.6px', '73px'],
+  ]);
+  expect(options[1].getAttribute('aria-label')).toMatch(/Files.+暂不可显示/);
+  expect(document.querySelector('.pane-map .pmc-dims')).toBeNull();
+});

@@ -75,6 +75,9 @@ const api = vi.hoisted(() => ({
   fetchDoc: vi.fn(),
   fetchImageUrl: vi.fn(),
   renameSession: vi.fn(),
+  deleteWindow: vi.fn(),
+  createWindow: vi.fn(),
+  closePane: vi.fn(),
   renameWindow: vi.fn(),
   swapWindows: vi.fn(),
 }));
@@ -296,7 +299,7 @@ vi.mock('./components/Terminal.jsx', async () => {
 import App from './App.jsx';
 import { ApiError, UnauthorizedError } from './api.js';
 import { buildDeepLink } from './hashRoute.js';
-import { getBoundSessions, getWorkspacePromptState } from './storage.js';
+import { getBoundSessions, getIdeas, getWorkspacePromptState, setIdeas } from './storage.js';
 
 const ACTIVE_SESSION = '10000000-0000-4000-8000-000000000001';
 const ACTIVE_WINDOW = '20000000-0000-4000-8000-000000000001';
@@ -5742,4 +5745,179 @@ it('creates a Rex session in the original binding sheet and opens its returned b
   expect(getBoundSessions()).toEqual(['shared', binding]);
   expect(decodeURIComponent(location.hash)).toContain(binding);
   expect(screen.queryByRole('dialog', { name: '绑定会话' })).toBeNull();
+});
+
+function rexManagementWorkspace() {
+  const sid = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+  const binding = `rex:session:${sid}`;
+  const address = `fixture:${sid}`;
+  const wid = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+  const second = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fba';
+  const session = { id: `rex:s:${address}`, name: binding, backend: 'rex' as const, displayName: 'shared',
+    capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: true } };
+  const shell = { id: `rex:p:${address}:${wid}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`, name: 'Shell',
+    renderable: true, active: true, agent: null };
+  const placeholder = { id: `rex:p:${address}:${wid}:975efde3-0fa4-45df-bea1-364dc6d4b0e1`, name: 'Files',
+    paneType: 'com.superlogical.fs', renderable: false, agent: null };
+  const otherPane = { ...placeholder, id: `rex:p:${address}:${second}:975efde3-0fa4-45df-bea1-364dc6d4b0e2`, name: 'Help', active: true };
+  const mixed = { id: `rex:w:${address}:${wid}`, name: 'Mixed', active: true, panes: 2, paneList: [shell, placeholder] };
+  const only = { id: `rex:w:${address}:${second}`, name: 'Help only', panes: 1, paneList: [otherPane] };
+  const roster = [{ id: '$17', name: 'shared' }, session];
+  const windows = [mixed, only];
+  localStorage.setItem('tw_bound', JSON.stringify(roster.map(row => row.name)));
+  localStorage.setItem('hm_root_view', 'session');
+  window.history.replaceState({}, '', `#${encodeURIComponent(binding)}`);
+  api.getSessions.mockResolvedValue(roster);
+  api.getSessionTopology.mockResolvedValue([{ session, windows }]);
+  api.getWindows.mockResolvedValue(windows);
+  api.getPanes.mockImplementation(async id => windows.find(row => row.id === id)?.paneList ?? []);
+  return { session, shell, placeholder, otherPane, mixed, only, roster };
+}
+
+it('selects an unsupported Rex pane in the current window and suppresses terminal and cwd requests', async () => {
+  const { shell, placeholder, only, otherPane } = rexManagementWorkspace();
+  await renderApp();
+  const previousInput = terminalProps().onInputData;
+  expect(terminalProps()).toMatchObject({ pane: shell.id, readEnabled: true });
+  act(() => windowBarProps().onSelectPane(placeholder.id));
+  await flush();
+  const state = within(screen.getByRole('status', { name: '暂不可显示' }));
+  expect(state.getByText(placeholder.name)).toBeTruthy();
+  expect(state.getByText('文件系统')).toBeTruthy();
+  expect(screen.queryByTestId('terminal-pane')).toBeNull();
+  act(() => previousInput?.(placeholder.id, 'a'));
+  await flush();
+  expect(api.sendInput).not.toHaveBeenCalled();
+  await act(async () => { await windowBarProps().onSelectWindow(only); });
+  expect(within(screen.getByRole('status', { name: '暂不可显示' })).getByText(otherPane.name)).toBeTruthy();
+  act(() => windowBarProps().onNewWindow());
+  await flush();
+  expect(screen.getByRole('dialog', { name: '新建窗口' })).toBeTruthy();
+  expect(api.fetchPaneCwd).not.toHaveBeenCalledWith(otherPane.id);
+});
+
+it('prefills the Rex display name and preserves its binding, history, and deep link on rename', async () => {
+  const { session, roster, mixed, only } = rexManagementWorkspace();
+  localStorage.setItem('tw_recent', JSON.stringify({ [session.name]: ['pwd'], shared: ['ls'] }));
+  api.renameSession.mockImplementation(async (_id, displayName) => {
+    const updated = { ...session, displayName };
+    api.getSessions.mockResolvedValue([roster[0], updated]);
+    api.getSessionTopology.mockResolvedValue([{ session: updated, windows: [mixed, only] }]);
+  });
+  await renderApp();
+  await act(async () => { await roleEntry.drawer!.onRenameSession!(session.name); });
+  const input = requiredElement<HTMLInputElement>(document, '.settings-card .bind-input');
+  expect(input.value).toBe('shared');
+  fireEvent.change(input, { target: { value: 'renamed' } });
+  fireEvent.click(requiredElement(document, '.settings-card .bind-confirm'));
+  await flush();
+  expect(api.renameSession).toHaveBeenCalledWith(session.id, 'renamed');
+  expect(getBoundSessions()).toEqual(['shared', session.name]);
+  expect(decodeURIComponent(location.hash)).toContain(session.name);
+  expect(JSON.parse(localStorage.getItem('tw_recent')!)).toEqual({ [session.name]: ['pwd'], shared: ['ls'] });
+  expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'renamed · Rex' })).toBeTruthy();
+});
+
+it('refreshes Rex window scope after a conflict and requires a fresh whole-session confirmation', async () => {
+  const { session, mixed, only } = rexManagementWorkspace();
+  api.deleteWindow.mockImplementationOnce(async () => {
+    api.getWindows.mockResolvedValue([only]);
+    api.getSessionTopology.mockResolvedValue([{ session, windows: [only] }]);
+    throw new ApiError('layout changed', 409, null, 'REX_TOPOLOGY_CHANGED');
+  }).mockResolvedValue(undefined);
+  await renderApp();
+  await act(async () => { await windowBarProps().onManageWindow(only); });
+  fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
+  await flush();
+  expect(api.deleteWindow.mock.calls).toEqual([[only.id, 'window']]);
+  expect(api.getWindows).toHaveBeenCalledWith(session.id);
+  fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
+  expect(api.deleteWindow).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: '这是最后一个窗口,删除将关闭整个会话!再点一次' }));
+  await flush();
+  expect(api.deleteWindow).toHaveBeenLastCalledWith(only.id, 'session');
+  expect(getBoundSessions()).toEqual(['shared']);
+  expect(screen.queryByRole('button', { name: mixed.name })).toBeNull();
+});
+
+it('keeps a newer Rex window form open when an older create finishes', async () => {
+  const { mixed, only } = rexManagementWorkspace();
+  const creating = deferred<{ id: string }>();
+  api.fetchPaneCwd.mockResolvedValue({ cwd: '/shell' });
+  api.createWindow.mockReturnValueOnce(creating.promise);
+  await renderApp();
+  await act(async () => windowBarProps().onNewWindow());
+  fireEvent.click(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('button', { name: '新建' }));
+  await flush();
+  fireEvent.click(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('button', { name: '关闭' }));
+  await act(async () => { await windowBarProps().onSelectWindow(only); });
+  await act(async () => windowBarProps().onNewWindow());
+  const draft = within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox');
+  fireEvent.change(draft, { target: { value: 'new-draft' } });
+  await act(async () => creating.resolve({ id: mixed.id }));
+  await flush();
+  expect(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox')).toHaveProperty('value', 'new-draft');
+  expect(windowBarProps().currentWindowId).toBe(only.id);
+});
+
+it('opens the selectable Rex window while retaining an empty window in navigation', async () => {
+  const { session, mixed, shell, only } = rexManagementWorkspace();
+  const empty = { ...only, panes: 0, active: true, paneList: [] };
+  const visible = { ...mixed, active: false };
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [empty, visible] }]);
+  api.getWindows.mockResolvedValue([empty, visible]);
+  api.getPanes.mockResolvedValueOnce([]);
+  await renderApp();
+  expect(terminalProps().pane).toBe(shell.id);
+  expect(windowBarProps().windows.map(row => row.id)).toEqual([empty.id, mixed.id]);
+});
+
+it('preserves legacy ideas for duplicate Rex window names without overwriting existing window ideas', async () => {
+  const { session, mixed, only } = rexManagementWorkspace();
+  const sameName = { ...only, name: mixed.name };
+  const firstKey = `rex:window:${mixed.id.split(':').at(-1)}`;
+  const secondKey = `rex:window:${only.id.split(':').at(-1)}`;
+  const legacy = [{ id: 'legacy', text: 'Legacy idea' }];
+  const existing = [{ id: 'existing', text: 'Existing idea' }];
+  setIdeas(session.name, mixed.name, legacy);
+  setIdeas(session.name, secondKey, existing);
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed, sameName] }]);
+  api.getWindows.mockResolvedValue([mixed, sameName]);
+  await renderApp();
+  expect(getIdeas(session.name, firstKey)).toEqual(legacy);
+  expect(getIdeas(session.name, secondKey)).toEqual(existing);
+});
+
+it('keeps the other Rex window selected after a pending pane close and reconciles its source window', async () => {
+  const { mixed, only, shell, placeholder, otherPane } = rexManagementWorkspace();
+  const closing = deferred<void>();
+  api.closePane.mockReturnValue(closing.promise);
+  await renderApp();
+  await act(async () => { await windowBarProps().onManagePane(shell.id); });
+  fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' }));
+  await act(async () => { await windowBarProps().onSelectWindow(only); });
+  api.getPanes.mockImplementation(async id => id === mixed.id ? [placeholder] : [otherPane]);
+  await act(async () => closing.resolve());
+  await flush();
+  expect(windowBarProps()).toMatchObject({ currentWindowId: only.id, currentPaneId: otherPane.id });
+  expect(windowBarProps().windows.find(row => row.id === mixed.id)).toMatchObject({ panes: 1, paneList: [placeholder] });
+});
+
+it('requires independent confirmation after the Rex pane menu changes target', async () => {
+  const { mixed, shell, placeholder } = rexManagementWorkspace();
+  api.closePane.mockImplementation(async () => {
+    api.getPanes.mockResolvedValueOnce([shell]);
+  });
+  await renderApp();
+  await act(async () => { await windowBarProps().onManagePane(shell.id); });
+  fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
+  await act(async () => { await windowBarProps().onManagePane(placeholder.id); });
+  fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
+  expect(api.closePane).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' }));
+  await flush();
+  expect(api.closePane.mock.calls).toEqual([[placeholder.id]]);
+  expect(windowBarProps()).toMatchObject({ currentWindowId: mixed.id, currentPaneId: shell.id });
 });

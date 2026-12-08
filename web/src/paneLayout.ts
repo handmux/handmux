@@ -19,8 +19,17 @@ const SEAM = 2;
 const NARROW_PX = 52;
 const FLAT_PX = 34;
 
+export interface NormalizedPaneLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  layer: number;
+}
+
 export interface PaneLayoutSource {
   id: string;
+  layout?: NormalizedPaneLayout;
   active?: boolean;
   command?: string | null;
   left?: number | null;
@@ -45,8 +54,9 @@ export interface PaneLayoutCell {
   top: number;
   width: number;
   height: number;
-  cols: number;
-  rows: number;
+  cols?: number;
+  rows?: number;
+  layer?: number;
 }
 
 export interface PaneMapLayout {
@@ -142,6 +152,16 @@ function trackOffsets(edges: readonly number[], spans: readonly (readonly [numbe
 // split. Cell width/height are rendered pixels; cols/rows preserve the real tmux terminal dimensions
 // for quiet metadata in roomy tiles. Returns null when geometry is missing.
 export function paneLayout(panes: readonly PaneLayoutSource[] | null | undefined): PaneMapLayout | null {
+  if (panes?.length && panes.every((pane) => pane.layout !== undefined)) {
+    const cells = panes.map(({ id, active, layout }, seq) => {
+      const { x, y, width, height, layer } = layout!;
+      const innerWidth = MAP_W - MAP_PAD * 2;
+      const innerHeight = MAP_H - MAP_PAD * 2;
+      return { id, seq, active: !!active, layer, left: x * innerWidth, top: y * innerHeight,
+        width: width * innerWidth, height: height * innerHeight };
+    });
+    return { w: MAP_W, h: MAP_H, cells };
+  }
   if (!hasGeometry(panes)) return null;
   const totalCols = Math.max(...panes.map((p) => p.left + p.width));
   const totalRows = Math.max(...panes.map((p) => p.top + p.height));

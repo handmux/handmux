@@ -22,6 +22,29 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof
 const session = 'session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
 const window = 'window:975efde3-0fa4-45df-bea1-364dc6d4b0e0';
 const block = 'block:86db1c30-93fe-4b31-8fdd-4c562ffd2212';
+const filesBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbd';
+const remoteBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+const filesWindow = 'window:975efde3-0fa4-45df-bea1-364dc6d4b0e1';
+const lastWindow = 'window:975efde3-0fa4-45df-bea1-364dc6d4b0e2';
+const shellCreator = 'com.superlogical.terminal';
+const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+const leaf = (block_id: string, geometry: [number, number, number, number]) => ({ block_id, rect: geometry });
+const shell = (id: string, hostId = host) => ({ block_id: id, label: 'Rex shell', creator_name: shellCreator, host_id: hostId });
+const files = { block_id: filesBlock, label: 'Files', creator_name: 'com.superlogical.fs', host_id: 'f891593f-35e0-40ec-ad62-b43108849a66' };
+const mixedWindows = () => [
+  { window_id: window, label: 'shell', focused_block_id: block, layers: [{ blocks: [shell(block), files, shell(remoteBlock, 'another-host')],
+    kind: 'tiled', layout: { rect: [0, 0, 1, 1], split: {
+      direction: 'horizontal', ratio: .6, before: leaf(block, [0, 0, .6, 1]), after: {
+        rect: [.6, 0, .4, 1], split: { direction: 'vertical', ratio: .5,
+          before: leaf(filesBlock, [.6, 0, .4, .5]), after: leaf(remoteBlock, [.6, .5, .4, .5]),
+        },
+      },
+    } },
+  }] },
+  { window_id: filesWindow, label: 'Files only', focused_block_id: filesBlock,
+    layers: [{ kind: 'tiled', blocks: [files], layout: leaf(filesBlock, [0, 0, 1, 1]) }] },
+  { window_id: lastWindow, label: 'Third', layers: [] },
+];
 const createdSession = 'session:7f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
 const createdWindow = 'window:775efde3-0fa4-45df-bea1-364dc6d4b0e0';
 const createdBlock = 'block:76db1c30-93fe-4b31-8fdd-4c562ffd2212';
@@ -63,14 +86,15 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
-  empty = false, createGate, writeError, badCreateResult, resolveCwd,
+  empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
   mouseMode?: number; sgrMouse?: boolean; runtimeDirectory?: string;
   beforeDataConnect?: () => void;
   empty?: boolean; createGate?: Promise<void>; writeError?: boolean; badCreateResult?: boolean;
-  resolveCwd?: typeof defaultDocs.resolveCwd;
+  resolveCwd?: typeof defaultDocs.resolveCwd; management?: boolean;
+  renameGate?: Promise<void>; closeSiblingDuringDelete?: boolean;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -100,6 +124,9 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   });
   const writes: Array<{ session_id: string; block_id: string; args: { data: string } }> = [];
   const creates: Array<Record<string, unknown>> = [];
+  const operations: Array<{ method: string; payload: Record<string, unknown> }> = [];
+  let managedWindows = mixedWindows();
+  let sharedName: string | undefined = 'shared';
   let createdName: string | undefined;
   let epoch = instance;
   let activeBlock = block;
@@ -130,7 +157,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         case 'server.status': return reply({ instance_id: epoch, host_id: host });
         case 'session.list': {
           const sessions = [
-            ...(empty ? [] : [{ session_id: session, label: 'shared' }]),
+            ...(empty || sharedName === undefined ? [] : [{ session_id: session, label: sharedName }]),
             ...(createdName ? [{ session_id: createdSession, label: createdName }] : []),
           ];
           return reply({ sessions: sessions.length ? sessions : null });
@@ -159,10 +186,12 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
             return;
           }
           attached = true;
+          if (management) {
+            const view = { session_id: targetSession, active_window_id: window, windows: managedWindows };
+            return reply(method === 'session.view' ? view : { client_id: 'client:fixture', view });
+          }
           const view = { session_id: targetSession, windows: [{ window_id: created ? createdWindow : activeWindow, label: 'shell', layers: [{ blocks: [
             { block_id: created ? createdBlock : activeBlock, label: 'Rex shell', creator_name: 'com.superlogical.terminal', host_id: host },
-            { block_id: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbd', label: 'Files', creator_name: 'com.superlogical.fs', host_id: host },
-            { block_id: 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe', label: 'Remote', creator_name: 'com.superlogical.terminal', host_id: 'another-host' },
           ] }] }] };
           if (method === 'session.view' && beforeView) {
             void beforeView().then(() => { if (socket.readyState === WebSocket.OPEN) reply(view); });
@@ -170,6 +199,37 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           }
           return reply(method === 'session.view' ? view : { client_id: 'client:fixture', view });
         }
+        case 'session.set_label':
+        case 'session.destroy':
+        case 'session.set_window_label':
+        case 'session.new_window':
+        case 'session.move_window':
+        case 'session.close_window':
+        case 'session.new_split':
+        case 'block.close':
+          expect(attached).toBe(true);
+          operations.push({ method, payload });
+          if (method === 'session.set_label') {
+            void (renameGate ?? Promise.resolve()).then(() => {
+              sharedName = payload.label;
+              if (socket.readyState === WebSocket.OPEN) reply({ revision: 1 });
+            });
+            return;
+          }
+          if (method === 'session.destroy') { sharedName = undefined; managedWindows = []; }
+          if (method === 'session.close_window') managedWindows = managedWindows.filter(row => row.window_id !== payload.window_id);
+          if (method === 'session.new_window') {
+            managedWindows.push({ window_id: createdWindow, label: payload.window_label ?? 'Window 4',
+              focused_block_id: createdBlock, layers: [{ kind: 'tiled', blocks: [shell(createdBlock)], layout: leaf(createdBlock, [0, 0, 1, 1]) }] });
+            return reply({ window_id: createdWindow, block_ids: [createdBlock], revision: 1 });
+          }
+          if (method === 'block.close' && closeSiblingDuringDelete) {
+            managedWindows = [{ window_id: window, label: 'shell', focused_block_id: block,
+              layers: [{ kind: 'tiled', blocks: [shell(block)], layout: leaf(block, [0, 0, 1, 1]) }] }];
+            return socket.send(JSON.stringify({ type: 'response', id, error: { code: 'bad_request' } }));
+          }
+          if (method === 'session.new_split') return reply({ anchor_id: block, block_ids: [createdBlock], revision: 2 });
+          return reply({});
         case 'com.superlogical.terminal.size':
           expect(attached).toBe(true);
           return reply({ columns: 80, rows: 24 });
@@ -207,7 +267,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     if (!runtimeDirectory) rmSync(directory, { recursive: true, force: true });
   });
   return {
-    api: app(path, inspect, resolveCwd), path, nativeData, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView,
+    api: app(path, inspect, resolveCwd), path, nativeData, operations, setWindows: (windows: ReturnType<typeof mixedWindows>) => { managedWindows = windows; }, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView,
     movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     restart: () => { epoch = 'different-server-instance'; },
@@ -244,7 +304,7 @@ async function discover(api: ReturnType<typeof app>) {
   const { body: sessions } = await api.get('/api/sessions').set(auth).expect(200);
   expect(sessions).toContainEqual(tmuxSession);
   const rex = sessions.find((row: { backend?: string }) => row.backend === 'rex');
-  expect(rex).toMatchObject({ name: 'shared', binding, capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: false } });
+  expect(rex).toMatchObject({ name: 'shared', binding, capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: true } });
   const { body: windows } = await api.get('/api/windows').query({ session: rex.id }).set(auth).expect(200);
   expect(windows).toHaveLength(1);
   expect(windows[0]).toMatchObject({ name: 'shell', panes: 1 });
@@ -267,7 +327,7 @@ describe('shared terminal routes', () => {
     const { body } = await api.post('/api/sessions').set(auth).send(input).expect(201);
     expect(body).toEqual({
       id: `rex:s:${instance}:${createdSession.slice(8)}`, name: 'shared', backend: 'rex', binding: `rex:${createdSession}`,
-      capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: false },
+      capabilities: { snapshot: true, live: true, input: true, cwd: true, manage: true },
     });
     expect(resolveCwd.mock.calls).toEqual([['project']]);
     expect(creates).toEqual([{ label: 'shared', idempotency_key: expect.any(String), initial_windows: [
@@ -563,6 +623,134 @@ describe('shared terminal routes', () => {
       chmodSync(directory, 0o700);
       cleanups.push(async () => { rmSync(directory, { recursive: true, force: true }); });
     }
+  });
+
+  it('preserves placed unsupported panes and normalized split rectangles in mixed topology', async () => {
+    const { api } = await startRex({ management: true });
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const { body } = await api.get('/api/sessions/topology').set(auth).expect(200);
+    const { windows } = body.find((entry: { session: { id: string } }) => entry.session.id === sid);
+    expect(windows.map((row: { panes: number }) => row.panes)).toEqual([3, 1, 0]);
+    expect(windows[0].paneList).toMatchObject([
+      { name: 'Rex shell', paneType: shellCreator, renderable: true, layout: rect(0, 0, .6, 1) },
+      { name: 'Files', paneType: 'com.superlogical.fs', renderable: false, layout: rect(.6, 0, .4, .5) },
+      { name: 'Rex shell', paneType: shellCreator, renderable: false, layout: rect(.6, .5, .4, .5) },
+    ]);
+    expect(windows[0].paneList[0]).not.toHaveProperty('width');
+    expect(windows[1].paneList[0]).toMatchObject({ renderable: false, layout: rect(0, 0, 1, 1) });
+    await api.get('/api/panes').set(auth).query({ window: windows[1].id }).expect(200, windows[1].paneList);
+    const pane = windows[0].paneList[1].id;
+    await api.get('/api/history').set(auth).query({ pane }).expect(404);
+    await api.get('/api/pane-cwd').set(auth).query({ pane }).expect(404);
+    await api.post('/api/keys').set(auth).send({ pane, keys: ['Enter'] }).expect(404);
+  });
+
+  it('shares a Rex label reservation across an in-flight rename and session creation', async () => {
+    let release!: () => void;
+    const renameGate = new Promise<void>(resolve => { release = resolve; });
+    const { api, operations, creates } = await startRex({ management: true, renameGate });
+    const id = `rex:s:${instance}:${session.slice(8)}`;
+    const pending = Promise.resolve(api.patch('/api/sessions').set(auth).send({ id, name: 'new-label' }).expect(200));
+    try {
+      await vi.waitFor(() => expect(operations).toHaveLength(1));
+      await api.post('/api/sessions').set(auth).send({ backend: 'rex', name: 'new-label' }).expect(409);
+    } finally { release(); await pending; }
+    expect(creates).toHaveLength(0);
+  });
+
+  it.each([false, true])('keeps the created window address when startup write failure is %s', async (writeError) => {
+    const { api, writes } = await startRex({ management: true, writeError });
+    const address = `${instance}:${session.slice(8)}`;
+    const pane = `rex:p:${address}:${window.slice(7)}:${block.slice(6)}`;
+    await api.post('/api/windows').set(auth).send({ session: `rex:s:${address}`, pane, cmd: 'printf test' })
+      .expect(201, { id: `rex:w:${address}:${createdWindow.slice(7)}`, ...(writeError ? { startupUnconfirmed: true } : {}) });
+    expect(writes).toEqual([{ session_id: session, block_id: createdBlock, args: { data: '\x1b[200~printf test\x1b[201~\r' } }]);
+  });
+
+  it('reports last-pane protection when Rex rejects a close after a sibling was removed', async () => {
+    const { api, operations } = await startRex({ management: true, closeSiblingDuringDelete: true });
+    const pane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+    const { body } = await api.delete('/api/panes').set(auth).query({ pane }).expect(409);
+    expect(body.code).toBe('REX_LAST_PANE');
+    expect(operations).toEqual([{ method: 'block.close', payload: { session_id: session, block_id: block,
+      keep_last: true, undoable: false } }]);
+  });
+
+  it('renames and closes the addressed Rex session, independently of a same-named tmux session', async () => {
+    const { api, operations, restart } = await startRex({ management: true });
+    const id = `rex:s:${instance}:${session.slice(8)}`;
+    await api.patch('/api/sessions').set(auth).send({ id, name: 'renamed' }).expect(200, { id, name: 'renamed' });
+    const { body } = await api.get('/api/sessions').set(auth).expect(200);
+    expect(body).toContainEqual(tmuxSession);
+    expect(body[1]).toMatchObject({ id, binding, name: 'renamed' });
+    restart();
+    await api.delete('/api/sessions').set(auth).query({ session: id }).expect(409);
+    await api.delete('/api/sessions').set(auth).query({ session: id.replace(instance, 'different-server-instance') }).expect(204);
+    expect(operations).toEqual([
+      { method: 'session.set_label', payload: { session_id: session, label: 'renamed' } },
+      { method: 'session.destroy', payload: { session_id: session, undoable: false } },
+    ]);
+    await api.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+  });
+
+  it('creates a no-focus Rex window with inherited cwd, renames it, and moves adjacent windows', async () => {
+    const { api, operations } = await startRex({ management: true });
+    const address = `${instance}:${session.slice(8)}`;
+    const first = `rex:w:${address}:${window.slice(7)}`;
+    const second = `rex:w:${address}:${filesWindow.slice(7)}`;
+    const third = `rex:w:${address}:${lastWindow.slice(7)}`;
+    const pane = `rex:p:${address}:${window.slice(7)}:${block.slice(6)}`;
+    await api.post('/api/windows').set(auth).send({ session: `rex:s:${address}`, pane, name: '' })
+      .expect(201, { id: `rex:w:${address}:${createdWindow.slice(7)}` });
+    await api.patch('/api/windows').set(auth).send({ id: second, name: 'Third' }).expect(200);
+    await api.post('/api/windows/swap').set(auth).send({ a: second, b: first }).expect(200);
+    await api.post('/api/windows/swap').set(auth).send({ a: second, b: third }).expect(200);
+    await api.post('/api/windows/swap').set(auth).send({ a: first, b: third }).expect(409);
+    expect(operations).toEqual([
+      { method: 'session.new_window', payload: { session_id: session, focus: false, idempotency_key: expect.any(String),
+        layout: { block: { flavor: 'com.superlogical.terminal.shell', options: { cwd: '/rex/fixture' } } } } },
+      { method: 'session.set_window_label', payload: { session_id: session, window_id: filesWindow, label: 'Third' } },
+      { method: 'session.move_window', payload: { session_id: session, window_id: filesWindow, before_window_id: window } },
+      { method: 'session.move_window', payload: { session_id: session, window_id: filesWindow, before_window_id: createdWindow } },
+    ]);
+  });
+
+  it('never promotes a Rex window deletion and rechecks confirmed whole-session scope', async () => {
+    const { api, operations, setWindows } = await startRex({ management: true });
+    const target = `rex:w:${instance}:${session.slice(8)}:${filesWindow.slice(7)}`;
+    await api.delete('/api/windows').set(auth).query({ window: target, scope: 'session' }).expect(409);
+    await api.delete('/api/windows').set(auth).query({ window: target }).expect(204);
+    setWindows([mixedWindows()[1]!]);
+    await api.delete('/api/windows').set(auth).query({ window: target }).expect(409);
+    await api.delete('/api/windows').set(auth).query({ window: target, scope: 'session' }).expect(204);
+    expect(operations).toEqual([
+      { method: 'session.close_window', payload: { session_id: session, window_id: filesWindow, undoable: false } },
+      { method: 'session.destroy', payload: { session_id: session, undoable: false } },
+    ]);
+  });
+
+  it('splits in both native directions and protects the sole placed pane from pane deletion', async () => {
+    const { api, operations } = await startRex({ management: true });
+    const address = `rex:p:${instance}:${session.slice(8)}`;
+    const pane = `${address}:${window.slice(7)}:${block.slice(6)}`;
+    const sibling = `${address}:${window.slice(7)}:${filesBlock.slice(6)}`;
+    const singleton = `${address}:${filesWindow.slice(7)}:${filesBlock.slice(6)}`;
+    for (const dir of ['h', 'v']) {
+      await api.post('/api/panes/split').set(auth).send({ pane, dir })
+        .expect(201, { id: `${address}:${window.slice(7)}:${createdBlock.slice(6)}` });
+    }
+    await api.delete('/api/panes').set(auth).query({ pane }).expect(204);
+    await api.delete('/api/panes').set(auth).query({ pane: sibling }).expect(204);
+    await api.delete('/api/panes').set(auth).query({ pane: singleton }).expect(409);
+    const splitPayload = { session_id: session, anchor_id: block, side: 'after', focus: false,
+      layout: { block: { flavor: 'com.superlogical.terminal.shell', options: { cwd: '/rex/fixture' } } },
+      idempotency_key: expect.any(String) };
+    expect(operations).toEqual([
+      { method: 'session.new_split', payload: { ...splitPayload, direction: 'horizontal' } },
+      { method: 'session.new_split', payload: { ...splitPayload, direction: 'vertical' } },
+      { method: 'block.close', payload: { session_id: session, block_id: block, keep_last: true, undoable: false } },
+      { method: 'block.close', payload: { session_id: session, block_id: filesBlock, keep_last: true, undoable: false } },
+    ]);
   });
 
   it('discovers same-named sessions and reads the Rex pane through shared routes', async () => {

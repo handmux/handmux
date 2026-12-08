@@ -26,7 +26,7 @@ import {
   getVersionSeen, setVersionSeen,
   getSecuritySeen, setSecuritySeen,
   getReadInboxIds, addReadInboxId, pruneReadInboxIds, getNotifSeenTs, setNotifSeenTs,
-  getIdeas, getChatTone, setChatTone, getConversationFontSize, setConversationFontSize,
+  getIdeas, setIdeas, getChatTone, setChatTone, getConversationFontSize, setConversationFontSize,
   getAgentConversationEnabled, setAgentConversationEnabled,
   getWorkspacePromptState, markWorkspaceAutoShown, ignoreWorkspaceCheckpoint,
   applyWorkspaceRestoreMapping, removeRestoredSessionBindings, getRootView, setRootView,
@@ -78,7 +78,7 @@ import type { DrawerOrphan, DrawerSelection } from './components/Drawer.jsx';
 import WindowBar from './components/WindowBar.jsx';
 import type { WorkspacePane, WorkspaceWindow } from './components/WindowBar.jsx';
 import Terminal from './components/Terminal.jsx';
-import { isRexPaneAddress, isRexSessionBinding, terminalSessionCapabilities, terminalSessionLabel } from './terminalSessions.js';
+import { isRexPaneAddress, isRexSessionBinding, isRexWindowAddress, terminalPaneLabel, terminalPaneTypeLabel, terminalSessionBackend, terminalSessionCapabilities, terminalSessionLabel, terminalSessionNameParts } from './terminalSessions.js';
 import type { TerminalSessionIdentity } from './terminalSessions.js';
 import type { TerminalHandle } from './components/Terminal.jsx';
 import type { TerminalOutputLink } from './terminalXterm.js';
@@ -207,6 +207,8 @@ interface HostWindow extends WorkspaceWindow {
   manageSessionId?: string;
   manageSessionName?: string;
   manageSessionWindows?: HostWindow[];
+  manageError?: string;
+  managementOwner?: symbol;
   projectSizeOwner?: { menu: symbol; epoch: number };
 }
 
@@ -228,7 +230,8 @@ interface CurrentWorkspace {
 
 interface NewWindowTarget {
   session: HostSession;
-  paneId: string;
+  paneId?: string;
+  cwdPaneId?: string;
 }
 
 interface ProjectAdoptionTarget {
@@ -243,6 +246,12 @@ interface RenameTarget {
   name: string;
   sessionId?: string;
   sessionName?: string;
+  backend?: 'rex';
+}
+
+function sessionRenameTarget(session: HostSession): RenameTarget {
+  return { kind: 'session', id: session.id, name: terminalSessionNameParts(session).name,
+    ...(session.backend ? { backend: session.backend } : {}) };
 }
 
 interface CompletedChatEntryRequest {
@@ -341,6 +350,24 @@ const hostWindow = (
   name: window.name || window.id,
 });
 
+function windowIdeaKey(window: Pick<HostWindow, 'id' | 'name'> | null | undefined): string {
+  if (!window) return '';
+  return isRexWindowAddress(window.id) ? `rex:window:${window.id.split(':').at(-1)}` : window.name || window.id;
+}
+
+function migrateRexWindowIdeas(sessionName: string, windows: readonly Pick<HostWindow, 'id' | 'name'>[], oldName: string): void {
+  const legacy = getIdeas(sessionName, oldName);
+  if (!legacy.length) return;
+  const matching = windows.filter(window => window.name === oldName && isRexWindowAddress(window.id));
+  if (!matching.length) return;
+  for (const window of matching) {
+    const key = windowIdeaKey(window);
+    if (key === oldName) return;
+    if (!getIdeas(sessionName, key).length) setIdeas(sessionName, key, legacy);
+  }
+  setIdeas(sessionName, oldName, []);
+}
+
 function workspaceNavigationMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.status === 404) return t('app.workspaceTargetUnavailable');
@@ -360,8 +387,10 @@ const managedWindow = (
   window: HostWindow,
   session: HostSession,
   windows: readonly HostWindow[],
+  managementOwner = Symbol(),
 ): HostWindow => ({
   ...window,
+  managementOwner,
   manageSessionId: session.id,
   manageSessionName: session.name,
   manageSessionWindows: [...windows],
@@ -613,7 +642,14 @@ export default function App() {
   const projectTerminalBusyRef = useRef(false);
 
   const [newWindowTarget, setNewWindowTarget] = useState<NewWindowTarget | null>(null);
+  const newWindowTargetRef = useRef<NewWindowTarget | null>(null);
+  const openNewWindowTarget = useCallback((target: NewWindowTarget) => {
+    newWindowTargetRef.current = target;
+    setNewWindowTarget(target);
+    setNewWinOpen(true);
+  }, []);
   const closeNewWindow = useCallback(() => {
+    newWindowTargetRef.current = null;
     setNewWinOpen(false);
     setNewWindowTarget(null);
     setProjectNewTerminal(null);
@@ -761,7 +797,8 @@ export default function App() {
   // An owned dead carrier still supplies real output, but cannot accept terminal input.
   const projectCarrierEnded = projectCarrierReady && ((!!projectAgent.selection && projectAgent.runtime?.carrierDead === true)|| (!!projectTerminal.selection&&projectTerminal.snapshot?.runtime.status==='dead'));
   const terminalCapabilities = terminalSessionCapabilities(current?.session);
-  const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded && terminalCapabilities.input;
+  const currentPaneIsPlaceholder = current?.panes.find(pane => pane.id === current.paneId)?.renderable === false;
+  const projectCarrierWritable = projectCarrierReady && !projectCarrierEnded && terminalCapabilities.input && !currentPaneIsPlaceholder;
   const projectConversationDisplayIdentity:AgentConversationIdentity|null = projectAgent.selection && projectCarrierReady
     && projectDiscoveryHealthy && liveProjectRun?.sessionId
     && ['running','starting'].includes(projectAgent.runtime?.status??'')
@@ -833,6 +870,8 @@ export default function App() {
     ? (current && liveProjectTarget?.paneId === current.paneId ? current
       : retainedProjectTerminal?.workspace ?? retainedProjectConversation?.workspace ?? null) : current;
   const displayPaneId = displayWorkspace?.paneId ?? null;
+  const displayedPane = displayWorkspace?.panes.find(pane => pane.id === displayPaneId);
+  const placeholderPane = displayedPane?.renderable === false ? displayedPane : null;
   const projectAccessRef = useRef({ ready: projectLiveReady, terminalReady: projectCarrierWritable, selection: projectSelection, paneId: current?.paneId });
   projectAccessRef.current = { ready: projectLiveReady, terminalReady: projectCarrierWritable, selection: projectSelection, paneId: current?.paneId };
   const currentPaneId = current?.paneId ?? null;
@@ -1132,7 +1171,7 @@ export default function App() {
     setRecoveryPlan(null);
   }, [clearRecoveryOperation]);
 
-  const staticPreview = usePreviews(current);
+  const staticPreview = usePreviews(current && currentPaneIsPlaceholder ? { ...current, paneId: null } : current);
   const browserStatus = browserEntryStatus([
     ...browser.tabs,
     ...staticPreview.tabs.map((tab) => ({ ...tab, mode: 'static' })),
@@ -1385,9 +1424,10 @@ export default function App() {
     const windows = row?.windows.map(hostWindow) || [];
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
     if (!windows.length || (privateTarget && !windows.some(w => w.id === target?.window))) return null;
-    const selectedWindow = (target?.window && windows.find((w) => w.id === target.window))
-      || (selection === 'first' ? windows[0] : windows.find((w) => w.id === pickId(windows, getLastWindow(session.id))))
-      || windows[0];
+    const selectableWindows = session.backend === 'rex' ? windows.filter(window => window.panes > 0) : windows;
+    const rememberedWindowId = selection === 'first' ? null : getLastWindow(session.id);
+    const selectedWindow = (target?.window && windows.find(window => window.id === target.window))
+      || selectableWindows.find(window => window.id === rememberedWindowId) || selectableWindows[0];
     if (!selectedWindow) return null;
     const hintedPanes = target?.window === selectedWindow.id && target.paneSnapshot?.length
       ? target.paneSnapshot.map((pane) => ({ ...pane }))
@@ -1782,26 +1822,39 @@ export default function App() {
   // because the plus was tapped. Generic errors propagate so the modal re-enables its button.
   const createNewWindow = useCallback(async (name: string, cwd?: string, cmd?: string): Promise<void> => {
     const target = newWindowTarget;
-    const navigationEpoch=sessionSelectionRef.current;
-    const sessionId = target?.session.id ?? current?.session?.id;
-    const paneId = target?.paneId ?? current?.paneId;
-    if (!sessionId || !paneId) return;
+    const navigationEpoch = sessionSelectionRef.current;
+    const windowEpoch = windowSwitchRef.current;
+    const session = target?.session ?? current?.session;
+    const paneId = target ? target.paneId : current?.paneId;
+    if (!session) return;
+    const sessionId = session.id;
+    const rex = terminalSessionBackend(session) === 'rex';
+    if (!rex && !paneId) return;
     try {
-      const { id } = await createWindow(sessionId, paneId, name || undefined, cwd, cmd);
+      const { id, startupUnconfirmed } = await createWindow(sessionId, paneId, name || undefined, cwd, cmd);
+      const ownsForm = newWindowTargetRef.current === target && !projectNewTerminalRef.current;
+      if (startupUnconfirmed) setBindToast({ text: t('app.windowStartupUnconfirmed') });
+      if (rex) {
+        // Creation has succeeded. Close this form before topology readback so a retry cannot duplicate the window.
+        if (ownsForm) closeNewWindow();
+        setDrawerWindowOrderVersion((version) => version + 1);
+      }
       const windows = await getWindows(sessionId);
-      const window = windows.find((w) => w.id === id) || windows[windows.length - 1];
+      const window = windows.find((w) => w.id === id) ?? (rex ? undefined : windows[windows.length - 1]);
       if (!window) return;
       const panes = await getPanes(window.id);
       if (!panes.length) return;
       const newPaneId = pickId(panes, getLastPane(window.id));
-      const targetIsCurrent = navigationEpoch===sessionSelectionRef.current && currentRef.current?.session.id === sessionId;
+      const ownsSelection = navigationEpoch === sessionSelectionRef.current
+        && (!rex || (ownsForm && !newWindowTargetRef.current && windowEpoch === windowSwitchRef.current));
+      const targetIsCurrent = ownsSelection && currentRef.current?.session.id === sessionId;
       if (targetIsCurrent) {
         setCurrent((c) => (c && c.session.id === sessionId
           ? { ...c, windows, window, panes, paneId: newPaneId, navigationIdentityFromStructure: false } : c));
       }
-      if(navigationEpoch===sessionSelectionRef.current && !(target?.session ?? current?.session)?.projectOwned && perspectiveRef.current==='session')
-        remember({ sessionId, sessionName: (target?.session ?? current?.session)?.name ?? null, windowId: window.id, paneId: newPaneId }); // sessionId → remembered as this session's last window
-      closeNewWindow();
+      if (ownsSelection && !session.projectOwned && perspectiveRef.current === 'session')
+        remember({ sessionId, sessionName: session.name, windowId: window.id, paneId: newPaneId });
+      if (!rex) closeNewWindow();
       if (targetIsCurrent) termRef.current?.wake?.();
     } catch (e) {
       if (handledAuth(e)) return;
@@ -1821,14 +1874,21 @@ export default function App() {
         await renameSession(target.id, newName);
       } catch (e) {
         if (handledAuth(e)) throw e;
-        if (e instanceof ApiError && e.status === 409) throw new Error(t('app.nameExists')); // ApiError carries the status precisely
+        if (e instanceof ApiError && e.status === 409 && (target.backend !== 'rex' || e.code === 'REX_SESSION_EXISTS' || e.code === 'REX_SESSION_CREATING')) {
+          throw new Error(t('app.nameExists'));
+        }
         throw new Error(t('app.renameFailed'));
       }
-      setBound(renameBoundSession(target.name, newName));
-      reportBound();
-      if(perspectiveRef.current==='session' && currentRef.current?.session.id===target.id)writeSessionHash(newName);
-      setCurrent((c) => (c && c.session.id === target.id
-        ? { ...c, session: { ...c.session, name: newName } } : c)); // the recent effect reloads off the new name
+      if (target.backend === 'rex') {
+        setCurrent((c) => (c?.session.id === target.id
+          ? { ...c, session: { ...c.session, displayName: newName } } : c));
+        setDrawerWindowOrderVersion((version) => version + 1);
+      } else {
+        setBound(renameBoundSession(target.name, newName));
+        reportBound();
+        if (perspectiveRef.current === 'session' && currentRef.current?.session.id === target.id) writeSessionHash(newName);
+        setCurrent((c) => (c?.session.id === target.id ? { ...c, session: { ...c.session, name: newName } } : c));
+      }
     } else {
       try {
         await renameWindow(target.id, newName);
@@ -1836,12 +1896,16 @@ export default function App() {
         if (handledAuth(e)) throw e;
         throw new Error(t('app.renameFailed'));
       }
-      // Ideas are keyed by window NAME (id falls back when unnamed) — carry them to the new name.
       const sessionId = target.sessionId ?? current?.session?.id;
       const sessionName = target.sessionName ?? current?.session?.name;
       if (!sessionName || !sessionId) return;
-      renameWindowIdeas(sessionName, target.name || target.id, newName);
+      const rex = isRexWindowAddress(target.id);
+      if (!rex) renameWindowIdeas(sessionName, target.name || target.id, newName);
       const windows = await getWindows(sessionId);
+      if (rex) {
+        migrateRexWindowIdeas(sessionName,
+          windows.map(window => window.id === target.id ? { ...window, name: target.name } : window), target.name);
+      }
       if (currentRef.current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
           ? withNavigationWindows(c, windows) : c));
@@ -1855,26 +1919,42 @@ export default function App() {
   // with it (the menu warns about this first) — so we drop the now-dead device pin and fall back to
   // the empty state, mirroring unbind. Otherwise: if we deleted the OPEN window, jump to tmux's
   // now-active window (else the first); otherwise just drop it from the list.
-  const deleteManagedWindow = useCallback(async () => {
+  const deleteManagedWindow = useCallback(async (lastWindow: boolean) => {
     const w = manageWindow;
     const session = current?.session;
     const sessionId = w?.manageSessionId ?? session?.id;
     const sessionName = w?.manageSessionName ?? session?.name;
-    const targetWindows = w?.manageSessionWindows
-      ?? (session && session.id === sessionId ? current?.windows : undefined)
-      ?? [];
     if (!w || !sessionId || !sessionName) return;
-    const navigationEpoch=sessionSelectionRef.current;
-    const lastWindow = targetWindows.length <= 1;
+    const rex = isRexWindowAddress(w.id);
+    const navigationEpoch = sessionSelectionRef.current;
+    const windowEpoch = windowSwitchRef.current;
+    const ownsMenu = (existing: HostWindow | null) => existing?.managementOwner === w.managementOwner && existing?.id === w.id;
     try {
-      await deleteWindow(w.id);
-    } catch (e) {
-      if (handledAuth(e)) return;
+      if (rex) await deleteWindow(w.id, lastWindow ? 'session' : 'window');
+      else await deleteWindow(w.id);
+    } catch (error) {
+      if (handledAuth(error)) return;
+      if (rex && error instanceof ApiError && error.code === 'REX_TOPOLOGY_CHANGED') {
+        setDrawerWindowOrderVersion(version => version + 1);
+        try {
+          const windows = (await getWindows(sessionId)).map(hostWindow);
+          const fresh = windows.find(candidate => candidate.id === w.id);
+          setCurrent(existing => existing?.session.id === sessionId ? withNavigationWindows(existing, windows) : existing);
+          setManageWindow(existing => ownsMenu(existing)
+            ? fresh ? { ...managedWindow(fresh, { id: sessionId, name: sessionName }, windows, w.managementOwner),
+              manageError: t('app.windowScopeChanged') } : null
+            : existing);
+          return;
+        } catch (refreshError) {
+          if (handledAuth(refreshError)) return;
+        }
+      }
       window.alert(t('app.deleteFailed'));
-      setManageWindow(null);
+      setManageWindow(existing => ownsMenu(existing) ? null : existing);
       return;
     }
-    setManageWindow(null);
+    setManageWindow(existing => ownsMenu(existing) ? null : existing);
+    if (rex) setDrawerWindowOrderVersion(version => version + 1);
     if (lastWindow) {
       // Session is gone now — unpin it from this device and clear the view (same as unbind).
       setBound(removeBoundSession(sessionName));
@@ -1884,12 +1964,18 @@ export default function App() {
       return;
     }
     const windows = await getWindows(sessionId);
-    if(navigationEpoch!==sessionSelectionRef.current)return;
-    if (session?.id === sessionId && w.id === current?.window.id && windows.length) {
-      const next = windows.find((x) => x.active) || windows[0];
-      if (!next) return;
+    if (navigationEpoch !== sessionSelectionRef.current) return;
+    const active = rex ? currentRef.current : current;
+    if (active?.session.id === sessionId && w.id === active.window.id && (rex || windows.length)) {
+      const next = windows.find(x => x.active && (!rex || x.panes > 0)) ?? windows.find(x => !rex || x.panes > 0);
+      if (!next) {
+        if (rex && windowEpoch === windowSwitchRef.current) {
+          setCurrent(existing => existing?.session.id === sessionId && existing.window.id === w.id ? null : existing);
+        }
+        return;
+      }
       const panes = await getPanes(next.id);
-      if (!panes.length || navigationEpoch!==sessionSelectionRef.current) return;
+      if (!panes.length || navigationEpoch !== sessionSelectionRef.current || (rex && windowEpoch !== windowSwitchRef.current)) return;
       const paneId = pickId(panes, getLastPane(next.id));
       setCurrent((c) => (c?.session.id===sessionId ? { ...c, windows, window: next, panes, paneId, navigationIdentityFromStructure: false } : c));
       if(!session?.projectOwned && perspectiveRef.current==='session')
@@ -1897,7 +1983,7 @@ export default function App() {
     } else if (session?.id === sessionId) {
       setCurrent((c) => (c && c.session.id === sessionId ? withNavigationWindows(c, windows) : c));
     }
-    setDrawerWindowOrderVersion((version) => version + 1);
+    if (!rex) setDrawerWindowOrderVersion((version) => version + 1);
   }, [manageWindow, current, onAuthFail]);
 
   // Nudge the long-pressed window one slot left/right by swapping it with its neighbour. tmux window
@@ -1937,7 +2023,7 @@ export default function App() {
   // Short-tap the topbar session name → open the drawer; long-press still renames it. The shared
   // gesture helper swallows the synthetic click after a long-press so the two actions cannot chain.
   const sessionNameLongPress = useLongPress<HTMLButtonElement>(() => {
-    if (current?.session && terminalCapabilities.manage) setRenameTarget({ kind: 'session', id: current.session.id, name: current.session.name });
+    if (current?.session && terminalCapabilities.manage) setRenameTarget(sessionRenameTarget(current.session));
   });
 
   // Drawer rows carry a session/window outline, but their paneList can be a transient topology gap.
@@ -2106,38 +2192,41 @@ export default function App() {
         : (await getSessions()).find((candidate) => candidate.name === name);
       if (!session) return;
 
-      let paneId = workspace?.session.id === session.id ? workspace.paneId : '';
+      let paneId = workspace?.session.id === session.id ? workspace.paneId : undefined;
+      let source = workspace?.session.id === session.id ? workspace.panes.find(pane => pane.id === paneId) : undefined;
       if (!paneId) {
         const topology = await getSessionTopology([session.id]);
         const row = topology.find((candidate) => candidate.session.id === session.id);
-        const targetWindow = row?.windows.find((window) => window.active) || row?.windows[0];
+        const targetWindow = row?.windows.find(window => window.active && window.panes > 0)
+          ?? row?.windows.find(window => window.panes > 0);
         if (targetWindow) {
           const structuralPanes = targetWindow.paneList || [];
           const panes = structuralPanes.length >= targetWindow.panes
             ? structuralPanes
             : await getPanes(targetWindow.id, { fresh: true });
           const rememberedPaneId = getLastPane(targetWindow.id);
-          paneId = panes.find((pane) => pane.id === rememberedPaneId)?.id
-            || panes.find((pane) => pane.active)?.id
-            || panes.find((pane) => pane.id === targetWindow.activePaneId)?.id
-            || panes[0]?.id
-            || '';
+          source = panes.find(pane => pane.id === rememberedPaneId)
+            ?? panes.find(pane => pane.active)
+            ?? panes.find(pane => pane.id === targetWindow.activePaneId)
+            ?? panes[0];
+          paneId = source?.id;
         }
       }
-      if (!paneId) return;
-      setNewWindowTarget({ session, paneId });
-      setNewWinOpen(true);
+      if (!paneId && terminalSessionBackend(session) !== 'rex') return;
+      openNewWindowTarget({ session, ...(paneId ? { paneId } : {}),
+        ...(paneId && source?.renderable !== false ? { cwdPaneId: paneId } : {}) });
     } catch (error) {
       handledAuth(error);
     }
-  }, [handledAuth]);
+  }, [handledAuth, openNewWindowTarget]);
 
   const openNewWindowForCurrentSession = useCallback((): void => {
     const workspace = currentRef.current;
     if (!workspace?.session || !workspace.paneId) return;
-    setNewWindowTarget({ session: workspace.session, paneId: workspace.paneId });
-    setNewWinOpen(true);
-  }, []);
+    const { session, paneId, panes } = workspace;
+    const source = panes.find(pane => pane.id === paneId);
+    openNewWindowTarget({ session, paneId, ...(source?.renderable !== false ? { cwdPaneId: paneId } : {}) });
+  }, [openNewWindowTarget]);
 
   const renameSessionFromDrawer = useCallback(async (name: string): Promise<void> => {
     try {
@@ -2145,7 +2234,7 @@ export default function App() {
         ? current.session
         : (await getSessions()).find((candidate) => candidate.name === name);
       if (!session) return;
-      setRenameTarget({ kind: 'session', id: session.id, name: session.name });
+      setRenameTarget(sessionRenameTarget(session));
     } catch (error) {
       handledAuth(error);
     }
@@ -3067,7 +3156,7 @@ export default function App() {
     pendingWindowPaneRef.current = null;
     if (currentRef.current?.paneId !== paneId) setControlsRevision((revision) => revision + 1);
     setCurrent((c) => {
-      if (!c) return c;
+      if (!c || (c.session.backend === 'rex' && !c.panes.some(pane => pane.id === paneId))) return c;
       if(!c.session.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId:c.session.id, sessionName:c.session.name, windowId: c.window.id, paneId });
       return { ...c, paneId, navigationIdentityFromStructure: c.paneId === paneId && !!c.navigationIdentityFromStructure };
@@ -3317,7 +3406,7 @@ export default function App() {
     } catch (e) { handledAuth(e); }
   };
 
-  const windowSizeControls = (win: HostWindow | null) => win && <>
+  const windowSizeControls = (win: HostWindow | null) => win && !isRexWindowAddress(win.id) && <>
     {(['width', 'height'] as const).map(axis => {
       const size = win[axis];
       if (typeof size !== 'number' || !Number.isFinite(size)) return null;
@@ -3415,7 +3504,8 @@ export default function App() {
   const splitPaneAction = useCallback(async (paneId: string, dir: string) => {
     const windowId = current?.window?.id;
     if (!windowId) return;
-    const navigationEpoch=sessionSelectionRef.current;
+    const navigationEpoch = sessionSelectionRef.current;
+    const windowEpoch = windowSwitchRef.current;
     setManagePane(null);
     setManageWindow(null);
     savedLayoutsRef.current.delete(windowId);
@@ -3427,9 +3517,10 @@ export default function App() {
       const { panes, selectPaneId } = await runSplitPane({
         paneId, dir, windowId, api: { splitPane: apiSplitPane }, getPanes,
       });
-      if(navigationEpoch!==sessionSelectionRef.current)return;
+      if (navigationEpoch !== sessionSelectionRef.current) return;
       refreshPanes(windowId, panes);
       setDrawerWindowOrderVersion((version) => version + 1);
+      if (isRexWindowAddress(windowId) && windowEpoch !== windowSwitchRef.current) return;
       setOpenMapFor(windowId);
       selectPane(selectPaneId); // you split to work in the new pane
     } catch (e) {
@@ -3444,7 +3535,8 @@ export default function App() {
     const windowId = current?.window?.id;
       const viewedPaneId = current?.paneId ?? null;
     if (!paneId || !windowId) return;
-    const navigationEpoch=sessionSelectionRef.current;
+    const navigationEpoch = sessionSelectionRef.current;
+    const windowEpoch = windowSwitchRef.current;
     savedLayoutsRef.current.delete(windowId);
     managePaneWindowRef.current = null;
     setManagedPaneWidth(null);
@@ -3454,14 +3546,28 @@ export default function App() {
       const { panes, selectPaneId } = await runClosePane({
         paneId, windowId, viewedPaneId, api: { closePane: apiClosePane }, getPanes, pickId,
       });
-      if(navigationEpoch!==sessionSelectionRef.current)return;
-      setManagePane(null);
+      if (navigationEpoch !== sessionSelectionRef.current) return;
+      setManagePane(existing => existing === paneId ? null : existing);
       refreshPanes(windowId, panes);
       setDrawerWindowOrderVersion((version) => version + 1);
+      if (isRexWindowAddress(windowId) && windowEpoch !== windowSwitchRef.current) return;
       if (selectPaneId) selectPane(selectPaneId);
-    } catch (e) {
-      setManagePane(null);
-      if (handledAuth(e)) return;
+    } catch (error) {
+      setManagePane(existing => existing === paneId ? null : existing);
+      if (handledAuth(error)) return;
+      if (error instanceof ApiError && error.code === 'REX_LAST_PANE') {
+        try {
+          const panes = await getPanes(windowId, { fresh: true });
+          if (navigationEpoch === sessionSelectionRef.current) {
+            refreshPanes(windowId, panes);
+            setDrawerWindowOrderVersion(version => version + 1);
+          }
+        } catch (refreshError) {
+          if (handledAuth(refreshError)) return;
+        }
+        window.alert(t('pane.lastPane'));
+        return;
+      }
       window.alert(t('pane.closeFailed'));
     }
   }, [managePane, current, refreshPanes, selectPane, onAuthFail]);
@@ -3473,7 +3579,8 @@ export default function App() {
     const sessionId = win.manageSessionId ?? current?.session?.id;
     const sessionName = win.manageSessionName ?? current?.session?.name;
     if (!win || !sessionId) return;
-    const navigationEpoch=sessionSelectionRef.current;
+    const navigationEpoch = sessionSelectionRef.current;
+    const windowEpoch = windowSwitchRef.current;
     setManageWindow(null);
     try {
       const src = await getPanes(win.id, { fresh: true });
@@ -3482,7 +3589,12 @@ export default function App() {
       const { panes, selectPaneId } = await runSplitPane({
         paneId: base.id, dir, windowId: win.id, api: { splitPane: apiSplitPane }, getPanes,
       });
-      if(navigationEpoch!==sessionSelectionRef.current)return;
+      if (navigationEpoch !== sessionSelectionRef.current) return;
+      if (isRexWindowAddress(win.id) && windowEpoch !== windowSwitchRef.current) {
+        refreshPanes(win.id, panes);
+        setDrawerWindowOrderVersion((version) => version + 1);
+        return;
+      }
       if (current?.session?.id === sessionId) {
         setControlsRevision((revision) => revision + 1);
         setCurrent((c) => {
@@ -3507,7 +3619,7 @@ export default function App() {
       if (handledAuth(e)) return;
       window.alert(t('pane.splitFailed'));
     }
-  }, [current, onAuthFail, selectSession]);
+  }, [current, onAuthFail, refreshPanes, selectSession]);
 
   // "管理分屏" on a multi-pane window's manage sheet → open the split map AND its pane-manage sheet on the
   // current pane, so you land straight in "manage the split" (tap another tile to re-target). If that
@@ -3560,10 +3672,15 @@ export default function App() {
 
   // Sync idea count for the badge when the active window changes.
   const ideaSession = current?.session?.name;
-  const ideaWin = current?.window?.name || current?.window?.id;
+  const ideaWin = windowIdeaKey(current?.window);
+  const ideaRexLegacyName = isRexWindowAddress(current?.window.id) ? current?.window.name : undefined;
+  const ideaRexLegacyWindows = ideaRexLegacyName ? current?.windows : undefined;
   useEffect(() => {
+    if (ideaSession && ideaRexLegacyName && ideaRexLegacyWindows) {
+      migrateRexWindowIdeas(ideaSession, ideaRexLegacyWindows, ideaRexLegacyName);
+    }
     setIdeaCount(ideaSession && ideaWin ? getIdeas(ideaSession, ideaWin).length : 0);
-  }, [ideaSession, ideaWin]);
+  }, [ideaSession, ideaWin, ideaRexLegacyName, ideaRexLegacyWindows]);
 
   // Seeing a pane clears its pending notification (you've arrived; the alert has done its job).
   useEffect(() => {
@@ -4444,13 +4561,14 @@ export default function App() {
       try { await openAbsDoc(rawPath, anchor, readOnlyPaths); } catch (e) { setDocToast(friendlyDocError(e)); }
       return;
     }
-    const paneId = current?.paneId ?? null;
+    const selectedPaneId = current?.paneId ?? null;
+    const paneId = currentPaneIsPlaceholder ? null : selectedPaneId;
     const base = (paneId ? getPaneBase(paneId) : null) ?? currentPaneCwd;
     const firstPath = base ? joinPath(base, rawPath) : null;
     const windowEpoch = windowSwitchRef.current;
     let request = ++docOpenSequenceRef.current;
     const ownsResolution = () => request === docOpenSequenceRef.current
-      && windowEpoch === windowSwitchRef.current && (currentRef.current?.paneId ?? null) === paneId;
+      && windowEpoch === windowSwitchRef.current && (currentRef.current?.paneId ?? null) === selectedPaneId;
     const tryOpen = async (path: string): Promise<boolean> => {
       const opening = openAbsDoc(path, anchor);
       request = docOpenSequenceRef.current;
@@ -4922,13 +5040,14 @@ export default function App() {
     if (LATEST_RELEASE) { setChangelogSeen(LATEST_RELEASE); setClSeen(LATEST_RELEASE); } // opening clears the unread dot
   };
   const managedPane = current?.panes?.find((pane) => pane.id === managePane);
-  const showManagedPaneWidth = Number.isFinite(managedPaneWidth)
+  const managedPaneSupportsSizing = !isRexPaneAddress(managePane);
+  const showManagedPaneWidth = managedPaneSupportsSizing && Number.isFinite(managedPaneWidth)
     && !!managedPane && !!managePane && canResizePaneWidth(current?.panes, managePane);
-  const showManagedPaneHeight = Number.isFinite(managedPaneHeight)
+  const showManagedPaneHeight = managedPaneSupportsSizing && Number.isFinite(managedPaneHeight)
     && !!managedPane && !!managePane && canResizePaneHeight(current?.panes, managePane);
-  const showPaneWidthWindowHint = !!managedPane && !!managePane
+  const showPaneWidthWindowHint = managedPaneSupportsSizing && !!managedPane && !!managePane
     && hasGeometry(current?.panes) && !canResizePaneWidth(current?.panes, managePane);
-  const showPaneHeightWindowHint = !!managedPane && !!managePane
+  const showPaneHeightWindowHint = managedPaneSupportsSizing && !!managedPane && !!managePane
     && hasGeometry(current?.panes) && !canResizePaneHeight(current?.panes, managePane);
   const closePaneManagement = () => {
     if (managePaneWindowRef.current) savedLayoutsRef.current.delete(managePaneWindowRef.current);
@@ -4953,6 +5072,7 @@ export default function App() {
     />
   );
   const managedWindowList = manageWindow?.manageSessionWindows ?? current?.windows ?? [];
+  const managedWindowIsLast = managedWindowList.length <= 1;
 
   // Keep the dock mounted while an opened terminal is revalidated. Its access token gates input
   // independently and follows the selected target when a replacement is still being resolved.
@@ -5237,7 +5357,8 @@ export default function App() {
         onClose={closeNewWindow}
         onCreate={projectNewTerminal?createProjectWindow:createNewWindow}
         {...(projectNewTerminal?{defaultCwd:projectNewTerminal.project.rootPath,initialCommand:'',rememberCommand:false,title:t('project.terminal.new')}:{})}
-        paneId={projectNewTerminal?null:newWindowTarget?.paneId ?? null}
+        paneId={projectNewTerminal?null:newWindowTarget?.cwdPaneId ?? null}
+        useHomeDirectory={newWindowTarget?.session.backend === 'rex' && !newWindowTarget.cwdPaneId}
         inset={inset}
       />
       <RenameModal
@@ -5338,7 +5459,7 @@ export default function App() {
       <ActionSheet
         open={!!manageWindow}
         title={t('app.manageWindow')}
-        subtitle={manageWindow ? `${windowManageSubtitle(manageWindow)} · ${manageWindow.id}` : ''}
+        subtitle={manageWindow ? windowManageSubtitle(manageWindow) + (isRexWindowAddress(manageWindow.id) ? '' : ` · ${manageWindow.id}`) : ''}
         onClose={() => setManageWindow(null)}
         actions={manageWindow ? [
           // A single-pane window has nothing to reorder-within, but IS splittable — offer it here so a
@@ -5385,30 +5506,34 @@ export default function App() {
           // Deleting the session's last window takes the whole session down — still allowed, but the
           // confirm step warns about it explicitly (a normal window just confirms the delete).
           {
-            key: 'delete', icon: <XIcon />, label: t('app.deleteWindow'), danger: true, confirm: true,
-            confirmLabel: managedWindowList.length <= 1
+            key: `delete-${manageWindow.id}-${managedWindowIsLast ? 'session' : 'window'}`,
+            icon: <XIcon />, label: t('app.deleteWindow'), danger: true, confirm: true,
+            confirmLabel: managedWindowIsLast
               ? t('app.deleteLastWindowConfirm')
               : t('app.deleteConfirm'),
-            onClick: deleteManagedWindow,
+            onClick: () => deleteManagedWindow(managedWindowIsLast),
           },
         ] : []}
       >
         {windowSizeControls(manageWindow)}
+        {manageWindow?.manageError && <p className="sheet-error" role="alert">{manageWindow.manageError}</p>}
       </ActionSheet>
       <ActionSheet
         open={!!managePane}
         title={t('pane.manageTitle')}
-        subtitle={managePane ? `${paneManageSubtitle(current?.panes, managePane)} · ${managePane}` : ''}
+        subtitle={managePane ? isRexPaneAddress(managePane)
+          ? managedPane ? terminalPaneLabel(managedPane) : ''
+          : `${paneManageSubtitle(current?.panes, managePane)} · ${managePane}` : ''}
         onClose={closePaneManagement}
         actions={managePane ? [
           [
             { key: 'split-h', icon: <SplitHIcon />, label: t('pane.splitH'), onClick: () => splitPaneAction(managePane, 'h') },
             { key: 'split-v', icon: <SplitVIcon />, label: t('pane.splitV'), onClick: () => splitPaneAction(managePane, 'v') },
           ],
-          {
-            key: 'close', icon: <XIcon />, label: t('pane.close'), danger: true, confirm: true,
+          ...(!isRexPaneAddress(managePane) || (current?.panes.length ?? 0) > 1 ? [{
+            key: `close-${managePane}`, icon: <XIcon />, label: t('pane.close'), danger: true, confirm: true,
             confirmLabel: t('pane.closeConfirm'), onClick: closeManagedPane,
-          },
+          }] : []),
         ] : []}
       >
         {showManagedPaneWidth && (
@@ -5445,7 +5570,7 @@ export default function App() {
           && !localUrlPrompt && !browser.open}
         projectDirectory={projectFiles}
         onRetryProjectDirectory={retryToolbarDirectory}
-        pane={rootView === 'session' ? current?.paneId ?? null
+        pane={rootView === 'session' ? (currentPaneIsPlaceholder ? null : current?.paneId ?? null)
           : projectFiles ? null : projectDocumentPane?.paneId ?? null}
         windowId={rootView === 'session' ? current?.window.id ?? null
           : projectFiles ? null : projectDocumentPane?.window.id ?? null}
@@ -5462,7 +5587,7 @@ export default function App() {
         onPendingConsumed={() => setPendingShare(null)}
       />
       <GitPanel open={gitOpen || !!projectGit} projectDirectory={projectGit} onRetryProjectDirectory={retryToolbarDirectory}
-        pane={rootView === 'session' ? current?.paneId ?? null : null}
+        pane={rootView === 'session' ? (currentPaneIsPlaceholder ? null : current?.paneId ?? null) : null}
         windowId={rootView === 'session' ? current?.window.id ?? null
           : projectGit?.path ? JSON.stringify([selectedProjectItem, projectGit.path]) : null}
         inset={inset} onClose={() => { setGitOpen(false); if (projectGit) directoryTool.close(); }} />
@@ -5525,11 +5650,14 @@ export default function App() {
       <IdeaPanel
         open={ideaOpen}
         session={current?.session?.name || ''}
-        window={current?.window?.name || current?.window?.id || ''}
+        window={ideaWin}
         micAvailable={!!micAvailable}
         voiceMode={serverConfig?.asrMode ?? 'streaming'}
         onClose={() => setIdeaOpen(false)}
-        onSend={(text) => { dockRef.current?.fill(text); setIdeaOpen(false); }}
+        {...(currentPaneIsPlaceholder ? {} : { onSend: (text: string) => {
+          dockRef.current?.fill(text);
+          setIdeaOpen(false);
+        } })}
         onCountChange={setIdeaCount}
       />
       <DirPicker
@@ -5652,7 +5780,13 @@ export default function App() {
               ownerKey={paneSurfaceOwnerKey}
               controlsKey={paneSurfaceControlsKey}
               primary={displayWorkspace.paneId && (
-            chatLens ? (
+            placeholderPane ? (
+              <div className="pane-placeholder" role="status" aria-label={t('pane.unavailable')}>
+                <strong>{terminalPaneLabel(placeholderPane)}</strong>
+                <span>{terminalPaneTypeLabel(placeholderPane.paneType)}</span>
+                <span>{t('pane.unavailable')}</span>
+              </div>
+            ) : chatLens ? (
               durableConversationRecovery || conversationRestartInProgress ? (
                 <ConversationRecoveryGuide operation={restartRecoveryGuideVisible ? 'restart' : 'activation'}
                   controller={restartRecoveryGuideVisible ? conversationRestart : conversationRecovery}
@@ -5739,7 +5873,7 @@ export default function App() {
               />
             )
           )}
-              controls={chatLens ? (
+              controls={placeholderPane ? null : chatLens ? (
             composerIdentity ? (<>
               <AgentInteractionLayer controller={agentInteraction}
                 onOpenTerminal={() => {

@@ -1,4 +1,4 @@
-import { terminalPaneLabel } from '../terminalSessions.js';
+import { terminalPaneNavigationLabel } from '../terminalSessions.js';
 import type {ReactNode} from 'react';
 // One-row nav strip below the topbar: the current session's windows scroll horizontally. A window
 // with a single pane is just a plain tab; the ACTIVE window with >1 panes expands inline into a
@@ -13,7 +13,7 @@ import { NavigationMark, ChevronDownIcon } from './icons.jsx';
 import { navigationPaneAgent } from '../paneAgents.js';
 import { VIEW_LABEL } from '../inbox.js';
 import type { InboxView } from '../inbox.js';
-import { paneLayout, hasGeometry, cellFit, MAP_W, MAP_H, MAP_PAD } from '../paneLayout.js';
+import { paneLayout, cellFit, MAP_W, MAP_H, MAP_PAD } from '../paneLayout.js';
 import { t } from '../i18n';
 import LensSwitch from './LensSwitch.jsx';
 import { useBackButton } from '../hooks/useBackButton.js';
@@ -34,6 +34,8 @@ export interface WorkspaceWindow {
 
 export interface WorkspacePane extends PaneLayoutSource {
   name?: string;
+  paneType?: string;
+  renderable?: boolean;
   agentIdentityPending?: boolean;
   agent?: string | null;
 }
@@ -73,7 +75,7 @@ export interface WindowBarProps {
 
 const CIRCLED = '①②③④⑤⑥⑦⑧⑨';
 const seq = (index: number): string => CIRCLED[index] ?? String(index + 1);
-const paneLabel = (pane: WorkspacePane | undefined, index: number): string => `${seq(index)} ${pane ? terminalPaneLabel(pane) : ''}`;
+const paneLabel = (pane: WorkspacePane | undefined, index: number): string => `${seq(index)} ${pane ? terminalPaneNavigationLabel(pane) : ''}`;
 
 // `agent` is the agent id running in this window; when set, its logo prefixes the tab name.
 interface WindowTabProps {
@@ -115,6 +117,7 @@ const DIMENSIONS_MIN_W = 90; // below this, cols×rows would compete with seq / 
 // so useLongPress is a valid per-tile hook. `releasing` drives the blue-handoff on the outgoing tile.
 interface PaneMapCellProps {
   cell: PaneLayoutCell;
+  pane: WorkspacePane;
   cur: boolean;
   releasing: boolean;
   picking: boolean;
@@ -124,9 +127,9 @@ interface PaneMapCellProps {
   onManage?: (paneId: string) => void;
 }
 
-function PaneMapCell({ cell, cur, releasing, picking, agent, inboxView, onChoose, onManage }: PaneMapCellProps) {
+function PaneMapCell({ cell, pane, cur, releasing, picking, agent, inboxView, onChoose, onManage }: PaneMapCellProps) {
   const fit = cellFit(cell); // '' | 'flat' | 'narrow' | 'tiny'
-  const cmd = cell.command || cell.id;
+  const cmd = terminalPaneNavigationLabel(pane);
   const hasDimensions = Number.isFinite(cell.cols) && Number.isFinite(cell.rows);
   const dimensions = hasDimensions ? `${cell.cols}×${cell.rows}` : '';
   const showDimensions = fit === '' && cell.width >= DIMENSIONS_MIN_W && dimensions;
@@ -137,8 +140,8 @@ function PaneMapCell({ cell, cur, releasing, picking, agent, inboxView, onChoose
       role="option"
       aria-selected={cur}
       aria-label={dimensions ? `${cmd}, ${dimensions}` : cmd}
-      className={`pane-map-cell${cur ? ' is-current' : ''}${releasing ? ' is-releasing' : ''}${fit ? ` is-${fit}` : ''}${picking ? ' is-picking' : ''}`}
-      style={{ left: `${cell.left + MAP_PAD}px`, top: `${cell.top + MAP_PAD}px`, width: `${cell.width}px`, height: `${cell.height}px` }}
+      className={`pane-map-cell${pane.renderable === false ? ' is-unavailable' : ''}${cur ? ' is-current' : ''}${releasing ? ' is-releasing' : ''}${fit ? ` is-${fit}` : ''}${picking ? ' is-picking' : ''}`}
+      style={{ left: `${cell.left + MAP_PAD}px`, top: `${cell.top + MAP_PAD}px`, width: `${cell.width}px`, height: `${cell.height}px`, zIndex: cell.layer }}
       {...lp}
     >
       <span className="pmc-surf">
@@ -166,6 +169,27 @@ function PaneMapCell({ cell, cur, releasing, picking, agent, inboxView, onChoose
           </>
         )}
       </span>
+    </button>
+  );
+}
+
+function PaneListOption({ pane, index, current, agent, inboxView, onChoose, onManage }: {
+  pane: WorkspacePane; index: number; current: boolean; agent?: string | null | undefined;
+  inboxView?: InboxView | null | undefined; onChoose: (paneId: string) => void; onManage?: (paneId: string) => void;
+}) {
+  const press = useLongPress<HTMLButtonElement>(onManage ? () => onManage(pane.id) : undefined,
+    { onClick: () => onChoose(pane.id) });
+  return (
+    <button type="button" role="option" aria-selected={current}
+      className={`dd-option${current ? ' is-selected' : ''}`} {...press}>
+      <span className="dd-option-label">
+        <span className="dd-pane-seq" aria-hidden="true">{seq(index)}</span>
+        <NavigationMark agent={navigationPaneAgent(pane, agent)} />
+        <span className="dd-pane-cmd">{terminalPaneNavigationLabel(pane)}{inboxView && (
+          <span className={`pane-menu-inbox-dot ${inboxView}`} role="img" aria-label={VIEW_LABEL[inboxView]} />
+        )}</span>
+      </span>
+      {current && <span className="dd-check" aria-hidden="true">✓</span>}
     </button>
   );
 }
@@ -253,9 +277,11 @@ function PaneTab({
   // The pixel-accurate mosaic (null → no geometry → flat-list fallback). Its own size can grow a little
   // past the base box when a tiny pane is padded to a minimum, so the viewport clamp below uses the
   // real dims, not the base constants.
-  const layout = hasGeometry(panes) ? paneLayout(panes) : null;
-  const mapW = layout ? layout.w : MAP_W;
-  const mapH = layout ? layout.h : MAP_H;
+  const layout = paneLayout(panes);
+  // A floating layer can cover a tiled pane completely. Keep every pane reachable through the picker.
+  const layered = layout?.cells.some(cell => (cell.layer ?? 0) > 0) ?? false;
+  const mapW = layout?.w ?? MAP_W;
+  const mapH = (layout?.h ?? MAP_H) + (layered ? Math.min(132, panes.length * 44) : 0);
   // Anchor under the tab, then CLAMP inside the viewport so a tab near the right/bottom edge can't
   // push the fixed-position popover off-screen: pin its right edge in when it would overflow right,
   // and flip it above the tab when it would overflow the bottom. MARGIN keeps it off the very edge.
@@ -325,6 +351,17 @@ function PaneTab({
     };
   }, [open, paneSheetOpen]);
 
+  const options = (closeOnPick: boolean) => panes.map((pane, index) => (
+    <PaneListOption key={pane.id} pane={pane} index={index} current={pane.id === currentPaneId}
+      agent={paneAgents[pane.id]} inboxView={paneInboxViews[pane.id]}
+      onChoose={id => {
+        if (paneSheetOpen) onManagePane?.(id);
+        onSelectPane(id);
+        if (closeOnPick && !paneSheetOpen) setOpen(false);
+      }}
+      {...(onManagePane ? { onManage: onManagePane } : {})} />
+  ));
+
   const idx = Math.max(0, panes.findIndex((p) => p.id === currentPaneId));
   const cur = panes[idx];
 
@@ -347,45 +384,33 @@ function PaneTab({
       {open && pos && (
         layout ? (
           <OverlayPortal>
-            <div ref={popupRef} className="pane-map" role="listbox" style={{ top: pos.top, left: pos.left, width: mapW, height: mapH }}>
+            <div ref={popupRef} className="pane-map" style={{ top: pos.top, left: pos.left, width: mapW, height: mapH }}>
+              <div className="pane-map-geometry" role="listbox" style={{ height: layout.h }}>
               {layout.cells.map((c) => {
                 const isCur = c.id === currentPaneId;
                 return (
                   <PaneMapCell
                     key={c.id}
                     cell={c}
+                    pane={panes[c.seq]!}
                     cur={isCur}
                     releasing={isCur && !!picking && picking !== currentPaneId}
                     picking={picking === c.id}
-                    agent={navigationPaneAgent(panes.find(pane => pane.id === c.id), paneAgents[c.id])}
+                    agent={navigationPaneAgent(panes[c.seq], paneAgents[c.id])}
                     inboxView={paneInboxViews[c.id] ?? null}
                     onChoose={choose}
                     {...(onManagePane ? { onManage: onManagePane } : {})}
                   />
                 );
               })}
+              </div>
+              {layered && <div className="pane-map-layer-options" role="listbox"
+                style={{ maxHeight: mapH - layout.h }}>{options(false)}</div>}
             </div>
           </OverlayPortal>
         ) : (
           <div className="dd-menu wt-menu" role="listbox" style={{ top: pos.top, left: pos.left }}>
-            {panes.map((p, i) => (
-              <button
-                type="button"
-                key={p.id}
-                role="option"
-                aria-selected={p.id === currentPaneId}
-                className={`dd-option${p.id === currentPaneId ? ' is-selected' : ''}`}
-                onClick={() => { onSelectPane(p.id); setOpen(false); }}
-              >
-                <span className="dd-option-label">
-                  <span className="dd-pane-seq" aria-hidden="true">{seq(i)}</span>
-                  <NavigationMark agent={navigationPaneAgent(p, paneAgents[p.id])} />
-                  <span className="dd-pane-cmd">{terminalPaneLabel(p)}{paneInboxViews[p.id] && <span className={`pane-menu-inbox-dot ${paneInboxViews[p.id]}`} role="img"
-                    aria-label={VIEW_LABEL[paneInboxViews[p.id] as InboxView]} />}</span>
-                </span>
-                {p.id === currentPaneId && <span className="dd-check" aria-hidden="true">✓</span>}
-              </button>
-            ))}
+            {options(true)}
           </div>
         )
       )}

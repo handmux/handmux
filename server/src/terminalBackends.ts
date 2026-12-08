@@ -7,7 +7,7 @@ import { assertRequestAuthority } from './requestAuthority.js';
 import {
   createRexTerminal, isRexBlock, isRexInstance, isRexWindow, isRexSession, RexTerminalError,
 } from './rexTerminal.js';
-import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget } from './rexTerminal.js';
+import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget, RexWindowTarget } from './rexTerminal.js';
 import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
 import type { TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
@@ -38,8 +38,8 @@ export type TerminalSession = TmuxSession | (TmuxSession & {
 });
 
 type RexResource = (RexSessionTarget & { kind: 's' })
-  | (RexSessionTarget & { kind: 'w'; window: string })
-  | (RexPaneTarget & { kind: 'p'; window: string });
+  | (RexWindowTarget & { kind: 'w' })
+  | (RexPaneTarget & { kind: 'p' });
 
 function rexResource(value: unknown): RexResource | null {
   if (typeof value !== 'string' || !value.startsWith('rex:')) return null;
@@ -60,6 +60,10 @@ export function isTerminalSessionId(value: unknown): value is string {
 
 export function isTerminalWindowId(value: unknown): value is string {
   return isWindowId(value) || rexResource(value)?.kind === 'w';
+}
+
+export function isTerminalPaneId(value: unknown): value is string {
+  return isPaneId(value) || rexResource(value)?.kind === 'p';
 }
 
 const missingRex = () => new RexTerminalError(503, 'REX_UNAVAILABLE', 'Rex Server is unavailable');
@@ -193,6 +197,23 @@ function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalP
   };
 }
 
+const rexWindowId = ({ instance, session, window }: RexWindowTarget) =>
+  `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+const rexPaneId = ({ instance, session, window, block }: RexPaneTarget) =>
+  `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+
+function requireResource<K extends RexResource['kind']>(id: unknown, kind: K): Extract<RexResource, { kind: K }> {
+  const target = rexResource(id);
+  if (target?.kind !== kind) throw new RexTerminalError(400, 'REX_BAD_TARGET', 'Invalid Rex terminal target');
+  return target as Extract<RexResource, { kind: K }>;
+}
+
+function assertSameSession(a: RexSessionTarget, b: RexSessionTarget): void {
+  if (a.instance !== b.instance || a.session !== b.session) {
+    throw new RexTerminalError(400, 'REX_BAD_TARGET', 'The Rex targets must belong to the same session');
+  }
+}
+
 const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
   id: `rex:s:${instance}:${session.slice(8)}`, name, backend: 'rex' as const,
   binding: `rex:${session}`, capabilities: REX_TERMINAL_CAPABILITIES,
@@ -201,18 +222,30 @@ const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
 export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
   const rex = rexSocket ? createRexTerminal(rexSocket) : undefined;
   const requireRex = () => { if (!rex) throw missingRex(); return rex; };
-  const creatingRex = new Set<string>();
+  const reservedRexLabels = new Set<string>();
   const unconfirmedRex = new Map<string, string>();
+  const reserveRexLabel = (name: string) => {
+    if (reservedRexLabels.has(name)) throw new RexTerminalError(409, 'REX_SESSION_CREATING', 'A Rex session with this name is being updated');
+    reservedRexLabels.add(name);
+  };
+  const manage = <T>(target: RexSessionTarget, response: RequestLifetime,
+    operation: (terminal: RexTerminal, lifetime: RexRequestLifetime) => Promise<T>) => {
+    const terminal = requireRex();
+    return runRexRequest(response, () => new RexTerminalError(504, 'REX_MANAGE_TIMED_OUT',
+      'Rex terminal management timed out. Refresh the session before retrying.'),
+    lifetime => serializePaneInput(`rex:manage:${target.instance}:${target.session}`, () => operation(terminal, lifetime)));
+  };
   const rexWindows = async (target: RexSessionTarget) => {
     const { windows } = await requireRex().windows(target);
-    return windows.filter(window => window.panes.length).map(window => {
-      const address = `${target.instance}:${target.session.slice(8)}:${window.id.slice(7)}`;
-      const paneList = window.panes.map((pane, index) => ({
-        id: `rex:p:${address}:${pane.id.slice(6)}`, name: pane.name, index, active: pane.active, agent: null,
+    return windows.map(window => {
+      const address = { ...target, window: window.id };
+      const paneList = window.panes.map(({ id, ...pane }, index) => ({
+        ...pane, id: rexPaneId({ ...address, block: id }), index, agent: null,
       }));
+      const activePaneId = paneList.find(pane => pane.active)?.id ?? paneList[0]?.id;
       return {
-        id: `rex:w:${address}`, name: window.name, active: window.active, panes: paneList.length,
-        activePaneId: paneList.find(pane => pane.active)?.id ?? paneList[0]!.id, paneList,
+        id: rexWindowId(address), name: window.name, active: window.active, panes: paneList.length,
+        ...(activePaneId ? { activePaneId } : {}), paneList,
       };
     });
   };
@@ -243,8 +276,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
     sessionCreateBackends: rex ? ['tmux', 'rex'] as const : ['tmux'] as const,
     async createRexSession(name: string, cwd: string | undefined, cmd: string | undefined, response: RequestLifetime) {
       const terminal = requireRex();
-      if (creatingRex.has(name)) throw new RexTerminalError(409, 'REX_SESSION_CREATING', 'A Rex session with this name is being created');
-      creatingRex.add(name);
+      reserveRexLabel(name);
       const idempotencyKey = randomUUID();
       let pendingNativeResult = false;
       const attempt = {
@@ -278,8 +310,59 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string) {
             if (unconfirmedRex.get(name) === idempotencyKey) unconfirmedRex.delete(name);
           }, REX_CREATE_RECOVERY_MS).unref();
         }
-        creatingRex.delete(name);
+        reservedRexLabels.delete(name);
       }
+    },
+    async renameRexSession(id: string, name: string, response: RequestLifetime) {
+      const target = requireResource(id, 's');
+      reserveRexLabel(name);
+      try {
+        if (unconfirmedRex.has(name)) throw new RexTerminalError(503, 'REX_CREATE_UNCONFIRMED',
+          'A Rex session may have been created with this name. Refresh the session list before retrying.');
+        await manage(target, response, (terminal, lifetime) => terminal.renameSession(target, name, lifetime));
+      } finally { reservedRexLabels.delete(name); }
+    },
+    closeRexSession(id: string, response: RequestLifetime) {
+      const target = requireResource(id, 's');
+      return manage(target, response, (terminal, lifetime) => terminal.closeSession(target, lifetime));
+    },
+    async newRexWindow(id: string, pane: string | undefined, cwd: string | undefined, name: string | undefined,
+      cmd: string | undefined, response: RequestLifetime) {
+      const target = requireResource(id, 's');
+      const source = pane === undefined ? undefined : requireResource(pane, 'p');
+      if (source) assertSameSession(target, source);
+      const created = await manage(target, response, (terminal, lifetime) => terminal.newWindow(target, source, cwd, name, lifetime));
+      const window = { id: rexWindowId(created) };
+      if (!cmd) return window;
+      try { await rexPaneBackend(requireRex(), created).send(cmd, true, response); }
+      catch (error) {
+        if (!(error instanceof RexTerminalError)) throw error;
+        return { ...window, startupUnconfirmed: true };
+      }
+      return window;
+    },
+    renameRexWindow(id: string, name: string, response: RequestLifetime) {
+      const target = requireResource(id, 'w');
+      return manage(target, response, (terminal, lifetime) => terminal.renameWindow(target, name, lifetime));
+    },
+    moveRexWindow(id: string, adjacentId: string, response: RequestLifetime) {
+      const target = requireResource(id, 'w');
+      const adjacent = requireResource(adjacentId, 'w');
+      assertSameSession(target, adjacent);
+      return manage(target, response, (terminal, lifetime) => terminal.moveWindow(target, adjacent, lifetime));
+    },
+    closeRexWindow(id: string, wholeSession: boolean, response: RequestLifetime) {
+      const target = requireResource(id, 'w');
+      return manage(target, response, (terminal, lifetime) => terminal.closeWindow(target, wholeSession, lifetime));
+    },
+    async splitRexPane(id: string, direction: 'h' | 'v', response: RequestLifetime) {
+      const target = requireResource(id, 'p');
+      const created = await manage(target, response, (terminal, lifetime) => terminal.splitPane(target, direction, lifetime));
+      return rexPaneId(created);
+    },
+    closeRexPane(id: string, response: RequestLifetime) {
+      const target = requireResource(id, 'p');
+      return manage(target, response, (terminal, lifetime) => terminal.closePane(target, lifetime));
     },
     rexStream(id: unknown) {
       const target = rexResource(id);

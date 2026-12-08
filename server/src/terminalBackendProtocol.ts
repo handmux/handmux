@@ -26,7 +26,7 @@ export const TMUX_TERMINAL_CAPABILITIES: TerminalBackendCapabilities = {
 };
 
 export const REX_TERMINAL_CAPABILITIES: TerminalBackendCapabilities = {
-  snapshot: true, live: true, input: true, cwd: true, manage: false,
+  snapshot: true, live: true, input: true, cwd: true, manage: true,
 };
 
 export function isRexSessionBinding(value: string): boolean {

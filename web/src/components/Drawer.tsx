@@ -1,4 +1,4 @@
-import { isRexSessionBinding, terminalPaneLabel, terminalSessionCapabilities, terminalSessionLabel } from '../terminalSessions.js';
+import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel } from '../terminalSessions.js';
 import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
 import {projectItems,type ProjectItem} from '../projectTask/projectItems.js';
 import type {ProjectTerminalSnapshot} from '../projectTask/contracts.js';
@@ -1113,7 +1113,7 @@ export default function Drawer({
                 onClick={(event: MouseEvent<HTMLButtonElement>) => {
                   event.stopPropagation(); onNewWindow(name);
                 }}
-                aria-label={`${name} ${t('windowbar.newWindow')}`}
+                aria-label={`${label} ${t('windowbar.newWindow')}`}
                 title={t('windowbar.newWindow')}
               ><PlusIcon /></button>}
               <button
@@ -1140,6 +1140,7 @@ export default function Drawer({
                         ? rememberedPaneId : window.activePaneId);
                     const paneIndex = Math.max(0, panes.findIndex((pane) => pane.id === paneTargetId));
                     const paneValue = paneSeq(paneIndex);
+                    const singletonPlaceholder = window.panes === 1 && panes[0]?.renderable === false;
                     const selectedPaneInboxView = paneTargetId ? paneInboxViews[paneTargetId] : null;
                     const paneInboxView = window.panes > 1
                       ? nonDefaultPaneInboxView(panes, paneTargetId, paneInboxViews) : null;
@@ -1177,6 +1178,7 @@ export default function Drawer({
                           <NavigationMark agent={navigationPaneAgent(panes.find(pane => pane.id === paneTargetId), windowAgents[window.id])} />
                           <span className="session-window-label">{window.name || window.id}</span>
                           <span className="session-window-actions">
+                            {singletonPlaceholder && <span className="session-window-pane-value">{t('pane.unavailable')}</span>}
                             {window.panes > 1 && <button
                               type="button"
                               className={`session-window-pane-trigger${panePickerOpen ? ' is-open' : ''}`}
@@ -1309,7 +1311,7 @@ export default function Drawer({
               <span className="dd-option-label">
                 <span className="dd-pane-seq" aria-hidden="true">{paneSeq(index)}</span>
                 <NavigationMark agent={navigationPaneAgent(pane)} />
-                <span className="dd-pane-cmd">{terminalPaneLabel(pane)}{paneView && <span className={`pane-menu-inbox-dot ${paneView}`} role="img" aria-label={VIEW_LABEL[paneView]} />}</span>
+                <span className="dd-pane-cmd">{terminalPaneNavigationLabel(pane)}{paneView && <span className={`pane-menu-inbox-dot ${paneView}`} role="img" aria-label={VIEW_LABEL[paneView]} />}</span>
               </span>
               {paneIsCurrent && <span className="dd-check" aria-hidden="true">✓</span>}
             </button>;
