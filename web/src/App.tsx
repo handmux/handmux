@@ -5757,16 +5757,16 @@ export default function App() {
                     items={conversationSubmissionProjection.queue}
                     activity={serverConversationActivity}
                     chatTone={chatTone} keyboardInset={inset} /> : undefined}
-                actionContent={(conversationControlCapabilities?.conversationContext
-                  || conversationControlCapabilities?.conversationCommands
-                  || conversationControlCapabilities?.conversationPermission
-                  || conversationControlCapabilities?.conversationRestart)
+                actionContent={normalizedConversationIdentity
                   ? <AgentConversationActionControls controller={agentConversationControls}
-                    sessionId={composerIdentity.sessionId}
-                    showPermission={conversationControlCapabilities.conversationPermission === true}
-                    showContext={conversationControlCapabilities.conversationContext === true}
+                    key={JSON.stringify([normalizedConversationIdentity.agentId, normalizedConversationIdentity.paneId, normalizedConversationIdentity.sessionId])}
+                    sessionId={normalizedConversationIdentity.sessionId}
+                    showPermission={conversationControlCapabilities && conversationControlCapabilities.conversationPermission === true}
+                    showContext={conversationControlCapabilities && (conversationControlCapabilities.conversationContext === true
+                      || conversationControlCapabilities.conversationCommands === true
+                      || conversationControlCapabilities.conversationRestart === true)}
                     restartController={conversationRestart}
-                    restartEnabled={conversationControlCapabilities.conversationRestart === true} /> : undefined}
+                    restartEnabled={conversationControlCapabilities?.conversationRestart === true} /> : undefined}
                 sessionControl={sessionControlRun || agentSessionControl.modelControl
                   ? <AgentModelControl key={JSON.stringify([composerIdentity.agentId, composerIdentity.paneId, composerIdentity.sessionId])}
                     control={agentSessionControl} runId={sessionControlRun?.runId} busy={currentKind === 'working'

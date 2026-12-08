@@ -10,6 +10,8 @@ import type { ConversationRestartController } from '../hooks/useConversationRest
 import type {
   ConversationActivity,
   ConversationCommand,
+  ConversationContextSnapshot,
+  ConversationControlsSnapshot,
   ConversationGoal,
   ConversationPermissionMode,
   ConversationPlanSnapshot,
@@ -611,6 +613,8 @@ function ContextRing({ percent }: { percent: number | null }) {
   </svg>;
 }
 
+const unknownContext: ConversationContextSnapshot = { activity: 'unknown' };
+
 export function AgentConversationContextControl({
   controller,
   sessionId,
@@ -624,11 +628,7 @@ export function AgentConversationContextControl({
 }) {
   const canRestart = restartEnabled && restartController?.canRestart === true;
   const commands = controller.snapshot?.slotErrors?.commands ? [] : controller.snapshot?.commands ?? [];
-  const context = controller.snapshot?.context ?? (restartEnabled || commands.length ? {
-    activity: 'unknown' as const,
-    usedTokens: undefined, totalTokens: undefined,
-    cwd: undefined, branch: undefined, access: undefined,
-  } : undefined);
+  const context = controller.snapshot?.context ?? (restartEnabled || commands.length ? unknownContext : undefined);
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState('');
   const [confirmRestart, setConfirmRestart] = useState(false);
@@ -848,14 +848,31 @@ export function AgentConversationActionControls({
 }: {
   controller: AgentConversationControlsController;
   sessionId: string;
-  showPermission: boolean;
-  showContext: boolean;
+  showPermission: boolean | undefined;
+  showContext: boolean | undefined;
   restartController?: ConversationRestartController;
   restartEnabled?: boolean;
 }) {
+  const previous = useRef<Pick<ConversationControlsSnapshot, 'permission' | 'context'>>({});
+  const snapshot = controller.snapshot;
+  const hasSessionActions = restartEnabled || !!snapshot?.commands?.length;
+  const permission = snapshot && !snapshot.slotErrors?.permission ? snapshot.permission : previous.current.permission;
+  const context = snapshot && !snapshot.slotErrors?.context ? snapshot.context : previous.current.context;
+  previous.current = {
+    permission: showPermission === false ? null : permission ?? null,
+    context: showContext === false && !hasSessionActions ? null : context ?? (hasSessionActions ? unknownContext : null),
+  };
+  // Keep the labels during reconnect. Writes still depend on the live controls snapshot.
+  const display = { ...controller, snapshot: {
+    ...snapshot,
+    ...previous.current,
+    permissionCanUpdate: !!snapshot?.permissionCanUpdate && !snapshot.slotErrors?.permission,
+  } };
+  const showPermissionControl = showPermission ?? !!previous.current.permission;
+  const showContextControl = (showContext ?? !!previous.current.context) || hasSessionActions;
   return <>
-    {showPermission && <AgentConversationPermissionControl controller={controller} />}
-    {(showContext || restartEnabled || !!controller.snapshot?.commands?.length) && <AgentConversationContextControl controller={controller} sessionId={sessionId}
+    {showPermissionControl && <AgentConversationPermissionControl controller={display} />}
+    {showContextControl && <AgentConversationContextControl controller={display} sessionId={sessionId}
       {...(restartController ? { restartController } : {})}
       {...(restartEnabled === undefined ? {} : { restartEnabled })} />}
   </>;

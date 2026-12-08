@@ -4503,7 +4503,8 @@ describe('project ordinary terminal composition',()=>{
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
   expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
  }
- async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean; sessionControl?: boolean; description?: string} = {}){
+ async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean; sessionControl?: boolean;
+   actionControls?: boolean; description?: string} = {}){
   const project={id:'terminal-project',name:'Terminal project',description:options.description??'',rootPath:'/work',version:1} as Project;
   const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
   const session={id:'$601',name:'hm-t-hidden',projectOwned:true};
@@ -4519,6 +4520,8 @@ describe('project ordinary terminal composition',()=>{
     const run = {agentId: 'pi', paneId: pane.id, runId: 'terminal-conversation-run', sessionId: 'terminal-conversation-session'};
     api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: 'pi', label: 'Pi', capabilities: {
       conversation: options.conversation, sessionControl: options.sessionControl,
+      conversationContext: options.actionControls, conversationPermission: options.actionControls,
+      conversationCommands: options.actionControls,
     }}], runs: [run], health: []});
     conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', capabilities: {history: true, live: 'poll', send: ['prompt']}});
     conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: run.sessionId, viewId: 'terminal-view', historyVersion: '1', hasMore: false,
@@ -4816,7 +4819,7 @@ describe('project ordinary terminal composition',()=>{
   expect(within(requiredElement(f.view.container,'.workspace-toast'))
     .getByText('启动命令结果未确认，请在终端检查。')).toBeTruthy();
  });
- it('retains the same model control and disables changes while the conversation reconnects', async () => {
+ it('retains the same model, permission and context controls while the conversation reconnects', async () => {
   const snapshot = {
     models: [
       { id: 'pi/one', label: 'Model One', efforts: [{ id: 'low' }] },
@@ -4829,9 +4832,18 @@ describe('project ordinary terminal composition',()=>{
   const updateModel = vi.mocked(updateAgentModelControl);
   readModel.mockClear().mockResolvedValueOnce(snapshot);
   updateModel.mockClear();
-  const f = await terminalFixture({savedChat:true, conversation:true, sessionControl:true});
+  const actions = {
+    context: {activity:'idle', usedTokens:25, totalTokens:100},
+    permission: {mode:'default', options:['default', 'auto-review']},
+    permissionCanUpdate: true,
+    commands: ['compact'],
+  };
+  controlsApi.readConversationControls.mockResolvedValue(parseConversationControls(actions));
+  const f = await terminalFixture({savedChat:true, conversation:true, sessionControl:true, actionControls:true});
   await flush(5_000);
   const trigger = screen.getByRole('button', {name:'设置模型、服务等级和思考强度'});
+  const permission = screen.getByRole('button', {name:'权限模式'});
+  const context = screen.getByRole('button', {name:'会话状态，上下文占用 25%'});
   expect(trigger.textContent).toContain('Model One');
   const reads = readModel.mock.calls.length;
 
@@ -4846,12 +4858,35 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.click(otherModel);
   expect(updateModel).not.toHaveBeenCalled();
   expect(readModel).toHaveBeenCalledTimes(reads);
+  expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
+  expect(screen.getByRole('button', {name:'会话状态，上下文占用 25%'})).toBe(context);
+  fireEvent.click(requiredElement(f.view.container,'.agent-model-backdrop'));
+  fireEvent.click(permission);
+  const permissionMenu = within(screen.getByRole('dialog', {name:'权限模式'}));
+  expect(permissionMenu.getByRole<HTMLButtonElement>('radio', {name:/^自动/}).disabled).toBe(true);
+  fireEvent.click(requiredElement(f.view.container,'.cc-context-backdrop'));
+  fireEvent.click(context);
+  expect(screen.getByRole('dialog', {name:'会话状态'})).toBeTruthy();
+  expect(screen.queryByRole('button', {name:'压缩会话'})).toBeNull();
 
   readModel.mockResolvedValueOnce({...snapshot, selected:{model:'pi/two', effort:'low'}});
+  controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({
+    slotErrors:{permission:'unavailable', context:'unavailable'},
+  }));
   projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
   await flush(2_000);
+  expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
+  expect(screen.getByRole('button', {name:'会话状态，上下文占用 25%'})).toBe(context);
+
+  controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({
+    ...actions, context:{...actions.context, usedTokens:40}, permission:{...actions.permission, mode:'auto-review'},
+  }));
+  await flush(5_000);
   expect(screen.getByRole('button', {name:'设置模型、服务等级和思考强度'})).toBe(trigger);
   expect(trigger.textContent).toContain('Model Two');
+  expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
+  expect(permission.textContent).toContain('自动');
+  expect(screen.getByRole('button', {name:'会话状态，上下文占用 40%'})).toBe(context);
  });
  it('keeps the old terminal owned until a replacement is prepared and cancels a stale terminal notification',async()=>{
   const f=await terminalFixture();const next={...f.terminalResource,id:'terminal-other',name:'other'};const pending=deferred();
