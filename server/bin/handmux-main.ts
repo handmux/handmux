@@ -387,21 +387,28 @@ async function start(authDefaults?: { token?: string }): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  if (existing && isAlive(existing.supervisorPid)) {
+  if (existing && statePid) {
     const changed = configChanges(cfg, existing);
-    if (!changed.length) {
-      console.log(t('start.running.same'));
-      await printAccess(existing);
+    if (changed.length) {
+      console.log(t('start.running.changedHead', { tunnel: existing.tunnel }));
+      for (const c of changed) console.log(t('start.running.changedRow', c));
+      if (process.stdin.isTTY && await confirm(t('start.running.switchQ'))) {
+        if (!await stopAndWait()) return;
+        return start({ token: cfg.token });
+      }
+      console.log(t('start.running.hint'));
+    }
+    const pendingServerStatus = serverPendingStatus(existing);
+    if (pendingServerStatus) {
+      console.log(t(pendingServerStatus, { version: existing.version || currentVersion() }));
+      console.log(t('status.logsHint'));
+      if (existing.error) await printAccess(existing);
+      process.exitCode = 1;
       return;
     }
-    console.log(t('start.running.changedHead', { tunnel: existing.tunnel }));
-    for (const c of changed) console.log(t('start.running.changedRow', c));
-    if (process.stdin.isTTY && await confirm(t('start.running.switchQ'))) {
-      if (!await stopAndWait()) return;
-      return start({ token: cfg.token });
-    }
-    console.log(t('start.running.hint'));
+    if (!changed.length && !existing.error) console.log(t('start.running.same'));
     await printAccess(existing);
+    checkStartupAfterAccess(existing);
     return;
   }
 
@@ -449,7 +456,11 @@ async function start(authDefaults?: { token?: string }): Promise<void> {
         home: HOME, log: { log() {} }, environment: serviceEnvironment(),
       });
     }
-    catch (error) { console.error(t('err.generic', { msg: errorMessage(error) })); process.exit(1); }
+    catch (error) {
+      console.error(t('err.generic', { msg: errorMessage(error) }));
+      process.exitCode = 1;
+      return;
+    }
     console.log(t('start.starting', { tunnel: cfg.tunnel, port: cfg.port }));
     await waitAndPrint(true);
     return;
@@ -531,28 +542,43 @@ async function status(): Promise<void> {
   const installed = currentVersion();
   const supervisors = scanCurrentSupervisors();
   if (!supervisors.ok) console.warn(t('status.scanFailed'));
-  const stateAlive = !!(st && isAlive(st.supervisorPid));
+  const supervisorPid = st?.supervisorPid;
+  const stateAlive = isAlive(supervisorPid);
   if (supervisors.ok && supervisors.pids.length && !stateAlive) {
     console.log(t('status.untracked', { version: installed, pids: supervisors.pids.join(', ') }));
     console.log(t('status.cleanupHint'));
     process.exitCode = 1;
     return;
   }
-  if (!st || !isAlive(st.supervisorPid)) {
+  if (!st || !stateAlive) {
     console.log(t('status.stopped', { version: installed }));
     return;
   }
   const running = st.version || installed;
-  console.log(t('status.running', { version: running }));
+  const pendingServerStatus = serverPendingStatus(st);
+  console.log(t(pendingServerStatus ?? 'status.running', { version: running }));
   if (running !== installed) console.log(t('status.installed', { version: installed }));
   if (supervisors.ok && (supervisors.pids.length > 1
-      || (supervisors.pids.length > 0 && !supervisors.pids.includes(st.supervisorPid)))) {
-    const all = [...new Set([st.supervisorPid, ...supervisors.pids])].sort((a, b) => a - b);
+      || (supervisors.pids.length > 0 && !supervisors.pids.includes(supervisorPid)))) {
+    const all = [...new Set([supervisorPid, ...supervisors.pids])].sort((a, b) => a - b);
     console.warn(t('status.duplicates', { pids: all.join(', ') }));
     console.warn(t('status.cleanupHint'));
     process.exitCode = 1;
   }
-  await printAccess(st);
+  if (pendingServerStatus && !st.error) console.log(t('status.logsHint'));
+  else await printAccess(st);
+}
+
+function serverPendingStatus(st: StoredState): string | null {
+  const server = recordOf(recordOf(st.components)?.server);
+  if (server?.phase === 'backoff' || (server?.phase === 'starting'
+      && typeof server.restartAttempt === 'number' && server.restartAttempt > 0)) {
+    return 'status.serverRestarting';
+  }
+  if (server?.phase === 'starting' || server?.phase === 'stopped' || st.ready === false) {
+    return 'status.serverStarting';
+  }
+  return null;
 }
 
 function runSupervise(): void {
@@ -626,7 +652,11 @@ async function serviceInstall(): Promise<void> {
   }
   const args = supervisorLaunchArgs(cfg, { home: HOME, entry: SELF });
   try { installService(args, { home: HOME, environment: serviceEnvironment() }); }
-  catch (error) { console.error(t('err.generic', { msg: errorMessage(error) })); process.exit(1); }
+  catch (error) {
+    console.error(t('err.generic', { msg: errorMessage(error) }));
+    process.exitCode = 1;
+    return;
+  }
   console.log(t('service.installed'));
 }
 
@@ -878,24 +908,50 @@ function configCmd(): void {
   console.log(t('configcmd.legend'));
 }
 
-// Poll state.json until the public URL (or an error) shows up, then print access info. cloudflare needs
-// a few seconds to hand back its hostname; none is instant.
-async function waitAndPrint(exitWhenDone: boolean): Promise<void> {
+// Wait for the local Server and its public URL. A tunnel can take longer to publish an address.
+async function waitAndPrint(background: boolean): Promise<void> {
   const deadline = Date.now() + 25000;
   let st: StoredState | null;
   for (;;) {
     st = readState(HOME);
+    if (st && !isAlive(st.supervisorPid)) st = null;
     if (st && ((st.publicUrl && st.ready) || st.error)) break;
     if (Date.now() > deadline) break;
     await sleep(300);
   }
-  await printAccess(st);
-  if (st?.error) process.exitCode = 1;
-  if (exitWhenDone) process.exit(process.exitCode || 0);
+  if (st && (st.ready || st.error)) {
+    if (!st.publicUrl && !st.error) console.warn(t('start.tunnelPending'));
+    await printAccess(st);
+    if (background) checkStartupAfterAccess(st);
+    else if (st.error) process.exitCode = 1;
+    return;
+  }
+  console.error(t(st ? 'start.serverTimeout' : 'start.noState'));
+  if (background) process.exitCode = 1;
 }
 
-async function printAccess(st: StoredState | null): Promise<void> {
-  if (!st) { console.log(t('access.noState')); return; }
+function checkStartupAfterAccess(st: StoredState): void {
+  if (st.error) {
+    process.exitCode = 1;
+    return;
+  }
+  if (st.ready !== true) return; // Legacy state may not record readiness.
+
+  // Printing can wait for the public URL probe while the supervisor starts a new Server.
+  const current = readState(HOME);
+  if (!current || current.supervisorPid !== st.supervisorPid || !isAlive(current.supervisorPid)) {
+    console.error(t('start.lostSupervisor'));
+  } else if (current.error) {
+    console.error(t('access.error', { msg: current.error }));
+  } else if (!current.ready) {
+    console.error(t('start.lostReadiness'));
+  } else {
+    return;
+  }
+  process.exitCode = 1;
+}
+
+async function printAccess(st: StoredState): Promise<void> {
   if (st.error) { console.error(t('access.error', { msg: st.error })); return; }
   const publicUrl = st.publicUrl ?? null;
   const localUrl = st.localUrl ?? null;

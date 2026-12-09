@@ -118,6 +118,11 @@ export default {
   'start.overrides': '  ↳ --tunnel {flag} overrides config ({file}) for this run only',
   'start.foreground': 'starting handmux (tunnel: {tunnel}, port: {port}) — Ctrl-C to stop',
   'start.starting': 'starting handmux (tunnel: {tunnel}, port: {port}) …',
+  'start.noState': '✗ Startup timed out waiting for handmux supervisor state. Check `handmux logs`.',
+  'start.serverTimeout': '✗ Server did not become ready in time. Check `handmux logs`.',
+  'start.lostSupervisor': '✗ The handmux supervisor stopped or was replaced during startup. Check `handmux status` or `handmux logs`.',
+  'start.lostReadiness': '✗ Server lost readiness during startup. Check `handmux logs`.',
+  'start.tunnelPending': '⚠ Server is ready and still waiting for the tunnel address. Check `handmux status` or `handmux logs`.',
 
   // stop / status
   'stop.notRunning': 'handmux not running',
@@ -127,6 +132,9 @@ export default {
   'stop.timeout': '✗ handmux (pids: {pids}) did not fully stop; refusing to start a second instance. Check `handmux status` / `handmux logs`.',
   'status.stopped': '● handmux {version} stopped',
   'status.running': '● handmux {version} running',
+  'status.serverStarting': '● handmux {version} · Server starting',
+  'status.serverRestarting': '● handmux {version} · Server restarting',
+  'status.logsHint': '  Check `handmux logs` for startup details.',
   'status.installed': '  installed version {version} (takes effect after restart)',
   'status.untracked': '⚠ handmux state is stale, but supervisor processes still exist (pids: {pids}); running version unknown, installed version {version}.',
   'status.duplicates': '⚠ multiple handmux supervisors detected (pids: {pids}); the access details below only belong to the last state writer.',
@@ -156,7 +164,6 @@ export default {
   'client.natappManual': '✗ natapp not found — download it from https://natapp.cn (login first, it is not a public download), then put the `natapp` binary in {dir} (or anywhere on your PATH) and re-run.',
 
   // access block (printAccess)
-  'access.noState': '  (no state)',
   'access.error': '  ✗ {msg}',
   'access.tunnel': '  tunnel   {tunnel}   ·   pid {pid}',
   'access.version': '  version  {version}',

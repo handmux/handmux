@@ -22,6 +22,7 @@ export const UNIT = isDevelopment
 export interface ServiceExecResult {
   status: number | null;
   stderr?: string | Buffer | null;
+  stdout?: string | Buffer | null;
 }
 
 export interface ServiceExecOptions {
@@ -51,9 +52,9 @@ const defaultExec: ServiceExec = (command, args, options) => {
   const result = options.encoding
     ? spawnSync(command, [...args], { encoding: options.encoding })
     : spawnSync(command, [...args], { stdio: options.stdio });
-  return { status: result.status, stderr: result.stderr };
+  return { status: result.status, stderr: result.stderr, stdout: result.stdout };
 };
-const failureDetail = (result: ServiceExecResult): string => String(result.stderr || result.status);
+const failureDetail = (result: ServiceExecResult): string => String(result.stderr || result.stdout || result.status);
 
 export function plistPath(home: string): string { return path.join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`); }
 export function unitPath(home: string): string { return path.join(home, '.config', 'systemd', 'user', UNIT); }
@@ -155,6 +156,9 @@ export function installService(
     fs.chmodSync(p, 0o600);
     exec('launchctl', ['unload', p], { stdio: 'ignore' }); // best-effort: clear any prior load
     const r = exec('launchctl', ['load', '-w', p], { encoding: 'utf8' });
+    // Legacy launchctl load can report an explicit failure and still exit with status 0.
+    const loadFailure = `${r.stderr ?? ''}\n${r.stdout ?? ''}`.match(/^[ \t]*Load failed:[^\r\n]*/im)?.[0];
+    if (loadFailure) throw new Error(`launchctl: ${loadFailure.trim()}`);
     if (r.status !== 0) throw new Error(`launchctl load failed: ${failureDetail(r)}`);
     log.log?.(`installed launchd agent: ${p}`);
     return p;

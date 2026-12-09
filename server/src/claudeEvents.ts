@@ -67,7 +67,10 @@ interface EventPush {
   sendToSession(session: string, payload: Record<string, unknown>, options: Record<string, unknown>): Promise<unknown>;
 }
 interface CodexInbox { inboxStates?(panes: LivePane[]): Promise<unknown> }
-interface Watcher { close(): unknown }
+interface Watcher {
+  close(): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+}
 type Watch = (
   directory: string,
   listener: (event: string, filename: string | Buffer | null) => void,
@@ -528,29 +531,49 @@ export function createClaudeEvents({
   // the whole point of push (notify you while you're away). Debounced so a burst of writes pumps once.
   let watcher: Watcher | null = null;
   let deb: TimerHandle | null = null;
+  function closeWatcher(): void {
+    const current = watcher;
+    watcher = null;
+    if (deb !== null) clearTimer(deb);
+    deb = null;
+    current?.close();
+  }
   function start(): void {
     if (watcher) return;
     prime(); // boot baseline: don't replay the file's resting 需要你/已完成 as fresh push (see prime())
     const dir = path.dirname(file);
     const base = path.basename(file);
+    const warnWatcherFailure = (error: unknown) => {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`[handmux] Could not watch Claude hook state in ${dir}: ${detail}. State updates rely on polling. Check OS file watching and restart Handmux to restore immediate updates.`);
+    };
     try { mkdir(dir, { recursive: true }); } catch { /* ignore */ }
     try {
-      watcher = watch(dir, (_evt, fname) => {
-        if (fname && String(fname) !== base) return;
+      const current = watch(dir, (_evt, fname) => {
+        if (watcher !== current || (fname && String(fname) !== base)) return;
         if (deb !== null) clearTimer(deb);
         deb = setTimer(() => {
+          deb = null;
           getStates()
             .then(() => onStateChange())
             .catch(() => {});
         }, 120);
       });
-    } catch { /* fs.watch unsupported → push falls back to evaluation on each /states poll */ }
+      watcher = current;
+      // Handle late or repeated errors even after this watcher is closed.
+      current.on('error', (error) => {
+        if (watcher !== current) return;
+        closeWatcher();
+        warnWatcherFailure(error);
+      });
+    } catch (error) {
+      closeWatcher();
+      warnWatcherFailure(error);
+    }
   }
   function stop(): void {
     nativeTail.clear();
-    if (watcher) { watcher.close(); watcher = null; }
-    if (deb !== null) clearTimer(deb);
-    deb = null;
+    closeWatcher();
   }
 
   // The chat lens's pane→session bind: the hook state file records THIS pane's exact session (session_id +

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { tmpHome } from './tmphome.js';
 import { classifyEvent, createClaudeEvents, permissionResolved, resolvedPermissionKind, isLocalCommandStdout } from '../src/claudeEvents.js';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -204,7 +205,10 @@ describe('createClaudeEvents getStates (reads the hook state file)', () => {
       push,
       file: '/virtual/claude-state.json',
       onStateChange,
-      watch: (_dir, callback) => { watchCallback = callback; return { close() {} }; },
+      watch: (_dir, callback) => {
+        watchCallback = callback;
+        return Object.assign(new EventEmitter(), { close() {} });
+      },
       mkdir: () => {},
       setTimer: (callback) => { timerCallback = callback; return 1; },
       clearTimer: () => {},
@@ -216,6 +220,41 @@ describe('createClaudeEvents getStates (reads the hook state file)', () => {
     finishList([]);
     await vi.waitFor(() => expect(onStateChange).toHaveBeenCalledOnce());
     ev.stop();
+  });
+
+  it('falls back to poll reads after an asynchronous watcher error', async () => {
+    const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onStateChange = vi.fn();
+    const file = stateFile({});
+    vi.useFakeTimers();
+    const ev = createClaudeEvents({
+      commands: { listLivePanes: async () => liveAll(['%1']) },
+      file,
+      onStateChange,
+      watch: (_dir, onChange) => watcher.on('change', onChange),
+    });
+    const error = Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+
+    try {
+      ev.start();
+      fs.writeFileSync(file, JSON.stringify({ '%1': rec('stop', { last_assistant_message: 'done' }, Date.now()) }));
+      watcher.emit('change', 'rename', 'claude-state.json');
+      await expect(Promise.resolve().then(() => watcher.emit('error', error))).resolves.toBe(true);
+      watcher.emit('error', error);
+      watcher.emit('change', 'rename', 'claude-state.json');
+
+      expect(watcher.close).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/EMFILE.*polling/));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(onStateChange).not.toHaveBeenCalled();
+      expect((await ev.getStates())['%1']).toMatchObject({ kind: 'done', msg: 'done' });
+    } finally {
+      ev.stop();
+      vi.useRealTimers();
+    }
+    expect(watcher.close).toHaveBeenCalledOnce();
   });
 
   it('classifies a recorded pane and resolves its tmux location', async () => {

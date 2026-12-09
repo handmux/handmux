@@ -11,6 +11,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- macOS 目录监听失效时，Handmux 会继续提供服务，状态仍可刷新。
+- 启动失败时，命令行会明确报错；服务重启期间，`handmux status` 会显示实际状态。
 - 在澄清弹窗里点进自由填写框时，立即取消原来的选项。
 - CodeBuddy 真实等待授权时会显示「需要你」，即使最初的权限请求没有附带选项。
 - CodeBuddy 的 REPL 授权卡会显示完整代码和操作说明，可直接在对话中处理。

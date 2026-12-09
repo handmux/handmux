@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpHome } from './tmphome.js';
 import { writeState } from '../src/cli/state.js';
 import { writeCache } from '../src/cli/updateCheck.js';
+import { initialSupervisorComponentState } from '../src/cli/supervisorState.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.resolve(here, '../bin/handmux.js');
@@ -31,7 +32,149 @@ function status(home, psOut = '') {
   });
 }
 
+const serverState = {
+  version: VERSION,
+  tunnel: 'none',
+  localUrl: 'http://localhost:19999',
+  publicUrl: 'http://localhost:19999',
+  token: 'test-token',
+  ready: false,
+};
+
+function lifecycleFixture(command, { state, existingState, staleState, probeState, lang = 'en' } = {}) {
+  const home = tmpHome('hm-startup-');
+  const preload = path.join(home, 'lifecycle.cjs');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const childProcess = require('node:child_process');
+    const { syncBuiltinESMExports } = require('node:module');
+    const home = process.env.HANDMUX_STARTUP_TEST_HOME;
+    const statePath = path.join(home, '.handmux', 'state.json');
+    os.homedir = () => home;
+    const spawnSync = childProcess.spawnSync;
+    childProcess.spawnSync = (file, args, options) => {
+      if (file === 'ps') return { status: 0, stdout: '' };
+      if (file === 'tmux') return { status: 0, stdout: 'tmux 3.6' };
+      if (file === 'which' && args[0] === 'cloudflared') return { status: 0, stdout: '/mock/cloudflared' };
+      return spawnSync(file, args, options);
+    };
+    const spawn = childProcess.spawn;
+    childProcess.spawn = (file, args, options) => {
+      if (!args.includes('__supervise')) return spawn(file, args, options);
+      const state = JSON.parse(process.env.HANDMUX_STARTUP_TEST_STATE);
+      if (state) {
+        fs.writeFileSync(statePath,
+          JSON.stringify({ ...state, supervisorPid: process.pid }), { mode: 0o600 });
+      }
+      // Let the CLI poll once, then advance time past its startup deadline.
+      let now = Date.now();
+      Date.now = () => (now += 26_000);
+      return { unref() {} };
+    };
+    const probeState = JSON.parse(process.env.HANDMUX_STARTUP_TEST_PROBE_STATE);
+    if (probeState) globalThis.fetch = async () => {
+      const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      fs.writeFileSync(statePath, JSON.stringify({ ...state, ...probeState }));
+      throw new Error('Server stopped responding during the public URL probe');
+    };
+    syncBuiltinESMExports();
+  `);
+  if (staleState) writeState({ ...staleState, supervisorPid: 2147483647 }, home);
+  if (existingState) writeState({ ...existingState, supervisorPid: process.pid }, home);
+  writeCache(home, { checkedAt: Date.now(), latest: VERSION, whatsNew: null });
+  const args = command === 'start' ? ['--tunnel', state?.tunnel ?? 'none'] : [];
+  const result = spawnSync(process.execPath, ['--require', preload, CLI, command, '--lang', lang, ...args], {
+    env: {
+      ...process.env,
+      HANDMUX_STARTUP_TEST_HOME: home,
+      HANDMUX_STARTUP_TEST_STATE: JSON.stringify(state ?? null),
+      HANDMUX_STARTUP_TEST_PROBE_STATE: JSON.stringify(probeState ?? null),
+    },
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+  expect(result.error).toBeUndefined();
+  return result;
+}
+
 describe('CLI lifecycle', () => {
+  it('start exits nonzero with troubleshooting instructions when no supervisor state appears', () => {
+    const r = lifecycleFixture('start', { lang: 'zh' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('启动超时');
+    expect(r.stderr).toContain('handmux logs');
+  });
+
+  it('start ignores ready state left by a dead supervisor', () => {
+    const r = lifecycleFixture('start', { staleState: { ...serverState, ready: true } });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('supervisor');
+    expect(r.stdout).not.toContain(serverState.publicUrl);
+  });
+
+  it('start exits nonzero when the Server has yet to become ready', () => {
+    const r = lifecycleFixture('start', { state: serverState });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Server did not become ready');
+    expect(r.stderr).toContain('handmux logs');
+    expect(r.stdout).not.toContain(serverState.publicUrl);
+  });
+
+  it('start prints the local address when the Server is ready and the tunnel is delayed', () => {
+    const r = lifecycleFixture('start', {
+      state: { ...serverState, ready: true, tunnel: 'cloudflare', publicUrl: null },
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(serverState.localUrl);
+    expect(r.stderr).toContain('waiting for the tunnel');
+  });
+
+  it('start exits nonzero if the Server loses readiness while probing the public URL', () => {
+    const r = lifecycleFixture('start', {
+      state: { ...serverState, ready: true, tunnel: 'cloudflare', publicUrl: 'https://fixture.invalid' },
+      probeState: { ready: false },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('Server lost readiness');
+    expect(r.stderr).toContain('handmux logs');
+  });
+
+  it('start reports an existing supervisor whose Server is still starting', () => {
+    const r = lifecycleFixture('start', { existingState: serverState });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('Server starting');
+    expect(r.stdout).not.toContain(serverState.publicUrl);
+  });
+
+  it('start exits nonzero when an existing ready Server reports an explicit tunnel error', () => {
+    const error = 'cloudflared not found';
+    const r = lifecycleFixture('start', {
+      existingState: { ...serverState, ready: true, tunnel: 'cloudflare', publicUrl: null, error },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(error);
+  });
+
+  it.each([
+    ['starting', 0, 'starting'],
+    ['backoff', 1, 'restarting'],
+    ['starting', 1, 'restarting'],
+  ])('status shows phase %s after %i restart attempts as Server %s', (phase, restartAttempt, label) => {
+    const state = {
+      ...serverState,
+      components: {
+        server: { ...initialSupervisorComponentState('server'), phase, restartAttempt },
+        tunnel: initialSupervisorComponentState('tunnel'),
+      },
+    };
+    const r = lifecycleFixture('status', { existingState: state });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`Server ${label}`);
+    expect(r.stdout).not.toContain(serverState.publicUrl);
+  });
+
   it('status shows the installed version and exits when stopped', () => {
     const r = status(tmpHome('hm-cli-'));
     expect(r.error).toBeUndefined();

@@ -117,6 +117,11 @@ export default {
   'start.overrides': '  ↳ --tunnel {flag} 仅本次覆盖配置文件里的 {file}',
   'start.foreground': '正在启动 handmux(隧道:{tunnel},端口:{port})—— 按 Ctrl-C 停止',
   'start.starting': '正在启动 handmux(隧道:{tunnel},端口:{port})…',
+  'start.noState': '✗ 启动超时，未收到 handmux supervisor 状态。请运行 `handmux logs` 查看日志。',
+  'start.serverTimeout': '✗ 启动超时，服务端尚未就绪。请运行 `handmux logs` 查看日志。',
+  'start.lostSupervisor': '✗ handmux supervisor 在启动过程中已停止或被替换。请运行 `handmux status` 或 `handmux logs` 查看详情。',
+  'start.lostReadiness': '✗ 服务端在启动过程中失去就绪状态。请运行 `handmux logs` 查看日志。',
+  'start.tunnelPending': '⚠ 服务端已就绪，仍在等待隧道地址。请运行 `handmux status` 或 `handmux logs` 查看进展。',
 
   // stop / status
   'stop.notRunning': 'handmux 未在运行',
@@ -126,6 +131,9 @@ export default {
   'stop.timeout': '✗ handmux(pid: {pids})未能完全停止；为避免启动双实例，本次不会继续启动。请运行 `handmux status` / `handmux logs` 检查。',
   'status.stopped': '● handmux {version} 已停止',
   'status.running': '● handmux {version} 运行中',
+  'status.serverStarting': '● handmux {version} · 服务端正在启动',
+  'status.serverRestarting': '● handmux {version} · 服务端正在重启',
+  'status.logsHint': '  运行 `handmux logs` 查看启动详情。',
   'status.installed': '  已安装版本 {version}(重启后生效)',
   'status.untracked': '⚠ 状态文件已失效，但仍检测到 handmux supervisor(pid: {pids})；运行版本未知，已安装版本为 {version}。',
   'status.duplicates': '⚠ 检测到多个 handmux supervisor(pid: {pids})；下方访问信息仅来自最后写入状态的实例。',
@@ -155,7 +163,6 @@ export default {
   'client.natappManual': '✗ 未找到 natapp —— 到 https://natapp.cn 下载(需先登录,非公开下载),把 `natapp` 二进制放到 {dir}(或 PATH 上任意位置)后重试。',
 
   // 访问信息块(printAccess)
-  'access.noState': '  (无状态)',
   'access.error': '  ✗ {msg}',
   'access.tunnel': '  隧道   {tunnel}   ·   pid {pid}',
   'access.version': '  版本   {version}',

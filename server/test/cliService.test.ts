@@ -58,6 +58,20 @@ describe('install/uninstall (mocked exec, temp home)', () => {
     expect(fs.statSync(path.join(home, '.handmux', 'handmux.log')).mode & 0o777).toBe(0o600);
     expect(calls.some(([c, a]) => c === 'launchctl' && a === 'load')).toBe(true);
   });
+  it.each(['stderr', 'stdout'])('darwin reports a load failure written to %s even with exit status 0', (stream) => {
+    expect(() => installService(ARGS, {
+      home, platform: 'darwin', log: { log() {} },
+      exec: (_cmd, [action]) => action === 'load'
+        ? { status: 0, [stream]: 'Load failed: 5: Input/output error\n' }
+        : { status: 0 },
+    })).toThrow('Load failed: 5: Input/output error');
+  });
+  it('darwin accepts informational launchctl output on successful load', () => {
+    expect(installService(ARGS, {
+      home, platform: 'darwin', log: { log() {} },
+      exec: () => ({ status: 0, stderr: 'Warning: the load command is deprecated.\n' }),
+    })).toBe(plistPath(home));
+  });
   it('linux writes the unit and enables it', () => {
     installService(ARGS, {
       home, platform: 'linux', exec, log: { log() {} }, pathEnv: '/home/u/.volta/bin:/usr/bin',
