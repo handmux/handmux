@@ -61,6 +61,7 @@ const binding = `rex:${session}`;
 const auth = { Authorization: 'Bearer good' };
 const dataProtocol = 'rex.data.terminal.v1';
 const ticket = Buffer.alloc(16, 0xda);
+const startupTicket = Buffer.alloc(16, 0xdb);
 const nonce = 0xb7635ca374529285n;
 const chunk = (tag: number, payload: Buffer = Buffer.alloc(0)) => {
   const header = Buffer.alloc(10);
@@ -71,6 +72,12 @@ const chunk = (tag: number, payload: Buffer = Buffer.alloc(0)) => {
 const seed = Buffer.concat([
   Buffer.from('GHOSTSNP\x01\x00'), chunk(1, Buffer.alloc(80, 0xa5)), chunk(6), Buffer.from('\x1b_RexSize\x1b\\'),
 ]);
+function startupSnapshot(backgroundSet: boolean): Buffer {
+  // Ghostty v1 TERMINAL record: bytes 63–70 hold the default and override background.
+  const terminal = Buffer.alloc(103);
+  terminal[63] = Number(backgroundSet);
+  return Buffer.concat([Buffer.from('GHOSTSNP\x01\x00'), chunk(1, terminal), chunk(6)]);
+}
 const increment = Buffer.from([0, 255, 0x1b, 0x59]);
 const childPid = 710001;
 const foregroundPid = 710002;
@@ -120,6 +127,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
   empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false, terminalProcess,
+  startupSeed, startupOwner = null,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
@@ -130,6 +138,8 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   renameGate?: Promise<void>; closeSiblingDuringDelete?: boolean;
   welcomeRevision?: number; stallRoster?: boolean; malformedRoster?: boolean;
   terminalProcess?: () => unknown;
+  startupSeed?: () => Buffer | undefined;
+  startupOwner?: string | null;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -147,17 +157,24 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     expect(socket.protocol).toBe(dataProtocol);
     socket.once('message', (hello, binary) => {
       expect(binary).toBe(true);
-      expect(hello).toEqual(Buffer.concat([Buffer.from([1]), ticket]));
+      const startup = Buffer.isBuffer(hello) && hello.subarray(1).equals(startupTicket);
+      expect(hello).toEqual(Buffer.concat([Buffer.from([1]), startup ? startupTicket : ticket]));
       const welcome = Buffer.alloc(32);
       welcome[0] = invalidWelcome ? 0x82 : 0x81;
       welcome.writeBigUInt64LE(nonce, 24);
       socket.send(welcome);
+      if (startup) {
+        const snapshot = startupSeed?.();
+        if (snapshot) socket.send(snapshot);
+        return;
+      }
       // Split both the container header and the chunk header across native messages.
       for (const part of [seed.subarray(0, 3), seed.subarray(3, 14), seed.subarray(14, 99), seed.subarray(99)]) socket.send(part);
       socket.send(increment);
     });
   });
   const writes: Array<{ session_id: string; block_id: string; args: { data: string } }> = [];
+  const startupCalls: Array<{ method: string; payload: Record<string, unknown> }> = [];
   const creates: Array<Record<string, unknown>> = [];
   const operations: Array<{ method: string; payload: Record<string, unknown> }> = [];
   let managedWindows = mixedWindows();
@@ -212,9 +229,14 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           return;
         case 'data.connect':
           expect(attached).toBe(true);
-          expect(payload).toEqual({ session_id: session, block_id: block, data_ref_id: 'terminal', subprotocol: dataProtocol });
+          expect(payload).toMatchObject({ data_ref_id: 'terminal', subprotocol: dataProtocol });
           beforeDataConnect?.();
+          if (payload.block_id === createdBlock) return reply({ ticket: startupTicket.toString('base64url') });
+          expect(payload).toEqual({ session_id: session, block_id: block, data_ref_id: 'terminal', subprotocol: dataProtocol });
           return reply({ ticket: ticket.toString('base64url') });
+        case 'client.list':
+          expect(payload).toEqual({ session_id: expect.stringMatching(/^session:/), kinds: ['app'] });
+          return reply({ clients: startupSeed ? [{ client_id: 'client:desktop', info: { kind: 'app' } }] : null });
         case 'session.view':
         case 'session.attach': {
           const created = payload.session_id === createdSession && createdName;
@@ -275,7 +297,11 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           return reply({});
         case 'com.superlogical.terminal.size':
           expect(attached).toBe(true);
-          return reply({ columns: 80, rows: 24 });
+          return reply({ columns: 80, rows: 24, owner: payload.block_id === createdBlock ? startupOwner : null });
+        case 'com.superlogical.terminal.set_theme':
+          expect(attached).toBe(true);
+          startupCalls.push({ method, payload });
+          return reply({});
         case 'com.superlogical.terminal.modes':
           expect(attached).toBe(true);
           void (modes?.() ?? Promise.resolve()).then(() => reply({ screen: 'alternate', modes: [{ name: 'cursor_visible', number: 25, set: false }, { name: 'bracketed_paste', number: 2004, set: true }, { name: 'mouse', number: mouseMode, set: true }, { name: 'sgr_mouse', number: 1006, set: sgrMouse }] }));
@@ -287,6 +313,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           return reply({ content: '\r\n\x1b[2C\x1b[42mALT_HM\x1b[0m\r\n\x1b[4;7H' });
         case 'com.superlogical.terminal.write':
           expect(attached).toBe(true);
+          if (payload.block_id === createdBlock) startupCalls.push({ method, payload });
           writes.push(payload);
           if (writeError) return socket.send(JSON.stringify({ type: 'response', id, error: { code: 'internal' } }));
           if (writeGate && writes.length === 1) {
@@ -310,7 +337,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     if (!runtimeDirectory) rmSync(directory, { recursive: true, force: true });
   });
   return {
-    api: app(path, inspect, resolveCwd), path, nativeData, operations, setWindows: (windows: ReturnType<typeof mixedWindows>) => { managedWindows = windows; }, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView,
+    api: app(path, inspect, resolveCwd), path, nativeData, operations, setWindows: (windows: ReturnType<typeof mixedWindows>) => { managedWindows = windows; }, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView, startupCalls,
     movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     movePaneToOtherSession: () => { movedToOtherSession = true; sharedName = undefined; createdName = 'moved'; },
     replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
@@ -975,6 +1002,60 @@ describe('shared terminal routes', () => {
     expect(writes).toEqual(writeError
       ? [input('\x1b[200~printf test\x1b[201~')]
       : [input('\x1b[200~printf test\x1b[201~'), input('\r')]);
+  });
+
+  it.each(['session', 'window'])('waits for the new Rex %s to receive a native default background before submitting the command', async kind => {
+    let backgroundSet = false;
+    const startupSeed = vi.fn(() => startupSnapshot(backgroundSet));
+    const { api, startupCalls } = await startRex({ management: kind === 'window', startupSeed });
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const creating = Promise.resolve(kind === 'session'
+      ? api.post('/api/sessions').set(auth).send({ backend: 'rex', name: 'startup', cmd: 'printf test' }).expect(201)
+      : api.post('/api/windows').set(auth).send({ session: sid, cmd: 'printf test' }).expect(201));
+    try {
+      await vi.waitFor(() => expect(startupSeed).toHaveBeenCalled());
+      expect(startupCalls.map(call => call.method)).toEqual(['com.superlogical.terminal.write']);
+    } finally {
+      backgroundSet = true;
+      await creating;
+    }
+    const scope = { session_id: kind === 'session' ? createdSession : session, block_id: createdBlock };
+    expect(startupCalls).toEqual([
+      { method: 'com.superlogical.terminal.write', payload: { ...scope, args: { data: '\x1b[200~printf test\x1b[201~' } } },
+      { method: 'com.superlogical.terminal.set_theme', payload: {
+        ...scope, args: { foreground: '#e6e6e6', background: '#1a1b1e', scheme: 'dark' },
+      } },
+      { method: 'com.superlogical.terminal.write', payload: { ...scope, args: { data: '\r' } } },
+    ]);
+  });
+
+  it('preserves startup when the Rex window has an owner or cannot provide its startup snapshot', async () => {
+    for (const startupOwner of ['client:desktop', null]) {
+      const startupSeed = vi.fn(() => undefined);
+      const { api, startupCalls, nativeData } = await startRex({ management: true, startupSeed, startupOwner });
+      const sid = `rex:s:${instance}:${session.slice(8)}`;
+      await api.post('/api/windows').set(auth).send({ session: sid, cmd: 'printf test' }).expect(201);
+      expect(startupCalls.map(call => call.method)).toEqual(['com.superlogical.terminal.write', 'com.superlogical.terminal.write']);
+      if (startupOwner) expect(startupSeed).not.toHaveBeenCalled();
+      else expect(startupSeed).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(nativeData.every(socket => socket.readyState === WebSocket.CLOSED)).toBe(true));
+    }
+  });
+
+  it('closes the startup snapshot connection and withholds Enter after a Rex window create request disconnects', async () => {
+    const startupSeed = vi.fn(() => undefined);
+    const { api, startupCalls, controlClients, nativeData } = await startRex({ management: true, startupSeed });
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const creating = api.post('/api/windows').set(auth).send({ session: sid, cmd: 'printf test' });
+    creating.end(() => {});
+    try {
+      await vi.waitFor(() => expect(startupSeed).toHaveBeenCalled());
+    } finally { creating.abort(); }
+    await vi.waitFor(() => {
+      expect(controlClients.size).toBe(0);
+      expect(nativeData[0]?.readyState).toBe(WebSocket.CLOSED);
+    });
+    expect(startupCalls.map(call => call.method)).toEqual(['com.superlogical.terminal.write']);
   });
 
   it('reports last-pane protection when Rex rejects a close after a sibling was removed', async () => {

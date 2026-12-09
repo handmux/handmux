@@ -184,7 +184,10 @@ async function runRexStartupCommand(terminal: RexTerminal, target: RexPaneTarget
   await withRexPaneInput(target, response, lifetime => submitStartupCommand(
     command,
     text => terminal.input(target, { text, enter: false }, lifetime),
-    () => terminal.input(target, { keys: ['Enter'] }, lifetime),
+    async () => {
+      await terminal.prepareStartupTheme(target, lifetime);
+      await terminal.input(target, { keys: ['Enter'] }, lifetime);
+    },
   ));
 }
 

@@ -6,7 +6,20 @@ const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const SNAPSHOT_MAGIC = Buffer.from('GHOSTSNP');
 const SNAPSHOT_HEADER_BYTES = 10;
 const RECORD_HEADER_BYTES = 10;
+const TERMINAL_TAG = 1;
 const FINISH_TAG = 6;
+
+/** Read the native default background presence from a framed Ghostty v1 snapshot. */
+export function hasRexSnapshotDefaultBackground(snapshot: Buffer): boolean | undefined {
+  // Ghostty snapshot/terminal.zig v1: the TERMINAL record has a 103-byte fixed
+  // header, with the default background presence byte at offset 63. The OSC
+  // override is separate and does not indicate that Rex has set its theme.
+  const payload = SNAPSHOT_HEADER_BYTES + RECORD_HEADER_BYTES;
+  if (snapshot.length < payload + 103 || snapshot.readUInt16LE(SNAPSHOT_HEADER_BYTES) !== TERMINAL_TAG
+    || snapshot.readUInt32LE(SNAPSHOT_HEADER_BYTES + 2) < 103) return undefined;
+  const present = snapshot[payload + 63];
+  return present === 0 || present === 1 ? present === 1 : undefined;
+}
 
 // Ghostty snapshot v1 is a fixed header followed by length-delimited records. Rex can
 // split a snapshot across WebSocket messages. Scan each record once and retain the last
@@ -49,6 +62,16 @@ class SnapshotFrames {
 export interface RexDataReceiver {
   seed(nonce: bigint, snapshot: Buffer): void;
   output(bytes: Buffer): void;
+}
+
+export async function readRexTerminalSeed(path: string, ticket: unknown, signal: AbortSignal): Promise<Buffer | undefined> {
+  const received = new AbortController();
+  let seed: Buffer | undefined;
+  await receiveRexTerminalData(path, ticket, AbortSignal.any([signal, received.signal]), {
+    seed: (_nonce, snapshot) => { seed = snapshot; received.abort(); },
+    output: () => {},
+  });
+  return seed;
 }
 
 /** Keep the data connection open from its ticket handshake through the final PTY frame. */

@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { assertRequestAuthority } from './requestAuthority.js';
 import { capTrailingBlankRows } from './trimCapture.js';
-import { REX_DATA_PROTOCOL, receiveRexTerminalData, type RexDataReceiver } from './rexTerminalData.js';
+import {
+  REX_DATA_PROTOCOL, hasRexSnapshotDefaultBackground, readRexTerminalSeed, receiveRexTerminalData, type RexDataReceiver,
+} from './rexTerminalData.js';
 import { openRexSocket } from './rexSocket.js';
 import { MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
 import type { TerminalPoint } from './terminalBackendProtocol.js';
@@ -14,6 +17,10 @@ const API_REVISION = 31;
 const DISCOVERY_TIMEOUT_MS = 1_000;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 1024;
+const STARTUP_THEME_WAIT_MS = 2_500;
+const STARTUP_THEME_SAMPLE_MS = 150;
+// Match the foreground and background already used by Handmux's terminal.
+const STARTUP_THEME = { foreground: '#e6e6e6', background: '#1a1b1e', scheme: 'dark' };
 
 export function rexRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -266,6 +273,45 @@ async function openPane(call: Call, { instance, session, block, window }: RexPan
   await verifyWindow(false);
   const terminal = terminalCall(call, { instance, session, window, block });
   return { terminal, verifyWindow };
+}
+
+async function prepareRexStartupTheme(socket: string, target: RexPaneTarget, lifetime: RexRequestLifetime) {
+  const wait = new AbortController();
+  const deadline = setTimeout(() => wait.abort(), STARTUP_THEME_WAIT_MS);
+  const signal = AbortSignal.any([lifetime.signal, wait.signal]);
+  try {
+    await withControl(socket, async (call, connection) => {
+      const { terminal, verifyWindow } = await openPane(call, target);
+      const { clients } = await call('client.list', { session_id: target.session, kinds: ['app'] });
+      if (!rowsOf(clients).some(row => {
+        const client = rexRecord(row);
+        // Rex defines omitted and unknown connection states as connected.
+        return typeof client?.client_id === 'string' && client.connection_state !== 'lost';
+      })) return;
+      if ((await terminal('size')).owner !== null) return;
+
+      for (;;) {
+        const { ticket } = await call('data.connect', {
+          session_id: target.session, block_id: target.block, data_ref_id: 'terminal', subprotocol: REX_DATA_PROTOCOL,
+        });
+        const snapshot = await readRexTerminalSeed(socket, ticket, connection.signal).catch(() => undefined);
+        const initialized = snapshot && hasRexSnapshotDefaultBackground(snapshot);
+        if (initialized === undefined) return;
+        if (initialized) break;
+        await delay(STARTUP_THEME_SAMPLE_MS, undefined, { signal: connection.signal });
+      }
+
+      clearTimeout(deadline);
+      await verifyWindow(true);
+      // An app can claim the pane while we wait. Leave its theme to its owner.
+      if ((await terminal('size')).owner === null) await terminal('set_theme', STARTUP_THEME);
+    }, { signal, assertActive: () => { lifetime.assertActive(); signal.throwIfAborted(); } });
+  } catch (error) {
+    lifetime.assertActive();
+    if (!wait.signal.aborted && !(error instanceof RexTerminalError && error.code === 'REX_REQUEST_FAILED')) throw error;
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 function readSize(value: Record<string, unknown>) {
@@ -559,6 +605,7 @@ export function createRexTerminal(socket: string) {
       await verifyWindow(true);
       return { child: readProcessEntry(process.child), foreground: readProcessEntry(process.foreground) };
     }, lifetime, DISCOVERY_TIMEOUT_MS),
+    prepareStartupTheme: (target: RexPaneTarget, lifetime: RexRequestLifetime) => prepareRexStartupTheme(socket, target, lifetime),
     input: (target: RexPaneTarget, input: RexInput, lifetime: RexRequestLifetime,
       verifyProcess?: () => Promise<void>, beforeSend?: () => void) => withControl(socket, async (call) => {
       const { terminal, verifyWindow } = await openPane(call, target);
