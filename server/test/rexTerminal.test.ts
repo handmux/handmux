@@ -129,7 +129,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
   empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false, terminalProcess,
-  startupSeed, startupOwner = null,
+  startupSeed, startupOwner = null, terminalSize,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
@@ -142,6 +142,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   terminalProcess?: () => unknown;
   startupSeed?: () => Buffer | undefined;
   startupOwner?: string | null;
+  terminalSize?: (blockId: string) => Record<string, unknown> | Promise<Record<string, unknown>>;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -309,6 +310,12 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           return reply({});
         case 'com.superlogical.terminal.size':
           expect(attached).toBe(true);
+          if (terminalSize) {
+            void Promise.resolve(terminalSize(payload.block_id)).then(size => {
+              if (socket.readyState === WebSocket.OPEN) reply(size);
+            });
+            return;
+          }
           return reply({ columns: 80, rows: 24, owner: payload.block_id === createdBlock ? startupOwner : null });
         case 'com.superlogical.terminal.set_theme':
           expect(attached).toBe(true);
@@ -993,6 +1000,37 @@ describe('shared terminal routes', () => {
     await api.get('/api/history').set(auth).query({ pane }).expect(404);
     await api.get('/api/pane-cwd').set(auth).query({ pane }).expect(404);
     await api.post('/api/keys').set(auth).send({ pane, keys: ['Enter'] }).expect(404);
+  });
+
+  it('reads current grid sizes only for local terminals of the requested Rex pane map', async () => {
+    const terminalSize = vi.fn(() => ({ columns: 106, rows: 29 }));
+    const { api } = await startRex({ management: true, terminalSize });
+    const sessionId = `rex:s:${instance}:${session.slice(8)}`;
+    const windowId = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    await api.get('/api/sessions/topology').set(auth).query({ session: sessionId }).expect(200);
+    expect(terminalSize).not.toHaveBeenCalled();
+
+    const getPanes = () => api.get('/api/panes').set(auth).query({ window: windowId }).expect(200);
+    const { body: panes } = await getPanes();
+    expect(panes[0]).toMatchObject({ width: 106, height: 29, layout: rect(0, 0, .6, 1) });
+    expect(panes[1]).not.toHaveProperty('width');
+    expect(panes[2]).not.toHaveProperty('width');
+    expect(terminalSize.mock.calls).toEqual([[block]]);
+
+    terminalSize.mockReturnValueOnce({ columns: 104, rows: 31 });
+    expect((await getPanes()).body[0]).toMatchObject({ width: 104, height: 31 });
+  });
+
+  it('returns the Rex pane map when a native size lookup stalls', async () => {
+    const terminalSize = vi.fn(() => new Promise<Record<string, unknown>>(() => {}));
+    const { api, controlClients } = await startRex({ management: true, terminalSize });
+    const windowId = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    const { body: panes } = await api.get('/api/panes').set(auth).query({ window: windowId })
+      .timeout({ response: 1_500 }).expect(200);
+    expect(panes[0]).toMatchObject({ layout: rect(0, 0, .6, 1) });
+    expect(panes[0]).not.toHaveProperty('width');
+    expect(terminalSize.mock.calls).toEqual([[block]]);
+    await vi.waitFor(() => expect(controlClients.size).toBe(0));
   });
 
   it('tracks the active local process for default Rex window names on both list routes', async () => {

@@ -273,28 +273,30 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       'Rex terminal management timed out. Refresh the session before retrying.'),
     lifetime => serializePaneInput(`rex:manage:${target.instance}:${target.session}`, () => operation(terminal, lifetime)));
   };
-  const rexWindows = async (target: RexSessionTarget, includeAutoNames = true) => {
-    const { windows } = await requireRex().windows(target, undefined, includeAutoNames);
-    return windows.map(window => {
-      const address = { ...target, window: window.id };
-      const paneList = window.panes.map(({ id, splits, ...pane }, index) => {
-        const width = splits?.width;
-        const height = splits?.height;
-        return {
-          ...pane, id: rexPaneId({ ...address, block: id }), index, ...(!pane.renderable ? { agent: null } : {}),
-          ...(width || height ? { splitRatios: {
-            ...(width ? { width: { id: width.id, ratio: width.isBefore ? width.ratio : 1 - width.ratio, beforeRatio: width.ratio } } : {}),
-            ...(height ? { height: { id: height.id, ratio: height.isBefore ? height.ratio : 1 - height.ratio, beforeRatio: height.ratio } } : {}),
-          } } : {}),
-        };
-      });
-      const activePaneId = paneList.find(pane => pane.active)?.id ?? paneList[0]?.id;
+  const rexWindow = (target: RexSessionTarget,
+    window: Awaited<ReturnType<RexTerminal['windowPanes']>> & { autoName?: string }) => {
+    const address = { ...target, window: window.id };
+    const paneList = window.panes.map(({ id, splits, ...pane }, index) => {
+      const width = splits?.width;
+      const height = splits?.height;
       return {
-        id: rexWindowId(address), name: window.name, active: window.active, panes: paneList.length,
-        ...(window.autoName ? { autoName: window.autoName } : {}),
-        ...(activePaneId ? { activePaneId } : {}), paneList,
+        ...pane, id: rexPaneId({ ...address, block: id }), index, ...(!pane.renderable ? { agent: null } : {}),
+        ...(width || height ? { splitRatios: {
+          ...(width ? { width: { id: width.id, ratio: width.isBefore ? width.ratio : 1 - width.ratio, beforeRatio: width.ratio } } : {}),
+          ...(height ? { height: { id: height.id, ratio: height.isBefore ? height.ratio : 1 - height.ratio, beforeRatio: height.ratio } } : {}),
+        } } : {}),
       };
     });
+    const activePaneId = paneList.find(pane => pane.active)?.id ?? paneList[0]?.id;
+    return {
+      id: rexWindowId(address), name: window.name, active: window.active, panes: paneList.length,
+      ...(window.autoName ? { autoName: window.autoName } : {}),
+      ...(activePaneId ? { activePaneId } : {}), paneList,
+    };
+  };
+  const rexWindows = async (target: RexSessionTarget) => {
+    const { windows } = await requireRex().windows(target, undefined, true);
+    return windows.map(window => rexWindow(target, window));
   };
   const probeRex = async () => {
     const rex = rexAtCurrentSocket();
@@ -502,8 +504,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       if (isWindowId(id)) return { panes: await commands.listPanes(id), identify: true as const };
       const target = rexResource(id);
       if (target?.kind !== 'w') throw missingWindow();
-      const window = (await rexWindows(target, false)).find(window => window.id === id);
-      if (!window) throw missingWindow();
+      const window = rexWindow(target, await requireRex().windowPanes(target));
       return { panes: window.paneList, identify: false as const };
     },
     async cwd(id: unknown) {

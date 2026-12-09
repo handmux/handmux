@@ -2132,16 +2132,16 @@ describe('App management dimensions', () => {
     const first = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
     const second = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e1`;
     const split = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
-    const panes = (ratio: number) => [
-      { id: first, splitRatios: { width: { id: split, ratio, beforeRatio: ratio } }, layout: { x: 0, y: 0, width: ratio, height: 1, layer: 0 } },
-      { id: second, splitRatios: { width: { id: split, ratio: 1 - ratio, beforeRatio: ratio } }, layout: { x: ratio, y: 0, width: 1 - ratio, height: 1, layer: 0 } },
+    const panes = (ratio: number, columns = 80) => [
+      { id: first, width: columns, height: 29, splitRatios: { width: { id: split, ratio, beforeRatio: ratio } }, layout: { x: 0, y: 0, width: ratio, height: 1, layer: 0 } },
+      { id: second, width: 40, height: 29, splitRatios: { width: { id: split, ratio: 1 - ratio, beforeRatio: ratio } }, layout: { x: ratio, y: 0, width: 1 - ratio, height: 1, layer: 0 } },
     ];
     localStorage.setItem('tw_bound', JSON.stringify([binding]));
     api.getSessions.mockResolvedValue([rexSession]);
     api.getWindows.mockResolvedValue([rexWindow]);
     api.getPanes.mockResolvedValue(panes(.5));
     api.resizeRexSplit.mockImplementationOnce(async () => {
-      api.getPanes.mockResolvedValue(panes(.6));
+      api.getPanes.mockResolvedValue(panes(.6, 91));
       return { previousRatio: .5, ratio: .6 };
     }).mockImplementationOnce(async () => {
       api.getPanes.mockResolvedValue(panes(.5));
@@ -2151,6 +2151,14 @@ describe('App management dimensions', () => {
     await act(async () => { await windowBarProps().onManagePane(first); });
     expect(screen.getByText('50%')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '分屏高度 +1' })).toBeNull();
+
+    api.getPanes.mockResolvedValueOnce(panes(.5, 84));
+    await act(async () => { await windowBarProps().onBeforePaneMapOpen?.(rexWindow.id); });
+    expect(windowBarProps().panes[0]?.width).toBe(84);
+    const oldMap = deferred<ReturnType<typeof panes>>();
+    api.getPanes.mockReturnValueOnce(oldMap.promise);
+    const pendingMap = windowBarProps().onBeforePaneMapOpen?.(rexWindow.id);
+
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
       await flush();
@@ -2158,6 +2166,9 @@ describe('App management dimensions', () => {
     expect(api.resizeRexSplit).toHaveBeenLastCalledWith(first, { axis: 'width', id: split, delta: 10 });
     expect(screen.getByText('60%')).toBeTruthy();
     expect(windowBarProps().panes[0]?.layout).toMatchObject({ width: .6 });
+    await act(async () => { oldMap.resolve(panes(.5, 84)); await pendingMap; });
+    expect(windowBarProps().panes[0]?.width).toBe(91);
+    expect(screen.getByText('60%')).toBeTruthy();
     await act(async () => { await windowBarProps().onManagePane(second); });
     expect(screen.getByText('40%')).toBeTruthy();
     await act(async () => {
@@ -2168,6 +2179,8 @@ describe('App management dimensions', () => {
       restore: [{ id: split, ratio: .5, expectedRatio: .6 }],
     });
     expect(screen.getByText('50%')).toBeTruthy();
+    expect(windowBarProps().panes[0]?.width).toBe(80);
+    expect(terminal.flash).not.toHaveBeenCalled();
   });
 
   it('refreshes pane geometry from tmux before opening the pane map', async () => {

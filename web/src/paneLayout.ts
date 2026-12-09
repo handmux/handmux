@@ -1,4 +1,4 @@
-// Pure geometry for the pane layout map: a SIMPLIFIED schematic of the real tmux split. No DOM —
+// Pure geometry for the pane layout map: a SIMPLIFIED schematic of the real tiled split. No DOM —
 // unit-tested. Same "extract the pure bits" pattern as terminalViewport.js / terminalSeed.js.
 //
 // Deliberately NOT proportional: we don't reproduce each pane's real cell size, only the split
@@ -148,46 +148,84 @@ function trackOffsets(edges: readonly number[], spans: readonly (readonly [numbe
   return offsets;
 }
 
-// The map mosaic: pixel rects on the fixed base box, one per pane, laid out by equal division of each
-// split. Cell width/height are rendered pixels; cols/rows preserve the real tmux terminal dimensions
-// for quiet metadata in roomy tiles. Returns null when geometry is missing.
+type PaneRect = Pick<PaneGeometry, 'left' | 'top' | 'width' | 'height'>;
+
+function schematicLayout(rects: readonly PaneRect[], panes: readonly PaneLayoutSource[]): PaneMapLayout | null {
+  const totalCols = Math.max(...rects.map((p) => p.left + p.width));
+  const totalRows = Math.max(...rects.map((p) => p.top + p.height));
+  if (totalCols <= 0 || totalRows <= 0) return null;
+
+  const xs = uniqSorted(rects.flatMap((p) => [p.left, p.left + p.width]));
+  const ys = uniqSorted(rects.flatMap((p) => [p.top, p.top + p.height]));
+  const xSpans = rects.map((pane): [number, number] => [pane.left, pane.left + pane.width]);
+  const ySpans = rects.map((pane): [number, number] => [pane.top, pane.top + pane.height]);
+  const xOff = trackOffsets(xs, xSpans, MAP_W - MAP_PAD * 2);
+  const yOff = trackOffsets(ys, ySpans, MAP_H - MAP_PAD * 2);
+
+  const cells = rects.map((rect, seq) => {
+    const pane = panes[seq]!;
+    const x0 = xOff[xs.indexOf(rect.left)]?.at ?? 0;
+    const x1 = xOff[xs.indexOf(rect.left + rect.width)]?.at ?? x0;
+    const y0 = yOff[ys.indexOf(rect.top)]?.at ?? 0;
+    const y1 = yOff[ys.indexOf(rect.top + rect.height)]?.at ?? y0;
+    return {
+      id: pane.id, active: !!pane.active,
+      ...(pane.command !== undefined ? { command: pane.command } : {}),
+      ...(pane.layout ? { layer: pane.layout.layer } : {}),
+      seq,
+      left: x0, top: y0, width: x1 - x0, height: y1 - y0,
+      ...(fin(pane.width) && fin(pane.height) ? { cols: pane.width, rows: pane.height } : {}),
+    };
+  });
+  return { w: MAP_W, h: MAP_H, cells };
+}
+
+// Rex adjacent edges share a coordinate. Number the distinct edges, merging only float noise.
+function normalizedEdgeIndices(spans: readonly [number, number][]): Map<number, number> {
+  const edges = uniqSorted(spans.flat());
+  const tolerance = Math.min(1e-9, ...spans.map(([start, end]) => (end - start) / 2));
+  const indices = new Map<number, number>();
+  let index = 0;
+  let start = edges[0] ?? 0;
+  for (const edge of edges) {
+    if (edge - start > tolerance) {
+      index++;
+      start = edge;
+    }
+    indices.set(edge, index);
+  }
+  return indices;
+}
+
+function rexTiledRects(layouts: readonly NormalizedPaneLayout[]): PaneRect[] {
+  const xs = normalizedEdgeIndices(layouts.map(({ x, width }) => [x, x + width]));
+  const ys = normalizedEdgeIndices(layouts.map(({ y, height }) => [y, y + height]));
+  // Give each track two synthetic cells with a one-cell border, as in the tmux pane map.
+  return layouts.map(({ x, y, width, height }) => {
+    const left = xs.get(x)! * 3;
+    const top = ys.get(y)! * 3;
+    return { left, top, width: xs.get(x + width)! * 3 - 1 - left, height: ys.get(y + height)! * 3 - 1 - top };
+  });
+}
+
+// The fixed tiled mosaic uses actual terminal columns and rows as tile metadata.
 export function paneLayout(panes: readonly PaneLayoutSource[] | null | undefined): PaneMapLayout | null {
   if (panes?.length && panes.every((pane) => pane.layout !== undefined)) {
+    const layouts = panes.map(pane => pane.layout!);
+    if (layouts.every(layout => layout.layer === 0)) {
+      const rects = rexTiledRects(layouts);
+      return rects.every(rect => rect.width > 0 && rect.height > 0) ? schematicLayout(rects, panes) : null;
+    }
+    const innerWidth = MAP_W - MAP_PAD * 2;
+    const innerHeight = MAP_H - MAP_PAD * 2;
     const cells = panes.map(({ id, active, layout }, seq) => {
       const { x, y, width, height, layer } = layout!;
-      const innerWidth = MAP_W - MAP_PAD * 2;
-      const innerHeight = MAP_H - MAP_PAD * 2;
       return { id, seq, active: !!active, layer, left: x * innerWidth, top: y * innerHeight,
         width: width * innerWidth, height: height * innerHeight };
     });
     return { w: MAP_W, h: MAP_H, cells };
   }
-  if (!hasGeometry(panes)) return null;
-  const totalCols = Math.max(...panes.map((p) => p.left + p.width));
-  const totalRows = Math.max(...panes.map((p) => p.top + p.height));
-  if (totalCols <= 0 || totalRows <= 0) return null;
-
-  const xs = uniqSorted(panes.flatMap((p) => [p.left, p.left + p.width]));
-  const ys = uniqSorted(panes.flatMap((p) => [p.top, p.top + p.height]));
-  const xSpans = panes.map((pane): [number, number] => [pane.left, pane.left + pane.width]);
-  const ySpans = panes.map((pane): [number, number] => [pane.top, pane.top + pane.height]);
-  const xOff = trackOffsets(xs, xSpans, MAP_W - MAP_PAD * 2);
-  const yOff = trackOffsets(ys, ySpans, MAP_H - MAP_PAD * 2);
-
-  const cells = panes.map((p, seq) => {
-    const x0 = xOff[xs.indexOf(p.left)]?.at ?? 0;
-    const x1 = xOff[xs.indexOf(p.left + p.width)]?.at ?? x0;
-    const y0 = yOff[ys.indexOf(p.top)]?.at ?? 0;
-    const y1 = yOff[ys.indexOf(p.top + p.height)]?.at ?? y0;
-    return {
-      id: p.id, active: !!p.active,
-      ...(p.command !== undefined ? { command: p.command } : {}),
-      seq,
-      left: x0, top: y0, width: x1 - x0, height: y1 - y0,
-      cols: p.width, rows: p.height,
-    };
-  });
-  return { w: MAP_W, h: MAP_H, cells };
+  return hasGeometry(panes) ? schematicLayout(panes, panes) : null;
 }
 
 // Classify one pixel-sized cell (a paneLayout cell) so the component can degrade content for cramped

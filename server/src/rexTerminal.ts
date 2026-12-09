@@ -16,6 +16,7 @@ const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
 const DISCOVERY_TIMEOUT_MS = 1_000;
 const WINDOW_NAMES_TIMEOUT_MS = 250;
+const PANE_SIZES_TIMEOUT_MS = 250;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 1024;
 const STARTUP_THEME_WAIT_MS = 2_500;
@@ -696,6 +697,30 @@ export function createRexTerminal(socket: string) {
       lifetime?.assertActive();
       return { windows };
     }, lifetime),
+    windowPanes: (target: RexWindowTarget) => withControl(socket, async (call, connection) => {
+      const { host } = await readInstance(call, target.instance);
+      const window = findWindow(await readWindows(call, target.session, host), target.window);
+      const panes: Array<typeof window.panes[number] & Partial<ReturnType<typeof readSize>>> = window.panes;
+      if (panes.length < 2 || panes.some(pane => pane.layout?.layer !== 0)) return { ...window, panes };
+
+      // Grid sizes decorate one open pane map. Return the outline even if a size probe stalls.
+      const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZES_TIMEOUT_MS);
+      try {
+        for (const pane of panes) {
+          if (connection.signal.aborted) break;
+          if (!pane.renderable) continue;
+          try {
+            const terminal = terminalCall(call, { ...target, block: pane.id });
+            Object.assign(pane, readSize(await terminal('size')));
+          } catch (error) {
+            if (!(error instanceof RexTerminalError)) throw error;
+          }
+        }
+      } finally {
+        clearTimeout(deadline);
+      }
+      return { ...window, panes };
+    }),
     history: (target: RexPaneTarget, depth: number) => withControl(socket, async (call) => {
       const { terminal } = await openPane(call, target);
       const { width, height } = readSize(await terminal('size'));

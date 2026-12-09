@@ -797,22 +797,22 @@ describe('WindowBar', () => {
 });
 
 
-it('renders normalized Rex split geometry and marks placeholders without character grid dimensions', () => {
+it('uses equal Rex pane-map tracks, shows terminal dimensions and keeps placeholders marked', () => {
   const rexPanes = [
-    { id: 'rex:p:left', name: 'Shell', renderable: true, layout: { x: 0, y: 0, width: .65, height: 1, layer: 0 } },
-    { id: 'rex:p:right-top', name: 'Files', renderable: false, agent: null, layout: { x: .65, y: 0, width: .35, height: .5, layer: 0 } },
-    { id: 'rex:p:right-bottom', name: 'Shell 2', renderable: true, layout: { x: .65, y: .5, width: .35, height: .5, layer: 0 } },
+    { id: 'rex:p:left', name: 'Shell', renderable: true, width: 106, height: 29, layout: { x: 0, y: 0, width: .65, height: 1, layer: 0 } },
+    { id: 'rex:p:right-top', name: 'Files', renderable: false, agent: null, layout: { x: .65, y: 0, width: .35, height: .1 + .2, layer: 0 } },
+    { id: 'rex:p:right-bottom', name: 'Shell 2', renderable: true, width: 37, height: 18, layout: { x: .65, y: .3, width: .35, height: .7, layer: 0 } },
   ];
   render({ ...base, windows: [{ ...windows[0], panes: 3 }], panes: rexPanes, currentPaneId: rexPanes[0].id });
   expect(container.querySelector('.wt-trigger .terminal-mark')).not.toBeNull();
   fire(container.querySelector('.wt-trigger'), 'click');
   const options = [...document.querySelectorAll('.pane-map [role="option"]')];
   expect(options.map(node => [node.style.left, node.style.top, node.style.width, node.style.height])).toEqual([
-    ['6px', '6px', '153.4px', '146px'], ['159.4px', '6px', '82.6px', '73px'], ['159.4px', '79px', '82.6px', '73px'],
+    ['6px', '6px', '117px', '146px'], ['125px', '6px', '117px', '72px'], ['125px', '80px', '117px', '72px'],
   ]);
   expect(options[1].getAttribute('aria-label')).toMatch(/Files.+暂不可显示/);
   expect(options.map(option => !!option.querySelector('.terminal-mark'))).toEqual([true, false, true]);
-  expect(document.querySelector('.pane-map .pmc-dims')).toBeNull();
+  expect(options.map(option => option.querySelector('.pmc-dims')?.textContent)).toEqual(['106×29', undefined, '37×18']);
 });
 
 it('shows Rex terminal icons in single-pane tabs and prefers an Agent mark when reported', () => {

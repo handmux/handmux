@@ -3373,7 +3373,13 @@ export default function App() {
   const refreshPaneMap = useCallback(async (targetWindowId = current?.window?.id) => {
     if (!targetWindowId) return;
     try {
-      refreshPanes(targetWindowId, await getPanes(targetWindowId));
+      if (isRexWindowAddress(targetWindowId)) {
+        const revision = windowGeometryRevisionRef.current.get(targetWindowId);
+        const panes = await getPanes(targetWindowId, { fresh: true });
+        if (windowGeometryRevisionRef.current.get(targetWindowId) === revision) refreshPanes(targetWindowId, panes);
+      } else {
+        refreshPanes(targetWindowId, await getPanes(targetWindowId));
+      }
     } catch (e) {
       handledAuth(e);
     }

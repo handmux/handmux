@@ -132,6 +132,14 @@ describe('paneLayout (equal-division schematic)', () => {
     expect(paneLayout([{ id: '%1', command: 'zsh' }])).toBe(null);
     expect(paneLayout([{ id: '%1', left: 0, top: 0, width: 0, height: 0 }])).toBe(null);
   });
+
+  it('keeps floating layers proportionally positioned over the base map', () => {
+    const { cells } = paneLayout([
+      { id: 'rex:p:base', layout: { x: 0, y: 0, width: 1, height: 1, layer: 0 } },
+      { id: 'rex:p:float', layout: { x: .25, y: .25, width: .5, height: .5, layer: 1 } },
+    ]);
+    expect(cells[1]).toMatchObject({ layer: 1, left: 59, top: 36.5, width: 118, height: 73 });
+  });
 });
 
 describe('cellFit', () => {
