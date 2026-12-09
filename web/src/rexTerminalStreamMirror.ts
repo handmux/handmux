@@ -1,4 +1,5 @@
 import wasmUrl from './vendor/ghostty/ghostty-vt.wasm?url';
+import type { ITheme } from '@xterm/xterm';
 import type { TerminalStreamSnapshot } from './terminalStreamMirror.js';
 
 const LIVE_HISTORY_LINES = 100;
@@ -13,6 +14,10 @@ const TERMINAL_CURSOR_ROW = 4;
 const TERMINAL_ACTIVE_SCREEN = 6;
 const TERMINAL_CURSOR_VISIBLE = 7;
 const TERMINAL_MOUSE_TRACKING = 11;
+const TERMINAL_COLOR_FOREGROUND = 18;
+const TERMINAL_COLOR_BACKGROUND = 19;
+const TERMINAL_COLOR_CURSOR = 20;
+const TERMINAL_COLOR_PALETTE = 21;
 const TERMINAL_MODE = 37;
 const SGR_MOUSE_MODE = 1006;
 const TERMINAL_SCROLLBACK_LINES = 29;
@@ -21,6 +26,15 @@ const FORMATTER_FORMAT = 1;
 const FORMATTER_TRIM = 3;
 const FORMATTER_EXTRAS = 5;
 const FORMAT_VT = 1;
+const PALETTE_BYTES = 256 * 3;
+const ANSI_COLORS = [
+  'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+  'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite',
+] as const;
+
+function rgbHex(red: number, green: number, blue: number): string {
+  return `#${((red << 16) | (green << 8) | blue).toString(16).padStart(6, '0')}`;
+}
 
 interface GhosttyExports {
   memory: WebAssembly.Memory;
@@ -135,7 +149,7 @@ export async function createRexTerminalStreamMirror(
       w.ghostty_wasm_free(pointer, bytes.length);
     }
   };
-  const fields = allocate(8);
+  const fields = allocate(PALETTE_BYTES);
   const prefix = new TextEncoder().encode(`\x1b_rex1;${nonce};`);
   const text = new TextDecoder();
   let terminal = 0;
@@ -143,11 +157,39 @@ export async function createRexTerminalStreamMirror(
   let revision = 1;
   let pending = new Uint8Array(0);
   let disposed = false;
+  let lastTheme: { signature: string; value: ITheme } | undefined;
 
   const get = (kind: number, length: 1 | 2 | 4): number => {
     requireSuccess(w.ghostty_terminal_get(terminal, kind, fields), 'terminal data');
     if (length === 1) return view().getUint8(fields);
     return length === 2 ? view().getUint16(fields, true) : view().getUint32(fields, true);
+  };
+  const getColor = (kind: number): string | undefined => {
+    if (w.ghostty_terminal_get(terminal, kind, fields) !== 0) return undefined;
+    const data = view();
+    return rgbHex(data.getUint8(fields), data.getUint8(fields + 1), data.getUint8(fields + 2));
+  };
+  const readTheme = (): ITheme => {
+    const foreground = getColor(TERMINAL_COLOR_FOREGROUND);
+    const background = getColor(TERMINAL_COLOR_BACKGROUND);
+    const cursor = getColor(TERMINAL_COLOR_CURSOR) ?? foreground;
+    requireSuccess(w.ghostty_terminal_get(terminal, TERMINAL_COLOR_PALETTE, fields), 'terminal palette');
+    const palette = new Uint8Array(w.memory.buffer, fields, PALETTE_BYTES);
+    const signature = [foreground, background, cursor, String.fromCharCode(...palette)].join('|');
+    if (lastTheme?.signature === signature) return lastTheme.value;
+    const colors = Array.from({ length: 256 }, (_, index) => {
+      const offset = index * 3;
+      return rgbHex(palette[offset]!, palette[offset + 1]!, palette[offset + 2]!);
+    });
+    const value: ITheme = {
+      ...Object.fromEntries(ANSI_COLORS.map((name, index) => [name, colors[index]])),
+      extendedAnsi: colors.slice(ANSI_COLORS.length),
+      ...(foreground === undefined ? {} : { foreground }),
+      ...(background === undefined ? {} : { background, cursorAccent: background }),
+      ...(cursor === undefined ? {} : { cursor }),
+    };
+    lastTheme = { signature, value };
+    return value;
   };
   const write = (bytes: Uint8Array): void => {
     withBytes(bytes, (pointer) => w.ghostty_terminal_vt_write(terminal, pointer, bytes.length));
@@ -196,7 +238,7 @@ export async function createRexTerminalStreamMirror(
     disposed = true;
     if (formatter) w.ghostty_formatter_free(formatter);
     if (terminal) w.ghostty_terminal_free(terminal);
-    w.ghostty_wasm_free(fields, 8);
+    w.ghostty_wasm_free(fields, PALETTE_BYTES);
   };
 
   try {
@@ -273,6 +315,7 @@ export async function createRexTerminalStreamMirror(
       lastProjection = {
         revision,
         ansi: (alt ? '\x1b[?1049h\x1b[H' : '') + lines.join('\r\n'),
+        theme: readTheme(),
         cur: { row: Math.max(0, lines.length - 1 - cursorLine), col: cursorCol, vis: cursorVisible },
         cursorVisible, alt, mouseAware, boundaryLine: alt ? null : historyRows,
         bufferRows: lines.length, paneRows, paneCols,

@@ -27,7 +27,7 @@ export function terminalSessionNameParts(session: TerminalSessionIdentity): { na
 
 export function terminalSessionLabel(session: TerminalSessionIdentity): string {
   const { name, badge } = terminalSessionNameParts(session);
-  return name && badge ? `${badge} · ${name}` : name || badge || '';
+  return name && badge ? `${name} · ${badge}` : name || badge || '';
 }
 
 export function terminalSessionCapabilities(session: TerminalSessionIdentity | undefined): TerminalBackendCapabilities {

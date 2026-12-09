@@ -5664,14 +5664,14 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   await flush();
   fireEvent.click(requiredElement(document, '.drawer-bind'));
   await flush();
-  fireEvent.click(screen.getByRole('button', { name: 'Rex shared' }));
+  fireEvent.click(screen.getByRole('button', { name: 'shared Rex' }));
   await flush();
   expect(terminalProps()).toMatchObject({ pane: rexPane.id, stream: false, writeEnabled: true });
   expect(windowBarProps()).toMatchObject({ currentWindowId: rexWindow.id, managementEnabled: false });
   expect(decodeURIComponent(location.hash)).toContain(binding);
   expect(getBoundSessions()).toEqual([tmuxSession.name, binding]);
-  const title = within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'Rex · shared' });
-  expect(within(title).getByText('Rex').nextElementSibling?.textContent).toBe('shared');
+  const title = within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'shared · Rex' });
+  expect(within(title).getByText('Rex').previousElementSibling?.textContent).toBe('shared');
   const previousInput = terminalProps().onInputData;
   act(() => previousInput?.(rexPane.id, 'a'));
   await flush();
@@ -5679,8 +5679,8 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
   const drawer = within(requiredElement(document, '#session-drawer'));
-  const rexHeading = drawer.getByRole('button', { name: 'Rex shared' });
-  expect(within(rexHeading).getByText('Rex').nextElementSibling?.textContent).toBe('shared');
+  const rexHeading = drawer.getByRole('button', { name: 'shared Rex' });
+  expect(within(rexHeading).getByText('Rex').previousElementSibling?.textContent).toBe('shared');
   expect(within(drawer.getByRole('button', { name: 'shared' })).queryByText('Rex')).toBeNull();
   fireEvent.click(drawer.getByText(tmuxWindow.name));
   await flush();
@@ -5866,7 +5866,7 @@ it('prefills the Rex display name and preserves its binding, history, and deep l
   expect(getBoundSessions()).toEqual(['shared', session.name]);
   expect(decodeURIComponent(location.hash)).toContain(session.name);
   expect(JSON.parse(localStorage.getItem('tw_recent')!)).toEqual({ [session.name]: ['pwd'], shared: ['ls'] });
-  expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'Rex · renamed' })).toBeTruthy();
+  expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'renamed · Rex' })).toBeTruthy();
 });
 
 it('shows safe Rex window labels in the drawer and management sheet without pre-filling generated IDs', async () => {

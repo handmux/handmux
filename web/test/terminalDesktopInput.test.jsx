@@ -730,11 +730,18 @@ describe('desktop terminal input', () => {
       const nonce = /\x1b_rex1;([0-9]+);/.exec(new TextDecoder().decode(seed))[1];
       await act(async () => callbacks.onRexSeed(nonce, seed, () => true));
       await act(async () => {
+        await callbacks.onData(new TextEncoder().encode(
+          '\x1b]10;#1f2328\x1b\\\x1b]11;#ffffff\x1b\\\x1b]12;#0969da\x1b\\\x1b]4;1;#cf222e\x1b\\',
+        ));
         await callbacks.onData(from64(rexFrames.next));
         vi.advanceTimersByTime(450);
       });
       const term = mocks.instances[0];
       expect(mocks.instances).toHaveLength(1);
+      expect(term.options.theme).toMatchObject({
+        foreground: '#1f2328', background: '#ffffff', cursor: '#0969da', red: '#cf222e',
+      });
+      expect(term.options.minimumContrastRatio).toBe(1);
       expect(term.write.mock.calls.some(([data]) => data.includes('NEXT_LIVE_PAYLOAD'))).toBe(true);
       expect(mocks.getHistory).not.toHaveBeenCalled();
 
@@ -772,6 +779,7 @@ describe('desktop terminal input', () => {
       await act(async () => { vi.advanceTimersByTime(1200); });
       expect(suspend).toHaveBeenCalledOnce();
       expect(mocks.getHistory).toHaveBeenCalledWith('rex:p:fixture', expect.any(Number), null, expect.any(AbortSignal));
+      expect(term.options.theme).toMatchObject({ foreground: '#1f2328', background: '#ffffff' });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1605,6 +1613,7 @@ describe('desktop terminal input', () => {
     let view;
     await act(async () => { view = render(<Terminal pane="rex:p:fixture" />); });
     expect(mocks.instances[0].scrollToTop).toHaveBeenCalled();
+    expect(mocks.instances[0].options.minimumContrastRatio).toBe(4.5);
     const { active } = mocks.instances[0].buffer;
     active.viewportY = 0;
     active.baseY = 16;

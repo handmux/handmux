@@ -27,7 +27,7 @@ import type { TerminalSeedMessage } from '../terminalStreamProtocol.js';
 import { isRexPaneAddress } from '../terminalSessions.js';
 import TerminalOverlays from './TerminalOverlays.jsx';
 import type {TerminalOverlaysProps} from './TerminalOverlays.jsx';
-import { openXterm } from '../terminalXterm.js';
+import { openXterm, TERMINAL_THEME } from '../terminalXterm.js';
 import type { TerminalDocLinkHandler } from '../terminalXterm.js';
 import { createTerminalSelectionController } from '../terminalSelectionController.js';
 import type {
@@ -112,6 +112,7 @@ const LIVE_SCROLL_SLACK = 15; // scrolled up within this many lines of the botto
                               // (keep polling + follow new output); scroll up further to browse/pause
 const STREAM_BACKGROUND_RESET_MS = 10000;
 const STREAM_HISTORY_SUSPEND_MS = 10000;
+const REX_FALLBACK_CONTRAST = 4.5;
 
 // Snapshot mode rewrites capture-pane frames. Stream mode parses raw tmux output in an exact
 // pane-sized off-screen core and paints coalesced revisions into this one visible xterm. Scrolling
@@ -390,6 +391,9 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       onDesktopSelection: (active) => desktopSelectionRef.current?.(active),
       getDocLinkHandler: () => !disposed && readableRef.current ? onDocLinkTapRef.current : undefined,
     });
+    // Rex VT captures omit the source pane's default colors. Keep text legible until a live
+    // frame supplies them, including when the pane is opened directly in snapshot mode.
+    if (isRexPaneAddress(pane)) term.options.minimumContrastRatio = REX_FALLBACK_CONTRAST;
     termRef.current = term;
     forwardPageKeyRef.current = forwardPageKey;
     return () => {
@@ -485,6 +489,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     let freezeTouchForHistoryPull = () => {};
     let settleHistoryAnchor = (target: number): void => term.scrollToLine(target);
     let lastAnsi: string | null = null;
+    let lastStreamTheme: TerminalStreamSnapshot['theme'];
     let lastCur = ''; // last frame's cursor key (row,col,vis) — a cursor-only move must still repaint
     let curInfo: TerminalCursor | null = null; // last frame's cursor {row,col,vis}, placed by placeCursor() after sizing settles
     let seedRows = 0; // rows in the last seed (trimmed capture) — cur.row counts up from its bottom
@@ -1174,6 +1179,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         paneRows = frame.paneRows;
         scheduleFit();
         return;
+      }
+      const theme = frame.theme;
+      if (theme && theme !== lastStreamTheme) {
+        term.options.theme = { ...TERMINAL_THEME, ...theme };
+        term.options.minimumContrastRatio = theme.foreground && theme.background ? 1 : REX_FALLBACK_CONTRAST;
+        lastStreamTheme = theme;
       }
       const layoutGeneration = fitGeneration;
       let paintFinished = false;
