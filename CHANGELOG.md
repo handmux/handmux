@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 在澄清弹窗里点进自由填写框时，立即取消原来的选项。
 - CodeBuddy 真实等待授权时会显示「需要你」，即使最初的权限请求没有附带选项。
 - CodeBuddy 的 REPL 授权卡会显示完整代码和操作说明，可直接在对话中处理。
 - CodeBuddy 的终端多选问题会在对话中弹出，并提供「打开终端」入口。

@@ -89,6 +89,15 @@ describe('AgentInteractionLayer', () => {
     expect(confirm.disabled).toBe(true);
     fireEvent.click(blue);
     expect(other.value).toBe('');
+    act(() => other.focus());
+    expect(blue.getAttribute('aria-checked')).toBe('false');
+    expect(confirm.disabled).toBe(true);
+
+    fireEvent.click(blue);
+    expect(document.activeElement).toBe(other);
+    fireEvent.click(other);
+    expect(blue.getAttribute('aria-checked')).toBe('false');
+    expect(confirm.disabled).toBe(true);
     fireEvent.change(other, { target: { value: 'Mauve' } });
     expect(blue.getAttribute('aria-checked')).toBe('false');
     expect(value.respond).not.toHaveBeenCalled();
@@ -167,12 +176,19 @@ describe('AgentInteractionLayer', () => {
     const { container } = render(<AgentInteractionLayer controller={value} />);
     const password = screen.getByLabelText('Password') as HTMLInputElement;
     const other = screen.getByLabelText('Choose or enter') as HTMLInputElement;
+    const blue = screen.getByRole('radio', { name: 'Blue Calm' });
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认' });
     expect(password.type).toBe('password');
 
     fireEvent.change(password, { target: { value: ' correct horse battery staple ' } });
+    fireEvent.click(blue);
+    expect(confirm.disabled).toBe(false);
+    act(() => other.focus());
+    expect(blue.getAttribute('aria-checked')).toBe('false');
+    expect(confirm.disabled).toBe(true);
     fireEvent.change(other, { target: { value: 'Mauve' } });
     expect(container.textContent).not.toContain('correct horse battery staple');
-    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    fireEvent.click(confirm);
 
     await waitFor(() => expect(value.respond).toHaveBeenCalledWith(interaction, {
       type: 'form', answers: {

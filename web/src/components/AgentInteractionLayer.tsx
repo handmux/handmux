@@ -184,6 +184,9 @@ export function InteractionForm({
     }
   };
   const otherLabel = t('agentConversation.interactionOther');
+  const clearSelectedOption = (): void => {
+    if (selected.length) setSelected([]);
+  };
   const content = (
     <>
       <div className="chat-gate-prompt" id={promptId}>{textQuestion ? interaction.prompt : interactionPrompt(interaction)}</div>
@@ -209,8 +212,9 @@ export function InteractionForm({
       {clarification && interaction.allowOther && (
         <input type="text" className="agent-interaction-input" aria-label={otherLabel}
           placeholder={otherLabel} value={text} maxLength={MAX_OTHER_LENGTH} disabled={busy}
+          onFocus={clearSelectedOption} onClick={clearSelectedOption}
           onChange={(event) => {
-            setSelected([]);
+            clearSelectedOption();
             setText(event.target.value);
           }} />
       )}
@@ -234,6 +238,9 @@ export function InteractionForm({
             const update = (next: string): void => setAnswers((current) => ({
               ...current, [field.id]: next,
             }));
+            const clearSelectedAnswer = (): void => {
+              if (field.type === 'select' && optionIds.has(answer)) update('');
+            };
             return (
               <section className="agent-interaction-field" key={field.id}>
                 {field.label && <div className="chat-gate-step">{field.label}</div>}
@@ -260,6 +267,7 @@ export function InteractionForm({
                     placeholder={field.type === 'select'
                       ? t('agentConversation.interactionOther')
                       : t('agentConversation.interactionPlaceholder')}
+                    onFocus={clearSelectedAnswer} onClick={clearSelectedAnswer}
                     onChange={(event) => update(event.target.value)} />
                 )}
               </section>
