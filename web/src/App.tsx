@@ -4046,11 +4046,10 @@ export default function App() {
   const projectChatLensEnabled = !!projectAgent.selection && projectChatAllowed && !!roleTarget
     && displayWorkspace?.session.id === roleTarget.sessionId && displayWorkspace.session.name === roleTarget.sessionName
     && displayWorkspace.window.id === roleTarget.windowId && displayWorkspace.paneId === roleTarget.paneId;
-  const chatLens = lens === 'chat' && !projectTerminalChatUnsupported
+  const chatLens = lens === 'chat' && !currentPaneIsPlaceholder && !projectTerminalChatUnsupported
     && (projectAgent.selection ? projectChatAllowed
       : (currentPaneIdentityPending || conversationEnabled || recoveryLookupUncertain || !!durableConversationRecovery
-        || composerRetainedForSurface || composerSurfaceTransitionPending))
-    && !current?.session.backend;
+        || composerRetainedForSurface || composerSurfaceTransitionPending));
   terminalActivityOwnerRef.current = {paneId:current?.paneId ?? null,
     allowed:!needToken && projectCarrierWritable && !chatLens};
   const conversationActivation = useAgentConversationActivation(
@@ -4151,7 +4150,7 @@ export default function App() {
     ? (recoveryLookupUncertain ? rememberedConversationIdentity : null)
       ?? retainedComposerIdentityAcrossSurface ?? retainedComposerIdentity
     : null);
-  const chatLensAvailable = !current?.session.backend && currentAgentDescriptor?.capabilities.conversation === true
+  const chatLensAvailable = !currentPaneIsPlaceholder && currentAgentDescriptor?.capabilities.conversation === true
     && conversationEnabled
     && (!!normalizedConversationRun || !!normalizedConversationIdentity
       || !!durableConversationRecovery

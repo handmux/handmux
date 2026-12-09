@@ -129,6 +129,7 @@ vi.mock('@xterm/xterm', () => ({
       this.refresh = vi.fn();
       this.dispose = vi.fn();
       this.write = vi.fn((_data, callback) => callback?.());
+      this.parser = { registerCsiHandler: () => ({ dispose() {} }) };
       this.input = vi.fn();
       this.resize = vi.fn((cols, rows) => { this.cols = cols; this.rows = rows; });
       this.scrollLines = vi.fn((delta) => {
@@ -277,6 +278,7 @@ describe('desktop terminal input', () => {
 
   describe('fit-height uses a fresh authoritative frame', () => {
     let measurement;
+    let viewportHeight;
     const settleFit = async () => {
       for (let frame = 0; frame < 8; frame += 1) {
         await act(async () => { vi.advanceTimersByTime(40); await Promise.resolve(); });
@@ -323,11 +325,12 @@ describe('desktop terminal input', () => {
     beforeEach(() => {
       vi.useFakeTimers();
       setFont(12);
+      viewportHeight = 480;
       localStorage.removeItem('tw_terminal_pager');
       measurement = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function () {
         const term = mocks.instances.at(-1);
         const height = this.classList?.contains('xterm-screen')
-          ? (term?.rows || 24) * (term?.options.fontSize || 12) * 1.25 : 480;
+          ? (term?.rows || 24) * (term?.options.fontSize || 12) * 1.25 : viewportHeight;
         return { x: 0, y: 0, top: 0, left: 0, right: 800, bottom: height, width: 800, height, toJSON() {} };
       });
     });
@@ -368,6 +371,53 @@ describe('desktop terminal input', () => {
       expect(term.rows).toBe(height);
       expect(getFont()).toBe(font);
       expect(mocks.instances).toHaveLength(1); // no remount or pane switch required
+    });
+
+    it.each([true, false])('fits a 75-row Rex pane from 8px in stream=%s', async (stream) => {
+      viewportHeight = 564;
+      setFont(8);
+      let callbacks;
+      let deliverRexSeed;
+      const resync = vi.fn();
+      if (stream) {
+        const from64 = value => Uint8Array.from(atob(value), character => character.charCodeAt(0));
+        const wasm = from64(readFileSync('src/vendor/ghostty/ghostty-vt.wasm', 'base64'));
+        vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: async () => wasm.buffer }));
+        const nativeSeed = from64(rexFrames.alternate);
+        const nonce = /\x1b_rex1;([0-9]+);/.exec(new TextDecoder().decode(nativeSeed))[1];
+        const resize = new TextEncoder().encode(`\x1b_rex1;${nonce};{"type":"resize","cols":130,"rows":75,"cell_width_px":9,"cell_height_px":17}\x1b\\`);
+        const frame = new Uint8Array(nativeSeed.length + resize.length);
+        frame.set(nativeSeed);
+        frame.set(resize, nativeSeed.length);
+        deliverRexSeed = () => act(async () => callbacks.onRexSeed(nonce, frame, () => true));
+        mocks.openTerminalStream.mockImplementation((options) => {
+          callbacks = options;
+          return { pause: vi.fn(), suspend: vi.fn(), resync, close: vi.fn() };
+        });
+      } else {
+        mocks.getHistory.mockResolvedValue(capture(75));
+      }
+      try {
+        const view = render(<Terminal pane="rex:p:fit" stream={stream} />);
+        if (stream) await deliverRexSeed();
+        await settleFit();
+        const term = mocks.instances.at(-1);
+        expect(term.options.fontSize).toBe(8);
+        expect(term.rows).toBe(56);
+
+        clickFit(view);
+        if (stream) {
+          expect(resync).toHaveBeenCalledOnce();
+          await deliverRexSeed();
+        }
+        await settleFit();
+        expect(term.options.fontSize).toBe(6);
+        expect(term.rows).toBe(75);
+        expect(getFont()).toBe(6);
+        view.unmount();
+        render(<Terminal pane="rex:p:fit" readEnabled={false} />);
+        expect(mocks.instances.at(-1).options.fontSize).toBe(6);
+      } finally { vi.unstubAllGlobals(); }
     });
 
     it('ignores the older in-flight snapshot and fits the one requested after the click', async () => {
@@ -730,18 +780,11 @@ describe('desktop terminal input', () => {
       const nonce = /\x1b_rex1;([0-9]+);/.exec(new TextDecoder().decode(seed))[1];
       await act(async () => callbacks.onRexSeed(nonce, seed, () => true));
       await act(async () => {
-        await callbacks.onData(new TextEncoder().encode(
-          '\x1b]10;#1f2328\x1b\\\x1b]11;#ffffff\x1b\\\x1b]12;#0969da\x1b\\\x1b]4;1;#cf222e\x1b\\',
-        ));
         await callbacks.onData(from64(rexFrames.next));
         vi.advanceTimersByTime(450);
       });
       const term = mocks.instances[0];
       expect(mocks.instances).toHaveLength(1);
-      expect(term.options.theme).toMatchObject({
-        foreground: '#1f2328', background: '#ffffff', cursor: '#0969da', red: '#cf222e',
-      });
-      expect(term.options.minimumContrastRatio).toBe(1);
       expect(term.write.mock.calls.some(([data]) => data.includes('NEXT_LIVE_PAYLOAD'))).toBe(true);
       expect(mocks.getHistory).not.toHaveBeenCalled();
 
@@ -779,7 +822,6 @@ describe('desktop terminal input', () => {
       await act(async () => { vi.advanceTimersByTime(1200); });
       expect(suspend).toHaveBeenCalledOnce();
       expect(mocks.getHistory).toHaveBeenCalledWith('rex:p:fixture', expect.any(Number), null, expect.any(AbortSignal));
-      expect(term.options.theme).toMatchObject({ foreground: '#1f2328', background: '#ffffff' });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1613,7 +1655,6 @@ describe('desktop terminal input', () => {
     let view;
     await act(async () => { view = render(<Terminal pane="rex:p:fixture" />); });
     expect(mocks.instances[0].scrollToTop).toHaveBeenCalled();
-    expect(mocks.instances[0].options.minimumContrastRatio).toBe(4.5);
     const { active } = mocks.instances[0].buffer;
     active.viewportY = 0;
     active.baseY = 16;

@@ -257,7 +257,8 @@ export function createTerminalTouchController({
     }
     if (pinching && event.touches.length === 2) {
       if (initialPinchDistance > 0) {
-        const fontSize = Math.max(8, Math.min(
+        // A pinch starting below the manual minimum may return to the fitted size.
+        const fontSize = Math.max(Math.min(8, initialPinchFont), Math.min(
           40,
           Math.round(initialPinchFont * (touchDistance(event.touches) / initialPinchDistance)),
         ));

@@ -124,8 +124,9 @@ describe('terminal touch history pull', () => {
     }
   });
 
-  it('keeps ordinary terminal pinch when the page guard prevents native scrolling', () => {
+  it.each([[14, 200, 28], [6, 50, 6]])('keeps terminal pinch starting at %ipx when the page guard prevents native scrolling', (initialFont, distance, fittedFont) => {
     const { controller, screen, term, scheduleFit } = setup();
+    term.options.fontSize = initialFont;
     const blockPagePan = (event: Event) => event.preventDefault();
     const send = (type: string, distance: number) => {
       const event = new Event(type, { bubbles: true, cancelable: true });
@@ -138,8 +139,8 @@ describe('terminal touch history pull', () => {
     document.addEventListener('touchmove', blockPagePan, true);
     try {
       send('touchstart', 100);
-      send('touchmove', 200);
-      expect(term.options.fontSize).toBe(28);
+      send('touchmove', distance);
+      expect(term.options.fontSize).toBe(fittedFont);
       send('touchend', 0);
       expect(scheduleFit).toHaveBeenCalledOnce();
     } finally {

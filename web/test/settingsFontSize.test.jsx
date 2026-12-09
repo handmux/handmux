@@ -104,6 +104,20 @@ describe('Settings font organization', () => {
     },
   );
 
+  it.each([true, false])('keeps a fitted 6px font when decreasing with a mounted terminal=%s', (mounted) => {
+    setFont(6);
+    terminalSize = 6;
+    if (!mounted) termRef.current = null;
+    act(() => root.render(<Settings open onClose={() => {}} termRef={termRef} />));
+    act(() => row('终端字体大小').click());
+    act(() => container.querySelector('[aria-label="减小终端字体"]').click());
+    expect(container.querySelector('.settings-font-value').textContent).toBe('6px');
+    expect(getFont()).toBe(6);
+
+    act(() => container.querySelector('[aria-label="增大终端字体"]').click());
+    expect(container.querySelector('.settings-font-value').textContent).toBe('8px');
+  });
+
   it('persists a saved size when the terminal handle is not ready', () => {
     setFont(19);
     termRef.current.getFontSize.mockReturnValue(null);

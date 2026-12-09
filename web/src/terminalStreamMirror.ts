@@ -1,4 +1,4 @@
-import { Terminal as XTerm, type ITheme } from '@xterm/xterm';
+import { Terminal as XTerm } from '@xterm/xterm';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import { cursorSeq, prepareLiveSeed } from './terminalSeed.js';
 import type { TerminalCursor } from './terminalViewport.js';
@@ -72,7 +72,6 @@ export interface TerminalStreamSeedFrame {
 export interface TerminalStreamSnapshot {
   revision: number;
   ansi: string;
-  theme?: ITheme;
   cur: TerminalCursor | null;
   cursorVisible: boolean;
   alt: boolean;

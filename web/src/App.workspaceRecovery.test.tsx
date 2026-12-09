@@ -5825,6 +5825,46 @@ it('includes the existing Rex binding in the shared inbox and keeps its stable p
   })]);
 });
 
+it('opens Conversation from the existing terminal lens switch for a discovered Rex run', async () => {
+  const { session, shell, placeholder, mixed, only } = rexManagementWorkspace();
+  const { agent: _agent, ...renderablePane } = shell;
+  const windows = [{ ...mixed, paneList: [renderablePane, placeholder] }, only];
+  api.getSessionTopology.mockResolvedValue([{ session, windows }]);
+  api.getWindows.mockResolvedValue(windows);
+  api.getPanes.mockResolvedValue([renderablePane, placeholder]);
+  windowBar.renderNavigation = true;
+  await renderApp();
+  expect(screen.queryByRole('button', { name: '切换到对话视图' })).toBeNull();
+
+  const run = { agentId: 'codex', paneId: shell.id, runId: 'rex-run', sessionId: 'rex-codex-session' };
+  api.getStates.mockResolvedValue({ [shell.id]: { agent: 'codex', session: session.name, window: mixed.id } });
+  api.getAgentDiscovery.mockResolvedValue({
+    descriptors: [{ id: 'codex', label: 'Codex', capabilities: { conversation: true } }], runs: [run], health: [],
+  });
+  conversationApi.discoverAgentConversation.mockResolvedValue({
+    session: { agentId: run.agentId, sessionId: run.sessionId }, run, viewId: 'rex-conversation', historyVersion: '1',
+    capabilities: { history: true, live: 'poll', send: ['prompt'] },
+  });
+  conversationApi.readAgentConversationPage.mockResolvedValue({
+    status: 'ok', page: { sessionId: run.sessionId, viewId: 'rex-conversation', historyVersion: '1',
+      hasMore: false, items: [{ id: 'rex-reply', kind: 'message', role: 'assistant',
+        content: [{ type: 'text', text: 'Reply in the Rex conversation' }] }] },
+  });
+  await flush(5_000);
+  fireEvent.click(screen.getByRole('button', { name: '切换到对话视图' }));
+  await flush();
+  expect(screen.getByText('Reply in the Rex conversation')).toBeTruthy();
+  expect(conversationApi.discoverAgentConversation.mock.calls[0]?.[0]).toEqual(run);
+
+  fireEvent.click(screen.getByRole('button', { name: '切换到终端视图' }));
+  await flush();
+  expect(terminalProps().pane).toBe(shell.id);
+  act(() => windowBarProps().onSelectPane(placeholder.id));
+  await flush();
+  expect(screen.getByRole('status', { name: '暂不可显示' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '切换到对话视图' })).toBeNull();
+});
+
 it('selects an unsupported Rex pane in the current window and suppresses terminal and cwd requests', async () => {
   const { shell, placeholder, only, otherPane } = rexManagementWorkspace();
   await renderApp();

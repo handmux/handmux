@@ -357,7 +357,9 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
 
   const stepFont = (delta: number): void => {
     const current = termRef.current?.getFontSize?.();
-    const next = Math.max(8, Math.min(40, Math.round((current?.size ?? getFont() ?? 14) + delta)));
+    const size = current?.size ?? getFont() ?? 14;
+    const next = Math.max(8, Math.min(40, Math.round(size + delta)));
+    if (delta < 0 && next > size) return; // a fitted font can already be smaller than 8px
     const applied = termRef.current?.setFontSize?.(next);
     if (applied == null) setFont(next);
     setTerminalFont({ size: applied ?? next, auto: false });
