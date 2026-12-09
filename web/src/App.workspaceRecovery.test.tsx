@@ -6007,6 +6007,35 @@ it('refreshes Rex window scope after a conflict and requires a fresh whole-sessi
   expect(screen.queryByRole('button', { name: mixed.name })).toBeNull();
 });
 
+it('retains known terminal marks for other Rex windows when the current window closes', async () => {
+  const { session, mixed, only, otherPane } = rexManagementWorkspace();
+  const backgroundPane = { id: otherPane.id, name: 'Shell', renderable: true };
+  const background = { ...only, name: 'Background', activePaneId: backgroundPane.id, paneList: [backgroundPane] };
+  const survivorId = mixed.id.slice(0, -1) + 'c';
+  const survivor = { ...mixed, id: survivorId, name: 'Survivor', active: false,
+    paneList: mixed.paneList.map(pane => ({ ...pane, id: pane.id.replace(mixed.id.slice(-36), survivorId.slice(-36)) })) };
+  const { paneList: _mixedPanes, ...mixedSummary } = mixed;
+  const { paneList: _survivorPanes, ...survivorSummary } = survivor;
+  const { paneList: _backgroundPanes, ...backgroundSummary } = background;
+  api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed, survivor, background] }]);
+  api.getWindows.mockResolvedValue([mixedSummary, survivorSummary, backgroundSummary]);
+  api.getPanes.mockImplementation(async id => [mixed, survivor, background].find(row => row.id === id)?.paneList ?? []);
+  api.deleteWindow.mockImplementationOnce(async () => {
+    api.getWindows.mockResolvedValue([{ ...survivorSummary, active: true }, backgroundSummary]);
+  });
+  await renderApp();
+  expect(windowBarProps().windowAgents?.[background.id]).toBeNull();
+
+  await act(async () => { await windowBarProps().onManageWindow(mixed); });
+  expect(windowBarProps().windowAgents?.[background.id]).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
+  await flush();
+
+  expect(windowBarProps().currentWindowId).toBe(survivor.id);
+  expect(windowBarProps().windowAgents?.[background.id]).toBeNull();
+});
+
 it('keeps a newer Rex window form open when an older create finishes', async () => {
   const { mixed, only } = rexManagementWorkspace();
   const creating = deferred<{ id: string }>();

@@ -1,7 +1,10 @@
+import { isRexPaneAddress } from './terminalSessions.js';
+
 export interface PaneAgentItem {
   id: string;
   agent?: string | null;
   agentIdentityPending?: boolean;
+  renderable?: boolean;
 }
 
 type PaneStates = Record<string, { agent?: string | null; window?: string | null } | undefined>;
@@ -72,14 +75,20 @@ export function clearPaneConversationIdentities<V>(cache: Map<string, V>, paneId
   }
 }
 
-// Only canonical null confirms a shell; pending blocks even a positive compatibility roster answer.
+function isRexPlaceholder(pane: PaneAgentItem | undefined): boolean {
+  return pane?.renderable === false && isRexPaneAddress(pane.id);
+}
+
+// Pending identity blocks the compatibility roster. Rex topology can still identify a renderable
+// terminal for display when neither identity source has an Agent mark.
 export function navigationPaneAgent(
   pane: PaneAgentItem | undefined,
   fallback?: string | null,
 ): string | null | undefined {
-  if (pane?.agentIdentityPending) return undefined;
+  if (pane?.agentIdentityPending || isRexPlaceholder(pane)) return undefined;
   if (pane && Object.hasOwn(pane, 'agent')) return pane.agent;
-  return fallback;
+  if (fallback !== undefined) return fallback;
+  return pane?.renderable === true && isRexPaneAddress(pane.id) ? null : undefined;
 }
 
 export function navigationAgentMaps(
@@ -103,8 +112,9 @@ export function navigationAgentMaps(
   // Cached topology can already identify a background pane; pending must block its stale roster too.
   for (const win of current?.windows ?? []) {
     for (const pane of win.paneList ?? []) {
-      if (pane.agentIdentityPending || Object.hasOwn(pane, 'agent')) {
-        paneAgents[pane.id] = navigationPaneAgent(pane);
+      const mark = navigationPaneAgent(pane, paneAgents[pane.id]);
+      if (mark !== undefined || pane.agentIdentityPending || isRexPlaceholder(pane) || Object.hasOwn(pane, 'agent')) {
+        paneAgents[pane.id] = mark;
       }
     }
   }
@@ -114,13 +124,15 @@ export function navigationAgentMaps(
   let canonicalWindowAgent: string | null = null;
   let hasUnknownWindowIdentity = false;
   for (const pane of current?.panes || []) {
-    if (pane.agentIdentityPending) {
+    if (pane.agentIdentityPending || isRexPlaceholder(pane)) {
       paneAgents[pane.id] = undefined;
       hasUnknownWindowIdentity = true;
       continue;
     }
     if (!Object.hasOwn(pane, 'agent')) {
-      if (!paneAgents[pane.id]) hasUnknownWindowIdentity = true;
+      const mark = navigationPaneAgent(pane, paneAgents[pane.id]);
+      if (mark === null) paneAgents[pane.id] = null;
+      if (!mark) hasUnknownWindowIdentity = true;
       continue;
     }
     if (pane.agent === undefined || pane.agent === '') hasUnknownWindowIdentity = true;

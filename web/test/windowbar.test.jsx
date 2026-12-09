@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { TerminalMark } from '../src/components/icons.jsx';
 import WindowBar from '../src/components/WindowBar.jsx';
+import { navigationAgentMaps } from '../src/paneAgents.js';
 
 const styles = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8');
 
@@ -799,17 +800,46 @@ describe('WindowBar', () => {
 it('renders normalized Rex split geometry and marks placeholders without character grid dimensions', () => {
   const rexPanes = [
     { id: 'rex:p:left', name: 'Shell', renderable: true, layout: { x: 0, y: 0, width: .65, height: 1, layer: 0 } },
-    { id: 'rex:p:right-top', name: 'Files', renderable: false, layout: { x: .65, y: 0, width: .35, height: .5, layer: 0 } },
+    { id: 'rex:p:right-top', name: 'Files', renderable: false, agent: null, layout: { x: .65, y: 0, width: .35, height: .5, layer: 0 } },
     { id: 'rex:p:right-bottom', name: 'Shell 2', renderable: true, layout: { x: .65, y: .5, width: .35, height: .5, layer: 0 } },
   ];
   render({ ...base, windows: [{ ...windows[0], panes: 3 }], panes: rexPanes, currentPaneId: rexPanes[0].id });
+  expect(container.querySelector('.wt-trigger .terminal-mark')).not.toBeNull();
   fire(container.querySelector('.wt-trigger'), 'click');
   const options = [...document.querySelectorAll('.pane-map [role="option"]')];
   expect(options.map(node => [node.style.left, node.style.top, node.style.width, node.style.height])).toEqual([
     ['6px', '6px', '153.4px', '146px'], ['159.4px', '6px', '82.6px', '73px'], ['159.4px', '79px', '82.6px', '73px'],
   ]);
   expect(options[1].getAttribute('aria-label')).toMatch(/Files.+暂不可显示/);
+  expect(options.map(option => !!option.querySelector('.terminal-mark'))).toEqual([true, false, true]);
   expect(document.querySelector('.pane-map .pmc-dims')).toBeNull();
+});
+
+it('shows Rex terminal icons in single-pane tabs and prefers an Agent mark when reported', () => {
+  const address = 'fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+  const rexWindows = ['ab39f690-43db-4cbe-a0a4-f8a7472b6fbe', 'ab39f690-43db-4cbe-a0a4-f8a7472b6fba'].map((windowId, index) => {
+    const pane = { id: `rex:p:${address}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e${index}`, renderable: true };
+    return { id: `rex:w:${address}:${windowId}`, name: `shell ${index + 1}`, panes: 1, activePaneId: pane.id, paneList: [pane] };
+  });
+  const [current, other] = rexWindows;
+  const workspace = { window: current, paneId: current.activePaneId, windows: rexWindows, panes: current.paneList };
+  const props = { ...base, windows: rexWindows, panes: workspace.panes, currentWindowId: current.id, currentPaneId: workspace.paneId };
+  render({ ...props, ...navigationAgentMaps(workspace) });
+  const active = container.querySelector(`[data-win="${current.id}"]`);
+  const inactive = container.querySelector(`[data-win="${other.id}"]`);
+  expect(active.querySelector('.terminal-mark')).not.toBeNull();
+  expect(inactive.querySelector('.terminal-mark')).not.toBeNull();
+
+  render({ ...props, ...navigationAgentMaps(workspace, { [other.activePaneId]: { agent: 'codex', window: other.id } }) });
+  expect(inactive.querySelector('.agent-mark')?.getAttribute('aria-label')).toBe('codex');
+  expect(inactive.querySelector('.terminal-mark')).toBeNull();
+
+  const placeholders = [current, other].map(win => ({ ...win, paneList: [{ ...win.paneList[0], renderable: false, agent: null }] }));
+  const placeholderPanes = placeholders[0].paneList;
+  render({ ...props, windows: placeholders, panes: placeholderPanes,
+    ...navigationAgentMaps({ ...workspace, windows: placeholders, panes: placeholderPanes }) });
+  expect(active.querySelector('.terminal-mark')).toBeNull();
+  expect(inactive.querySelector('.terminal-mark')).toBeNull();
 });
 
 

@@ -325,6 +325,29 @@ describe('Drawer (bound sessions)', () => {
     } finally { stylesheet.remove(); }
   });
 
+  it('shows terminal marks for selected and background Rex windows with unreported Agent identity', async () => {
+    const address = 'fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const session = { id: `rex:s:${address}`, name: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: 'Work' };
+    const rexWindows = ['ab39f690-43db-4cbe-a0a4-f8a7472b6fbe', 'ab39f690-43db-4cbe-a0a4-f8a7472b6fba'].map((windowId, index) => {
+      const pane = { id: `rex:p:${address}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e${index}`, renderable: true };
+      return { id: `rex:w:${address}:${windowId}`, name: `shell ${index + 1}`, panes: 1, activePaneId: pane.id, paneList: [pane] };
+    });
+    const [selected, background] = rexWindows;
+    getSessions.mockResolvedValue([session]);
+    persistentTopology([{ session, windows: rexWindows }]);
+    const props = { bound: [session.name], currentSessionName: session.name, currentWindowId: selected.id,
+      currentPaneId: selected.activePaneId, currentPanes: selected.paneList };
+    await render(props);
+    const selectedRow = container.querySelector(`[data-window-id="${selected.id}"]`);
+    const backgroundRow = container.querySelector(`[data-window-id="${background.id}"]`);
+    expect(selectedRow.querySelector('.terminal-mark')).not.toBeNull();
+    expect(backgroundRow.querySelector('.terminal-mark')).not.toBeNull();
+
+    await render({ ...props, windowAgents: { [background.id]: 'codex' } });
+    expect(backgroundRow.querySelector('.agent-mark')?.getAttribute('aria-label')).toBe('codex');
+    expect(backgroundRow.querySelector('.terminal-mark')).toBeNull();
+  });
+
   it('keeps unknown/pending rows empty and uses local canonical identity over stale window logos', async () => {
     getSessionTopology.mockResolvedValue([{session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:1,activePaneId:'%1'}]},
       {session:{id:'$2',name:'server'},windows:[{id:'@2',name:'other',panes:1,activePaneId:'%2',paneList:[{id:'%2',agentIdentityPending:true}]}]}]);

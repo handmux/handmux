@@ -1868,8 +1868,11 @@ export default function App() {
         && (!rex || (ownsForm && !newWindowTargetRef.current && windowEpoch === windowSwitchRef.current));
       const targetIsCurrent = ownsSelection && currentRef.current?.session.id === sessionId;
       if (targetIsCurrent) {
-        setCurrent((c) => (c && c.session.id === sessionId
-          ? { ...c, windows, window, panes, paneId: newPaneId, navigationIdentityFromStructure: false } : c));
+        setCurrent((c) => {
+          if (c?.session.id !== sessionId) return c;
+          const workspace = rex ? withNavigationWindows(c, windows) : { ...c, windows };
+          return { ...workspace, window, panes, paneId: newPaneId, navigationIdentityFromStructure: false };
+        });
       }
       if (ownsSelection && !session.projectOwned && perspectiveRef.current === 'session')
         remember({ sessionId, sessionName: session.name, windowId: window.id, paneId: newPaneId });
@@ -1996,7 +1999,11 @@ export default function App() {
       const panes = await getPanes(next.id);
       if (!panes.length || navigationEpoch !== sessionSelectionRef.current || (rex && windowEpoch !== windowSwitchRef.current)) return;
       const paneId = pickId(panes, getLastPane(next.id));
-      setCurrent((c) => (c?.session.id===sessionId ? { ...c, windows, window: next, panes, paneId, navigationIdentityFromStructure: false } : c));
+      setCurrent((c) => {
+        if (c?.session.id !== sessionId) return c;
+        const workspace = rex ? withNavigationWindows(c, windows) : { ...c, windows };
+        return { ...workspace, window: next, panes, paneId, navigationIdentityFromStructure: false };
+      });
       if(!session?.projectOwned && perspectiveRef.current==='session')
         remember({ sessionId, sessionName, windowId: next.id, paneId });
     } else if (session?.id === sessionId) {
