@@ -25,6 +25,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 - 本机 Rex 普通窗格可运行 `handmux codex` 和 `handmux codex resume <sessionId>`，沿用现有手机对话、审批、收件箱与恢复入口。原位重启要求原窗格有可验证的返回 shell。接管已有原生 Codex 时，Rex 要求在中断前能验证根会话。
 - 手机可以轻点全屏终端应用中支持 SGR 鼠标的菜单和选项，滑动会将滚轮送到手势所在位置。
 
+### Changed
+
+- 终端抽屉的会话使用叠窗图标，更容易和下方的终端窗口区分。
+
 ### Fixed
 
 - 修复在 Codex 终端回退并重新发送旧提问后，Handmux 对话页仍停在旧历史的问题。

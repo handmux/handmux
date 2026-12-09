@@ -35,7 +35,7 @@ import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import TerminalSessionName from './TerminalSessionName.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, CommandIcon, FolderIcon, HomeIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
+import { NavigationMark, TerminalMark, AgentMark, ArrowUpIcon, ChevronDownIcon, ChevronRightIcon, SessionIcon, FolderIcon, HomeIcon, GearIcon, MoreHorizontalIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from './icons.jsx';
 
 const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
@@ -1106,7 +1106,7 @@ export default function Drawer({
             const outline = hasCurrentRexTopology(name) ? sessionWindows[name] : undefined;
             return <section key={name} data-session-name={name} className={`session-section${name === currentSessionName ? ' is-current' : ''}`}>
               <SectionHeader name={label} label={<TerminalSessionName session={identity} />} expanded={expandedSessions.has(name)} current={name === currentSessionName}
-                onToggle={() => toggleSession(name)} icon={<><CommandIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
+                onToggle={() => toggleSession(name)} icon={<><SessionIcon /><DrawerInboxDot view={sessionInboxViews[name]} className="session-inbox-dot"/></>}>
               {canManage && <button
                 type="button"
                 className="session-section-new"

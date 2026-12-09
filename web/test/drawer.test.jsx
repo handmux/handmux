@@ -143,12 +143,22 @@ function createTouchTerminal() {
 }
 
 describe('Drawer (bound sessions)', () => {
-  it('lists the locally bound session names', async () => {
-    await render({ currentSessionName: 'main' });
+  it('lists locally bound tmux and Rex sessions with the same stacked-window icon', async () => {
+    const tmux = { id: '$1', name: 'main' };
+    const rex = { id: 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f',
+      name: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: 'shared' };
+    getSessions.mockResolvedValue([tmux, rex]);
+    persistentTopology([{ session: tmux, windows: [] }, { session: rex, windows: [] }]);
+    await render({ currentSessionName: tmux.name, bound: [tmux.name, rex.name] });
     await waitForSessions();
     const names = [...container.querySelectorAll('.session-section-title')].map((n) => n.textContent);
-    expect(names).toEqual(['main', 'server']);
-    expect(container.querySelector('.session-section-icon').innerHTML).toBe(renderToStaticMarkup(<CommandIcon />));
+    expect(names).toEqual(['main', 'shared Rex']);
+    const icons = [...container.querySelectorAll('.session-section-icon svg')];
+    expect(icons).toHaveLength(2);
+    expect(icons[0].outerHTML).toBe(icons[1].outerHTML);
+    expect(icons[0].outerHTML).not.toBe(renderToStaticMarkup(<CommandIcon />));
+    const frontWindow = icons[0].querySelector('rect');
+    expect(Number(frontWindow.getAttribute('width'))).toBeGreaterThan(Number(frontWindow.getAttribute('height')));
   });
 
   it('retains the last good Rex directory on failure and restores a hidden binding when Rex returns', async () => {

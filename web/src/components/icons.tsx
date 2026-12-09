@@ -441,6 +441,16 @@ export function CommandIcon() {
   );
 }
 
+// A session groups terminal windows. Draw the visible outline of the rear window first.
+export function SessionIcon() {
+  return (
+    <svg {...base}>
+      <path d="M6 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2" />
+      <rect x="2" y="8" width="16" height="12" rx="2" />
+    </svg>
+  );
+}
+
 // ⧖ 续期(秒表 + 回拨箭头,Lucide timer-reset)——把有效期重置回 1 小时。
 export function RenewIcon() {
   return (
