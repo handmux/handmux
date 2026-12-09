@@ -33,6 +33,14 @@ export function isRexSessionBinding(value: string): boolean {
   return /^rex:session:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 }
 
+export function rexWindowCustomName(uuid: string, label: string): string {
+  const nativeId = `window:${uuid}`;
+  // Rex's native default uses the last eight hex digits. Also tolerate older full-ID labels.
+  if (!label.trim() || label === uuid || label === nativeId
+    || label === `Window ${uuid.slice(-8)}` || label === `Window ${uuid}` || label === `Window ${nativeId}`) return '';
+  return label;
+}
+
 const REX_RESOURCE_UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const REX_TERMINAL_PANE_ID = new RegExp(`^rex:p:[a-z0-9-]{1,128}(?::${REX_RESOURCE_UUID}){3}$`, 'i');
 

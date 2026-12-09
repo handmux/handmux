@@ -1,6 +1,6 @@
 import { t } from './i18n';
 import {
-  isRexSessionBinding, REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES,
+  isRexSessionBinding, rexWindowCustomName, REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES,
 } from '../../server/src/terminalBackendProtocol.js';
 import type { TerminalBackendCapabilities } from '../../server/src/terminalBackendProtocol.js';
 
@@ -38,21 +38,18 @@ export function terminalSessionCapabilities(session: TerminalSessionIdentity | u
 interface TerminalWindowIdentity {
   id?: string;
   name?: string | null;
+  autoName?: string;
 }
 
 export function terminalWindowEditableName({ id, name }: TerminalWindowIdentity): string {
   const label = name ?? '';
   if (!id || !isRexWindowAddress(id)) return label;
-  if (!label.trim() || label === id) return '';
-  const uuid = id.slice(id.lastIndexOf(':') + 1);
-  const nativeId = `window:${uuid}`;
-  if (label === uuid || label === nativeId || label === `Window ${uuid}` || label === `Window ${nativeId}`) return '';
-  return label;
+  return label === id ? '' : rexWindowCustomName(id.slice(id.lastIndexOf(':') + 1), label);
 }
 
 export function terminalWindowLabel(window: TerminalWindowIdentity): string {
   return terminalWindowEditableName(window)
-    || (isRexWindowAddress(window.id) ? t('settings.group_terminal') : window.id || '');
+    || (isRexWindowAddress(window.id) ? window.autoName || t('settings.group_terminal') : window.id || '');
 }
 
 interface TerminalPaneIdentity {

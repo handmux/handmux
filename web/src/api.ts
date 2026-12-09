@@ -221,6 +221,7 @@ export interface TmuxSession extends TerminalSessionIdentity {
 export interface TmuxWindow {
   id: string;
   name: string;
+  autoName?: string;
   panes: number;
   active?: boolean;
   width?: number;
@@ -282,6 +283,7 @@ function parseWindows(value: unknown): TmuxWindow[] {
     return [{
       id: win.id,
       name: typeof win.name === 'string' ? win.name : isRexWindowAddress(win.id) ? '' : win.id,
+      ...(typeof win.autoName === 'string' ? { autoName: win.autoName } : {}),
       panes: finiteOrUndefined(win.panes) ?? 0,
       ...(typeof win.active === 'boolean' ? { active: win.active } : {}),
       ...(width !== undefined ? { width } : {}),

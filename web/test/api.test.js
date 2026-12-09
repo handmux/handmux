@@ -242,12 +242,12 @@ describe('api request timeout', () => {
   it('retains native Rex window labels and keeps missing labels unset for presentation', async () => {
     const session = 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
     const id = 'rex:w:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
-    const name = 'Window window:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const name = 'Window 472b6fbe';
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonRes(200, [{ id, name, panes: 1 }]))
+      .mockResolvedValueOnce(jsonRes(200, [{ id, name, autoName: 'zsh', panes: 1 }]))
       .mockResolvedValueOnce(jsonRes(200, [{ id, panes: 1 }]));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(getWindows(session)).resolves.toEqual([{ id, name, panes: 1 }]);
+    await expect(getWindows(session)).resolves.toEqual([{ id, name, autoName: 'zsh', panes: 1 }]);
     await expect(getWindows(session)).resolves.toEqual([{ id, name: '', panes: 1 }]);
     expect(fetchMock).toHaveBeenLastCalledWith(`/api/windows?session=${encodeURIComponent(session)}`, expect.any(Object));
   });

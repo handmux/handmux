@@ -821,7 +821,7 @@ it('labels unnamed Rex windows and pane metadata without rendering native IDs', 
   const namedWindow = { id: `rex:w:${address}:ab39f690-43db-4cbe-a0a4-f8a7472b6fba`, name: 'Window notes', panes: 1 };
   const rawWindowId = `rex:w:${address}:ab39f690-43db-4cbe-a0a4-f8a7472b6fbc`;
   const rexWindows = [
-    { id: windowId, name: `Window window:${windowUuid}`, panes: 2 },
+    { id: windowId, name: 'Window 472b6fbe', autoName: 'node', panes: 2 },
     { id: rawWindowId, name: rawWindowId, panes: 1 },
     namedWindow,
   ];
@@ -829,7 +829,7 @@ it('labels unnamed Rex windows and pane metadata without rendering native IDs', 
   const onSelectWindow = vi.fn();
   render({ ...base, windows: rexWindows, panes: rexPanes, currentWindowId: windowId, currentPaneId: rawPaneId, onSelectWindow });
   const active = container.querySelector(`[data-win="${windowId}"]`);
-  expect(active.querySelector('.wt-name').textContent).toBe('终端');
+  expect(active.querySelector('.wt-name').textContent).toBe('node');
   expect(active.querySelector('.wt-pane').textContent).toBe('① 终端');
   fire(active.querySelector('.wt-trigger'), 'click');
   expect(document.querySelector('.wt-menu .dd-option[aria-selected="true"]').textContent).toContain('终端');

@@ -5909,25 +5909,24 @@ it('prefills the Rex display name and preserves its binding, history, and deep l
   expect(within(requiredElement(document, '.topbar-title')).getByRole('button', { name: 'renamed · Rex' })).toBeTruthy();
 });
 
-it('shows safe Rex window labels in the drawer and management sheet without pre-filling generated IDs', async () => {
+it('shows Rex automatic names in the drawer and management sheet without pre-filling the rename form', async () => {
   const { session, mixed, only, shell } = rexManagementWorkspace();
-  const nativeUuid = mixed.id.split(':').at(-1);
-  const generated = { ...mixed, name: `Window ${nativeUuid}` };
+  const generated = { ...mixed, name: 'Window 472b6fbe', autoName: 'node' };
   const deliberate = { ...only, name: 'Window notes' };
   api.getSessionTopology.mockResolvedValue([{ session, windows: [generated, deliberate] }]);
   api.getWindows.mockResolvedValue([generated, deliberate]);
   await renderApp();
   expect(terminalProps().pane).toBe(shell.id);
-  expect(windowBarProps().windows[0]).toMatchObject({ id: generated.id, name: generated.name });
+  expect(windowBarProps().windows[0]).toMatchObject({ id: generated.id, name: generated.name, autoName: 'node' });
   fireEvent.click(requiredElement(document, '.hamburger'));
   await flush();
   const row = requiredElement(document, `#session-drawer [data-window-id="${generated.id}"]`);
-  expect(within(row).getByText('终端')).toBeTruthy();
-  expect(within(row).getByRole('button', { name: '终端 更多操作' })).toBeTruthy();
+  expect(within(row).getByText('node')).toBeTruthy();
+  expect(within(row).getByRole('button', { name: 'node 更多操作' })).toBeTruthy();
   expect(screen.getByText('Window notes')).toBeTruthy();
 
   await act(async () => { await windowBarProps().onManageWindow(generated); });
-  const menu = within(screen.getByRole('dialog', { name: '窗口管理，终端' }));
+  const menu = within(screen.getByRole('dialog', { name: '窗口管理，node' }));
   fireEvent.click(menu.getByRole('button', { name: '重命名' }));
   const editor = within(screen.getByRole('dialog', { name: '重命名窗口' }));
   expect(editor.getByRole('textbox')).toHaveProperty('value', '');

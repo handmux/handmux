@@ -24,6 +24,7 @@ import type { WorkspaceLens } from './LensSwitch.jsx';
 export interface WorkspaceWindow {
   id: string;
   name?: string | null;
+  autoName?: string;
   active?: boolean;
   panes: number;
   activePaneId?: string;

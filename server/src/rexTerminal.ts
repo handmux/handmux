@@ -9,12 +9,13 @@ import {
   REX_DATA_PROTOCOL, hasRexSnapshotDefaultBackground, readRexTerminalSeed, receiveRexTerminalData, type RexDataReceiver,
 } from './rexTerminalData.js';
 import { openRexSocket } from './rexSocket.js';
-import { MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
+import { MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, rexWindowCustomName, sgrMouseReport } from './terminalBackendProtocol.js';
 import type { TerminalPoint } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
 const DISCOVERY_TIMEOUT_MS = 1_000;
+const WINDOW_NAMES_TIMEOUT_MS = 250;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 1024;
 const STARTUP_THEME_WAIT_MS = 2_500;
@@ -582,9 +583,33 @@ export function createRexTerminal(socket: string) {
       attempt.settled();
       return { instance, session, window, block };
     }, lifetime),
-    windows: (target: RexSessionTarget, lifetime?: RexRequestLifetime) => withControl(socket, async (call) => {
+    windows: (target: RexSessionTarget, lifetime?: RexRequestLifetime, includeAutoNames = false) => withControl(socket, async (call, connection) => {
       const { host } = await readInstance(call, target.instance);
-      return { windows: await readWindows(call, target.session, host) };
+      const windows: Array<RexWindows[number] & { autoName?: string }> = await readWindows(call, target.session, host);
+      if (!includeAutoNames) return { windows };
+
+      // Foreground names are optional, with one budget shared by the whole window list.
+      const deadline = setTimeout(() => connection.fail(unavailable()), WINDOW_NAMES_TIMEOUT_MS);
+      try {
+        for (const window of windows) {
+          if (connection.signal.aborted) break;
+          if (rexWindowCustomName(window.id.slice(7), window.name)) continue;
+          const pane = window.panes.find(pane => pane.active && pane.renderable);
+          if (!pane) continue;
+          try {
+            const terminal = terminalCall(call, { ...target, window: window.id, block: pane.id });
+            const { foreground } = await terminal('process');
+            const name = nameOf(rexRecord(foreground)?.name).trim();
+            if (name) window.autoName = name;
+          } catch (error) {
+            if (!(error instanceof RexTerminalError)) throw error;
+          }
+        }
+      } finally {
+        clearTimeout(deadline);
+      }
+      lifetime?.assertActive();
+      return { windows };
     }, lifetime),
     history: (target: RexPaneTarget, depth: number) => withControl(socket, async (call) => {
       const { terminal } = await openPane(call, target);

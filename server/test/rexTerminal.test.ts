@@ -306,7 +306,11 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           expect(attached).toBe(true);
           void (modes?.() ?? Promise.resolve()).then(() => reply({ screen: 'alternate', modes: [{ name: 'cursor_visible', number: 25, set: false }, { name: 'bracketed_paste', number: 2004, set: true }, { name: 'mouse', number: mouseMode, set: true }, { name: 'sgr_mouse', number: 1006, set: sgrMouse }] }));
           return;
-        case 'com.superlogical.terminal.process': return reply(terminalProcess?.() ?? { foreground: { cwd: '/rex/fixture' } });
+        case 'com.superlogical.terminal.process': {
+          void Promise.resolve(terminalProcess?.() ?? { foreground: { cwd: '/rex/fixture' } })
+            .then(process => { if (socket.readyState === WebSocket.OPEN) reply(process); });
+          return;
+        }
         case 'com.superlogical.terminal.format':
           expect(attached).toBe(true);
           expect(payload.block_id).toBe(block);
@@ -977,6 +981,47 @@ describe('shared terminal routes', () => {
     await api.get('/api/history').set(auth).query({ pane }).expect(404);
     await api.get('/api/pane-cwd').set(auth).query({ pane }).expect(404);
     await api.post('/api/keys').set(auth).send({ pane, keys: ['Enter'] }).expect(404);
+  });
+
+  it('tracks the active local process for default Rex window names on both list routes', async () => {
+    let processName = 'node';
+    const terminalProcess = vi.fn(() => ({ foreground: { name: processName } }));
+    const { api, setWindows, operations } = await startRex({ management: true, terminalProcess });
+    const [shell, files, named] = mixedWindows();
+    setWindows([
+      { ...shell!, label: 'Window c6d4b0e0' },
+      { ...files!, label: 'Window c6d4b0e1' },
+      { ...named!, label: 'Work', focused_block_id: createdBlock, layers: [{
+        kind: 'tiled', blocks: [{ block_id: createdBlock, label: 'Rex shell', creator_name: shellCreator, host_id: host }],
+        layout: leaf(createdBlock, [0, 0, 1, 1]),
+      }] },
+    ]);
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const { body: windows } = await api.get('/api/windows').set(auth).query({ session: sid }).expect(200);
+    expect(windows.map(({ name, autoName }: { name: string; autoName?: string }) => [name, autoName])).toEqual([
+      ['Window c6d4b0e0', 'node'], ['Window c6d4b0e1', undefined], ['Work', undefined],
+    ]);
+    expect(terminalProcess).toHaveBeenCalledTimes(1);
+
+    processName = 'zsh';
+    const { body: topology } = await api.get('/api/sessions/topology').set(auth).query({ session: sid }).expect(200);
+    expect(topology.find((entry: { session: { id: string } }) => entry.session.id === sid).windows[0].autoName).toBe('zsh');
+    await api.get('/api/panes').set(auth).query({ window: windows[0].id }).expect(200);
+    expect(terminalProcess).toHaveBeenCalledTimes(2);
+    expect(operations).toEqual([]);
+  });
+
+  it('returns the Rex window list when a foreground process read stalls', async () => {
+    const terminalProcess = vi.fn(() => new Promise(() => {}));
+    const { api, setWindows, controlClients } = await startRex({ management: true, terminalProcess });
+    const [shell] = mixedWindows();
+    setWindows([{ ...shell!, label: 'Window c6d4b0e0' }]);
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const { body } = await api.get('/api/windows').set(auth).query({ session: sid }).timeout({ response: 1_500 }).expect(200);
+    expect(body[0]).toMatchObject({ name: 'Window c6d4b0e0', panes: 3 });
+    expect(body[0]).not.toHaveProperty('autoName');
+    expect(terminalProcess).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(controlClients.size).toBe(0));
   });
 
   it('shares a Rex label reservation across an in-flight rename and session creation', async () => {
