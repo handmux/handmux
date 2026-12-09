@@ -5,6 +5,7 @@ import { parseTmuxRows, tmuxFormat } from './format.js';
 import { TmuxPaneOutputCapture } from './paneOutputCapture.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { sgrMouseReport } from '../terminalBackendProtocol.js';
+import { submitStartupCommand } from '../terminalStartup.js';
 
 export interface TmuxSession { id: string; name: string; projectOwned?: boolean }
 export interface TmuxWindow {
@@ -425,13 +426,10 @@ export async function newSession(
 // don't pass it to new-window/new-session as the pane command) so the pane survives the command exiting.
 async function runStartupCmd(target: string, cmd: string, beforeWrite?:()=>Promise<void>): Promise<void> {
   await beforeWrite?.();
-  await sendText(target, cmd,beforeWrite);
-  // tmux has handed the paste to the pane at this point, but the foreground shell still consumes PTY
-  // input asynchronously. Match the interactive /send pacing so a long startup command cannot absorb the
-  // following Enter as part of its paste.
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  await beforeWrite?.();
-  await sendEnter(target);
+  await submitStartupCommand(cmd, text => sendText(target, text, beforeWrite), async () => {
+    await beforeWrite?.();
+    await sendEnter(target);
+  });
 }
 
 // Type a validated single-line command into an existing pane after its foreground TUI has returned to

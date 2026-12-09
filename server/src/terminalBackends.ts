@@ -11,8 +11,9 @@ import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget, Rex
 import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
 import type { TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
+import { submitStartupCommand } from './terminalStartup.js';
 import { capTrailingBlankRows } from './trimCapture.js';
-import { isPaneId, isSessionId, isWindowId, LEGACY_MOUSE_MAX_COORDINATE } from './tmux/commands.js';
+import { isPaneId, isSessionId, isValidStartupCmd, isWindowId, LEGACY_MOUSE_MAX_COORDINATE } from './tmux/commands.js';
 import type { PaneInfo, TmuxPane, TmuxSession, TmuxWindow, WheelDirection } from './tmux/commands.js';
 
 type Tmux = typeof import('./tmux/commands.js');
@@ -169,15 +170,27 @@ async function runRexRequest<T>(response: RequestLifetime, timeoutError: () => R
   }
 }
 
-function rexWrite(terminal: RexTerminal, target: RexPaneTarget, input: RexInput, response: RequestLifetime): Promise<boolean> {
+function withRexPaneInput<T>(target: RexPaneTarget, response: RequestLifetime,
+  operation: (lifetime: RexRequestLifetime) => Promise<T>): Promise<T> {
   return runRexRequest(response, () => new RexTerminalError(504, 'REX_INPUT_TIMED_OUT', 'Rex terminal input timed out'),
-    lifetime => serializePaneInput(rexInputKey(target), () => terminal.input(target, input, lifetime)));
+    lifetime => serializePaneInput(rexInputKey(target), () => operation(lifetime)));
 }
 
 const rexInputKey = ({ instance, block }: RexPaneTarget): string => `rex:${instance}:${block}`;
 
+async function runRexStartupCommand(terminal: RexTerminal, target: RexPaneTarget, command: string,
+  response: RequestLifetime): Promise<void> {
+  if (!isValidStartupCmd(command)) throw badInput();
+  await withRexPaneInput(target, response, lifetime => submitStartupCommand(
+    command,
+    text => terminal.input(target, { text, enter: false }, lifetime),
+    () => terminal.input(target, { keys: ['Enter'] }, lifetime),
+  ));
+}
+
 function rexPaneBackend(terminal: RexTerminal, target: RexPaneTarget): TerminalPaneBackend {
-  const write = (input: RexInput, response: RequestLifetime) => rexWrite(terminal, target, input, response);
+  const write = (input: RexInput, response: RequestLifetime) =>
+    withRexPaneInput(target, response, lifetime => terminal.input(target, input, lifetime));
   return {
     capabilities: REX_TERMINAL_CAPABILITIES,
     history: depth => terminal.history(target, depth),
@@ -320,7 +333,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
           () => new RexTerminalError(504, 'REX_CREATE_UNCONFIRMED', 'Rex session creation timed out. Refresh the session list before retrying.'),
           lifetime => terminal.createSession(name, cwd, attempt, lifetime));
         if (cmd) {
-          try { await rexPaneBackend(terminal, target).send(cmd, true, response); }
+          try { await runRexStartupCommand(terminal, target, cmd, response); }
           catch (error) {
             if (!(error instanceof RexTerminalError)) throw error;
             throw new RexTerminalError(error.status === 504 ? 504 : 502, 'REX_STARTUP_UNCONFIRMED',
@@ -359,7 +372,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       const created = await manage(target, response, (terminal, lifetime) => terminal.newWindow(target, source, cwd, name, lifetime));
       const window = { id: rexWindowId(created) };
       if (!cmd) return window;
-      try { await rexPaneBackend(requireRex(), created).send(cmd, true, response); }
+      try { await runRexStartupCommand(requireRex(), created, cmd, response); }
       catch (error) {
         if (!(error instanceof RexTerminalError)) throw error;
         return { ...window, startupUnconfirmed: true };

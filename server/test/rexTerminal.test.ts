@@ -590,7 +590,10 @@ describe('shared terminal routes', () => {
     expect(creates).toEqual([{ label: 'shared', idempotency_key: expect.any(String), initial_windows: [
       { layout: { block: { flavor: 'com.superlogical.terminal.shell', options: { cwd: '/canonical-project' } } } },
     ] }]);
-    expect(writes).toEqual([{ session_id: createdSession, block_id: createdBlock, args: { data: '\x1b[200~printf test\x1b[201~\r' } }]);
+    expect(writes).toEqual([
+      { session_id: createdSession, block_id: createdBlock, args: { data: '\x1b[200~printf test\x1b[201~' } },
+      { session_id: createdSession, block_id: createdBlock, args: { data: '\r' } },
+    ]);
     await api.get('/api/sessions').set(auth).expect(200, [tmuxSession, body]);
     await api.post('/api/sessions').set(auth).send(input).expect(409);
     expect(creates).toHaveLength(1);
@@ -968,7 +971,10 @@ describe('shared terminal routes', () => {
     const pane = `rex:p:${address}:${window.slice(7)}:${block.slice(6)}`;
     await api.post('/api/windows').set(auth).send({ session: `rex:s:${address}`, pane, cmd: 'printf test' })
       .expect(201, { id: `rex:w:${address}:${createdWindow.slice(7)}`, ...(writeError ? { startupUnconfirmed: true } : {}) });
-    expect(writes).toEqual([{ session_id: session, block_id: createdBlock, args: { data: '\x1b[200~printf test\x1b[201~\r' } }]);
+    const input = (data: string) => ({ session_id: session, block_id: createdBlock, args: { data } });
+    expect(writes).toEqual(writeError
+      ? [input('\x1b[200~printf test\x1b[201~')]
+      : [input('\x1b[200~printf test\x1b[201~'), input('\r')]);
   });
 
   it('reports last-pane protection when Rex rejects a close after a sibling was removed', async () => {
