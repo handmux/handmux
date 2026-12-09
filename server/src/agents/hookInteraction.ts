@@ -22,6 +22,7 @@ import type {
   AgentInteractionAdapterV1,
   InteractionAdapterEventSink,
   InteractionAdapterPending,
+  InteractionDetail,
   InteractionReceipt,
 } from '../agent-runtime/interactionTypes.js';
 import { parsePendingPrompt, pendingPromptIdentity } from '../pendingPrompt.js';
@@ -30,12 +31,21 @@ import type { PaneQuestionResponse, PaneMenuResult } from '../paneInput.js';
 
 export interface HookInteractionControl {
   capturePlain(paneId: string): Promise<string>;
-  sendChoice(paneId: string, choice: string, expected: PendingPrompt, validate: () => boolean): Promise<unknown>;
+  sendChoice(paneId: string, choice: string, expected: PendingPrompt, validate: () => boolean,
+    verifyBeforeWrite?: () => Promise<boolean>): Promise<unknown>;
   sendQuestionResponse?(paneId: string, expected: PendingPrompt, response: PaneQuestionResponse,
     validate: () => boolean): Promise<PaneMenuResult>;
 }
 
-function normalizedPrompt(prompt: PendingPrompt, providerId: string, questionActions: boolean): InteractionAdapterPending {
+interface BoxedPermissionRequest {
+  identity: string;
+  details: InteractionDetail[];
+  isCurrent(): boolean;
+  verifyBeforeWrite(): Promise<boolean>;
+}
+
+function normalizedPrompt(prompt: PendingPrompt, providerId: string, questionActions: boolean,
+  permission?: BoxedPermissionRequest | null): InteractionAdapterPending {
   // The card must survive a re-render. The parse carries two volatile pieces: `cursor`, which moves whenever
   // anyone navigates the menu, and the lead-in prose above the question, which the turn retypes as it streams.
   // Hashing the whole parse therefore minted a NEW card whenever either changed, retiring the live one as
@@ -46,15 +56,18 @@ function normalizedPrompt(prompt: PendingPrompt, providerId: string, questionAct
   // The price of a shape-named id is that two DIFFERENT gates of the same shape carry the same id — every
   // review screen, for one. That is Core's problem to tell apart, and it does: a shape that comes back after
   // its card was settled is published as a new interaction with a new id and token, never silently dropped.
-  // So this id must stay shape-stable within one occurrence and must NOT try to encode an instance number,
-  // which this adapter cannot know (a fresh observation has no memory of what it saw before).
-  const signature = pendingPromptIdentity(prompt);
+  // A provider with a native request identity can distinguish successive gates even if the screen does not.
+  const screenIdentity = pendingPromptIdentity(prompt);
+  const signature = permission === undefined ? screenIdentity
+    : JSON.stringify([screenIdentity, permission?.identity ?? null]);
   const id = `${providerId}-prompt:${createHash('sha256').update(signature).digest('hex').slice(0, 24)}`;
+  if (permission === null) return { id, type: 'local_only', intent: 'permission_approval', prompt: prompt.title };
   if (prompt.localOnly) return { id, type: 'local_only', prompt: prompt.title };
   return {
     id,
     type: 'select',
     ...(prompt.question && { intent: 'input_request' }),
+    ...(permission && { intent: 'permission_approval', details: permission.details }),
     ...(questionActions && prompt.question && { canCancel: true }),
     ...(questionActions && prompt.question?.other && { allowOther: true }),
     prompt: prompt.leadIn ? `${prompt.leadIn}\n${prompt.title}` : prompt.title,
@@ -68,6 +81,7 @@ function normalizedPrompt(prompt: PendingPrompt, providerId: string, questionAct
 interface ObservedPrompt {
   native: PendingPrompt;
   interaction: InteractionAdapterPending;
+  permission?: BoxedPermissionRequest;
 }
 
 interface Binding {
@@ -83,27 +97,35 @@ export function createHookInteractionAdapter(
   providerId: string,
   pollMs = 750,
   reportHealth: (availability: 'ready' | 'degraded', message?: string) => void = () => {},
+  readBoxedPermission?: (run: AgentRunLease, context: string) => BoxedPermissionRequest | null,
 ): AgentInteractionAdapterV1 {
   if (!control || typeof control.capturePlain !== 'function'
     || typeof control.sendChoice !== 'function' || !Number.isFinite(pollMs) || pollMs <= 0) {
     throw new TypeError('Interaction adapter requires pane capture and choice control');
   }
   const active = new Map<string, Binding>();
-  const observed = (screen: string, previous?: ObservedPrompt | null): ObservedPrompt | null => {
+  const observed = (run: AgentRunLease, screen: string, previous?: ObservedPrompt | null): ObservedPrompt | null => {
     let native = parsePendingPrompt(screen);
     const other = previous?.native.question?.other;
     if (previous && other && !native?.question?.other) {
       const candidate = parsePendingPrompt(screen, other.n);
       if (candidate && normalizedPrompt(candidate, providerId, !!control.sendQuestionResponse).id === previous.interaction.id) native = candidate;
     }
-    return native && { native, interaction: normalizedPrompt(native, providerId, !!control.sendQuestionResponse) };
+    if (!native) return null;
+    const permission = readBoxedPermission && native.permissionContext !== undefined
+      ? readBoxedPermission(run, native.permissionContext) : undefined;
+    return {
+      native,
+      interaction: normalizedPrompt(native, providerId, !!control.sendQuestionResponse, permission),
+      ...(permission && { permission }),
+    };
   };
   return {
     apiVersion: 1,
     async observeNative(run, sink: InteractionAdapterEventSink) {
       let closed = false;
       let cursor = 0;
-      let pending = observed(await control.capturePlain(run.ref.paneId));
+      let pending = observed(run, await control.capturePlain(run.ref.paneId));
       let timer: ReturnType<typeof setTimeout> | undefined;
       let tail = Promise.resolve();
       let failures = 0;
@@ -123,7 +145,7 @@ export function createHookInteractionAdapter(
             const writeVersion = binding.writeVersion;
             const screen = await control.capturePlain(run.ref.paneId);
             if (closed || run.signal.aborted || writeVersion !== binding.writeVersion) return;
-            const next = observed(screen, pending);
+            const next = observed(run, screen, pending);
             if (failures > 0) reportHealth('ready');
             failures = 0;
             if (pending?.interaction.id === next?.interaction.id) return;
@@ -178,8 +200,9 @@ export function createHookInteractionAdapter(
       if (!pending || pending.interaction.id !== request.interactionId || binding.dispatching) {
         return { status: 'already_resolved' };
       }
-      if (pending.native.localOnly) return { status: 'rejected', reason: 'local_only' };
-      const validate = (): boolean => !run.signal.aborted && active.get(run.ref.runId) === binding && binding.pending === pending;
+      if (pending.interaction.type === 'local_only') return { status: 'rejected', reason: 'local_only' };
+      const validate = (): boolean => !run.signal.aborted && active.get(run.ref.runId) === binding
+        && binding.pending === pending && (pending.permission?.isCurrent() ?? true);
       if (request.value.type === 'cancel' || request.value.type === 'text') {
         if (!control.sendQuestionResponse || (request.value.type === 'cancel' ? !pending.interaction.canCancel
           : !pending.interaction.allowOther || !isInteractionOtherText(request.value.text))) {
@@ -211,13 +234,21 @@ export function createHookInteractionAdapter(
       if (!match || !pending.interaction.options?.some((option) => option.id === optionId)) {
         return { status: 'rejected', reason: 'invalid_value' };
       }
+      if (pending.permission) {
+        binding.dispatching = true;
+        binding.writeVersion++;
+      }
       try {
-        const result = await control.sendChoice(run.ref.paneId, match[1]!, pending.native, validate);
+        const result = pending.permission
+          ? await control.sendChoice(run.ref.paneId, match[1]!, pending.native, validate, pending.permission.verifyBeforeWrite)
+          : await control.sendChoice(run.ref.paneId, match[1]!, pending.native, validate);
         if (result === 'conflict') return { status: 'rejected', reason: 'temporarily_unavailable' };
         if (result === 'unknown') return { status: 'unknown', reason: 'temporarily_unavailable' };
         return { status: 'accepted' };
       } catch {
         return { status: 'unknown', reason: 'temporarily_unavailable' };
+      } finally {
+        if (pending.permission) binding.dispatching = false;
       }
     },
   };

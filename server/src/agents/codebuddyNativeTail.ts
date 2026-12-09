@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { codebuddyProjectsDir, codebuddySessionsDir } from './codebuddy.js';
+import { isSessionUuid } from './scanUtils.js';
 import type { HookBridgeNativeTail } from '../../connectors/hookBridge.js';
 
 type Row = Record<string, unknown>;
@@ -25,6 +26,58 @@ const record = (value: unknown): Row | null => (
 // last chunk. A chunk with no result at all (a very large tool output ahead of it) closes nothing.
 const MAX_TAIL_BYTES = 262_144;
 const MAX_CACHED_TRANSCRIPTS = 64;
+
+export function hasCurrentCodeBuddyPermissionCall(payload: Row, projectsRoot: string): boolean {
+  const { session_id, transcript_path, tool_name, tool_use_id, tool_input } = payload;
+  const input = record(tool_input);
+  if (!isSessionUuid(session_id) || typeof transcript_path !== 'string' || !path.isAbsolute(transcript_path)
+    || path.basename(transcript_path) !== `${session_id}.jsonl` || tool_name !== 'REPL'
+    || typeof tool_use_id !== 'string' || typeof input?.code !== 'string'
+    || typeof input.description !== 'string') return false;
+
+  let fd: number | undefined;
+  try {
+    const root = fs.realpathSync(projectsRoot);
+    const file = fs.realpathSync(transcript_path);
+    if (!file.startsWith(root + path.sep) || path.basename(file) !== `${session_id}.jsonl`) return false;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0) return false;
+    const size = Math.min(MAX_TAIL_BYTES, stat.size);
+    const offset = stat.size - size;
+    const buffer = Buffer.alloc(size);
+    if (fs.readSync(fd, buffer, 0, size, offset) !== size || buffer[size - 1] !== 0x0a) return false;
+    const after = fs.fstatSync(fd);
+    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) return false;
+    const lines = buffer.toString('utf8').trimEnd().split('\n');
+    if (offset > 0) lines.shift();
+
+    // The native function_call is appended before the gate. It distinguishes an identical successor
+    // from the one on the card even when the async PermissionRequest Hook has not caught up yet.
+    const latest = record(JSON.parse(lines.pop() ?? 'null'));
+    if (latest?.type !== 'function_call' || latest.name !== tool_name || latest.callId !== tool_use_id
+      || latest.sessionId !== session_id || typeof latest.arguments !== 'string') return false;
+    const args = record(JSON.parse(latest.arguments));
+    if (!args || Object.keys(args).length !== 2 || args.code !== input.code || args.description !== input.description) return false;
+
+    // A competing outstanding tool call in this turn leaves the active request ambiguous.
+    const settled = new Set<string>();
+    for (const line of lines.reverse()) {
+      if (!line.trim()) continue;
+      const row = record(JSON.parse(line));
+      if (!row) return false;
+      if (row.type === 'message' && row.role === 'user') return true;
+      if (row.type === 'function_call' || row.type === 'function_call_result') {
+        if (typeof row.callId !== 'string' || row.callId === tool_use_id) return false;
+        if (row.type === 'function_call_result') settled.add(row.callId);
+        else if (!settled.delete(row.callId)) return false;
+      }
+    }
+    return offset === 0;
+  } catch { return false; } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
 
 // The rows that can latch a gate. Only they are worth reading a transcript for, which keeps this reader at
 // zero cost on a pane that is simply working.

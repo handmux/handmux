@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCodeBuddyInteractionAdapter } from '../src/agents/codebuddyInteraction.js';
+import type { CodeBuddyInteractionControl } from '../src/agents/codebuddyInteraction.js';
 import { serializePaneInput } from '../src/paneInput.js';
 import { sendPaneMenuChoice, sendPaneQuestionResponse } from '../src/paneInput.js';
 import { parsePendingPrompt } from '../src/pendingPrompt.js';
 import { InteractionService } from '../src/agent-runtime/interaction.js';
 import type { InteractionEvent } from '../src/agent-runtime/interactionTypes.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
+import type { HookStateRow } from '../src/agents/hookEvents.js';
 
 // CodeBuddy's gates are read with the SAME parser Claude's are (src/pendingPrompt.ts): the cursor-marked
 // numbered option list is shared, and so is the keystroke that drives it — the option's own digit. These
@@ -67,7 +69,7 @@ const realPermissionScreen = [
 ].join('\n');
 
 // The bottom of test_cb's live CodeBuddy 2.190.0 permission dialog. The viewport cuts off the top border.
-const boxedPermissionScreen = [
+const truncatedBoxedPermissionScreen = [
   '│   });", description: "问用户本次任务方向"                                    │',
   '│                                                                              │',
   '│ Are you sure you want to do this?                                            │',
@@ -80,6 +82,40 @@ const boxedPermissionScreen = [
   '',
 ].join('\n');
 
+// Full preview from the live dialog, with a synthetic operation and request identifiers.
+const replCode = [
+  'return await AskUserQuestion({',
+  '  questions: [{ question: "蓝色还是绿色？", options: [',
+  '    { label: "蓝色", description: "选择蓝色" }',
+  '  ] }]',
+  '});',
+].join('\n');
+const replDescription = '弹出授权测试问题';
+const boxedPermissionScreen = [
+  '│                                                                              │',
+  '│   REPL                                                                       │',
+  '│   code: "return await AskUserQuestion({                                      │',
+  '│     questions: [{ question: "蓝色还是绿色？", options: [                     │',
+  '│       { label: "蓝色", description: "选择蓝色" }                            │',
+  '│     ] }]                                                                   │',
+  `│   });", description: "${replDescription}"                                      │`,
+  ...truncatedBoxedPermissionScreen.split('\n').slice(1),
+].join('\n');
+const codebuddyProcess = { pid: 401, startedAt: 1000, tty: '/dev/ttys002' };
+
+function boxedPermissionHook(overrides: Partial<HookStateRow> = {}): HookStateRow {
+  return {
+    agent: 'codebuddy', src: 'permreq', ts: 2000, process: codebuddyProcess,
+    payload: {
+      hook_event_name: 'PermissionRequest', session_id: 'session-1', tool_name: 'REPL',
+      tool_use_id: 'call_first', call_id: 'call_first', generation_id: 'generation_first',
+      tool_input: { code: replCode, description: replDescription },
+      transcript_path: '/private/user/transcript.jsonl',
+    },
+    ...overrides,
+  };
+}
+
 const normalEditor = [
   '────────────────────────────────────────────────────────────────────────────────────────────────────────',
   '>',
@@ -87,10 +123,9 @@ const normalEditor = [
   '? for shortcuts  ← for agents',
 ].join('\n');
 
-async function lease() {
-  const runtime = new AgentRunRuntime({ newRunId: () => 'run-codebuddy' });
+async function lease(runtime = new AgentRunRuntime({ newRunId: () => 'run-codebuddy' })) {
   return runtime.controller('codebuddy', async () => true).attach({
-    paneId: '%1', attachmentId: 'codebuddy-hooks', sessionId: 'session-1', process: { pid: 401 },
+    paneId: '%1', attachmentId: 'codebuddy-hooks', sessionId: 'session-1', process: codebuddyProcess,
   });
 }
 
@@ -426,10 +461,15 @@ describe('CodeBuddy Interaction adapter', () => {
   ])('answers the %s permission gate with its digit, the key that names the row', async (_label, screen) => {
     const run = await lease();
     const commands = menuCommands(screen);
-    const adapter = createCodeBuddyInteractionAdapter({
+    const control = {
       capturePlain: commands.capturePlain,
-      sendChoice: (pane, choice, expected, validate) => sendPaneMenuChoice(commands, pane, choice, expected, validate),
-    }, 1_000);
+      sendChoice: (...args: Parameters<CodeBuddyInteractionControl['sendChoice']>) => (
+        sendPaneMenuChoice(commands, ...args)
+      ),
+      readPermissionRequest: () => boxedPermissionHook(),
+      verifyPermissionProcess: async () => true,
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 1_000);
     const handle = await adapter.observeNative(run, () => {});
     try {
       const pending = handle.checkpoint.pending[0];
@@ -448,9 +488,146 @@ describe('CodeBuddy Interaction adapter', () => {
     } finally { await handle.close(); }
   });
 
+  it('projects the complete operation through the shared Interaction service', async () => {
+    const runtime = new AgentRunRuntime({ newRunId: () => 'run-codebuddy' });
+    const run = await lease(runtime);
+    const control = {
+      capturePlain: async () => boxedPermissionScreen,
+      sendChoice: async () => {},
+      readPermissionRequest: () => boxedPermissionHook(),
+      verifyPermissionProcess: async () => true,
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 1_000);
+    const service = new InteractionService({ runs: runtime, adapters: { codebuddy: adapter } });
+    const live = await service.open(run, () => {});
+    try {
+      expect(live.pending[0]).toMatchObject({
+        intent: 'permission_approval', type: 'select',
+        details: [
+          { kind: 'context', type: 'text', text: 'REPL' },
+          { kind: 'reason', type: 'text', text: '弹出授权测试问题' },
+          { kind: 'command', type: 'code', text: replCode },
+        ],
+      });
+      expect(JSON.stringify(live.pending)).not.toMatch(/call_first|generation_first|transcript\.jsonl/);
+    } finally { await live.close(); }
+  });
+
+  it.each([
+    ['missing request', boxedPermissionScreen, null],
+    ['different process', boxedPermissionScreen, boxedPermissionHook({ process: { ...codebuddyProcess, startedAt: 900 } })],
+    ['different session', boxedPermissionScreen, boxedPermissionHook({ payload: { ...boxedPermissionHook().payload, session_id: 'session-2' } })],
+    ['unsupported tool', boxedPermissionScreen, boxedPermissionHook({ payload: { ...boxedPermissionHook().payload, tool_name: 'Edit' } })],
+    ['ambiguous request id', boxedPermissionScreen, boxedPermissionHook({ payload: { ...boxedPermissionHook().payload, call_id: 'call_other' } })],
+    ['different operation', boxedPermissionScreen.replace('蓝色还是绿色', '白色还是黄色'), boxedPermissionHook()],
+    ['missing operation prefix', truncatedBoxedPermissionScreen.replace('问用户本次任务方向', replDescription), boxedPermissionHook()],
+    ['credential in operation', boxedPermissionScreen.replace(replDescription, 'apiKey=synthetic-secret'), boxedPermissionHook({
+      payload: { ...boxedPermissionHook().payload, tool_input: { code: replCode, description: 'apiKey=synthetic-secret' } },
+    })],
+    ['quoted credential key', boxedPermissionScreen.replace(replDescription, '"Authorization": "Bearer synthetic-secret"'), boxedPermissionHook({
+      payload: { ...boxedPermissionHook().payload, tool_input: { code: replCode, description: '"Authorization": "Bearer synthetic-secret"' } },
+    })],
+  ] as const)('keeps boxed approval in the terminal for %s', async (_label, screen, hook) => {
+    const run = await lease();
+    const sendChoice = vi.fn(async () => {});
+    const control = {
+      capturePlain: async () => screen, sendChoice,
+      readPermissionRequest: () => hook,
+      verifyPermissionProcess: async () => true,
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 1_000);
+    const handle = await adapter.observeNative(run, () => {});
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      expect(pending).toMatchObject({ type: 'local_only' });
+      expect(pending.details).toBeUndefined();
+      expect(pending.options).toBeUndefined();
+      await expect(adapter.dispatchResponse(run, {
+        interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:1'] },
+      })).resolves.toEqual({ status: 'rejected', reason: 'local_only' });
+      expect(sendChoice).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
+  it('does not send the digit if the foreground process generation cannot be reverified', async () => {
+    const run = await lease();
+    const commands = menuCommands(boxedPermissionScreen);
+    const control = {
+      capturePlain: commands.capturePlain,
+      sendChoice: (...args: Parameters<CodeBuddyInteractionControl['sendChoice']>) => (
+        sendPaneMenuChoice(commands, ...args)
+      ),
+      readPermissionRequest: () => boxedPermissionHook(),
+      verifyPermissionProcess: async () => false,
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 1_000);
+    const handle = await adapter.observeNative(run, () => {});
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      await expect(adapter.dispatchResponse(run, {
+        interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:1'] },
+      })).resolves.toEqual({ status: 'rejected', reason: 'temporarily_unavailable' });
+      expect(commands.keys).toEqual([]);
+    } finally { await handle.close(); }
+  });
+
+  it('opens a remotely actionable card after the matching request arrives', async () => {
+    const run = await lease();
+    let hook: HookStateRow | null = null;
+    const events = vi.fn();
+    const control = {
+      capturePlain: async () => boxedPermissionScreen,
+      sendChoice: async () => {},
+      readPermissionRequest: () => hook,
+      verifyPermissionProcess: async () => true,
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 10);
+    const handle = await adapter.observeNative(run, events);
+    try {
+      expect(handle.checkpoint.pending[0]?.type).toBe('local_only');
+      hook = boxedPermissionHook();
+      await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'opened', interaction: expect.objectContaining({ type: 'select', intent: 'permission_approval' }),
+      })));
+    } finally { await handle.close(); }
+  });
+
+  it('does not send the digit if the request is replaced with an identical preview during dispatch', async () => {
+    const run = await lease();
+    let hook = boxedPermissionHook();
+    let captures = 0;
+    const commands = {
+      ...menuCommands(boxedPermissionScreen),
+      capturePlain: async () => {
+        if (++captures === 3) hook = boxedPermissionHook({
+          payload: { ...hook.payload, tool_use_id: 'call_second', call_id: 'call_second' },
+        });
+        return boxedPermissionScreen;
+      },
+    };
+    const control = {
+      capturePlain: commands.capturePlain,
+      sendChoice: (...args: Parameters<CodeBuddyInteractionControl['sendChoice']>) => (
+        sendPaneMenuChoice(commands, ...args)
+      ),
+      readPermissionRequest: () => hook,
+      verifyPermissionProcess: async () => true,
+    };
+    const adapter = createCodeBuddyInteractionAdapter(control, 1_000);
+    const handle = await adapter.observeNative(run, () => {});
+    try {
+      const pending = handle.checkpoint.pending[0]!;
+      expect(pending.type).toBe('select');
+      await expect(adapter.dispatchResponse(run, {
+        interactionId: pending.id, value: { type: 'selection', optionIds: ['choice:1'] },
+      })).resolves.toEqual({ status: 'rejected', reason: 'temporarily_unavailable' });
+      expect(commands.keys).toEqual([]);
+    } finally { await handle.close(); }
+  });
+
   it('does not answer a replacement boxed permission with the same title and choices', async () => {
     const expected = parsePendingPrompt(boxedPermissionScreen)!;
-    const commands = menuCommands(boxedPermissionScreen.replace('问用户本次任务方向', '询问另一件事'));
+    const commands = menuCommands(boxedPermissionScreen.replace(replDescription, '询问另一件事'));
     await expect(sendPaneMenuChoice(commands, '%1', '1', expected)).resolves.toBe('conflict');
     expect(commands.keys).toEqual([]);
   });

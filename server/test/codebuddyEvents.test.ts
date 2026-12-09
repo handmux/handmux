@@ -58,6 +58,66 @@ function spoolEvent(src: string, payload: Record<string, unknown>, extra: Record
   };
 }
 
+describe('CodeBuddy boxed permission evidence', () => {
+  const sessionId = '01a25b22-7247-7294-a7fc-8a1d8d72f71a';
+  const callId = 'call_first';
+  const operation = { code: 'return await AskUserQuestion({});', description: 'Ask a question' };
+  const request = {
+    type: 'function_call', name: 'REPL', sessionId, callId, arguments: JSON.stringify(operation),
+  };
+
+  function fixture() {
+    const dir = fixtureRoot();
+    const projectsRoot = path.join(dir, 'projects');
+    const project = path.join(projectsRoot, 'sample');
+    fs.mkdirSync(project, { recursive: true });
+    const file = path.join(project, `${sessionId}.jsonl`);
+    const stateFile = path.join(dir, 'state.json');
+    const hook = (transcriptPath = file) => writeStateFile(stateFile, {
+      '%1': stateRow('permreq', {
+        session_id: sessionId, transcript_path: transcriptPath,
+        tool_use_id: callId, call_id: callId, generation_id: 'generation_first',
+        tool_name: 'REPL', tool_input: operation,
+      }),
+    });
+    hook();
+    return { file, hook, dir, events: createCodebuddyEvents({ stateFile, projectsRoot }) };
+  }
+
+  it('requires the pending native call to match the latest Hook and its full operation', () => {
+    const { file, events } = fixture();
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'reasoning' })}\n${JSON.stringify(request)}\n`);
+    expect(events.panePermissionRequest('%1')?.payload.tool_use_id).toBe(callId);
+
+    const other = { ...request, arguments: JSON.stringify({ ...operation, code: 'return 2;' }) };
+    fs.writeFileSync(file, `${JSON.stringify(other)}\n`);
+    expect(events.panePermissionRequest('%1')).toBeNull();
+  });
+
+  it('rejects an unchanged Hook when a newer call has the same code and description', () => {
+    const { file, events } = fixture();
+    fs.writeFileSync(file, [request, { type: 'function_call_result', callId }, { ...request, callId: 'call_second' }]
+      .map((row) => JSON.stringify(row)).join('\n') + '\n');
+    expect(events.panePermissionRequest('%1')).toBeNull();
+  });
+
+  it('rejects an ambiguous concurrent call or a transcript that still has a partial final record', () => {
+    const { file, events } = fixture();
+    fs.writeFileSync(file, `${JSON.stringify({ ...request, callId: 'call_second' })}\n${JSON.stringify(request)}\n`);
+    expect(events.panePermissionRequest('%1')).toBeNull();
+    fs.writeFileSync(file, `${JSON.stringify(request)}\n{"type":`);
+    expect(events.panePermissionRequest('%1')).toBeNull();
+  });
+
+  it('rejects a Hook transcript outside the configured projects directory', () => {
+    const { dir, hook, events } = fixture();
+    const outside = path.join(dir, `${sessionId}.jsonl`);
+    fs.writeFileSync(outside, `${JSON.stringify(request)}\n`);
+    hook(outside);
+    expect(events.panePermissionRequest('%1')).toBeNull();
+  });
+});
+
 describe('classifyCodeBuddy', () => {
   it('maps every lifecycle edge CodeBuddy installs into the shared kind language', () => {
     // The table is the whole contract between CodeBuddy's `src` names and the Runtime's vocabulary: the

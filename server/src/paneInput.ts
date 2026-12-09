@@ -181,6 +181,7 @@ export function sendPaneMenuChoice(
   choice: string,
   expected?: PendingPrompt,
   validate: () => boolean = () => true,
+  verifyBeforeWrite?: () => Promise<boolean>,
 ): Promise<PaneMenuResult> {
   if (!/^[1-9]$/.test(choice)) throw new TypeError('Pane choice requires a single option digit');
   let dispatched = false;
@@ -199,6 +200,7 @@ export function sendPaneMenuChoice(
     if (!await readMenu()) return 'conflict';
     requireCurrent();
     await commands.exitCopyModeIfActive(paneId);
+    if (verifyBeforeWrite && !await verifyBeforeWrite()) return 'conflict';
     const menu = await readMenu();
     if (!menu?.options.some((option) => option.n === target)) return 'conflict';
     if (menu.kind === 'permission') {

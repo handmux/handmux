@@ -15,8 +15,9 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hookErrorMessage, readHookStateRows } from './agents/hookEvents.js';
-import type { AgentHookClassification, AgentHookKind } from './agents/hookEvents.js';
-import { CodeBuddyNativeTailReader } from './agents/codebuddyNativeTail.js';
+import type { AgentHookClassification, AgentHookKind, HookStateRow } from './agents/hookEvents.js';
+import { codebuddyProjectsDir } from './agents/codebuddy.js';
+import { CodeBuddyNativeTailReader, hasCurrentCodeBuddyPermissionCall } from './agents/codebuddyNativeTail.js';
 import type { HookBridgeNativeTail } from '../connectors/hookBridge.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -111,7 +112,8 @@ export function acceptsCodeBuddyAgent(agent: unknown): boolean {
 export function createCodebuddyEvents({
   stateFile = DEFAULT_STATE_FILE,
   nativeTail = new CodeBuddyNativeTailReader(),
-}: { stateFile?: string; nativeTail?: HookBridgeNativeTail } = {}): {
+  projectsRoot = codebuddyProjectsDir(),
+}: { stateFile?: string; nativeTail?: HookBridgeNativeTail; projectsRoot?: string } = {}): {
   paneSession(paneId: string): {
     sessionId: string | null;
     transcriptPath: string | null;
@@ -120,9 +122,14 @@ export function createCodebuddyEvents({
   } | null;
   paneKind(paneId: string, process?: { pid: number; startedAt?: number }, sessionId?: string): AgentHookKind | null;
   paneSubmittedPrompt(paneId: string): string | null;
+  panePermissionRequest(paneId: string): HookStateRow | null;
 } {
   const read = () => readHookStateRows(stateFile, acceptsCodeBuddyAgent);
   return {
+    panePermissionRequest(paneId) {
+      const row = read().get(paneId);
+      return row?.src === 'permreq' && hasCurrentCodeBuddyPermissionCall(row.payload, projectsRoot) ? row : null;
+    },
     paneSession(paneId) {
       const row = read().get(paneId);
       const payload = row?.payload;

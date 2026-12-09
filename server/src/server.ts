@@ -58,6 +58,7 @@ import { createBuiltinAgentRuntime } from './agent-runtime/builtinRuntime.js';
 import { interruptAgentPane, sendPaneMenuChoice, sendPaneQuestionResponse } from './paneInput.js';
 import { sendClaudePanePrompt } from './agents/claudePaneInput.js';
 import { sendCodeBuddyPanePrompt } from './agents/codebuddyPaneInput.js';
+import { isCodeBuddyCommandLine } from './agents/codebuddy.js';
 import {
   createLocalAgentProcessContext,
   TmuxAgentPaneSource,
@@ -235,7 +236,8 @@ function reportUnreadableEditor(label: string, paneId: string, detail: string): 
 }
 
 const codebuddyStateFile = process.env.CODEBUDDY_STATE_FILE || codebuddyStatePath(home);
-const codebuddyEvents = createCodebuddyEvents({ stateFile: codebuddyStateFile });
+const codebuddyProjectsRoot = path.join(agentHome, '.codebuddy', 'projects');
+const codebuddyEvents = createCodebuddyEvents({ stateFile: codebuddyStateFile, projectsRoot: codebuddyProjectsRoot });
 const agentProcess = createLocalAgentProcessContext();
 const agentRuntime = createBuiltinAgentRuntime({
   onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
@@ -247,7 +249,7 @@ const agentRuntime = createBuiltinAgentRuntime({
   ...(conversationStartupBlockReason === undefined ? {} : { conversationStartupBlockReason }),
   claudeEvents: events,
   claudeProjectsRoot: path.join(agentHome, '.claude', 'projects'),
-  codebuddyProjectsRoot: path.join(agentHome, '.codebuddy', 'projects'),
+  codebuddyProjectsRoot,
   codexSessionsRoot: path.join(agentHome, '.codex', 'sessions'),
   piSessionsRoot: path.join(agentHome, '.pi', 'agent', 'sessions'),
   codebuddyEvents,
@@ -260,7 +262,18 @@ const agentRuntime = createBuiltinAgentRuntime({
   },
   codebuddyInteractionControl: {
     capturePlain: (paneId) => commands.capturePlain(paneId),
-    sendChoice: (paneId, choice, expected, validate) => sendPaneMenuChoice(commands, paneId, choice, expected, validate),
+    readPermissionRequest: (paneId) => codebuddyEvents.panePermissionRequest(paneId),
+    verifyPermissionProcess: async (run) => {
+      const processIdentity = run.process;
+      const pane = (await agentPanes.list()).find(({ paneId }) => paneId === run.ref.paneId);
+      if (!processIdentity || !pane?.tty || pane.tty !== processIdentity.tty) return false;
+      const group = await agentProcess.inspectForegroundGroupFresh?.(pane);
+      return group?.some(({ pid, startedAt, commandLine }) => pid === processIdentity.pid
+        && startedAt === processIdentity.startedAt && isCodeBuddyCommandLine(commandLine ?? '')) ?? false;
+    },
+    sendChoice: (paneId, choice, expected, validate, verifyBeforeWrite) => (
+      sendPaneMenuChoice(commands, paneId, choice, expected, validate, verifyBeforeWrite)
+    ),
     sendQuestionResponse: (paneId, expected, response, validate) => sendPaneQuestionResponse(commands, paneId, expected, response, validate),
   },
   claudeConversationControl: {
