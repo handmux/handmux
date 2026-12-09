@@ -66,6 +66,7 @@ const api = vi.hoisted(() => ({
   getWorkspaceRestoreOperation: vi.fn(),
   resizeWindow: vi.fn(),
   resizePane: vi.fn(),
+  resizeRexSplit: vi.fn(),
   getWindowLayout: vi.fn(),
   applyWindowLayout: vi.fn(),
   restoreWindowSize: vi.fn(),
@@ -2120,6 +2121,53 @@ describe('App management dimensions', () => {
     expect(view.container.querySelector('.sheet-size-control .settings-label')?.textContent).toBe('分屏高度');
     expect(view.container.querySelector('button[aria-label="分屏宽度 +1"]')).toBeNull();
     expect(screen.getByText(/无法单独调整宽度。请在窗口管理中调整窗口宽度。/)).toBeTruthy();
+  });
+
+  it('adjusts and restores Rex split percentages in the existing pane management sheet', async () => {
+    const sessionId = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const windowId = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const binding = `rex:session:${sessionId}`;
+    const rexSession = { id: `rex:s:fixture:${sessionId}`, name: binding, backend: 'rex', displayName: 'work' };
+    const rexWindow = { id: `rex:w:fixture:${sessionId}:${windowId}`, name: 'work', panes: 2 };
+    const first = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
+    const second = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e1`;
+    const split = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
+    const panes = (ratio: number) => [
+      { id: first, splitRatios: { width: { id: split, ratio, beforeRatio: ratio } }, layout: { x: 0, y: 0, width: ratio, height: 1, layer: 0 } },
+      { id: second, splitRatios: { width: { id: split, ratio: 1 - ratio, beforeRatio: ratio } }, layout: { x: ratio, y: 0, width: 1 - ratio, height: 1, layer: 0 } },
+    ];
+    localStorage.setItem('tw_bound', JSON.stringify([binding]));
+    api.getSessions.mockResolvedValue([rexSession]);
+    api.getWindows.mockResolvedValue([rexWindow]);
+    api.getPanes.mockResolvedValue(panes(.5));
+    api.resizeRexSplit.mockImplementationOnce(async () => {
+      api.getPanes.mockResolvedValue(panes(.6));
+      return { previousRatio: .5, ratio: .6 };
+    }).mockImplementationOnce(async () => {
+      api.getPanes.mockResolvedValue(panes(.5));
+      return { ok: true };
+    });
+    await renderApp();
+    await act(async () => { await windowBarProps().onManagePane(first); });
+    expect(screen.getByText('50%')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '分屏高度 +1' })).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
+      await flush();
+    });
+    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(first, { axis: 'width', id: split, delta: 10 });
+    expect(screen.getByText('60%')).toBeTruthy();
+    expect(windowBarProps().panes[0]?.layout).toMatchObject({ width: .6 });
+    await act(async () => { await windowBarProps().onManagePane(second); });
+    expect(screen.getByText('40%')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '恢复分屏比例' }));
+      await flush();
+    });
+    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(second, {
+      restore: [{ id: split, ratio: .5, expectedRatio: .6 }],
+    });
+    expect(screen.getByText('50%')).toBeTruthy();
   });
 
   it('refreshes pane geometry from tmux before opening the pane map', async () => {

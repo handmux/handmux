@@ -8,6 +8,18 @@ export interface TerminalBackendCapabilities {
 
 export interface TerminalPoint { col: number; row: number }
 
+export type PaneResizeAxis = 'width' | 'height';
+export interface PaneSplitRatio { id: string; ratio: number; beforeRatio: number }
+export type PaneSplitRatios = Partial<Record<PaneResizeAxis, PaneSplitRatio>>;
+interface PaneSplitTarget { axis: PaneResizeAxis; id: string }
+export interface PaneSplitRestore { id: string; ratio: number; expectedRatio: number }
+export type PaneSplitResize = (PaneSplitTarget & { delta: number }) | { restore: PaneSplitRestore[] };
+export interface PaneSplitResizeResult { previousRatio: number; ratio: number }
+
+export function isSplitRatio(value: unknown): value is number {
+  return typeof value === 'number' && value > 0 && value < 1;
+}
+
 export function resolveTerminalPoint(width: number, height: number, point?: TerminalPoint): TerminalPoint | null {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) return null;
   const { col, row } = point ?? { col: Math.max(1, Math.floor(width / 2)), row: Math.max(1, Math.floor(height / 2)) };

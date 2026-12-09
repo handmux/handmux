@@ -6,7 +6,7 @@ interface ColumnStepperProps {
   label: string;
   cols: number;
   onAdjust: (step: number, cols: number) => void;
-  unit?: 'resize.columns' | 'resize.rows';
+  unit?: 'resize.columns' | 'resize.rows' | 'resize.percent';
   onRestore?: () => void;
   restoreLabel?: string;
   restoreDisabled?: boolean;

@@ -9,8 +9,8 @@ import {
   REX_DATA_PROTOCOL, hasRexSnapshotDefaultBackground, readRexTerminalSeed, receiveRexTerminalData, type RexDataReceiver,
 } from './rexTerminalData.js';
 import { openRexSocket } from './rexSocket.js';
-import { MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, rexWindowCustomName, sgrMouseReport } from './terminalBackendProtocol.js';
-import type { TerminalPoint } from './terminalBackendProtocol.js';
+import { isSplitRatio, MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, rexWindowCustomName, sgrMouseReport } from './terminalBackendProtocol.js';
+import type { PaneResizeAxis, PaneSplitResize, PaneSplitResizeResult, TerminalPoint } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
@@ -167,23 +167,25 @@ async function readWindows(call: Call, session: string, host: string, attached =
   return topologyRows(view.windows).map((row) => {
     const window = rexRecord(row);
     if (!isRexWindow(window?.window_id)) throw invalidResponse();
+    const dividers = new Map<string, PaneDivider>();
     const panes = topologyRows(window.layers).flatMap((rawLayer, layerIndex) => {
       const layer = rexRecord(rawLayer);
       if (!layer) throw invalidResponse();
-      const rectangles = layoutRectangles(layer.layout);
+      const panes = layoutPanes(layer.layout, dividers);
       return topologyRows(layer.blocks).map(raw => {
         const block = rexRecord(raw);
         if (!isRexBlock(block?.block_id)) throw invalidResponse();
         const paneType = nameOf(block.creator_name);
         const renderable = paneType === TERMINAL && host !== '' && block.host_id === host;
-        const layout = rectangles.get(block.block_id);
+        const geometry = panes.get(block.block_id);
         return {
           id: block.block_id, name: nameOf(block.label), active: block.block_id === window.focused_block_id,
-          paneType, renderable, ...(layout ? { layout: { ...layout, layer: layerIndex } } : {}),
+          paneType, renderable, splits: geometry?.splits,
+          ...(geometry?.rect ? { layout: { ...geometry.rect, layer: layerIndex } } : {}),
         };
       });
     });
-    return { id: window.window_id, name: nameOf(window.label), active: window.window_id === view.active_window_id, panes };
+    return { id: window.window_id, name: nameOf(window.label), active: window.window_id === view.active_window_id, panes, dividers };
   });
 }
 
@@ -194,21 +196,59 @@ function topologyRows(value: unknown): unknown[] {
 }
 
 type LayoutRect = { x: number; y: number; width: number; height: number };
-function layoutRectangles(layout: unknown): Map<string, LayoutRect> {
-  const result = new Map<string, LayoutRect>();
-  const nodes = [layout];
+type PaneDivider = {
+  id: string;
+  direction: 'horizontal' | 'vertical';
+  before: string;
+  after: string;
+  ratio: number;
+};
+type PaneSplit = PaneDivider & { isBefore: boolean };
+type PaneSplits = Partial<Record<PaneResizeAxis, PaneSplit | undefined>>;
+
+function firstLayoutBlock(value: unknown): string | undefined {
+  let node = rexRecord(value);
+  while (node) {
+    if (isRexBlock(node.block_id)) return node.block_id;
+    node = rexRecord(rexRecord(node.split)?.before);
+  }
+  return undefined;
+}
+
+function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
+  const result = new Map<string, { rect?: LayoutRect; splits: PaneSplits }>();
+  const nodes: Array<{ value: unknown; splits: PaneSplits }> = [{ value: layout, splits: {} }];
   while (nodes.length) {
-    const node = rexRecord(nodes.pop());
+    const { value, splits } = nodes.pop()!;
+    const node = rexRecord(value);
     if (!node) continue;
     if (isRexBlock(node.block_id)) {
       const value = rowsOf(node.rect);
+      let rect: LayoutRect | undefined;
       if (value.length === 4 && value.every((part): part is number => typeof part === 'number' && Number.isFinite(part))) {
         const [x, y, width, height] = value as [number, number, number, number];
-        if (width > 0 && height > 0) result.set(node.block_id, { x, y, width, height });
+        if (width > 0 && height > 0) rect = { x, y, width, height };
       }
+      result.set(node.block_id, { ...(rect ? { rect } : {}), splits });
     }
     const split = rexRecord(node.split);
-    if (split) nodes.push(split.after, split.before);
+    if (!split) continue;
+    const { direction, ratio, split_id: id } = split;
+    if (direction !== 'horizontal' && direction !== 'vertical') {
+      nodes.push({ value: split.after, splits }, { value: split.before, splits });
+      continue;
+    }
+    const axis = direction === 'horizontal' ? 'width' : 'height';
+    const before = firstLayoutBlock(split.before);
+    const after = firstLayoutBlock(split.after);
+    const divider = typeof id === 'string' && id !== '' && before && after && isSplitRatio(ratio)
+      ? { id, direction, before, after, ratio } satisfies PaneDivider
+      : undefined;
+    if (divider) dividers.set(divider.id, divider);
+    nodes.push(
+      { value: split.after, splits: { ...splits, [axis]: divider && { ...divider, isBefore: false } } },
+      { value: split.before, splits: { ...splits, [axis]: divider && { ...divider, isBefore: true } } },
+    );
   }
   return result;
 }
@@ -467,6 +507,51 @@ export function createRexTerminal(socket: string) {
           side: 'after', focus: false, layout: shellLayout(cwd), idempotency_key: randomUUID(),
         });
         return { ...target, block: createdBlock(result) };
+      }),
+    resizeSplit: (target: RexPaneTarget, resize: PaneSplitResize, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, async (request, windows, readView): Promise<PaneSplitResizeResult | { ok: true }> => {
+        const paneSplit = (view: RexWindows, change: { axis: PaneResizeAxis; id: string }) => {
+          const split = view.find(window => window.id === target.window)
+            ?.panes.find(pane => pane.id === target.block)?.splits?.[change.axis];
+          if (!split || split.id !== change.id) throw topologyChanged();
+          return split;
+        };
+        const findDivider = (view: RexWindows, id: string) => {
+          const window = view.find(window => window.id === target.window);
+          const split = window?.dividers.get(id);
+          if (!split || !window?.panes.some(pane => pane.id === target.block)) throw topologyChanged();
+          return split;
+        };
+        const apply = (split: PaneDivider, ratio: number) => request('session.resize_pane', {
+          direction: split.direction, before_block_id: split.before, after_block_id: split.after,
+          ratio,
+        });
+        // Preserve Rex's before-side ratio in replies, so either side of a divider can restore it.
+        const sameRatio = (first: number, second: number) => Math.abs(first - second) < 1e-9;
+        if ('restore' in resize) {
+          const check = (view: RexWindows, change: typeof resize.restore[number]) => {
+            const split = findDivider(view, change.id);
+            if (!sameRatio(split.ratio, change.expectedRatio)) throw topologyChanged();
+            return split;
+          };
+          for (const change of resize.restore) check(windows, change);
+          for (const change of resize.restore) {
+            const split = check(windows, change);
+            await apply(split, change.ratio);
+            windows = await readView();
+            if (!sameRatio(findDivider(windows, change.id).ratio, change.ratio)) throw topologyChanged();
+          }
+          return { ok: true };
+        }
+        const split = paneSplit(windows, resize);
+        const { ratio: previousRatio } = split;
+        const delta = split.isBefore ? resize.delta : -resize.delta;
+        const ratio = Math.max(.01, Math.min(.99, previousRatio + delta / 100));
+        if ((ratio - previousRatio) * delta <= 0) return { previousRatio, ratio: previousRatio };
+        await apply(split, ratio);
+        const current = paneSplit(await readView(), resize);
+        if (!sameRatio(current.ratio, ratio)) throw topologyChanged();
+        return { previousRatio, ratio: current.ratio };
       }),
     closePane: (target: RexPaneTarget, lifetime: RexRequestLifetime) =>
       manage(target, lifetime, async (request, windows, readView) => {

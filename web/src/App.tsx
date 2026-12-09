@@ -33,9 +33,10 @@ import {
 } from './storage.js';
 import type { ChatTone, ConversationFontSize, RootView } from './storage.js';
 import type { EditableDoc } from './api.js';
+import type { PaneResizeAxis, PaneSplitRatios, PaneSplitResize, PaneSplitRestore } from '../../server/src/terminalBackendProtocol.js';
 import { LATEST_RELEASE } from './changelog.js';
 import {
-  getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, getWindowLayout,
+  getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, resizeRexSplit, getWindowLayout,
   applyWindowLayout, restoreWindowSize, sendText, createWindow,
   renameSession, deleteSession, renameWindow, deleteWindow, swapWindows, fetchDoc, fetchImageUrl, fetchPaneCwd,
   getStates, getOrphans, takeoverOrphan, getAgentDiscovery, markAgentTerminalNotificationsRead,
@@ -214,8 +215,16 @@ interface HostWindow extends WorkspaceWindow {
 
 interface HostPane extends WorkspacePane {
   id: string;
+  splitRatios?: PaneSplitRatios;
   agentIdentityPending?: boolean;
   cwd?: string | null;
+}
+
+interface RexPaneResizeFlow {
+  windowId: string;
+  selection: symbol;
+  pending: Promise<void>;
+  restore: PaneSplitRestore[];
 }
 
 interface CurrentWorkspace {
@@ -667,6 +676,7 @@ export default function App() {
   const [managedPaneWidth, setManagedPaneWidth] = useState<number | null>(null);
   const [managedPaneHeight, setManagedPaneHeight] = useState<number | null>(null);
   const [paneLayoutRestoreReady, setPaneLayoutRestoreReady] = useState(false);
+  const [paneSplitError, setPaneSplitError] = useState<string | null>(null);
   const [windowResizePending, setWindowResizePending] = useState(0);
   const [paneResizePending, setPaneResizePending] = useState(0);
   const [openMapFor, setOpenMapFor] = useState<string | null>(null); // window id whose split map "管理分屏" asked to open
@@ -1031,6 +1041,17 @@ export default function App() {
   // layout request so rapid taps share one pre-resize snapshot instead of racing to capture later ratios.
   const savedLayoutsRef = useRef<Map<string, unknown | Promise<unknown>>>(new Map());
   const managePaneWindowRef = useRef<string | null>(null);
+  const rexPaneResizeRef = useRef<RexPaneResizeFlow | null>(null);
+  const closePaneManagement = useCallback(() => {
+    if (managePaneWindowRef.current) savedLayoutsRef.current.delete(managePaneWindowRef.current);
+    managePaneWindowRef.current = null;
+    rexPaneResizeRef.current = null;
+    setManagedPaneWidth(null);
+    setManagedPaneHeight(null);
+    setPaneLayoutRestoreReady(false);
+    setPaneSplitError(null);
+    setManagePane(null);
+  }, []);
   const recoveryPlanRef = useRef<WorkspaceRecoveryPlan | null>(null); recoveryPlanRef.current = recoveryPlan;
   const recoveryOperationRef = useRef<RecoveryOperationState | null>(null); recoveryOperationRef.current = recoveryOperation;
   const restoreInFlightRef = useRef(false);
@@ -1344,14 +1365,7 @@ export default function App() {
   useBackButton(!!manageWindow || !!renameTarget, () => {
     if (renameTarget) setRenameTarget(null); else setManageWindow(null);
   });
-  useBackButton(!!managePane, () => {
-    if (managePaneWindowRef.current) savedLayoutsRef.current.delete(managePaneWindowRef.current);
-    managePaneWindowRef.current = null;
-    setManagedPaneWidth(null);
-    setManagedPaneHeight(null);
-    setPaneLayoutRestoreReady(false);
-    setManagePane(null);
-  });
+  useBackButton(!!managePane, closePaneManagement);
   // This page owns a multi-level history stack. Register it in the shared layer order so it can sit
   // above Settings and consume Back/Escape before the parent.
   const notificationHistory = useHistoryLayer(notifInboxOpen, () => {
@@ -3310,6 +3324,20 @@ export default function App() {
   const openPaneManagement = useCallback(async (paneId: string, targetWindowId = current?.window?.id) => {
     if (!paneId) return;
     if (!targetWindowId) { setManagePane(paneId); return; }
+    const beginRexFlow = () => {
+      if (!isRexPaneAddress(paneId)) {
+        rexPaneResizeRef.current = null;
+        return;
+      }
+      const selection = Symbol();
+      if (rexPaneResizeRef.current?.windowId !== targetWindowId) {
+        rexPaneResizeRef.current = { windowId: targetWindowId, selection, pending: Promise.resolve(), restore: [] };
+      } else {
+        rexPaneResizeRef.current.selection = selection;
+      }
+      setPaneLayoutRestoreReady(rexPaneResizeRef.current.restore.length > 0);
+      setPaneSplitError(null);
+    };
     try {
       const panes = await getPanes(targetWindowId);
       if (!panes.some((pane) => pane.id === paneId)) return;
@@ -3322,12 +3350,14 @@ export default function App() {
       managePaneWindowRef.current = targetWindowId;
       setManagedPaneWidth(panes.find((pane) => pane.id === paneId)?.width ?? null);
       setManagedPaneHeight(panes.find((pane) => pane.id === paneId)?.height ?? null);
+      beginRexFlow();
       setManagePane(paneId);
     } catch (e) {
       if (!handledAuth(e)) {
         managePaneWindowRef.current = targetWindowId;
         setManagedPaneWidth(current?.panes?.find((pane) => pane.id === paneId)?.width ?? null);
         setManagedPaneHeight(current?.panes?.find((pane) => pane.id === paneId)?.height ?? null);
+        beginRexFlow();
         setManagePane(paneId);
       }
     }
@@ -3425,9 +3455,69 @@ export default function App() {
     })}
   </>;
 
-  const resizeManagedPaneDimension = useCallback(async (axis: 'width' | 'height', delta: number, displayedValue: number) => {
+  const resizeManagedRexSplit = useCallback((resize: PaneSplitResize) => {
+    const flow = rexPaneResizeRef.current;
+    const paneId = managePane;
+    if (!flow || !paneId) return;
+    const isOpen = () => rexPaneResizeRef.current === flow && currentRef.current?.window.id === flow.windowId;
+    setPaneResizePending(count => count + 1);
+    flow.pending = flow.pending.then(async () => {
+      if (!isOpen()) return;
+      setPaneSplitError(null);
+      let error: string | null = null;
+      try {
+        const result = await resizeRexSplit(paneId, resize);
+        if ('restore' in resize) {
+          flow.restore = [];
+        } else if ('ratio' in result && result.ratio !== result.previousRatio) {
+          const prior = flow.restore.find(change => change.id === resize.id);
+          const ratio = prior && Math.abs(prior.expectedRatio - result.previousRatio) < 1e-9
+            ? prior.ratio : result.previousRatio;
+          flow.restore = flow.restore.filter(change => change.id !== resize.id);
+          if (Math.abs(ratio - result.ratio) >= 1e-9) {
+            flow.restore.push({ id: resize.id, ratio, expectedRatio: result.ratio });
+          }
+        }
+      } catch (cause) {
+        if (handledAuth(cause)) return;
+        error = t(cause instanceof ApiError && cause.status === 409 ? 'resize.splitChanged' : 'resize.splitFailed');
+      }
+      windowGeometryRevisionRef.current.set(flow.windowId, (windowGeometryRevisionRef.current.get(flow.windowId) ?? 0) + 1);
+      try {
+        const panes = await getPanes(flow.windowId, { fresh: true });
+        refreshPanes(flow.windowId, panes);
+        if (error) {
+          // A multi-divider restore can complete some writes before the layout changes.
+          const ratios = new Map<string, number>();
+          for (const pane of panes) {
+            for (const split of Object.values(pane.splitRatios ?? {})) {
+              if (split) ratios.set(split.id, split.beforeRatio);
+            }
+          }
+          flow.restore = flow.restore.filter(change => {
+            const ratio = ratios.get(change.id);
+            return ratio !== undefined && Math.abs(ratio - change.expectedRatio) < 1e-9;
+          });
+        }
+      } catch (cause) {
+        if (handledAuth(cause)) return;
+        error ??= t('resize.splitFailed');
+      }
+      if (isOpen()) {
+        setPaneSplitError(error);
+        setPaneLayoutRestoreReady(flow.restore.length > 0);
+      }
+    }).finally(() => setPaneResizePending(count => count - 1));
+  }, [managePane, handledAuth, refreshPanes]);
+
+  const resizeManagedPaneDimension = useCallback(async (axis: PaneResizeAxis, delta: number, displayedValue: number) => {
     const windowId = current?.window?.id;
     const pane = current?.panes?.find((item) => item.id === managePane);
+    if (pane && isRexPaneAddress(pane.id)) {
+      const split = pane.splitRatios?.[axis];
+      if (split) resizeManagedRexSplit({ axis, id: split.id, delta });
+      return;
+    }
     const canResize = axis === 'width' ? canResizePaneWidth : canResizePaneHeight;
     if (!windowId || !pane || !canResize(current.panes, pane.id) || !Number.isFinite(displayedValue)) return;
     const size = axis === 'width' ? clampCols(displayedValue + delta) : clampRows(displayedValue + delta);
@@ -3474,7 +3564,7 @@ export default function App() {
       }
       catch (refreshError) { handledAuth(refreshError); }
     } finally { setPaneResizePending((count) => Math.max(0, count - 1)); }
-  }, [current, managePane, refreshPanes, handledAuth]);
+  }, [current, managePane, refreshPanes, handledAuth, resizeManagedRexSplit]);
 
   const resizeManagedPaneCols = useCallback((delta: number, cols: number) =>
     resizeManagedPaneDimension('width', delta, cols), [resizeManagedPaneDimension]);
@@ -3482,6 +3572,11 @@ export default function App() {
     resizeManagedPaneDimension('height', delta, rows), [resizeManagedPaneDimension]);
 
   const restoreManagedPaneLayout = useCallback(async () => {
+    if (isRexPaneAddress(managePane)) {
+      const restore = rexPaneResizeRef.current?.restore;
+      if (restore?.length) resizeManagedRexSplit({ restore });
+      return;
+    }
     const windowId = current?.window?.id;
     if (!windowId) return;
     const saved = savedLayoutsRef.current.get(windowId);
@@ -3502,7 +3597,7 @@ export default function App() {
       savedLayoutsRef.current.delete(windowId);
       setPaneLayoutRestoreReady(false);
     } catch (e) { handledAuth(e); }
-  }, [current, managePane, refreshPanes, handledAuth]);
+  }, [current, managePane, refreshPanes, handledAuth, resizeManagedRexSplit]);
 
   // Split `paneId` into two (dir 'h' left|right, 'v' top/bottom); jump the phone to the new pane. The
   // decision logic (call the api, refetch, pick the new pane) lives in paneActions.js — unit-tested there.
@@ -3511,13 +3606,9 @@ export default function App() {
     if (!windowId) return;
     const navigationEpoch = sessionSelectionRef.current;
     const windowEpoch = windowSwitchRef.current;
-    setManagePane(null);
+    closePaneManagement();
     setManageWindow(null);
     savedLayoutsRef.current.delete(windowId);
-    managePaneWindowRef.current = null;
-    setManagedPaneWidth(null);
-    setManagedPaneHeight(null);
-    setPaneLayoutRestoreReady(false);
     try {
       const { panes, selectPaneId } = await runSplitPane({
         paneId, dir, windowId, api: { splitPane: apiSplitPane }, getPanes,
@@ -3532,7 +3623,7 @@ export default function App() {
       if (handledAuth(e)) return;
       window.alert(t('pane.splitFailed'));
     }
-  }, [current, refreshPanes, selectPane, onAuthFail]);
+  }, [current, refreshPanes, selectPane, onAuthFail, closePaneManagement]);
 
   // Close `paneId`; if it was the pane being viewed, re-target to a survivor (via pickId).
   const closeManagedPane = useCallback(async () => {
@@ -3542,23 +3633,34 @@ export default function App() {
     if (!paneId || !windowId) return;
     const navigationEpoch = sessionSelectionRef.current;
     const windowEpoch = windowSwitchRef.current;
-    savedLayoutsRef.current.delete(windowId);
-    managePaneWindowRef.current = null;
-    setManagedPaneWidth(null);
-    setManagedPaneHeight(null);
-    setPaneLayoutRestoreReady(false);
+    const rexFlow = isRexPaneAddress(paneId) ? rexPaneResizeRef.current : null;
+    const rexSelection = rexFlow?.selection;
+    const finishClose = () => {
+      if (rexFlow) {
+        if (rexPaneResizeRef.current === rexFlow && rexFlow.selection === rexSelection) closePaneManagement();
+      } else {
+        setManagePane(existing => existing === paneId ? null : existing);
+      }
+    };
+    if (!rexFlow) {
+      savedLayoutsRef.current.delete(windowId);
+      managePaneWindowRef.current = null;
+      setManagedPaneWidth(null);
+      setManagedPaneHeight(null);
+      setPaneLayoutRestoreReady(false);
+    }
     try {
       const { panes, selectPaneId } = await runClosePane({
         paneId, windowId, viewedPaneId, api: { closePane: apiClosePane }, getPanes, pickId,
       });
       if (navigationEpoch !== sessionSelectionRef.current) return;
-      setManagePane(existing => existing === paneId ? null : existing);
+      finishClose();
       refreshPanes(windowId, panes);
       setDrawerWindowOrderVersion((version) => version + 1);
       if (isRexWindowAddress(windowId) && windowEpoch !== windowSwitchRef.current) return;
       if (selectPaneId) selectPane(selectPaneId);
     } catch (error) {
-      setManagePane(existing => existing === paneId ? null : existing);
+      finishClose();
       if (handledAuth(error)) return;
       if (error instanceof ApiError && error.code === 'REX_LAST_PANE') {
         try {
@@ -3575,7 +3677,7 @@ export default function App() {
       }
       window.alert(t('pane.closeFailed'));
     }
-  }, [managePane, current, refreshPanes, selectPane, onAuthFail]);
+  }, [managePane, current, refreshPanes, selectPane, onAuthFail, closePaneManagement]);
 
   // Split a SINGLE-pane window straight from its manage sheet — works whether or not it's the open
   // window (a background window has no map to long-press). We split its active pane, then switch the
@@ -5044,23 +5146,17 @@ export default function App() {
     if (LATEST_RELEASE) { setChangelogSeen(LATEST_RELEASE); setClSeen(LATEST_RELEASE); } // opening clears the unread dot
   };
   const managedPane = current?.panes?.find((pane) => pane.id === managePane);
-  const managedPaneSupportsSizing = !isRexPaneAddress(managePane);
-  const showManagedPaneWidth = managedPaneSupportsSizing && Number.isFinite(managedPaneWidth)
+  const managedRexPane = isRexPaneAddress(managePane);
+  const managedSplitWidth = managedPane?.splitRatios?.width;
+  const managedSplitHeight = managedPane?.splitRatios?.height;
+  const showManagedPaneWidth = managedRexPane ? !!managedSplitWidth : Number.isFinite(managedPaneWidth)
     && !!managedPane && !!managePane && canResizePaneWidth(current?.panes, managePane);
-  const showManagedPaneHeight = managedPaneSupportsSizing && Number.isFinite(managedPaneHeight)
+  const showManagedPaneHeight = managedRexPane ? !!managedSplitHeight : Number.isFinite(managedPaneHeight)
     && !!managedPane && !!managePane && canResizePaneHeight(current?.panes, managePane);
-  const showPaneWidthWindowHint = managedPaneSupportsSizing && !!managedPane && !!managePane
+  const showPaneWidthWindowHint = !managedRexPane && !!managedPane && !!managePane
     && hasGeometry(current?.panes) && !canResizePaneWidth(current?.panes, managePane);
-  const showPaneHeightWindowHint = managedPaneSupportsSizing && !!managedPane && !!managePane
+  const showPaneHeightWindowHint = !managedRexPane && !!managedPane && !!managePane
     && hasGeometry(current?.panes) && !canResizePaneHeight(current?.panes, managePane);
-  const closePaneManagement = () => {
-    if (managePaneWindowRef.current) savedLayoutsRef.current.delete(managePaneWindowRef.current);
-    managePaneWindowRef.current = null;
-    setManagedPaneWidth(null);
-    setManagedPaneHeight(null);
-    setPaneLayoutRestoreReady(false);
-    setManagePane(null);
-  };
   const inboxControl = (
     <Inbox
       rows={inboxList}
@@ -5543,7 +5639,8 @@ export default function App() {
         {showManagedPaneWidth && (
           <ColumnStepper
             label={t('resize.paneWidth')}
-            cols={managedPaneWidth ?? 0}
+            cols={managedRexPane && managedSplitWidth ? Math.round(managedSplitWidth.ratio * 100) : managedPaneWidth ?? 0}
+            unit={managedRexPane ? 'resize.percent' : 'resize.columns'}
             onAdjust={resizeManagedPaneCols}
             onRestore={restoreManagedPaneLayout}
             restoreLabel={t('resize.restoreRatio')}
@@ -5556,8 +5653,8 @@ export default function App() {
         {showManagedPaneHeight && (
           <ColumnStepper
             label={t('resize.paneHeight')}
-            cols={managedPaneHeight ?? 0}
-            unit="resize.rows"
+            cols={managedRexPane && managedSplitHeight ? Math.round(managedSplitHeight.ratio * 100) : managedPaneHeight ?? 0}
+            unit={managedRexPane ? 'resize.percent' : 'resize.rows'}
             onAdjust={resizeManagedPaneRows}
             onRestore={restoreManagedPaneLayout}
             restoreLabel={t('resize.restoreRatio')}
@@ -5567,6 +5664,7 @@ export default function App() {
         {!showManagedPaneHeight && showPaneHeightWindowHint && (
           <p className="settings-hint">{t('resize.paneHeightWindowHint')}</p>
         )}
+        {managedRexPane && paneSplitError && <p className="sheet-error" role="alert">{paneSplitError}</p>}
       </ActionSheet>
       <FileManager
         open={fileManagerOpen}

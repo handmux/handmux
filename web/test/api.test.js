@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
-import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl } from '../src/api.js';
+import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexSplit } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -250,6 +250,26 @@ describe('api request timeout', () => {
     await expect(getWindows(session)).resolves.toEqual([{ id, name, autoName: 'zsh', panes: 1 }]);
     await expect(getWindows(session)).resolves.toEqual([{ id, name: '', panes: 1 }]);
     expect(fetchMock).toHaveBeenLastCalledWith(`/api/windows?session=${encodeURIComponent(session)}`, expect.any(Object));
+  });
+
+  it('carries native divider percentages from the panes API into the shared resize endpoint', async () => {
+    const suffix = 'fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const window = `rex:w:${suffix}`;
+    const pane = `rex:p:${suffix}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
+    const id = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(200, [{ id: pane, splitRatios: {
+        width: { id, ratio: .5, beforeRatio: .5 }, height: { id, ratio: 1, beforeRatio: .5 },
+      } }]))
+      .mockResolvedValueOnce(jsonRes(200, { previousRatio: .5, ratio: .6 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const [target] = await getPanes(window);
+    expect(target.splitRatios).toEqual({ width: { id, ratio: .5, beforeRatio: .5 } });
+    const split = { axis: 'width', id: target.splitRatios.width.id, delta: 10 };
+    await expect(resizeRexSplit(pane, split)).resolves.toEqual({ previousRatio: .5, ratio: .6 });
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/resize', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ pane, split }),
+    }));
   });
 
   it('createWindow POSTs to /api/windows with session + pane + name', async () => {

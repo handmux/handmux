@@ -6,7 +6,8 @@ import { isPaneId, isWindowId } from '../tmux/commands.js';
 import { isAllowedKey } from '../keyNames.js';
 import { replyTerminalError, tmuxPaneBackend } from '../terminalBackends.js';
 import type { TerminalBackends } from '../terminalBackends.js';
-import type { TerminalPoint } from '../terminalBackendProtocol.js';
+import { isSplitRatio } from '../terminalBackendProtocol.js';
+import type { PaneSplitResize, PaneSplitRestore, TerminalPoint } from '../terminalBackendProtocol.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import type { NextFunction, Request, Response, Router } from 'express';
 
@@ -25,6 +26,30 @@ const isTerminalPoint = (value: unknown): value is TerminalPoint => isRecord(val
   && typeof value.col === 'number' && Number.isSafeInteger(value.col) && value.col >= 1
   && typeof value.row === 'number' && Number.isSafeInteger(value.row) && value.row >= 1;
 const mouseResult = (sent: boolean) => sent ? { ok: true } : { ok: false, reason: 'no-mouse' };
+
+const isSplitId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 128;
+
+function splitResize(value: unknown): PaneSplitResize | null {
+  if (!isRecord(value)) return null;
+  if ('restore' in value) {
+    const { restore } = value;
+    if (!Array.isArray(restore) || !restore.length) return null;
+    const changes: PaneSplitRestore[] = [];
+    const seen = new Set<string>();
+    for (const item of restore) {
+      if (!isRecord(item)) return null;
+      const { id, ratio, expectedRatio } = item;
+      if (!isSplitId(id) || !isSplitRatio(ratio) || !isSplitRatio(expectedRatio) || seen.has(id)) return null;
+      seen.add(id);
+      changes.push({ id, ratio, expectedRatio });
+    }
+    return { restore: changes };
+  }
+  const { axis, id, delta } = value;
+  return (axis === 'width' || axis === 'height') && isSplitId(id) && typeof delta === 'number'
+    && Number.isSafeInteger(delta) && delta !== 0 && Math.abs(delta) < 100 ? { axis, id, delta } : null;
+}
 
 export { isAllowedKey } from '../keyNames.js';
 
@@ -127,9 +152,14 @@ export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOpti
   });
 
   r.post('/resize', async (req: Request, res: Response, next: NextFunction) => {
-    const { window, pane, cols, rows, auto, layout } = requestBody(req);
+    const { window, pane, cols, rows, auto, layout, split } = requestBody(req);
     const c = cols != null ? Math.min(Math.max(Number(cols) || 0, 20), 500) : null;
     try {
+      if (split !== undefined) {
+        const resize = splitResize(split);
+        if (!terminalBackends || typeof pane !== 'string' || !resize) return res.status(400).json({ error: 'bad split size' });
+        return res.json(await terminalBackends.resizeRexSplit(pane, resize, res));
+      }
       if (auto) {
         if (!isWindowId(window)) return res.status(400).json({ error: 'bad window id' });
         // restore the split arrangement (resizePane) then hand window sizing back (resizeWindow)
@@ -150,7 +180,7 @@ export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOpti
         return res.status(400).json({ error: 'bad resize target' });
       }
       return res.json({ ok: true });
-    } catch (e) { return next(e); }
+    } catch (error) { return fail(res, next, error); }
   });
 
   r.post('/keys', async (req: Request, res: Response, next: NextFunction) => {

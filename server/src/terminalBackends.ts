@@ -10,7 +10,7 @@ import {
 import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget, RexWindowTarget } from './rexTerminal.js';
 import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
-import type { TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
+import type { PaneSplitResize, TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
 import { submitStartupCommand } from './terminalStartup.js';
 import { capTrailingBlankRows } from './trimCapture.js';
 import { isPaneId, isSessionId, isValidStartupCmd, isWindowId, LEGACY_MOUSE_MAX_COORDINATE } from './tmux/commands.js';
@@ -277,9 +277,17 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     const { windows } = await requireRex().windows(target, undefined, includeAutoNames);
     return windows.map(window => {
       const address = { ...target, window: window.id };
-      const paneList = window.panes.map(({ id, ...pane }, index) => ({
-        ...pane, id: rexPaneId({ ...address, block: id }), index, ...(!pane.renderable ? { agent: null } : {}),
-      }));
+      const paneList = window.panes.map(({ id, splits, ...pane }, index) => {
+        const width = splits?.width;
+        const height = splits?.height;
+        return {
+          ...pane, id: rexPaneId({ ...address, block: id }), index, ...(!pane.renderable ? { agent: null } : {}),
+          ...(width || height ? { splitRatios: {
+            ...(width ? { width: { id: width.id, ratio: width.isBefore ? width.ratio : 1 - width.ratio, beforeRatio: width.ratio } } : {}),
+            ...(height ? { height: { id: height.id, ratio: height.isBefore ? height.ratio : 1 - height.ratio, beforeRatio: height.ratio } } : {}),
+          } } : {}),
+        };
+      });
       const activePaneId = paneList.find(pane => pane.active)?.id ?? paneList[0]?.id;
       return {
         id: rexWindowId(address), name: window.name, active: window.active, panes: paneList.length,
@@ -401,6 +409,10 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       const target = requireResource(id, 'p');
       const created = await manage(target, response, (terminal, lifetime) => terminal.splitPane(target, direction, lifetime));
       return rexPaneId(created);
+    },
+    resizeRexSplit(id: string, resize: PaneSplitResize, response: RequestLifetime) {
+      const target = requireResource(id, 'p');
+      return manage(target, response, (terminal, lifetime) => terminal.resizeSplit(target, resize, lifetime));
     },
     closeRexPane(id: string, response: RequestLifetime) {
       const target = requireResource(id, 'p');

@@ -1,4 +1,6 @@
 import type { NormalizedPaneLayout } from './paneLayout.js';
+import { isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
+import type { PaneSplitRatio, PaneSplitRatios, PaneSplitResize, PaneSplitResizeResult } from '../../server/src/terminalBackendProtocol.js';
 import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
 import { isRexSessionBinding, isRexWindowAddress } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
@@ -235,6 +237,7 @@ export interface TmuxPane {
   paneType?: string;
   renderable?: boolean;
   layout?: NormalizedPaneLayout;
+  splitRatios?: PaneSplitRatios;
   name?: string;
   agentIdentityPending?: boolean;
   index?: number;
@@ -306,6 +309,12 @@ function parseNormalizedPaneLayout(value: unknown): NormalizedPaneLayout | undef
   return { x, y, width, height, layer };
 }
 
+function parsePaneSplitRatio(value: unknown): PaneSplitRatio | undefined {
+  const split = recordOf(value);
+  return typeof split?.id === 'string' && split.id && isSplitRatio(split.ratio) && isSplitRatio(split.beforeRatio)
+    ? { id: split.id, ratio: split.ratio, beforeRatio: split.beforeRatio } : undefined;
+}
+
 function parsePanes(value: unknown): TmuxPane[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((candidate): TmuxPane[] => {
@@ -317,12 +326,19 @@ function parsePanes(value: unknown): TmuxPane[] {
     const height = finiteOrUndefined(pane.height);
     const index = finiteOrUndefined(pane.index);
     const layout = parseNormalizedPaneLayout(pane.layout);
+    const splitRatios = recordOf(pane.splitRatios);
+    const widthSplit = parsePaneSplitRatio(splitRatios?.width);
+    const heightSplit = parsePaneSplitRatio(splitRatios?.height);
     return [{
       id: pane.id,
       ...(typeof pane.name === 'string' ? { name: pane.name } : {}),
       ...(typeof pane.paneType === 'string' ? { paneType: pane.paneType } : {}),
       ...(typeof pane.renderable === 'boolean' ? { renderable: pane.renderable } : {}),
       ...(layout ? { layout } : {}),
+      ...(widthSplit || heightSplit ? { splitRatios: {
+        ...(widthSplit ? { width: widthSplit } : {}),
+        ...(heightSplit ? { height: heightSplit } : {}),
+      } } : {}),
       ...(index !== undefined && Number.isInteger(index) && index >= 0 ? { index } : {}),
       ...(typeof pane.active === 'boolean' ? { active: pane.active } : {}),
       ...(typeof pane.command === 'string' || pane.command === null ? { command: pane.command } : {}),
@@ -437,6 +453,14 @@ export const resizeWindow = (window: string, cols: number | null, rows?: number 
   req('/api/resize', { method: 'POST', body: JSON.stringify({ window, ...(cols == null ? {} : { cols }), ...(rows == null ? {} : { rows }) }) });
 export const resizePane = (pane: string, cols: number | null, rows?: number): Promise<unknown> =>
   req('/api/resize', { method: 'POST', body: JSON.stringify({ pane, cols, ...(rows == null ? {} : { rows }) }) });
+export async function resizeRexSplit(pane: string, split: PaneSplitResize): Promise<PaneSplitResizeResult | { ok: true }> {
+  const result = recordOf(await req('/api/resize', { method: 'POST', body: JSON.stringify({ pane, split }) }));
+  if ('restore' in split && result?.ok === true) return { ok: true };
+  if (!('restore' in split) && isSplitRatio(result?.previousRatio) && isSplitRatio(result?.ratio)) {
+    return { previousRatio: result.previousRatio, ratio: result.ratio };
+  }
+  throw new Error('Invalid split resize response');
+}
 export const getWindowLayout = (window: string): Promise<unknown> =>
   req(`/api/layout?window=${encodeURIComponent(window)}`);
 export const applyWindowLayout = (window: string, layout: unknown): Promise<unknown> =>

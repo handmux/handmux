@@ -34,12 +34,14 @@ const rect = (x: number, y: number, width: number, height: number) => ({ x, y, w
 const leaf = (block_id: string, geometry: [number, number, number, number]) => ({ block_id, rect: geometry });
 const shell = (id: string, hostId = host) => ({ block_id: id, label: 'Rex shell', creator_name: shellCreator, host_id: hostId });
 const files = { block_id: filesBlock, label: 'Files', creator_name: 'com.superlogical.fs', host_id: 'f891593f-35e0-40ec-ad62-b43108849a66' };
-const mixedWindows = () => [
+const horizontalSplit = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
+const verticalSplit = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8761';
+const mixedWindows = (width = .6, height = .5) => [
   { window_id: window, label: 'shell', focused_block_id: block, layers: [{ blocks: [shell(block), files, shell(remoteBlock, 'another-host')],
     kind: 'tiled', layout: { rect: [0, 0, 1, 1], split: {
-      direction: 'horizontal', ratio: .6, before: leaf(block, [0, 0, .6, 1]), after: {
-        rect: [.6, 0, .4, 1], split: { direction: 'vertical', ratio: .5,
-          before: leaf(filesBlock, [.6, 0, .4, .5]), after: leaf(remoteBlock, [.6, .5, .4, .5]),
+      split_id: horizontalSplit, direction: 'horizontal', ratio: width, before: leaf(block, [0, 0, width, 1]), after: {
+        rect: [width, 0, 1 - width, 1], split: { split_id: verticalSplit, direction: 'vertical', ratio: height,
+          before: leaf(filesBlock, [width, 0, 1 - width, height]), after: leaf(remoteBlock, [width, height, 1 - width, 1 - height]),
         },
       },
     } },
@@ -271,6 +273,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         case 'session.move_window':
         case 'session.close_window':
         case 'session.new_split':
+        case 'session.resize_pane':
         case 'block.close':
           expect(attached).toBe(true);
           operations.push({ method, payload });
@@ -283,6 +286,15 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           }
           if (method === 'session.destroy') { sharedName = undefined; managedWindows = []; }
           if (method === 'session.close_window') managedWindows = managedWindows.filter(row => row.window_id !== payload.window_id);
+          if (method === 'session.resize_pane') {
+            const layout = managedWindows[0]?.layers[0]?.layout;
+            const split = layout && 'split' in layout ? layout.split : undefined;
+            const nested = split?.after.split;
+            if (!split || !nested) throw new Error('expected split fixture');
+            managedWindows = payload.direction === 'horizontal'
+              ? mixedWindows(payload.ratio, nested.ratio)
+              : mixedWindows(split.ratio, payload.ratio);
+          }
           if (method === 'session.new_window') {
             managedWindows.push({ window_id: createdWindow, label: payload.window_label ?? 'Window 4',
               focused_block_id: createdBlock, layers: [{ kind: 'tiled', blocks: [shell(createdBlock)], layout: leaf(createdBlock, [0, 0, 1, 1]) }] });
@@ -1008,6 +1020,52 @@ describe('shared terminal routes', () => {
     expect(topology.find((entry: { session: { id: string } }) => entry.session.id === sid).windows[0].autoName).toBe('zsh');
     await api.get('/api/panes').set(auth).query({ window: windows[0].id }).expect(200);
     expect(terminalProcess).toHaveBeenCalledTimes(2);
+    expect(operations).toEqual([]);
+  });
+
+  it('adjusts and restores the nearest Rex split in each direction from the selected side', async () => {
+    const { api, operations } = await startRex({ management: true });
+    const pane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${filesBlock.slice(6)}`;
+    const windowId = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    const getPanes = () => api.get('/api/panes').set(auth).query({ window: windowId }).expect(200);
+    const resize = (split: unknown) => api.post('/api/resize').set(auth).send({ pane, split });
+    const { body: initial } = await getPanes();
+    expect(initial[0].splitRatios).toEqual({ width: { id: horizontalSplit, ratio: .6, beforeRatio: .6 } });
+    expect(initial[1].splitRatios).toEqual({
+      width: { id: horizontalSplit, ratio: .4, beforeRatio: .6 },
+      height: { id: verticalSplit, ratio: .5, beforeRatio: .5 },
+    });
+
+    await resize({ axis: 'width', id: horizontalSplit, delta: 10 }).expect(200, { previousRatio: .6, ratio: .5 });
+    await resize({ axis: 'height', id: verticalSplit, delta: 10 }).expect(200, { previousRatio: .5, ratio: .6 });
+    expect(operations.map(({ method, payload }) => [method, payload])).toEqual([
+      ['session.resize_pane', { session_id: session, direction: 'horizontal',
+        before_block_id: block, after_block_id: filesBlock, ratio: .5 }],
+      ['session.resize_pane', { session_id: session, direction: 'vertical',
+        before_block_id: filesBlock, after_block_id: remoteBlock, ratio: .6 }],
+    ]);
+    const { body: resized } = await getPanes();
+    expect(resized[2].layout).toMatchObject({ x: .5, y: .6, width: .5, height: .4 });
+
+    const otherPane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+    await api.post('/api/resize').set(auth).send({ pane: otherPane, split: { restore: [
+      { id: horizontalSplit, ratio: .6, expectedRatio: .5 },
+      { id: verticalSplit, ratio: .5, expectedRatio: .6 },
+    ] } }).expect(200, { ok: true });
+    expect((await getPanes()).body).toEqual(initial);
+  });
+
+  it('rejects a replaced Rex divider and preserves desktop changes before restoring any split', async () => {
+    const { api, operations, setWindows } = await startRex({ management: true });
+    const pane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${filesBlock.slice(6)}`;
+    const resize = (split: unknown) => api.post('/api/resize').set(auth).send({ pane, split });
+    await resize({ axis: 'height', id: horizontalSplit, delta: 10 }).expect(409);
+
+    setWindows(mixedWindows(.5, .55));
+    await resize({ restore: [
+      { id: horizontalSplit, ratio: .6, expectedRatio: .5 },
+      { id: verticalSplit, ratio: .5, expectedRatio: .6 },
+    ] }).expect(409);
     expect(operations).toEqual([]);
   });
 
