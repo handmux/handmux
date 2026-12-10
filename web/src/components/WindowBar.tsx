@@ -1,4 +1,5 @@
-import { terminalPaneNavigationLabel, terminalWindowLabel } from '../terminalSessions.js';
+import { isRexPaneAddress, terminalPaneNavigationLabel, terminalWindowLabel } from '../terminalSessions.js';
+import type { PaneSplitRatios } from '../../../server/src/terminalBackendProtocol.js';
 import type {ReactNode} from 'react';
 // One-row nav strip below the topbar: the current session's windows scroll horizontally. A window
 // with a single pane is just a plain tab; the ACTIVE window with >1 panes expands inline into a
@@ -37,6 +38,7 @@ export interface WorkspacePane extends PaneLayoutSource {
   name?: string;
   paneType?: string;
   renderable?: boolean;
+  splitRatios?: PaneSplitRatios;
   agentIdentityPending?: boolean;
   agent?: string | null;
 }
@@ -112,7 +114,7 @@ function WindowTab({ window: win, active, agent, icon, onSelect, onManage }: Win
 // A picked tile flashes to the selected state for this long before the switch lands + the map closes,
 // so you SEE which pane you chose (an instant close gives no feedback that anything happened).
 const PICK_MS = 200;
-const DIMENSIONS_MIN_W = 90; // below this, cols×rows would compete with seq / Agent in the top row
+const DIMENSIONS_MIN_W = 90; // below this, dimensions would compete with seq / Agent in the top row
 
 // One map tile. Tap = switch (onChoose); long-press = manage this pane (onManage). Its own component
 // so useLongPress is a valid per-tile hook. `releasing` drives the blue-handoff on the outgoing tile.
@@ -131,8 +133,17 @@ interface PaneMapCellProps {
 function PaneMapCell({ cell, pane, cur, releasing, picking, agent, inboxView, onChoose, onManage }: PaneMapCellProps) {
   const fit = cellFit(cell); // '' | 'flat' | 'narrow' | 'tiny'
   const cmd = terminalPaneNavigationLabel(pane);
-  const hasDimensions = Number.isFinite(cell.cols) && Number.isFinite(cell.rows);
-  const dimensions = hasDimensions ? `${cell.cols}×${cell.rows}` : '';
+  const { width, height } = pane.splitRatios ?? {};
+  const percent = (ratio: number) => t('resize.percent', { n: Math.round(ratio * 100) });
+  let dimensions = '';
+  if (pane.layout || isRexPaneAddress(pane.id)) {
+    const tiled = pane.layout?.layer === 0 ? pane.layout : undefined;
+    if (pane.renderable !== false && (width || height || tiled)) {
+      dimensions = `${percent(width?.ratio ?? tiled?.width ?? 1)}×${percent(height?.ratio ?? tiled?.height ?? 1)}`;
+    }
+  } else if (cell.cols !== undefined && cell.rows !== undefined) {
+    dimensions = `${cell.cols}×${cell.rows}`;
+  }
   const showDimensions = fit === '' && cell.width >= DIMENSIONS_MIN_W && dimensions;
   const lp = useLongPress<HTMLButtonElement>(() => onManage?.(cell.id), { onClick: () => onChoose(cell.id) });
   return (

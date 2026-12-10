@@ -33,7 +33,7 @@ import {
 } from './storage.js';
 import type { ChatTone, ConversationFontSize, RootView } from './storage.js';
 import type { EditableDoc } from './api.js';
-import type { PaneResizeAxis, PaneSplitRatios, PaneSplitResize, PaneSplitRestore } from '../../server/src/terminalBackendProtocol.js';
+import type { PaneResizeAxis, PaneSplitResize, PaneSplitRestore } from '../../server/src/terminalBackendProtocol.js';
 import { LATEST_RELEASE } from './changelog.js';
 import {
   getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, resizeRexSplit, getWindowLayout,
@@ -215,7 +215,6 @@ interface HostWindow extends WorkspaceWindow {
 
 interface HostPane extends WorkspacePane {
   id: string;
-  splitRatios?: PaneSplitRatios;
   agentIdentityPending?: boolean;
   cwd?: string | null;
 }
@@ -3526,11 +3525,6 @@ export default function App() {
   const resizeManagedPaneDimension = useCallback(async (axis: PaneResizeAxis, delta: number, displayedValue: number) => {
     const windowId = current?.window?.id;
     const pane = current?.panes?.find((item) => item.id === managePane);
-    if (pane && isRexPaneAddress(pane.id)) {
-      const split = pane.splitRatios?.[axis];
-      if (split) resizeManagedRexSplit({ axis, id: split.id, delta });
-      return;
-    }
     const canResize = axis === 'width' ? canResizePaneWidth : canResizePaneHeight;
     if (!windowId || !pane || !canResize(current.panes, pane.id) || !Number.isFinite(displayedValue)) return;
     const size = axis === 'width' ? clampCols(displayedValue + delta) : clampRows(displayedValue + delta);
@@ -3577,12 +3571,7 @@ export default function App() {
       }
       catch (refreshError) { handledAuth(refreshError); }
     } finally { setPaneResizePending((count) => Math.max(0, count - 1)); }
-  }, [current, managePane, refreshPanes, handledAuth, resizeManagedRexSplit]);
-
-  const resizeManagedPaneCols = useCallback((delta: number, cols: number) =>
-    resizeManagedPaneDimension('width', delta, cols), [resizeManagedPaneDimension]);
-  const resizeManagedPaneRows = useCallback((delta: number, rows: number) =>
-    resizeManagedPaneDimension('height', delta, rows), [resizeManagedPaneDimension]);
+  }, [current, managePane, refreshPanes, handledAuth]);
 
   const restoreManagedPaneLayout = useCallback(async () => {
     if (isRexPaneAddress(managePane)) {
@@ -5160,16 +5149,6 @@ export default function App() {
   };
   const managedPane = current?.panes?.find((pane) => pane.id === managePane);
   const managedRexPane = isRexPaneAddress(managePane);
-  const managedSplitWidth = managedPane?.splitRatios?.width;
-  const managedSplitHeight = managedPane?.splitRatios?.height;
-  const showManagedPaneWidth = managedRexPane ? !!managedSplitWidth : Number.isFinite(managedPaneWidth)
-    && !!managedPane && !!managePane && canResizePaneWidth(current?.panes, managePane);
-  const showManagedPaneHeight = managedRexPane ? !!managedSplitHeight : Number.isFinite(managedPaneHeight)
-    && !!managedPane && !!managePane && canResizePaneHeight(current?.panes, managePane);
-  const showPaneWidthWindowHint = !managedRexPane && !!managedPane && !!managePane
-    && hasGeometry(current?.panes) && !canResizePaneWidth(current?.panes, managePane);
-  const showPaneHeightWindowHint = !managedRexPane && !!managedPane && !!managePane
-    && hasGeometry(current?.panes) && !canResizePaneHeight(current?.panes, managePane);
   const inboxControl = (
     <Inbox
       rows={inboxList}
@@ -5649,34 +5628,31 @@ export default function App() {
           }] : []),
         ] : []}
       >
-        {showManagedPaneWidth && (
-          <ColumnStepper
-            label={t('resize.paneWidth')}
-            cols={managedRexPane && managedSplitWidth ? Math.round(managedSplitWidth.ratio * 100) : managedPaneWidth ?? 0}
-            unit={managedRexPane ? 'resize.percent' : 'resize.columns'}
-            onAdjust={resizeManagedPaneCols}
-            onRestore={restoreManagedPaneLayout}
-            restoreLabel={t('resize.restoreRatio')}
-            restoreDisabled={!paneLayoutRestoreReady || paneResizePending > 0}
-          />
-        )}
-        {!showManagedPaneWidth && showPaneWidthWindowHint && (
-          <p className="settings-hint">{t('resize.paneWidthWindowHint')}</p>
-        )}
-        {showManagedPaneHeight && (
-          <ColumnStepper
-            label={t('resize.paneHeight')}
-            cols={managedRexPane && managedSplitHeight ? Math.round(managedSplitHeight.ratio * 100) : managedPaneHeight ?? 0}
-            unit={managedRexPane ? 'resize.percent' : 'resize.rows'}
-            onAdjust={resizeManagedPaneRows}
-            onRestore={restoreManagedPaneLayout}
-            restoreLabel={t('resize.restoreRatio')}
-            restoreDisabled={!paneLayoutRestoreReady || paneResizePending > 0}
-          />
-        )}
-        {!showManagedPaneHeight && showPaneHeightWindowHint && (
-          <p className="settings-hint">{t('resize.paneHeightWindowHint')}</p>
-        )}
+        {(['width', 'height'] as const).map(axis => {
+          if (!managedPane || !managePane) return null;
+          const width = axis === 'width';
+          const label = t(width ? 'resize.paneWidth' : 'resize.paneHeight');
+          const restore = {
+            onRestore: restoreManagedPaneLayout,
+            restoreLabel: t('resize.restoreRatio'),
+            restoreDisabled: !paneLayoutRestoreReady || paneResizePending > 0,
+          };
+          if (managedRexPane) {
+            const split = managedPane.splitRatios?.[axis];
+            return split && <ColumnStepper key={axis} label={label} ratio={split.ratio}
+              onAdjust={(delta: number) => resizeManagedRexSplit({ axis, id: split.id, delta })} {...restore} />;
+          }
+          const canResize = width ? canResizePaneWidth : canResizePaneHeight;
+          if (!canResize(current?.panes, managePane)) {
+            return hasGeometry(current?.panes) && <p key={axis} className="settings-hint">
+              {t(width ? 'resize.paneWidthWindowHint' : 'resize.paneHeightWindowHint')}
+            </p>;
+          }
+          const size = width ? managedPaneWidth : managedPaneHeight;
+          return typeof size === 'number' && Number.isFinite(size) && <ColumnStepper key={axis} label={label}
+            cols={size} unit={width ? 'resize.columns' : 'resize.rows'}
+            onAdjust={(delta, displayedValue) => void resizeManagedPaneDimension(axis, delta, displayedValue)} {...restore} />;
+        })}
         {managedRexPane && paneSplitError && <p className="sheet-error" role="alert">{paneSplitError}</p>}
       </ActionSheet>
       <FileManager
