@@ -11,6 +11,7 @@ import {
 } from '../agentConversationApi.js';
 import {
   applyAgentConversationEvent,
+  applyCanonicalConversationAnswers,
   discardAgentConversationDrafts,
   emptyAgentConversationProjection,
   prependAgentConversationItems,
@@ -411,6 +412,7 @@ export function useAgentConversation(
   const projectionRef = useRef(emptyAgentConversationProjection());
   const pageRef = useRef<PageState | null>(null);
   const projectionViewIdRef = useRef<string | null>(null);
+  const sendAttemptsRef = useRef(new Map<string, SendAttempt>());
   const canonicalReadyRef = useRef(false);
   const authRef = useRef(onAuthFail);
   const refreshRunRef = useRef(refreshRun);
@@ -449,7 +451,8 @@ export function useAgentConversation(
     follow?: boolean;
   } = {}): void => {
     const previousPage = pageRef.current;
-    const sameView = projectionViewIdRef.current === value.viewId;
+    const previousViewId = projectionViewIdRef.current;
+    const sameView = previousViewId === value.viewId;
     if (!sameView) takePendingDeltas();
     else if (options.follow) {
       // An explicit read can finish before the scheduled render frame.
@@ -469,14 +472,25 @@ export function useAgentConversation(
         retainUnmatchedLive: sameView,
       },
     );
+    if (previousViewId !== null && !sameView) {
+      setOutgoing((items) => items.filter((item) => !item.questionId));
+      setSubmissionReceipts((receipts) => receipts.filter((receipt) => !receipt.id.startsWith('question-answer:')));
+      for (const [key, attempt] of sendAttemptsRef.current) {
+        if (attempt.questionId) sendAttemptsRef.current.delete(key);
+      }
+    }
     projectionViewIdRef.current = value.viewId;
     if (options.follow) {
       atLatestRef.current = true;
       setAtLatest(true);
     }
-    publishLatest(next);
+    publishLatest(applyCanonicalConversationAnswers(next, value.items));
     if (!atLatestRef.current) {
-      if (previousPage?.viewId === value.viewId) setPage(previousPage);
+      if (previousPage?.viewId === value.viewId) {
+        const visible = applyCanonicalConversationAnswers(projectionRef.current, value.items);
+        if (visible !== projectionRef.current) publishVisible(visible);
+        setPage(previousPage);
+      }
       return;
     }
     const retainCursor = keepsHistoryStart && previousPage?.viewId === value.viewId
@@ -496,7 +510,7 @@ export function useAgentConversation(
     setPage(nextPage);
     canonicalReadyRef.current = true;
     setCanonicalReady(true);
-  }, [applyLiveEvents, publishLatest, takePendingDeltas]);
+  }, [applyLiveEvents, publishLatest, publishVisible, takePendingDeltas]);
   const loadLatestInFlightRef = useRef<{
     promise: Promise<void>;
     forced: boolean;
@@ -506,7 +520,6 @@ export function useAgentConversation(
   const connectionIdentityKeyRef = useRef<string | null>(null);
   const foregroundEpochRef = useRef(0);
   const statusRef = useRef(status);
-  const sendAttemptsRef = useRef(new Map<string, SendAttempt>());
   const submissionAbsenceRef = useRef(new Map<string, { revision: number; terminal: boolean }>());
   const sendBusyRef = useRef(new Set<string>());
   const interruptBusyRef = useRef(new Set<string>());
@@ -898,6 +911,12 @@ export function useAgentConversation(
     if (!canSendConversation(activeDescriptor.capabilities)) {
       throw new Error('This Agent does not accept messages here');
     }
+    const questionView = projectionViewIdRef.current;
+    if (options.questionId && pageRef.current && pageRef.current.viewId !== questionView) {
+      throw new Error('Conversation history changed; reload the latest messages');
+    }
+    const ownsSend = (): boolean => submissionPageRef.current === submissionPage
+      && (!options.questionId || projectionViewIdRef.current === questionView);
     const previous = options.forceNewRequest
       ? undefined : sendAttemptsRef.current.get(operationKey);
     const attempt = previous?.text === value && previous.questionId === options.questionId
@@ -939,7 +958,7 @@ export function useAgentConversation(
         ...(attempt.questionId ? { questionId: attempt.questionId } : {}),
       };
       const receipt = await submitPrompt(run, request);
-      if (!receipt || submissionPageRef.current !== submissionPage) return;
+      if (!receipt || !ownsSend()) return;
       if (receipt.status === 'rejected') {
         if (receipt.nativeMutation === false) {
           if (sendAttemptsRef.current.get(operationKey) === attempt) {
@@ -986,7 +1005,7 @@ export function useAgentConversation(
         sendAttemptsRef.current.delete(operationKey);
       }
     } catch (cause) {
-      if (submissionPageRef.current !== submissionPage) return;
+      if (!ownsSend()) return;
       if (cause instanceof UnauthorizedError) authRef.current?.();
       const unknown = cause instanceof ConversationSendError ? cause.deliveryUnknown : true;
       setOutgoing((items) => unknown
@@ -1435,9 +1454,7 @@ export function useAgentConversation(
         // A real view replacement invalidates this pagination chain. Keep the reader's current window
         // intact and let the existing "reload latest" action cross that boundary explicitly.
         const staleWindow: PageState = {
-          viewId: result.currentViewId,
-          historyVersion: result.currentHistoryVersion,
-          historyStartId: requestedPage.historyStartId,
+          ...requestedPage,
           hasMore: false,
         };
         pageRef.current = staleWindow;

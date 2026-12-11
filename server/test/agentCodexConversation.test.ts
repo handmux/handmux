@@ -197,9 +197,77 @@ describe('Codex Conversation adapter', () => {
       status: 'ok', page: { items: [{ questions: [{ answered: true }] }, { id: 'codex:later:reply-49' }] },
     });
     expect(await service.send(lease, {
-      questionId: questions[0]!.id, clientRequestId: 'removed-question-answer', text: 'East', delivery: 'prompt',
-    })).toMatchObject({ status: 'rejected' });
+      questionId: questions[0]!.id, clientRequestId: 'question-answer:' + questions[0]!.id, text: 'East', delivery: 'prompt',
+    })).toMatchObject({ status: 'rejected', reason: 'conflict' });
     expect(harness.app.dispatchSteer).not.toHaveBeenCalled();
+  });
+
+  it.each(['accepted', 'unknown'] as const)('can answer a retained question after reverting an %s answer', async (receipt) => {
+    const { runtime, lease, harness } = await setup();
+    const store = new MemoryConversationStateStore();
+    const openService = () => new ConversationService({
+      runs: runtime,
+      adapters: { codex: createCodexConversationAdapter({ app: harness.app }) },
+      store,
+      activitySource: { read: async () => ({
+        activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn-new' },
+        revision: 1, epoch: lease.ref.runId,
+      }) },
+    });
+    let service = openService();
+    const question = { turnId: 'retained', item: {
+      id: 'question', type: 'agentMessage', delivery: 'async', text: 'Which region?',
+      questions: [{ title: 'Which region?' }],
+    } };
+    const metadata = (name: string) => ({
+      path: '/sessions/' + name + '.jsonl', historyMode: 'paginated' as const,
+    });
+    const readQuestion = async () => {
+      const result = await service.readPage(lease.ref, { limit: 20 });
+      if (result.status !== 'ok') throw new Error('expected current history');
+      const item = result.page.items[0];
+      if (item?.kind !== 'message' || !item.questions?.[0]) throw new Error('expected retained question');
+      return { viewId: result.page.viewId, question: item.questions[0] };
+    };
+    const request = (id: string, text: string) => ({
+      delivery: 'prompt' as const, clientRequestId: 'question-answer:' + id, questionId: id, text,
+    });
+    harness.app.conversationHistoryMetadata.mockResolvedValue(metadata('first-replacement'));
+    harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [question] });
+    const before = await readQuestion();
+    if (receipt === 'unknown') harness.app.dispatchSteer.mockRejectedValueOnce(new Error('lost native response'));
+    const priorRequest = request(before.question.id, 'East');
+    expect(await service.send(lease, priorRequest)).toMatchObject({ status: receipt });
+    expect(await service.send(lease, priorRequest)).toMatchObject({ status: receipt });
+    expect(harness.app.dispatchSteer).toHaveBeenCalledTimes(1);
+
+    service = openService();
+    expect((await readQuestion()).question.id).toBe(before.question.id);
+    expect(await service.send(lease, priorRequest)).toMatchObject({ status: receipt });
+    expect(harness.app.dispatchSteer).toHaveBeenCalledTimes(1);
+
+    if (receipt === 'accepted') {
+      const text = '<send_user_message_question_reply>\n' + JSON.stringify([{
+        questionItemId: '["request_user_input_async","question",0]', question: 'Which region?', answer: 'East',
+      }]) + '\n</send_user_message_question_reply>';
+      harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
+        { turnId: 'answer-turn', item: { id: 'answer', type: 'userMessage', clientId: priorRequest.clientRequestId,
+          content: [{ type: 'text', text }] } }, question,
+      ] });
+      expect((await readQuestion()).question.answered).toBe(true);
+    }
+
+    service = openService();
+    harness.app.conversationHistoryMetadata.mockResolvedValue(metadata('second-replacement'));
+    harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [question] });
+    const after = await readQuestion();
+    expect(after.viewId).not.toBe(before.viewId);
+    expect(after.question.answered).toBeUndefined();
+    const previousReceipt = await service.send(lease, priorRequest);
+    expect(previousReceipt.status).toBe(receipt);
+    expect(harness.app.dispatchSteer).toHaveBeenCalledTimes(1);
+    expect(await service.send(lease, request(after.question.id, 'West'))).toMatchObject({ status: 'accepted' });
+    expect(harness.app.dispatchSteer).toHaveBeenCalledTimes(2);
   });
 
   it('binds each async answer to the native call identity and replays terminal answers as readable history', async () => {

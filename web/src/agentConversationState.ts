@@ -97,6 +97,48 @@ export function discardAgentConversationDrafts(
   return { slots: state.slots.flatMap(discardDraft), lastSequence };
 }
 
+/** Apply answers from the canonical page to questions already loaded in this view. */
+export function applyCanonicalConversationAnswers(
+  state: AgentConversationProjection,
+  items: readonly ConversationItem[],
+): AgentConversationProjection {
+  const questionIds = new Set<string>();
+  const messageIds = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== 'message' || item.role !== 'user') continue;
+    const questions = item.extensions?.['conversation.answeredQuestions'];
+    const messages = item.extensions?.['conversation.answeredQuestionMessages'];
+    if (Array.isArray(questions)) {
+      for (const id of questions) if (typeof id === 'string') questionIds.add(id);
+    }
+    if (Array.isArray(messages)) {
+      for (const id of messages) if (typeof id === 'string') messageIds.add(id);
+    }
+  }
+  if (!questionIds.size && !messageIds.size) return state;
+  const apply = <Item extends ConversationItem | ConversationItemDraft>(item: Item, messageId?: string): Item => {
+    if (item.kind !== 'message' || !item.questions) return item;
+    const wholeMessage = messageId !== undefined && messageIds.has(messageId);
+    let changed = false;
+    const questions = item.questions.map((question) => {
+      if (question.answered || (!wholeMessage && !questionIds.has(question.id))) return question;
+      changed = true;
+      return { ...question, answered: true as const };
+    });
+    return changed ? { ...item, questions } : item;
+  };
+  let changed = false;
+  const slots = state.slots.map((slot) => {
+    const messageId = slot.item && 'id' in slot.item ? slot.item.id : slot.durableItem?.id ?? slot.provisionalId;
+    const item = slot.item && apply(slot.item, messageId);
+    const durableItem = slot.durableItem && apply(slot.durableItem, messageId);
+    if (item === slot.item && durableItem === slot.durableItem) return slot;
+    changed = true;
+    return { ...slot, ...(item ? { item } : {}), ...(durableItem ? { durableItem } : {}) };
+  });
+  return changed ? { ...state, slots } : state;
+}
+
 /** Seed an authoritative page and keep the keys of already known rows. */
 export function seedAgentConversationProjection(
   items: ConversationItem[],

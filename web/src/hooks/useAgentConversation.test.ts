@@ -543,6 +543,43 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
+  it('drops an old question answer placeholder and its late receipt when the history view changes', async () => {
+    const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: { agentId: run.agentId, sessionId: run.sessionId }, run,
+      viewId: 'before', historyVersion: 'history-1', capabilities: { history: true, live: 'poll', send: ['prompt'] },
+    });
+    const page = (viewId: string, id: string) => ({
+      status: 'ok' as const, page: {
+        sessionId: run.sessionId, viewId, historyVersion: 'history-1', hasMore: false,
+        items: [{
+          id: 'question', sessionId: run.sessionId, status: 'complete' as const,
+          kind: 'message' as const, role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Direction?' }],
+          questions: [{ id, prompt: 'Direction?' }],
+        }],
+      },
+    });
+    vi.mocked(readAgentConversationPage).mockResolvedValue(page('before', 'q-before'));
+    const ack = deferred<Awaited<ReturnType<typeof sendAgentConversationMessage>>>();
+    vi.mocked(sendAgentConversationMessage).mockReturnValueOnce(ack.promise).mockResolvedValue({ status: 'accepted' });
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    let sending!: Promise<void>;
+    act(() => { sending = result.current.send('East', { questionId: 'q-before' }); });
+    expect(result.current.localSubmissions).toMatchObject([{ text: 'East', status: 'sending' }]);
+    vi.mocked(readAgentConversationPage).mockResolvedValue(page('after', 'q-after'));
+    await act(async () => { await result.current.loadLatest!({ force: true }); });
+    expect(result.current.items.filter((item) => item.outgoing)).toEqual([]);
+    await act(async () => {
+      ack.resolve({ status: 'accepted' });
+      await sending;
+    });
+    expect(result.current.submissionReceipts).toEqual([]);
+    await act(async () => { await result.current.send('West', { questionId: 'q-after' }); });
+    expect(result.current.localSubmissions).toMatchObject([{ text: 'West', status: 'accepted' }]);
+    unmount();
+  });
+
   it('puts a known-busy prompt in Queue ownership before the send request settles', async () => {
     const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
@@ -2425,6 +2462,60 @@ describe('useAgentConversation', () => {
 
     expect(result.current.items.map(({ key }) => key)).toEqual(orderedKeys);
     expect(result.current.items[1]).toMatchObject({ item: answered, provisional: false });
+    held.resolve();
+    unmount();
+  });
+
+  it.each([
+    { 'conversation.answeredQuestions': ['old-question-id'] },
+    { 'conversation.answeredQuestionMessages': ['old-question'] },
+  ])('marks a loaded older question answered using only the new canonical answer %j', async (extensions) => {
+    const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const message = (id: string) => ({
+      id, sessionId: run.sessionId, status: 'complete' as const, kind: 'message' as const,
+      role: 'assistant' as const, content: [{ type: 'text' as const, text: id }],
+    });
+    const question = {
+      ...message('old-question'), questions: [{ id: 'old-question-id', prompt: 'Direction?' }],
+    };
+    const answer = {
+      ...message('answer'), role: 'user' as const, extensions,
+    };
+    const recent = Array.from({ length: 50 }, (_, index) => message(`recent-${index}`));
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: { agentId: run.agentId, sessionId: run.sessionId }, run,
+      viewId: 'replacement-view', historyVersion: 'history-1', capabilities: { history: true, live: 'delta' },
+    });
+    vi.mocked(readAgentConversationPage).mockImplementation(async (_run, request) => ({
+      status: 'ok', page: {
+        sessionId: run.sessionId, viewId: 'replacement-view',
+        historyVersion: request.expectedHistoryVersion ?? 'history-1',
+        ...(request.before ? { items: [question], hasMore: false } : {
+          items: request.expectedHistoryVersion === 'history-2' ? [...recent.slice(1), answer] : recent,
+          previousCursor: 'older', hasMore: true,
+        }),
+      },
+    }));
+    let streamOptions: AgentConversationStreamOptions | undefined;
+    const held = deferred<void>();
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      streamOptions = options;
+      await options?.onReady?.({ viewId: 'replacement-view', historyVersion: 'history-1', streamSequence: 0 });
+      await held.promise;
+    });
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    await act(async () => { await result.current.loadOlder(); });
+    expect(result.current.items[0]).toMatchObject({ item: question });
+    await act(async () => {
+      await streamOptions?.onEvent?.({
+        type: 'history.changed', sequence: 1, viewId: 'replacement-view', historyVersion: 'history-2',
+      });
+    });
+    expect(result.current.items[0]).toMatchObject({
+      key: 'durable:old-question', item: { id: 'old-question', questions: [{ id: 'old-question-id', answered: true }] },
+    });
+    expect(readAgentConversationPage).toHaveBeenCalledTimes(3);
     held.resolve();
     unmount();
   });

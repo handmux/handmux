@@ -31,6 +31,7 @@ export interface CodexTranscriptMessage extends SourceIdentity {
   text?: string;
   notificationText?: string;
   answeredQuestionIds?: string[];
+  answeredQuestionMessageIds?: string[];
   questions?: CodexQuestion[];
   recovery?: ConversationRecovery;
   noticeLevel?: 'info' | 'warning' | 'error';

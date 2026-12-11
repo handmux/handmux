@@ -19,18 +19,24 @@ function publicId(nativeId: string): string {
   return createHash('sha256').update(nativeId).digest('hex');
 }
 
+function questionId(nativeId: string, sourceViewId?: string): string {
+  // A revert can keep the question and remove its answer. Give that view a new submission identity
+  // without changing the ID Codex uses to match the answer or the row ID used by history.
+  return publicId(sourceViewId === undefined ? nativeId : JSON.stringify([sourceViewId, nativeId]));
+}
+
 // Old desktop clients replied to the source item. Modern clients identify a single question.
-export function answeredQuestionIdentity(nativeId: string): { id: string } | { messageId: string } {
+export function answeredQuestionIdentity(nativeId: string, sourceViewId?: string): { id: string } | { messageId: string } {
   try {
     const parts: unknown = JSON.parse(nativeId);
     if (Array.isArray(parts) && parts.length === 3 && parts[0] === ASYNC_QUESTION_TOOL
       && typeof parts[1] === 'string' && parts[1] && Number.isSafeInteger(parts[2]) && parts[2] >= 0
-      && JSON.stringify(parts) === nativeId) return { id: publicId(nativeId) };
+      && JSON.stringify(parts) === nativeId) return { id: questionId(nativeId, sourceViewId) };
   } catch { /* Earlier clients used the raw tool call ID. */ }
   return { messageId: 'codex:questions:' + publicId(JSON.stringify([ASYNC_QUESTION_TOOL, nativeId, 0])) };
 }
 
-export function codexQuestions(itemId: unknown, value: unknown): CodexQuestion[] | undefined {
+export function codexQuestions(itemId: unknown, value: unknown, sourceViewId?: string): CodexQuestion[] | undefined {
   if (typeof itemId !== 'string' || !itemId || !Array.isArray(value) || !value.length) return;
   const questions: CodexQuestion[] = [];
   for (const [index, entry] of value.entries()) {
@@ -43,7 +49,7 @@ export function codexQuestions(itemId: unknown, value: unknown): CodexQuestion[]
     const options: string[] = (entry.options ?? []).slice(0, 32)
       .filter((label: string) => Buffer.byteLength(label) <= 512);
     questions.push({
-      id: publicId(nativeId), nativeId, messageId: itemId,
+      id: questionId(nativeId, sourceViewId), nativeId, messageId: itemId,
       prompt: entry.title, ...(options.length ? { options } : {}),
     });
   }
@@ -51,7 +57,7 @@ export function codexQuestions(itemId: unknown, value: unknown): CodexQuestion[]
 }
 
 export function questionMessageId(questions: CodexQuestion[]): string {
-  return 'codex:questions:' + questions[0]!.id;
+  return 'codex:questions:' + publicId(questions[0]!.nativeId);
 }
 
 export function publicQuestions(questions: CodexQuestion[]): ConversationQuestion[] {

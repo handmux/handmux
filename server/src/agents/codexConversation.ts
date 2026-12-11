@@ -306,10 +306,10 @@ function rememberGoalLifecycle(seen: Set<string>, sessionId: string, messageId: 
 }
 
 // An async agentMessage uses the tool call ID even when the rollout lacks turn metadata.
-function conversationMutation(event: Parameters<typeof projectCodexConversationMutation>[0]) {
+function conversationMutation(event: Parameters<typeof projectCodexConversationMutation>[0], sourceViewId?: string) {
   const mutation = projectCodexConversationMutation(event);
   if (mutation?.operation !== 'upsert' || mutation.message.type !== 'text' || event.delivery !== 'async') return mutation;
-  const questions = codexQuestions(mutation.message.itemId, event.questions);
+  const questions = codexQuestions(mutation.message.itemId, event.questions, sourceViewId);
   return questions ? { ...mutation, message: {
     ...mutation.message, id: questionMessageId(questions), questions,
   } } : mutation;
@@ -328,6 +328,7 @@ function suppressedOpeningEventIndexes(
   baseline: CodexDurableSnapshot,
   knownLength: number | null,
   durablyOwnedGoalLifecycleIds: ReadonlySet<string>,
+  questionSourceViewId?: string,
 ): { suppressed: Set<number>; durablyOwnedGoalIds: Set<string> } {
   const groups = new Map<string, {
     messageId: string;
@@ -343,7 +344,7 @@ function suppressedOpeningEventIndexes(
     if (!event || event.type === 'ready' || event.type === 'cursorReset'
       || event.type === 'conversationSnapshot' || event.type === 'disconnected'
       || event.type === 'error') return;
-    const mutation = conversationMutation(event);
+    const mutation = conversationMutation(event, questionSourceViewId);
     if (!mutation || mutation.operation !== 'upsert') return;
     const draft = liveDraft(mutation.message);
     if (!draft) return;
@@ -582,7 +583,12 @@ function projectDurableMessage(
     return [{
       ...itemBase(message, sessionId, id), kind: 'message', role: message.role,
       content: [{ type: 'text', text: output.text }],
-      ...(message.answeredQuestionIds ? { extensions: { 'conversation.answeredQuestions': message.answeredQuestionIds } } : {}),
+      ...(message.answeredQuestionIds ? { extensions: {
+        'conversation.answeredQuestions': message.answeredQuestionIds,
+        ...(message.answeredQuestionMessageIds?.length ? {
+          'conversation.answeredQuestionMessages': message.answeredQuestionMessageIds,
+        } : {}),
+      } } : {}),
       ...(output.truncated ? {
         status: 'truncated' as const,
         truncation: { reason: 'size_limit' as const, originalBytes: output.originalBytes },
@@ -954,8 +960,9 @@ export function createCodexConversationAdapter({
       });
       if (nativeHistorySources.get(sessionId) !== source) throw new Error('Codex native history changed while paging');
       for (const entry of page.data) {
-        for (const message of projectCodexHistoryItem(entry)) {
+        for (const message of projectCodexHistoryItem(entry, source.sourceViewId)) {
           if (message.answeredQuestionIds) {
+            const answeredMessageIds: string[] = [];
             message.answeredQuestionIds = message.answeredQuestionIds.flatMap((answer) => {
               source.answers.delete(answer);
               source.answers.add(answer);
@@ -963,9 +970,12 @@ export function createCodexConversationAdapter({
                 const oldest = source.answers.keys().next().value;
                 if (oldest !== undefined) source.answers.delete(oldest);
               }
-              const target = answeredQuestionIdentity(answer);
-              return 'id' in target ? [target.id] : [];
+              const target = answeredQuestionIdentity(answer, source.sourceViewId);
+              if ('id' in target) return [target.id];
+              answeredMessageIds.push(target.messageId);
+              return [];
             });
+            if (answeredMessageIds.length) message.answeredQuestionMessageIds = answeredMessageIds;
           }
           for (const question of message.questions ?? []) {
             if (source.answers.has(question.nativeId) || source.answers.has(question.messageId)) {
@@ -1692,7 +1702,7 @@ export function createCodexConversationAdapter({
           return;
         }
         if (value && typeof value === 'object' && 'answeredNativeIds' in value && Array.isArray(value.answeredNativeIds)) {
-          const answers = value.answeredNativeIds.map(answeredQuestionIdentity);
+          const answers = value.answeredNativeIds.map((id) => answeredQuestionIdentity(id, currentView));
           const known = new Map(live.durableItems.map((item) => [item.id, item]));
           for (const [id, pending] of live.pendingDurableItems) known.set(id, pending.item);
           for (const item of known.values()) {
@@ -1768,7 +1778,7 @@ export function createCodexConversationAdapter({
           return;
         }
         if (event.type === 'ready') return;
-        const mutation = conversationMutation(event);
+        const mutation = conversationMutation(event, currentView);
         if (!mutation || mutation.operation !== 'upsert') return;
         const message = mutation.message;
         const draft = liveDraft(message);
@@ -1870,7 +1880,7 @@ export function createCodexConversationAdapter({
         if (openingOverflow) throw new Error('Codex Conversation opening event buffer overflowed');
         const knownLength = cutoff ? trustedCheckpointLength(knownCheckpoint, cutoff, baseline) : null;
         const openingSuppression = suppressedOpeningEventIndexes(
-          openingEvents, sessionId, baseline, knownLength, durablyOwnedGoalLifecycleIds,
+          openingEvents, sessionId, baseline, knownLength, durablyOwnedGoalLifecycleIds, source?.sourceViewId,
         );
         for (const id of openingSuppression.durablyOwnedGoalIds) {
           rememberGoalLifecycle(durablyOwnedGoalLifecycleIds, sessionId, id);

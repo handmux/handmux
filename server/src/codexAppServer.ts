@@ -741,7 +741,7 @@ function projectedMessageId(turn: AppTurn, turnIndex: number, item: AppItem, ite
   return `codex:${turnId}:${itemId}`;
 }
 
-export function projectCodexHistoryItem(entry: CodexConversationHistoryEntry): CodexTranscriptMessage[] {
+export function projectCodexHistoryItem(entry: CodexConversationHistoryEntry, sourceViewId?: string): CodexTranscriptMessage[] {
   const item = entry.item as AppItem;
   if (typeof item.id !== 'string' || !item.id || item.status === 'inProgress' || item.status === 'pending') return [];
   const date = entry.startedAtMs === undefined ? null : new Date(entry.startedAtMs);
@@ -757,7 +757,7 @@ export function projectCodexHistoryItem(entry: CodexConversationHistoryEntry): C
     }] : [];
   }
   if (item.type === 'agentMessage') {
-    const questions = item.delivery === 'async' ? codexQuestions(item.id, item.questions) : undefined;
+    const questions = item.delivery === 'async' ? codexQuestions(item.id, item.questions, sourceViewId) : undefined;
     return item.text?.trim() || questions ? [{ ...base, type: 'text', role: 'assistant',
       text: item.text ?? '', ...(questions ? { id: questionMessageId(questions), questions } : {}),
     }] : [];
