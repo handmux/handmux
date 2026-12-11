@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复对话实时输出时上翻历史可能漏字，以及切换对话分支时可能混入旧回复的问题。
 - 修复对话断线恢复或长对话持续更新后，部分消息无法通过上翻找回的问题。
 - 修复项目终端创建响应丢失后，重试找回终端却跳过启动命令的问题。
 - 修复 Codex 共享服务的 socket 残留时，会话无法恢复的问题。

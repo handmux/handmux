@@ -2488,13 +2488,7 @@ describe('useAgentConversation', () => {
 
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.items).toHaveLength(990));
-    await act(async () => { await result.current.loadOlder(); });
-    expect(result.current.items).toHaveLength(1_000);
-    expect(result.current.items[0]?.item).toMatchObject({ id: 'older-0' });
-    expect(result.current.items.at(-1)?.item).toMatchObject({ id: 'recent-979' });
-    expect(result.current.atLatest).toBe(false);
-    expect(result.current.hasMore).toBe(false);
-
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
     await act(async () => {
       await activeStream?.onEvent?.({
         type: 'item.opened', sequence: 1, provisionalId: 'live-1',
@@ -2504,7 +2498,20 @@ describe('useAgentConversation', () => {
       });
       await activeStream?.onEvent?.({
         type: 'item.delta', sequence: 2, provisionalId: 'live-1',
-        delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text: 'answer' },
+        delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text: 'ans' },
+      });
+    });
+    await act(async () => { await result.current.loadOlder(); });
+    expect(result.current.items).toHaveLength(1_000);
+    expect(result.current.items[0]?.item).toMatchObject({ id: 'older-0' });
+    expect(result.current.items.at(-1)?.item).toMatchObject({ id: 'recent-979' });
+    expect(result.current.atLatest).toBe(false);
+    expect(result.current.hasMore).toBe(false);
+
+    await act(async () => {
+      await activeStream?.onEvent?.({
+        type: 'item.delta', sequence: 3, provisionalId: 'live-1',
+        delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text: 'wer' },
       });
     });
     expect(result.current.items.some(({ provisional }) => provisional)).toBe(false);
@@ -2622,6 +2629,68 @@ describe('useAgentConversation', () => {
     });
     expect(result.current.items[0]?.item).toMatchObject({ id: 'next-final' });
 
+    held.resolve();
+    unmount();
+  });
+
+  it.each(['automatic', 'manual'])('ignores a late %s read from the previous view', async (oldRead) => {
+    const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const message = (text: string) => ({
+      kind: 'message' as const, role: 'assistant' as const, content: [{ type: 'text' as const, text }],
+    });
+    const item = (id: string) => ({
+      ...message(id), id, sessionId: run.sessionId, status: 'complete' as const,
+    });
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: { agentId: run.agentId, sessionId: run.sessionId }, run,
+      viewId: 'view-1', historyVersion: 'history-1', capabilities: { history: true, live: 'delta' },
+    });
+    const oldPage = deferred<Awaited<ReturnType<typeof readAgentConversationPage>>>();
+    vi.mocked(readAgentConversationPage).mockResolvedValueOnce({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId: 'view-1', historyVersion: 'history-1', items: [], hasMore: false,
+    } }).mockReturnValueOnce(oldPage.promise).mockResolvedValueOnce({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId: 'view-2', historyVersion: 'history-2', items: [item('new')], hasMore: false,
+    } });
+    let stream: AgentConversationStreamOptions | undefined;
+    const held = deferred<void>();
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      stream = options;
+      await options?.onReady?.({ viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 });
+      await held.promise;
+    });
+
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    await act(async () => {
+      await stream?.onEvent?.({ type: 'item.opened', sequence: 1, provisionalId: 'settled', draft: message('settled') });
+      await stream?.onEvent?.({ type: 'item.settled', sequence: 2, provisionalId: 'settled', item: item('settled') });
+      await stream?.onEvent?.({ type: 'item.opened', sequence: 3, provisionalId: 'draft', draft: message('draft') });
+    });
+    expect(result.current.items.map(({ key }) => key)).toEqual(['live:settled', 'live:draft']);
+    let oldRefresh: Promise<void> | void;
+    let oldError: unknown;
+    if (oldRead === 'manual') {
+      act(() => {
+        oldRefresh = result.current.loadLatest?.({ force: true }).catch((error: unknown) => { oldError = error; });
+      });
+      await act(async () => { await stream?.onEvent?.({ type: 'stream.gap', sequence: 4, afterSequence: 3 }); });
+    } else {
+      act(() => {
+        oldRefresh = stream?.onEvent?.({ type: 'history.changed', sequence: 4, viewId: 'view-1', historyVersion: 'later' });
+      });
+      await act(async () => { await result.current.loadLatest?.({ force: true }); });
+    }
+    expect(result.current.items.map(({ item }) => item)).toEqual([item('new')]);
+
+    await act(async () => {
+      oldPage.resolve({ status: 'ok', page: {
+        sessionId: run.sessionId, viewId: 'view-1', historyVersion: 'later', items: [item('old')], hasMore: false,
+      } });
+      await oldRefresh;
+      await stream?.onEvent?.({ type: 'item.opened', sequence: 5, provisionalId: 'late', draft: message('late') });
+    });
+    expect(result.current.items.map(({ item }) => item)).toEqual([item('new')]);
+    if (oldRead === 'manual') expect(oldError).toMatchObject({ message: 'Authoritative latest read was not applied' });
     held.resolve();
     unmount();
   });
