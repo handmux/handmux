@@ -798,6 +798,62 @@ describe('Codex App Server Rex bindings', () => {
     } finally { app.close(); }
   });
 
+  it.each(['idle', 'active'] as const)('refuses a Rex answer when %s history reverts during the final process check', async (status) => {
+    let historyPath = '/sessions/before-revert.jsonl';
+    let revertOnVerify = false;
+    const thread = fixtureThread({ type: status });
+    if (status === 'active') firstTurn(thread).status = 'inProgress';
+    const readThread = () => ({ ...thread, path: historyPath, historyMode: 'paginated' });
+    const questionItem = { turnId: 'turn-1', item: {
+      id: 'question-1', type: 'agentMessage', text: 'Which region?', delivery: 'async',
+      questions: [{ title: 'Which region?' }],
+    } };
+    let proxy!: ReturnType<typeof fakeProxy>;
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => 'socket-1',
+      verifyRexRun: async () => {
+        if (revertOnVerify) {
+          revertOnVerify = false;
+          historyPath = '/sessions/after-revert.jsonl';
+          proxy.push({ method: 'thread/reverted', params: { threadId: 'thread-1' } });
+        }
+        return true;
+      },
+      connect: () => (proxy = fakeProxy({ readThread, resumeThread: readThread,
+        historyItems: () => ({ nextCursor: null,
+          data: historyPath === '/sessions/before-revert.jsonl' ? [questionItem] : [] }),
+      })).ws,
+    });
+    const run = { ref: { agentId: 'codex', paneId: pane, runId: 'answer-run', sessionId: 'thread-1' },
+      signal: new AbortController().signal, process: { pid: 202 } };
+    const adapter = createCodexConversationAdapter({ app, findRollout: async () => null });
+    try {
+      await adapter.discoverNative(run.ref);
+      const page = await adapter.readNativePage(run.ref, { limit: 20 });
+      const question = page.items.find((item) => item.kind === 'message' && item.questions?.length);
+      if (question?.kind !== 'message' || !question.questions?.[0]) throw new Error('Fixture question is missing');
+      const dispatch = app.dispatchSteer.bind(app);
+      vi.spyOn(app, 'dispatchSteer').mockImplementationOnce((...args) => {
+        const guard = args[5]!;
+        args[5] = { ...guard, validate: async () => {
+          const valid = await guard.validate();
+          revertOnVerify = valid;
+          return valid;
+        } };
+        return dispatch(...args);
+      });
+      const result = await adapter.dispatchQuestionAnswer!(run, {
+        questionId: question.questions[0].id, text: 'East', clientRequestId: 'rex-answer',
+        plan: { activityEpoch: run.ref.runId, activityRevision: 1,
+          ...(status === 'active' ? { kind: 'steer-active-turn', nativeTurnId: 'turn-1' } as const
+            : { kind: 'start-turn-fallback' } as const) },
+      }, () => true);
+      expect(historyPath).toBe('/sessions/after-revert.jsonl');
+      expect(result).toMatchObject({ outcome: 'rejected', nativeMutation: false });
+      expect(proxy.sent.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')).toEqual([]);
+    } finally { app.close(); }
+  });
+
   it.each(['interrupt', 'steer'] as const)(
     'refuses Rex %s when the replacement socket reuses the native turn ID', async (operation) => {
       let identity = 'old';

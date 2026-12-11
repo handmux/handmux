@@ -577,6 +577,10 @@ export class CodexStaleBindingError extends Error {
   constructor() { super('Codex App Server binding is stale'); }
 }
 
+class CodexAnswerChangedError extends Error {
+  constructor() { super('Codex question changed before sending its answer'); }
+}
+
 function asError(error: unknown): Error {
   if (error instanceof Error) return error;
   const record = recordOf(error);
@@ -2155,6 +2159,7 @@ class CodexAppConnection {
     text: string,
     clientUserMessageId: string | null = null,
     binding?: CodexRunBinding,
+    isCurrentAnswer?: () => boolean,
   ): Promise<RpcResult> {
     // Keep the ownership check adjacent to the native mutation. Callers may have awaited resume/read after
     // their initial assertion, during which a TUI-originated /clear can switch this pane to another thread.
@@ -2168,7 +2173,7 @@ class CodexAppConnection {
       const result = await this.rpc('turn/start', {
         threadId, input: [{ type: 'text', text }],
         ...(clientUserMessageId ? { clientUserMessageId } : {}),
-      }, binding);
+      }, binding, isCurrentAnswer);
       state.activeTurnId = result.turn?.id || null;
       state.status = { type: 'active', activeFlags: [] };
       this.currentThreadId ||= threadId;
@@ -2261,9 +2266,14 @@ class CodexAppConnection {
     answerGuard?: CodexAnswerGuard,
     binding?: CodexRunBinding,
   ): Promise<{ busy: true } | { busy: false; result: AppTurn | UnknownRecord | null }> {
+    let isCurrentAnswer: (() => boolean) | undefined;
     try {
-      await this.ensureThread(threadId);
-      if (answerGuard && (!await answerGuard.validate() || !answerGuard.isCurrent())) return { busy: true };
+      const state = await this.ensureThread(threadId);
+      if (answerGuard) {
+        const revision = state.historyRevision;
+        isCurrentAnswer = () => state.historyRevision === revision && answerGuard.isCurrent();
+        if (!await answerGuard.validate() || !isCurrentAnswer()) return { busy: true };
+      }
       this.requireCurrentThread(threadId);
     } catch (error) {
       if (error instanceof CodexStaleBindingError) throw error;
@@ -2283,7 +2293,7 @@ class CodexAppConnection {
       const result = await this.rpc('turn/steer', {
         threadId, expectedTurnId: plan.nativeTurnId,
         input: [{ type: 'text', text }], clientUserMessageId: requestId,
-      }, binding);
+      }, binding, isCurrentAnswer);
       return { busy: false, result };
     }
     const queue = this.queueState(threadId);
@@ -2291,7 +2301,7 @@ class CodexAppConnection {
       || queue.items.length || queue.starting || queue.draining || queue.steering.size) {
       return { busy: true };
     }
-    return { busy: false, result: await this.startTurn(threadId, text, requestId, binding) };
+    return { busy: false, result: await this.startTurn(threadId, text, requestId, binding, isCurrentAnswer) };
   }
 
   pruneSubmissionReceipts() {
@@ -3002,18 +3012,22 @@ class CodexAppConnection {
     this.ws.send(JSON.stringify(message));
   }
 
-  rpc(method: string, params: UnknownRecord = {}, binding?: CodexRunBinding): Promise<RpcResult> {
+  rpc(
+    method: string, params: UnknownRecord = {}, binding?: CodexRunBinding, isCurrentAnswer?: () => boolean,
+  ): Promise<RpcResult> {
     if (binding?.signal.aborted) return Promise.reject(new CodexStaleBindingError());
-    if (!this.verifyBinding || READ_ONLY_RPCS.has(method)) return this.sendRpc(method, params);
+    if (!this.verifyBinding || READ_ONLY_RPCS.has(method)) return this.sendRpc(method, params, isCurrentAnswer);
     const thread = this.currentThreadId;
     return this.verifyBinding(this, binding).then(() => {
       if (binding?.signal.aborted) throw new CodexStaleBindingError();
       if (this.currentThreadId !== thread) throw new Error('Codex session changed');
-      return this.sendRpc(method, params);
+      return this.sendRpc(method, params, isCurrentAnswer);
     });
   }
 
-  private sendRpc(method: string, params: UnknownRecord): Promise<RpcResult> {
+  private sendRpc(method: string, params: UnknownRecord, isCurrentAnswer?: () => boolean): Promise<RpcResult> {
+    // A native revert may preserve the current thread while async Rex verification is in flight.
+    if (isCurrentAnswer && !isCurrentAnswer()) return Promise.reject(new CodexAnswerChangedError());
     const resumeThreadId = method === 'thread/resume' && typeof params.threadId === 'string'
       ? params.threadId : null;
     if (resumeThreadId !== null && this.pendingResumes.has(resumeThreadId)) {
@@ -4288,7 +4302,8 @@ export function createCodexAppServer({
         return await client.dispatchSteerDirect(threadId, text, requestId, plan, answerGuard, binding);
       } catch (error) {
         if (error instanceof CodexStaleBindingError) return { stale: true as const };
-        if (answerGuard && error instanceof CodexRpcError && error.refusedTurnInput) return { busy: true };
+        if (error instanceof CodexAnswerChangedError
+          || (answerGuard && error instanceof CodexRpcError && error.refusedTurnInput)) return { busy: true };
         throw error;
       }
     },
