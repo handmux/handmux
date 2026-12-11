@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.37.2] - 2026-12-11
+
 ### Added
 
 - Codex 的异步提问可在对话里直接回答，运行中也能立即提交，并与终端同步答复状态。
