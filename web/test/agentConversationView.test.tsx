@@ -112,6 +112,60 @@ function deferred() {
   return { promise, resolve };
 }
 
+it('confirms a supported sent prompt before reverting and preserves an existing composer draft', async () => {
+  vi.useFakeTimers();
+  const originalClipboard = navigator.clipboard;
+  const originalSecureContext = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  try {
+    const run = { agentId: 'example', sessionId: 'revert-session', paneId: '%2', runId: 'revert-run' };
+    const descriptor = { session: run, run, viewId: 'view-1', historyVersion: 'history-1',
+      capabilities: { history: true, live: 'delta', sendable: true, revert: true } } as const;
+    const revertMessage = vi.fn(async () => ({ status: 'reverted' as const, text: 'original prompt' }));
+    const ready = controller({ descriptor, revertMessage, revertHistory: { viewId: 'view-1', historyVersion: 'history-1' },
+      items: [{ key: 'old-prompt', provisional: false, item: { id: 'old-prompt', sessionId: run.sessionId,
+        groupingId: 'old-turn', kind: 'message', status: 'complete', role: 'user', content: [{ type: 'text', text: 'original prompt' }] } }],
+    });
+    const restore = vi.fn(() => false);
+    const surface = (conversation: AgentConversationController) => <AgentConversationView conversation={conversation}
+      onRestoreRevertedPrompt={restore} />;
+    const { container, rerender } = render(surface({ ...ready, descriptor: { ...descriptor,
+      capabilities: { history: true, live: 'delta', sendable: true } } }));
+    const hold = (): void => {
+      const bubble = container.querySelector('.chat-bubble')!;
+      firePointer(bubble, 'pointerdown', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
+      act(() => vi.advanceTimersByTime(500));
+      firePointer(bubble, 'pointerup', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
+    };
+    hold();
+    expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
+    rerender(surface({ ...ready, hasMore: true }));
+    hold();
+    expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
+    rerender(surface(ready));
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(revertMessage).not.toHaveBeenCalled();
+    hold();
+    fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确认回退' })); });
+    expect(revertMessage).toHaveBeenCalledTimes(1);
+    expect(revertMessage).toHaveBeenCalledWith({ messageId: 'old-prompt', viewId: 'view-1', historyVersion: 'history-1' });
+    expect(restore).toHaveBeenCalledWith(run, 'original prompt');
+    expect(ready.send).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制原提问' })); });
+    expect(writeText).toHaveBeenCalledWith('original prompt');
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true });
+    if (originalSecureContext) Object.defineProperty(window, 'isSecureContext', originalSecureContext);
+    else Reflect.deleteProperty(window, 'isSecureContext');
+    restoreRealTimers();
+  }
+});
+
 function firePointer(
   target: Element,
   type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',

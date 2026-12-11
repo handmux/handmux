@@ -35,6 +35,7 @@ interface HandleUI {
 }
 
 interface CopyUI {
+  rootId: string;
   start: HandleUI;
   end: HandleUI;
   callout: { top: number; left: number; maxWidth: number };
@@ -76,6 +77,7 @@ interface PendingOutsideTap {
 }
 
 const sameUI = (left: CopyUI | null, right: CopyUI): boolean => !!left
+  && left.rootId === right.rootId
   && left.start.x === right.start.x && left.start.y === right.start.y
   && left.start.h === right.start.h && left.start.visible === right.start.visible
   && left.end.x === right.end.x && left.end.y === right.end.y
@@ -277,6 +279,7 @@ export function useConversationLongPressCopy({
       Math.max(surfaceRect.left + 8, surfaceRect.right - measuredWidth - 8),
     ));
     const next = {
+      rootId: model.rootId,
       start,
       end,
       callout: { top: calloutTop, left: calloutLeft, maxWidth: Math.max(0, surfaceRect.width - 16) },
@@ -780,6 +783,7 @@ export function ConversationCopyControls({
   onCopy,
   onSelectAll,
   onAddToComposer,
+  onRevert,
   allSelected,
 }: {
   ui: CopyUI;
@@ -788,6 +792,7 @@ export function ConversationCopyControls({
   onCopy: () => void;
   onSelectAll: () => void;
   onAddToComposer?: () => void;
+  onRevert?: () => void;
   allSelected: boolean;
 }) {
   const handleStyle = (handle: HandleUI): CSSProperties => ({
@@ -819,6 +824,7 @@ export function ConversationCopyControls({
         {onAddToComposer && <button type="button" onClick={onAddToComposer}>
           {t('conversationCopy.addToChat')}
         </button>}
+        {onRevert && <button type="button" onClick={onRevert}>{t('agentConversation.revert')}</button>}
       </div>
     </>
   );

@@ -5661,7 +5661,11 @@ export default function App() {
                     agentId: normalizedConversationIdentity.agentId, sessionId: normalizedConversationIdentity.sessionId,
                     tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId, recovery,
                   })} : {})}
-                  {...(projectLiveReady ? {onAddToComposer: (text: string) => agentComposerRef.current?.fill(text)} : {})} />
+                  {...(projectLiveReady ? {
+                    onAddToComposer: (text: string) => agentComposerRef.current?.fill(text),
+                    onRestoreRevertedPrompt: (run: AgentRunRef, text: string) =>
+                      agentComposerRef.current?.restoreRevertedPrompt(run, text) ?? false,
+                  } : {})} />
               ) : activationRun
                 && currentAgentDescriptor?.capabilities.conversationActivation === true ? (
                 <AgentConversationActivationGuide run={activationRun}

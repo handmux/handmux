@@ -15,7 +15,7 @@ import {
   type ConversationRestartReceipt,
 } from '../agent-runtime/conversationRestart.js';
 import { serializePaneInput } from '../paneInput.js';
-import { codexAppSocketPath, codexUsesPaneSocket } from '../cli/codexManaged.js';
+import { codexAppSocketPath, codexOwnedSocketForPaneSocket, codexUsesPaneSocket } from '../cli/codexManaged.js';
 import { isSessionUuid, normTty } from './scanUtils.js';
 import { CodexRestartReceiptStore } from './codexRestartReceipt.js';
 import type {
@@ -33,6 +33,8 @@ export interface CodexRestartApp {
     managed: boolean | null;
     threadId?: string | null;
   } | null | undefined>;
+  restartBinding?(pane: string, threadId: string): Promise<boolean>;
+  historyRevertPending?(pane: string, threadId: string): Promise<boolean>;
 }
 
 export interface CodexRestartCommands {
@@ -166,6 +168,10 @@ function isCodexTui(identity: ForegroundProcessIdentity, socketPath: string): bo
     && !!identity.startedAt && !!identity.tty && !!identity.executable && !!identity.commandLine;
 }
 
+function isOwnedListenSocket(value: unknown, socketPath: string): boolean {
+  return value === `unix://${socketPath}` || value === `unix://${codexOwnedSocketForPaneSocket(socketPath)}`;
+}
+
 function isCodexAppServer(identity: ForegroundProcessIdentity, socketPath: string): boolean {
   const tokens = commandTokens(identity);
   if (/^node(?:\.exe)?$/i.test(executableName(identity))) {
@@ -184,7 +190,7 @@ function isCodexAppServer(identity: ForegroundProcessIdentity, socketPath: strin
   const listenIndex = tokens.indexOf('--listen');
   return CODEX_EXE_RE.test(executableName(identity))
     && tokens.includes('app-server')
-    && listenIndex >= 0 && tokens[listenIndex + 1] === `unix://${socketPath}`
+    && listenIndex >= 0 && isOwnedListenSocket(tokens[listenIndex + 1], socketPath)
     && !!identity.startedAt && !!identity.tty && !!identity.executable && !!identity.commandLine
     && Number.isSafeInteger(identity.ppid);
 }
@@ -207,7 +213,7 @@ function isNpmCodexShim(
     return codexUsesPaneSocket(identity.commandLine, socketPath) && !args.includes('app-server');
   }
   const listen = args.indexOf('--listen');
-  return args[0] === 'app-server' && listen >= 0 && args[listen + 1] === `unix://${socketPath}`;
+  return args[0] === 'app-server' && listen >= 0 && isOwnedListenSocket(args[listen + 1], socketPath);
 }
 
 function managedParent(
@@ -343,8 +349,11 @@ export function createCodexConversationRestartController({
     }
     const epoch = await commands.paneEpoch(pane.paneId);
     if (!epoch) throw new RestartFault('The terminal pane identity cannot be verified', 'unavailable');
-    const ownership = await app.discover(pane.paneId);
-    if (ownership?.managed !== true || ownership.threadId !== run.ref.sessionId) {
+    const threadId = run.ref.sessionId;
+    const ownsThread = !!threadId && (app.restartBinding
+      ? await app.restartBinding(pane.paneId, threadId)
+      : await app.discover(pane.paneId).then((ownership) => ownership?.managed === true && ownership.threadId === threadId));
+    if (!ownsThread) {
       throw new RestartFault('The managed Codex session no longer matches this conversation', 'unavailable');
     }
     const identity = await freshForeground(pane);
@@ -382,7 +391,12 @@ export function createCodexConversationRestartController({
     if (matches.length !== 1) {
       throw new RestartFault('The managed Codex TUI and App Server pair cannot be verified uniquely', 'unavailable');
     }
-    return matches[0]!;
+    const match = matches[0]!;
+    if (/^node(?:\.exe)?$/i.test(executableName(match.appServer)) && run.ref.sessionId
+      && await app.historyRevertPending?.(run.ref.paneId, run.ref.sessionId)) {
+      throw new RestartFault('The shared Codex history revert has not settled', 'unavailable');
+    }
+    return match;
   };
   const recordInput = (run: AgentRunLease, evidence: RestartEvidence): CodexRestartReceiptInput => {
     const tui = toStoredIdentity(evidence.tui);

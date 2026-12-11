@@ -11,6 +11,9 @@ import type {
   ConversationAdapterEvent,
   ConversationAdapterEventSink,
   ConversationAdapterPage,
+  ConversationAdapterPageRequest,
+  ConversationRevertAnchor,
+  ConversationRevertResult,
   ConversationItem,
   ConversationItemDraft,
   ConversationDispatchReceipt,
@@ -88,6 +91,8 @@ interface CodexConversationApp {
   listConversationHistoryItems?(pane: string, threadId: string, request: {
     path: string; limit: number; cursor?: string;
   }): Promise<CodexConversationHistoryPage>;
+  revertConversation?(paneId: string, threadId: string, anchor: ConversationRevertAnchor,
+    validate: () => Promise<boolean>): Promise<ConversationRevertResult>;
   currentQuestion?(paneId: string, threadId: string, id: string, durable?: CodexQuestion): CodexQuestion | undefined;
   compactorItemKeys(paneId: string, threadId: string): Promise<string[]>;
   send(paneId: string, threadId: string, text: string, requestId?: string | null): Promise<unknown>;
@@ -1382,9 +1387,9 @@ export function createCodexConversationAdapter({
 
   async function readPage(
     session: AgentSessionRef,
-    request: { beforeSourceCursor?: string; limit: number },
+    request: ConversationAdapterPageRequest,
   ): Promise<ConversationAdapterPage> {
-    const opening = request.beforeSourceCursor === undefined
+    const opening = request.fresh !== true && request.beforeSourceCursor === undefined
       ? openingSnapshots.get(session.sessionId) : undefined;
     const releaseOpening = (): void => {
       if (!opening || openingSnapshots.get(session.sessionId) !== opening) return;
@@ -1469,6 +1474,8 @@ export function createCodexConversationAdapter({
         if (!discovered?.managed || discovered.threadId !== target.sessionId) return null;
         const opening = openingSnapshots.get(target.sessionId);
         if (!opening) await refreshNativeHistorySource(target.paneId, target.sessionId);
+        const canRevert = app.revertConversation && app.conversationHistoryMetadata
+          && (await app.conversationHistoryMetadata(target.paneId, target.sessionId))?.revert === true;
         return {
           session: { agentId: 'codex', sessionId: target.sessionId },
           run: target,
@@ -1477,6 +1484,7 @@ export function createCodexConversationAdapter({
           capabilities: {
             history: true, live: 'delta', sendable: true, steer: true,
             send: ['prompt'], interrupt: true,
+            ...(canRevert ? { revert: true as const } : {}),
           },
         };
       }
@@ -1489,6 +1497,14 @@ export function createCodexConversationAdapter({
       };
     },
     readNativePage: readPage,
+    ...(app.revertConversation ? {
+      revertNative: (run: AgentRunLease, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>) => {
+        const { paneId, sessionId } = run.ref;
+        return sessionId && !run.signal.aborted
+          ? app.revertConversation!(paneId, sessionId, anchor, validate)
+          : Promise.resolve({ status: 'rejected' as const, reason: 'stale_run' as const });
+      },
+    } : {}),
     async observeNative(run: AgentRunLease, sink: ConversationAdapterEventSink) {
       if (!run.ref.sessionId) throw new Error('Codex run has no thread');
       const sessionId = run.ref.sessionId;

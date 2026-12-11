@@ -13,6 +13,8 @@ import type {
   ConversationItem,
   ConversationItemDraft,
   ConversationPageResult,
+  ConversationRevertRequest,
+  ConversationRevertResult,
   ConversationReason,
   ConversationSendReceipt,
   InterruptReceipt,
@@ -305,6 +307,7 @@ function capabilities(value: unknown): ConversationCapabilities | null {
   if (item.branching !== undefined && item.branching !== true) return null;
   if (item.sendable !== undefined && item.sendable !== true) return null;
   if (item.steer !== undefined && item.steer !== true) return null;
+  if (item.revert !== undefined && item.revert !== true) return null;
   return {
     history: true, live: item.live as ConversationCapabilities['live'],
     ...(item.sendable === true ? { sendable: true as const } : {}),
@@ -312,6 +315,7 @@ function capabilities(value: unknown): ConversationCapabilities | null {
     ...(item.send === undefined ? {} : { send: [...item.send] as NonNullable<ConversationCapabilities['send']> }),
     ...(item.interrupt === true ? { interrupt: true } : {}),
     ...(item.branching === true ? { branching: true } : {}),
+    ...(item.revert === true ? { revert: true } : {}),
   };
 }
 
@@ -632,6 +636,20 @@ export async function queryAgentConversationSubmission(
   request: { submissionId: string; actionId?: string },
 ): Promise<ConversationSendReceipt> {
   return sendReceipt(await post('/api/agents/conversation/submission/query', { run, ...request }));
+}
+
+export async function revertAgentConversationMessage(run: AgentRunRef, request: ConversationRevertRequest):
+  Promise<ConversationRevertResult> {
+  const result = record(await requestJson('/api/agents/conversation/revert', {
+    method: 'POST', body: JSON.stringify({ run, request }), timeoutMs: 35_000,
+  }));
+  if (result?.status === 'reverted' && bounded(result.text, 256 * 1024)) return { status: 'reverted', text: result.text };
+  if (result?.status === 'rejected') {
+    const reasons = ['invalid_request', 'stale_run', 'stale_history', 'invalid_anchor', 'busy', 'unsupported', 'temporarily_unavailable'] as const;
+    const reason = reasons.find((value) => value === result.reason);
+    if (reason) return { status: 'rejected', reason };
+  }
+  return { status: 'unknown' };
 }
 
 export async function interruptAgentConversation(run: AgentRunRef): Promise<InterruptReceipt> {

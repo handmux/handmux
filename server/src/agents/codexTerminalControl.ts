@@ -33,8 +33,8 @@ export async function clearCodexConversationThroughTui(
 
   for (let attempt = 0; attempt < CLEAR_SWITCH_ATTEMPTS; attempt += 1) {
     const discovered = await codexApp.discover(pane);
-    if (!discovered?.managed) throw new Error('Codex session is no longer managed by Handmux');
-    if (discovered.threadId && discovered.threadId !== previousThreadId) {
+    if (discovered?.managed === false) throw new Error('Codex session is no longer managed by Handmux');
+    if (discovered?.managed === true && discovered.threadId && discovered.threadId !== previousThreadId) {
       return { threadId: discovered.threadId };
     }
     await wait(INPUT_SETTLE_MS);

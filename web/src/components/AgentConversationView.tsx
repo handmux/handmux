@@ -1,5 +1,7 @@
 import { questionSubmissionId } from '../agentConversationTypes.js';
-import type { ConversationQuestion } from '../agentConversationTypes.js';
+import type { ConversationQuestion, ConversationRevertRequest } from '../agentConversationTypes.js';
+import type { AgentRunRef } from '../agentCatalog.js';
+import { copyText } from '../clipboard.js';
 import type { ConversationQueueItem } from '../agentConversationControlsApi.js';
 import { canSendConversation } from '../hooks/useAgentConversation.js';
 import { InteractionForm } from './AgentInteractionLayer.js';
@@ -129,6 +131,7 @@ export default function AgentConversationView({
   onOpenTool,
   onAuthFail,
   onAddToComposer,
+  onRestoreRevertedPrompt,
   onScheduleRecovery,
   scheduledServerNow,
   conversationFontSize = 15,
@@ -145,6 +148,7 @@ export default function AgentConversationView({
   onOpenTool?: () => void;
   onAuthFail?: (() => void) | undefined;
   onAddToComposer?: (text: string) => void;
+  onRestoreRevertedPrompt?: (run: AgentRunRef, text: string) => boolean;
   onScheduleRecovery?: (recovery: ConversationRecovery) => void;
   scheduledServerNow?: number;
   conversationFontSize?: number;
@@ -176,6 +180,16 @@ export default function AgentConversationView({
   const [resendCandidate, setResendCandidate] = useState<{
     clientRequestId: string;
   } | null>(null);
+  const [revertCandidate, setRevertCandidate] = useState<ConversationRevertRequest | null>(null);
+  const [revertNotice, setRevertNotice] = useState<{ label: Parameters<typeof t>[0]; original?: string } | null>(null);
+  const revertFlight = useRef<object | null>(null);
+  const revertRun = conversation.descriptor?.run;
+  useEffect(() => {
+    setRevertCandidate(null);
+    setRevertNotice(null);
+    return () => { revertFlight.current = null; };
+  }, [revertRun?.agentId, revertRun?.paneId, revertRun?.runId, revertRun?.sessionId]);
+  useBackButton(revertCandidate !== null, () => setRevertCandidate(null));
   const conversationRef = useRef(conversation);
   const completedEntryConsumedRef = useRef(0);
   const completedEntryRefreshRef = useRef(new Set<number>());
@@ -223,6 +237,51 @@ export default function AgentConversationView({
     () => projectConversationMessages(conversation.items),
     [conversation.items],
   );
+  const selectedRevertMessage = useMemo(() => {
+    if (!copy.ui?.rootId) return null;
+    const rows = conversation.canonicalItems ?? conversation.items;
+    const partialTurn = conversation.hasMore
+      ? rows.find((row) => !row.provisional && !row.live && row.item.groupingId)?.item.groupingId : undefined;
+    const turns = new Set<string>();
+    for (const row of rows) {
+      const item = row.item;
+      if (row.provisional || row.live || row.outgoing || item.kind !== 'message' || item.role !== 'user'
+        || !item.groupingId || !('id' in item) || !('status' in item)) continue;
+      if (item.groupingId === partialTurn || turns.has(item.groupingId)) continue;
+      turns.add(item.groupingId);
+      if (`${row.key}:message` === copy.ui.rootId && item.status === 'complete' && item.content.length === 1
+        && item.content[0]?.type === 'text' && item.content[0].text.trim()
+        && !item.extensions?.['conversation.answeredQuestions']) return item.id;
+    }
+    return null;
+  }, [conversation.canonicalItems, conversation.items, conversation.hasMore, copy.ui?.rootId]);
+  const revertHistory = conversation.revertHistory;
+  const canRevert = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun && !!conversation.revertMessage
+    && conversation.descriptor?.capabilities.revert === true && !!revertHistory && !!selectedRevertMessage
+    && conversation.status === 'ready' && !conversation.sending && !conversation.interrupting
+    && !working && (!activity || activity === 'idle') && !queueItems.length && !revertFlight.current;
+  const confirmRevert = async (): Promise<void> => {
+    if (!revertCandidate || !conversation.revertMessage || !revertRun || revertFlight.current) return;
+    const operation = {};
+    revertFlight.current = operation;
+    setRevertCandidate(null);
+    setRevertNotice({ label: 'agentConversation.reverting' });
+    const result = await conversation.revertMessage(revertCandidate).catch(() => ({ status: 'unknown' as const }));
+    if (revertFlight.current !== operation) return;
+    revertFlight.current = null;
+    if (!result) { setRevertNotice(null); return; }
+    if (result.status === 'reverted') {
+      if (onRestoreRevertedPrompt?.(revertRun, result.text)) setRevertNotice(null);
+      else setRevertNotice({ label: 'agentConversation.revertDraftPreserved', original: result.text });
+    } else {
+      const label = result.status === 'unknown' ? 'agentConversation.revertUnknown'
+        : result.reason === 'busy' ? 'agentConversation.revertBusy'
+          : result.reason === 'stale_run' || result.reason === 'stale_history' ? 'agentConversation.revertStale'
+            : result.reason === 'invalid_anchor' ? 'agentConversation.revertInvalidAnchor'
+              : 'agentConversation.revertUnavailable';
+      setRevertNotice({ label });
+    }
+  };
   const canAnswer = !displayOnly && !!sessionId && canSendConversation(conversation.descriptor?.capabilities);
   const questionStatus = (question: ConversationQuestion) => {
     if (question.answered) return 'agentConversation.answered' as const;
@@ -729,6 +788,11 @@ export default function AgentConversationView({
           <ConversationCopyControls ui={copy.ui} dragging={copy.dragging} calloutRef={copy.calloutRef}
             onCopy={() => void copy.copy()} onSelectAll={copy.selectAll}
             allSelected={copy.allSelected}
+            {...(canRevert ? { onRevert: () => {
+              copy.dismiss();
+              onOpenTool?.();
+              setRevertCandidate({ ...revertHistory, messageId: selectedRevertMessage });
+            } } : {})}
             {...(onAddToComposer ? { onAddToComposer: copy.addToComposer } : {})} />
         </OverlayPortal>
       )}
@@ -783,6 +847,32 @@ export default function AgentConversationView({
               }}>{t('chat.outgoing.resendConfirm')}</button>
             </div>
           </div>
+        </div>
+      </OverlayPortal>}
+      {revertCandidate && <OverlayPortal>
+        <div className="settings-confirm-backdrop cc-queue-dialog-backdrop" onClick={() => setRevertCandidate(null)}>
+          <div className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
+            aria-label={t('agentConversation.revert')} onClick={(event) => event.stopPropagation()}>
+            <h2>{t('agentConversation.revert')}</h2>
+            <p>{t('agentConversation.revertBody')}</p>
+            <div className="settings-confirm-actions">
+              <button type="button" onClick={() => setRevertCandidate(null)}>{t('common.cancel')}</button>
+              <button type="button" className="danger" onClick={() => void confirmRevert()}>{t('agentConversation.revertConfirm')}</button>
+            </div>
+          </div>
+        </div>
+      </OverlayPortal>}
+      {revertNotice && <OverlayPortal>
+        <div className="doc-toast workspace-toast" role="status">
+          <span>{t(revertNotice.label)}</span>
+          {revertNotice.original && <button type="button" onClick={() => {
+            const original = revertNotice.original!;
+            void copyText(original).then((copied) => setRevertNotice((current) => current !== revertNotice ? current
+              : copied ? null : { label: 'agentConversation.revertCopyFailed', original }));
+          }}>{t('agentConversation.revertCopy')}</button>}
+          {!revertNotice.original && !revertFlight.current && <button type="button" onClick={() => setRevertNotice(null)}>
+            {t('common.close')}
+          </button>}
         </div>
       </OverlayPortal>}
     </div>

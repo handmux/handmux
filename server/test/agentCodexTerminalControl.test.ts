@@ -37,4 +37,17 @@ describe('Codex terminal conversation control', () => {
     );
     expect(discover).toHaveBeenCalledTimes(60);
   });
+
+  it('waits through a pane relay reconnect after /clear and reads the new bound root', async () => {
+    const previous = '12345678-1234-1234-1234-123456789abc';
+    const next = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const discover = vi.fn<Parameters<typeof clearCodexConversationThroughTui>[0]['discover']>()
+      .mockResolvedValueOnce({ managed: null }).mockResolvedValueOnce({ managed: true, threadId: null })
+      .mockResolvedValue({ managed: true, threadId: next });
+    const commands = { exitCopyModeIfActive: vi.fn(), sendKey: vi.fn(), sendText: vi.fn(), sendEnter: vi.fn() };
+    await expect(clearCodexConversationThroughTui({ discover }, commands, '%1', previous, async () => {}))
+      .resolves.toEqual({ threadId: next });
+    expect(commands.sendEnter).toHaveBeenCalledTimes(1);
+    expect(discover).toHaveBeenCalledTimes(3);
+  });
 });

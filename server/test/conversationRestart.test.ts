@@ -200,6 +200,8 @@ function makeHarness(options: {
   runtimeReady?: (paneId: string, sessionId: string, previousRunId: string) => boolean | Promise<boolean>;
   receiptStore?: CodexRestartReceiptStore;
   appServerProbeStates?: readonly ('same' | 'replaced' | 'exited' | 'unknown')[];
+  historyRevertPending?: () => Promise<boolean>;
+  restartBinding?: (pane: string, threadId: string) => Promise<boolean>;
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'conversation-restart-'));
   const receiptFile = path.join(directory, 'receipts.json');
@@ -256,7 +258,8 @@ function makeHarness(options: {
   const resolveRun = vi.fn((ref) => ref.runId === run.value.ref.runId && runResolved ? run.value : null);
   const discover = vi.fn(async () => ({ managed, threadId }));
   const controller = createCodexConversationRestartController({
-    app: { discover },
+    app: { discover, ...(options.historyRevertPending ? { historyRevertPending: options.historyRevertPending } : {}),
+      ...(options.restartBinding ? { restartBinding: options.restartBinding } : {}) },
     panes: {
       list: listPanes,
       subscribe: vi.fn(() => () => {}),
@@ -320,6 +323,19 @@ describe('Codex conversation restart', () => {
     }
   });
 
+  it('identifies the native child behind an owned relay for both direct and npm launchers', async () => {
+    const privateSocket = SOCKET.replace(/\.sock$/, '.unix');
+    const direct = appServer({ commandLine: `/usr/local/bin/codex app-server --listen unix://${privateSocket}` });
+    const directHarness = makeHarness({ processGroup: [tui(), wrapper(), direct] });
+    await expect(directHarness.service.available(directHarness.run.value)).resolves.toBe(true);
+    const { launcher, appServerShim } = npmCodexShimFixture();
+    try {
+      const shim = { ...appServerShim, commandLine: appServerShim.commandLine.replace(SOCKET, privateSocket) };
+      const shimHarness = makeHarness({ processGroup: [tui(), wrapper(), shim, { ...direct, ppid: shim.pid }] });
+      await expect(shimHarness.service.available(shimHarness.run.value)).resolves.toBe(true);
+    } finally { fs.rmSync(path.dirname(launcher), { recursive: true, force: true }); }
+  });
+
   it('does not publish availability after its lease was revoked during inspection', async () => {
     const h = makeHarness();
     h.inspectForegroundGroupFresh.mockImplementationOnce(async () => {
@@ -351,6 +367,24 @@ describe('Codex conversation restart', () => {
     expect(h.receipts.list()[0]?.process.appServer?.pid).toBe(relay.pid);
     expect(h.terminate).toHaveBeenCalledWith(10, 'SIGTERM');
     expect(h.terminate).not.toHaveBeenCalledWith(999, expect.anything());
+  });
+  it('keeps an unresolved shared history revert from losing its relay during restart', async () => {
+    const relay = appServer({ executable: process.execPath,
+      commandLine: `${process.execPath} ${fileURLToPath(new URL('../src/cli/codexRelayChild.ts', import.meta.url))} --socket ${SOCKET} --upstream /home/test/.codex/app-server-control/app-server-control.sock --thread ${SESSION_ID}` });
+    const shared = makeHarness({ processGroup: [tui(), wrapper(), relay], historyRevertPending: async () => true });
+    await expect(shared.service.available(shared.run.value)).resolves.toBe(false);
+    await expect(shared.service.restart(shared.run.value)).rejects.toThrow(/history revert has not settled/);
+    expect(shared.terminate).not.toHaveBeenCalled();
+    const owned = makeHarness({ historyRevertPending: async () => true });
+    await expect(owned.service.available(owned.run.value)).resolves.toBe(true);
+  });
+  it('uses the read-only binding to stop the exact owned process while operational discovery is fenced', async () => {
+    const restartBinding = vi.fn(async () => true);
+    const h = makeHarness({ restartBinding, managed: null, historyRevertPending: async () => true });
+    await expect(h.service.available(h.run.value)).resolves.toBe(true);
+    await expect(h.service.restart(h.run.value)).resolves.toMatchObject({ phase: 'ready' });
+    expect(restartBinding).toHaveBeenCalledWith('%1', SESSION_ID);
+    expect(h.terminate).toHaveBeenCalledWith(10, 'SIGTERM');
   });
   const manuallyRecovered = (legacy = false) => {
     const currentTui = tui({ pid: 40, ppid: 50, startedAt: 400 });

@@ -127,6 +127,104 @@ function tokenFactory(prefix: string): () => string {
   return () => `${prefix}-${++sequence}`;
 }
 
+describe('Conversation message revert', () => {
+  it('requires fresh canonical history and accepts a confirmed anchor only once', async () => {
+    const { runtime, controller, lease } = await liveRun();
+    const h = adapterHarness();
+    const discover = h.adapter.discoverNative;
+    h.adapter.discoverNative = async (target) => {
+      const descriptor = await discover(target);
+      if (descriptor?.run) descriptor.capabilities.revert = true;
+      return descriptor;
+    };
+    h.items = [{ ...message('prompt-B', 'original B'), role: 'user', groupingId: 'turn-B' } as ConversationItem];
+    h.adapter.revertNative = vi.fn<NonNullable<AgentConversationAdapterV1['revertNative']>>(async (_run, anchor, guard) => {
+      expect(anchor).toMatchObject({ messageId: 'prompt-B', groupingId: 'turn-B' });
+      if (!await guard()) return { status: 'rejected', reason: 'stale_history' };
+      h.sourceViewId = 'retained-view';
+      h.sourceHistoryToken = 'retained-history';
+      h.items = [message('answer-A')];
+      return { status: 'reverted', text: 'original B' };
+    });
+    const activity = vi.fn(async (): Promise<ConversationActivitySnapshot> => ({
+      activity: 'idle', activeTurn: { state: 'none' }, revision: 1, epoch: 'run-1',
+    }));
+    const service = new ConversationService({ runs: runtime, adapters: { pi: h.adapter }, activitySource: { read: activity } });
+    const page = await service.readPage(lease.ref, { limit: 10 });
+    if (page.status !== 'ok') throw new Error('expected current page');
+    const request = { viewId: page.page.viewId, historyVersion: page.page.historyVersion, messageId: 'prompt-B' };
+    await expect(service.revert(lease, { ...request, messageId: 'other-session-prompt' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+    await expect(service.revert(lease, { ...request, historyVersion: 'old-history' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'stale_history' });
+    activity.mockResolvedValueOnce({ activity: 'waiting', activeTurn: { state: 'unknown' }, revision: 2, epoch: 'run-1' });
+    await expect(service.revert(lease, request)).resolves.toEqual({ status: 'rejected', reason: 'busy' });
+    expect(h.adapter.revertNative).not.toHaveBeenCalled();
+    await expect(service.revert(lease, request)).resolves.toEqual({ status: 'reverted', text: 'original B' });
+    await expect(service.revert(lease, request)).resolves.toEqual({ status: 'rejected', reason: 'stale_history' });
+    expect(h.adapter.revertNative).toHaveBeenCalledTimes(1);
+    await expect(service.readPage(lease.ref, { limit: 10 })).resolves.toMatchObject({
+      status: 'ok', page: { items: [{ id: 'answer-A' }] },
+    });
+    await controller.revoke(lease, 'pane_detached');
+    await expect(service.revert(lease, request)).resolves.toEqual({ status: 'rejected', reason: 'stale_run' });
+  });
+
+  it.each([false, true])('preserves later sends and coordinates simultaneous revert and restart claims (restart %s)', async (restart) => {
+    const { runtime, lease } = await liveRun();
+    const h = adapterHarness();
+    const discover = h.adapter.discoverNative;
+    h.adapter.discoverNative = async (target) => {
+      const descriptor = await discover(target);
+      if (descriptor?.run) Object.assign(descriptor.capabilities, { revert: true, sendable: true });
+      return descriptor;
+    };
+    h.items = [{ ...message('prompt-B', 'B'), role: 'user', groupingId: 'turn-B' } as ConversationItem];
+    const dispatch = vi.fn<NonNullable<AgentConversationAdapterV1['dispatchPrompt']>>(async () => ({ outcome: 'accepted' }));
+    h.adapter.dispatchPrompt = dispatch;
+    let started!: () => void;
+    const inNative = new Promise<void>((resolve) => { started = resolve; });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.adapter.revertNative = async (_run, _anchor, validate) => {
+      started();
+      await held;
+      if (!await validate()) return { status: 'rejected', reason: 'stale_history' };
+      h.sourceHistoryToken = 'retained-history';
+      h.items = [];
+      return { status: 'reverted', text: 'B' };
+    };
+    const service = new ConversationService({ runs: runtime, adapters: { pi: h.adapter }, activitySource: { read: async () => ({
+      activity: 'idle', activeTurn: { state: 'none' }, revision: 1, epoch: 'run-1',
+    }) } });
+    const page = await service.readPage(lease.ref, { limit: 1 });
+    if (page.status !== 'ok') throw new Error('expected current history');
+    const target = { viewId: page.page.viewId, historyVersion: page.page.historyVersion, messageId: 'prompt-B' };
+    const revert = service.revert(lease, target);
+    await inNative;
+    let restartPause: Promise<() => void> | undefined;
+    try {
+      await expect(service.revert(lease, target)).resolves.toEqual({ status: 'rejected', reason: 'busy' });
+      await expect(service.send(lease, { clientRequestId: 'later-request', text: 'later text', delivery: 'prompt' }))
+        .resolves.toMatchObject({ status: 'queued' });
+      expect(dispatch).not.toHaveBeenCalled();
+      if (restart) {
+        let paused = false;
+        restartPause = service.pauseSessionDelivery({ agentId: 'pi', sessionId: 'session-1' }).then((unpause) => {
+          paused = true;
+          return unpause;
+        });
+        await Promise.resolve();
+        expect(paused).toBe(false);
+      }
+    } finally { release(); }
+    await expect(revert).resolves.toEqual(restart ? { status: 'rejected', reason: 'stale_history' } : { status: 'reverted', text: 'B' });
+    if (restartPause) (await restartPause)();
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+    expect(dispatch.mock.calls[0]?.[1]).toMatchObject({ clientRequestId: 'later-request', text: 'later text' });
+  });
+});
+
 describe('ConversationService durable projection', () => {
   it('classifies page input, cursor, availability, and adapter contract failures', async () => {
     const { runtime } = await liveRun();

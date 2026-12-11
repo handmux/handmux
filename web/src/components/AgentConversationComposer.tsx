@@ -50,6 +50,7 @@ export interface ScheduledRecoveryRequest { agentId: string; sessionId: string; 
 
 export interface AgentConversationComposerHandle {
   fill(text: string): void;
+  restoreRevertedPrompt(run: AgentRunRef, text: string): boolean;
   openScheduledRecovery(request: ScheduledRecoveryRequest): void;
 }
 
@@ -251,7 +252,18 @@ function AgentConversationComposer({
     setScheduledSeed({ text: t('common.continue'), ...(sendAt === undefined ? {} : { sendAt }) });
     setScheduledOpen(JSON.stringify([current.tmuxSession, current.paneId, current.agentId, current.sessionId]));
   }, []);
-  useImperativeHandle(forwardedRef, () => ({ fill, openScheduledRecovery }), [fill, openScheduledRecovery]);
+  const restoreRevertedPrompt = useCallback((run: AgentRunRef, text: string): boolean => {
+    const current = recoveryTarget.current;
+    if (!isEditCurrent(editOwner) || !current.canSend || !text || draftLockedRef.current
+      || run.agentId !== current.agentId || run.sessionId !== current.sessionId
+      || run.paneId !== current.scheduledRun?.paneId || run.runId !== current.scheduledRun.runId
+      || getConversationDraft(current.agentId, current.sessionId)) return false;
+    saveConversationDraft(current.agentId, current.sessionId, text);
+    setValue(text);
+    return true;
+  }, [editOwner]);
+  useImperativeHandle(forwardedRef, () => ({ fill, openScheduledRecovery, restoreRevertedPrompt }),
+    [fill, openScheduledRecovery, restoreRevertedPrompt]);
 
   const insertPaths = (paths: string[]): void => {
     if (!paths.length) return;

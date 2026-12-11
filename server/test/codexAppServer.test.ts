@@ -148,7 +148,12 @@ interface FakeProxyOptions {
   listWaits?: Array<PromiseLike<unknown> | null>;
   fixedListNextCursor?: string | null;
   listResult?: (index: number, fallback: UnknownRecord) => unknown;
-  historyItems?: () => unknown;
+  historyItems?: (params: TestRpcMessage['params']) => unknown;
+  revert?: (params: TestRpcMessage['params']) => unknown;
+  nativeQueue?: () => unknown[];
+  relayObserver?: { relayId: string; observerId: string };
+  relaySettled?: () => boolean;
+  diagnosticPid?: number;
   turnStartWait?: PromiseLike<unknown> | null;
   turnStartReply?: boolean;
   turnSteerReply?: boolean;
@@ -218,7 +223,8 @@ function fakeProxy({
   empty = false, emptyRolloutError = 'no rollout found for thread id thread-1',
   loaded = ['thread-1'], updatedAt = {}, status = { type: 'idle' }, readThread = null, listThread = null,
   readWait = null, metadataReadWait = null, resumeThread = null, resumeError = null, resumeWait = null,
-  listWaits = [], fixedListNextCursor = null, listResult, historyItems,
+  listWaits = [], fixedListNextCursor = null, listResult, historyItems, revert, nativeQueue, relayObserver, relaySettled,
+  diagnosticPid = process.pid,
   turnStartWait = null, turnStartReply = true, turnSteerReply = true,
   parentThreadIds = {}, ephemeralThreadIds = [], initialGoal = null,
   goalGetWait = null, goalSetWait = null, goalSetWaits = [], goalSetError = false,
@@ -238,7 +244,7 @@ function fakeProxy({
     sent.push(message);
     if (message.id == null) return;
     if (message.method === 'initialize') {
-      reply({ jsonrpc: '2.0', id: message.id, result: { userAgent } });
+      reply({ jsonrpc: '2.0', id: message.id, result: { userAgent, ...(relayObserver ? { handmuxPaneRelay: relayObserver } : {}) } });
     }
     else if (message.method === 'thread/loaded/list') {
       reply({ jsonrpc: '2.0', id: message.id, result: { data: loaded, nextCursor: null } });
@@ -311,9 +317,23 @@ function fakeProxy({
       if (listWait) void Promise.resolve(listWait).then(finish);
       else finish();
     } else if (message.method === 'thread/items/list') {
-      void Promise.resolve(historyItems?.() ?? { data: [], nextCursor: null }).then((result) => {
+      void Promise.resolve(historyItems?.(message.params) ?? { data: [], nextCursor: null }).then((result) => {
         reply({ jsonrpc: '2.0', id: message.id, result });
       });
+    } else if (message.method === 'thread/revert' && revert) {
+      void Promise.resolve(revert(message.params)).then((result) => {
+        reply({ jsonrpc: '2.0', id: message.id, result });
+      });
+    } else if (message.method === 'thread/queue/list') {
+      reply({ jsonrpc: '2.0', id: message.id, result: { data: nativeQueue?.() ?? [], nextCursor: null } });
+    } else if (message.method === 'handmux/thread/revert/claim') {
+      reply({ jsonrpc: '2.0', id: message.id, result: { claimed: true } });
+    } else if (message.method === 'handmux/thread/revert/release') {
+      reply({ jsonrpc: '2.0', id: message.id, result: {} });
+    } else if (message.method === 'handmux/thread/revert/settled') {
+      reply({ jsonrpc: '2.0', id: message.id, result: { settled: relaySettled?.() === true } });
+    } else if (message.method === 'server/diagnostics') {
+      reply({ jsonrpc: '2.0', id: message.id, result: { process: { id: diagnosticPid } } });
     } else if (message.method === 'turn/start') {
       persisted = true;
       const finish = () => reply({ jsonrpc: '2.0', id: message.id, result: { turn: { id: 'turn-2', status: 'inProgress', items: [] } } });
@@ -458,6 +478,145 @@ describe('Codex App Server projection', () => {
 });
 
 describe('Codex App Server client', () => {
+  it('verifies an owned restart binding without resuming a relay-fenced thread', async () => {
+    const threadId = '12345678-1234-1234-1234-123456789abc';
+    const loaded = [threadId];
+    const proxy = fakeProxy({ loaded, userAgent: 'codex-cli/0.176.0', resumeError: 'This pane history is busy',
+      relayObserver: { relayId: 'owned-relay', observerId: 'observer' },
+      readThread: () => ({ ...fixtureThread({ type: 'notLoaded' }), threadSource: 'user' }),
+    });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    try {
+      await expect(app.discover('%1')).resolves.toEqual({ managed: null, threadId: null });
+      const resumeCount = proxy.sent.filter(({ method }) => method === 'thread/resume').length;
+      expect(resumeCount).toBeGreaterThan(0);
+      await expect(app.restartBinding('%1', threadId)).resolves.toBe(true);
+      expect(proxy.sent.filter(({ method }) => method === 'thread/resume')).toHaveLength(resumeCount);
+      loaded[0] = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+      await expect(app.restartBinding('%1', threadId)).resolves.toBe(false);
+    } finally { app.close(); }
+  });
+
+  it.each(['before-write', 'after-write', 'exited-daemon'] as const)('releases a disconnected revert after authoritative settlement (%s)', async (when) => {
+    const prompt = { turnId: 'turn-1', item: { id: 'user-1', type: 'userMessage', content: [{ type: 'text', text: 'hello' }] } };
+    const metadata = () => ({ ...fixtureThread(), path: '/sessions/original.jsonl', historyMode: 'paginated',
+      threadSource: 'user', ephemeral: false, canAcceptDirectInput: true });
+    const relayId = 'same-relay-generation';
+    let settled = false;
+    let reconnect = false;
+    let second: ReturnType<typeof fakeProxy> | undefined;
+    const first = fakeProxy({ readThread: metadata,
+      historyItems: () => ({ data: [prompt], nextCursor: null }),
+      relayObserver: { relayId, observerId: 'first' },
+      ...(when === 'exited-daemon' ? { diagnosticPid: 2_147_483_647 } : {}),
+      revert: () => {
+        reconnect = true;
+        first.ws.close();
+        return new Promise(() => {});
+      },
+    });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => (reconnect
+      ? (second ??= fakeProxy({ readThread: metadata, relayObserver: { relayId: when === 'exited-daemon' ? 'new-relay' : relayId,
+        observerId: 'second' }, relaySettled: () => settled }))
+      : first).ws });
+    try {
+      const result = await app.revertConversation('%1', 'thread-1', {
+        messageId: 'codex:turn-1:user-1', groupingId: 'turn-1',
+        textHash: createHash('sha256').update('hello').digest('hex'),
+      }, async () => {
+        if (when === 'before-write') first.ws.readyState = 2;
+        return true;
+      });
+      if (when === 'after-write') {
+        expect(result).toEqual({ status: 'unknown' });
+        await app.discover('%1');
+        await expect(app.dispatchPrompt('%1', 'thread-1', 'later message', 'later-id')).resolves.toEqual({ busy: true });
+        settled = true;
+        await app.discover('%1');
+        expect(second?.sent.some(({ method }) => method === 'handmux/thread/revert/settled')).toBe(true);
+      } else if (when === 'exited-daemon') {
+        expect(result).toEqual({ status: 'unknown' });
+        await app.discover('%1');
+        expect(second?.sent.some(({ method }) => method === 'server/diagnostics')).toBe(true);
+      } else {
+        expect(result).toEqual({ status: 'rejected', reason: 'temporarily_unavailable' });
+        reconnect = true;
+        first.ws.close();
+      }
+      await expect(app.dispatchPrompt('%1', 'thread-1', 'later message', 'later-id')).resolves.toMatchObject({ busy: false });
+      expect(second?.sent.filter(({ method }) => method === 'thread/revert')).toEqual([]);
+      expect(first.sent.filter(({ method }) => method === 'thread/revert')).toHaveLength(when === 'before-write' ? 0 : 1);
+    } finally { app.close(); }
+  });
+
+  it.each([true, false])('reverts original rollout history and checks the native frontier exactly once (reply %s)', async (reply) => {
+    const directory = await mkdtemp(join(tmpdir(), 'handmux-revert-original-'));
+    const rollout = join(directory, 'rollout-test-thread-1.jsonl');
+    let path = rollout;
+    const a = { id: 'turn-a', status: 'completed', items: [] };
+    const b = { id: 'turn-b', status: 'completed', items: [] };
+    let turns = [a, b];
+    let queue: unknown[] = [];
+    const first = { turnId: 'turn-a', item: { id: 'prompt-a', type: 'userMessage', content: [{ type: 'text', text: 'A' }] } };
+    const original = { turnId: 'turn-b', item: { id: 'prompt-b', type: 'userMessage', content: [{ type: 'text', text: 'B' }] } };
+    await writeFile(rollout, [first, original].map(({ turnId, item }) => JSON.stringify({
+      type: 'response_item', payload: { type: 'message', role: 'user', id: item.id,
+        content: item.content.map(({ text }) => ({ type: 'input_text', text })),
+        internal_chat_message_metadata_passthrough: { turn_id: turnId },
+      },
+    })).join('\n') + '\n');
+    const metadata = () => ({ ...fixtureThread(), path, historyMode: 'paginated', threadSource: 'user', ephemeral: false,
+      canAcceptDirectInput: true, status: { type: 'idle' }, turns });
+    const proxy = fakeProxy({ userAgent: 'codex-cli/0.176.0', readThread: metadata,
+      relayObserver: { relayId: 'relay-1', observerId: 'observer-1' },
+      historyItems: (params) => ({ data: params.turnId === 'turn-b'
+        ? [{ turnId: 'turn-b', item: { id: 'preamble', type: 'reasoning' } }, original]
+        : turns.length === 2 ? [original, first] : [first], nextCursor: null }),
+      nativeQueue: () => queue,
+      revert: () => {
+        path = join(directory, 'rollout-test-thread-1_replacement.jsonl');
+        turns = [a];
+        if (reply) return { thread: { ...metadata(), turns: [] }, turnsBackwardsCursor: 'retained', itemsBackwardsCursor: null };
+        proxy.push({ jsonrpc: '2.0', method: 'thread/reverted', params: { threadId: 'thread-1' } });
+        return new Promise(() => {});
+      },
+    });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws, rpcTimeoutMs: 40 });
+    try {
+      const anchor = { messageId: 'codex:turn-b:prompt-b', groupingId: 'turn-b',
+        textHash: createHash('sha256').update('B').digest('hex') };
+      await expect(app.revertConversation('%1', 'thread-1', { ...anchor, messageId: 'codex:turn-b:steer-b' }, async () => true))
+        .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+      await expect(app.revertConversation('%1', 'thread-1', anchor, async () => false))
+        .resolves.toEqual({ status: 'rejected', reason: 'stale_history' });
+      queue = [{ id: 'terminal-queued' }];
+      await expect(app.revertConversation('%1', 'thread-1', anchor, async () => true))
+        .resolves.toEqual({ status: 'rejected', reason: 'busy' });
+      queue = [];
+      expect(proxy.sent.filter(({ method }) => method === 'thread/revert')).toEqual([]);
+      const runs = new AgentRunRuntime();
+      const lease = await runs.controller('codex', async () => true).attach({
+        paneId: '%1', attachmentId: 'managed-fixture', sessionId: 'thread-1', process: { pid: 101 },
+      });
+      const service = new ConversationService({ runs, adapters: { codex: createCodexConversationAdapter({
+        app, findRollout: async () => rollout,
+      }) }, activitySource: { read: async () => ({ activity: 'idle', activeTurn: { state: 'none' }, epoch: 'run', revision: 1 }) } });
+      expect((await service.discover(lease.ref))?.capabilities.revert).toBe(true);
+      const before = await service.readPage(lease.ref, { limit: 10 });
+      if (before.status !== 'ok') throw new Error('expected original history');
+      expect(before.page.items.map(({ id }) => id)).toEqual(['codex:turn-a:prompt-a', 'codex:turn-b:prompt-b']);
+      await expect(service.revert(lease, { messageId: anchor.messageId, viewId: before.page.viewId,
+        historyVersion: before.page.historyVersion })).resolves.toEqual({ status: 'reverted', text: 'B' });
+      const writes = proxy.sent.filter(({ method }) => method === 'thread/revert');
+      expect(writes.map(({ params }) => params)).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-b' }]);
+      expect(proxy.sent.filter(({ method }) => method && !method.startsWith('handmux/')).at(-1)?.method).toBe('thread/turns/list');
+      const after = await service.readPage(lease.ref, { limit: 10 });
+      if (after.status !== 'ok') throw new Error('expected retained history');
+      expect(after.page.viewId).not.toBe(before.page.viewId);
+      expect(after.page.items.map(({ id }) => id)).toEqual(['codex:turn-a:prompt-a']);
+    } finally { app.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
   it.each(['codex-cli/0.176.0', 'handmux/0.172.0 (Mac OS)'])('invalidates cached history on the native thread/reverted notification from %s', async (userAgent) => {
     let path = '/sessions/original.jsonl';
     const nativeItem = { turnId: 'revised-turn', item: { id: 'reply', type: 'agentMessage', text: 'new' }, startedAtMs: 1 };

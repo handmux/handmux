@@ -6,6 +6,7 @@ import {
   interruptAgentConversation,
   queryAgentConversationSubmission,
   readAgentConversationPage,
+  revertAgentConversationMessage,
   sendAgentConversationMessage,
   streamAgentConversation,
 } from '../agentConversationApi.js';
@@ -38,6 +39,8 @@ import type {
   ConversationItem,
   ConversationItemDraft,
   ConversationPage,
+  ConversationRevertRequest,
+  ConversationRevertResult,
   ConversationSubmissionSnapshot,
 } from '../agentConversationTypes.js';
 
@@ -60,6 +63,8 @@ export interface AgentConversationController {
   error: string | null;
   descriptor: ConversationDescriptor | null;
   canonicalReady?: boolean;
+  revertHistory?: Omit<ConversationRevertRequest, 'messageId'>;
+  revertMessage?(request: ConversationRevertRequest): Promise<ConversationRevertResult | null>;
   items: AgentConversationViewItem[];
   canonicalItems?: AgentConversationViewItem[];
   hasMore: boolean;
@@ -1585,6 +1590,27 @@ export function useAgentConversation(
     return start(options.force === true);
   }, [applyLatestPage, recoverRun, run]);
 
+  const revertMessage = useCallback(async (request: ConversationRevertRequest): Promise<ConversationRevertResult | null> => {
+    if (!run?.sessionId || activeDescriptor?.capabilities.revert !== true) return { status: 'rejected', reason: 'unsupported' };
+    const current = (): boolean => accessRef.current.owner === accessOwner && accessRef.current.displayOwner === displayOwner;
+    if (!current()) return null;
+    if (pageRef.current?.viewId !== request.viewId || pageRef.current.historyVersion !== request.historyVersion) {
+      return { status: 'rejected', reason: 'stale_history' };
+    }
+    let result: ConversationRevertResult;
+    try {
+      assertAccess();
+      result = await revertAgentConversationMessage(run, request);
+    } catch (cause) {
+      if (cause instanceof UnauthorizedError) authRef.current?.();
+      result = { status: 'unknown' };
+    }
+    if (current() && (result.status !== 'rejected' || result.reason === 'stale_history')) {
+      try { await loadLatest({ force: true }); } catch { /* The live stream also reconciles the history reset. */ }
+    }
+    return current() ? result : null;
+  }, [accessOwner, activeDescriptor, assertAccess, displayOwner, loadLatest, run]);
+
   const downloadResource = useCallback(async (
     resource: { resourceId: string; name?: string; mediaType?: string },
   ): Promise<void> => {
@@ -1619,6 +1645,8 @@ export function useAgentConversation(
     error: stateMatchesIdentity ? error : null,
     descriptor: activeDescriptor,
     canonicalReady: stateMatchesIdentity && canonicalReady,
+    ...(activeDescriptor?.capabilities.revert === true && page && run && activeDescriptor.run?.runId === run.runId
+      ? { revertHistory: { viewId: page.viewId, historyVersion: page.historyVersion }, revertMessage } : {}),
     items: projectedItems,
     canonicalItems: items,
     hasMore: stateMatchesIdentity && access?.allowed !== false && page?.hasMore === true

@@ -26,6 +26,9 @@ import type {
   ConversationOpenRequest,
   ConversationPageRequest,
   ConversationPageResult,
+  ConversationRevertAnchor,
+  ConversationRevertRequest,
+  ConversationRevertResult,
   ConversationSendReceipt,
   ConversationSubmitReceipt,
   ConversationSubmissionSnapshot,
@@ -90,6 +93,7 @@ interface Projection {
   viewId: string;
   historyVersion: string;
   tailItemId?: string;
+  revertAnchors?: Map<string, ConversationRevertAnchor>;
 }
 
 interface CursorRecord {
@@ -322,6 +326,7 @@ function capabilities(raw: unknown): ConversationCapabilities | null {
   if (raw.sendable !== undefined && raw.sendable !== true) return null;
   if (raw.steer !== undefined && raw.steer !== true) return null;
   if (raw.branching !== undefined && raw.branching !== true) return null;
+  if (raw.revert !== undefined && raw.revert !== true) return null;
   return {
     history: true,
     live: raw.live as ConversationCapabilities['live'],
@@ -332,10 +337,12 @@ function capabilities(raw: unknown): ConversationCapabilities | null {
     }),
     ...(raw.interrupt === undefined ? {} : { interrupt: true }),
     ...(raw.branching === undefined ? {} : { branching: true }),
+    ...(raw.revert === true ? { revert: true } : {}),
   };
 }
 
 export interface ConversationServiceOptions {
+  verifyRevertRun?: (run: AgentRunLease) => Promise<boolean>;
   runs: AgentRunRegistry;
   adapters: Readonly<Record<string, AgentConversationAdapterV1>>;
   store?: ConversationStateStore;
@@ -349,6 +356,7 @@ export interface ConversationServiceOptions {
 export class ConversationService {
   readonly #runs: AgentRunRegistry;
   readonly #adapters: ReadonlyMap<string, AgentConversationAdapterV1>;
+  readonly #verifyRevertRun: (run: AgentRunLease) => Promise<boolean>;
   readonly #store: ConversationStateStore;
   readonly #activitySource: ConversationActivitySource;
   readonly #dispatchFences: ReadonlyMap<string, string>;
@@ -360,7 +368,7 @@ export class ConversationService {
   readonly #open = new Map<string, LiveState>();
   readonly #sessionReads = new Map<string, Promise<void>>();
   readonly #inFlightSends = new Map<string, InFlightSend>();
-  readonly #sessionDispatches = new Map<string, Set<Promise<ConversationSubmitReceipt>>>();
+  readonly #sessionDispatches = new Map<string, Set<Promise<unknown>>>();
   readonly #startingSessions = new Set<string>();
   readonly #sessionPauseCounts = new Map<string, number>();
   readonly #dispatchers = new Map<string, DispatcherState>();
@@ -378,7 +386,7 @@ export class ConversationService {
     activitySource = { read: async (run) => ({
       activity: 'unknown', activeTurn: { state: 'unknown' }, revision: 1, epoch: run.ref.runId,
     }) },
-    dispatchFences = {},
+    dispatchFences = {}, verifyRevertRun = async () => true,
     isSessionRestartPending,
     now = Date.now,
     newToken = randomUUID,
@@ -392,6 +400,7 @@ export class ConversationService {
         || typeof adapter.discoverNative !== 'function' || typeof adapter.readNativePage !== 'function'
         || (adapter.dispatchPrompt !== undefined && typeof adapter.dispatchPrompt !== 'function')
         || (adapter.dispatchQuestionAnswer !== undefined && typeof adapter.dispatchQuestionAnswer !== 'function')
+        || (adapter.revertNative !== undefined && typeof adapter.revertNative !== 'function')
         || (adapter.dispatchSteer !== undefined && typeof adapter.dispatchSteer !== 'function')) {
         throw new TypeError(`Invalid Conversation adapter: ${agentId}`);
       }
@@ -402,6 +411,7 @@ export class ConversationService {
     this.#store = store;
     this.#activitySource = activitySource;
     this.#dispatchFences = new Map(Object.entries(dispatchFences));
+    this.#verifyRevertRun = verifyRevertRun;
     this.#isSessionRestartPending = isSessionRestartPending;
     this.#now = now;
     this.#newToken = newToken;
@@ -601,6 +611,18 @@ export class ConversationService {
       }
       const previousCursor = page.previousSourceCursor === undefined
         ? undefined : this.#wrapCursor(projection, page.previousSourceCursor);
+      if (descriptor.capabilities.revert && page.sourceViewId === projection.sourceViewId
+        && page.sourceHistoryToken === projection.sourceHistoryToken) {
+        const anchors = projection.revertAnchors ??= new Map();
+        for (const item of page.items) {
+          if (item.kind !== 'message' || item.role !== 'user' || !item.groupingId || item.status !== 'complete'
+            || item.extensions?.['conversation.answeredQuestions'] || item.content.length !== 1
+            || item.content[0]?.type !== 'text' || !item.content[0].text.trim()) continue;
+          anchors.set(item.id, { messageId: item.id, groupingId: item.groupingId,
+            textHash: createHash('sha256').update(item.content[0].text).digest('hex') });
+        }
+        while (anchors.size > 1_000) anchors.delete(anchors.keys().next().value!);
+      }
       return {
         status: 'ok',
         page: {
@@ -1060,9 +1082,13 @@ export class ConversationService {
   async pauseSessionDelivery(session: AgentSessionRef): Promise<() => void> {
     const target = this.#session(session);
     const owner = sessionKey(target.agentId, target.sessionId);
+    const release = this.#pauseDelivery(target, owner);
+    await Promise.allSettled([...(this.#sessionDispatches.get(owner) ?? [])]);
+    return release;
+  }
+
+  #pauseDelivery(target: AgentSessionRef, owner: string): () => void {
     this.#sessionPauseCounts.set(owner, (this.#sessionPauseCounts.get(owner) ?? 0) + 1);
-    const inFlight = [...(this.#sessionDispatches.get(owner) ?? [])];
-    await Promise.allSettled(inFlight);
     let released = false;
     return () => {
       if (released) return;
@@ -1072,6 +1098,73 @@ export class ConversationService {
       else this.#sessionPauseCounts.set(owner, count - 1);
       if (!this.#isSessionDeliveryPaused(target)) this.#wake(owner);
     };
+  }
+
+  async revert(run: AgentRunLease, request: ConversationRevertRequest): Promise<ConversationRevertResult> {
+    const rejected = (reason: Extract<ConversationRevertResult, { status: 'rejected' }>['reason']):
+      ConversationRevertResult => ({ status: 'rejected', reason });
+    const ref = run.ref;
+    const current = (): boolean => !run.signal.aborted && this.#runs.resolve(ref) === run
+      && run.ref.sessionId === ref.sessionId;
+    if (!current()) return rejected('stale_run');
+    if (!ref.sessionId || !isRecord(request) || !bounded(request.viewId, 1024)
+      || !bounded(request.historyVersion, 1024) || !validConversationId(request.messageId)) {
+      return rejected('invalid_request');
+    }
+    const adapter = this.#adapter(ref.agentId);
+    if (!adapter.revertNative) return rejected('unsupported');
+    const session = { agentId: ref.agentId, sessionId: ref.sessionId };
+    const owner = sessionKey(session.agentId, session.sessionId);
+    try {
+      const activity = await this.#activitySource.read(run);
+      if (!current()) return rejected('stale_run');
+      if (activity.activity !== 'idle' || activity.activeTurn.state !== 'none') return rejected('busy');
+      await this.#observeActivity(run, activity);
+      let complete!: () => void;
+      const completion = new Promise<void>((resolve) => { complete = resolve; });
+      const release = await this.#withWrite(() => {
+        const cycle = this.#state.cycles.find((item) => item.agentId === session.agentId && item.sessionId === session.sessionId);
+        if (!current() || this.#isSessionDeliveryPaused(session) || this.#dispatchFences.has(ref.agentId)
+          || this.#sessionDispatches.has(owner) || this.hasPendingDelivery(session)
+          || (cycle && !this.#canStartTurn(cycle))) return null;
+        const unpause = this.#pauseDelivery(session, owner);
+        this.#trackDispatch(owner, completion);
+        return () => { complete(); unpause(); };
+      });
+      if (!release) return rejected(current() ? 'busy' : 'stale_run');
+      try {
+        return await this.#withSessionRead(session.agentId, session.sessionId, async () => {
+          const projection = this.#projections.get(owner);
+          if (!current()) return rejected('stale_run');
+          if (projection?.viewId !== request.viewId || projection.historyVersion !== request.historyVersion) {
+            return rejected('stale_history');
+          }
+          const anchor = projection.revertAnchors?.get(request.messageId);
+          if (!anchor) return rejected('invalid_anchor');
+          const descriptor = await adapter.discoverNative(ref);
+          if (!descriptor?.capabilities.revert || descriptor.run?.runId !== ref.runId
+            || descriptor.run.agentId !== ref.agentId || descriptor.run.paneId !== ref.paneId
+            || descriptor.run.sessionId !== session.sessionId || descriptor.session.sessionId !== session.sessionId) {
+            return rejected('unsupported');
+          }
+          const validate = async (): Promise<boolean> => {
+            if (!current()) return false;
+            const fresh = this.#page(await adapter.readNativePage(session, { limit: 1, fresh: true }),
+              session.agentId, session.sessionId, 1);
+            return fresh.sourceViewId === projection.sourceViewId && fresh.sourceHistoryToken === projection.sourceHistoryToken
+              && await this.#verifyRevertRun(run) && current() && this.#projections.get(owner) === projection
+              && this.#sessionPauseCounts.get(owner) === 1 && !this.#restartPending(session);
+          };
+          let result: ConversationRevertResult;
+          try { result = await adapter.revertNative!(run, anchor, validate); }
+          catch { result = { status: 'unknown' }; }
+          if (result.status !== 'rejected') this.#projections.delete(owner);
+          if (result.status === 'reverted' && (!bounded(result.text, 256 * 1024)
+            || createHash('sha256').update(result.text).digest('hex') !== anchor.textHash)) return { status: 'unknown' };
+          return result;
+        });
+      } finally { release(); }
+    } catch { return rejected('temporarily_unavailable'); }
   }
 
   async queueSnapshot(run: AgentRunLease): Promise<{
@@ -1278,6 +1371,10 @@ export class ConversationService {
 
   #isSessionDeliveryPaused(session: AgentSessionRef): boolean {
     if ((this.#sessionPauseCounts.get(sessionKey(session.agentId, session.sessionId)) ?? 0) > 0) return true;
+    return this.#restartPending(session);
+  }
+
+  #restartPending(session: AgentSessionRef): boolean {
     if (!this.#isSessionRestartPending) return false;
     try { return this.#isSessionRestartPending({ ...session }) === true; }
     catch { return true; }
@@ -1321,7 +1418,8 @@ export class ConversationService {
         ...(raw.implementation.reloadRequired === true ? { reloadRequired: true as const } : {}),
       };
     })();
-    if (!caps || (raw.run !== undefined && (!validRunRef(raw.run) || raw.run.agentId !== agentId))) {
+    if (!caps || (caps.revert && (raw.run === undefined || !this.#adapter(agentId).revertNative))
+      || (raw.run !== undefined && (!validRunRef(raw.run) || raw.run.agentId !== agentId))) {
       throw new ConversationContractError('Conversation adapter returned invalid capabilities');
     }
     if (implementation === null) {
@@ -1409,6 +1507,8 @@ export class ConversationService {
       viewId,
       historyVersion: this.#token('history', (value) => [...this.#projections.values()]
         .some((candidate) => candidate.historyVersion === value)),
+      ...(current?.sourceViewId === sourceViewId && current.revertAnchors
+        ? { revertAnchors: current.revertAnchors } : {}),
     };
     this.#projections.set(key, projection);
     while (this.#projections.size > MAX_PROJECTIONS) {
@@ -2023,8 +2123,8 @@ export class ConversationService {
     return dispatch;
   }
 
-  #trackDispatch(owner: string, operation: Promise<ConversationSubmitReceipt>): Promise<ConversationSubmitReceipt> {
-    const active = this.#sessionDispatches.get(owner) ?? new Set<Promise<ConversationSubmitReceipt>>();
+  #trackDispatch<T>(owner: string, operation: Promise<T>): Promise<T> {
+    const active = this.#sessionDispatches.get(owner) ?? new Set<Promise<unknown>>();
     this.#sessionDispatches.set(owner, active);
     active.add(operation);
     const remove = (): void => {

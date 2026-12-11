@@ -27,6 +27,25 @@ function tapMic(container: HTMLElement) {
   fireEvent.pointerDown(mic); fireEvent.pointerUp(mic);
 }
 describe('retained conversation editor ownership', () => {
+  it('restores a reverted prompt into the empty matching composer without focusing or sending', () => {
+    const conversation = model();
+    const run = { agentId: 'new-agent', sessionId: 'reverted-draft', runId: 'revert-run', paneId: '%5' };
+    const composer = createRef<AgentConversationComposerHandle>();
+    render(<AgentConversationComposer busy={false} agentId={run.agentId} sessionId={run.sessionId}
+      ref={composer} conversation={conversation} scheduledRun={run} />);
+    const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(composer.current?.restoreRevertedPrompt({ ...run, runId: 'stale' }, 'stale prompt')).toBe(false);
+    expect(input.value).toBe('');
+    fireEvent.change(input, { target: { value: 'draft typed during revert' } });
+    expect(composer.current?.restoreRevertedPrompt(run, 'original prompt')).toBe(false);
+    expect(input.value).toBe('draft typed during revert');
+    fireEvent.change(input, { target: { value: '' } });
+    act(() => { expect(composer.current?.restoreRevertedPrompt(run, 'original prompt')).toBe(true); });
+    expect(input.value).toBe('original prompt');
+    expect(document.activeElement).not.toBe(input);
+    expect(conversation.send).not.toHaveBeenCalled();
+    saveConversationDraft(run.agentId, run.sessionId, '');
+  });
   it.each(['roundtrip','permission','remount'].flatMap(boundary=>
     ['handled','unhandled','rejected'].map(result=>({boundary,result}))))(
     'never persists an expired $result slash after $boundary',async({boundary,result})=>{

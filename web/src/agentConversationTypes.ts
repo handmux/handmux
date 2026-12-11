@@ -22,7 +22,20 @@ export interface ConversationCapabilities {
   send?: Array<'prompt' | 'steer' | 'follow_up'>;
   interrupt?: true;
   branching?: true;
+  revert?: true;
 }
+
+export interface ConversationRevertRequest {
+  viewId: string;
+  historyVersion: string;
+  messageId: string;
+}
+
+export type ConversationRevertResult =
+  | { status: 'reverted'; text: string }
+  | { status: 'unknown' }
+  | { status: 'rejected'; reason: 'invalid_request' | 'stale_run' | 'stale_history'
+    | 'invalid_anchor' | 'busy' | 'unsupported' | 'temporarily_unavailable' };
 
 export interface ConversationDescriptor {
   session: { agentId: string; sessionId: string };

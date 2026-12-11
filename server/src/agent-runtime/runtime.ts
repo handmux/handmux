@@ -655,6 +655,13 @@ export class AgentRuntime {
       runs: this.runs,
       adapters: conversations,
       activitySource: new RuntimeConversationActivitySource(conversationActivities),
+      verifyRevertRun: async (run) => {
+        const ref = run.ref;
+        const tracked = this.#tracked.get(ref.runId);
+        const pane = (await this.#panes.list()).find((item) => item.paneId === ref.paneId);
+        return !!tracked && !!pane && await this.#verifyTracked(tracked, pane) === 'valid'
+          && this.runs.resolve(ref) === run;
+      },
       store: new FileConversationStateStore(conversationStateFile),
       ...(conversationStartupBlockReason === undefined ? {} : {
         dispatchFences: { codex: conversationStartupBlockReason },

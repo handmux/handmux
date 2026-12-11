@@ -19,6 +19,7 @@ import { SessionControlContractError } from '../agent-runtime/sessionControl.js'
 import type { AgentRunRef, AgentSessionRef } from '../agent-runtime/run.js';
 import type {
   ConversationPageRequest,
+  ConversationRevertRequest,
   ConversationSendRequest,
 } from '../agent-runtime/conversationTypes.js';
 import type { InteractionResponse } from '../agent-runtime/interactionTypes.js';
@@ -598,6 +599,18 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
         error: ref ? 'stale agent run' : 'invalid agent run',
       });
       return res.json(await runtime.conversation.interrupt(lease));
+    } catch (error) { return next(error); }
+  });
+
+  router.post('/agents/conversation/revert', async (req, res, next) => {
+    try {
+      const ref = run(req.body?.run);
+      const request = record(req.body?.request);
+      if (!ref?.sessionId || !request) return res.status(400).json({ error: 'invalid conversation revert request' });
+      const lease = runtime.runs.resolve(ref);
+      if (!lease) return res.json({ status: 'rejected', reason: 'stale_run' });
+      if (!runtime.conversation) return res.json({ status: 'rejected', reason: 'unsupported' });
+      return res.json(await runtime.conversation.revert(lease, request as unknown as ConversationRevertRequest));
     } catch (error) { return next(error); }
   });
 

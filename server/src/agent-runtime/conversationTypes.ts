@@ -18,6 +18,7 @@ export interface ConversationCapabilities {
   send?: Array<'prompt' | 'steer' | 'follow_up'>;
   interrupt?: true;
   branching?: true;
+  revert?: true;
 }
 
 export interface ConversationAdapterDescriptor {
@@ -31,6 +32,8 @@ export interface ConversationAdapterDescriptor {
 export interface ConversationAdapterPageRequest {
   beforeSourceCursor?: string;
   limit: number;
+  /** Destructive actions must bypass the initial stream checkpoint. */
+  fresh?: true;
 }
 
 export interface ConversationAdapterPage {
@@ -71,7 +74,27 @@ export interface AgentConversationAdapterV1 {
   dispatchSend?(run: AgentRunLease, request: ConversationSendRequest):
     Promise<ConversationSendReceipt>;
   dispatchInterrupt?(run: AgentRunLease): Promise<InterruptReceipt>;
+  revertNative?(run: AgentRunLease, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
+    Promise<ConversationRevertResult>;
 }
+
+export interface ConversationRevertRequest {
+  viewId: string;
+  historyVersion: string;
+  messageId: string;
+}
+
+export interface ConversationRevertAnchor {
+  messageId: string;
+  groupingId: string;
+  textHash: string;
+}
+
+export type ConversationRevertResult =
+  | { status: 'reverted'; text: string }
+  | { status: 'unknown' }
+  | { status: 'rejected'; reason: 'invalid_request' | 'stale_run' | 'stale_history'
+    | 'invalid_anchor' | 'busy' | 'unsupported' | 'temporarily_unavailable' };
 
 export interface ConversationActivitySnapshot {
   activity: ConversationActivity;
