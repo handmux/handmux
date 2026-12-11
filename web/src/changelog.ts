@@ -19,6 +19,36 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.37.2',
+    date: '2026-12-11',
+    highlight: {
+      zh: 'Codex 对话交互与历史回退修复',
+      en: 'Codex conversation controls and history fixes',
+    },
+    items: {
+      zh: [
+        'Codex 运行中发出的消息和提问直接显示在对话中。可随时回答，终端和对话页同步答复状态。',
+        'Codex 文件引用显示为文件名，可点开预览文本和代码。',
+        '修复在 Codex 终端回退并重新发送提问后，对话页停在旧回复的问题。',
+        '修复长对话向上翻页时可能漏消息、以及回退后可能混入旧回复的问题。',
+        '修复 CodeBuddy 授权弹窗可能缺少操作说明和代码的问题，支持直接在对话中处理。',
+        '对话断线时保留输入、模型、权限和上下文用量，后台请求失败也不会弹窗打断输入。',
+        '修复终端滚到最早的历史后无法往下翻的问题。',
+        '修复 macOS 目录监听异常时 Handmux 反复崩溃的问题。',
+      ],
+      en: [
+        'Codex messages and questions appear in the conversation while it runs. Answer immediately, with answers synced between terminal and conversation views.',
+        'Codex file references show filenames. Tap to preview text and code files.',
+        'Fixed conversation view getting stuck on old replies after editing and resending a previous prompt in the Codex terminal.',
+        'Fixed missing messages when paging through long conversations and stale replies appearing after a rollback.',
+        'Fixed missing descriptions and code in CodeBuddy approval prompts. Approvals can be handled in the conversation.',
+        'Connection interruptions preserve your draft, model, permissions, and context usage. Background failures no longer interrupt typing with pop-ups.',
+        'Fixed being unable to scroll down after reaching the oldest terminal history.',
+        'Fixed repeated Handmux crashes when macOS directory watching fails.',
+      ],
+    },
+  },
+  {
     version: '0.37.1',
     date: '2026-12-07',
     highlight: {
