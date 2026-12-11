@@ -10,6 +10,8 @@ export interface AgentConversationProjectionSlot {
   item?: ConversationItem | ConversationItemDraft;
   provisionalId?: string;
   durableItemId?: string;
+  /** Durable contents to restore if an in-place draft cannot be continued. */
+  durableItem?: ConversationItem;
   provisional: boolean;
   live: boolean;
   historyGrace?: true;
@@ -20,9 +22,9 @@ export interface AgentConversationProjection {
   lastSequence: number;
 }
 
-function durableSlot(item: ConversationItem): AgentConversationProjectionSlot {
+function durableSlot(item: ConversationItem, key = `durable:${item.id}`): AgentConversationProjectionSlot {
   return {
-    key: `durable:${item.id}`,
+    key,
     item: structuredClone(item),
     provisional: false,
     live: false,
@@ -83,11 +85,24 @@ export function emptyAgentConversationProjection(): AgentConversationProjection 
   return { slots: [], lastSequence: 0 };
 }
 
-/** Start a new live-observation epoch from its authoritative durable page. */
+function discardDraft(slot: AgentConversationProjectionSlot): AgentConversationProjectionSlot[] {
+  if (!slot.provisional) return [slot];
+  return slot.durableItem ? [durableSlot(slot.durableItem, slot.key)] : [];
+}
+
+export function discardAgentConversationDrafts(
+  state: AgentConversationProjection,
+  lastSequence = state.lastSequence,
+): AgentConversationProjection {
+  return { slots: state.slots.flatMap(discardDraft), lastSequence };
+}
+
+/** Seed an authoritative page and keep the keys of already known rows. */
 export function seedAgentConversationProjection(
   items: ConversationItem[],
   streamSequence: number,
   previous?: AgentConversationProjection,
+  options: { retainDurableUpdates?: boolean } = {},
 ): AgentConversationProjection {
   const seen = new Set<string>();
   const uniqueItems = items.filter((item) => {
@@ -97,33 +112,33 @@ export function seedAgentConversationProjection(
   });
   const previousSlots = previous?.slots ?? [];
   const claimedPrevious = new Set<number>();
-  const inheritedKeys = new Map<number, string>();
+  const inheritedSlots = new Map<number, AgentConversationProjectionSlot>();
 
   // Exact durable identity always wins globally. Besides preserving an already handed-off slot across
   // later epochs, this reserves exact occurrences before the Goal-only semantic fallback runs.
   uniqueItems.forEach((item, itemIndex) => {
     const previousIndex = previousSlots.findIndex((slot, slotIndex) => (
-      !slot.provisional && !claimedPrevious.has(slotIndex)
-      && (slot.durableItemId === item.id
-        || (slot.item && 'id' in slot.item && slot.item.id === item.id))
+      !claimedPrevious.has(slotIndex) && (slot.provisional
+        ? slot.durableItem?.id === item.id
+        : slot.durableItemId === item.id || (slot.item && 'id' in slot.item && slot.item.id === item.id))
     ));
     if (previousIndex < 0) return;
     claimedPrevious.add(previousIndex);
-    inheritedKeys.set(itemIndex, previousSlots[previousIndex]!.key);
+    inheritedSlots.set(itemIndex, previousSlots[previousIndex]!);
   });
 
   // A Connector can settle a low-latency live item before its native durable id exists. Transfer
   // that row to the authoritative occurrence once the history barrier exposes it. Matching is limited
   // to provider-stable identities (callId or an exact native message timestamp), newest-to-newest.
   for (let itemIndex = uniqueItems.length - 1; itemIndex >= 0; itemIndex--) {
-    if (inheritedKeys.has(itemIndex)) continue;
+    if (inheritedSlots.has(itemIndex)) continue;
     const item = uniqueItems[itemIndex]!;
     for (let slotIndex = previousSlots.length - 1; slotIndex >= 0; slotIndex--) {
       const slot = previousSlots[slotIndex];
       if (!slot || claimedPrevious.has(slotIndex) || slot.provisional || slot.live !== true
         || !slot.item || !sameSettledLiveOccurrence(slot.item, item)) continue;
       claimedPrevious.add(slotIndex);
-      inheritedKeys.set(itemIndex, slot.key);
+      inheritedSlots.set(itemIndex, slot);
       break;
     }
   }
@@ -133,7 +148,7 @@ export function seedAgentConversationProjection(
   // A slot that was already made authoritative (`live: false`) may keep its key only by exact id;
   // otherwise a later identical Goal could steal an older occurrence's position.
   for (let itemIndex = uniqueItems.length - 1; itemIndex >= 0; itemIndex--) {
-    if (inheritedKeys.has(itemIndex)) continue;
+    if (inheritedSlots.has(itemIndex)) continue;
     const item = uniqueItems[itemIndex]!;
     if (!goalSlotIdentity(item)) continue;
     for (let slotIndex = previousSlots.length - 1; slotIndex >= 0; slotIndex--) {
@@ -141,35 +156,53 @@ export function seedAgentConversationProjection(
       if (!slot || claimedPrevious.has(slotIndex) || slot.provisional || slot.live !== true
         || !slot.item || !sameGoalSlot(slot.item, item)) continue;
       claimedPrevious.add(slotIndex);
-      inheritedKeys.set(itemIndex, slot.key);
+      inheritedSlots.set(itemIndex, slot);
       break;
     }
   }
 
   return {
-    slots: uniqueItems.map((item, itemIndex) => ({
-      ...durableSlot(item),
-      key: inheritedKeys.get(itemIndex) ?? `durable:${item.id}`,
-    })),
+    slots: uniqueItems.map((item, itemIndex) => {
+      const prior = inheritedSlots.get(itemIndex);
+      return options.retainDurableUpdates && prior?.durableItem
+        ? { ...prior, durableItem: structuredClone(item) }
+        : durableSlot(item, prior?.key);
+    }),
     lastSequence: streamSequence,
   };
 }
 
-/** Prepend an older durable page without disturbing current live slots. */
+/** Prepend durable history, moving only live rows that the page identifies exactly. */
 export function prependAgentConversationItems(
   state: AgentConversationProjection,
   items: ConversationItem[],
 ): AgentConversationProjection {
-  const seen = new Set(state.slots.flatMap((slot) => (
-    slot.item && 'id' in slot.item ? [slot.item.id]
-      : slot.durableItemId ? [slot.durableItemId] : []
-  )));
+  const seen = new Set<string>();
+  const liveById = new Map<string, AgentConversationProjectionSlot>();
+  for (const slot of state.slots) {
+    const id = slot.item && 'id' in slot.item ? slot.item.id
+      : slot.durableItem?.id ?? slot.durableItemId ?? slot.provisionalId;
+    if (!id) continue;
+    if (slot.live) liveById.set(id, slot);
+    else seen.add(id);
+  }
+
+  const moved = new Set<AgentConversationProjectionSlot>();
   const older = items.flatMap((item) => {
     if (seen.has(item.id)) return [];
     seen.add(item.id);
-    return [durableSlot(item)];
+    const live = liveById.get(item.id);
+    if (!live) return [durableSlot(item)];
+
+    // The page determines position. The live event may already contain a newer version of the row.
+    moved.add(live);
+    if (live.provisional) return [{ ...live, durableItem: structuredClone(item), live: false }];
+    const settled = live.item && 'id' in live.item ? live.item : item;
+    return [durableSlot(settled, live.key)];
   });
-  return older.length ? { ...state, slots: [...older, ...state.slots] } : state;
+  return older.length
+    ? { ...state, slots: [...older, ...state.slots.filter((slot) => !moved.has(slot))] }
+    : state;
 }
 
 function nextDraft(current: ConversationItemDraft, delta: ConversationDelta): ConversationItemDraft {
@@ -219,18 +252,17 @@ export function applyAgentConversationEvent(
       !slot.provisional && slot.item && 'id' in slot.item && slot.item.id === event.provisionalId
     ));
     if (snapshotIndex >= 0) {
-      // Connector snapshots are flushed before queued ephemeral events. If the snapshot already
-      // restored this provisional occurrence, attach the replayed opened event to that row instead
-      // of appending a duplicate. A later settled/cancelled event can then address it normally.
+      // Updates and replay can open a row already present in a durable page. Keep the known
+      // row's history position and its last durable contents while applying the live draft.
       const slots = [...state.slots];
       const current = slots[snapshotIndex];
-      if (!current) throw new Error('Conversation snapshot item lost its slot');
+      if (!current?.item || !('id' in current.item)) throw new Error('Conversation snapshot item lost its slot');
       slots[snapshotIndex] = {
         ...current,
+        ...(current.live ? {} : { durableItem: current.item }),
         item: structuredClone(event.draft),
         provisionalId: event.provisionalId,
         provisional: true,
-        live: true,
       };
       return { slots, lastSequence: event.sequence };
     }
@@ -265,14 +297,11 @@ export function applyAgentConversationEvent(
       if (!current || !event.durableItemId) {
         throw new Error('Conversation settlement has no durable identity');
       }
-      // Keep an invisible ordered hole until the authoritative page arrives. Dropping the slot here
-      // would let later live items move ahead of this settlement.
-      slots[index] = {
-        key: current.key,
-        durableItemId: event.durableItemId,
-        provisional: false,
-        live: true,
-      };
+      // An id-only settlement keeps the existing durable contents or an ordered placeholder
+      // until the authoritative page arrives.
+      slots[index] = current.durableItem?.id === event.durableItemId
+        ? durableSlot(current.durableItem, current.key)
+        : { key: current.key, durableItemId: event.durableItemId, provisional: false, live: true };
       return {
         slots,
         lastSequence: event.sequence,
@@ -299,12 +328,13 @@ export function applyAgentConversationEvent(
     const slots = [...state.slots];
     const current = slots[index];
     if (!current) throw new Error('Conversation settlement lost its provisional slot');
+    const { durableItem, ...slot } = current;
     slots[index] = {
-      ...current,
+      ...slot,
       item: structuredClone(event.item),
       durableItemId: event.item.id,
       provisional: false,
-      live: true,
+      live: durableItem?.id !== event.item.id,
     };
     return { slots, lastSequence: event.sequence };
   }
@@ -312,17 +342,12 @@ export function applyAgentConversationEvent(
     const index = provisionalIndex(state, event.provisionalId);
     if (index < 0) throw new Error('Conversation cancellation arrived before item.opened');
     return {
-      slots: state.slots.filter((_, slotIndex) => slotIndex !== index),
+      slots: state.slots.flatMap((slot, slotIndex) => slotIndex === index ? discardDraft(slot) : [slot]),
       lastSequence: event.sequence,
     };
   }
   if (event.type === 'stream.gap') {
-    return {
-      // Open drafts have no trustworthy continuation after a gap. Keep completed live slots only long
-      // enough for the authoritative seed to retain their position when it owns the exact/Goal occurrence.
-      slots: state.slots.filter((slot) => !slot.provisional),
-      lastSequence: event.sequence,
-    };
+    return discardAgentConversationDrafts(state, event.sequence);
   }
   return { ...state, lastSequence: event.sequence };
 }

@@ -11,6 +11,7 @@ import {
 } from '../agentConversationApi.js';
 import {
   applyAgentConversationEvent,
+  discardAgentConversationDrafts,
   emptyAgentConversationProjection,
   prependAgentConversationItems,
   seedAgentConversationProjection,
@@ -139,7 +140,9 @@ function reconcileLatestPage(
     consumeUnmatchedLiveGrace?: boolean;
   } = {},
 ): AgentConversationProjection {
-  const seeded = seedAgentConversationProjection(items, streamSequence, previous);
+  const seeded = seedAgentConversationProjection(items, streamSequence, previous, {
+    retainDurableUpdates: options.retainHistoricalPrefix ?? false,
+  });
   const seededKeys = new Set(seeded.slots.map((slot) => slot.key));
   const firstSeededPreviousIndex = previous.slots.findIndex((slot) => seededKeys.has(slot.key));
   const lastSeededPreviousIndex = previous.slots.reduce((latest, slot, index) => (
@@ -672,10 +675,7 @@ export function useAgentConversation(
             expectedViewId: discovered.viewId,
             onReady: async (checkpoint) => {
               if (!current()) return;
-              latestProjectionRef.current = {
-                ...latestProjectionRef.current,
-                slots: latestProjectionRef.current.slots.filter((slot) => !slot.provisional),
-              };
+              latestProjectionRef.current = discardAgentConversationDrafts(latestProjectionRef.current);
               await readLatest(
                 checkpoint.viewId,
                 checkpoint.historyVersion,
@@ -733,10 +733,7 @@ export function useAgentConversation(
                 // Reset the broken epoch but retain completed slots until the authoritative read can
                 // claim them. Drafts cannot be continued safely; same-view completed slots retain
                 // their existing history grace until a durable barrier can reconcile them.
-                const recovered = {
-                  slots: currentProjection.slots.filter((slot) => !slot.provisional),
-                  lastSequence: event.sequence,
-                };
+                const recovered = discardAgentConversationDrafts(currentProjection, event.sequence);
                 projectionRef.current = recovered;
                 latestProjectionRef.current = recovered;
                 setProjection(recovered);

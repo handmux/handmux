@@ -98,7 +98,7 @@ describe('Agent Conversation live projection', () => {
     });
     expect(state.slots).toEqual([
       expect.objectContaining({
-        key: snapshotKey, provisionalId: 'pending-answer', provisional: true, live: true,
+        key: snapshotKey, provisionalId: 'pending-answer', provisional: true, live: false,
       }),
     ]);
     state = applyAgentConversationEvent(state, {
@@ -109,12 +109,26 @@ describe('Agent Conversation live projection', () => {
       kind: 'message', content: [{ type: 'text', text: 'answer' }],
     });
 
+    state = seedAgentConversationProjection([pending], 3, state, { retainDurableUpdates: true });
     state = applyAgentConversationEvent(state, {
       type: 'item.settled', sequence: 4, provisionalId: 'pending-answer', item: pending,
     });
     expect(state.slots).toEqual([
-      expect.objectContaining({ key: snapshotKey, provisional: false, live: true }),
+      expect.objectContaining({ key: snapshotKey, provisional: false, live: false }),
     ]);
+  });
+
+  it.each(['cancelled', 'gap'])('restores a durable row when its live draft is discarded by %s', (reset) => {
+    const previous = seedAgentConversationProjection([historyItem], 0);
+    let state = applyAgentConversationEvent(previous, {
+      type: 'item.opened', sequence: 1, provisionalId: historyItem.id,
+      draft: { kind: 'message', role: 'user', content: [{ type: 'text', text: 'unconfirmed update' }] },
+    });
+    state = applyAgentConversationEvent(state, reset === 'cancelled'
+      ? { type: 'item.cancelled', sequence: 2, provisionalId: historyItem.id }
+      : { type: 'stream.gap', sequence: 2, afterSequence: 1 });
+
+    expect(state.slots).toEqual(previous.slots);
   });
 
   it('hands differently identified Goals to durable occurrences newest-first and only once', () => {
@@ -213,6 +227,40 @@ describe('Agent Conversation live projection', () => {
       ? slot.item.id : slot.provisionalId))).toEqual(['history-1', 'history-2', 'answer-1']);
     expect(state.slots[2]).toMatchObject({ provisional: true, live: true });
     expect(state.lastSequence).toBe(1);
+  });
+
+  it.each(['before', 'after'])('places a live question in the older page received %s its settlement', (pageOrder) => {
+    const question = {
+      ...historyItem, id: 'old-question', role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: 'Which direction?' }],
+      questions: [{ id: 'question-1', prompt: 'Which direction?' }],
+    };
+    const answered = { ...question, questions: [{ id: 'question-1', prompt: 'Which direction?', answered: true as const }] };
+    const recent = { ...historyItem, id: 'recent' };
+    let state = seedAgentConversationProjection([recent], 0);
+    state = applyAgentConversationEvent(state, {
+      type: 'item.opened', sequence: 1, provisionalId: 'streaming-reply',
+      draft: { kind: 'reasoning_summary', text: 'Still working' },
+    });
+    state = applyAgentConversationEvent(state, {
+      type: 'item.opened', sequence: 2, provisionalId: question.id,
+      draft: { kind: 'message', role: 'assistant', content: question.content, questions: answered.questions },
+    });
+    const settle = {
+      type: 'item.settled' as const, sequence: 3, provisionalId: question.id, item: answered,
+    };
+    if (pageOrder === 'after') state = applyAgentConversationEvent(state, settle);
+    state = prependAgentConversationItems(state, [historyItem, question, { ...historyItem, id: 'after-question' }]);
+
+    const orderedKeys = [
+      'durable:history-1', 'live:old-question', 'durable:after-question', 'durable:recent', 'live:streaming-reply',
+    ];
+    expect(state.slots.map(({ key }) => key)).toEqual(orderedKeys);
+    expect(state.slots[1]?.item).toMatchObject({ questions: answered.questions });
+
+    if (pageOrder === 'before') state = applyAgentConversationEvent(state, settle);
+    expect(state.slots.map(({ key }) => key)).toEqual(orderedKeys);
+    expect(state.slots[1]).toMatchObject({ item: answered, provisional: false, live: false });
   });
 
   it('keeps an id-only settlement slot until the authoritative page arrives', () => {

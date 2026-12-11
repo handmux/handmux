@@ -2268,6 +2268,77 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
+  it.each(['before', 'after'])('keeps an older question in place when history refreshes %s its live settlement', async (refreshOrder) => {
+    const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const message = (id: string, text = id) => ({
+      id, sessionId: 'session-1', status: 'complete' as const, kind: 'message' as const,
+      role: 'assistant' as const, content: [{ type: 'text' as const, text }],
+    });
+    const question = {
+      ...message('old-question', 'Which direction?'),
+      questions: [{ id: 'question-1', prompt: 'Which direction?', options: ['East', 'West'] }],
+    };
+    const answered = { ...question, questions: [{ ...question.questions[0]!, answered: true as const }] };
+    const recent = Array.from({ length: 50 }, (_, index) => message(`recent-${index + 1}`));
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: { agentId: run.agentId, sessionId: run.sessionId }, run,
+      viewId: 'view-1', historyVersion: 'history-1', capabilities: { history: true, live: 'delta' },
+    });
+    vi.mocked(readAgentConversationPage).mockImplementation(async (_run, request) => ({
+      status: 'ok', page: {
+        sessionId: run.sessionId, viewId: 'view-1',
+        historyVersion: request.expectedHistoryVersion ?? 'history-1',
+        ...(request.before
+          ? { items: [message('before-question'), question, message('after-question')], hasMore: false }
+          : { items: recent, previousCursor: 'older', hasMore: true }),
+      },
+    }));
+    let streamOptions: AgentConversationStreamOptions | undefined;
+    const held = deferred<void>();
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      streamOptions = options;
+      await options?.onReady?.({ viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 });
+      await held.promise;
+    });
+
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    await act(async () => { await result.current.loadOlder(); });
+    const orderedKeys = result.current.items.map(({ key }) => key);
+    expect(orderedKeys.slice(0, 3)).toEqual([
+      'durable:before-question', 'durable:old-question', 'durable:after-question',
+    ]);
+
+    let sequence = 0;
+    const refresh = async () => {
+      await act(async () => {
+        await streamOptions?.onEvent?.({
+          type: 'history.changed', sequence: ++sequence, viewId: 'view-1', historyVersion: 'history-2',
+        });
+      });
+      expect(result.current.items.map(({ key }) => key)).toEqual(orderedKeys);
+      expect(result.current.items[1]?.item).toMatchObject({ questions: answered.questions });
+    };
+    await act(async () => {
+      await streamOptions?.onEvent?.({
+        type: 'item.opened', sequence: ++sequence, provisionalId: question.id,
+        draft: { kind: 'message', role: 'assistant', content: question.content, questions: answered.questions },
+      });
+    });
+    if (refreshOrder === 'before') await refresh();
+    await act(async () => {
+      await streamOptions?.onEvent?.({
+        type: 'item.settled', sequence: ++sequence, provisionalId: question.id, item: answered,
+      });
+    });
+    if (refreshOrder === 'after') await refresh();
+
+    expect(result.current.items.map(({ key }) => key)).toEqual(orderedKeys);
+    expect(result.current.items[1]).toMatchObject({ item: answered, provisional: false });
+    held.resolve();
+    unmount();
+  });
+
   it('slides a 1000-item Agent window backward and reloads the authoritative latest page', async () => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const item = (id: string) => ({
