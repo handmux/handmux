@@ -110,6 +110,26 @@ try { payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { /* unr
 // terminates an ESC-interrupted working turn (→ clear the stuck 进行中). Flag it here; the read-modify-
 // write under the lock — the only place we can read the prior state safely — makes the call.
 const isIdle = src === 'notify' && payload && payload.notification_type === 'idle_prompt';
+const isPermission = src === 'notify' && payload?.notification_type === 'permission_prompt';
+
+function matchingCodeBuddyPermissionRequest(nextPayload, previous) {
+  if (AGENT !== 'codebuddy' || !isPermission || previous?.agent !== AGENT || !sameKnownProcess(previous)) return undefined;
+  let request;
+  if (previous.src === 'permreq') request = previous.payload;
+  if (previous.src === 'notify' && previous.payload?.notification_type === 'permission_prompt') {
+    request = previous.permissionRequest;
+  }
+  if (request?.tool_name !== 'REPL' || !request.session_id || !request.transcript_path
+    || request.session_id !== nextPayload.session_id || request.transcript_path !== nextPayload.transcript_path
+    || ['tool_use_id', 'call_id', 'generation_id'].some((field) => (
+      nextPayload[field] !== undefined && nextPayload[field] !== request[field]
+    ))) return undefined;
+
+  // Keep the notification as the lifecycle edge. Only the latest-state row needs the original request
+  // evidence, which the server still verifies against the current transcript and screen before use.
+  const { session_id, transcript_path, tool_name, tool_use_id, call_id, generation_id, tool_input } = request;
+  return { session_id, transcript_path, tool_name, tool_use_id, call_id, generation_id, tool_input };
+}
 
 // Synchronous nap without busy-spinning (the hook runs async, so a few ms is free). SharedArrayBuffer
 // may be unavailable in odd runtimes — fall back to a tiny busy loop so the lock retry still paces.
@@ -258,6 +278,9 @@ function update() {
   const permissionSuggestions = previous?.payload?.permission_suggestions;
   const previousRequestShowsPermission = AGENT !== 'codebuddy'
     || (Array.isArray(permissionSuggestions) && permissionSuggestions.length > 0);
+  const previousIsCodeBuddyRepl = AGENT === 'codebuddy' && previous?.payload?.tool_name === 'REPL';
+  const nextPayload = withPaneIdentity(payload, previous);
+  const permissionRequest = matchingCodeBuddyPermissionRequest(nextPayload, previous);
   const sequenceFloor = Object.values(obj).reduce((maximum, value) => (
     Number.isSafeInteger(value?.sequence) ? Math.max(maximum, value.sequence) : maximum
   ), 0);
@@ -281,13 +304,14 @@ function update() {
     // finish out of order. Do not replace the completed state with an earlier-started Hook from that
     // same prompt. Timestamp + prompt/session scope keeps later independent compactions intact.
     applied = false;
-  } else if (src === 'notify' && payload?.notification_type === 'permission_prompt'
+  } else if (isPermission
     && prevSrc === 'permreq' && previousRequestShowsPermission
+    && (!previousIsCodeBuddyRepl || permissionRequest !== undefined)
     && sameSourceProcess(previous)
     && (!previous?.payload?.session_id || !payload?.session_id
       || previous.payload.session_id === payload.session_id)) {
-    // Keep the earlier detailed request only if it already records a gate. CodeBuddy can emit an
-    // ambiguous request with no suggestions; its subsequent notification is evidence of a real prompt.
+    // CodeBuddy's detailed REPL approval also needs a matching request identity. A new prompt can
+    // arrive under the same pane session, and keeping the older request could expose stale details.
     applied = false;
   } else if (src === 'notify' && !PANE_STATE_NOTIFICATIONS.has(payload?.notification_type)) {
     // A Notification this pipeline does not act on — measured live: `auth_success`, which CodeBuddy fires
@@ -319,9 +343,10 @@ function update() {
     // one durable source order. Existing readers ignore the additive field.
     const sequence = safeSequence(sequenceFloor);
     obj[pane] = {
-      ts: Number(ts) || 0, src, host, payload: withPaneIdentity(payload, previous), agent: AGENT,
+      ts: Number(ts) || 0, src, host, payload: nextPayload, agent: AGENT,
       ...(sourceProcess ? { process: sourceProcess } : {}),
       ...(sequence === null ? {} : { sequence }),
+      ...(permissionRequest ? { permissionRequest } : {}),
     };
   }
   if (!applied) return;

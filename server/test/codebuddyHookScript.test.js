@@ -3,6 +3,7 @@ import { tmpHome } from './tmphome.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createCodebuddyEvents } from '../src/codebuddyEvents.js';
 
 const SCRIPT = path.resolve(__dirname, '../hooks/handmux-codebuddy-notify.sh');
 
@@ -91,6 +92,30 @@ function events(file) {
       .sort()
       .map((name) => JSON.parse(fs.readFileSync(path.join(`${file}.events`, name), 'utf8')));
   } catch { return []; }
+}
+
+function replPermissionFixture() {
+  const file = freshFile();
+  const projectsRoot = path.join(tmpHome('cb-projects-'), 'projects');
+  const project = path.join(projectsRoot, 'sample');
+  fs.mkdirSync(project, { recursive: true });
+  const sessionId = '01a25b22-7247-7294-a7fc-8a1d8d72f71a';
+  const transcript = path.join(project, `${sessionId}.jsonl`);
+  const operation = { code: 'return 1;', description: 'Check the result' };
+  fs.writeFileSync(transcript, JSON.stringify({
+    type: 'function_call', name: 'REPL', sessionId, callId: 'call_first', arguments: JSON.stringify(operation),
+  }) + '\n');
+  const procRoot = procFixture(['4242', '4243']);
+  const hook = (src, payload, mode = 'ancestor') => run(src, {
+    file, mode, procRoot, stdin: JSON.stringify(payload),
+  });
+  const identity = { session_id: sessionId, transcript_path: transcript };
+  const request = {
+    ...identity, tool_name: 'REPL', tool_use_id: 'call_first', call_id: 'call_first',
+    generation_id: 'generation_first', tool_input: operation,
+  };
+  const notify = { notification_type: 'permission_prompt', message: 'needs permission' };
+  return { file, transcript, hook, identity, notify, request, reader: createCodebuddyEvents({ stateFile: file, projectsRoot }) };
 }
 
 // The payloads verified against CodeBuddy 2.155.0. Only the fields the Connector reads are kept.
@@ -239,6 +264,52 @@ describe('handmux-codebuddy-notify.sh → shared handmux-write.cjs', () => {
     expect(events(file).map(event => event.src)).toEqual(['permreq', 'notify']);
   });
 
+  it('keeps the current native REPL request through confirmation and repeated permission notifications', () => {
+    const { file, transcript, hook, identity, notify, request, reader } = replPermissionFixture();
+    hook('permreq', request);
+    expect(reader.paneKind('%263')).toBe('working');
+    expect(reader.panePermissionRequest('%263')?.payload).toMatchObject(request);
+
+    const confirmed = hook('notify', { ...notify, ...identity });
+    expect(confirmed['%263'].src).toBe('notify');
+    expect(reader.paneKind('%263')).toBe('permission');
+    expect(reader.panePermissionRequest('%263')).toMatchObject({ src: 'permreq', payload: request });
+
+    hook('notify', notify); // CodeBuddy also emits these without a session or transcript field.
+    expect(reader.panePermissionRequest('%263')?.payload).toMatchObject(request);
+    expect(events(file).map(event => event.payload)).toEqual([request, { ...notify, ...identity }, notify]);
+
+    fs.appendFileSync(transcript, JSON.stringify({ type: 'function_call_result', callId: 'call_first' }) + '\n');
+    expect(reader.panePermissionRequest('%263')).toBeNull();
+  });
+
+  it.each([
+    ['a different session', 'ancestor', { session_id: 'new-session' }],
+    ['a conflicting transcript', 'ancestor', { transcript_path: '/other/path.jsonl' }],
+    ['a different call', 'ancestor', { call_id: 'call_second' }],
+    ['a different generation', 'ancestor', { generation_id: 'generation_second' }],
+    ['a different process', 'tty', {}],
+    ['an ambiguous process', 'ambiguous', {}],
+  ])('does not reuse a REPL request for a permission notification with %s', (_label, mode, conflict) => {
+    const { hook, identity, notify, request, reader } = replPermissionFixture();
+    hook('permreq', request);
+    hook('notify', { ...notify, ...identity, ...conflict }, mode);
+    expect(reader.paneKind('%263')).toBe('permission');
+    expect(reader.panePermissionRequest('%263')).toBeNull();
+  });
+
+  it('clears confirmed REPL evidence on SessionStart even when the process and session ID are reused', () => {
+    const { hook, identity, notify, request, reader } = replPermissionFixture();
+    hook('permreq', request);
+    hook('notify', notify);
+    expect(reader.panePermissionRequest('%263')?.payload.tool_use_id).toBe('call_first');
+
+    hook('start', { ...identity, source: 'resume' });
+    hook('notify', { ...notify, ...request });
+    expect(reader.paneKind('%263')).toBe('permission');
+    expect(reader.panePermissionRequest('%263')).toBeNull();
+  });
+
   it('deduplicates notifications after a CodeBuddy request that already reported an approval gate', () => {
     const file = freshFile();
     const procRoot = procFixture(['4242']);
@@ -253,6 +324,28 @@ describe('handmux-codebuddy-notify.sh → shared handmux-write.cjs', () => {
     });
     expect(obj['%263']).toMatchObject({ src: 'permreq', sequence: 1 });
     expect(events(file)).toHaveLength(1);
+  });
+
+  it('deduplicates a confirmed REPL permission notification with matching pane identity', () => {
+    const { file, hook, notify, request, reader } = replPermissionFixture();
+    hook('permreq', { ...request, permission_suggestions: [{ behavior: 'allow' }] });
+    hook('notify', notify);
+    expect(reader.panePermissionRequest('%263')?.payload.tool_use_id).toBe('call_first');
+    expect(events(file).map(event => event.src)).toEqual(['permreq']);
+  });
+
+  it.each([
+    ['a different transcript', 'ancestor', { transcript_path: '/other/path.jsonl' }],
+    ['a different call', 'ancestor', { call_id: 'call_second' }],
+    ['a different generation', 'ancestor', { generation_id: 'generation_second' }],
+    ['an ambiguous process', 'ambiguous', {}],
+  ])('keeps the notification with %s after a confirmed REPL permission request', (_label, mode, conflict) => {
+    const { file, hook, identity, notify, request, reader } = replPermissionFixture();
+    hook('permreq', { ...request, permission_suggestions: [{ behavior: 'allow' }] });
+    hook('notify', { ...notify, ...identity, ...conflict }, mode);
+    expect(reader.panePermissionRequest('%263')).toBeNull();
+    expect(reader.paneKind('%263')).toBe('permission');
+    expect(events(file).map(event => event.src)).toEqual(['permreq', 'notify']);
   });
 
   it('does not carry it onto a different process', () => {

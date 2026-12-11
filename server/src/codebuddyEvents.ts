@@ -128,7 +128,16 @@ export function createCodebuddyEvents({
   return {
     panePermissionRequest(paneId) {
       const row = read().get(paneId);
-      return row?.src === 'permreq' && hasCurrentCodeBuddyPermissionCall(row.payload, projectsRoot) ? row : null;
+      if (!row) return null;
+      const { permissionRequest, ...latest } = row;
+      if (latest.src === 'notify' && latest.payload.notification_type === 'permission_prompt'
+        && latest.agent === 'codebuddy' && latest.process && permissionRequest
+        && permissionRequest.session_id === latest.payload.session_id
+        && permissionRequest.transcript_path === latest.payload.transcript_path) {
+        return hasCurrentCodeBuddyPermissionCall(permissionRequest, projectsRoot)
+          ? { ...latest, src: 'permreq', payload: permissionRequest } : null;
+      }
+      return latest.src === 'permreq' && hasCurrentCodeBuddyPermissionCall(latest.payload, projectsRoot) ? latest : null;
     },
     paneSession(paneId) {
       const row = read().get(paneId);

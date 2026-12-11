@@ -63,6 +63,8 @@ export interface HookStateRow {
   ts: number;
   src: string;
   payload: Record<string, unknown>;
+  // Original request evidence retained by the state writer when a notification became the latest edge.
+  permissionRequest?: Record<string, unknown>;
   agent?: string;
   sequence?: number;
   process?: HookProcessFingerprint;
@@ -130,6 +132,7 @@ export function readHookStateRows(
         src: row.src,
         ...(typeof row.agent === 'string' ? { agent: row.agent } : {}),
         payload,
+        ...(isRecord(row.permissionRequest) ? { permissionRequest: row.permissionRequest } : {}),
         ...(sequence === undefined ? {} : { sequence }),
         ...(process === undefined ? {} : { process }),
       } satisfies HookStateRow]];
