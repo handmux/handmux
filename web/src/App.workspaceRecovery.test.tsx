@@ -2150,7 +2150,7 @@ describe('App management dimensions', () => {
     await renderApp();
     await act(async () => { await windowBarProps().onManagePane(first); });
     expect(screen.getByText('50%')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '分屏高度 +1' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '分屏高度 +1%' })).toBeNull();
 
     api.getPanes.mockResolvedValueOnce(panes(.5, 84));
     await act(async () => { await windowBarProps().onBeforePaneMapOpen?.(rexWindow.id); });
@@ -2160,7 +2160,7 @@ describe('App management dimensions', () => {
     const pendingMap = windowBarProps().onBeforePaneMapOpen?.(rexWindow.id);
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
+      fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10%' }));
       await flush();
     });
     expect(api.resizeRexSplit).toHaveBeenLastCalledWith(first, { axis: 'width', id: split, delta: 10 });
