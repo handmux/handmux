@@ -268,7 +268,7 @@ interface ThreadState {
   goalRevision: number;
   goalEvent: CodexGoalEvent | null;
   goalTurnId: string | null;
-  compacting: boolean;
+  compactionItemsByTurn: Map<string, string>;
   compactorItemKeys: Set<string>;
   deliveryHistorySafe: boolean;
   deliveryProofClientIds: Set<string>;
@@ -1216,15 +1216,16 @@ class CodexAppConnection {
     if ((message.method === 'item/started' || message.method === 'item/completed') && params.item) {
       this.upsertLiveItem(params.threadId, params.turnId, params.item);
       const state = this.state(params.threadId);
-      if (message.method === 'item/started' && params.item.type === 'contextCompaction') {
-        state.compacting = true;
-      } else if (message.method === 'item/completed' && params.item.type === 'contextCompaction') {
-        state.compacting = false;
+      if (params.item.type === 'contextCompaction' && params.turnId && params.item.id) {
+        if (message.method === 'item/started') {
+          if (state.lastTurn?.id !== params.turnId && !state.compactionItemsByTurn.has(params.turnId)) {
+            state.compactionItemsByTurn.set(params.turnId, params.item.id);
+          }
+        } else if (state.compactionItemsByTurn.get(params.turnId) === params.item.id) {
+          state.compactionItemsByTurn.delete(params.turnId);
+        }
       }
       if (params.item.type === 'agentMessage') {
-        if (state.compacting && params.turnId && params.item.id) {
-          rememberCompactorItem(state, params.turnId, params.item.id);
-        }
         const itemKey = `${params.turnId}\0${params.item.id}`;
         if (message.method === 'item/completed') state.completedAgentItemIds.add(itemKey);
         else state.completedAgentItemIds.delete(itemKey);
@@ -1309,7 +1310,6 @@ class CodexAppConnection {
           undefined, kind === 'permission' ? this.inbox.correlationId : undefined,
         );
       } else if (params.status?.type === 'idle' && this.inbox.kind === 'compacting') {
-        state.compacting = false;
         this.setInbox(null, '', `thread:${params.threadId}:compacted`);
       }
     } else if (message.method === 'turn/started') {
@@ -1330,6 +1330,8 @@ class CodexAppConnection {
     } else if (message.method === 'turn/completed') {
       const state = this.state(params.threadId);
       const turn = this.upsertTurn(params.threadId, params.turn) || params.turn || null;
+      const turnId = turn?.id || params.turnId || null;
+      if (turnId) state.compactionItemsByTurn.delete(turnId);
       const prompt = activeTurnPrompt(state) || turnPrompt(turn);
       state.activeTurnId = null;
       state.activePrompt = '';
@@ -1351,8 +1353,7 @@ class CodexAppConnection {
         void this.drainQueue(params.threadId).catch(() => {});
       }
       this.emitStream({
-        type: 'turnCompleted', threadId: params.threadId,
-        turnId: turn?.id || params.turnId || null, status: status || null,
+        type: 'turnCompleted', threadId: params.threadId, turnId, status: status || null,
       });
     } else if (message.method === 'thread/goal/updated') {
       // Native Goal notifications do not consistently carry turnId. Bind every live lifecycle transition
@@ -1376,10 +1377,16 @@ class CodexAppConnection {
       this.state(params.threadId).contextUsage = contextUsageFromNotification(params.tokenUsage);
     } else if (message.method === 'thread/compacted') {
       const state = this.state(params.threadId);
-      state.status = { type: 'idle' };
-      state.compacting = false;
-      if (this.isCurrentThread(params.threadId)) this.setInbox(null, '', `thread:${params.threadId}:compacted`);
-      void this.drainQueue(params.threadId).catch(() => {});
+      // This legacy notification has no item ID. Canonical compaction items settle by item ID.
+      const isCurrentThread = this.isCurrentThread(params.threadId);
+      const manualCompaction = isCurrentThread && this.inbox.kind === 'compacting';
+      const matchesCurrentTurn = state.activeTurnId
+        ? state.activeTurnId === params.turnId : manualCompaction || state.compactionItemsByTurn.size === 0;
+      if (params.turnId && matchesCurrentTurn && !state.compactionItemsByTurn.has(params.turnId)) {
+        state.status = { type: 'idle' };
+        if (isCurrentThread) this.setInbox(null, '', `thread:${params.threadId}:compacted`);
+        void this.drainQueue(params.threadId).catch(() => {});
+      }
     } else if (message.method === 'thread/started') {
       const startedThreadId = params.thread?.id || params.threadId || null;
       // Collaboration children and ephemeral helpers share this App Server connection. They are
@@ -1433,7 +1440,7 @@ class CodexAppConnection {
       activePrompt: '', contextUsage: null, lastTurn: null, loadedOnly: false, liveItemIds: new Map(),
       completedAgentItemIds: new Set(), plans: new Map(), goal: undefined,
       goalRevision: 0, goalEvent: null, goalTurnId: null,
-      compacting: false, compactorItemKeys: new Set(),
+      compactionItemsByTurn: new Map(), compactorItemKeys: new Set(),
       deliveryHistorySafe: true, deliveryProofClientIds: new Set(),
     });
     return this.threadState.get(threadId)!;
@@ -2348,6 +2355,7 @@ class CodexAppConnection {
         const oldestTurnId = state.liveItemIds.keys().next().value;
         if (oldestTurnId) {
           state.liveItemIds.delete(oldestTurnId);
+          state.compactionItemsByTurn.delete(oldestTurnId);
           for (const key of state.completedAgentItemIds) {
             if (key.startsWith(`${oldestTurnId}\0`)) state.completedAgentItemIds.delete(key);
           }
@@ -2603,11 +2611,15 @@ class CodexAppConnection {
   emitStream(event: unknown): void {
     const parsed = parseCodexStreamEvent(event);
     if (!parsed || parsed.type === 'error' || !parsed.threadId) return;
-    if (this.state(parsed.threadId).compacting
-      && ['started', 'snapshot', 'delta', 'completed'].includes(parsed.type)) {
-      // Codex exposes the compactor model's generated handoff as a normal agentMessage stream. It is
-      // implementation data for the later compaction event, not an assistant reply for the user.
-      return;
+    if (parsed.type === 'started' || parsed.type === 'snapshot' || parsed.type === 'delta' || parsed.type === 'completed') {
+      const state = this.state(parsed.threadId);
+      // The compactor handoff uses ordinary agentMessage events. Match their native turn and keep
+      // the item identity for rollout reads and any events arriving after compaction ends.
+      if (parsed.type !== 'snapshot' && state.compactionItemsByTurn.has(parsed.turnId)) {
+        rememberCompactorItem(state, parsed.turnId, parsed.itemId);
+        return;
+      }
+      if (state.compactorItemKeys.has(compactorItemKey(parsed.turnId, parsed.itemId))) return;
     }
     const projected = this.recordStreamEvent(parsed);
     if (!projected) return;
@@ -3777,14 +3789,7 @@ export function createCodexAppServer({
       await client.assertCurrentThread(threadId);
       const state = await client.ensureThread(threadId);
       client.requireCurrentThread(threadId);
-      state.compacting = true;
-      let result;
-      try {
-        result = await client.rpc('thread/compact/start', { threadId });
-      } catch (error) {
-        state.compacting = false;
-        throw error;
-      }
+      const result = await client.rpc('thread/compact/start', { threadId });
       state.status = { type: 'active', activeFlags: [] };
       if (client.isCurrentThread(threadId)) {
         client.setInbox('compacting', '', `thread:${threadId}:compacting`);

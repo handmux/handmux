@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { RuntimeConversationActivitySource } from '../src/agent-runtime/conversationActivity.js';
 import { ConversationService } from '../src/agent-runtime/conversation.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
@@ -4666,6 +4669,18 @@ describe('Codex App Server client', () => {
   it('keeps compaction distinct from a normal working turn until it settles', async () => {
     const proxy = fakeProxy();
     const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    await app.status('%1', 'thread-1');
+    proxy.push({
+      jsonrpc: '2.0', method: 'item/started', params: {
+        threadId: 'thread-1', turnId: 'earlier-compaction', item: { id: 'outdated', type: 'contextCompaction' },
+      },
+    });
+    proxy.push({
+      jsonrpc: '2.0', method: 'turn/completed', params: {
+        threadId: 'thread-1', turn: { id: 'earlier-normal-turn', status: 'completed', items: [] },
+      },
+    });
+    await Promise.resolve();
     await app.compact('%1', 'thread-1');
     expect(await app.status('%1', 'thread-1')).toMatchObject({ activityKind: 'compacting' });
     proxy.push({ jsonrpc: '2.0', method: 'thread/status/changed', params: { threadId: 'thread-1', status: { type: 'active', activeFlags: [] } } });
@@ -4867,73 +4882,132 @@ describe('Codex App Server client', () => {
     } finally { await subscription.close(); app.close(); }
   });
 
-  it('hides the compactor handoff and resumes streaming when the compaction item completes', async () => {
+  it.each(['interrupted turn', 'missing turn boundaries'])('shows subsequent Codex replies after an unfinished compaction with %s', async (scenario) => {
+    const root = await mkdtemp(join(tmpdir(), 'handmux-codex-compaction-'));
+    const rollout = join(root, 'rollout.jsonl');
+    await writeFile(rollout, '');
+    const proxy = fakeProxy({ userAgent: 'codex-cli/0.176.0' });
+    const app = createCodexAppServer({ home: root, exists: () => true, connect: () => proxy.ws });
+    const run = {
+      ref: { agentId: 'codex', paneId: '%1', runId: 'compaction-run', sessionId: 'thread-1' },
+      signal: new AbortController().signal,
+    };
+    const native = (method: string, params: UnknownRecord) => proxy.push({
+      jsonrpc: '2.0', method, params: { threadId: 'thread-1', ...params },
+    });
+    const row = (role: string, turnId: string, id: string, text: string) => JSON.stringify({
+      type: 'response_item',
+      payload: {
+        type: 'message', id, role, internal_chat_message_metadata_passthrough: { turn_id: turnId },
+        content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+      },
+    });
+    const reportsBoundaries = scenario === 'interrupted turn';
+    const replies = ['First terminal reply', 'Second terminal reply', 'Third terminal reply'];
+    const events: ConversationAdapterEvent[] = [];
+    const adapter = createCodexConversationAdapter({ app, findRollout: async () => rollout });
+    let closeLive: (() => void | Promise<void>) | undefined;
+    try {
+      const live = await adapter.observeNative!(run, (event) => { events.push(event); });
+      closeLive = () => live.close();
+      await adapter.readNativePage(run.ref, { limit: 20 });
+      native('turn/started', { turn: { id: 'compact-turn', status: 'inProgress', items: [] } });
+      native('item/started', { turnId: 'compact-turn', item: { id: 'compaction', type: 'contextCompaction' } });
+      native('item/started', { turnId: 'compact-turn', item: { id: 'handoff', type: 'agentMessage', text: '' } });
+      native('item/agentMessage/delta', { turnId: 'compact-turn', itemId: 'handoff', delta: 'Internal handoff' });
+      if (reportsBoundaries) {
+        native('turn/completed', { turn: { id: 'compact-turn', status: 'interrupted', items: [] } });
+      }
+      // This compaction never reports its end. In the second replay, item notifications are
+      // also the first evidence of subsequent turns.
+      const rows = [row('assistant', 'compact-turn', 'handoff', 'Internal handoff')];
+      for (const [index, reply] of replies.entries()) {
+        const turnId = `terminal-turn-${index + 1}`;
+        const itemId = `terminal-answer-${index + 1}`;
+        const prompt = `Terminal prompt ${index + 1}`;
+        if (reportsBoundaries) native('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } });
+        native('item/completed', { turnId, item: { id: 'user', type: 'userMessage', content: [{ type: 'text', text: prompt }] } });
+        native('item/started', { turnId, item: { id: itemId, type: 'agentMessage', text: '' } });
+        native('item/agentMessage/delta', { turnId, itemId, delta: reply });
+        native('item/completed', { turnId, item: { id: itemId, type: 'agentMessage', text: reply } });
+        native('turn/completed', { turn: { id: turnId, status: 'completed', items: [] } });
+        rows.push(row('user', turnId, 'user', prompt), row('assistant', turnId, itemId, reply));
+      }
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toHaveLength(3));
+      expect(events.flatMap((event) => (
+        event.type === 'item.delta' && event.delta.op === 'text.append' ? [event.delta.text] : []
+      ))).toEqual(replies);
+      await live.close();
+      await writeFile(rollout, rows.join('\n') + '\n');
+
+      const newAdapter = createCodexConversationAdapter({ app, findRollout: async () => rollout });
+      const reopened = await newAdapter.observeNative!(run, () => {});
+      closeLive = () => reopened.close();
+      const page = await newAdapter.readNativePage(run.ref, { limit: 20 });
+      expect(page.items).toMatchObject([
+        { role: 'user', content: [{ text: 'Terminal prompt 1' }] },
+        { role: 'assistant', content: [{ text: 'First terminal reply' }] },
+        { role: 'user', content: [{ text: 'Terminal prompt 2' }] },
+        { role: 'assistant', content: [{ text: 'Second terminal reply' }] },
+        { role: 'user', content: [{ text: 'Terminal prompt 3' }] },
+        { role: 'assistant', content: [{ text: 'Third terminal reply' }] },
+      ]);
+    } finally {
+      await closeLive?.();
+      app.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['late previous turn start', 'missing current turn start'])('hides the compactor handoff until the matching item completes with %s', async (scenario) => {
     const proxy = fakeProxy();
     const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
     const events: CodexStreamEvent[] = [];
     const unsubscribe = await app.subscribe('%1', 'thread-1', (event) => events.push(event));
+    const native = (method: string, params: UnknownRecord) => proxy.push({
+      jsonrpc: '2.0', method, params: { threadId: 'thread-1', turnId: 'compact-turn', ...params },
+    });
+    const compaction = { id: 'compaction', type: 'contextCompaction' };
+    const handoff = { id: 'compactor-answer', type: 'agentMessage', text: '## retained context' };
+    try {
+      const olderTurn = { id: 'older-turn', status: 'inProgress', items: [] };
+      native('turn/started', { turn: olderTurn });
+      native('item/started', { turnId: olderTurn.id, item: compaction });
+      if (scenario === 'late previous turn start') {
+        native('turn/started', { turn: { id: 'compact-turn', status: 'inProgress', items: [] } });
+      }
+      native('item/started', { item: compaction });
+      // A late event from an earlier operation on this thread cannot close or replace this item.
+      if (scenario === 'late previous turn start') native('turn/started', { turn: olderTurn });
+      native('turn/completed', { turn: { ...olderTurn, status: 'interrupted' } });
+      native('thread/compacted', { turnId: olderTurn.id });
+      native('item/started', { turnId: olderTurn.id, item: compaction });
+      native('item/completed', { item: { ...compaction, id: 'another-compaction' } });
+      native('thread/compacted', {});
+      native('item/started', { item: { ...handoff, text: '' } });
+      native('item/agentMessage/delta', { itemId: handoff.id, delta: handoff.text });
+      native('item/completed', { item: handoff });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(events.filter((event) => event.type !== 'turnCompleted')).toEqual([]);
+      expect(await app.compactorItemKeys('%1', 'thread-1')).toEqual(['compact-turn\0compactor-answer']);
 
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/started', params: {
-        threadId: 'thread-1', turnId: 'compact-turn',
-        item: { id: 'compaction', type: 'contextCompaction' },
-      },
-    });
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/started', params: {
-        threadId: 'thread-1', turnId: 'compact-turn',
-        item: { id: 'compactor-answer', type: 'agentMessage', text: '' },
-      },
-    });
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/agentMessage/delta', params: {
-        threadId: 'thread-1', turnId: 'compact-turn',
-        itemId: 'compactor-answer', delta: '## retained context',
-      },
-    });
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/completed', params: {
-        threadId: 'thread-1', turnId: 'compact-turn',
-        item: { id: 'compactor-answer', type: 'agentMessage', text: '## retained context' },
-      },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(events).toEqual([]);
-    expect(await app.compactorItemKeys('%1', 'thread-1')).toEqual([
-      'compact-turn\0compactor-answer',
-    ]);
-
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/completed', params: {
-        threadId: 'thread-1', turnId: 'compact-turn',
-        item: { id: 'compaction', type: 'contextCompaction' },
-      },
-    });
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/started', params: {
-        threadId: 'thread-1', turnId: 'normal-turn',
-        item: { id: 'normal-answer', type: 'agentMessage', text: '' },
-      },
-    });
-    proxy.push({
-      jsonrpc: '2.0', method: 'item/agentMessage/delta', params: {
-        threadId: 'thread-1', turnId: 'normal-turn',
-        itemId: 'normal-answer', delta: 'Visible live reply',
-      },
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(events).toEqual([
-      expect.objectContaining({
-        type: 'started', threadId: 'thread-1', turnId: 'normal-turn', itemId: 'normal-answer',
-      }),
-      expect.objectContaining({
-        type: 'delta', threadId: 'thread-1', turnId: 'normal-turn',
-        itemId: 'normal-answer', delta: 'Visible live reply',
-      }),
-    ]);
-
-    unsubscribe();
-    app.close();
+      native('item/completed', { item: compaction });
+      native('item/started', { item: { id: 'normal-answer', type: 'agentMessage', text: '' } });
+      native('item/agentMessage/delta', { itemId: 'normal-answer', delta: 'Visible live reply' });
+      native('item/completed', { item: handoff });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(events.filter((event) => event.type !== 'turnCompleted')).toEqual([
+        expect.objectContaining({
+          type: 'started', threadId: 'thread-1', turnId: 'compact-turn', itemId: 'normal-answer',
+        }),
+        expect.objectContaining({
+          type: 'delta', threadId: 'thread-1', turnId: 'compact-turn', itemId: 'normal-answer', delta: 'Visible live reply',
+        }),
+      ]);
+    } finally {
+      unsubscribe();
+      app.close();
+    }
   });
 
   it('exposes the current context token counts from App Server usage updates', async () => {

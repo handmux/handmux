@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复中断 Codex 后继续在终端提问，切到对话页看不到新回复的问题。
 - macOS 目录监听失效时，Handmux 会继续提供服务，状态仍可刷新。
 - 启动失败时，命令行会明确报错；服务重启期间，`handmux status` 会显示实际状态。
 - 在澄清弹窗里点进自由填写框时，立即取消原来的选项。
