@@ -148,6 +148,7 @@ interface FakeProxyOptions {
   listWaits?: Array<PromiseLike<unknown> | null>;
   fixedListNextCursor?: string | null;
   listResult?: (index: number, fallback: UnknownRecord) => unknown;
+  historyItems?: () => unknown;
   turnStartWait?: PromiseLike<unknown> | null;
   turnStartReply?: boolean;
   turnSteerReply?: boolean;
@@ -217,7 +218,7 @@ function fakeProxy({
   empty = false, emptyRolloutError = 'no rollout found for thread id thread-1',
   loaded = ['thread-1'], updatedAt = {}, status = { type: 'idle' }, readThread = null, listThread = null,
   readWait = null, metadataReadWait = null, resumeThread = null, resumeError = null, resumeWait = null,
-  listWaits = [], fixedListNextCursor = null, listResult,
+  listWaits = [], fixedListNextCursor = null, listResult, historyItems,
   turnStartWait = null, turnStartReply = true, turnSteerReply = true,
   parentThreadIds = {}, ephemeralThreadIds = [], initialGoal = null,
   goalGetWait = null, goalSetWait = null, goalSetWaits = [], goalSetError = false,
@@ -309,6 +310,10 @@ function fakeProxy({
       const listWait = listWaits[listIndex] ?? readWait;
       if (listWait) void Promise.resolve(listWait).then(finish);
       else finish();
+    } else if (message.method === 'thread/items/list') {
+      void Promise.resolve(historyItems?.() ?? { data: [], nextCursor: null }).then((result) => {
+        reply({ jsonrpc: '2.0', id: message.id, result });
+      });
     } else if (message.method === 'turn/start') {
       persisted = true;
       const finish = () => reply({ jsonrpc: '2.0', id: message.id, result: { turn: { id: 'turn-2', status: 'inProgress', items: [] } } });
@@ -453,6 +458,40 @@ describe('Codex App Server projection', () => {
 });
 
 describe('Codex App Server client', () => {
+  it('invalidates cached history on the native thread/reverted notification', async () => {
+    let path = '/sessions/original.jsonl';
+    const nativeItem = { turnId: 'revised-turn', item: { id: 'reply', type: 'agentMessage', text: 'new' }, startedAtMs: 1 };
+    let releaseOldPage!: (result: unknown) => void;
+    let oldPage: Promise<unknown> | null = new Promise((resolve) => { releaseOldPage = resolve; });
+    const proxy = fakeProxy({ userAgent: 'codex-cli/0.176.0',
+      readThread: () => ({ ...fixtureThread(), path, historyMode: 'paginated' }),
+      historyItems: () => oldPage ?? { data: [nativeItem], nextCursor: null, backwardsCursor: null },
+    });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    const events: CodexStreamEvent[] = [];
+    const observation = await app.observeConversation('%1', 'thread-1', (event) => events.push(event));
+    try {
+      expect(await app.conversationHistoryMetadata('%1', 'thread-1')).toEqual({ path, historyMode: 'paginated' });
+      const delayed = expect(app.listConversationHistoryItems('%1', 'thread-1', { path, limit: 50 }))
+        .rejects.toThrow('history changed while paging');
+      await vi.waitFor(() => expect(proxy.sent.some(({ method }) => method === 'thread/items/list')).toBe(true));
+      path = '/sessions/replacement.jsonl';
+      proxy.push({ jsonrpc: '2.0', method: 'thread/reverted', params: { threadId: 'thread-1' } });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: 'cursorReset', threadId: 'thread-1' })));
+      expect(await app.conversationHistoryMetadata('%1', 'thread-1')).toEqual({ path, historyMode: 'paginated' });
+      oldPage = null;
+      releaseOldPage({ data: [], nextCursor: null });
+      await delayed;
+      await expect(app.listConversationHistoryItems('%1', 'thread-1', { path: '/sessions/original.jsonl', limit: 50 }))
+        .rejects.toThrow('history changed');
+      expect(await app.listConversationHistoryItems('%1', 'thread-1', { path, limit: 50 }))
+        .toEqual({ data: [nativeItem], nextCursor: null });
+      expect(proxy.sent).toContainEqual(expect.objectContaining({ method: 'thread/items/list', params: {
+        threadId: 'thread-1', limit: 50, sortDirection: 'desc',
+      } }));
+    } finally { observation.close(); app.close(); }
+  });
+
   it('distinguishes an unmanaged pane from a managed socket that is temporarily unavailable', async () => {
     const unmanaged = createCodexAppServer({
       home: '/home/test',

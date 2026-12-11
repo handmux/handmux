@@ -1,10 +1,11 @@
-import { codexAnswerInput, codexAnswerEntries, currentCodexQuestion } from './agents/codexAsyncQuestions.js';
+import { codexAnswerInput, codexAnswerEntries, currentCodexQuestion, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
 import type { CodexAnswerGuard, CodexQuestion } from './agents/codexAsyncQuestions.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import WebSocket from 'ws';
 import { codexPlanSnapshot } from './codexPlan.js';
+import { codexItemMessageId } from './codexMessageIdentity.js';
 import { parseCodexOutboxSnapshot } from './codexQueueProtocol.js';
 import {
   parseCodexGoal, parseCodexStreamEvent, projectCodexStreamEvent,
@@ -12,6 +13,8 @@ import {
 import { reconcileCodexRolloutMessages } from './codexConversationProjection.js';
 import { codexAppSocketPath } from './cli/codexManaged.js';
 import { isCodexSyntheticUserText } from './codexTranscriptParse.js';
+import type { CodexTranscriptMessage } from './codexTranscriptParse.js';
+import { parseCodexToolProjection } from './codexToolProtocol.js';
 import type { CodexPlanSnapshot } from './codexPlan.js';
 import type {
   CodexQueueItem, CodexQueueRecord, CodexSubmissionReceipt, CodexSubmissionReceiptView,
@@ -253,6 +256,8 @@ interface ThreadState {
   eventRevision: number;
   settingsRevision: number;
   readRevision: number;
+  historyRevision?: number;
+  historyMetadata?: CodexConversationHistoryMetadata | null;
   thread: AppThread | null;
   status: AppStatus | null;
   activeTurnId: string | null;
@@ -272,6 +277,22 @@ interface ThreadState {
   compactorItemKeys: Set<string>;
   deliveryHistorySafe: boolean;
   deliveryProofClientIds: Set<string>;
+}
+
+export interface CodexConversationHistoryMetadata {
+  path: string;
+  historyMode: 'paginated';
+}
+
+export interface CodexConversationHistoryEntry {
+  turnId: string;
+  item: Record<string, unknown>;
+  startedAtMs?: number;
+}
+
+export interface CodexConversationHistoryPage {
+  data: CodexConversationHistoryEntry[];
+  nextCursor: string | null;
 }
 
 interface PendingGoalMutation {
@@ -718,6 +739,57 @@ function projectedMessageId(turn: AppTurn, turnIndex: number, item: AppItem, ite
   // connection-local first id. It is identity metadata only; all content/order still comes from snapshot.
   const itemId = item?._handmuxId || item?.id || `item-${itemIndex}`;
   return `codex:${turnId}:${itemId}`;
+}
+
+export function projectCodexHistoryItem(entry: CodexConversationHistoryEntry): CodexTranscriptMessage[] {
+  const item = entry.item as AppItem;
+  if (typeof item.id !== 'string' || !item.id || item.status === 'inProgress' || item.status === 'pending') return [];
+  const date = entry.startedAtMs === undefined ? null : new Date(entry.startedAtMs);
+  const ts = date && Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  const id = projectedMessageId({ id: entry.turnId }, 0, item, 0);
+  const base = { id, itemId: item.id, turnId: entry.turnId, i: 0, ts };
+  if (item.type === 'userMessage') {
+    const replies = codexAnswerInput(item.content, 'text');
+    const text = replies ? replies.map((reply) => reply.answer).join('\n\n') : displayUserPrompt(inputText(item.content));
+    return text.trim() ? [{ ...base, type: 'text', role: 'user', text,
+      ...(item.clientId ? { correlationId: item.clientId } : {}),
+      ...(replies ? { answeredQuestionIds: replies.map((reply) => reply.questionItemId) } : {}),
+    }] : [];
+  }
+  if (item.type === 'agentMessage') {
+    const questions = item.delivery === 'async' ? codexQuestions(item.id, item.questions) : undefined;
+    return item.text?.trim() || questions ? [{ ...base, type: 'text', role: 'assistant',
+      text: item.text ?? '', ...(questions ? { id: questionMessageId(questions), questions } : {}),
+    }] : [];
+  }
+  if (item.type === 'reasoning') {
+    const text = (item.summary || []).join('\n');
+    return text.trim() ? [{ ...base, type: 'thinking', role: 'assistant', text }] : [];
+  }
+  if (item.type === 'contextCompaction') return [{ ...base, type: 'compact' }];
+  if (item.type === 'plan' && item.text?.trim()) {
+    return [{ ...base, type: 'plan', explanation: item.text, plan: [] }];
+  }
+  if (item.type === 'functionCallOutput' && typeof item.name === 'string') {
+    const result = typeof item.output === 'string' ? item.output : Array.isArray(item.output)
+      ? item.output.flatMap((part) => {
+        const value = recordOf(part);
+        return value?.type === 'input_text' && typeof value.text === 'string' ? [value.text] : [];
+      }).join('\n') : '';
+    return [{ ...base, type: 'tool', role: 'assistant', tool: {
+      name: item.name, input: {}, result, isError: false,
+    } }];
+  }
+  const changes = item.type === 'fileChange' ? item.changes ?? [] : [];
+  if (changes.length) {
+    return changes.flatMap((change, index) => {
+      const tool = parseCodexToolProjection(toolFromItem(item, change));
+      const childId = changes.length > 1 ? codexItemMessageId(entry.turnId, item.id, index) ?? id : id;
+      return tool ? [{ ...base, id: childId, type: 'tool', role: 'assistant', tool }] : [];
+    });
+  }
+  const tool = parseCodexToolProjection(toolFromItem(item));
+  return tool ? [{ ...base, type: 'tool', role: 'assistant', tool }] : [];
 }
 
 // Project App Server's partial item snapshot for connection-level tests/debugging. This is deliberately not
@@ -1387,6 +1459,9 @@ class CodexAppConnection {
         if (isCurrentThread) this.setInbox(null, '', `thread:${params.threadId}:compacted`);
         void this.drainQueue(params.threadId).catch(() => {});
       }
+    } else if (message.method === 'thread/reverted') {
+      this.invalidateRevertedHistory(params.threadId);
+      return;
     } else if (message.method === 'thread/started') {
       const startedThreadId = params.thread?.id || params.threadId || null;
       // Collaboration children and ephemeral helpers share this App Server connection. They are
@@ -1446,6 +1521,55 @@ class CodexAppConnection {
     return this.threadState.get(threadId)!;
   }
 
+  private invalidateRevertedHistory(threadId: string, notify = true): void {
+    const state = this.state(threadId);
+    state.historyRevision = (state.historyRevision ?? 0) + 1;
+    delete state.historyMetadata;
+    state.thread = null;
+    state.status = null;
+    state.activeTurnId = null;
+    state.activePrompt = '';
+    state.lastTurn = null;
+    state.loadedOnly = false;
+    state.liveItemIds.clear();
+    state.completedAgentItemIds.clear();
+    state.compactionItemsByTurn.clear();
+    state.compactorItemKeys.clear();
+    state.plans.clear();
+    this.bumpEvent(threadId);
+    if (this.isCurrentThread(threadId)) this.setInbox(null, '', `thread:${threadId}:reverted`);
+    const journal = this.streamJournal(threadId);
+    journal.sequence += 1;
+    journal.events.length = 0;
+    journal.liveMessageIds.clear();
+    journal.durableFingerprints.clear();
+    journal.snapshot = null;
+    if (!notify) return;
+    for (const subscription of this.streamListeners) {
+      if (subscription.threadId !== threadId) continue;
+      try { subscription.listener({ type: 'cursorReset', threadId, cursor: journal.sequence }); } catch { /* isolate observers */ }
+    }
+  }
+
+  async conversationHistoryMetadata(threadId: string, refresh: boolean): Promise<CodexConversationHistoryMetadata | null> {
+    const version = codexVersion(this.appServerUserAgent);
+    if (!version || (version[0] === 0 && version[1] < 174)) return null;
+    const state = this.state(threadId);
+    if (!refresh && state.historyMetadata !== undefined) return state.historyMetadata;
+    const revision = state.historyRevision;
+    const { thread } = await this.rpc('thread/read', { threadId, includeTurns: false });
+    this.requireCurrentThread(threadId);
+    if (revision !== state.historyRevision) throw new Error('Codex history changed during discovery');
+    if (thread?.id !== threadId) throw new Error('Codex App Server returned another history thread');
+    const metadata: CodexConversationHistoryMetadata | null
+      = thread.historyMode === 'paginated' && typeof thread.path === 'string' && thread.path
+      ? { path: thread.path, historyMode: 'paginated' } : null;
+    if (metadata && state.historyMetadata && state.historyMetadata.path !== metadata.path) {
+      this.invalidateRevertedHistory(threadId, false);
+    }
+    state.historyMetadata = metadata;
+    return state.historyMetadata;
+  }
   applyGoalSnapshot(
     threadId: string | null | undefined,
     goal: unknown,
@@ -3512,6 +3636,49 @@ export function createCodexAppServer({
         return { managed: null, threadId: null };
       }
     },
+    async conversationHistoryMetadata(pane: string, threadId: string, refresh = false) {
+      const client = await connection(pane);
+      if (!client) throw new Error('Codex session is not managed by Handmux');
+      await client.assertCurrentThread(threadId);
+      return client.conversationHistoryMetadata(threadId, refresh);
+    },
+    async listConversationHistoryItems(
+      pane: string, threadId: string, request: { path: string; limit: number; cursor?: string },
+    ): Promise<CodexConversationHistoryPage> {
+      const client = await connection(pane);
+      if (!client) throw new Error('Codex session is not managed by Handmux');
+      await client.assertCurrentThread(threadId);
+      const state = client.state(threadId);
+      if ((await client.conversationHistoryMetadata(threadId, false))?.path !== request.path) {
+        throw new Error('Codex history changed before paging');
+      }
+      const revision = state.historyRevision;
+      const { data, nextCursor } = await client.rpc('thread/items/list', {
+        threadId, limit: request.limit, sortDirection: 'desc',
+        ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+      });
+      client.requireCurrentThread(threadId);
+      if (revision !== state.historyRevision || state.historyMetadata?.path !== request.path) {
+        throw new Error('Codex history changed while paging');
+      }
+      if (!Array.isArray(data) || data.length > request.limit
+        || (nextCursor !== null && (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 3_500))) {
+        throw new Error('Codex App Server returned an invalid history page');
+      }
+      return {
+        data: data.map((raw: unknown) => {
+          const entry = recordOf(raw);
+          const item = recordOf(entry?.item);
+          if (typeof entry?.turnId !== 'string' || !entry.turnId || typeof item?.id !== 'string'
+            || !item.id || typeof item.type !== 'string' || entry.outputDeferred === true) {
+            throw new Error('Codex App Server returned an invalid history item');
+          }
+          return { turnId: entry.turnId, item,
+            ...(typeof entry.startedAtMs === 'number' ? { startedAtMs: entry.startedAtMs } : {}) };
+        }),
+        nextCursor,
+      };
+    },
     async inboxStates(livePanes: LivePane[] = []) {
       const out: Record<string, UnknownRecord> = {};
       await Promise.all(livePanes.map(async (pane) => {
@@ -3620,7 +3787,10 @@ export function createCodexAppServer({
       try {
         await client.open();
         await client.assertCurrentThread(threadId);
-        await client.ensureThread(threadId);
+        const state = await client.ensureThread(threadId);
+        if (state.historyRevision !== undefined && state.readRevision !== state.revision) {
+          await client.readThread(threadId);
+        }
         // A Goal that already existed before this observer may not have a journal event. Refresh it as
         // state, but never overwrite a newer notification captured during setup with an older RPC reply.
         const goalSetupCount = setupEvents.filter((event) => (

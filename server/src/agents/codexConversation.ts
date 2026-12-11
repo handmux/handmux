@@ -3,7 +3,7 @@ import type { CodexAnswerGuard, CodexQuestion } from './codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './codexUsageLimitRecovery.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { stat } from 'node:fs/promises';
 import type { AgentRunLease, AgentRunRef, AgentSessionRef } from '../agent-runtime/run.js';
 import type {
@@ -25,6 +25,8 @@ import {
   createCodexTranscriptParser,
 } from '../codexTranscriptParse.js';
 import type { CodexTranscriptMessage } from '../codexTranscriptParse.js';
+import { projectCodexHistoryItem } from '../codexAppServer.js';
+import type { CodexConversationHistoryMetadata, CodexConversationHistoryPage } from '../codexAppServer.js';
 import { projectCodexConversationMutation } from '../codexConversationProjection.js';
 import { parseCodexStreamEvent } from '../codexStreamProtocol.js';
 import type { CodexStreamEvent } from '../codexStreamProtocol.js';
@@ -69,6 +71,8 @@ const MAX_SEEN_GOAL_LIFECYCLES = 2_048;
 const MAX_DURABLE_CHECKPOINTS = 64;
 // Core first requests one item for its read barrier; keep enough context for the imminent UI page.
 const RECENT_HISTORY_ITEMS = 50;
+const MAX_NATIVE_HISTORY_PAGES = 1_000;
+const MAX_NATIVE_HISTORY_ANSWERS = 8_192;
 const STARTING_WINDOW_BYTES = 1024 * 1024;
 const HISTORY_HASH_SEED = createHash('sha256').update('codex-conversation-v1').digest('hex');
 
@@ -80,6 +84,10 @@ interface CodexConversationApp {
     listener: (event: unknown) => void,
     onQuestionAnswers?: (ids: string[]) => void,
   ): Promise<{ cursor: number; close(): unknown }>;
+  conversationHistoryMetadata?(pane: string, threadId: string, refresh?: boolean): Promise<CodexConversationHistoryMetadata | null>;
+  listConversationHistoryItems?(pane: string, threadId: string, request: {
+    path: string; limit: number; cursor?: string;
+  }): Promise<CodexConversationHistoryPage>;
   currentQuestion?(paneId: string, threadId: string, id: string, durable?: CodexQuestion): CodexQuestion | undefined;
   compactorItemKeys(paneId: string, threadId: string): Promise<string[]>;
   send(paneId: string, threadId: string, text: string, requestId?: string | null): Promise<unknown>;
@@ -120,6 +128,7 @@ interface CodexConversationAdapterOptions {
 interface LiveProjection {
   sink: ConversationAdapterEventSink;
   sourceSequence: number;
+  sourceViewId?: string;
   closed: boolean;
   provisional: Map<string, { draft: ConversationItemDraft; turnId: string | null }>;
   pendingDurableItems: Map<string, {
@@ -147,6 +156,7 @@ interface CodexDurableSnapshot {
   sourceViewId: string;
   sourceHistoryToken: string;
   items: ConversationItem[];
+  native?: { source: CodexNativeHistorySource; rows: CodexNativeHistoryRow[] };
   tail?: {
     cutoff: CodexRolloutCutoff;
     start: number;
@@ -154,6 +164,19 @@ interface CodexDurableSnapshot {
     suppressedCompactorItems: ReadonlySet<string>;
     questions: Map<string, CodexQuestion>;
   };
+}
+
+interface CodexNativeHistorySource {
+  pane: string;
+  path: string;
+  sourceViewId: string;
+  answers: Set<string>;
+  verifiedToken?: string;
+}
+
+interface CodexNativeHistoryRow {
+  item: ConversationItem;
+  nativeCursor?: string;
 }
 
 interface CodexDurableCutoff {
@@ -255,6 +278,7 @@ function trustedCheckpointLength(
   baseline: CodexDurableSnapshot,
 ): number | null {
   if (!checkpoint || checkpoint.file !== cutoff.file
+    || checkpoint.snapshot.sourceViewId !== baseline.sourceViewId
     || checkpoint.snapshot.items.length > baseline.items.length) return null;
   if (checkpoint.snapshot.tail && baseline.tail
     && !sameRollout(checkpoint.snapshot.tail.cutoff, baseline.tail.cutoff)) return null;
@@ -746,15 +770,17 @@ function finalItem(
 }
 
 interface PageAnchor {
+  sourceViewId: string;
   firstId: string;
   precedingId?: string;
 }
 
 function readPageAnchor(cursor: string): PageAnchor {
-  const [firstId, precedingId, ...rest] = JSON.parse(cursor) as unknown[];
-  if (typeof firstId !== 'string' || (precedingId !== undefined && typeof precedingId !== 'string')
+  const [sourceViewId, firstId, precedingId, ...rest] = JSON.parse(cursor) as unknown[];
+  if (typeof sourceViewId !== 'string' || typeof firstId !== 'string'
+    || (precedingId !== undefined && typeof precedingId !== 'string')
     || rest.length) throw new Error('Invalid Codex source cursor');
-  return { firstId, ...(precedingId === undefined ? {} : { precedingId }) };
+  return { sourceViewId, firstId, ...(precedingId === undefined ? {} : { precedingId }) };
 }
 
 function pageEnd(items: readonly ConversationItem[], anchor?: PageAnchor): number {
@@ -844,6 +870,19 @@ export function createCodexConversationAdapter({
   const readPrefix: NonNullable<TranscriptReader['readPrefix']> = reader.readPrefix.bind(reader);
   async function findQuestion(run: AgentRunLease, questionId: string): Promise<CodexQuestion | undefined> {
     if (!run.ref.sessionId || run.signal.aborted) return;
+    await refreshNativeHistorySource(run.ref.paneId, run.ref.sessionId, true);
+    const source = nativeHistorySources.get(run.ref.sessionId);
+    if (source) {
+      for await (const { message } of nativeHistoryMessages(run.ref.sessionId, source)) {
+        if (run.signal.aborted) return;
+        const question = message.questions?.find((entry) => entry.id === questionId);
+        if (!question) continue;
+        if (question.answered || await confirmNativeHistorySource(run.ref.sessionId, source) !== source
+          || run.signal.aborted) return undefined;
+        return app.currentQuestion ? app.currentQuestion(run.ref.paneId, run.ref.sessionId, questionId, question) : question;
+      }
+      return undefined;
+    }
     if (useRolloutWindows) {
       const snapshot = await readDurableSnapshot({ agentId: 'codex', sessionId: run.ref.sessionId });
       const question = snapshot.tail?.questions.get(questionId);
@@ -863,6 +902,7 @@ export function createCodexConversationAdapter({
 
   const useRolloutWindows = reader === transcriptReader && rolloutSize === undefined;
   const durableCheckpoints = new Map<string, CodexDurableCheckpoint>();
+  const nativeHistorySources = new Map<string, CodexNativeHistorySource>();
   const durablyOwnedGoalLifecycleIds = new Set<string>();
   // Core reads its authoritative opening page immediately after observeNative returns. Freeze that one
   // read at the same byte cutoff as the adapter baseline so later rollout suffixes cannot appear in both
@@ -875,6 +915,132 @@ export function createCodexConversationAdapter({
     suppressionKey: string;
     read: Promise<CodexDurableSnapshot>;
   } | undefined;
+
+  async function refreshNativeHistorySource(pane: string, sessionId: string, refresh = false): Promise<void> {
+    if (!app.conversationHistoryMetadata || !app.listConversationHistoryItems) return;
+    const previous = nativeHistorySources.get(sessionId);
+    const metadata = await app.conversationHistoryMetadata(pane, sessionId, refresh);
+    if (nativeHistorySources.get(sessionId) !== previous) return;
+    const rolloutId = /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i
+      .exec(basename(metadata?.path ?? ''))?.[1];
+    if (!metadata || !rolloutId || rolloutId.toLowerCase() === sessionId.toLowerCase()) {
+      if (previous) throw new Error('Codex replacement history is unavailable');
+      return;
+    }
+    if (previous?.path === metadata.path && previous.pane === pane) return;
+    nativeHistorySources.delete(sessionId);
+    nativeHistorySources.set(sessionId, {
+      pane, path: metadata.path, sourceViewId: `${viewId(sessionId)}:${rolloutId}`,
+      answers: previous?.path === metadata.path ? previous.answers : new Set(),
+    });
+    if (nativeHistorySources.size > MAX_DURABLE_CHECKPOINTS) {
+      const oldest = nativeHistorySources.keys().next().value;
+      if (oldest !== undefined) nativeHistorySources.delete(oldest);
+    }
+  }
+
+  async function* nativeHistoryMessages(
+    sessionId: string, source: CodexNativeHistorySource, cursor?: string,
+  ): AsyncGenerator<{ message: CodexTranscriptMessage; nativeCursor?: string }> {
+    const list = app.listConversationHistoryItems!;
+    const seenCursors = new Set<string>();
+    for (let pages = 0; pages < MAX_NATIVE_HISTORY_PAGES; pages++) {
+      const page = await list(source.pane, sessionId, {
+        path: source.path, limit: RECENT_HISTORY_ITEMS,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (nativeHistorySources.get(sessionId) !== source) throw new Error('Codex native history changed while paging');
+      for (const entry of page.data) {
+        for (const message of projectCodexHistoryItem(entry)) {
+          if (message.answeredQuestionIds) {
+            message.answeredQuestionIds = message.answeredQuestionIds.flatMap((answer) => {
+              source.answers.delete(answer);
+              source.answers.add(answer);
+              if (source.answers.size > MAX_NATIVE_HISTORY_ANSWERS) {
+                const oldest = source.answers.keys().next().value;
+                if (oldest !== undefined) source.answers.delete(oldest);
+              }
+              const target = answeredQuestionIdentity(answer);
+              return 'id' in target ? [target.id] : [];
+            });
+          }
+          for (const question of message.questions ?? []) {
+            if (source.answers.has(question.nativeId) || source.answers.has(question.messageId)) {
+              question.answered = true;
+            }
+          }
+          yield { message, ...(cursor === undefined ? {} : { nativeCursor: cursor }) };
+        }
+      }
+      if (page.nextCursor === null) return;
+      if (page.nextCursor === cursor || seenCursors.has(page.nextCursor)) break;
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+    throw new Error('Codex native history cursor did not complete');
+  }
+
+  async function readNativeHistoryRows(
+    sessionId: string, source: CodexNativeHistorySource, limit: number, anchor?: PageAnchor,
+  ): Promise<CodexNativeHistoryRow[]> {
+    const rows: CodexNativeHistoryRow[] = [];
+    const seenItems = new Set<string>();
+    const suppressedCompactorItems = suppressedCompactorItemsBySession.get(sessionId) ?? new Set<string>();
+    let pastAnchor = anchor === undefined;
+    for await (const { message, nativeCursor } of nativeHistoryMessages(sessionId, source, anchor?.precedingId)) {
+      for (const item of projectDurableMessage(message, sessionId, suppressedCompactorItems).reverse()) {
+        if (seenItems.has(item.id)) continue;
+        seenItems.add(item.id);
+        if (!pastAnchor) {
+          if (item.id === anchor?.firstId) pastAnchor = true;
+          continue;
+        }
+        rows.push({ item, ...(nativeCursor === undefined ? {} : { nativeCursor }) });
+        if (rows.length > limit) return rows;
+      }
+    }
+    if (!pastAnchor) throw new Error('Codex source cursor no longer matches the native history');
+    return rows;
+  }
+
+  async function readNativeHistorySnapshot(
+    session: AgentSessionRef, source: CodexNativeHistorySource, limit = RECENT_HISTORY_ITEMS,
+  ): Promise<CodexDurableSnapshot> {
+    let authority = source;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let rows: CodexNativeHistoryRow[];
+      try {
+        rows = await readNativeHistoryRows(session.sessionId, authority, Math.max(limit, RECENT_HISTORY_ITEMS));
+      } catch (cause) {
+        const current = await confirmNativeHistorySource(session.sessionId, authority);
+        if (current === authority) throw cause;
+        authority = current;
+        continue;
+      }
+      const items = rows.slice(0, RECENT_HISTORY_ITEMS).map(({ item }) => item).reverse();
+      const token = createHash('sha256').update(JSON.stringify(items)).digest('hex');
+      if (authority.verifiedToken !== token) {
+        const current = await confirmNativeHistorySource(session.sessionId, authority);
+        if (current !== authority) {
+          authority = current;
+          continue;
+        }
+        authority.verifiedToken = token;
+      }
+      return {
+        sessionId: session.sessionId, sourceViewId: authority.sourceViewId,
+        sourceHistoryToken: token, items, native: { source: authority, rows },
+      };
+    }
+    throw new Error('Codex replacement history kept changing');
+  }
+
+  async function confirmNativeHistorySource(sessionId: string, source: CodexNativeHistorySource) {
+    await refreshNativeHistorySource(source.pane, sessionId, true);
+    const current = nativeHistorySources.get(sessionId);
+    if (!current) throw new Error('Codex replacement history is unavailable');
+    return current;
+  }
 
   function cloneCheckpoint(checkpoint: CodexDurableCheckpoint): CodexDurableCheckpoint {
     return {
@@ -1074,7 +1240,10 @@ export function createCodexConversationAdapter({
   async function readDurableSnapshot(
     session: AgentSessionRef,
     suppressionProvider?: () => Promise<ReadonlySet<string>>,
+    limit?: number,
   ): Promise<CodexDurableSnapshot> {
+    const native = nativeHistorySources.get(session.sessionId);
+    if (native) return readNativeHistorySnapshot(session, native, limit);
     return guardDurableRead(session.sessionId, async () => {
     const cutoff = useRolloutWindows ? await captureDurableCutoff(session.sessionId) : undefined;
     const file = cutoff ? cutoff.file : await findRollout(sessionsRoot, session.sessionId);
@@ -1204,13 +1373,53 @@ export function createCodexConversationAdapter({
   ): Promise<ConversationAdapterPage> {
     const opening = request.beforeSourceCursor === undefined
       ? openingSnapshots.get(session.sessionId) : undefined;
-    const snapshot = opening?.snapshot ?? await readDurableSnapshot(session);
+    const releaseOpening = (): void => {
+      if (!opening || openingSnapshots.get(session.sessionId) !== opening) return;
+      openingSnapshots.delete(session.sessionId);
+      opening.release();
+    };
+    const snapshot = opening?.snapshot ?? await readDurableSnapshot(session, undefined, request.limit);
     const cursor = request.beforeSourceCursor;
-    const anchor = cursor !== undefined && !/^\d+$/.test(cursor) ? readPageAnchor(cursor) : undefined;
+    const anchor = cursor === undefined ? undefined : readPageAnchor(cursor);
+    const base = {
+      sessionId: snapshot.sessionId, sourceViewId: snapshot.sourceViewId,
+      sourceHistoryToken: snapshot.sourceHistoryToken,
+    };
+    // Core decides the old opaque cursor is stale after observing the new source view. The old
+    // native position may not exist in this replacement and must never be queried.
+    if (anchor && anchor.sourceViewId !== snapshot.sourceViewId) return { ...base, items: [], hasMore: false };
+    if (snapshot.native) {
+      const source = snapshot.native.source;
+      let rows = snapshot.native.rows;
+      if (anchor) {
+        try {
+          rows = await readNativeHistoryRows(session.sessionId, source, request.limit, anchor);
+        } catch (cause) {
+          const current = await confirmNativeHistorySource(session.sessionId, source);
+          if (current === source) throw cause;
+        }
+        const current = await confirmNativeHistorySource(session.sessionId, source);
+        if (current !== source) {
+          const latest = await readNativeHistorySnapshot(session, current);
+          return { ...base, sourceViewId: latest.sourceViewId, sourceHistoryToken: latest.sourceHistoryToken,
+            items: [], hasMore: false };
+        }
+      }
+      const visible = rows.slice(0, request.limit);
+      const oldest = visible.at(-1);
+      const hasMore = rows.length > request.limit;
+      releaseOpening();
+      return {
+        ...base, items: visible.map(({ item }) => item).reverse(), hasMore,
+        ...(hasMore && oldest ? { previousSourceCursor: JSON.stringify([
+          snapshot.sourceViewId, oldest.item.id, ...(oldest.nativeCursor === undefined ? [] : [oldest.nativeCursor]),
+        ]) } : {}),
+      };
+    }
     let items = snapshot.items;
     const tail = snapshot.tail;
     let end = anchor ? pageEnd(items, anchor) : items.length;
-    if (tail && tail.start > 0 && (end <= request.limit || (cursor !== undefined && !anchor))) {
+    if (tail && tail.start > 0 && end <= request.limit) {
       const cutoff = tail.cutoff;
       const suppression = tail.suppressedCompactorItems;
       const key = suppressionKeyOf(suppression);
@@ -1218,32 +1427,23 @@ export function createCodexConversationAdapter({
       const reusable = cached?.sessionId === session.sessionId && cached.suppressionKey === key
         && cached.cutoff.endExclusive === cutoff.endExclusive && cached.cutoff.mtimeMs === cutoff.mtimeMs
         && sameRollout(cached.cutoff, cutoff);
-      const wider = reusable ? await cached.read : (cursor === undefined || anchor
-        ? await selectWindow(session, cutoff, suppression, request.limit, anchor) : null);
+      const wider = reusable ? await cached.read : await selectWindow(session, cutoff, suppression, request.limit, anchor);
       const expanded = wider ?? await expandedRollout(session, cutoff, suppression, key);
       items = expanded.items;
       end = pageEnd(items, anchor);
     }
-    if (cursor !== undefined && !anchor) {
-      const index = Number(cursor);
-      if (!Number.isSafeInteger(index)) throw new Error('Invalid Codex source cursor');
-      end = Math.min(index, items.length);
-    }
+    if (!opening && nativeHistorySources.has(session.sessionId)) return readPage(session, request);
     if (end < 0) throw new Error('Codex source cursor no longer matches the rollout');
     const start = Math.max(0, end - request.limit);
     const page = {
-      sessionId: snapshot.sessionId,
-      sourceViewId: snapshot.sourceViewId,
-      sourceHistoryToken: snapshot.sourceHistoryToken,
+      ...base,
       items: items.slice(start, end),
-      ...(start > 0 ? { previousSourceCursor: useRolloutWindows
-        ? JSON.stringify([items[start]!.id, items[start - 1]!.id]) : String(start) } : {}),
+      ...(start > 0 ? { previousSourceCursor: JSON.stringify([
+        snapshot.sourceViewId, items[start]!.id, items[start - 1]!.id,
+      ]) } : {}),
       hasMore: start > 0,
     };
-    if (opening && openingSnapshots.get(session.sessionId) === opening) {
-      openingSnapshots.delete(session.sessionId);
-      opening.release();
-    }
+    releaseOpening();
     return page;
   }
 
@@ -1254,21 +1454,24 @@ export function createCodexConversationAdapter({
       if (isRun(target)) {
         const discovered = await app.discover(target.paneId);
         if (!discovered?.managed || discovered.threadId !== target.sessionId) return null;
+        const opening = openingSnapshots.get(target.sessionId);
+        if (!opening) await refreshNativeHistorySource(target.paneId, target.sessionId);
         return {
           session: { agentId: 'codex', sessionId: target.sessionId },
           run: target,
-          sourceViewId: viewId(target.sessionId),
+          sourceViewId: opening?.snapshot.sourceViewId
+            ?? nativeHistorySources.get(target.sessionId)?.sourceViewId ?? viewId(target.sessionId),
           capabilities: {
             history: true, live: 'delta', sendable: true, steer: true,
             send: ['prompt'], interrupt: true,
           },
         };
       }
-      const file = await findRollout(sessionsRoot, target.sessionId);
-      if (!file) return null;
+      const native = nativeHistorySources.get(target.sessionId);
+      if (!native && !await findRollout(sessionsRoot, target.sessionId)) return null;
       return {
         session: target,
-        sourceViewId: viewId(target.sessionId),
+        sourceViewId: native?.sourceViewId ?? viewId(target.sessionId),
         capabilities: { history: true, live: 'poll' },
       };
     },
@@ -1346,6 +1549,10 @@ export function createCodexConversationAdapter({
           throw error;
         }
         if (live.closed) return;
+        if (page.sourceViewId !== live.sourceViewId) {
+          await failClosed();
+          return;
+        }
         const floor = live.durableFloorId === undefined ? 0
           : page.items.findIndex((item) => item.id === live.durableFloorId);
         if (floor < 0) throw new Error('Codex durable rollout lost the live comparison floor');
@@ -1455,17 +1662,20 @@ export function createCodexConversationAdapter({
       };
       const settleItem = async (item: ConversationItem): Promise<void> => {
         const provisionalId = item.id;
-        live.pendingDurableItems.set(provisionalId, {
-          item,
-          baselineMatches: durableMatchCount(item, live.durableItems),
-          settledAt: Date.now(),
-          baselineTurnIds: new Set([
-            ...live.observedTurnIds,
-            ...live.durableItems.flatMap((durable) => (
-              durable.groupingId ? [durable.groupingId] : []
-            )),
-          ]),
-        });
+        // App Server item history does not record standalone Goal lifecycle notifications.
+        if (!goalIdentity(item) || nativeHistorySources.get(sessionId)?.sourceViewId !== live.sourceViewId) {
+          live.pendingDurableItems.set(provisionalId, {
+            item,
+            baselineMatches: durableMatchCount(item, live.durableItems),
+            settledAt: Date.now(),
+            baselineTurnIds: new Set([
+              ...live.observedTurnIds,
+              ...live.durableItems.flatMap((durable) => (
+                durable.groupingId ? [durable.groupingId] : []
+              )),
+            ]),
+          });
+        }
         await emit({
           type: 'item.settled', provisionalId, durableItemId: provisionalId,
           item,
@@ -1473,6 +1683,11 @@ export function createCodexConversationAdapter({
       };
       const process = async (value: unknown, suppressMutation = false): Promise<void> => {
         if (live.closed) return;
+        const currentView = nativeHistorySources.get(sessionId)?.sourceViewId;
+        if (currentView && currentView !== live.sourceViewId) {
+          await failClosed();
+          return;
+        }
         if (value && typeof value === 'object' && 'answeredNativeIds' in value && Array.isArray(value.answeredNativeIds)) {
           const answers = value.answeredNativeIds.map(answeredQuestionIdentity);
           const known = new Map(live.durableItems.map((item) => [item.id, item]));
@@ -1501,7 +1716,13 @@ export function createCodexConversationAdapter({
             }
           }
         }
-        if (event.type === 'cursorReset' || event.type === 'disconnected' || event.type === 'error') {
+        if (event.type === 'cursorReset') {
+          await refreshNativeHistorySource(run.ref.paneId, sessionId, true);
+          const current = nativeHistorySources.get(sessionId);
+          if (!live.openingPagePending || current?.sourceViewId !== live.sourceViewId) await failClosed();
+          return;
+        }
+        if (event.type === 'disconnected' || event.type === 'error') {
           if (event.type === 'error' && event.message.trim()) {
             const provisionalId = `codex-stream-error:${sessionId}:${live.sourceSequence + 1}`;
             const recovery = codexUsageLimitRecovery(event, typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : undefined);
@@ -1625,12 +1846,15 @@ export function createCodexConversationAdapter({
         if (openingOverflow) throw new Error('Codex Conversation opening event buffer overflowed');
         // Capture the append-only byte boundary only after the observer owns the native suffix. Anything
         // appended later belongs to that buffered suffix or the first post-open durable reconciliation.
-        const cutoff = await captureDurableCutoff(sessionId);
-        const openingRead = await readDurablePrefix(
-          { agentId: 'codex', sessionId }, cutoff,
-          () => readCompactorItemKeys(run.ref.paneId, sessionId),
-        );
-        const baseline = openingRead.snapshot;
+        await refreshNativeHistorySource(run.ref.paneId, sessionId, true);
+        const session = { agentId: 'codex', sessionId };
+        const source = nativeHistorySources.get(sessionId);
+        const cutoff = source ? undefined : await captureDurableCutoff(sessionId);
+        const openingRead = cutoff ? await readDurablePrefix(
+          session, cutoff, () => readCompactorItemKeys(run.ref.paneId, sessionId),
+        ) : undefined;
+        const baseline = openingRead?.snapshot ?? await readNativeHistorySnapshot(session, source!);
+        live.sourceViewId = baseline.sourceViewId;
         live.durableToken = baseline.sourceHistoryToken;
         let floor = 0;
         if (baseline.tail && baseline.tail.start > 0 && baseline.items[0]) {
@@ -1641,14 +1865,14 @@ export function createCodexConversationAdapter({
         }
         live.durableItems = baseline.items.slice(floor);
         if (openingOverflow) throw new Error('Codex Conversation opening event buffer overflowed');
-        const knownLength = trustedCheckpointLength(knownCheckpoint, cutoff, baseline);
+        const knownLength = cutoff ? trustedCheckpointLength(knownCheckpoint, cutoff, baseline) : null;
         const openingSuppression = suppressedOpeningEventIndexes(
           openingEvents, sessionId, baseline, knownLength, durablyOwnedGoalLifecycleIds,
         );
         for (const id of openingSuppression.durablyOwnedGoalIds) {
           rememberGoalLifecycle(durablyOwnedGoalLifecycleIds, sessionId, id);
         }
-        rememberCheckpoint(sessionId, openingRead.checkpoint);
+        if (openingRead) rememberCheckpoint(sessionId, openingRead.checkpoint);
         opening = false;
         openingEvents.forEach((event, index) => (
           enqueueNative(event, openingSuppression.suppressed.has(index))
@@ -1669,7 +1893,7 @@ export function createCodexConversationAdapter({
         throw error;
       }
       return {
-        checkpoint: { sourceViewId: viewId(sessionId), sourceSequence: 0 },
+        checkpoint: { sourceViewId: live.sourceViewId!, sourceSequence: 0 },
         close: closeLive,
       };
     },

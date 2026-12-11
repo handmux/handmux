@@ -9,6 +9,7 @@ import { ConversationService } from '../src/agent-runtime/conversation.js';
 import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-runtime/conversationTypes.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
+import { codexQuestions } from '../src/agents/codexAsyncQuestions.js';
 import type { CodexTranscriptMessage } from '../src/codexTranscriptParse.js';
 import type { TranscriptReader } from '../src/transcriptReader.js';
 import { createTranscriptReader, transcriptReader } from '../src/transcriptReader.js';
@@ -27,6 +28,11 @@ function appHarness() {
   const close = vi.fn();
   const app = {
     discover: vi.fn(async () => ({ managed: true, threadId: 'thread-1' })),
+    conversationHistoryMetadata: vi.fn(async (): Promise<{ path: string; historyMode: 'paginated' } | null> => null),
+    listConversationHistoryItems: vi.fn(async (_pane?: string, _thread?: string, _request?: { limit: number; cursor?: string }): Promise<{
+      data: Array<{ turnId: string; item: Record<string, unknown>; startedAtMs?: number }>;
+      nextCursor: string | null;
+    }> => ({ data: [], nextCursor: null })),
     observeConversation: vi.fn(async (
       _pane: string,
       _threadId: string,
@@ -89,6 +95,110 @@ async function setup(
 }
 
 describe('Codex Conversation adapter', () => {
+  it('uses the current native history after Codex replaces the rollout for the same thread', async () => {
+    const durable: CodexTranscriptMessage[] = ['retained', 'removed'].map((text, i) => ({
+      i, id: `codex:${text}:${text}`, type: 'text', role: 'assistant', text, ts: undefined,
+    }));
+    const { service, lease, harness } = await setup(durable, 10);
+    const before = await service.readPage(lease.ref, { limit: 1 });
+    if (before.status !== 'ok') throw new Error('expected original history');
+    expect(before.page.items[0]?.id).toBe('codex:removed:removed');
+    harness.app.conversationHistoryMetadata.mockResolvedValue({
+      path: '/sessions/rollout-2026-12-11T17-00-00-019b0a1e-a000-7000-8000-000000000002.jsonl',
+      historyMode: 'paginated',
+    });
+    harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
+      { turnId: 'new', item: { id: 'new-reply', type: 'agentMessage', text: 'new reply' } },
+      { turnId: 'new', item: { id: 'command', type: 'commandExecution', command: 'pwd', status: 'completed', aggregatedOutput: 'result' } },
+      { turnId: 'new', item: { id: 'new-prompt', type: 'userMessage', content: [{ type: 'text', text: 'edited prompt' }] } },
+      { turnId: 'retained', item: { id: 'retained', type: 'agentMessage', text: 'retained' } },
+    ] });
+    const after = await service.readPage(lease.ref, { limit: 10 });
+    if (after.status !== 'ok') throw new Error('expected replacement history');
+    expect(after.page.items.map((item) => item.id)).toEqual([
+      'codex:retained:retained', 'codex:new:new-prompt', 'codex:new:command:call',
+      'codex:new:command:result', 'codex:new:new-reply',
+    ]);
+    expect(after.page.viewId).not.toBe(before.page.viewId);
+    expect(await service.readPage(lease.ref, { limit: 1, before: before.page.previousCursor! })).toMatchObject({
+      status: 'stale', currentViewId: after.page.viewId,
+    });
+    const events: ConversationEvent[] = [];
+    const live = await service.open(lease, { expectedViewId: after.page.viewId }, (event) => { events.push(event); });
+    try {
+      expect(await service.readPage(lease.ref, { limit: 2, expectedHistoryVersion: live.checkpoint.historyVersion }))
+        .toMatchObject({ status: 'ok', page: { historyVersion: after.page.historyVersion } });
+      const recent = await service.readPage(lease.ref, { limit: 2 });
+      if (recent.status !== 'ok') throw new Error('expected recent native history');
+      const older = await service.readPage(lease.ref, { limit: 2, before: recent.page.previousCursor! });
+      expect(older).toMatchObject({ status: 'ok', page: { items: [
+        { id: 'codex:new:new-prompt' }, { id: 'codex:new:command:call', kind: 'tool_call' },
+      ] } });
+      expect(recent.page.items[0]).toMatchObject({ kind: 'tool_result', content: [{ type: 'text', text: 'result' }] });
+
+      const frontier = await harness.app.listConversationHistoryItems();
+      harness.app.listConversationHistoryItems.mockResolvedValue({ ...frontier, data: [
+        { turnId: 'later', item: { id: 'reply', type: 'agentMessage', text: 'latest reply' } }, ...frontier.data,
+      ] });
+      harness.emit({ type: 'goal', threadId: 'thread-1', turnId: 'later', event: 'set',
+        goal: { objective: 'Keep sync', status: 'active', createdAt: 123 } });
+      harness.emit({ type: 'completed', threadId: 'thread-1', turnId: 'later', itemId: 'reply', text: 'latest reply' });
+      harness.emit({ type: 'turnCompleted', threadId: 'thread-1', turnId: 'later', status: 'completed' });
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toContain('history.changed'));
+
+      harness.app.conversationHistoryMetadata.mockResolvedValue({ path:
+        '/sessions/rollout-2026-12-11T17-00-00-019b0a1e-a000-7000-8000-000000000003.jsonl', historyMode: 'paginated' });
+      harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
+        { turnId: 'retained', item: { id: 'retained', type: 'agentMessage', text: 'retained' } },
+      ] });
+      harness.emit({ type: 'cursorReset', threadId: 'thread-1', cursor: 21 });
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'stream.gap')).toHaveLength(1));
+      expect(await service.readPage(lease.ref, { limit: 2, before: recent.page.previousCursor! }))
+        .toMatchObject({ status: 'stale' });
+      const latest = await service.readPage(lease.ref, { limit: 2 });
+      if (latest.status !== 'ok') throw new Error('expected newest replacement history');
+      expect(latest.page.viewId).not.toBe(after.page.viewId);
+      expect(latest.page.items.map((item) => item.id)).toEqual(['codex:retained:retained']);
+    } finally {
+      await live.close();
+    }
+  });
+
+  it('keeps native answers across pages and rejects an answer to a reverted question', async () => {
+    const prompt = [{ title: 'Which region?' }];
+    const questions = codexQuestions('removed-question', prompt)!;
+    const { service, lease, harness } = await setup([{
+      i: 0, id: 'removed-question', type: 'text', role: 'assistant', questions, ts: undefined,
+    }]);
+    harness.app.conversationHistoryMetadata.mockResolvedValue({
+      path: '/sessions/rollout-2026-12-11T17-00-00-019b0a1e-a000-7000-8000-000000000002.jsonl', historyMode: 'paginated',
+    });
+    const answer = '<send_user_message_question_reply>' + JSON.stringify([{
+      questionItemId: '["request_user_input_async","retained-question",0]', question: prompt[0]!.title, answer: 'East',
+    }]) + '</send_user_message_question_reply>';
+    const native = [
+      { turnId: 'latest', item: { id: 'answer', type: 'userMessage', content: [{ type: 'text', text: answer }] } },
+      ...Array.from({ length: 50 }, (_, index) => ({
+        turnId: 'later', item: { id: `reply-${index}`, type: 'agentMessage', text: 'reply' },
+      })),
+      { turnId: 'first', item: { id: 'retained-question', type: 'agentMessage', delivery: 'async', text: 'Which region?', questions: prompt } },
+    ];
+    harness.app.listConversationHistoryItems.mockImplementation(async (_pane, _thread, request) => {
+      const offset = Number(request?.cursor ?? 0);
+      const end = offset + (request?.limit ?? 50);
+      return { data: native.slice(offset, end), nextCursor: end < native.length ? String(end) : null };
+    });
+    const latest = await service.readPage(lease.ref, { limit: 50 });
+    if (latest.status !== 'ok') throw new Error('expected latest page');
+    expect(await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor! })).toMatchObject({
+      status: 'ok', page: { items: [{ questions: [{ answered: true }] }, { id: 'codex:later:reply-49' }] },
+    });
+    expect(await service.send(lease, {
+      questionId: questions[0]!.id, clientRequestId: 'removed-question-answer', text: 'East', delivery: 'prompt',
+    })).toMatchObject({ status: 'rejected' });
+    expect(harness.app.dispatchSteer).not.toHaveBeenCalled();
+  });
+
   it('binds each async answer to the native call identity and replays terminal answers as readable history', async () => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-question-'));
     const file = resolve(dir, 'rollout.jsonl');

@@ -8,7 +8,7 @@ import type { CodexEmptyRoot } from '../agents/codexEmptyRoot.js';
 
 type Json = Record<string, any>;
 const OBSERVER_THREAD_METHODS = new Set([
-  'thread/read', 'thread/resume', 'thread/turns/list', 'thread/compact/start',
+  'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list', 'thread/compact/start',
   'thread/goal/get', 'thread/goal/set', 'thread/goal/clear', 'thread/settings/update',
   'turn/start', 'turn/steer', 'turn/interrupt',
 ]);

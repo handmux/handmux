@@ -86,6 +86,9 @@ describe('pane-owned shared Codex relay', () => {
     await expect(observer.rpc('thread/loaded/list')).resolves.toEqual({ data: [ROOT], nextCursor: null });
     await expect(observer.rpc('turn/start', { threadId: OTHER })).rejects.toThrow(/bound/);
     await expect(observer.rpc('turn/start', { threadId: ROOT })).resolves.toEqual({ ok: true });
+    await expect(observer.rpc('thread/items/list', { threadId: ROOT })).resolves.toEqual({ ok: true });
+    await expect(observer.rpc('thread/items/list', { threadId: OTHER })).rejects.toThrow(/bound/);
+    await expect(observer.rpc('thread/revert', { threadId: ROOT, beforeTurnId: 'turn-1' })).rejects.toThrow(/bound/);
     await expect(observer.rpc('thread/list', { threadId: ROOT })).rejects.toThrow(/bound/);
     expect(f.calls.some((call) => call.method === 'turn/start' && call.params.threadId === OTHER)).toBe(false);
   });
