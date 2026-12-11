@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复后台服务缺少 UTF-8 语言环境时，tmux 窗口名、会话名和目录路径中的中文显示为下划线的问题（#15，感谢 envestcc 反馈、feiiiiii5 提交 #18）。
+
 ## [0.38.0] - 2026-12-14
 
 ### Added

@@ -1,6 +1,7 @@
 import {beforeEach,expect,it,vi} from 'vitest';
 const tmux=vi.hoisted(()=>({commands:[] as string[][],output:'',afterLoad:()=>{}}));
-vi.mock('node:child_process',()=>({execFile:(_bin:string,args:string[],_options:unknown,callback:(error:Error|null,stdout:string,stderr:string)=>void)=>{
+vi.mock('node:child_process',()=>({execFile:(_bin:string,[flag,...args]:string[],_options:unknown,callback:(error:Error|null,stdout:string,stderr:string)=>void)=>{
+ expect(flag).toBe('-u');
  tmux.commands.push(args);const stdin={on:()=>{},end:()=>{tmux.afterLoad();queueMicrotask(()=>callback(null,'',''));}};
  if(args[0]!=='load-buffer')queueMicrotask(()=>callback(null,tmux.output,''));return {stdin};
 }}));
