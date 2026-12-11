@@ -1552,8 +1552,6 @@ class CodexAppConnection {
   }
 
   async conversationHistoryMetadata(threadId: string, refresh: boolean): Promise<CodexConversationHistoryMetadata | null> {
-    const version = codexVersion(this.appServerUserAgent);
-    if (!version || (version[0] === 0 && version[1] < 174)) return null;
     const state = this.state(threadId);
     if (!refresh && state.historyMetadata !== undefined) return state.historyMetadata;
     const revision = state.historyRevision;

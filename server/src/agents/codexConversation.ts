@@ -921,16 +921,19 @@ export function createCodexConversationAdapter({
     const previous = nativeHistorySources.get(sessionId);
     const metadata = await app.conversationHistoryMetadata(pane, sessionId, refresh);
     if (nativeHistorySources.get(sessionId) !== previous) return;
-    const rolloutId = /-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i
-      .exec(basename(metadata?.path ?? ''))?.[1];
-    if (!metadata || !rolloutId || rolloutId.toLowerCase() === sessionId.toLowerCase()) {
+    // The original rollout ends with the thread ID. Replacements can use different filename
+    // formats, so use the path confirmed by App Server as the opaque view identity.
+    const originalSuffix = `-${sessionId.toLowerCase()}.jsonl`;
+    const filename = basename(metadata?.path ?? '').toLowerCase().replace(/\.zst$/, '');
+    if (!metadata || filename.endsWith(originalSuffix)) {
       if (previous) throw new Error('Codex replacement history is unavailable');
       return;
     }
     if (previous?.path === metadata.path && previous.pane === pane) return;
     nativeHistorySources.delete(sessionId);
     nativeHistorySources.set(sessionId, {
-      pane, path: metadata.path, sourceViewId: `${viewId(sessionId)}:${rolloutId}`,
+      pane, path: metadata.path,
+      sourceViewId: `${viewId(sessionId)}:${createHash('sha256').update(metadata.path).digest('hex')}`,
       answers: previous?.path === metadata.path ? previous.answers : new Set(),
     });
     if (nativeHistorySources.size > MAX_DURABLE_CHECKPOINTS) {

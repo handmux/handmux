@@ -458,12 +458,12 @@ describe('Codex App Server projection', () => {
 });
 
 describe('Codex App Server client', () => {
-  it('invalidates cached history on the native thread/reverted notification', async () => {
+  it.each(['codex-cli/0.176.0', 'handmux/0.172.0 (Mac OS)'])('invalidates cached history on the native thread/reverted notification from %s', async (userAgent) => {
     let path = '/sessions/original.jsonl';
     const nativeItem = { turnId: 'revised-turn', item: { id: 'reply', type: 'agentMessage', text: 'new' }, startedAtMs: 1 };
     let releaseOldPage!: (result: unknown) => void;
     let oldPage: Promise<unknown> | null = new Promise((resolve) => { releaseOldPage = resolve; });
-    const proxy = fakeProxy({ userAgent: 'codex-cli/0.176.0',
+    const proxy = fakeProxy({ userAgent,
       readThread: () => ({ ...fixtureThread(), path, historyMode: 'paginated' }),
       historyItems: () => oldPage ?? { data: [nativeItem], nextCursor: null, backwardsCursor: null },
     });

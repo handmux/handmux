@@ -100,11 +100,14 @@ describe('Codex Conversation adapter', () => {
       i, id: `codex:${text}:${text}`, type: 'text', role: 'assistant', text, ts: undefined,
     }));
     const { service, lease, harness } = await setup(durable, 10);
+    harness.app.conversationHistoryMetadata.mockResolvedValue({
+      path: `/sessions/rollout-2026-12-11T16-00-00-${lease.ref.sessionId}.jsonl`, historyMode: 'paginated',
+    });
     const before = await service.readPage(lease.ref, { limit: 1 });
     if (before.status !== 'ok') throw new Error('expected original history');
     expect(before.page.items[0]?.id).toBe('codex:removed:removed');
     harness.app.conversationHistoryMetadata.mockResolvedValue({
-      path: '/sessions/rollout-2026-12-11T17-00-00-019b0a1e-a000-7000-8000-000000000002.jsonl',
+      path: `/sessions/rollout-2026-12-11T17-00-00-${lease.ref.sessionId}_019b0a1e-a000-7000-8000-000000000002.jsonl`,
       historyMode: 'paginated',
     });
     harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
