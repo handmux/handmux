@@ -12,10 +12,37 @@ export type PaneResizeAxis = 'width' | 'height';
 export interface PaneSplitRatio { id: string; ratio: number; beforeRatio: number }
 export type PaneSplitRatios = Partial<Record<PaneResizeAxis, PaneSplitRatio>>;
 export interface PaneSplitSizeOwner { dividerIds: string[]; label?: string }
-interface PaneSplitTarget { axis: PaneResizeAxis; id: string }
+export interface PaneSplitTarget { axis: PaneResizeAxis; id: string }
 export interface PaneSplitRestore { id: string; ratio: number; expectedRatio: number }
 export type PaneSplitResize = (PaneSplitTarget & { delta: number }) | { restore: PaneSplitRestore[] };
 export interface PaneSplitResizeResult { previousRatio: number; ratio: number }
+
+export interface PaneGridSize { block: string; axis: PaneResizeAxis; size: number; expectedSize: number }
+export interface PaneGridDividerState { id: string; signature: string; ratio: number }
+export interface PaneGridRestore {
+  dividers: PaneSplitRestore[];
+  sizes: PaneGridSize[];
+  layout: PaneGridDividerState[];
+}
+export type PaneGridResize = (PaneSplitTarget & { delta: number }) | { restore: PaneGridRestore };
+
+export function isPaneGridRestore(value: unknown): value is PaneGridRestore {
+  if (!value || typeof value !== 'object' || !('dividers' in value) || !('sizes' in value) || !('layout' in value)) return false;
+  const { dividers, sizes, layout } = value;
+  const validSize = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 2000;
+  return Array.isArray(dividers) && dividers.length > 0 && dividers.every(divider =>
+    typeof divider?.id === 'string' && divider.id.length > 0 && divider.id.length <= 128
+    && isSplitRatio(divider.ratio) && isSplitRatio(divider.expectedRatio))
+    && new Set(dividers.map(({ id }) => id)).size === dividers.length
+    && Array.isArray(sizes) && sizes.length > 0 && sizes.every(size =>
+      typeof size?.block === 'string' && /^block:[a-f0-9-]{36}$/i.test(size.block)
+      && (size.axis === 'width' || size.axis === 'height') && validSize(size.size) && validSize(size.expectedSize))
+    && new Set(sizes.map(({ block, axis }) => block + ':' + axis)).size === sizes.length
+    && Array.isArray(layout) && layout.length >= dividers.length && layout.every(divider =>
+      typeof divider?.id === 'string' && divider.id.length > 0 && divider.id.length <= 128
+      && typeof divider.signature === 'string' && /^[a-f0-9]{64}$/.test(divider.signature) && isSplitRatio(divider.ratio))
+    && new Set(layout.map(({ id }) => id)).size === layout.length;
+}
 
 export function isSplitRatio(value: unknown): value is number {
   return typeof value === 'number' && value > 0 && value < 1;

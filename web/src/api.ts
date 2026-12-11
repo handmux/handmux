@@ -1,6 +1,6 @@
 import type { NormalizedPaneLayout } from './paneLayout.js';
-import { isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
-import type { PaneSplitRatio, PaneSplitRatios, PaneSplitResize, PaneSplitResizeResult, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
+import { isPaneGridRestore, isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
+import type { PaneGridResize, PaneGridRestore, PaneSplitRatio, PaneSplitRatios, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
 import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
 import { isRexSessionBinding, isRexWindowAddress } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
@@ -464,13 +464,11 @@ export const resizeWindow = (window: string, cols: number | null, rows?: number 
   req('/api/resize', { method: 'POST', body: JSON.stringify({ window, ...(cols == null ? {} : { cols }), ...(rows == null ? {} : { rows }) }) });
 export const resizePane = (pane: string, cols: number | null, rows?: number): Promise<unknown> =>
   req('/api/resize', { method: 'POST', body: JSON.stringify({ pane, cols, ...(rows == null ? {} : { rows }) }) });
-export async function resizeRexSplit(pane: string, split: PaneSplitResize): Promise<PaneSplitResizeResult | { ok: true }> {
-  const result = recordOf(await req('/api/resize', { method: 'POST', body: JSON.stringify({ pane, split }) }));
-  if ('restore' in split && result?.ok === true) return { ok: true };
-  if (!('restore' in split) && isSplitRatio(result?.previousRatio) && isSplitRatio(result?.ratio)) {
-    return { previousRatio: result.previousRatio, ratio: result.ratio };
-  }
-  throw new Error('Invalid split resize response');
+export async function resizeRexGrid(pane: string, grid: PaneGridResize): Promise<PaneGridRestore | { ok: true }> {
+  const result = recordOf(await req('/api/resize', { method: 'POST', body: JSON.stringify({ pane, grid }) }));
+  if ('restore' in grid && result?.ok === true) return { ok: true };
+  if (!('restore' in grid) && isPaneGridRestore(result)) return result;
+  throw new Error('Invalid split size response');
 }
 export const getWindowLayout = (window: string): Promise<unknown> =>
   req(`/api/layout?window=${encodeURIComponent(window)}`);

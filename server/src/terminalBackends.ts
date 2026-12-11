@@ -10,7 +10,7 @@ import {
 import type { RexInput, RexPaneTarget, RexRequestLifetime, RexSessionTarget, RexWindowTarget } from './rexTerminal.js';
 import type { RexDataReceiver } from './rexTerminalData.js';
 import { REX_TERMINAL_CAPABILITIES, TMUX_TERMINAL_CAPABILITIES, resolveTerminalPoint, sgrMouseReport } from './terminalBackendProtocol.js';
-import type { PaneSplitResize, TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
+import type { PaneGridResize, PaneSplitResize, TerminalBackendCapabilities, TerminalPoint } from './terminalBackendProtocol.js';
 import { submitStartupCommand } from './terminalStartup.js';
 import { capTrailingBlankRows } from './trimCapture.js';
 import { isPaneId, isSessionId, isValidStartupCmd, isWindowId, LEGACY_MOUSE_MAX_COORDINATE } from './tmux/commands.js';
@@ -276,7 +276,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
   const rexWindow = (target: RexSessionTarget,
     window: Awaited<ReturnType<RexTerminal['windowPanes']>> & { autoName?: string }) => {
     const address = { ...target, window: window.id };
-    const paneList = window.panes.map(({ id, splits, ...pane }, index) => {
+    const paneList = window.panes.map(({ id, splits, dividerPath: _dividerPath, ...pane }, index) => {
       const width = splits?.width;
       const height = splits?.height;
       return {
@@ -415,6 +415,10 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     resizeRexSplit(id: string, resize: PaneSplitResize, response: RequestLifetime) {
       const target = requireResource(id, 'p');
       return manage(target, response, (terminal, lifetime) => terminal.resizeSplit(target, resize, lifetime));
+    },
+    resizeRexGrid(id: string, resize: PaneGridResize, response: RequestLifetime) {
+      const target = requireResource(id, 'p');
+      return manage(target, response, (terminal, lifetime) => terminal.resizeGrid(target, resize, lifetime));
     },
     closeRexPane(id: string, response: RequestLifetime) {
       const target = requireResource(id, 'p');

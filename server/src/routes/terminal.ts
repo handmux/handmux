@@ -6,8 +6,8 @@ import { isPaneId, isWindowId } from '../tmux/commands.js';
 import { isAllowedKey } from '../keyNames.js';
 import { replyTerminalError, tmuxPaneBackend } from '../terminalBackends.js';
 import type { TerminalBackends } from '../terminalBackends.js';
-import { isSplitRatio } from '../terminalBackendProtocol.js';
-import type { PaneSplitResize, PaneSplitRestore, TerminalPoint } from '../terminalBackendProtocol.js';
+import { isPaneGridRestore, isSplitRatio } from '../terminalBackendProtocol.js';
+import type { PaneGridResize, PaneSplitResize, PaneSplitRestore, TerminalPoint } from '../terminalBackendProtocol.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import type { NextFunction, Request, Response, Router } from 'express';
 
@@ -49,6 +49,14 @@ function splitResize(value: unknown): PaneSplitResize | null {
   const { axis, id, delta } = value;
   return (axis === 'width' || axis === 'height') && isSplitId(id) && typeof delta === 'number'
     && Number.isSafeInteger(delta) && delta !== 0 && Math.abs(delta) < 100 ? { axis, id, delta } : null;
+}
+
+function gridResize(value: unknown): PaneGridResize | null {
+  if (!isRecord(value)) return null;
+  if ('restore' in value) return isPaneGridRestore(value.restore) ? { restore: value.restore } : null;
+  const { axis, id, delta } = value;
+  return (axis === 'width' || axis === 'height') && isSplitId(id) && typeof delta === 'number'
+    && Number.isSafeInteger(delta) && delta !== 0 && Math.abs(delta) <= 10 ? { axis, id, delta } : null;
 }
 
 export { isAllowedKey } from '../keyNames.js';
@@ -152,9 +160,16 @@ export function terminalRoutes({ commands, terminalBackends }: TerminalRouteOpti
   });
 
   r.post('/resize', async (req: Request, res: Response, next: NextFunction) => {
-    const { window, pane, cols, rows, auto, layout, split } = requestBody(req);
+    const { window, pane, cols, rows, auto, layout, split, grid } = requestBody(req);
     const c = cols != null ? Math.min(Math.max(Number(cols) || 0, 20), 500) : null;
     try {
+      if (grid !== undefined) {
+        const resize = gridResize(grid);
+        if (split !== undefined || !terminalBackends || typeof pane !== 'string' || !resize) {
+          return res.status(400).json({ error: 'bad terminal grid size' });
+        }
+        return res.json(await terminalBackends.resizeRexGrid(pane, resize, res));
+      }
       if (split !== undefined) {
         const resize = splitResize(split);
         if (!terminalBackends || typeof pane !== 'string' || !resize) return res.status(400).json({ error: 'bad split size' });

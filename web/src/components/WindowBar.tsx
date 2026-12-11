@@ -133,17 +133,10 @@ interface PaneMapCellProps {
 function PaneMapCell({ cell, pane, cur, releasing, picking, agent, inboxView, onChoose, onManage }: PaneMapCellProps) {
   const fit = cellFit(cell); // '' | 'flat' | 'narrow' | 'tiny'
   const cmd = terminalPaneNavigationLabel(pane);
-  const { width, height } = pane.splitRatios ?? {};
-  const percent = (ratio: number) => t('resize.percent', { n: Math.round(ratio * 100) });
-  let dimensions = '';
-  if (pane.layout || isRexPaneAddress(pane.id)) {
-    const tiled = pane.layout?.layer === 0 ? pane.layout : undefined;
-    if (pane.renderable !== false && (width || height || tiled)) {
-      dimensions = `${percent(width?.ratio ?? tiled?.width ?? 1)}×${percent(height?.ratio ?? tiled?.height ?? 1)}`;
-    }
-  } else if (cell.cols !== undefined && cell.rows !== undefined) {
-    dimensions = `${cell.cols}×${cell.rows}`;
-  }
+  const rex = isRexPaneAddress(pane.id);
+  const columns = rex ? pane.width : cell.cols;
+  const rows = rex ? pane.height : cell.rows;
+  const dimensions = pane.renderable !== false && columns !== undefined && rows !== undefined ? `${columns}×${rows}` : '';
   const showDimensions = fit === '' && cell.width >= DIMENSIONS_MIN_W && dimensions;
   const lp = useLongPress<HTMLButtonElement>(() => onManage?.(cell.id), { onClick: () => onChoose(cell.id) });
   return (

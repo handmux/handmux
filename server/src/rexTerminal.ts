@@ -10,7 +10,7 @@ import {
 } from './rexTerminalData.js';
 import { openRexSocket } from './rexSocket.js';
 import { isSplitRatio, MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, rexWindowCustomName, sgrMouseReport } from './terminalBackendProtocol.js';
-import type { PaneResizeAxis, PaneSplitResize, PaneSplitResizeResult, PaneSplitSizeOwner, TerminalPoint } from './terminalBackendProtocol.js';
+import type { PaneGridDividerState, PaneGridResize, PaneGridRestore, PaneResizeAxis, PaneSplitResize, PaneSplitResizeResult, PaneSplitSizeOwner, TerminalPoint } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
@@ -43,6 +43,11 @@ const changed = () => new RexTerminalError(409, 'REX_RESTARTED', 'Rex Server res
 const missingWindow = () => new RexTerminalError(404, 'REX_WINDOW_MISSING', 'Rex window no longer exists');
 const lastPane = () => new RexTerminalError(409, 'REX_LAST_PANE', 'last pane');
 const topologyChanged = () => new RexTerminalError(409, 'REX_TOPOLOGY_CHANGED', 'The Rex layout changed. Confirm the target again.');
+const gridOwned = () => new RexTerminalError(409, 'REX_GRID_OWNED', 'A Rex client controls the terminal size.');
+const gridUnavailable = () => new RexTerminalError(409, 'REX_GRID_UNAVAILABLE', 'Some affected Rex terminal sizes cannot be read.');
+const gridLimit = () => new RexTerminalError(409, 'REX_GRID_LIMIT', 'The neighboring Rex panes have no room for this adjustment.');
+const gridPartial = () => new RexTerminalError(409, 'REX_GRID_PARTIAL', 'The Rex split changed during adjustment. Review the current sizes.');
+const sameRatio = (first: number, second: number) => Math.abs(first - second) < 1e-9;
 const invalidResponse = () => new RexTerminalError(502, 'REX_INVALID_RESPONSE', 'Rex Server returned an invalid terminal response');
 
 type Call = (method: string, payload?: Record<string, unknown>, beforeSend?: () => void) => Promise<Record<string, unknown>>;
@@ -181,12 +186,12 @@ async function readWindows(call: Call, session: string, host: string, attached =
         const paneType = nameOf(block.creator_name);
         const renderable = paneType === TERMINAL && host !== '' && block.host_id === host;
         const geometry = panes.get(block.block_id);
-        if (paneType === TERMINAL && typeof block.owner === 'string' && block.owner && geometry?.dividerIds.length) {
-          sizeOwners.set(block.block_id, { clientId: block.owner, dividerIds: geometry.dividerIds });
+        if (paneType === TERMINAL && typeof block.owner === 'string' && block.owner && geometry?.dividerPath.length) {
+          sizeOwners.set(block.block_id, { clientId: block.owner, dividerIds: geometry.dividerPath.map(split => split.id) });
         }
         return {
           id: block.block_id, name: nameOf(block.label), active: block.block_id === window.focused_block_id,
-          paneType, renderable, splits: geometry?.splits,
+          paneType, renderable, splits: geometry?.splits, dividerPath: geometry?.dividerPath ?? [],
           ...(geometry?.rect ? { layout: { ...geometry.rect, layer: layerIndex } } : {}),
         };
       });
@@ -222,10 +227,10 @@ function firstLayoutBlock(value: unknown): string | undefined {
 }
 
 function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
-  const result = new Map<string, { rect?: LayoutRect; splits: PaneSplits; dividerIds: string[] }>();
-  const nodes: Array<{ value: unknown; splits: PaneSplits; dividerIds: string[] }> = [{ value: layout, splits: {}, dividerIds: [] }];
+  const result = new Map<string, { rect?: LayoutRect; splits: PaneSplits; dividerPath: PaneSplit[] }>();
+  const nodes: Array<{ value: unknown; splits: PaneSplits; dividerPath: PaneSplit[] }> = [{ value: layout, splits: {}, dividerPath: [] }];
   while (nodes.length) {
-    const { value, splits, dividerIds } = nodes.pop()!;
+    const { value, splits, dividerPath } = nodes.pop()!;
     const node = rexRecord(value);
     if (!node) continue;
     if (isRexBlock(node.block_id)) {
@@ -235,13 +240,13 @@ function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
         const [x, y, width, height] = value as [number, number, number, number];
         if (width > 0 && height > 0) rect = { x, y, width, height };
       }
-      result.set(node.block_id, { ...(rect ? { rect } : {}), splits, dividerIds });
+      result.set(node.block_id, { ...(rect ? { rect } : {}), splits, dividerPath });
     }
     const split = rexRecord(node.split);
     if (!split) continue;
     const { direction, ratio, split_id: id } = split;
     if (direction !== 'horizontal' && direction !== 'vertical') {
-      nodes.push({ value: split.after, splits, dividerIds }, { value: split.before, splits, dividerIds });
+      nodes.push({ value: split.after, splits, dividerPath }, { value: split.before, splits, dividerPath });
       continue;
     }
     const axis = direction === 'horizontal' ? 'width' : 'height';
@@ -252,11 +257,10 @@ function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
       : undefined;
     if (divider) dividers.set(divider.id, divider);
     // A divider moves every descendant, including those with a closer divider on the same axis.
-    const childDividers = divider ? [...dividerIds, divider.id] : dividerIds;
-    nodes.push(
-      { value: split.after, splits: { ...splits, [axis]: divider && { ...divider, isBefore: false } }, dividerIds: childDividers },
-      { value: split.before, splits: { ...splits, [axis]: divider && { ...divider, isBefore: true } }, dividerIds: childDividers },
-    );
+    for (const [isBefore, value] of [[false, split.after], [true, split.before]] as const) {
+      const child = divider && { ...divider, isBefore };
+      nodes.push({ value, splits: { ...splits, [axis]: child }, dividerPath: child ? [...dividerPath, child] : dividerPath });
+    }
   }
   return result;
 }
@@ -390,6 +394,200 @@ function readSize(value: Record<string, unknown>) {
   if (typeof columns !== 'number' || typeof rows !== 'number' || !Number.isInteger(columns)
     || !Number.isInteger(rows) || columns < 1 || rows < 1 || columns > 2000 || rows > 2000) throw invalidResponse();
   return { width: columns, height: rows };
+}
+
+type RexWindow = RexWindows[number];
+type RexPane = RexWindow['panes'][number];
+const splitAxis = (divider: PaneDivider): PaneResizeAxis => divider.direction === 'horizontal' ? 'width' : 'height';
+
+function gridMembers(window: RexWindow, divider: PaneDivider) {
+  const panes = window.panes.filter(pane => pane.paneType === TERMINAL && pane.dividerPath.some(split => split.id === divider.id));
+  if (panes.some(pane => window.sizeOwners.has(pane.id))) throw gridOwned();
+  if (panes.some(pane => !pane.renderable)) throw gridUnavailable();
+  return panes;
+}
+
+function gridLayout(window: RexWindow, dividers: PaneGridRestore['dividers']): PaneGridDividerState[] {
+  const related = new Set<string>();
+  const members = new Map<string, string[]>();
+  for (const pane of window.panes) {
+    const path = pane.dividerPath;
+    const member = JSON.stringify([pane.id, pane.paneType, pane.renderable, pane.layout?.layer,
+      path.map(split => [split.id, split.direction, split.isBefore])]);
+    for (const split of path) {
+      const group = members.get(split.id);
+      if (group) group.push(member);
+      else members.set(split.id, [member]);
+    }
+    const axes = new Set(path.filter(split => dividers.some(divider => divider.id === split.id)).map(split => split.direction));
+    for (const split of path) if (axes.has(split.direction)) related.add(split.id);
+  }
+  return [...related].sort().map(id => {
+    const divider = window.dividers.get(id);
+    if (!divider) throw topologyChanged();
+    const signature = createHash('sha256').update(JSON.stringify([
+      divider.before, divider.after, divider.direction, members.get(id)?.sort(),
+    ])).digest('hex');
+    return { id, ratio: divider.ratio, signature };
+  });
+}
+
+function expectedGridLayout(layout: PaneGridDividerState[], dividers: PaneGridRestore['dividers']) {
+  const ratios = new Map(dividers.map(divider => [divider.id, divider.expectedRatio]));
+  return layout.map(divider => ({ ...divider, ratio: ratios.get(divider.id) ?? divider.ratio }));
+}
+
+function gridDelta(pane: RexPane, divider: PaneDivider, beforeDelta: number) {
+  // Partition integer changes at shared edges so sibling widths/heights add up after rounding.
+  const index = pane.dividerPath.findIndex(split => split.id === divider.id);
+  let start = 0;
+  let length = 1;
+  for (const split of pane.dividerPath.slice(index + 1)) {
+    if (split.direction !== divider.direction) continue;
+    if (!split.isBefore) start += length * split.ratio;
+    length *= split.isBefore ? split.ratio : 1 - split.ratio;
+  }
+  const delta = pane.dividerPath[index]!.isBefore ? beforeDelta : -beforeDelta;
+  const magnitude = Math.abs(delta);
+  return Math.sign(delta) * (Math.round((start + length) * magnitude) - Math.round(start * magnitude));
+}
+
+async function applyRexPaneGrid(
+  target: RexPaneTarget, resize: PaneGridResize, initial: RexWindow,
+  readWindow: () => Promise<RexWindow>, call: Call, request: Call,
+): Promise<PaneGridRestore | { ok: true }> {
+  findPane(initial, target.block);
+  const terminal = (block: string) => terminalCall(call, { ...target, block });
+  const readGrid = async (block: string) => {
+    const value = await terminal(block)('size');
+    if (typeof value.owner === 'string' && value.owner) throw gridOwned();
+    if (value.owner !== null) throw gridUnavailable();
+    return readSize(value);
+  };
+  const dividerAt = (window: RexWindow, id: string) => {
+    const divider = window.dividers.get(id);
+    const first = initial.dividers.get(id);
+    if (!divider || !first || divider.direction !== first.direction
+      || divider.before !== first.before || divider.after !== first.after) throw topologyChanged();
+    return divider;
+  };
+  const inspect = (window: RexWindow, plan: PaneGridRestore) => {
+    const expected = new Set<string>();
+    for (const change of plan.dividers) {
+      const divider = dividerAt(window, change.id);
+      if (!sameRatio(divider.ratio, change.expectedRatio)) throw topologyChanged();
+      const axis = splitAxis(divider);
+      for (const pane of gridMembers(window, divider)) expected.add(pane.id + ':' + axis);
+    }
+    const layout = gridLayout(window, plan.dividers);
+    const saved = new Map(plan.layout.map(divider => [divider.id, divider]));
+    if (layout.length !== saved.size || layout.some(divider => {
+      const prior = saved.get(divider.id);
+      return !prior || divider.signature !== prior.signature || !sameRatio(divider.ratio, prior.ratio);
+    }) || expected.size !== plan.sizes.length || plan.sizes.some(size => !expected.has(size.block + ':' + size.axis))) {
+      throw topologyChanged();
+    }
+  };
+
+  let plan: PaneGridRestore;
+  if ('restore' in resize) {
+    plan = resize.restore;
+  } else {
+    const selected = findPane(initial, target.block);
+    const divider = selected.splits?.[resize.axis];
+    if (!divider || divider.id !== resize.id) throw topologyChanged();
+    if (!selected.renderable) throw gridUnavailable();
+    const beforeDelta = (divider.isBefore ? 1 : -1) * resize.delta;
+    const sizes = [];
+    for (const pane of gridMembers(initial, divider)) {
+      const size = (await readGrid(pane.id))[resize.axis];
+      const expectedSize = size + gridDelta(pane, divider, beforeDelta);
+      if (expectedSize < 1 || expectedSize > 2000) throw gridLimit();
+      sizes.push({ block: pane.id, axis: resize.axis, size, expectedSize });
+    }
+    const selectedSize = sizes.find(size => size.block === selected.id)!.size;
+    const sideRatio = divider.isBefore ? divider.ratio : 1 - divider.ratio;
+    // Rex's layout can have been set independently of the terminal grids. Move it from its
+    // current position in the requested direction, using the selected side's character scale.
+    const expectedRatio = divider.ratio + beforeDelta * sideRatio / selectedSize;
+    if (!isSplitRatio(expectedRatio)) throw gridLimit();
+    const dividers = [{ id: divider.id, ratio: divider.ratio, expectedRatio }];
+    plan = { dividers, sizes, layout: expectedGridLayout(gridLayout(initial, dividers), dividers) };
+  }
+
+  const restoring = 'restore' in resize;
+  const reversedDividers = plan.dividers.map(change => ({ ...change, expectedRatio: change.ratio }));
+  const original = {
+    dividers: reversedDividers,
+    sizes: plan.sizes.map(size => ({ ...size, expectedSize: size.size })),
+    layout: expectedGridLayout(plan.layout, reversedDividers),
+  };
+  const current = restoring ? plan : original;
+  const destination = restoring ? original : plan;
+  inspect(await readWindow(), current);
+  for (const size of current.sizes) {
+    if ((await readGrid(size.block))[size.axis] !== size.expectedSize) throw topologyChanged();
+  }
+
+  const rollbacks: Array<() => Promise<void>> = [];
+  try {
+    // Check the other axis immediately before writing since Rex requires both dimensions.
+    for (const [index, { block, axis, expectedSize }] of destination.sizes.entries()) {
+      const from = current.sizes[index]!.expectedSize;
+      if (from === expectedSize) continue;
+      const write = (grid: { width: number; height: number }, size: number) => {
+        const next = { ...grid, [axis]: size };
+        return terminal(block)('resize', { columns: next.width, rows: next.height });
+      };
+      inspect(await readWindow(), current);
+      const grid = await readGrid(block);
+      if (grid[axis] !== from) throw topologyChanged();
+      rollbacks.push(async () => {
+        const window = await readWindow();
+        if (!window.panes.some(pane => pane.id === block && pane.renderable)) throw topologyChanged();
+        const actual = await readGrid(block);
+        if (actual[axis] === from) return;
+        if (actual[axis] !== expectedSize) throw topologyChanged();
+        await write(actual, from);
+        if ((await readGrid(block))[axis] !== from) throw topologyChanged();
+      });
+      await write(grid, expectedSize);
+    }
+    const dividerState = [...current.dividers];
+    for (const [index, change] of destination.dividers.entries()) {
+      const window = await readWindow();
+      inspect(window, { ...destination, dividers: dividerState, layout: expectedGridLayout(destination.layout, dividerState) });
+      const divider = dividerAt(window, change.id);
+      const from = current.dividers[index]!.expectedRatio;
+      if (sameRatio(from, change.expectedRatio)) continue;
+      const write = (ratio: number) => request('session.resize_pane', {
+        direction: divider.direction, before_block_id: divider.before, after_block_id: divider.after, ratio,
+      });
+      rollbacks.push(async () => {
+        const window = await readWindow();
+        const actual = dividerAt(window, divider.id);
+        if (sameRatio(actual.ratio, from)) return;
+        if (!sameRatio(actual.ratio, change.expectedRatio)) throw topologyChanged();
+        gridMembers(window, actual);
+        await write(from);
+        if (!sameRatio(dividerAt(await readWindow(), divider.id).ratio, from)) throw topologyChanged();
+      });
+      await write(change.expectedRatio);
+      dividerState[index] = change;
+    }
+    inspect(await readWindow(), destination);
+    for (const size of destination.sizes) {
+      if ((await readGrid(size.block))[size.axis] !== size.expectedSize) throw topologyChanged();
+    }
+  } catch (error) {
+    let complete = true;
+    for (const rollback of rollbacks.reverse()) {
+      try { await rollback(); } catch { complete = false; }
+    }
+    if (!complete) throw gridPartial();
+    throw error;
+  }
+  return restoring ? { ok: true } : plan;
 }
 
 function modeSet(value: Record<string, unknown>, number: number): boolean {
@@ -557,7 +755,6 @@ export function createRexTerminal(socket: string) {
           ratio,
         });
         // Preserve Rex's before-side ratio in replies, so either side of a divider can restore it.
-        const sameRatio = (first: number, second: number) => Math.abs(first - second) < 1e-9;
         if ('restore' in resize) {
           const check = (view: RexWindows, change: typeof resize.restore[number]) => {
             const split = findDivider(view, change.id);
@@ -583,6 +780,10 @@ export function createRexTerminal(socket: string) {
         if (!sameRatio(current.ratio, ratio)) throw topologyChanged();
         return { previousRatio, ratio: current.ratio };
       }),
+    resizeGrid: (target: RexPaneTarget, resize: PaneGridResize, lifetime: RexRequestLifetime) =>
+      manage(target, lifetime, (request, windows, readView, call) => applyRexPaneGrid(
+        target, resize, findWindow(windows, target.window), async () => findWindow(await readView(), target.window), call, request,
+      )),
     closePane: (target: RexPaneTarget, lifetime: RexRequestLifetime) =>
       manage(target, lifetime, async (request, windows, readView) => {
         const window = findWindow(windows, target.window);
@@ -732,7 +933,7 @@ export function createRexTerminal(socket: string) {
       const panes: Array<typeof window.panes[number] & Partial<ReturnType<typeof readSize>> & {
         splitSizeOwner?: PaneSplitSizeOwner;
       }> = window.panes;
-      if (panes.length >= 2 && panes.every(pane => pane.layout?.layer === 0)) {
+      if (panes.length >= 2) {
         // Grid sizes decorate one open pane map. Return the outline even if a size probe stalls.
         const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZES_TIMEOUT_MS);
         try {

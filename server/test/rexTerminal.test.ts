@@ -133,7 +133,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
   empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false, terminalProcess,
-  startupSeed, startupOwner = null, terminalSize, listClients,
+  startupSeed, startupOwner = null, terminalSize, terminalResize, listClients,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
@@ -146,6 +146,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   terminalProcess?: () => unknown;
   startupSeed?: () => Buffer | undefined;
   startupOwner?: string | null;
+  terminalResize?: (blockId: string, size: { columns: number; rows: number }) => void;
   terminalSize?: (blockId: string) => Record<string, unknown> | Promise<Record<string, unknown>>;
   listClients?: (filter: Record<string, unknown>) => unknown;
 } = {}) {
@@ -302,9 +303,13 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
             const split = layout && 'split' in layout ? layout.split : undefined;
             const nested = split?.after.split;
             if (!split || !nested) throw new Error('expected split fixture');
-            managedWindows = payload.direction === 'horizontal'
-              ? mixedWindows(payload.ratio, nested.ratio)
-              : mixedWindows(split.ratio, payload.ratio);
+            const blocks = managedWindows[0]!.layers[0]!.blocks;
+            const outer = payload.before_block_id === block;
+            const nextWindows = outer ? mixedWindows(payload.ratio, nested.ratio) : mixedWindows(split.ratio, payload.ratio);
+            const nextLayer = nextWindows[0]!.layers[0]!;
+            if ('split' in nextLayer.layout && nextLayer.layout.split) nextLayer.layout.split.after.split.direction = nested.direction;
+            nextLayer.blocks = blocks;
+            managedWindows = nextWindows;
           }
           if (method === 'session.new_window') {
             managedWindows.push({ window_id: createdWindow, label: payload.window_label ?? 'Window 4',
@@ -327,6 +332,11 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
             return;
           }
           return reply({ columns: 80, rows: 24, owner: payload.block_id === createdBlock ? startupOwner : null });
+        case 'com.superlogical.terminal.resize':
+          expect(attached).toBe(true);
+          operations.push({ method, payload });
+          terminalResize?.(payload.block_id, payload.args);
+          return reply({});
         case 'com.superlogical.terminal.set_theme':
           expect(attached).toBe(true);
           startupCalls.push({ method, payload });
@@ -1142,6 +1152,83 @@ describe('shared terminal routes', () => {
       { id: verticalSplit, ratio: .5, expectedRatio: .6 },
     ] } }).expect(200, { ok: true });
     expect((await getPanes()).body).toEqual(initial);
+  });
+
+  it('adjusts actual Rex columns across stacked peers and restores both dimensions and divider', async () => {
+    const sizes = new Map([block, filesBlock, remoteBlock].map(id => [id, {columns: 80, rows: 24}]));
+    const { api, operations, setWindows } = await startRex({
+      management: true,
+      terminalSize: id => ({ ...sizes.get(id), owner: null }),
+      terminalResize: (id, size) => { sizes.set(id, size); },
+    });
+    const windows = mixedWindows(.5);
+    windows[0]!.layers[0]!.blocks = [shell(block), shell(filesBlock), shell(remoteBlock)];
+    setWindows(windows);
+    const pane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+    const resize = (grid: unknown) => api.post('/api/resize').set(auth).send({ pane, grid });
+    const { body: restore } = await resize({ axis: 'width', id: horizontalSplit, delta: 10 }).expect(200);
+    expect([...sizes.values()]).toEqual([{columns: 90, rows: 24}, {columns: 70, rows: 24}, {columns: 70, rows: 24}]);
+    expect(restore.dividers).toEqual([{id: horizontalSplit, ratio: .5, expectedRatio: .5625}]);
+    expect(operations).toContainEqual({method: 'session.resize_pane', payload: expect.objectContaining({ratio: .5625})});
+
+    await resize({ restore }).expect(200, { ok: true });
+    expect([...sizes.values()]).toEqual(Array(3).fill({columns: 80, rows: 24}));
+    expect(operations).toContainEqual({method: 'session.resize_pane', payload: expect.objectContaining({ratio: .5})});
+  });
+
+  it('restores earlier Rex grid writes if the next pane gains a size owner mid-adjustment', async () => {
+    const sizes = new Map([block, filesBlock, remoteBlock].map(id => [id, {columns: 80, rows: 24}]));
+    let desktopConnected = false;
+    const { api, operations, setWindows } = await startRex({
+      management: true,
+      terminalSize: id => ({ ...sizes.get(id), owner: id === filesBlock && desktopConnected ? 'client:desktop' : null }),
+      terminalResize: (id, size) => {
+        sizes.set(id, size);
+        if (id === block && size.columns === 90) desktopConnected = true;
+      },
+    });
+    const windows = mixedWindows(.5);
+    windows[0]!.layers[0]!.blocks = [shell(block), shell(filesBlock), shell(remoteBlock)];
+    setWindows(windows);
+    const pane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+    await api.post('/api/resize').set(auth).send({ pane, grid: { axis: 'width', id: horizontalSplit, delta: 10 } })
+      .expect(409).expect(({ body }) => expect(body.code).toBe('REX_GRID_OWNED'));
+    expect([...sizes.values()]).toEqual(Array(3).fill({columns: 80, rows: 24}));
+    expect(operations).toEqual([90, 80].map(columns => ({
+      method: 'com.superlogical.terminal.resize',
+      payload: { session_id: session, block_id: block, args: { columns, rows: 24 } },
+    })));
+  });
+
+  it('keeps integer resize steps reversible and rejects a restore after an external same-axis split edit', async () => {
+    const sizes = new Map([block, filesBlock, remoteBlock].map(id => [id, {columns: 80, rows: 24}]));
+    const { api, operations, setWindows } = await startRex({
+      management: true,
+      terminalSize: id => ({ ...sizes.get(id), owner: null }),
+      terminalResize: (id, size) => { sizes.set(id, size); },
+    });
+    const setHorizontal = (width: number, inner: number) => {
+      const windows = mixedWindows(width, inner);
+      const layer = windows[0]!.layers[0]!;
+      if ('split' in layer.layout && layer.layout.split) layer.layout.split.after.split.direction = 'horizontal';
+      layer.blocks = [shell(block), shell(filesBlock), shell(remoteBlock)];
+      setWindows(windows);
+    };
+    setHorizontal(.5, .5);
+    const pane = `rex:p:${instance}:${session.slice(8)}:${window.slice(7)}:${block.slice(6)}`;
+    const resize = (grid: unknown) => api.post('/api/resize').set(auth).send({ pane, grid });
+    const adjust = (delta: number) => resize({ axis: 'width', id: horizontalSplit, delta }).expect(200);
+    await adjust(1);
+    expect([...sizes.values()].map(size => size.columns)).toEqual([81, 79, 80]);
+    await adjust(-1);
+    expect([...sizes.values()].map(size => size.columns)).toEqual([80, 80, 80]);
+
+    const { body: restore } = await adjust(10);
+    const writes = operations.length;
+    setHorizontal(restore.dividers[0].expectedRatio, .7);
+    await resize({ restore }).expect(409).expect(({ body }) => expect(body.code).toBe('REX_TOPOLOGY_CHANGED'));
+    expect(operations).toHaveLength(writes);
+    expect([...sizes.values()].map(size => size.columns)).toEqual([90, 75, 75]);
   });
 
   it('rejects a replaced Rex divider and preserves desktop changes before restoring any split', async () => {

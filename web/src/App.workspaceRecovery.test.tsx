@@ -66,7 +66,7 @@ const api = vi.hoisted(() => ({
   getWorkspaceRestoreOperation: vi.fn(),
   resizeWindow: vi.fn(),
   resizePane: vi.fn(),
-  resizeRexSplit: vi.fn(),
+  resizeRexGrid: vi.fn(),
   getWindowLayout: vi.fn(),
   applyWindowLayout: vi.fn(),
   restoreWindowSize: vi.fn(),
@@ -2123,7 +2123,7 @@ describe('App management dimensions', () => {
     expect(screen.getByText(/无法单独调整宽度。请在窗口管理中调整窗口宽度。/)).toBeTruthy();
   });
 
-  it('adjusts and restores Rex split percentages in the existing pane management sheet', async () => {
+  it('adjusts and restores actual Rex split sizes in the existing pane management sheet', async () => {
     const sessionId = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
     const windowId = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
     const binding = `rex:session:${sessionId}`;
@@ -2132,25 +2132,37 @@ describe('App management dimensions', () => {
     const first = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
     const second = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e1`;
     const split = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
-    const panes = (ratio: number, columns = 80) => [
+    const files = `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e2`;
+    const panes = (ratio: number, columns = 80, neighborColumns = 80) => [
       { id: first, width: columns, height: 29, splitRatios: { width: { id: split, ratio, beforeRatio: ratio } }, layout: { x: 0, y: 0, width: ratio, height: 1, layer: 0 } },
-      { id: second, width: 40, height: 29, splitRatios: { width: { id: split, ratio: 1 - ratio, beforeRatio: ratio } }, layout: { x: ratio, y: 0, width: 1 - ratio, height: 1, layer: 0 } },
+      { id: second, width: neighborColumns, height: 29, splitRatios: { width: { id: split, ratio: 1 - ratio, beforeRatio: ratio } }, layout: { x: ratio, y: 0, width: 1 - ratio, height: 1, layer: 0 } },
+      { id: files, renderable: false, paneType: 'com.superlogical.fs',
+        splitRatios: { height: { id: 'unrelated', ratio: .5, beforeRatio: .5 } } },
+      { id: `rex:p:fixture:${sessionId}:${windowId}:975efde3-0fa4-45df-bea1-364dc6d4b0e3`,
+        renderable: false, splitSizeOwner: { dividerIds: ['unrelated'], label: 'Another Mac' } },
     ];
     localStorage.setItem('tw_bound', JSON.stringify([binding]));
     api.getSessions.mockResolvedValue([rexSession]);
     api.getWindows.mockResolvedValue([rexWindow]);
     api.getPanes.mockResolvedValue(panes(.5));
-    api.resizeRexSplit.mockImplementationOnce(async () => {
-      api.getPanes.mockResolvedValue(panes(.6, 91));
-      return { previousRatio: .5, ratio: .6 };
+    api.resizeRexGrid.mockImplementationOnce(async () => {
+      api.getPanes.mockResolvedValue(panes(.6, 94, 70));
+      return {
+        dividers: [{ id: split, ratio: .5, expectedRatio: .6 }],
+        layout: [{ id: split, signature: 'a'.repeat(64), ratio: .6 }],
+        sizes: [
+          { block: 'block:' + first.split(':').at(-1), axis: 'width', size: 84, expectedSize: 94 },
+          { block: 'block:' + second.split(':').at(-1), axis: 'width', size: 80, expectedSize: 70 },
+        ],
+      };
     }).mockImplementationOnce(async () => {
-      api.getPanes.mockResolvedValue(panes(.5));
+      api.getPanes.mockResolvedValue(panes(.5, 84));
       return { ok: true };
     });
     await renderApp();
     await act(async () => { await windowBarProps().onManagePane(first); });
-    expect(screen.getByText('50%')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '分屏高度 +1%' })).toBeNull();
+    expect(screen.getByText('80 列')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '分屏高度 +1' })).toBeNull();
 
     api.getPanes.mockResolvedValueOnce(panes(.5, 84));
     await act(async () => { await windowBarProps().onBeforePaneMapOpen?.(rexWindow.id); });
@@ -2158,28 +2170,41 @@ describe('App management dimensions', () => {
     const oldMap = deferred<ReturnType<typeof panes>>();
     api.getPanes.mockReturnValueOnce(oldMap.promise);
     const pendingMap = windowBarProps().onBeforePaneMapOpen?.(rexWindow.id);
+    const staleOpen = deferred<ReturnType<typeof panes>>();
+    api.getPanes.mockReturnValueOnce(staleOpen.promise);
+    const pendingOpen = windowBarProps().onManagePane(second);
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10%' }));
+      fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
       await flush();
     });
-    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(first, { axis: 'width', id: split, delta: 10 });
-    expect(screen.getByText('60%')).toBeTruthy();
+    expect(api.resizeRexGrid).toHaveBeenLastCalledWith(first, { axis: 'width', id: split, delta: 10 });
+    expect(screen.getByText('94 列')).toBeTruthy();
     expect(windowBarProps().panes[0]?.layout).toMatchObject({ width: .6 });
     await act(async () => { oldMap.resolve(panes(.5, 84)); await pendingMap; });
-    expect(windowBarProps().panes[0]?.width).toBe(91);
-    expect(screen.getByText('60%')).toBeTruthy();
-    await act(async () => { await windowBarProps().onManagePane(second); });
-    expect(screen.getByText('40%')).toBeTruthy();
+    expect(windowBarProps().panes[0]?.width).toBe(94);
+    expect(screen.getByText('94 列')).toBeTruthy();
+    await act(async () => { staleOpen.resolve(panes(.5, 84)); await pendingOpen; });
+    expect(screen.getByText('70 列')).toBeTruthy();
+    await act(async () => { await windowBarProps().onManagePane(files); });
+    expect(screen.queryByRole('button', { name: '分屏宽度 +10' })).toBeNull();
+    expect(screen.getByRole('button', { name: '恢复分屏布局' }).matches(':enabled')).toBe(true);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '恢复分屏比例' }));
+      fireEvent.click(screen.getByRole('button', { name: '恢复分屏布局' }));
       await flush();
     });
-    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(second, {
-      restore: [{ id: split, ratio: .5, expectedRatio: .6 }],
+    expect(api.resizeRexGrid).toHaveBeenLastCalledWith(files, {
+      restore: {
+        dividers: [{ id: split, ratio: .5, expectedRatio: .6 }],
+        layout: [{ id: split, signature: 'a'.repeat(64), ratio: .6 }],
+        sizes: [
+          { block: 'block:' + first.split(':').at(-1), axis: 'width', size: 84, expectedSize: 94 },
+          { block: 'block:' + second.split(':').at(-1), axis: 'width', size: 80, expectedSize: 70 },
+        ],
+      },
     });
-    expect(screen.getByText('50%')).toBeTruthy();
-    expect(windowBarProps().panes[0]?.width).toBe(80);
+    expect(screen.queryByRole('button', { name: '恢复分屏布局' })).toBeNull();
+    expect(windowBarProps().panes[0]?.width).toBe(84);
     expect(terminal.flash).not.toHaveBeenCalled();
   });
 
@@ -2195,18 +2220,22 @@ describe('App management dimensions', () => {
     const leftColumn = { id: 'left-column', ratio: .5, beforeRatio: .5 };
     const leftRow = { id: 'left-row', ratio: .5, beforeRatio: .5 };
     const panes = (ratio: number, owner?: { label?: string }) => [
-      { id: left, splitRatios: { width: leftColumn, height: leftRow } },
-      { id: right, splitRatios: { width: { id: 'right-column', ratio, beforeRatio: ratio } } },
-      { id: rightSibling, splitRatios: { width: { id: 'right-column', ratio: 1 - ratio, beforeRatio: ratio } },
+      { id: left, width: 80, height: 24, splitRatios: { width: leftColumn, height: leftRow } },
+      { id: right, width: ratio === .5 ? 80 : 90, height: 24, splitRatios: { width: { id: 'right-column', ratio, beforeRatio: ratio } } },
+      { id: rightSibling, width: ratio === .5 ? 80 : 70, height: 24, splitRatios: { width: { id: 'right-column', ratio: 1 - ratio, beforeRatio: ratio } },
         ...(owner ? { splitSizeOwner: { dividerIds: ['root-column', 'right-column'], ...owner } } : {}) },
     ];
     localStorage.setItem('tw_bound', JSON.stringify([binding]));
     api.getSessions.mockResolvedValue([{ id: `rex:s:fixture:${sessionId}`, name: binding, backend: 'rex', displayName: 'work' }]);
     api.getWindows.mockResolvedValue([rexWindow]);
     api.getPanes.mockResolvedValue(panes(.5));
-    api.resizeRexSplit.mockImplementationOnce(async () => {
+    api.resizeRexGrid.mockImplementationOnce(async () => {
       api.getPanes.mockResolvedValue(panes(.6));
-      return { previousRatio: .5, ratio: .6 };
+      return {
+        dividers: [{ id: 'right-column', ratio: .5, expectedRatio: .6 }],
+        layout: [{ id: 'right-column', signature: 'a'.repeat(64), ratio: .6 }],
+        sizes: [{ block: 'block:' + right.split(':').at(-1), axis: 'width', size: 80, expectedSize: 90 }],
+      };
     }).mockImplementationOnce(async () => {
       api.getPanes.mockResolvedValue(panes(.5));
       return { ok: true };
@@ -2219,17 +2248,18 @@ describe('App management dimensions', () => {
     await act(async () => { await windowBarProps().onManagePane(right); });
     expect(api.getPanes).toHaveBeenLastCalledWith(rexWindow.id, { fresh: true });
     expect(screen.getByText('Louie MacBook 正在控制尺寸，暂无法修改')).toBeTruthy();
+    expect(screen.getByText('80 列')).toBeTruthy();
     await act(async () => { staleMap.resolve(panes(.5)); await pendingMap; });
-    expect(screen.getByRole('button', { name: '分屏宽度 +10%' }).matches(':disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: '分屏宽度 +10' }).matches(':disabled')).toBe(true);
 
     api.getPanes.mockResolvedValue(panes(.5));
     await flush(5_000);
-    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10%' }));
+    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
     await flush();
-    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(right, { axis: 'width', id: 'right-column', delta: 10 });
+    expect(api.resizeRexGrid).toHaveBeenLastCalledWith(right, { axis: 'width', id: 'right-column', delta: 10 });
 
     await act(async () => { await windowBarProps().onManagePane(left); });
-    const sizeButtons = () => screen.getAllByRole('button', { name: /分屏(宽度|高度) |恢复分屏比例/ });
+    const sizeButtons = () => screen.getAllByRole('button', { name: /分屏(宽度|高度) |恢复分屏布局/ });
     expect(sizeButtons()).toHaveLength(10);
     expect(sizeButtons().every(button => button.matches(':enabled'))).toBe(true);
 
@@ -2239,12 +2269,12 @@ describe('App management dimensions', () => {
     expect(sizeButtons().every(button => button.matches(':disabled'))).toBe(true);
     expect(screen.getByRole('button', { name: '左右分屏' }).matches(':enabled')).toBe(true);
     expect(screen.getByRole('button', { name: '上下分屏' }).matches(':enabled')).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10%' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏比例' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏布局' })[0]!);
     fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
     expect(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' })).toBeTruthy();
     await flush();
-    expect(api.resizeRexSplit).toHaveBeenCalledOnce();
+    expect(api.resizeRexGrid).toHaveBeenCalledOnce();
 
     api.getPanes.mockResolvedValue(panes(.6, {}));
     await flush(5_000);
@@ -2255,25 +2285,27 @@ describe('App management dimensions', () => {
     await flush(5_000);
     expect(screen.queryByText(/正在控制尺寸/)).toBeNull();
     expect(sizeButtons().every(button => button.matches(':enabled'))).toBe(true);
-    fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏比例' })[0]!);
+    fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏布局' })[0]!);
     await flush();
-    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(left, { restore: [
-      { id: 'right-column', ratio: .5, expectedRatio: .6 },
-    ] });
+    expect(api.resizeRexGrid).toHaveBeenLastCalledWith(left, { restore: {
+      dividers: [{ id: 'right-column', ratio: .5, expectedRatio: .6 }],
+      layout: [{ id: 'right-column', signature: 'a'.repeat(64), ratio: .6 }],
+      sizes: [{ block: 'block:' + right.split(':').at(-1), axis: 'width', size: 80, expectedSize: 90 }],
+    } });
 
     const failedOpen = deferred<ReturnType<typeof panes>>();
     api.getPanes.mockReturnValueOnce(failedOpen.promise);
     const pendingOpen = windowBarProps().onManagePane(right);
     await act(async () => { await windowBarProps().onManagePane(left); });
     await act(async () => { failedOpen.reject(new Error('older ownership read failed')); await pendingOpen; });
-    expect(screen.getByRole('button', { name: '分屏高度 +10%' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '分屏高度 +10' })).toBeTruthy();
 
     const pickedPane = deferred<ReturnType<typeof panes>>();
     api.getPanes.mockReturnValueOnce(pickedPane.promise);
     const pickedPaneOpen = windowBarProps().onManagePane(right);
     act(() => windowBarProps().onSelectPane(right));
     await act(async () => { pickedPane.resolve(panes(.5)); await pickedPaneOpen; });
-    expect(screen.queryByRole('button', { name: '分屏高度 +10%' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '分屏高度 +10' })).toBeNull();
     api.closePane.mockResolvedValue({ ok: true });
     api.getPanes.mockResolvedValue(panes(.5).filter(pane => pane.id !== right));
     fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));

@@ -33,10 +33,10 @@ import {
 } from './storage.js';
 import type { ChatTone, ConversationFontSize, RootView } from './storage.js';
 import type { EditableDoc } from './api.js';
-import type { PaneResizeAxis, PaneSplitResize, PaneSplitRestore, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
+import type { PaneGridResize, PaneGridRestore, PaneResizeAxis, PaneSplitRestore, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
 import { LATEST_RELEASE } from './changelog.js';
 import {
-  getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, resizeRexSplit, getWindowLayout,
+  getSessions, getSessionTopology, getWindows, getPanes, resizeWindow, resizePane, resizeRexGrid, getWindowLayout,
   applyWindowLayout, restoreWindowSize, sendText, createWindow,
   renameSession, deleteSession, renameWindow, deleteWindow, swapWindows, fetchDoc, fetchImageUrl, fetchPaneCwd,
   getStates, getOrphans, takeoverOrphan, getAgentDiscovery, markAgentTerminalNotificationsRead,
@@ -120,7 +120,7 @@ import TerminalSessionName from './components/TerminalSessionName.js';
 import NewWindowModal from './components/NewWindowModal.jsx';
 import RenameModal from './components/RenameModal.jsx';
 import ActionSheet from './components/ActionSheet.jsx';
-import ColumnStepper from './components/ColumnStepper.jsx';
+import ColumnStepper, { SizeRestoreButton } from './components/ColumnStepper.jsx';
 import FileManager from './components/FileManager.jsx';
 import GitPanel from './components/GitPanel.jsx';
 import UploadOverlay from './components/UploadOverlay.jsx';
@@ -224,7 +224,7 @@ interface RexPaneResizeFlow {
   windowId: string;
   selection: symbol;
   pending: Promise<void>;
-  restore: PaneSplitRestore[];
+  restore: PaneGridRestore | null;
 }
 
 interface CurrentWorkspace {
@@ -438,9 +438,67 @@ function pickSelectionPane(panes: readonly HostPane[], rememberedPaneId: string 
     ? requestedPaneId : pickId(panes, rememberedPaneId);
 }
 
+function rememberRexGrid(previous: PaneGridRestore | null, change: PaneGridRestore): PaneGridRestore | null {
+  const oldDividers = new Map(previous?.dividers.map(divider => [divider.id, divider]));
+  const sizeKey = (size: PaneGridRestore['sizes'][number]) => size.block + ':' + size.axis;
+  const oldSizes = new Map(previous?.sizes.map(size => [sizeKey(size), size]));
+  const oldLayout = new Map(previous?.layout.map(divider => [divider.id, divider]));
+  const previousRatios = new Map(change.dividers.map(divider => [divider.id, divider.ratio]));
+  const layoutChanged = change.layout.some(divider => {
+    const prior = oldLayout.get(divider.id);
+    return prior && (prior.signature !== divider.signature
+      || Math.abs(prior.ratio - (previousRatios.get(divider.id) ?? divider.ratio)) >= 1e-9);
+  }) || change.sizes.some(size => {
+    const prior = oldSizes.get(sizeKey(size));
+    return prior && prior.expectedSize !== size.size;
+  });
+  if (layoutChanged) {
+    oldDividers.clear();
+    oldSizes.clear();
+    oldLayout.clear();
+  }
+  for (const divider of change.layout) oldLayout.set(divider.id, divider);
+  for (const divider of change.dividers) {
+    oldDividers.set(divider.id, { ...divider, ratio: oldDividers.get(divider.id)?.ratio ?? divider.ratio });
+  }
+  for (const size of change.sizes) {
+    const key = sizeKey(size);
+    oldSizes.set(key, { ...size, size: oldSizes.get(key)?.size ?? size.size });
+  }
+  const dividers = [...oldDividers.values()];
+  const sizes = [...oldSizes.values()];
+  return dividers.some(divider => Math.abs(divider.expectedRatio - divider.ratio) >= 1e-9)
+    || sizes.some(size => size.expectedSize !== size.size) ? { dividers, sizes, layout: [...oldLayout.values()] } : null;
+}
+
+function rexGridRestoreChanged(restore: PaneGridRestore, panes: readonly HostPane[]) {
+  const ratios = new Map<string, number>();
+  const dimensions = new Map(panes.map(pane => ['block:' + pane.id.split(':').at(-1), pane]));
+  for (const pane of panes) {
+    for (const split of Object.values(pane.splitRatios ?? {})) {
+      if (split) ratios.set(split.id, split.beforeRatio);
+    }
+  }
+  return restore.dividers.some(divider => {
+    const ratio = ratios.get(divider.id);
+    return ratio === undefined || Math.abs(ratio - divider.expectedRatio) >= 1e-9;
+  }) || restore.sizes.some(size => {
+    const pane = dimensions.get(size.block);
+    return !pane || (pane[size.axis] !== undefined && pane[size.axis] !== size.expectedSize);
+  });
+}
+
+const paneSizeAxes = ['width', 'height'] as const;
+
+function rexGridSplit(pane: HostPane | undefined, axis: PaneResizeAxis) {
+  const size = pane?.[axis];
+  return typeof size === 'number' && Number.isFinite(size) ? pane?.splitRatios?.[axis] : undefined;
+}
+
 function rexPaneSizeOwners(panes: readonly HostPane[], pane: HostPane | undefined, restore: readonly PaneSplitRestore[] = []) {
   const dividers = new Set(restore.map(change => change.id));
-  for (const split of Object.values(pane?.splitRatios ?? {})) {
+  for (const axis of paneSizeAxes) {
+    const split = rexGridSplit(pane, axis);
     if (split) dividers.add(split.id);
   }
   const owners = new Set<string | undefined>();
@@ -3357,7 +3415,10 @@ export default function App() {
         && sessionSelectionRef.current === sessionSelection && (windowId === targetWindowId || windowId === windowAtStart));
     };
     const advanceGeometryRevision = () => {
-      if (rexRead) windowGeometryRevisionRef.current.set(targetWindowId, (windowGeometryRevisionRef.current.get(targetWindowId) ?? 0) + 1);
+      if (!rexRead) return undefined;
+      const revision = (windowGeometryRevisionRef.current.get(targetWindowId) ?? 0) + 1;
+      windowGeometryRevisionRef.current.set(targetWindowId, revision);
+      return revision;
     };
     const beginRexFlow = () => {
       if (!isRexPaneAddress(paneId)) {
@@ -3366,20 +3427,29 @@ export default function App() {
       }
       const selection = Symbol();
       if (rexPaneResizeRef.current?.windowId !== targetWindowId) {
-        rexPaneResizeRef.current = { windowId: targetWindowId, selection, pending: Promise.resolve(), restore: [] };
+        rexPaneResizeRef.current = { windowId: targetWindowId, selection, pending: Promise.resolve(), restore: null };
       } else {
         rexPaneResizeRef.current.selection = selection;
       }
-      setPaneLayoutRestoreReady(rexPaneResizeRef.current.restore.length > 0);
+      setPaneLayoutRestoreReady(!!rexPaneResizeRef.current.restore);
       setPaneSplitError(null);
     };
     // Fence topology and map reads started before or during the fresh ownership read.
-    advanceGeometryRevision();
+    const revision = advanceGeometryRevision();
     try {
-      const panes = await (rexRead ? getPanes(targetWindowId, { fresh: true }) : getPanes(targetWindowId));
-      if (!isCurrentRead() || !panes.some((pane) => pane.id === paneId)) return;
-      advanceGeometryRevision();
-      refreshPanes(targetWindowId, panes);
+      let panes = await (rexRead ? getPanes(targetWindowId, { fresh: true }) : getPanes(targetWindowId));
+      if (!isCurrentRead()) return;
+      const fresh = !rexRead || windowGeometryRevisionRef.current.get(targetWindowId) === revision;
+      if (!fresh) {
+        const opened = currentRef.current;
+        if (opened?.window.id !== targetWindowId) return;
+        panes = opened.panes;
+      }
+      if (!panes.some(pane => pane.id === paneId)) return;
+      if (fresh) {
+        advanceGeometryRevision();
+        refreshPanes(targetWindowId, panes);
+      }
       if (managePaneWindowRef.current !== targetWindowId) {
         if (managePaneWindowRef.current) savedLayoutsRef.current.delete(managePaneWindowRef.current);
         savedLayoutsRef.current.delete(targetWindowId);
@@ -3499,7 +3569,7 @@ export default function App() {
     })}
   </>;
 
-  const resizeManagedRexSplit = useCallback((resize: PaneSplitResize) => {
+  const resizeManagedRexGrid = useCallback((resize: PaneGridResize) => {
     const flow = rexPaneResizeRef.current;
     const paneId = managePane;
     if (!flow || !paneId) return;
@@ -3508,44 +3578,32 @@ export default function App() {
     flow.pending = flow.pending.then(async () => {
       if (!isOpen()) return;
       const panes = currentRef.current?.panes ?? [];
-      if (rexPaneSizeOwners(panes, panes.find(pane => pane.id === paneId), flow.restore).size) return;
+      if (rexPaneSizeOwners(panes, panes.find(pane => pane.id === paneId), flow.restore?.dividers).size) return;
       setPaneSplitError(null);
       let error: string | null = null;
       try {
-        const result = await resizeRexSplit(paneId, resize);
-        if ('restore' in resize) {
-          flow.restore = [];
-        } else if ('ratio' in result && result.ratio !== result.previousRatio) {
-          const prior = flow.restore.find(change => change.id === resize.id);
-          const ratio = prior && Math.abs(prior.expectedRatio - result.previousRatio) < 1e-9
-            ? prior.ratio : result.previousRatio;
-          flow.restore = flow.restore.filter(change => change.id !== resize.id);
-          if (Math.abs(ratio - result.ratio) >= 1e-9) {
-            flow.restore.push({ id: resize.id, ratio, expectedRatio: result.ratio });
-          }
-        }
+        const result = await resizeRexGrid(paneId, resize);
+        flow.restore = 'dividers' in result ? rememberRexGrid(flow.restore, result) : null;
       } catch (cause) {
         if (handledAuth(cause)) return;
-        error = t(cause instanceof ApiError && cause.status === 409 ? 'resize.splitChanged' : 'resize.splitFailed');
+        const code = cause instanceof ApiError ? cause.code : null;
+        if ('restore' in resize && code === 'REX_TOPOLOGY_CHANGED') flow.restore = null;
+        if (code === 'REX_GRID_OWNED') error = t('resize.rexSizeUnknown');
+        else if (code === 'REX_GRID_LIMIT') error = t('resize.rexSizeLimit');
+        else if (code === 'REX_GRID_UNAVAILABLE') error = t('resize.rexSizeUnavailable');
+        else error = t(cause instanceof ApiError && cause.status === 409 ? 'resize.splitChanged' : 'resize.splitFailed');
       }
       const readbackRevision = (windowGeometryRevisionRef.current.get(flow.windowId) ?? 0) + 1;
       windowGeometryRevisionRef.current.set(flow.windowId, readbackRevision);
       try {
         const panes = await getPanes(flow.windowId, { fresh: true });
         const isCurrentReadback = windowGeometryRevisionRef.current.get(flow.windowId) === readbackRevision;
-        if (isCurrentReadback) refreshPanes(flow.windowId, panes);
-        if (error && isCurrentReadback) {
-          // A multi-divider restore can complete some writes before the layout changes.
-          const ratios = new Map<string, number>();
-          for (const pane of panes) {
-            for (const split of Object.values(pane.splitRatios ?? {})) {
-              if (split) ratios.set(split.id, split.beforeRatio);
-            }
-          }
-          flow.restore = flow.restore.filter(change => {
-            const ratio = ratios.get(change.id);
-            return ratio !== undefined && Math.abs(ratio - change.expectedRatio) < 1e-9;
-          });
+        if (isCurrentReadback) {
+          refreshPanes(flow.windowId, panes);
+          if (error && flow.restore && rexGridRestoreChanged(flow.restore, panes)) flow.restore = null;
+          if (error === t('resize.rexSizeUnknown') && rexPaneSizeOwners(
+            panes, panes.find(pane => pane.id === paneId), flow.restore?.dividers,
+          ).size) error = null;
         }
       } catch (cause) {
         if (handledAuth(cause)) return;
@@ -3553,7 +3611,7 @@ export default function App() {
       }
       if (isOpen()) {
         setPaneSplitError(error);
-        setPaneLayoutRestoreReady(flow.restore.length > 0);
+        setPaneLayoutRestoreReady(!!flow.restore);
       }
     }).finally(() => setPaneResizePending(count => count - 1));
   }, [managePane, handledAuth, refreshPanes]);
@@ -3612,7 +3670,7 @@ export default function App() {
   const restoreManagedPaneLayout = useCallback(async () => {
     if (isRexPaneAddress(managePane)) {
       const restore = rexPaneResizeRef.current?.restore;
-      if (restore?.length) resizeManagedRexSplit({ restore });
+      if (restore) resizeManagedRexGrid({ restore });
       return;
     }
     const windowId = current?.window?.id;
@@ -3635,7 +3693,7 @@ export default function App() {
       savedLayoutsRef.current.delete(windowId);
       setPaneLayoutRestoreReady(false);
     } catch (e) { handledAuth(e); }
-  }, [current, managePane, refreshPanes, handledAuth, resizeManagedRexSplit]);
+  }, [current, managePane, refreshPanes, handledAuth, resizeManagedRexGrid]);
 
   // Split `paneId` into two (dir 'h' left|right, 'v' top/bottom); jump the phone to the new pane. The
   // decision logic (call the api, refetch, pick the new pane) lives in paneActions.js — unit-tested there.
@@ -5185,19 +5243,23 @@ export default function App() {
   };
   const managedPane = current?.panes?.find((pane) => pane.id === managePane);
   const managedRexPane = isRexPaneAddress(managePane);
-  const paneSizeControls = (['width', 'height'] as const).map(axis => {
+  const restorePaneControl = {
+    onRestore: restoreManagedPaneLayout,
+    restoreLabel: t(managedRexPane ? 'resize.restoreGrid' : 'resize.restoreRatio'),
+    restoreDisabled: !paneLayoutRestoreReady || paneResizePending > 0,
+  };
+  const paneSizeControls = paneSizeAxes.map(axis => {
     if (!managedPane || !managePane) return null;
     const width = axis === 'width';
     const label = t(width ? 'resize.paneWidth' : 'resize.paneHeight');
-    const restore = {
-      onRestore: restoreManagedPaneLayout,
-      restoreLabel: t('resize.restoreRatio'),
-      restoreDisabled: !paneLayoutRestoreReady || paneResizePending > 0,
-    };
     if (managedRexPane) {
       const split = managedPane.splitRatios?.[axis];
-      return split && <ColumnStepper key={axis} label={label} ratio={split.ratio}
-        onAdjust={(delta: number) => resizeManagedRexSplit({ axis, id: split.id, delta })} {...restore} />;
+      const size = managedPane[axis];
+      const unit = width ? 'resize.columns' : 'resize.rows';
+      if (typeof size !== 'number' || !Number.isFinite(size)) return null;
+      if (!split) return <p key={axis} className="settings-hint">{label} · {t(unit, { n: size })}</p>;
+      return <ColumnStepper key={axis} label={label} cols={size} unit={unit}
+        onAdjust={delta => resizeManagedRexGrid({ axis, id: split.id, delta })} {...restorePaneControl} />;
     }
     const canResize = width ? canResizePaneWidth : canResizePaneHeight;
     if (!canResize(current?.panes, managePane)) {
@@ -5208,10 +5270,15 @@ export default function App() {
     const size = width ? managedPaneWidth : managedPaneHeight;
     return typeof size === 'number' && Number.isFinite(size) && <ColumnStepper key={axis} label={label}
       cols={size} unit={width ? 'resize.columns' : 'resize.rows'}
-      onAdjust={(delta, displayedValue) => void resizeManagedPaneDimension(axis, delta, displayedValue)} {...restore} />;
+      onAdjust={(delta, displayedValue) => void resizeManagedPaneDimension(axis, delta, displayedValue)} {...restorePaneControl} />;
   });
-  const rexSizeOwners = managedRexPane && paneSizeControls.some(Boolean)
-    ? rexPaneSizeOwners(current?.panes ?? [], managedPane, rexPaneResizeRef.current?.restore) : null;
+  const rexHasStepper = managedRexPane && paneSizeAxes.some(axis => rexGridSplit(managedPane, axis));
+  const rexRestoreOnly = managedRexPane && !!managedPane && paneLayoutRestoreReady && !rexHasStepper;
+  const paneSizeContent = <>{paneSizeControls}{rexRestoreOnly && <div className="sheet-size-buttons">
+    <SizeRestoreButton {...restorePaneControl} />
+  </div>}</>;
+  const rexSizeOwners = rexHasStepper || rexRestoreOnly
+    ? rexPaneSizeOwners(current?.panes ?? [], managedPane, rexPaneResizeRef.current?.restore?.dividers) : null;
   const rexSizeOwnerMessage = rexSizeOwners?.size === 1 && rexSizeOwners.has(undefined)
     ? t('resize.rexSizeUnknown') : rexSizeOwners?.size ? t('resize.rexSizeControlled', {
       owners: new Intl.ListFormat(getLangCode()).format(
@@ -5697,9 +5764,9 @@ export default function App() {
         ] : []}
       >
         {rexSizeOwners ? <div className="sheet-size-section">
-          <fieldset className="sheet-size-group" disabled={!!rexSizeOwnerMessage}>{paneSizeControls}</fieldset>
+          <fieldset className="sheet-size-group" disabled={!!rexSizeOwnerMessage}>{paneSizeContent}</fieldset>
           <p className="sheet-size-owner" role="status">{rexSizeOwnerMessage}</p>
-        </div> : paneSizeControls}
+        </div> : paneSizeContent}
         {managedRexPane && paneSplitError && <p className="sheet-error" role="alert">{paneSplitError}</p>}
       </ActionSheet>
       <FileManager

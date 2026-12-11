@@ -797,7 +797,7 @@ describe('WindowBar', () => {
 });
 
 
-it('uses equal Rex pane-map tracks, shows split percentages and keeps placeholders marked', () => {
+it('uses equal Rex pane-map tracks, shows terminal dimensions and keeps placeholders marked', () => {
   const rexPanes = [
     { id: 'rex:p:left', name: 'Shell', renderable: true, width: 106, height: 29, layout: { x: 0, y: 0, width: .65, height: 1, layer: 0 },
       splitRatios: { width: { id: 'left-right', ratio: .65, beforeRatio: .65 } } },
@@ -815,7 +815,7 @@ it('uses equal Rex pane-map tracks, shows split percentages and keeps placeholde
   ]);
   expect(options[1].getAttribute('aria-label')).toMatch(/Files.+暂不可显示/);
   expect(options.map(option => !!option.querySelector('.terminal-mark'))).toEqual([true, false, true]);
-  expect(options.map(option => option.querySelector('.pmc-dims')?.textContent)).toEqual(['65%×100%', undefined, '35%×70%']);
+  expect(options.map(option => option.querySelector('.pmc-dims')?.textContent)).toEqual(['106×29', undefined, '37×18']);
 });
 
 it('shows Rex terminal icons in single-pane tabs and prefers an Agent mark when reported', () => {

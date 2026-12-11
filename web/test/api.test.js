@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
-import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexSplit } from '../src/api.js';
+import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexGrid } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -252,23 +252,29 @@ describe('api request timeout', () => {
     expect(fetchMock).toHaveBeenLastCalledWith(`/api/windows?session=${encodeURIComponent(session)}`, expect.any(Object));
   });
 
-  it('carries native divider percentages from the panes API into the shared resize endpoint', async () => {
+  it('carries the actual cell adjustment from the panes API into the shared resize endpoint', async () => {
     const suffix = 'fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
     const window = `rex:w:${suffix}`;
     const pane = `rex:p:${suffix}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
     const id = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
+    const plan = {
+      dividers: [{ id, ratio: .5, expectedRatio: .5625 }],
+      layout: [{ id, signature: 'a'.repeat(64), ratio: .5625 }],
+      sizes: [{ block: 'block:975efde3-0fa4-45df-bea1-364dc6d4b0e0', axis: 'width', size: 80, expectedSize: 90 }],
+    };
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonRes(200, [{ id: pane, splitRatios: {
+      .mockResolvedValueOnce(jsonRes(200, [{ id: pane, width: 80, height: 24, splitRatios: {
         width: { id, ratio: .5, beforeRatio: .5 }, height: { id, ratio: 1, beforeRatio: .5 },
       } }]))
-      .mockResolvedValueOnce(jsonRes(200, { previousRatio: .5, ratio: .6 }));
+      .mockResolvedValueOnce(jsonRes(200, plan));
     vi.stubGlobal('fetch', fetchMock);
     const [target] = await getPanes(window);
     expect(target.splitRatios).toEqual({ width: { id, ratio: .5, beforeRatio: .5 } });
-    const split = { axis: 'width', id: target.splitRatios.width.id, delta: 10 };
-    await expect(resizeRexSplit(pane, split)).resolves.toEqual({ previousRatio: .5, ratio: .6 });
+    expect(target.width).toBe(80);
+    const grid = { axis: 'width', id: target.splitRatios.width.id, delta: 10 };
+    await expect(resizeRexGrid(pane, grid)).resolves.toEqual(plan);
     expect(fetchMock).toHaveBeenLastCalledWith('/api/resize', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ pane, split }),
+      method: 'POST', body: JSON.stringify({ pane, grid }),
     }));
   });
 
