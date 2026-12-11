@@ -11,6 +11,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复项目终端创建响应丢失后，重试找回终端却跳过启动命令的问题。
+- 修复 Codex 共享服务的 socket 残留时，会话无法恢复的问题。
 - 修复中断 Codex 后继续在终端提问，切到对话页看不到新回复的问题。
 - macOS 目录监听失效时，Handmux 会继续提供服务，状态仍可刷新。
 - 启动失败时，命令行会明确报错；服务重启期间，`handmux status` 会显示实际状态。

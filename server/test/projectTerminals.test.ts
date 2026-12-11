@@ -38,17 +38,25 @@ it('creates and reconnects an independent project terminal through the authentic
  } finally {await runtime.close()}
 });
 
-async function fixture(){
+async function fixture({ loseCreateReply = false } = {}){
  const home=tmpHome('hm-terminal-runtime-');const runtime=await createProjectTaskRuntime({home});
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  let observed:any={kind:'missing'};
- const carrier={read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:any[])=>intents.map(()=>observed)),
+ let foregroundStatus: 'idle' | 'running' | undefined;
+ const carrier={read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:any[],includeResourceStatus?:boolean)=>intents.map(()=>includeResourceStatus && foregroundStatus ? {...observed,foregroundStatus} : observed)),
   create:vi.fn(async(intent:any,before:()=>Promise<void>)=>{await before();observed={kind:'owned',target:{epoch:'12:100',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1',runnerPid:20}};return observed}),
   destroy:vi.fn(async(_intent:any,before:()=>Promise<void>)=>{await before();observed={kind:'missing'};return observed}),rename:vi.fn(async(_i:any,_n:any,before:()=>Promise<void>)=>{await before()}),command:vi.fn(async(_i:any,_n:any,before:()=>Promise<void>)=>{await before()})};
+ if (loseCreateReply) {
+  const createShell = carrier.create.getMockImplementation()!;
+  carrier.create.mockImplementationOnce(async (intent, before) => {
+   await createShell(intent, before);
+   throw new Error('lost new-session response');
+  });
+ }
  let serial=Promise.resolve();
  const deps={runtime,carrier,lock:{withLock:async<T>(_owner:any,fn:()=>Promise<T>)=>{const previous=serial;let release!:()=>void;serial=new Promise<void>(resolve=>{release=resolve});await previous;try{return await fn()}finally{release()}}},resolveCwd:async(cwd:string)=>({real:cwd})};
  const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
- return {runtime,project,carrier,deps,service:createProjectTerminalRuntime(deps),restart:()=>createProjectTerminalRuntime(deps),setObserved:(next:any)=>{observed=next}};
+ return {runtime,project,carrier,deps,service:createProjectTerminalRuntime(deps),restart:()=>createProjectTerminalRuntime(deps),setObserved:(next:any)=>{observed=next},setForegroundStatus:(next:typeof foregroundStatus)=>{foregroundStatus=next}};
 }
 it('converges simultaneous retries and rejects changed create parameters',async()=>{
  const f=await fixture();try{const input={requestId:'same',name:'debug'};const [a,b]=await Promise.all([f.service.create(f.project.id,input),f.service.create(f.project.id,input)]);expect(a.terminal.id).toBe(b.terminal.id);expect(f.carrier.create).toHaveBeenCalledTimes(1);
@@ -62,6 +70,7 @@ it('reports a directory lost before tmux dispatch and creates exactly once when 
   let rows=foreign;
   const run=vi.fn(async(args:string[])=>{
    if(args[0]==='list-panes')return rows;
+   if(args[0]==='display-message' && args.at(-1)==='#{pane_in_mode}')return '0';
    if(args[0]!=='new-session')throw Error(`Unexpected mutation: ${args[0]}`);
    const env=args.filter((_arg,index)=>args[index-1]==='-e');
    const marker=(name:string)=>env.find(arg=>arg.startsWith(`${name}=`))!.slice(name.length+1);
@@ -82,7 +91,7 @@ it('reports a directory lost before tmux dispatch and creates exactly once when 
   const [first,second]=await Promise.all([post().expect(201),post().expect(201)]);
   expect(first.body).toEqual(second.body);
   expect(first.body).toMatchObject({terminal:{name:'debug',cwd},runtime:{status:'running',target:{paneId:'%2'}}});
-  expect(run.mock.calls.map(([args])=>args[0]).filter(cmd=>cmd!=='list-panes')).toEqual(['new-session']);
+  expect(run.mock.calls.map(([args])=>args[0]).filter(cmd=>cmd!=='list-panes' && cmd!=='display-message')).toEqual(['new-session']);
   expect(command).toHaveBeenCalledTimes(1);
   expect(command).toHaveBeenCalledWith('%2','printf hello',expect.any(Function));
   expect(rows.split('\n')[0]).toBe(foreign);
@@ -96,6 +105,74 @@ it('never replays unknown creation after restart and does not write observations
  f.setObserved({kind:'missing'});expect((await f.service.list(f.project.id))[0]!.runtime.status).toBe('unavailable');
  await f.restart().create(f.project.id,{requestId:'lost'});expect(f.carrier.create).toHaveBeenCalledTimes(1);
  }finally{await f.runtime.close()}
+});
+it('dispatches a prepared startup command once after a recovered shell is verified idle', async () => {
+ const f = await fixture({ loseCreateReply: true });
+ try {
+  const input = { requestId: 'lost', cmd: 'printf hello' };
+  const store = createProjectTerminalStore(f.runtime.requireDatabase(), () => {});
+  const receipt = () => store.byRequest(f.project.id, input.requestId);
+  const first = await f.service.create(f.project.id, input);
+  expect(first.runtime.status).toBe('unavailable');
+  expect(receipt()?.cmdPhase).toBe('prepared');
+
+  const restarted = f.restart();
+  expect((await restarted.read(f.project.id, first.terminal.id)).runtime).toMatchObject({ status: 'running', commandUnconfirmed: true });
+  await expect(restarted.create(f.project.id, { ...input, cmd: 'printf changed' })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+  for (const foreground of ['running', undefined] as const) {
+   f.setForegroundStatus(foreground);
+   const retry = await restarted.create(f.project.id, input);
+   expect(retry.runtime).toMatchObject({ status: 'running', commandUnconfirmed: true });
+   expect(receipt()?.cmdPhase).toBe('prepared');
+   expect(f.carrier.command).not.toHaveBeenCalled();
+  }
+  f.setForegroundStatus('idle');
+  f.carrier.command.mockImplementationOnce(async (_intent, _cmd, before) => {
+   expect(receipt()?.cmdPhase).toBe('dispatched');
+   await before();
+  });
+
+  const retries = await Promise.all([restarted.create(f.project.id, input), restarted.create(f.project.id, input)]);
+  for (const retry of retries) {
+   expect(retry.terminal.id).toBe(first.terminal.id);
+   expect(retry.runtime.status).toBe('running');
+   expect(retry.runtime.commandUnconfirmed).toBeUndefined();
+  }
+  expect(receipt()?.cmdPhase).toBe('complete');
+  expect(f.carrier.create).toHaveBeenCalledTimes(1);
+  expect(f.carrier.command).toHaveBeenCalledTimes(1);
+  expect(f.carrier.command).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ paneId: '%1' }) }), input.cmd, expect.any(Function));
+ } finally {
+  await f.runtime.close();
+ }
+});
+it('withholds Enter if the recovered shell gets a foreground job after the paste', async () => {
+ const f = await fixture({ loseCreateReply: true });
+ try {
+  const input = { requestId: 'lost', cmd: 'printf hello' };
+  await f.service.create(f.project.id, input);
+  f.setForegroundStatus('idle');
+  const paste = vi.fn();
+  const enter = vi.fn();
+  f.carrier.command.mockImplementationOnce(async (_intent, cmd, before) => {
+   await before();
+   paste(cmd);
+   f.setForegroundStatus('running');
+   await before();
+   enter();
+  });
+  const retry = await f.restart().create(f.project.id, input);
+  expect(paste).toHaveBeenCalledWith(input.cmd);
+  expect(enter).not.toHaveBeenCalled();
+  expect(retry.runtime.commandUnconfirmed).toBe(true);
+  const receipt = createProjectTerminalStore(f.runtime.requireDatabase(), () => {}).byRequest(f.project.id, input.requestId);
+  expect(receipt?.cmdPhase).toBe('dispatched');
+  f.setForegroundStatus('idle');
+  await f.service.create(f.project.id, input);
+  expect(f.carrier.command).toHaveBeenCalledTimes(1);
+ } finally {
+  await f.runtime.close();
+ }
 });
 it('distinguishes exited, owned dead, unknown and replaced carrier without granting writes',async()=>{
  const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one'});for(const [observation,status] of [[{kind:'missing'},'exited'],[{kind:'owned',target:first.runtime.target,dead:true},'dead'],[{kind:'unknown'},'unavailable'],[{kind:'mismatch'},'unavailable']] as const){f.setObserved(observation);expect((await f.service.read(f.project.id,first.terminal.id)).runtime.status).toBe(status)}

@@ -3,6 +3,7 @@ import { defaultRun, isForegroundProcess, isShell, normTty, parseTtyProcessRows,
 import type { RunCommand, TtyProcessRow } from '../agents/scanUtils.js';
 import { createPaneAdoption, originalPaneObservation } from '../agent-runtime/adoptPane.js';
 import { createOwnedProjectTmux } from '../agent-runtime/ownedProjectTmux.js';
+import { serializePaneInput } from '../paneInput.js';
 import { runPaneCommand } from '../tmux/commands.js';
 import type { ProjectTerminalIntent } from './terminals.js';
 import type { ProjectTerminalCarrier } from './terminalRuntime.js';
@@ -52,7 +53,15 @@ export function createProjectTerminalTmux(run: (args: string[]) => Promise<strin
         },
         create: (intent, before) => shared.create(owned(intent), before, undefined, intent.terminal.name),
         destroy: (intent, before) => shared.destroy(owned(intent), before), rename: (intent, name, before) => shared.rename(owned(intent), name, before),
-        command: async (intent, cmd, before) => { if (!intent.target)
-            throw Error('Terminal target unavailable'); await command(intent.target.paneId, cmd, () => shared.beforeWrite(owned(intent), before)); },
+        async command(intent, cmd, before) {
+            const paneId = intent.target?.paneId;
+            if (!paneId) throw Error('Terminal target unavailable');
+            const beforePaneWrite = () => shared.beforeWrite(owned(intent), async () => {
+                await before();
+                const mode = await run(['display-message', '-p', '-t', paneId, '#{pane_in_mode}']);
+                if (mode.trim() !== '0') throw Error('Terminal pane input mode could not be confirmed');
+            });
+            await serializePaneInput(paneId, () => command(paneId, cmd, beforePaneWrite));
+        },
     };
 }

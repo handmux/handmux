@@ -119,9 +119,17 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   unlink = (file: string) => { try { fs.unlinkSync(file); } catch (error) { if (errorCode(error) !== 'ENOENT') throw error; } },
   waitOptions,
   sharedRoot = async (socket, id) => {
-    try { fs.lstatSync(socket); }
+    let isSocket: boolean;
+    try { isSocket = fs.lstatSync(socket).isSocket(); }
     catch (error) { if (errorCode(error) === 'ENOENT') return 'absent'; throw error; }
-    return probeSharedCodexRoot(socket, id);
+    try { return await probeSharedCodexRoot(socket, id); }
+    catch (error) {
+      // An inactive daemon can leave its socket behind or remove it before connect.
+      const code = errorCode(error);
+      if (isSocket && error instanceof Error && 'syscall' in error && error.syscall === 'connect'
+        && (code === 'ECONNREFUSED' || code === 'ENOENT')) return 'absent';
+      throw error;
+    }
   },
 }: RunManagedCodexOptions = {}): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   signal?.throwIfAborted();

@@ -24,7 +24,7 @@ it('uses terminal ownership without a fake role and reads an entire list in one 
 it('checks ownership before both startup command writes and refuses a changed target',async()=>{
  const {createProjectTerminalTmux}=await import('../src/projectTask/terminalTmux.js');
  let owner='token';let writes=0;
- const run=vi.fn(async()=>`12|100|\\$2|hm-t-operation|@2|\\%2|0|40|1|1|0|${owner}|terminal|operation`);
+ const run=vi.fn(async(args:string[])=>args[0]==='display-message'?'0':`12|100|\\$2|hm-t-operation|@2|\\%2|0|40|1|1|0|${owner}|terminal|operation`);
  const carrier=createProjectTerminalTmux(run,async(_pane,_cmd,before)=>{await before?.();writes++;owner='other';await before?.();writes++;});
  const record:any={terminal:{id:'terminal',name:'debug'},operationId:'operation',ownerToken:'token',sessionName:'hm-t-operation',cwd:'/tmp',phase:'observed',target:{epoch:'12:100',sessionId:'$2',sessionName:'hm-t-operation',windowId:'@2',paneId:'%2',runnerPid:40}};
  await expect(carrier.command(record,'echo hi',async()=>{})).rejects.toThrow('identity changed');expect(writes).toBe(1);

@@ -1,4 +1,7 @@
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   codexAppSocketPath,
@@ -45,6 +48,65 @@ describe('managed Codex launcher', () => {
     })).rejects.toThrow(/daemon unavailable/);
     expect(spawns).toBe(0);
   });
+
+  it('resumes through a pane-owned App Server when the daemon socket has no listener', async () => {
+    const home = fs.mkdtempSync('/tmp/hm-codex-');
+    const codexHome = path.join(home, 'codex');
+    const daemonSocket = path.join(codexHome, 'app-server-control', 'app-server-control.sock');
+    const temporarySocket = path.join(home, 'listener.sock');
+    const listener = http.createServer();
+    try {
+      fs.mkdirSync(path.dirname(daemonSocket), { recursive: true });
+      listener.listen(temporarySocket);
+      await once(listener, 'listening');
+      // Leave a real socket inode behind after Node closes its original bind path.
+      fs.renameSync(temporarySocket, daemonSocket);
+      listener.close();
+      await once(listener, 'close');
+      const stale = fs.lstatSync(daemonSocket);
+      expect(stale.isSocket()).toBe(true);
+
+      const id = '12345678-1234-1234-1234-123456789abc';
+      const calls: Array<{ command: string; args: readonly string[] }> = [];
+      const paneSocket = `unix://${home}/.handmux/codex-app/7.sock`;
+      await expect(runManagedCodex(['resume', id], {
+        home, cwd: '/work/current', env: { TMUX_PANE: '%7', CODEX_HOME: codexHome },
+        waitOptions: { exists: () => true },
+        spawn: (command, args) => {
+          calls.push({ command, args });
+          return child({ exits: calls.length === 2 });
+        },
+      })).resolves.toBe(0);
+      expect(calls).toEqual([
+        { command: 'codex', args: ['app-server', '--listen', paneSocket] },
+        { command: 'codex', args: ['--remote', paneSocket, '--cd', '/work/current', 'resume', id] },
+      ]);
+      expect(fs.lstatSync(daemonSocket)).toMatchObject({ ino: stale.ino, dev: stale.dev });
+    } finally {
+      if (listener.listening) await new Promise<void>((resolve) => listener.close(() => resolve()));
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a regular file at the daemon socket path before spawning a writer', async () => {
+    const home = fs.mkdtempSync('/tmp/hm-codex-');
+    const daemonSocket = path.join(home, '.codex', 'app-server-control', 'app-server-control.sock');
+    try {
+      fs.mkdirSync(path.dirname(daemonSocket), { recursive: true });
+      fs.writeFileSync(daemonSocket, 'regular file');
+      let spawns = 0;
+      await expect(runManagedCodex(['resume', '12345678-1234-1234-1234-123456789abc'], {
+        home, env: { TMUX_PANE: '%7' }, waitOptions: { exists: () => true },
+        spawn: () => { spawns++; return child({ exits: true }); },
+      })).rejects.toThrow(/connect/);
+      expect(spawns).toBe(0);
+      expect(fs.existsSync(path.join(home, '.handmux'))).toBe(false);
+      expect(fs.readFileSync(daemonSocket, 'utf8')).toBe('regular file');
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('uses a private deterministic socket per tmux pane', () => {
     expect(codexAppSocketPath('%42', '/home/me')).toBe('/home/me/.handmux/codex-app/42.sock');
     expect(() => codexAppSocketPath('42', '/home/me')).toThrow(/tmux pane/);
