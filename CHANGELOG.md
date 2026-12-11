@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复对话断线恢复或长对话持续更新后，部分消息无法通过上翻找回的问题。
 - 修复项目终端创建响应丢失后，重试找回终端却跳过启动命令的问题。
 - 修复 Codex 共享服务的 socket 残留时，会话无法恢复的问题。
 - 修复中断 Codex 后继续在终端提问，切到对话页看不到新回复的问题。

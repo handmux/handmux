@@ -136,42 +136,67 @@ function reconcileLatestPage(
   previous: AgentConversationProjection,
   options: {
     retainHistoricalPrefix?: boolean;
+    pageStartUnchanged?: boolean;
     retainUnmatchedLive?: boolean;
-    consumeUnmatchedLiveGrace?: boolean;
+    historyBarrier?: boolean;
   } = {},
-): AgentConversationProjection {
+): { projection: AgentConversationProjection; keepsHistoryStart: boolean } {
   const seeded = seedAgentConversationProjection(items, streamSequence, previous, {
     retainDurableUpdates: options.retainHistoricalPrefix ?? false,
   });
   const seededKeys = new Set(seeded.slots.map((slot) => slot.key));
-  const firstSeededPreviousIndex = previous.slots.findIndex((slot) => seededKeys.has(slot.key));
   const lastSeededPreviousIndex = previous.slots.reduce((latest, slot, index) => (
     seededKeys.has(slot.key) ? index : latest
   ), -1);
-  const retainedPrefix = options.retainHistoricalPrefix
-    ? previous.slots.slice(0, firstSeededPreviousIndex < 0
-      ? previous.slots.length : firstSeededPreviousIndex).filter((slot) => !slot.live)
+  // After a gap or reconnect, only an exact durable match joins the two windows. A history barrier
+  // in a continuous stream can already account for newer rows through live events.
+  const firstItemId = items[0]?.id;
+  const overlap = options.retainHistoricalPrefix
+    ? previous.slots.findIndex((slot) => options.historyBarrier ? seededKeys.has(slot.key)
+      : !slot.live && firstItemId !== undefined
+        && (slot.durableItem?.id ?? durableItemId(slot.item)) === firstItemId)
+    : -1;
+  const prefixEnd = overlap < 0 && options.retainHistoricalPrefix && options.historyBarrier
+    ? previous.slots.length : overlap;
+  const retainedPrefix = prefixEnd > 0
+    ? previous.slots.slice(0, prefixEnd).filter((slot) => !slot.live)
     : [];
   const unmatchedLive = options.retainUnmatchedLive ? previous.slots.flatMap((slot, index) => (
     slot.live
-      && (slot.historyGrace !== true || !options.consumeUnmatchedLiveGrace)
+      && (slot.historyGrace !== true || !options.historyBarrier)
       && index > lastSeededPreviousIndex && !seededKeys.has(slot.key)
       ? [{
         ...slot,
-        ...(options.consumeUnmatchedLiveGrace ? { historyGrace: true as const } : {}),
+        ...(options.historyBarrier ? { historyGrace: true as const } : {}),
       }]
       : []
   )) : [];
-  return trimLatestProjection(retainedPrefix.length || unmatchedLive.length
-    ? { ...seeded, slots: [...retainedPrefix, ...seeded.slots, ...unmatchedLive] }
-    : seeded);
+  const tail = [...seeded.slots, ...unmatchedLive];
+  const keepsHistoryStart = options.pageStartUnchanged !== false
+    && prefixEnd >= 0 && retainedPrefix.length + tail.length <= MAX_AGENT_CONVERSATION_ITEMS;
+  return {
+    projection: trimLatestProjection({
+      ...seeded, slots: keepsHistoryStart ? [...retainedPrefix, ...tail] : tail,
+    }),
+    keepsHistoryStart,
+  };
 }
 
 interface PageState {
   viewId: string;
   historyVersion: string;
+  historyStartId: string | undefined;
   previousCursor?: string;
   hasMore: boolean;
+}
+
+function historyStartId(projection: AgentConversationProjection): string | undefined {
+  const first = projection.slots[0];
+  return first && !first.live ? first.durableItem?.id ?? durableItemId(first.item) : undefined;
+}
+
+function hasPageStart(page: PageState | null, projection: AgentConversationProjection): boolean {
+  return page?.historyStartId === undefined || page.historyStartId === historyStartId(projection);
 }
 
 interface SendAttempt {
@@ -376,6 +401,7 @@ export function useAgentConversation(
   const projectionFrameRef = useRef<number | null>(null);
   const latestProjectionRef = useRef(emptyAgentConversationProjection());
   const atLatestRef = useRef(true);
+  const loadOlderInFlightRef = useRef<object | null>(null);
   const loadLatestInFlightRef = useRef<{
     promise: Promise<void>;
     forced: boolean;
@@ -484,6 +510,7 @@ export function useAgentConversation(
 
   useEffect(() => {
     const generation = ++generationRef.current;
+    loadOlderInFlightRef.current = null;
     loadLatestInFlightRef.current = null;
     const controller = new AbortController();
     const runKey = run?.sessionId
@@ -523,8 +550,7 @@ export function useAgentConversation(
       setSending(activeOperationKey !== null && sendBusyRef.current.has(activeOperationKey));
       setInterrupting(activeOperationKey !== null && interruptBusyRef.current.has(activeOperationKey));
     } else {
-      // Keep the visible durable projection, but do not expose a cursor from the abandoned observation.
-      pageRef.current = null;
+      // Hide pagination during reconnect; the next snapshot can confirm the retained boundary.
       setPage(null);
     }
     setError(null);
@@ -594,38 +620,49 @@ export function useAgentConversation(
     const acceptPage = (
       value: ConversationPage,
       streamSequence: number,
-      options: { retainUnmatchedLive?: boolean; consumeUnmatchedLiveGrace?: boolean } = {},
+      options: { historyBarrier?: boolean } = {},
     ): void => {
       if (!current()) return;
       const previousPage = pageRef.current;
       const sameView = projectionViewIdRef.current === value.viewId;
       // `streamSequence` belongs to this ready checkpoint only. A reconnect creates a fresh
       // observation epoch, so drafts and the previous sequence must never leak across it.
-      const next = reconcileLatestPage(
+      const { projection: next, keepsHistoryStart } = reconcileLatestPage(
         value.items,
         streamSequence,
         latestProjectionRef.current,
         {
           retainHistoricalPrefix: sameView,
+          pageStartUnchanged: !atLatestRef.current || hasPageStart(previousPage, latestProjectionRef.current),
           ...options,
           // A reconnect baseline may precede a completed live reply's rollout write. Retain
           // settled slots in this view; only a history barrier consumes the existing grace.
-          retainUnmatchedLive: sameView && (options.retainUnmatchedLive ?? true),
+          retainUnmatchedLive: sameView,
         },
       );
       projectionViewIdRef.current = value.viewId;
       latestProjectionRef.current = next;
-      if (!atLatestRef.current) return;
+      if (!atLatestRef.current) {
+        if (previousPage?.viewId === value.viewId) setPage(previousPage);
+        return;
+      }
       projectionRef.current = next;
       setProjection(next);
-      const nextPage: PageState = sameView && previousPage ? {
+      const retainCursor = keepsHistoryStart && previousPage?.viewId === value.viewId
+        && previousPage.historyStartId === historyStartId(next);
+      const nextPage: PageState = retainCursor ? {
         ...previousPage,
         historyVersion: value.historyVersion,
       } : {
         viewId: value.viewId, historyVersion: value.historyVersion,
+        historyStartId: historyStartId(next),
         hasMore: value.hasMore,
         ...(value.previousCursor === undefined ? {} : { previousCursor: value.previousCursor }),
       };
+      if (!retainCursor) {
+        loadOlderInFlightRef.current = null;
+        setLoadingOlder(false);
+      }
       pageRef.current = nextPage;
       setPage(nextPage);
       canonicalReadyRef.current = true;
@@ -635,7 +672,7 @@ export function useAgentConversation(
       expectedViewId?: string,
       expectedHistoryVersion?: string,
       streamSequence = 0,
-      options: { retainUnmatchedLive?: boolean; consumeUnmatchedLiveGrace?: boolean } = {},
+      options: { historyBarrier?: boolean } = {},
     ): Promise<void> => {
       let result = await readAgentConversationPage(run, {
         limit: 50,
@@ -696,8 +733,7 @@ export function useAgentConversation(
                   );
                   if (event.type === 'history.changed') {
                     await readLatest(event.viewId, event.historyVersion, event.sequence, {
-                      retainUnmatchedLive: true,
-                      consumeUnmatchedLiveGrace: true,
+                      historyBarrier: true,
                     });
                   } else if (event.type === 'stream.gap') {
                     sawTerminalGap = true;
@@ -721,8 +757,7 @@ export function useAgentConversation(
                 setProjection(bounded);
                 if (event.type === 'history.changed') {
                   await readLatest(event.viewId, event.historyVersion, event.sequence, {
-                    retainUnmatchedLive: true,
-                    consumeUnmatchedLiveGrace: true,
+                    historyBarrier: true,
                   });
                 } else if (event.type === 'stream.gap') {
                   sawTerminalGap = true;
@@ -1378,22 +1413,26 @@ export function useAgentConversation(
   const loadOlder = useCallback(async (): Promise<void> => {
     assertAccess();
     if (!stateMatchesIdentity) return;
-    if (!run?.sessionId || !page?.hasMore || !page.previousCursor || loadingOlder) return;
-    const generation = generationRef.current;
-    const current = (): boolean => generationRef.current === generation;
+    const requestedPage = pageRef.current;
+    if (!run?.sessionId || !page || !requestedPage?.hasMore || !requestedPage.previousCursor
+      || loadOlderInFlightRef.current || !hasPageStart(requestedPage, projectionRef.current)) return;
+    const flight = {};
+    loadOlderInFlightRef.current = flight;
+    const current = (): boolean => loadOlderInFlightRef.current === flight;
     setLoadingOlder(true);
     try {
       const result = await readAgentConversationPage(run, {
-        before: page.previousCursor, limit: 50,
-        expectedViewId: page.viewId, expectedHistoryVersion: page.historyVersion,
+        before: requestedPage.previousCursor, limit: 50,
+        expectedViewId: requestedPage.viewId, expectedHistoryVersion: requestedPage.historyVersion,
       });
-      if (!current()) return;
+      if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
       if (result.status !== 'ok') {
         // A real view replacement invalidates this pagination chain. Keep the reader's current window
         // intact and let the existing "reload latest" action cross that boundary explicitly.
         const staleWindow: PageState = {
           viewId: result.currentViewId,
           historyVersion: result.currentHistoryVersion,
+          historyStartId: requestedPage.historyStartId,
           hasMore: false,
         };
         pageRef.current = staleWindow;
@@ -1420,18 +1459,20 @@ export function useAgentConversation(
       } else if (atLatestRef.current) {
         latestProjectionRef.current = next;
       }
+      const latestVersion = pageRef.current?.historyVersion ?? requestedPage.historyVersion;
       const nextPage: PageState = {
-        viewId: result.page.viewId, historyVersion: result.page.historyVersion,
+        viewId: result.page.viewId,
+        historyVersion: latestVersion === requestedPage.historyVersion ? result.page.historyVersion : latestVersion,
+        historyStartId: historyStartId(next),
         hasMore: result.page.hasMore,
         ...(result.page.previousCursor === undefined ? {} : { previousCursor: result.page.previousCursor }),
       };
-      projectionViewIdRef.current = result.page.viewId;
       pageRef.current = nextPage;
       setPage(nextPage);
       canonicalReadyRef.current = true;
       setCanonicalReady(true);
     } catch (cause) {
-      if (!current()) return;
+      if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
       if (cause instanceof UnauthorizedError) authRef.current?.();
       if (stalePage(cause)) {
         const currentPage = pageRef.current;
@@ -1448,10 +1489,12 @@ export function useAgentConversation(
       if (staleRun(cause) && await recoverRun(run)) return;
       throw cause;
     } finally {
-      // A page request from the previous pane/run must not clear a newer request's spinner.
-      if (current()) setLoadingOlder(false);
+      if (current()) {
+        loadOlderInFlightRef.current = null;
+        setLoadingOlder(false);
+      }
     }
-  }, [loadingOlder, page, recoverRun, run, stateMatchesIdentity, assertAccess]);
+  }, [page, recoverRun, run, stateMatchesIdentity, assertAccess]);
 
   const loadLatest = useCallback((
     options: { force?: boolean } = {},
@@ -1501,7 +1544,7 @@ export function useAgentConversation(
             if (forced) throw new Error('Authoritative latest read was not applied');
             return;
           }
-          const next = reconcileLatestPage(
+          const { projection: next } = reconcileLatestPage(
             result.page.items,
             latestProjectionRef.current.lastSequence,
             latestProjectionRef.current,
@@ -1514,11 +1557,14 @@ export function useAgentConversation(
           const nextPage: PageState = {
             viewId: result.page.viewId,
             historyVersion: result.page.historyVersion,
+            historyStartId: historyStartId(next),
             hasMore: result.page.hasMore,
             ...(result.page.previousCursor === undefined
               ? {} : { previousCursor: result.page.previousCursor }),
           };
           projectionViewIdRef.current = result.page.viewId;
+          loadOlderInFlightRef.current = null;
+          setLoadingOlder(false);
           pageRef.current = nextPage;
           setPage(nextPage);
           setAtLatest(true);
@@ -1581,7 +1627,8 @@ export function useAgentConversation(
     canonicalReady: stateMatchesIdentity && canonicalReady,
     items: projectedItems,
     canonicalItems: items,
-    hasMore: stateMatchesIdentity && access?.allowed !== false ? page?.hasMore ?? false : false,
+    hasMore: stateMatchesIdentity && access?.allowed !== false && page?.hasMore === true
+      && hasPageStart(page, projection),
     atLatest: stateMatchesIdentity ? atLatest : true,
     loadingOlder: stateMatchesIdentity && loadingOlder,
     sending: stateMatchesIdentity

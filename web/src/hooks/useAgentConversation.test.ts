@@ -2190,7 +2190,92 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
-  it('preserves loaded history and its oldest cursor when durable tail output changes', async () => {
+  it.each(['a stream gap', 'a stream gap with an older page in flight', 'a stream gap at capacity', 'a live trim at capacity'])('can page back after %s', async (scenario) => {
+    const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const hasOlderRead = scenario === 'a stream gap with an older page in flight';
+    const liveTrim = scenario === 'a live trim at capacity';
+    const atLimit = liveTrim || scenario === 'a stream gap at capacity';
+    const initialEnd = atLimit ? 1000 : hasOlderRead ? 80 : 50;
+    const latestStart = atLimit ? 952 : 131;
+    const messages = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, index) => ({
+      id: String(start + index), sessionId: run.sessionId, status: 'complete' as const,
+      kind: 'message' as const, role: 'assistant' as const, content: [],
+    }));
+    const page = (start: number, end: number, historyVersion: string) => ({
+      status: 'ok' as const,
+      page: {
+        sessionId: run.sessionId, viewId: 'view-1', historyVersion,
+        items: messages(start, end), hasMore: start > 1,
+        ...(start > 1 ? { previousCursor: String(start) } : {}),
+      },
+    });
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: { agentId: run.agentId, sessionId: run.sessionId }, run,
+      viewId: 'view-1', historyVersion: 'history-1', capabilities: { history: true, live: 'delta' },
+    });
+    const oldRead = deferred<ReturnType<typeof page>>();
+    let advanced = false;
+    vi.mocked(readAgentConversationPage).mockImplementation(async (_run, request) => {
+      if (request.before) {
+        if (hasOlderRead && request.before === '31') return oldRead.promise;
+        const end = Number(request.before) - 1;
+        return page(Math.max(1, end - 49), end, advanced ? 'history-2' : 'history-1');
+      }
+      return advanced
+        ? page(latestStart, latestStart + 49, 'history-2')
+        : page(initialEnd - 49, initialEnd, 'history-1');
+    });
+    let activeStream: AgentConversationStreamOptions | undefined;
+    const held = deferred<void>();
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      activeStream = options;
+      await options?.onReady?.({ viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 });
+      await held.promise;
+    });
+
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    if (atLimit) {
+      for (let read = 0; read < 19; read++) await act(async () => { await result.current.loadOlder(); });
+      expect(result.current.items).toHaveLength(1000);
+      expect(result.current.atLatest).toBe(true);
+      expect(result.current.hasMore).toBe(false);
+    }
+    let loadingOldPage: Promise<void> | undefined;
+    if (hasOlderRead) act(() => { loadingOldPage = result.current.loadOlder(); });
+    advanced = true;
+    await act(async () => {
+      if (liveTrim) {
+        const item = messages(1001, 1001)[0]!;
+        await activeStream?.onEvent?.({
+          type: 'item.opened', sequence: 1, provisionalId: item.id,
+          draft: { kind: 'message', role: 'assistant', content: [] },
+        });
+        await activeStream?.onEvent?.({ type: 'item.settled', sequence: 2, provisionalId: item.id, item });
+        await activeStream?.onEvent?.({
+          type: 'history.changed', sequence: 3, viewId: 'view-1', historyVersion: 'history-2',
+        });
+      } else {
+        await activeStream?.onEvent?.({ type: 'stream.gap', sequence: 1, afterSequence: 0 });
+      }
+    });
+    if (loadingOldPage) {
+      await act(async () => {
+        oldRead.resolve(page(1, 30, 'history-1'));
+        await loadingOldPage;
+      });
+    }
+    expect(result.current.items).toHaveLength(50);
+    expect(result.current.items[0]?.item).toMatchObject({ id: String(latestStart) });
+    await act(async () => { await result.current.loadOlder(); });
+    await act(async () => { await result.current.loadOlder(); });
+    expect(result.current.items.map(({ item }) => 'id' in item ? Number(item.id) : 0))
+      .toEqual(Array.from({ length: 150 }, (_, index) => latestStart - 100 + index));
+    held.resolve();
+    unmount();
+  });
+
+  it.each(['a history barrier', 'a foreground reconnect'])('preserves loaded history and its oldest cursor after %s', async (refresh) => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const item = (id: string) => ({
       id, sessionId: 'session-1', status: 'complete' as const, kind: 'message' as const,
@@ -2249,12 +2334,17 @@ describe('useAgentConversation', () => {
     expect(result.current.items.map(({ item: value }) => 'id' in value ? value.id : null))
       .toEqual(['older-1', 'recent-1', 'recent-2']);
 
-    await act(async () => {
-      await activeStream?.onEvent?.({
-        type: 'history.changed', sequence: 1,
-        viewId: 'view-1', historyVersion: 'history-2',
+    if (refresh === 'a foreground reconnect') {
+      act(() => { window.dispatchEvent(new Event('pageshow')); });
+      await waitFor(() => expect(result.current.items).toHaveLength(4));
+    } else {
+      await act(async () => {
+        await activeStream?.onEvent?.({
+          type: 'history.changed', sequence: 1,
+          viewId: 'view-1', historyVersion: 'history-2',
+        });
       });
-    });
+    }
     expect(result.current.items.map(({ item: value }) => 'id' in value ? value.id : null))
       .toEqual(['older-1', 'recent-1', 'recent-2', 'new-output']);
 
