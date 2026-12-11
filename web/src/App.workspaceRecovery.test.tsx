@@ -2183,6 +2183,105 @@ describe('App management dimensions', () => {
     expect(terminal.flash).not.toHaveBeenCalled();
   });
 
+  it('locks the Rex size controls when an earlier divider to restore gains an owner', async () => {
+    const sessionId = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+    const windowId = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const suffix = `fixture:${sessionId}:${windowId}`;
+    const binding = `rex:session:${sessionId}`;
+    const rexWindow = { id: `rex:w:${suffix}`, name: 'work', panes: 3 };
+    const left = `rex:p:${suffix}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
+    const right = `rex:p:${suffix}:975efde3-0fa4-45df-bea1-364dc6d4b0e1`;
+    const rightSibling = `rex:p:${suffix}:975efde3-0fa4-45df-bea1-364dc6d4b0e2`;
+    const leftColumn = { id: 'left-column', ratio: .5, beforeRatio: .5 };
+    const leftRow = { id: 'left-row', ratio: .5, beforeRatio: .5 };
+    const panes = (ratio: number, owner?: { label?: string }) => [
+      { id: left, splitRatios: { width: leftColumn, height: leftRow } },
+      { id: right, splitRatios: { width: { id: 'right-column', ratio, beforeRatio: ratio } } },
+      { id: rightSibling, splitRatios: { width: { id: 'right-column', ratio: 1 - ratio, beforeRatio: ratio } },
+        ...(owner ? { splitSizeOwner: { dividerIds: ['root-column', 'right-column'], ...owner } } : {}) },
+    ];
+    localStorage.setItem('tw_bound', JSON.stringify([binding]));
+    api.getSessions.mockResolvedValue([{ id: `rex:s:fixture:${sessionId}`, name: binding, backend: 'rex', displayName: 'work' }]);
+    api.getWindows.mockResolvedValue([rexWindow]);
+    api.getPanes.mockResolvedValue(panes(.5));
+    api.resizeRexSplit.mockImplementationOnce(async () => {
+      api.getPanes.mockResolvedValue(panes(.6));
+      return { previousRatio: .5, ratio: .6 };
+    }).mockImplementationOnce(async () => {
+      api.getPanes.mockResolvedValue(panes(.5));
+      return { ok: true };
+    });
+    await renderApp();
+    const staleMap = deferred<ReturnType<typeof panes>>();
+    api.getPanes.mockReturnValueOnce(staleMap.promise);
+    const pendingMap = windowBarProps().onBeforePaneMapOpen?.(rexWindow.id);
+    api.getPanes.mockResolvedValue(panes(.5, { label: 'Louie MacBook' }));
+    await act(async () => { await windowBarProps().onManagePane(right); });
+    expect(api.getPanes).toHaveBeenLastCalledWith(rexWindow.id, { fresh: true });
+    expect(screen.getByText('Louie MacBook 正在控制尺寸，暂无法修改')).toBeTruthy();
+    await act(async () => { staleMap.resolve(panes(.5)); await pendingMap; });
+    expect(screen.getByRole('button', { name: '分屏宽度 +10%' }).matches(':disabled')).toBe(true);
+
+    api.getPanes.mockResolvedValue(panes(.5));
+    await flush(5_000);
+    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10%' }));
+    await flush();
+    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(right, { axis: 'width', id: 'right-column', delta: 10 });
+
+    await act(async () => { await windowBarProps().onManagePane(left); });
+    const sizeButtons = () => screen.getAllByRole('button', { name: /分屏(宽度|高度) |恢复分屏比例/ });
+    expect(sizeButtons()).toHaveLength(10);
+    expect(sizeButtons().every(button => button.matches(':enabled'))).toBe(true);
+
+    api.getPanes.mockResolvedValue(panes(.6, { label: 'Louie MacBook' }));
+    await flush(5_000);
+    expect(screen.getByText('Louie MacBook 正在控制尺寸，暂无法修改')).toBeTruthy();
+    expect(sizeButtons().every(button => button.matches(':disabled'))).toBe(true);
+    expect(screen.getByRole('button', { name: '左右分屏' }).matches(':enabled')).toBe(true);
+    expect(screen.getByRole('button', { name: '上下分屏' }).matches(':enabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +10%' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏比例' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
+    expect(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' })).toBeTruthy();
+    await flush();
+    expect(api.resizeRexSplit).toHaveBeenCalledOnce();
+
+    api.getPanes.mockResolvedValue(panes(.6, {}));
+    await flush(5_000);
+    expect(screen.getByText('Rex 客户端正在控制尺寸，暂无法修改')).toBeTruthy();
+    expect(sizeButtons().every(button => button.matches(':disabled'))).toBe(true);
+
+    api.getPanes.mockResolvedValue(panes(.6));
+    await flush(5_000);
+    expect(screen.queryByText(/正在控制尺寸/)).toBeNull();
+    expect(sizeButtons().every(button => button.matches(':enabled'))).toBe(true);
+    fireEvent.click(screen.getAllByRole('button', { name: '恢复分屏比例' })[0]!);
+    await flush();
+    expect(api.resizeRexSplit).toHaveBeenLastCalledWith(left, { restore: [
+      { id: 'right-column', ratio: .5, expectedRatio: .6 },
+    ] });
+
+    const failedOpen = deferred<ReturnType<typeof panes>>();
+    api.getPanes.mockReturnValueOnce(failedOpen.promise);
+    const pendingOpen = windowBarProps().onManagePane(right);
+    await act(async () => { await windowBarProps().onManagePane(left); });
+    await act(async () => { failedOpen.reject(new Error('older ownership read failed')); await pendingOpen; });
+    expect(screen.getByRole('button', { name: '分屏高度 +10%' })).toBeTruthy();
+
+    const pickedPane = deferred<ReturnType<typeof panes>>();
+    api.getPanes.mockReturnValueOnce(pickedPane.promise);
+    const pickedPaneOpen = windowBarProps().onManagePane(right);
+    act(() => windowBarProps().onSelectPane(right));
+    await act(async () => { pickedPane.resolve(panes(.5)); await pickedPaneOpen; });
+    expect(screen.queryByRole('button', { name: '分屏高度 +10%' })).toBeNull();
+    api.closePane.mockResolvedValue({ ok: true });
+    api.getPanes.mockResolvedValue(panes(.5).filter(pane => pane.id !== right));
+    fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' }));
+    await flush();
+    expect(api.closePane).toHaveBeenCalledWith(right);
+  });
+
   it('refreshes pane geometry from tmux before opening the pane map', async () => {
     await renderManagedSession();
     const callsBeforeOpen = api.getPanes.mock.calls.length;

@@ -272,6 +272,15 @@ describe('api request timeout', () => {
     }));
   });
 
+  it('parses a Rex size owner when its client label is unavailable', async () => {
+    const suffix = 'fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
+    const window = `rex:w:${suffix}`;
+    const pane = `rex:p:${suffix}:975efde3-0fa4-45df-bea1-364dc6d4b0e0`;
+    const id = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(jsonRes(200, [{ id: pane, splitSizeOwner: { dividerIds: [id] } }])));
+    await expect(getPanes(window)).resolves.toEqual([{ id: pane, splitSizeOwner: { dividerIds: [id] } }]);
+  });
+
   it('createWindow POSTs to /api/windows with session + pane + name', async () => {
     const fetchMock = vi.fn(async () => jsonRes(201, { id: '@9' }));
     vi.stubGlobal('fetch', fetchMock);

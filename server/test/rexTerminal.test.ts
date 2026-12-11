@@ -32,8 +32,12 @@ const lastWindow = 'window:975efde3-0fa4-45df-bea1-364dc6d4b0e2';
 const shellCreator = 'com.superlogical.terminal';
 const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
 const leaf = (block_id: string, geometry: [number, number, number, number]) => ({ block_id, rect: geometry });
-const shell = (id: string, hostId = host) => ({ block_id: id, label: 'Rex shell', creator_name: shellCreator, host_id: hostId });
-const files = { block_id: filesBlock, label: 'Files', creator_name: 'com.superlogical.fs', host_id: 'f891593f-35e0-40ec-ad62-b43108849a66' };
+const shell = (id: string, hostId = host): {
+  block_id: string; label: string; creator_name: string; host_id: string; owner?: string | null;
+} => ({ block_id: id, label: 'Rex shell', creator_name: shellCreator, host_id: hostId });
+const files: ReturnType<typeof shell> = {
+  block_id: filesBlock, label: 'Files', creator_name: 'com.superlogical.fs', host_id: 'f891593f-35e0-40ec-ad62-b43108849a66',
+};
 const horizontalSplit = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8760';
 const verticalSplit = 'split:0cb0234e-28b5-4db3-90c8-87209d4e8761';
 const mixedWindows = (width = .6, height = .5) => [
@@ -129,7 +133,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 
 async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome, beforeView, mouseMode = 1000, sgrMouse = true, runtimeDirectory, beforeDataConnect,
   empty = false, createGate, writeError, badCreateResult, resolveCwd, management = false, renameGate, closeSiblingDuringDelete = false, welcomeRevision = 31, stallRoster = false, malformedRoster = false, terminalProcess,
-  startupSeed, startupOwner = null, terminalSize,
+  startupSeed, startupOwner = null, terminalSize, listClients,
 }: {
   inspect?: RequestHandler; writeGate?: Promise<void>; modes?: () => Promise<void>; attachError?: boolean; invalidWelcome?: boolean;
   beforeView?: () => Promise<void>;
@@ -143,6 +147,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   startupSeed?: () => Buffer | undefined;
   startupOwner?: string | null;
   terminalSize?: (blockId: string) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  listClients?: (filter: Record<string, unknown>) => unknown;
 } = {}) {
   const directory = runtimeDirectory ?? mkdtempSync('/tmp/hm-rex-');
   const path = join(directory, runtimeDirectory ? 'server.sock' : 'rex server.sock');
@@ -238,6 +243,11 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
           expect(payload).toEqual({ session_id: session, block_id: block, data_ref_id: 'terminal', subprotocol: dataProtocol });
           return reply({ ticket: ticket.toString('base64url') });
         case 'client.list':
+          if (listClients) {
+            const clients = listClients(payload);
+            if (clients !== undefined) return reply({ clients });
+            return;
+          }
           expect(payload).toEqual({ session_id: expect.stringMatching(/^session:/), kinds: ['app'] });
           return reply({ clients: startupSeed ? [{ client_id: 'client:desktop', info: { kind: 'app' } }] : null });
         case 'session.view':
@@ -1031,6 +1041,47 @@ describe('shared terminal routes', () => {
     expect(panes[0]).not.toHaveProperty('width');
     expect(terminalSize.mock.calls).toEqual([[block]]);
     await vi.waitFor(() => expect(controlClients.size).toBe(0));
+  });
+
+  it('resolves a nested Rex terminal owner on another host for both layout dividers', async () => {
+    const owner = 'client:c382e79b-79c8-42de-bd59-4e0111491659';
+    const listClients = vi.fn(() => [{ client_id: owner, info: { name: 'Rex', label: 'Louie MacBook' } }]);
+    const { api, setWindows } = await startRex({ management: true, listClients });
+    const setOwner = (currentOwner: string | null) => {
+      const windows = mixedWindows();
+      windows[0]!.layers[0]!.blocks = [shell(block), { ...files, owner: 'client:placeholder' },
+        { ...shell(remoteBlock, 'another-host'), owner: currentOwner }];
+      setWindows(windows);
+    };
+    setOwner(owner);
+    const address = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    const getPanes = () => api.get('/api/panes').set(auth).query({ window: address }).expect(200);
+    const { body } = await getPanes();
+    expect(body.map((pane: { splitSizeOwner?: unknown }) => pane.splitSizeOwner)).toEqual([
+      undefined, undefined, { dividerIds: [horizontalSplit, verticalSplit], label: 'Louie MacBook' },
+    ]);
+    expect(body[2].renderable).toBe(false);
+    expect(JSON.stringify(body)).not.toContain(owner);
+    expect(listClients.mock.calls).toEqual([[{ session_id: session }]]);
+
+    setOwner(null);
+    const { body: released } = await getPanes();
+    expect(released.every((pane: { splitSizeOwner?: unknown }) => pane.splitSizeOwner === undefined)).toBe(true);
+    expect(listClients).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a Rex divider marked as owned when the client name lookup stalls', async () => {
+    const listClients = vi.fn(() => undefined);
+    const { api, setWindows } = await startRex({ management: true, listClients });
+    const windows = mixedWindows();
+    windows[0]!.layers[0]!.blocks = [{ ...shell(block), owner: 'client:desktop' }, files, shell(remoteBlock, 'another-host')];
+    setWindows(windows);
+    const address = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    const { body } = await api.get('/api/panes').set(auth).query({ window: address })
+      .timeout({ response: 1_500 }).expect(200);
+    expect(body[0]).toMatchObject({ width: 80, height: 24, splitSizeOwner: { dividerIds: [horizontalSplit] } });
+    expect(body[0].splitSizeOwner).not.toHaveProperty('label');
+    expect(listClients).toHaveBeenCalledOnce();
   });
 
   it('tracks the active local process for default Rex window names on both list routes', async () => {

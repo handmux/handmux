@@ -11,6 +11,7 @@ export interface TerminalPoint { col: number; row: number }
 export type PaneResizeAxis = 'width' | 'height';
 export interface PaneSplitRatio { id: string; ratio: number; beforeRatio: number }
 export type PaneSplitRatios = Partial<Record<PaneResizeAxis, PaneSplitRatio>>;
+export interface PaneSplitSizeOwner { dividerIds: string[]; label?: string }
 interface PaneSplitTarget { axis: PaneResizeAxis; id: string }
 export interface PaneSplitRestore { id: string; ratio: number; expectedRatio: number }
 export type PaneSplitResize = (PaneSplitTarget & { delta: number }) | { restore: PaneSplitRestore[] };

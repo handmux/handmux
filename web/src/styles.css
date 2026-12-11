@@ -2168,6 +2168,15 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .sheet-action:disabled { opacity: 0.4; }
 .sheet-row { display: flex; gap: 8px; }
 .sheet-row .sheet-action { flex: 1; }
+.sheet-size-section { display: grid; }
+.sheet-size-group { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.sheet-size-group:disabled { opacity: .25; }
+.sheet-size-owner {
+  grid-area: 1 / 1; z-index: 1; align-self: center; justify-self: center;
+  margin: 0; padding: 8px 12px; border-radius: 8px; background: #26282d;
+  color: #e6e6e6; font-size: 14px; text-align: center; overflow-wrap: anywhere;
+}
+.sheet-size-owner:empty { padding: 0; }
 .sheet-size-control { padding: 2px 0 10px; border-bottom: 1px solid #33353a; }
 .sheet-size-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .sheet-size-head .settings-label { margin: 0; }

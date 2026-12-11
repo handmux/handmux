@@ -10,13 +10,14 @@ import {
 } from './rexTerminalData.js';
 import { openRexSocket } from './rexSocket.js';
 import { isSplitRatio, MAX_TERMINAL_STREAM_BUFFER_BYTES, resolveTerminalPoint, rexWindowCustomName, sgrMouseReport } from './terminalBackendProtocol.js';
-import type { PaneResizeAxis, PaneSplitResize, PaneSplitResizeResult, TerminalPoint } from './terminalBackendProtocol.js';
+import type { PaneResizeAxis, PaneSplitResize, PaneSplitResizeResult, PaneSplitSizeOwner, TerminalPoint } from './terminalBackendProtocol.js';
 
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
 const DISCOVERY_TIMEOUT_MS = 1_000;
 const WINDOW_NAMES_TIMEOUT_MS = 250;
 const PANE_SIZES_TIMEOUT_MS = 250;
+const PANE_SIZE_OWNER_LABELS_TIMEOUT_MS = 250;
 const CAPTURE_LIMIT = 2 * 1024 * 1024;
 const MAX_PENDING_FRAMES = 1024;
 const STARTUP_THEME_WAIT_MS = 2_500;
@@ -169,6 +170,7 @@ async function readWindows(call: Call, session: string, host: string, attached =
     const window = rexRecord(row);
     if (!isRexWindow(window?.window_id)) throw invalidResponse();
     const dividers = new Map<string, PaneDivider>();
+    const sizeOwners = new Map<string, { clientId: string; dividerIds: string[] }>();
     const panes = topologyRows(window.layers).flatMap((rawLayer, layerIndex) => {
       const layer = rexRecord(rawLayer);
       if (!layer) throw invalidResponse();
@@ -179,6 +181,9 @@ async function readWindows(call: Call, session: string, host: string, attached =
         const paneType = nameOf(block.creator_name);
         const renderable = paneType === TERMINAL && host !== '' && block.host_id === host;
         const geometry = panes.get(block.block_id);
+        if (paneType === TERMINAL && typeof block.owner === 'string' && block.owner && geometry?.dividerIds.length) {
+          sizeOwners.set(block.block_id, { clientId: block.owner, dividerIds: geometry.dividerIds });
+        }
         return {
           id: block.block_id, name: nameOf(block.label), active: block.block_id === window.focused_block_id,
           paneType, renderable, splits: geometry?.splits,
@@ -186,7 +191,7 @@ async function readWindows(call: Call, session: string, host: string, attached =
         };
       });
     });
-    return { id: window.window_id, name: nameOf(window.label), active: window.window_id === view.active_window_id, panes, dividers };
+    return { id: window.window_id, name: nameOf(window.label), active: window.window_id === view.active_window_id, panes, dividers, sizeOwners };
   });
 }
 
@@ -217,10 +222,10 @@ function firstLayoutBlock(value: unknown): string | undefined {
 }
 
 function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
-  const result = new Map<string, { rect?: LayoutRect; splits: PaneSplits }>();
-  const nodes: Array<{ value: unknown; splits: PaneSplits }> = [{ value: layout, splits: {} }];
+  const result = new Map<string, { rect?: LayoutRect; splits: PaneSplits; dividerIds: string[] }>();
+  const nodes: Array<{ value: unknown; splits: PaneSplits; dividerIds: string[] }> = [{ value: layout, splits: {}, dividerIds: [] }];
   while (nodes.length) {
-    const { value, splits } = nodes.pop()!;
+    const { value, splits, dividerIds } = nodes.pop()!;
     const node = rexRecord(value);
     if (!node) continue;
     if (isRexBlock(node.block_id)) {
@@ -230,13 +235,13 @@ function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
         const [x, y, width, height] = value as [number, number, number, number];
         if (width > 0 && height > 0) rect = { x, y, width, height };
       }
-      result.set(node.block_id, { ...(rect ? { rect } : {}), splits });
+      result.set(node.block_id, { ...(rect ? { rect } : {}), splits, dividerIds });
     }
     const split = rexRecord(node.split);
     if (!split) continue;
     const { direction, ratio, split_id: id } = split;
     if (direction !== 'horizontal' && direction !== 'vertical') {
-      nodes.push({ value: split.after, splits }, { value: split.before, splits });
+      nodes.push({ value: split.after, splits, dividerIds }, { value: split.before, splits, dividerIds });
       continue;
     }
     const axis = direction === 'horizontal' ? 'width' : 'height';
@@ -246,9 +251,11 @@ function layoutPanes(layout: unknown, dividers: Map<string, PaneDivider>) {
       ? { id, direction, before, after, ratio } satisfies PaneDivider
       : undefined;
     if (divider) dividers.set(divider.id, divider);
+    // A divider moves every descendant, including those with a closer divider on the same axis.
+    const childDividers = divider ? [...dividerIds, divider.id] : dividerIds;
     nodes.push(
-      { value: split.after, splits: { ...splits, [axis]: divider && { ...divider, isBefore: false } } },
-      { value: split.before, splits: { ...splits, [axis]: divider && { ...divider, isBefore: true } } },
+      { value: split.after, splits: { ...splits, [axis]: divider && { ...divider, isBefore: false } }, dividerIds: childDividers },
+      { value: split.before, splits: { ...splits, [axis]: divider && { ...divider, isBefore: true } }, dividerIds: childDividers },
     );
   }
   return result;
@@ -264,6 +271,28 @@ function findPane(window: RexWindows[number], id: string) {
   const pane = window.panes.find(candidate => candidate.id === id);
   if (!pane) throw notFound();
   return pane;
+}
+
+async function readRexClientLabels(call: Call, connection: RexControlConnection, session: string) {
+  const labels = new Map<string, string>();
+  if (connection.signal.aborted) return labels;
+  const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZE_OWNER_LABELS_TIMEOUT_MS);
+  try {
+    const { clients } = await call('client.list', { session_id: session });
+    for (const row of rowsOf(clients)) {
+      const client = rexRecord(row);
+      if (!client || typeof client.client_id !== 'string') continue;
+      const id = client.client_id;
+      const info = rexRecord(client.info);
+      const label = [info?.label, info?.name].map(value => nameOf(value).trim()).find(value => value && value !== id);
+      if (label) labels.set(id, label);
+    }
+  } catch (error) {
+    if (!(error instanceof RexTerminalError)) throw error;
+  } finally {
+    clearTimeout(deadline);
+  }
+  return labels;
 }
 
 function terminalCall(call: Call, { session, block }: RexPaneTarget): Call {
@@ -700,24 +729,35 @@ export function createRexTerminal(socket: string) {
     windowPanes: (target: RexWindowTarget) => withControl(socket, async (call, connection) => {
       const { host } = await readInstance(call, target.instance);
       const window = findWindow(await readWindows(call, target.session, host), target.window);
-      const panes: Array<typeof window.panes[number] & Partial<ReturnType<typeof readSize>>> = window.panes;
-      if (panes.length < 2 || panes.some(pane => pane.layout?.layer !== 0)) return { ...window, panes };
-
-      // Grid sizes decorate one open pane map. Return the outline even if a size probe stalls.
-      const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZES_TIMEOUT_MS);
-      try {
-        for (const pane of panes) {
-          if (connection.signal.aborted) break;
-          if (!pane.renderable) continue;
-          try {
-            const terminal = terminalCall(call, { ...target, block: pane.id });
-            Object.assign(pane, readSize(await terminal('size')));
-          } catch (error) {
-            if (!(error instanceof RexTerminalError)) throw error;
+      const panes: Array<typeof window.panes[number] & Partial<ReturnType<typeof readSize>> & {
+        splitSizeOwner?: PaneSplitSizeOwner;
+      }> = window.panes;
+      if (panes.length >= 2 && panes.every(pane => pane.layout?.layer === 0)) {
+        // Grid sizes decorate one open pane map. Return the outline even if a size probe stalls.
+        const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZES_TIMEOUT_MS);
+        try {
+          for (const pane of panes) {
+            if (connection.signal.aborted) break;
+            if (!pane.renderable) continue;
+            try {
+              const terminal = terminalCall(call, { ...target, block: pane.id });
+              Object.assign(pane, readSize(await terminal('size')));
+            } catch (error) {
+              if (!(error instanceof RexTerminalError)) throw error;
+            }
           }
+        } finally {
+          clearTimeout(deadline);
         }
-      } finally {
-        clearTimeout(deadline);
+      }
+      if (window.sizeOwners.size) {
+        const labels = await readRexClientLabels(call, connection, target.session);
+        for (const pane of panes) {
+          const owner = window.sizeOwners.get(pane.id);
+          if (!owner) continue;
+          const label = labels.get(owner.clientId);
+          pane.splitSizeOwner = { dividerIds: owner.dividerIds, ...(label ? { label } : {}) };
+        }
       }
       return { ...window, panes };
     }),

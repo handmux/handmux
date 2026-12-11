@@ -1,6 +1,6 @@
 import type { NormalizedPaneLayout } from './paneLayout.js';
 import { isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
-import type { PaneSplitRatio, PaneSplitRatios, PaneSplitResize, PaneSplitResizeResult } from '../../server/src/terminalBackendProtocol.js';
+import type { PaneSplitRatio, PaneSplitRatios, PaneSplitResize, PaneSplitResizeResult, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
 import type { TerminalBackend, TerminalSessionIdentity } from './terminalSessions.js';
 import { isRexSessionBinding, isRexWindowAddress } from './terminalSessions.js';
 import { getBrowserDeviceId } from './storage.js';
@@ -238,6 +238,7 @@ export interface TmuxPane {
   renderable?: boolean;
   layout?: NormalizedPaneLayout;
   splitRatios?: PaneSplitRatios;
+  splitSizeOwner?: PaneSplitSizeOwner;
   name?: string;
   agentIdentityPending?: boolean;
   index?: number;
@@ -315,6 +316,14 @@ function parsePaneSplitRatio(value: unknown): PaneSplitRatio | undefined {
     ? { id: split.id, ratio: split.ratio, beforeRatio: split.beforeRatio } : undefined;
 }
 
+function parsePaneSplitSizeOwner(value: unknown): PaneSplitSizeOwner | undefined {
+  const owner = recordOf(value);
+  if (!Array.isArray(owner?.dividerIds)) return undefined;
+  const dividerIds = owner.dividerIds.filter((id): id is string => typeof id === 'string' && !!id);
+  const label = typeof owner.label === 'string' ? owner.label.trim() : '';
+  return dividerIds.length ? { dividerIds, ...(label ? { label } : {}) } : undefined;
+}
+
 function parsePanes(value: unknown): TmuxPane[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((candidate): TmuxPane[] => {
@@ -329,12 +338,14 @@ function parsePanes(value: unknown): TmuxPane[] {
     const splitRatios = recordOf(pane.splitRatios);
     const widthSplit = parsePaneSplitRatio(splitRatios?.width);
     const heightSplit = parsePaneSplitRatio(splitRatios?.height);
+    const splitSizeOwner = parsePaneSplitSizeOwner(pane.splitSizeOwner);
     return [{
       id: pane.id,
       ...(typeof pane.name === 'string' ? { name: pane.name } : {}),
       ...(typeof pane.paneType === 'string' ? { paneType: pane.paneType } : {}),
       ...(typeof pane.renderable === 'boolean' ? { renderable: pane.renderable } : {}),
       ...(layout ? { layout } : {}),
+      ...(splitSizeOwner ? { splitSizeOwner } : {}),
       ...(widthSplit || heightSplit ? { splitRatios: {
         ...(widthSplit ? { width: widthSplit } : {}),
         ...(heightSplit ? { height: heightSplit } : {}),
