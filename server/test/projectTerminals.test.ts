@@ -42,8 +42,7 @@ async function fixture({ loseCreateReply = false } = {}){
  const home=tmpHome('hm-terminal-runtime-');const runtime=await createProjectTaskRuntime({home});
  const project=await runtime.requireStore().createProject({name:'Project',rootPath:home});
  let observed:any={kind:'missing'};
- let foregroundStatus: 'idle' | 'running' | undefined;
- const carrier={read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:any[],includeResourceStatus?:boolean)=>intents.map(()=>includeResourceStatus && foregroundStatus ? {...observed,foregroundStatus} : observed)),
+ const carrier={read:vi.fn(async()=>observed),readMany:vi.fn(async(intents:any[])=>intents.map(()=>observed)),
   create:vi.fn(async(intent:any,before:()=>Promise<void>)=>{await before();observed={kind:'owned',target:{epoch:'12:100',sessionId:'$1',sessionName:intent.sessionName,windowId:'@1',paneId:'%1',runnerPid:20}};return observed}),
   destroy:vi.fn(async(_intent:any,before:()=>Promise<void>)=>{await before();observed={kind:'missing'};return observed}),rename:vi.fn(async(_i:any,_n:any,before:()=>Promise<void>)=>{await before()}),command:vi.fn(async(_i:any,_n:any,before:()=>Promise<void>)=>{await before()})};
  if (loseCreateReply) {
@@ -56,7 +55,7 @@ async function fixture({ loseCreateReply = false } = {}){
  let serial=Promise.resolve();
  const deps={runtime,carrier,lock:{withLock:async<T>(_owner:any,fn:()=>Promise<T>)=>{const previous=serial;let release!:()=>void;serial=new Promise<void>(resolve=>{release=resolve});await previous;try{return await fn()}finally{release()}}},resolveCwd:async(cwd:string)=>({real:cwd})};
  const {createProjectTerminalRuntime}=await import('../src/projectTask/terminalRuntime.js');
- return {runtime,project,carrier,deps,service:createProjectTerminalRuntime(deps),restart:()=>createProjectTerminalRuntime(deps),setObserved:(next:any)=>{observed=next},setForegroundStatus:(next:typeof foregroundStatus)=>{foregroundStatus=next}};
+ return {runtime,project,carrier,deps,service:createProjectTerminalRuntime(deps),restart:()=>createProjectTerminalRuntime(deps),setObserved:(next:any)=>{observed=next}};
 }
 it('converges simultaneous retries and rejects changed create parameters',async()=>{
  const f=await fixture();try{const input={requestId:'same',name:'debug'};const [a,b]=await Promise.all([f.service.create(f.project.id,input),f.service.create(f.project.id,input)]);expect(a.terminal.id).toBe(b.terminal.id);expect(f.carrier.create).toHaveBeenCalledTimes(1);
@@ -106,7 +105,7 @@ it('never replays unknown creation after restart and does not write observations
  await f.restart().create(f.project.id,{requestId:'lost'});expect(f.carrier.create).toHaveBeenCalledTimes(1);
  }finally{await f.runtime.close()}
 });
-it('dispatches a prepared startup command once after a recovered shell is verified idle', async () => {
+it('reconnects a recovered shell without submitting its startup command even when the shell is idle', async () => {
  const f = await fixture({ loseCreateReply: true });
  try {
   const input = { requestId: 'lost', cmd: 'printf hello' };
@@ -116,60 +115,20 @@ it('dispatches a prepared startup command once after a recovered shell is verifi
   expect(first.runtime.status).toBe('unavailable');
   expect(receipt()?.cmdPhase).toBe('prepared');
 
+  // A shell with an unsubmitted draft still looks idle to the foreground-process probe.
+  f.setObserved({ ...await f.carrier.read(), foregroundStatus: 'idle' });
   const restarted = f.restart();
   expect((await restarted.read(f.project.id, first.terminal.id)).runtime).toMatchObject({ status: 'running', commandUnconfirmed: true });
   await expect(restarted.create(f.project.id, { ...input, cmd: 'printf changed' })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
-  for (const foreground of ['running', undefined] as const) {
-   f.setForegroundStatus(foreground);
-   const retry = await restarted.create(f.project.id, input);
-   expect(retry.runtime).toMatchObject({ status: 'running', commandUnconfirmed: true });
-   expect(receipt()?.cmdPhase).toBe('prepared');
-   expect(f.carrier.command).not.toHaveBeenCalled();
-  }
-  f.setForegroundStatus('idle');
-  f.carrier.command.mockImplementationOnce(async (_intent, _cmd, before) => {
-   expect(receipt()?.cmdPhase).toBe('dispatched');
-   await before();
-  });
 
   const retries = await Promise.all([restarted.create(f.project.id, input), restarted.create(f.project.id, input)]);
+  expect(f.carrier.command).not.toHaveBeenCalled();
   for (const retry of retries) {
    expect(retry.terminal.id).toBe(first.terminal.id);
-   expect(retry.runtime.status).toBe('running');
-   expect(retry.runtime.commandUnconfirmed).toBeUndefined();
+   expect(retry.runtime).toMatchObject({ status: 'running', commandUnconfirmed: true, target: { paneId: '%1' } });
   }
-  expect(receipt()?.cmdPhase).toBe('complete');
+  expect(receipt()?.cmdPhase).toBe('prepared');
   expect(f.carrier.create).toHaveBeenCalledTimes(1);
-  expect(f.carrier.command).toHaveBeenCalledTimes(1);
-  expect(f.carrier.command).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ paneId: '%1' }) }), input.cmd, expect.any(Function));
- } finally {
-  await f.runtime.close();
- }
-});
-it('withholds Enter if the recovered shell gets a foreground job after the paste', async () => {
- const f = await fixture({ loseCreateReply: true });
- try {
-  const input = { requestId: 'lost', cmd: 'printf hello' };
-  await f.service.create(f.project.id, input);
-  f.setForegroundStatus('idle');
-  const paste = vi.fn();
-  const enter = vi.fn();
-  f.carrier.command.mockImplementationOnce(async (_intent, cmd, before) => {
-   await before();
-   paste(cmd);
-   f.setForegroundStatus('running');
-   await before();
-   enter();
-  });
-  const retry = await f.restart().create(f.project.id, input);
-  expect(paste).toHaveBeenCalledWith(input.cmd);
-  expect(enter).not.toHaveBeenCalled();
-  expect(retry.runtime.commandUnconfirmed).toBe(true);
-  const receipt = createProjectTerminalStore(f.runtime.requireDatabase(), () => {}).byRequest(f.project.id, input.requestId);
-  expect(receipt?.cmdPhase).toBe('dispatched');
-  f.setForegroundStatus('idle');
-  await f.service.create(f.project.id, input);
-  expect(f.carrier.command).toHaveBeenCalledTimes(1);
  } finally {
   await f.runtime.close();
  }

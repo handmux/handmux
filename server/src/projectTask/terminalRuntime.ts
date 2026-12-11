@@ -73,7 +73,7 @@ export function createProjectTerminalRuntime(options: {
         return { ...base, runtime: { ...base.runtime, status: 'unavailable', error: observed.kind === 'mismatch' ? 'identity-mismatch' : 'terminal-unknown' } };
     }
     async function read(projectId: string, id: string) { await active(projectId); const intent = requireIntent(projectId, id); return snapshot(intent, await options.carrier.read(intent)); }
-    async function finishCreation(intent: ProjectTerminalIntent, observed: CarrierObservation, source: 'initial' | 'retry'): Promise<ProjectTerminalSnapshot> {
+    async function finishCreation(intent: ProjectTerminalIntent, observed: CarrierObservation, source: 'created' | 'recovered'): Promise<ProjectTerminalSnapshot> {
         const projectId = intent.terminal.projectId;
         assertRequestAuthority();
         await active(projectId);
@@ -84,35 +84,20 @@ export function createProjectTerminalRuntime(options: {
         intent.target = observed.target;
         intent.phase = 'observed';
         store().put(intent);
-        if (observed.dead || !intent.cmd || intent.cmdPhase !== 'prepared')
+        // A recovered shell can already contain a draft, even with no foreground job.
+        if (source === 'recovered' || observed.dead || !intent.cmd || intent.cmdPhase !== 'prepared')
             return snapshot(intent, observed);
-
-        // A recovered pane may have taken other input while the create request was unavailable.
-        async function readCommandTarget(): Promise<ProjectTerminalObservation> {
-            const fresh = source === 'retry'
-                ? (await options.carrier.readMany([intent], true))[0]
-                : await options.carrier.read(intent);
-            await active(projectId);
-            assertRequestAuthority();
-            return fresh ?? { kind: 'unknown' };
-        }
-
-        if (source === 'retry') {
-            const fresh = await readCommandTarget();
-            if (fresh.kind !== 'owned' || fresh.dead || fresh.foregroundStatus !== 'idle')
-                return snapshot(intent, fresh);
-        }
 
         // Persist before any pane write so an uncertain dispatch is never replayed.
         intent.cmdPhase = 'dispatched';
         store().put(intent);
         try {
             await options.carrier.command(intent, intent.cmd, async () => {
-                const fresh = await readCommandTarget();
+                const fresh = await options.carrier.read(intent);
+                await active(projectId);
+                assertRequestAuthority();
                 if (fresh.kind !== 'owned' || fresh.dead)
                     throw new PublicApiError(409, 'PROJECT_TERMINAL_IDENTITY_MISMATCH', 'Terminal identity changed; refresh its status');
-                if (source === 'retry' && fresh.foregroundStatus !== 'idle')
-                    throw new Error('Terminal shell is not idle');
             });
             intent.cmdPhase = 'complete';
             store().put(intent);
@@ -274,7 +259,7 @@ export function createProjectTerminalRuntime(options: {
                     if (previous.adoption) throw new PublicApiError(409, 'VERSION_CONFLICT', 'This request was used to move an existing terminal');
                     if (previous.input && JSON.stringify(previous.input) !== JSON.stringify(frozen))
                         throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal creation request changed; start a new request');
-                    return finishCreation(previous, await options.carrier.read(previous), 'retry');
+                    return finishCreation(previous, await options.carrier.read(previous), 'recovered');
                 }
                 const cwd = await options.resolveCwd(input.cwd === undefined ? project.rootPath : input.cwd as string);
                 if ('error' in cwd)
@@ -304,7 +289,7 @@ export function createProjectTerminalRuntime(options: {
                 finally {
                     creating.delete(intent.operationId);
                 }
-                return finishCreation(intent, observed, 'initial');
+                return finishCreation(intent, observed, 'created');
             });
         },
     };
