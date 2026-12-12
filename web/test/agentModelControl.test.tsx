@@ -85,6 +85,27 @@ describe('AgentModelControl', () => {
     expect(control.update).not.toHaveBeenCalled();
   });
 
+  it('keeps the model menu open and shows inline feedback when the displayed run is missing', () => {
+    const live = controller();
+    const view = render(<AgentModelControl control={live} busy={false} />);
+    fireEvent.click(screen.getByRole('button', { name: '设置模型、服务等级和思考强度' }));
+    const dialog = screen.getByRole('dialog', { name: '模型设置' });
+    const disconnected = controller({
+      status: 'idle', canRequestUpdate: true,
+      modelControl: { ...live.modelControl!, canUpdate: false },
+    });
+    view.rerender(<AgentModelControl control={disconnected} busy={false} />);
+    expect(screen.getByRole('dialog', { name: '模型设置' })).toBe(dialog);
+    fireEvent.click(screen.getByRole('button', { name: 'Reasoner' }));
+    expect(screen.getByRole('status').textContent).toBe('模型设置暂时不可用，请重试。');
+    expect(disconnected.update).not.toHaveBeenCalled();
+
+    view.rerender(<AgentModelControl control={live} busy={false} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reasoner' }));
+    expect(live.update).toHaveBeenCalledOnce();
+  });
+
   it('discards unfinished effort changes when the same conversation gets a new run', () => {
     const first = controller();
     const replacement = controller();

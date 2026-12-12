@@ -7,7 +7,11 @@ import {
   AgentConversationPermissionControl,
   AgentConversationQueueControl,
 } from '../src/components/AgentConversationCapabilityControls.js';
-import type { AgentConversationControlsController } from '../src/hooks/useAgentConversationControls.js';
+import {
+  ConversationControlsUnavailableError,
+  type AgentConversationControlsController,
+} from '../src/hooks/useAgentConversationControls.js';
+import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
 import { ApiError } from '../src/apiErrors.js';
 import { useAgentConversationControls } from '../src/hooks/useAgentConversationControls.js';
 import * as controlsApi from '../src/agentConversationControlsApi.js';
@@ -272,6 +276,30 @@ describe('Agent Conversation controls UI', () => {
       } },
     })} />);
     expect(screen.queryByRole('button', { name: '立刻引导' })).toBeNull();
+  });
+
+  it('keeps the last queue visible without observing it or creating a steer receipt when unavailable', async () => {
+    const observeQueueSnapshot = vi.fn();
+    const observeSubmissionSnapshot = vi.fn();
+    const beginQueueSteer = vi.fn();
+    const settleQueueSteer = vi.fn();
+    const conversation = {
+      observeQueueSnapshot, observeSubmissionSnapshot, beginQueueSteer, settleQueueSteer,
+    } as unknown as AgentConversationController;
+    const queueAction = vi.fn(async () => { throw new ConversationControlsUnavailableError(); });
+    const unavailable = controller({
+      queueAction,
+      snapshotIsCurrent: false,
+      snapshot: { ...controller().snapshot, submissions: [] },
+    });
+    render(<AgentConversationQueueControl controller={unavailable} conversation={conversation} activity="working" />);
+    expect(screen.getByText('queued')).toBeTruthy();
+    expect(observeQueueSnapshot).not.toHaveBeenCalled();
+    expect(observeSubmissionSnapshot).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '立刻引导' }));
+    expect((await screen.findByRole('status')).textContent).toContain('没有处理成功，请稍后重试');
+    expect(beginQueueSteer).not.toHaveBeenCalled();
+    expect(settleQueueSteer).not.toHaveBeenCalled();
   });
 
   it('keeps public edit and delete actions when an Adapter cannot steer', () => {

@@ -913,7 +913,9 @@ describe('App established conversation during server restart', () => {
       recovery: { kind: 'codex_resume', sessionId: 'session-1', command: 'handmux codex resume session-1' },
     }, error: null, restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() };
     await act(async () => { view.rerender(<App />); });
-    expect(view.container.querySelector<HTMLButtonElement>('.cc-send')?.disabled).toBe(true);
+    fireEvent.click(requiredElement(view.container, '.cc-send'));
+    expect(conversationApi.sendAgentConversationMessage).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('和 Agent 对话…').value).toBe('wait for verified recovery');
   });
 
   it('does not let an old restart receipt replace a newly verified live conversation', async () => {
@@ -3813,7 +3815,10 @@ describe('App project Agent shared entry',()=>{
   expect(view.container.querySelector('.cc-text')).toBe(composer);
   expect(screen.getByText('Saved role answer')).toBeTruthy();
   expect(conversation.controller!.descriptor).toBeNull();
-  expect(requiredElement<HTMLButtonElement>(view.container,'.cc-attach').disabled).toBe(true);
+  const filePicker = vi.spyOn(requiredElement<HTMLInputElement>(view.container, 'input[type="file"].browse-file-input'), 'click');
+  fireEvent.click(requiredElement(view.container, '.cc-attach'));
+  expect(filePicker).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(composer);
   await act(async()=>{await expect(conversation.controller!.send('blocked while unknown')).rejects.toThrow()});
   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(active);await flush(2_000);
   await act(async()=>{await expect(oldSend('old callback after revalidation')).rejects.toThrow()});
@@ -4236,7 +4241,10 @@ describe('project role Window prepare and atomic publication',()=>{
   api.getPanes.mockReturnValue(enrichment.promise);
   act(()=>f.select('tab'));await act(async()=>{f.runtime.resolve(f.runtimeB);f.topology.resolve([{session:f.sessionB,windows:[win]}])});await flush();
   expect(windowBarProps().currentWindowId).toBe(f.roleB.id);expect(requiredElement(f.view.container,'.cc-text')).toBeTruthy();
-  expect(conversation.controller!.descriptor).toBeNull();expect(requiredElement<HTMLButtonElement>(f.view.container,'.cc-attach').disabled).toBe(true);
+  expect(conversation.controller!.descriptor).toBeNull();
+  const filePicker = vi.spyOn(requiredElement<HTMLInputElement>(f.view.container, 'input[type="file"].browse-file-input'), 'click');
+  fireEvent.click(requiredElement(f.view.container, '.cc-attach'));
+  expect(filePicker).not.toHaveBeenCalled();
   expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(screen.queryByText('Answer A')).toBeNull();
   await act(async()=>enrichment.resolve([f.winB.paneList[0]]));await flush(hint==='pending'?0:5_000);
   expect(screen.getByText('Answer B')).toBeTruthy();expect(requiredElement<HTMLButtonElement>(f.view.container,'.cc-attach').disabled).toBe(false);
@@ -4780,7 +4788,12 @@ describe('project ordinary terminal composition',()=>{
   expect(f.view.container.querySelector('.cc-text')).toBe(composer);
   expect(document.activeElement).toBe(composer);
   expect(composer.value).toBe('Keep this draft');
-  expect(sendButton().disabled).toBe(true);
+  expect(sendButton().disabled).toBe(false);
+  fireEvent.click(sendButton());
+  expect(conversationApi.sendAgentConversationMessage).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(composer);
+  expect(composer.value).toBe('Keep this draft');
+  expect(f.view.container.querySelector('.cc-notice')?.textContent).toBe('正在重新连接实时对话…');
   expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
 
   await flush(4_100);
@@ -4873,8 +4886,9 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.click(trigger);
   const menu = within(screen.getByRole('dialog', {name:'模型设置'}));
   const otherModel = menu.getByRole<HTMLButtonElement>('button', {name:'Model Two'});
-  expect(otherModel.disabled).toBe(true);
+  expect(otherModel.disabled).toBe(false);
   fireEvent.click(otherModel);
+  expect(menu.getByRole('status').textContent).toContain('模型设置暂时不可用');
   expect(updateModel).not.toHaveBeenCalled();
   expect(readModel).toHaveBeenCalledTimes(reads);
   expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
@@ -4882,11 +4896,14 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.click(requiredElement(f.view.container,'.agent-model-backdrop'));
   fireEvent.click(permission);
   const permissionMenu = within(screen.getByRole('dialog', {name:'权限模式'}));
-  expect(permissionMenu.getByRole<HTMLButtonElement>('radio', {name:/^自动/}).disabled).toBe(true);
+  const auto = permissionMenu.getByRole<HTMLButtonElement>('radio', {name:/^自动/});
+  expect(auto.disabled).toBe(false);
+  await act(async () => { fireEvent.click(auto); });
+  expect(permissionMenu.getByRole('status').textContent).toContain('设置没有更新成功');
   fireEvent.click(requiredElement(f.view.container,'.cc-context-backdrop'));
   fireEvent.click(context);
   expect(screen.getByRole('dialog', {name:'会话状态'})).toBeTruthy();
-  expect(screen.queryByRole('button', {name:'压缩会话'})).toBeNull();
+  expect(screen.getByRole('button', {name:'压缩会话'})).toBeTruthy();
 
   readModel.mockResolvedValueOnce({...snapshot, selected:{model:'pi/two', effort:'low'}});
   controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({

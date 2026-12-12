@@ -5,6 +5,7 @@ import {
   updateAgentModelControl,
 } from '../agentSessionControlApi.js';
 import type { AgentModelControlSnapshot } from '../agentSessionControlApi.js';
+import { UnauthorizedError } from '../apiErrors.js';
 import { useAgentSessionControl } from './useAgentSessionControl.js';
 
 vi.mock('../agentSessionControlApi.js', () => ({
@@ -108,6 +109,27 @@ describe('useAgentSessionControl', () => {
     act(() => { void result.current.refresh(); });
     await waitFor(() => expect(result.current.status).toBe('error'));
     expect(result.current.modelControl).toEqual(first);
+  });
+
+  it('clears models at auth and explicit display boundaries', async () => {
+    vi.mocked(readAgentModelControl)
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(new UnauthorizedError())
+      .mockResolvedValueOnce(updated);
+    const onAuthFail = vi.fn();
+    const initialProps: { display: typeof run | null } = { display: run };
+    const { result, rerender } = renderHook(
+      ({ display }) => useAgentSessionControl(run, onAuthFail, display), { initialProps },
+    );
+    await waitFor(() => expect(result.current.modelControl).toEqual(first));
+    await act(async () => result.current.refresh());
+    expect(onAuthFail).toHaveBeenCalledOnce();
+    expect(result.current.modelControl).toBeNull();
+    rerender({ display: null });
+    expect(result.current.modelControl).toBeNull();
+    rerender({ display: run });
+    expect(result.current.modelControl).toBeNull();
+    await waitFor(() => expect(result.current.modelControl).toEqual(updated));
   });
 
   it('retains a read-only model only for the same conversation until a replacement run has a snapshot', async () => {

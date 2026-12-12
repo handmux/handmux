@@ -18,11 +18,13 @@ import type {
 } from '../agentConversationControlsApi.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { UnauthorizedError } from '../apiErrors.js';
+import type { AgentConversationIdentity } from './useAgentConversation.js';
 
 export interface AgentConversationControlsController {
   status: 'idle' | 'loading' | 'ready' | 'degraded' | 'error';
   error: string | null;
   snapshot: ConversationControlsSnapshot | null;
+  snapshotIsCurrent?: boolean;
   busy: boolean;
   refresh(): Promise<void>;
   queueAction(
@@ -44,6 +46,12 @@ export interface AgentConversationControlsController {
   command(command: ConversationCommand): Promise<void>;
 }
 
+export class ConversationControlsUnavailableError extends Error {
+  constructor() {
+    super('Conversation controls unavailable');
+  }
+}
+
 const errorMessage = (error: unknown): string => (
   error instanceof Error && error.message ? error.message : 'Conversation controls unavailable'
 );
@@ -52,9 +60,14 @@ const POLL_INTERVAL = 5_000;
 const ACTIVE_POLL_DELAYS = [2_000, 3_000];
 const FOREGROUND_WAKE_WINDOW = 100;
 
-const emptyState = { status: 'idle', error: null, snapshot: null, busy: false } as const;
+const emptyState = {
+  status: 'idle', error: null, snapshot: null, snapshotIsCurrent: false, busy: false,
+} as const;
 
-type ControlsState = Pick<AgentConversationControlsController, keyof typeof emptyState>;
+type ControlsState = Pick<AgentConversationControlsController, keyof typeof emptyState> & {
+  display: AgentConversationIdentity | null;
+  binding: AgentRunRef | null;
+};
 
 interface ControlsOwner {
   binding: AgentRunRef;
@@ -95,26 +108,42 @@ export function useAgentConversationControls(
   run: AgentRunRef | null,
   enabled: boolean,
   onAuthFail?: () => void,
+  displayIdentity?: AgentConversationIdentity | null,
 ): AgentConversationControlsController {
+  const identity = displayIdentity === undefined ? (enabled ? run : null) : displayIdentity;
+  const implicitRunId = displayIdentity === undefined ? run?.runId : undefined;
+  const display = useMemo(() => identity?.sessionId ? {
+    agentId: identity.agentId, paneId: identity.paneId, sessionId: identity.sessionId,
+  } : null, [identity?.agentId, identity?.paneId, identity?.sessionId, implicitRunId]);
   // Make each visit a distinct owner even when reopening the exact same run.
-  const binding = useMemo(() => enabled && run?.sessionId ? { ...run } : null,
-    [enabled, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
+  const binding = useMemo(() => enabled && run && display && run.sessionId === display.sessionId
+    && run.agentId === display.agentId && run.paneId === display.paneId ? { ...run } : null,
+  [enabled, display, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
   const bindingRef = useRef(binding);
   const ownerRef = useRef<ControlsOwner | null>(null);
-  const [state, setState] = useState<ControlsState & { binding: AgentRunRef | null }>({
-    ...emptyState, binding: null,
+  const [state, setState] = useState<ControlsState>({
+    ...emptyState, display: null, binding: null,
   });
+  const stateRef = useRef(state);
   const authRef = useRef(onAuthFail);
   bindingRef.current = binding;
+  stateRef.current = state;
   authRef.current = onAuthFail;
 
   useEffect(() => {
-    setState({ ...emptyState, binding });
+    setState((current) => ({
+      ...emptyState,
+      display,
+      binding,
+      snapshot: display && current.display === display ? current.snapshot : null,
+    }));
     if (!binding) return undefined;
     let active = true;
     let controller: AbortController | null = null;
     let timer: number | undefined;
-    let previous: ConversationControlsSnapshot | null = null;
+    const retained = stateRef.current.display === display ? stateRef.current.snapshot : null;
+    let previous = retained;
+    let hasReadLiveSnapshot = false;
     let lastKnownActivity: Exclude<ConversationActivity, 'unknown'> = 'idle';
     let failures = 0;
     let nextActiveDelay = ACTIVE_POLL_DELAYS.length;
@@ -131,6 +160,13 @@ export function useAgentConversationControls(
       controller = null;
     };
 
+    const endAccess = (cause: UnauthorizedError): void => {
+      active = false;
+      suspend();
+      setState({ ...emptyState, display, binding, status: 'error', error: errorMessage(cause) });
+      authRef.current?.();
+    };
+
     const schedule = (): void => {
       if (!isVisible() || operation || controller || timer !== undefined) return;
       const delay = ACTIVE_POLL_DELAYS[nextActiveDelay] ?? POLL_INTERVAL;
@@ -142,7 +178,7 @@ export function useAgentConversationControls(
       if (!isVisible()) return;
       const request = new AbortController();
       controller = request;
-      if (!previous) setState((current) => ({ ...current, status: 'loading' }));
+      if (!hasReadLiveSnapshot) setState((current) => ({ ...current, status: 'loading' }));
       const canApply = () => isVisible() && controller === request;
       try {
         const next = await readConversationControls(binding, request.signal);
@@ -153,20 +189,25 @@ export function useAgentConversationControls(
         if (knownActivity !== lastKnownActivity || hasQueueChange(previous, snapshot)) nextActiveDelay = 0;
         lastKnownActivity = knownActivity;
         previous = snapshot;
+        hasReadLiveSnapshot = true;
         failures = 0;
         const degraded = Object.keys(next.slotErrors ?? {}).length > 0;
         setState((current) => ({
-          ...current, snapshot, status: degraded ? 'degraded' : 'ready',
+          ...current,
+          snapshot,
+          snapshotIsCurrent: true,
+          status: degraded ? 'degraded' : 'ready',
           error: degraded ? 'Conversation controls are partially unavailable' : null,
         }));
       } catch (cause) {
         if (!canApply()) return;
-        if (cause instanceof UnauthorizedError) authRef.current?.();
+        if (cause instanceof UnauthorizedError) { endAccess(cause); return; }
         failures += 1;
         nextActiveDelay = ACTIVE_POLL_DELAYS.length;
         setState((current) => ({
           ...current, error: errorMessage(cause),
-          status: previous && failures < 3 ? 'degraded' : 'error',
+          snapshotIsCurrent: false,
+          status: current.snapshot && failures < 3 ? 'degraded' : 'error',
         }));
       } finally {
         if (controller === request) {
@@ -191,7 +232,9 @@ export function useAgentConversationControls(
     };
 
     const mutate = async <T,>(work: (run: AgentRunRef) => Promise<T>): Promise<T> => {
-      if (!isCurrent() || operation !== null) throw new Error('Conversation controls unavailable');
+      if (!isCurrent() || operation !== null || (retained && !hasReadLiveSnapshot)) {
+        throw new ConversationControlsUnavailableError();
+      }
       // A pre-write read can never apply after a mutation or postpone its readback.
       suspend();
       operation = 'writing';
@@ -207,8 +250,8 @@ export function useAgentConversationControls(
         return result;
       } catch (cause) {
         if (isCurrent()) {
-          if (cause instanceof UnauthorizedError) authRef.current?.();
-          setState((current) => ({ ...current, error: errorMessage(cause) }));
+          if (cause instanceof UnauthorizedError) endAccess(cause);
+          else setState((current) => ({ ...current, error: errorMessage(cause) }));
         }
         throw cause;
       } finally {
@@ -253,7 +296,7 @@ export function useAgentConversationControls(
       window.removeEventListener('focus', onForeground);
       window.removeEventListener('online', onOnline);
     };
-  }, [binding]);
+  }, [binding, display]);
 
   const refresh = useCallback(async (): Promise<void> => {
     const owner = ownerRef.current;
@@ -262,15 +305,16 @@ export function useAgentConversationControls(
 
   const mutate = async <T,>(work: (run: AgentRunRef) => Promise<T>): Promise<T> => {
     const owner = ownerRef.current;
-    if (!owner || owner.binding !== binding) throw new Error('Conversation controls unavailable');
+    if (!owner || owner.binding !== binding) throw new ConversationControlsUnavailableError();
     return owner.mutate(work);
   };
-  const current = state.binding === binding ? state
+  const current = state.binding === binding && state.display === display ? state
     : { ...emptyState, status: binding ? 'loading' as const : 'idle' as const };
   return {
     status: current.status,
     error: current.error,
-    snapshot: current.snapshot,
+    snapshot: display && state.display === display ? state.snapshot : null,
+    snapshotIsCurrent: current.snapshotIsCurrent ?? false,
     busy: current.busy,
     refresh,
     queueAction: (action, itemId, options = {}) => mutate((active) => conversationQueueAction(active, {

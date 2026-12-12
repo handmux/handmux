@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { respondAgentInteraction, streamAgentInteractions } from '../src/agentInteractionApi.js';
+import { UnauthorizedError } from '../src/apiErrors.js';
 import AgentInteractionLayer from '../src/components/AgentInteractionLayer.js';
 import { useAgentInteraction, type AgentInteractionController } from '../src/hooks/useAgentInteraction.js';
 import type { AgentInteractionEvent, PendingAgentInteraction } from '../src/agentInteractionTypes.js';
@@ -172,8 +173,10 @@ describe('AgentInteractionLayer', () => {
         options: [{ id: 'blue', label: 'Blue', description: 'Calm' }],
       }],
     };
-    const value = controller([interaction]);
-    const { container } = render(<AgentInteractionLayer controller={value} />);
+    let finish!: () => void;
+    const respond = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const value = controller([interaction], { respond });
+    const { container, rerender } = render(<AgentInteractionLayer controller={value} />);
     const password = screen.getByLabelText('Password') as HTMLInputElement;
     const other = screen.getByLabelText('Choose or enter') as HTMLInputElement;
     const blue = screen.getByRole('radio', { name: 'Blue Calm' });
@@ -189,6 +192,13 @@ describe('AgentInteractionLayer', () => {
     fireEvent.change(other, { target: { value: 'Mauve' } });
     expect(container.textContent).not.toContain('correct horse battery staple');
     fireEvent.click(confirm);
+    rerender(<AgentInteractionLayer controller={{ ...value, respondingId: interaction.id }} />);
+    expect(screen.getByLabelText('Choose or enter')).toBe(other);
+    expect(document.activeElement).toBe(other);
+    expect(other.disabled).toBe(false);
+    expect(other.getAttribute('aria-readonly')).toBe('true');
+    fireEvent.change(other, { target: { value: 'modified while sending' } });
+    expect(other.value).toBe('Mauve');
 
     await waitFor(() => expect(value.respond).toHaveBeenCalledWith(interaction, {
       type: 'form', answers: {
@@ -196,6 +206,11 @@ describe('AgentInteractionLayer', () => {
         'field:1': 'Mauve',
       },
     }));
+    await act(async () => { finish(); });
+    rerender(<AgentInteractionLayer controller={value} />);
+    expect(document.activeElement).toBe(other);
+    fireEvent.change(other, { target: { value: 'Green' } });
+    expect(other.value).toBe('Green');
   });
 
   it.each(['reconnecting', 'error'] as const)(
@@ -248,6 +263,79 @@ describe('AgentInteractionLayer', () => {
     expect(result.current.pending).toEqual([interaction]);
 
     rerender({ ...run, runId: 'run-2', sessionId: 'session-2' });
+    expect(result.current.pending).toEqual([]);
+  });
+
+  it('keeps pending during a run gap and clears it as soon as a replacement run is known', async () => {
+    const run = { agentId: 'new-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const interaction = question();
+    const replacement = { ...run, runId: 'run-2' };
+    const next = { ...interaction, runId: replacement.runId, resolutionToken: 'resolution-2' };
+    let ready!: Parameters<typeof streamAgentInteractions>[1]['onReady'];
+    vi.mocked(streamAgentInteractions).mockImplementation(async (target, { onReady, signal }) => {
+      if (target.runId === run.runId) onReady({ epoch: 'first', revision: 0, pending: [interaction] });
+      else ready = onReady;
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    });
+    vi.mocked(respondAgentInteraction).mockClear().mockResolvedValue({ status: 'accepted' });
+    const initialProps: { target: typeof run | null; display: typeof run | null } = { target: run, display: run };
+    const { result, rerender } = renderHook(
+      ({ target, display }) => useAgentInteraction(target, !!target, undefined, display), { initialProps },
+    );
+    expect(result.current.pending).toEqual([interaction]);
+    rerender({ target: null, display: run });
+    expect(result.current.pending).toEqual([interaction]);
+    await expect(result.current.respond(interaction, { type: 'cancel' })).rejects.toThrow();
+    rerender({ target: replacement, display: run });
+    expect(result.current.pending).toEqual([]);
+    await expect(result.current.respond(next, { type: 'cancel' })).rejects.toThrow();
+    expect(respondAgentInteraction).not.toHaveBeenCalled();
+
+    rerender({ target: null, display: run });
+    expect(result.current.pending).toEqual([]);
+    rerender({ target: replacement, display: run });
+    act(() => ready({ epoch: 'second', revision: 0, pending: [next] }));
+    expect(result.current.pending).toEqual([next]);
+    await expect(result.current.respond(interaction, { type: 'cancel' })).rejects.toThrow();
+    await act(async () => result.current.respond(next, { type: 'cancel' }));
+    expect(respondAgentInteraction).toHaveBeenCalledWith(replacement, next, { type: 'cancel' });
+    expect(result.current.pending).toEqual([]);
+  });
+
+  it('ignores a late response after revisiting the same run and clears pending on auth failure', async () => {
+    const run = { agentId: 'new-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const interaction = question();
+    let finish!: () => void;
+    vi.mocked(respondAgentInteraction).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ status: 'accepted' });
+    }));
+    vi.mocked(streamAgentInteractions).mockImplementation(async (_target, { onReady, signal }) => {
+      onReady({ epoch: 'epoch', revision: 0, pending: [interaction] });
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    });
+    const onAuthFail = vi.fn();
+    const initialProps: { display: typeof run | null } = { display: run };
+    const { result, rerender } = renderHook(
+      ({ display }) => useAgentInteraction(run, !!display, onAuthFail, display), { initialProps },
+    );
+    let response!: Promise<void>;
+    act(() => { response = result.current.respond(interaction, { type: 'cancel' }); });
+    rerender({ display: null });
+    expect(result.current.pending).toEqual([]);
+    rerender({ display: run });
+    expect(result.current.pending).toEqual([interaction]);
+    await act(async () => { finish(); await response; });
+    expect(result.current.pending).toEqual([interaction]);
+
+    vi.mocked(respondAgentInteraction).mockRejectedValueOnce(new UnauthorizedError());
+    await act(async () => {
+      await expect(result.current.respond(interaction, { type: 'cancel' })).rejects.toThrow();
+    });
+    expect(onAuthFail).toHaveBeenCalledOnce();
     expect(result.current.pending).toEqual([]);
   });
 

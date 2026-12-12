@@ -4,14 +4,16 @@ import { ApiError } from '../apiErrors.js';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import type { AgentConversationControlsController } from '../hooks/useAgentConversationControls.js';
+import {
+  ConversationControlsUnavailableError,
+  type AgentConversationControlsController,
+} from '../hooks/useAgentConversationControls.js';
 import type { AgentConversationController } from '../hooks/useAgentConversation.js';
 import type { ConversationRestartController } from '../hooks/useConversationRestart.js';
 import type {
   ConversationActivity,
   ConversationCommand,
   ConversationContextSnapshot,
-  ConversationControlsSnapshot,
   ConversationGoal,
   ConversationPermissionMode,
   ConversationPlanSnapshot,
@@ -275,20 +277,21 @@ export function AgentConversationQueueControl({
     entry.owner === 'queue' ? [[entry.clientRequestId, entry.status] as const] : []
   )));
   const queueItems = queue?.items ?? [];
+  const queueSnapshotIsCurrent = controller.snapshotIsCurrent !== false && !controller.snapshot?.slotErrors?.queue;
   const queueSnapshotKey = queueItems.map((item) => `${queueSubmissionId(item)}:${item.revision ?? ''}`)
     .join('\0');
   useEffect(() => {
-    conversation?.observeQueueSnapshot?.(queueItems);
-  }, [conversation, queueSnapshotKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (queueSnapshotIsCurrent) conversation?.observeQueueSnapshot?.(queueItems);
+  }, [conversation, queueSnapshotIsCurrent, queueSnapshotKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const submissionSnapshot = controller.snapshot?.submissions ?? [];
   useEffect(() => {
-    if (!controller.snapshot?.submissions) return;
+    if (!queueSnapshotIsCurrent || !controller.snapshot?.submissions) return;
     conversation?.observeSubmissionSnapshot?.(submissionSnapshot, {
       authoritative: true,
       queue: queueItems,
       settled: controller.snapshot.queue?.settled ?? [],
     });
-  }, [conversation?.observeSubmissionSnapshot, controller.snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conversation?.observeSubmissionSnapshot, controller.snapshot, queueSnapshotIsCurrent]); // eslint-disable-line react-hooks/exhaustive-deps
   const [editor, setEditor] = useState<QueueEditorState | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [deleting, setDeleting] = useState<ConversationQueueItem | null>(null);
@@ -527,6 +530,7 @@ export function AgentConversationQueueControl({
             {showSteer && <button type="button" className="cc-queue-action cc-queue-send"
               aria-label={t('chat.queue.steer')} disabled={steerDisabled}
               onClick={() => {
+                if (!queueSnapshotIsCurrent) { setActionError(t('chat.queue.actionFailed')); return; }
                 setActionError('');
                 const pending = conversation?.beginQueueSteer?.(item);
                 const operation = pending ? controller.queueAction('steer', item.id, {
@@ -541,10 +545,12 @@ export function AgentConversationQueueControl({
                     setActionError(t('chat.queue.actionFailed'));
                   }
                 }).catch((cause) => {
+                  const rejectedLocally = cause instanceof ConversationControlsUnavailableError;
+                  if (rejectedLocally) setActionError(t('chat.queue.actionFailed'));
                   conversation?.settleQueueSteer?.(submissionId, {
-                    status: 'unknown',
+                    status: rejectedLocally ? 'rejected' : 'unknown',
                     ...(pending ? { actionId: pending.actionId } : {}),
-                    nativeMutation: 'unknown',
+                    nativeMutation: rejectedLocally ? false : 'unknown',
                   }, cause instanceof Error ? cause.message : undefined);
                 });
               }}><ArrowUpIcon /></button>}
@@ -802,6 +808,9 @@ export function AgentConversationPermissionControl({
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   useBackButton(open, () => setOpen(false));
+  useEffect(() => {
+    if (!permission) { setOpen(false); setError(''); }
+  }, [permission]);
   if (!permission) return null;
   return <>
     <button type="button" className="cc-permission-trigger"
@@ -818,7 +827,7 @@ export function AgentConversationPermissionControl({
         <div className="cc-context-permission-options" role="radiogroup">
           {permission.options.map((mode) => <button type="button" role="radio" key={mode}
             aria-checked={mode === permission.mode}
-            disabled={controller.busy || !controller.snapshot?.permissionCanUpdate}
+            disabled={controller.busy || !controller.snapshot?.permissionCanUpdate || !!controller.snapshot.slotErrors?.permission}
             className={mode === permission.mode ? 'selected' : ''}
             onClick={() => {
               setError('');
@@ -853,26 +862,13 @@ export function AgentConversationActionControls({
   restartController?: ConversationRestartController;
   restartEnabled?: boolean;
 }) {
-  const previous = useRef<Pick<ConversationControlsSnapshot, 'permission' | 'context'>>({});
   const snapshot = controller.snapshot;
   const hasSessionActions = restartEnabled || !!snapshot?.commands?.length;
-  const permission = snapshot && !snapshot.slotErrors?.permission ? snapshot.permission : previous.current.permission;
-  const context = snapshot && !snapshot.slotErrors?.context ? snapshot.context : previous.current.context;
-  previous.current = {
-    permission: showPermission === false ? null : permission ?? null,
-    context: showContext === false && !hasSessionActions ? null : context ?? (hasSessionActions ? unknownContext : null),
-  };
-  // Keep the labels during reconnect. Writes still depend on the live controls snapshot.
-  const display = { ...controller, snapshot: {
-    ...snapshot,
-    ...previous.current,
-    permissionCanUpdate: !!snapshot?.permissionCanUpdate && !snapshot.slotErrors?.permission,
-  } };
-  const showPermissionControl = showPermission ?? !!previous.current.permission;
-  const showContextControl = (showContext ?? !!previous.current.context) || hasSessionActions;
+  const showPermissionControl = showPermission ?? !!snapshot?.permission;
+  const showContextControl = (showContext ?? !!snapshot?.context) || hasSessionActions;
   return <>
-    {showPermissionControl && <AgentConversationPermissionControl controller={display} />}
-    {showContextControl && <AgentConversationContextControl controller={display} sessionId={sessionId}
+    {showPermissionControl && <AgentConversationPermissionControl controller={controller} />}
+    {showContextControl && <AgentConversationContextControl controller={controller} sessionId={sessionId}
       {...(restartController ? { restartController } : {})}
       {...(restartEnabled === undefined ? {} : { restartEnabled })} />}
   </>;

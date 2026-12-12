@@ -8,6 +8,11 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 - Codex 对话中可长按一轮的首条提问并选择「回退并编辑」。确认后移除这条提问及后续对话，原提问可修改后手动发送。
 
+### Fixed
+
+- 长 Codex 对话先显示可确认的最近消息，避免打开时扫描完整历史而超时。
+- 对话暂时断线时保留回答草稿、焦点、快捷入口和底栏已显示的控件，发送失败在原处提示。
+
 ## [0.37.2] - 2026-12-11
 
 ### Added

@@ -4072,21 +4072,22 @@ export default function App() {
     projectAgent.selection ? {key: projectConversationAccessKey, displayKey: projectConversationDisplayKey, allowed: conversationAccessReady} : projectTerminal.selection?{key:JSON.stringify([projectTerminal.selection,navigationRevision,projectTerminal.snapshot?.runtime.operationId,terminalTarget,currentAgentRun?.runId,currentAgentRun?.sessionId]),displayKey:JSON.stringify([projectTerminal.selection,navigationRevision,projectTerminal.snapshot?.runtime.operationId]),allowed:conversationAccessReady}:undefined,
     captureControlsReadback,
   );
+  const conversationDisplayIdentity = !needToken && chatLens ? normalizedConversationIdentity : null;
+  const conversationControlCapabilities = currentAgentDescriptor?.capabilities;
   const agentInteraction = useAgentInteraction(
     chatLens && (!projectTerminal.selection||projectLiveReady) && normalizedConversationRun ? normalizedConversationRun : null,
-    projectLiveReady && currentAgentDescriptor?.capabilities.interaction === true,
+    projectLiveReady && conversationControlCapabilities?.interaction === true,
     onAuthFail,
+    currentAgentDescriptor && conversationControlCapabilities?.interaction !== true ? null : conversationDisplayIdentity,
   );
   const sessionControlRun = chatLens && currentAgentDescriptor?.capabilities.sessionControl === true
     && !!currentAgentRun?.sessionId && currentAgentRun.agentId === normalizedConversationIdentity?.agentId
     && currentAgentRun.paneId === normalizedConversationIdentity.paneId
     && currentAgentRun.sessionId === normalizedConversationIdentity.sessionId ? currentAgentRun : null;
-  const modelDisplayIdentity = !needToken && chatLens
-    && (!currentAgentDescriptor || currentAgentDescriptor.capabilities.sessionControl === true)
-    ? normalizedConversationIdentity : null;
+  const modelDisplayIdentity = !currentAgentDescriptor || conversationControlCapabilities?.sessionControl === true
+    ? conversationDisplayIdentity : null;
   const agentSessionControl = useAgentSessionControl(sessionControlRun, onAuthFail, modelDisplayIdentity);
-  const conversationControlCapabilities = projectLiveReady ? currentAgentDescriptor?.capabilities : undefined;
-  const conversationSendable = canSendConversation(genericConversation.descriptor?.capabilities);
+  const conversationSendable = canSendConversation((genericConversation.displayDescriptor ?? genericConversation.descriptor)?.capabilities);
   const conversationControlsEnabled = !!conversationControlCapabilities && [
     conversationControlCapabilities.conversationGoal,
     conversationControlCapabilities.conversationPlan,
@@ -4094,8 +4095,12 @@ export default function App() {
     conversationControlCapabilities.conversationPermission,
     conversationControlCapabilities.conversationCommands,
   ].some(Boolean) || conversationSendable;
-  const controlsRun = chatLens && conversationControlsEnabled ? normalizedConversationRun : null;
-  const agentConversationControls = useAgentConversationControls(controlsRun, !!controlsRun, onAuthFail);
+  const controlsRun = conversationDisplayIdentity && projectLiveReady && conversationControlsEnabled ? normalizedConversationRun : null;
+  const agentConversationControls = useAgentConversationControls(controlsRun, !!controlsRun, onAuthFail,
+    conversationControlsEnabled || !currentAgentDescriptor ? conversationDisplayIdentity : null);
+  const showConversationMilestones = conversationControlCapabilities?.conversationGoal === true
+    || conversationControlCapabilities?.conversationPlan === true || !!agentConversationControls.snapshot?.goal
+    || !!agentConversationControls.snapshot?.plan || !!agentConversationControls.snapshot?.goalActions?.length;
   controlsReadbackRef.current = { run: controlsRun, refresh: agentConversationControls.refresh };
   const serverConversationActivity = agentConversationControls.snapshot?.activity
     ?? agentConversationControls.snapshot?.context?.activity
@@ -5647,7 +5652,7 @@ export default function App() {
                   queueItems={agentConversationControls.snapshot?.queue?.items ?? []}
                   displayOnly={!conversationAccessReady}
                   onAuthFail={onAuthFail}
-                  {...(projectLiveReady ? {onOpenTool: dismissChatKeyboard} : {})}
+                  onOpenTool={dismissChatKeyboard}
                   working={conversationActivity === 'working'}
                   activity={conversationActivity}
                   {...(projectLiveReady ? {onDocLinkTap} : {})}
@@ -5661,8 +5666,8 @@ export default function App() {
                     agentId: normalizedConversationIdentity.agentId, sessionId: normalizedConversationIdentity.sessionId,
                     tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId, recovery,
                   })} : {})}
+                  onAddToComposer={(text: string) => agentComposerRef.current?.fill(text)}
                   {...(projectLiveReady ? {
-                    onAddToComposer: (text: string) => agentComposerRef.current?.fill(text),
                     onRestoreRevertedPrompt: (run: AgentRunRef, text: string) =>
                       agentComposerRef.current?.restoreRevertedPrompt(run, text) ?? false,
                   } : {})} />
@@ -5729,7 +5734,8 @@ export default function App() {
                 ref={agentComposerRef}
                 scheduledRun={currentAgentRun}
                 onScheduledClock={setScheduledClock}
-                {...(projectLiveReady ? {tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId} : {})}
+                {...(composerIdentity.paneId === displayWorkspace.paneId
+                  ? {tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId} : {})}
                 agentId={composerIdentity.agentId}
                 sessionId={composerIdentity.sessionId}
                 desktop={desktopInput}
@@ -5748,8 +5754,7 @@ export default function App() {
                 onAuthFail={onAuthFail}
                 {...(projectLiveReady ? {onSlashCommand: handleConversationSlash} : {})}
                 headerContent={<>
-                  {(conversationControlCapabilities?.conversationGoal
-                    || conversationControlCapabilities?.conversationPlan)
+                  {showConversationMilestones
                     ? <AgentConversationMilestoneControls controller={agentConversationControls}
                       goalOpenRequest={requestForCurrentConversation.goal}
                       onGoalOpenRequestConsumed={consumeGoalOpenRequest}

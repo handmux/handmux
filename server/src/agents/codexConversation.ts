@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { stat } from 'node:fs/promises';
+import { ConversationContractError } from '../agent-runtime/conversation.js';
 import type { AgentRunLease, AgentRunRef, AgentSessionRef } from '../agent-runtime/run.js';
 import type {
   AgentConversationAdapterV1,
@@ -167,7 +168,7 @@ interface CodexDurableSnapshot {
     start: number;
     completeEnd: number;
     suppressedCompactorItems: ReadonlySet<string>;
-    questions: Map<string, CodexQuestion>;
+    questions: Map<string, { question: CodexQuestion; group: CodexQuestion[] }>;
   };
 }
 
@@ -334,7 +335,7 @@ function suppressedOpeningEventIndexes(
   knownLength: number | null,
   durablyOwnedGoalLifecycleIds: ReadonlySet<string>,
   questionSourceViewId?: string,
-): { suppressed: Set<number>; durablyOwnedGoalIds: Set<string> } {
+): { suppressed: Set<number>; durablyOwnedGoalIds: Set<string>; unconfirmedMessageSnapshot: boolean } {
   const groups = new Map<string, {
     messageId: string;
     messageType: 'text' | 'goal';
@@ -384,6 +385,7 @@ function suppressedOpeningEventIndexes(
 
   const suppressed = new Set<number>();
   const durablyOwnedGoalIds = new Set<string>();
+  let unconfirmedMessageSnapshot = false;
   const claimedDurableIndexes = new Set<number>();
   const suppress = (group: { indexes: number[] }): void => {
     for (const index of group.indexes) suppressed.add(index);
@@ -399,7 +401,18 @@ function suppressedOpeningEventIndexes(
       !claimedDurableIndexes.has(index)
       && durableOwnsSettledItem(projected, item)
     ));
-    if (durableIndex < 0) continue;
+    if (durableIndex < 0) {
+      if (group.repairOnly && group.settled && projected.kind === 'message') {
+        const firstQuestion = projected.questions?.[0];
+        const groupOnDisk = firstQuestion && baseline.tail?.questions.get(firstQuestion.id)?.group;
+        // A bounded tail can prove the complete question even when an earlier legacy row keeps
+        // it out of the displayed page. Match the same canonical item used for ordinary replay.
+        const durable = groupOnDisk && finalItem(questionMessageId(groupOnDisk), sessionId, questionDraft(groupOnDisk));
+        if (durable && durableOwnsSettledItem(projected, durable)) suppress(group);
+        else unconfirmedMessageSnapshot = true;
+      }
+      continue;
+    }
     claimedDurableIndexes.add(durableIndex);
     if (goalIdentity(projected)) durablyOwnedGoalIds.add(group.messageId);
     suppress(group);
@@ -431,7 +444,7 @@ function suppressedOpeningEventIndexes(
   // Active Goal context uses a rollout item identity rather than App Server's timestamp identity. Only a
   // proven addition after a previously read durable prefix may bridge that identity, one occurrence each.
   // With no trustworthy checkpoint, retaining the native card is safer than swallowing a repeated Goal.
-  if (knownLength === null) return { suppressed, durablyOwnedGoalIds };
+  if (knownLength === null) return { suppressed, durablyOwnedGoalIds, unconfirmedMessageSnapshot };
   const semanticGroups = [...groups.values()].filter((group) => (
     !group.repairOnly && group.settled
     && !group.indexes.every((index) => suppressed.has(index))
@@ -468,7 +481,7 @@ function suppressedOpeningEventIndexes(
     durablyOwnedGoalIds.add(group.messageId);
     suppress(group);
   }
-  return { suppressed, durablyOwnedGoalIds };
+  return { suppressed, durablyOwnedGoalIds, unconfirmedMessageSnapshot };
 }
 
 function coveredPendingItemIds(
@@ -784,24 +797,30 @@ interface PageAnchor {
   sourceViewId: string;
   firstId: string;
   precedingId?: string;
+  followingId?: string;
 }
 
 function readPageAnchor(cursor: string): PageAnchor {
-  const [sourceViewId, firstId, precedingId, ...rest] = JSON.parse(cursor) as unknown[];
+  const [sourceViewId, firstId, fallback, ...rest] = JSON.parse(cursor) as unknown[];
+  const precedingId = typeof fallback === 'string' ? fallback : undefined;
+  const followingId = fallback && typeof fallback === 'object' && 'followingId' in fallback
+    && typeof fallback.followingId === 'string' ? fallback.followingId : undefined;
   if (typeof sourceViewId !== 'string' || typeof firstId !== 'string'
-    || (precedingId !== undefined && typeof precedingId !== 'string')
+    || (fallback !== undefined && precedingId === undefined && followingId === undefined)
     || rest.length) throw new Error('Invalid Codex source cursor');
-  return { sourceViewId, firstId, ...(precedingId === undefined ? {} : { precedingId }) };
+  return { sourceViewId, firstId, ...(precedingId === undefined ? {} : { precedingId }),
+    ...(followingId === undefined ? {} : { followingId }) };
 }
 
 function pageEnd(items: readonly ConversationItem[], anchor?: PageAnchor): number {
   if (!anchor) return items.length;
   const index = items.findIndex((item) => item.id === anchor.firstId);
   if (index >= 0) return index;
-  // A compaction can retract a precursor immediately after a one-item page was read.
+  // A compaction can retract the first visible row after a page was read.
   const preceding = anchor.precedingId === undefined
     ? -1 : items.findIndex((item) => item.id === anchor.precedingId);
-  return preceding < 0 ? -1 : preceding + 1;
+  if (preceding >= 0) return preceding + 1;
+  return anchor.followingId === undefined ? -1 : items.findIndex((item) => item.id === anchor.followingId);
 }
 
 function projectWindow(
@@ -852,7 +871,8 @@ function projectWindow(
     sourceHistoryToken: hash.digest('hex'),
     items: canonicalStart ? items.slice(canonicalStart) : items,
     tail: { cutoff, start: window.start, completeEnd: window.completeEnd, suppressedCompactorItems,
-      questions: new Map(parser.messages.flatMap((message) => message.questions?.map((q) => [q.id, q] as const) ?? [])),
+      questions: new Map(parser.messages.flatMap(({ questions: group }) =>
+        group?.map((question) => [question.id, { question, group }] as const) ?? [])),
     },
   };
 }
@@ -896,7 +916,7 @@ export function createCodexConversationAdapter({
     }
     if (useRolloutWindows) {
       const snapshot = await readDurableSnapshot({ agentId: 'codex', sessionId: run.ref.sessionId });
-      const question = snapshot.tail?.questions.get(questionId);
+      const question = snapshot.tail?.questions.get(questionId)?.question;
       if (question) return question.answered ? undefined : app.currentQuestion
         ? app.currentQuestion(run.ref.paneId, run.ref.sessionId, questionId, question) : question;
     }
@@ -1117,8 +1137,10 @@ export function createCodexConversationAdapter({
     limit: number,
     anchor?: PageAnchor,
     previous?: NonNullable<CodexDurableSnapshot['tail']>,
+    allowShortLatest = false,
   ): Promise<CodexDurableSnapshot | null> {
     let bytes = previous ? cutoff.endExclusive - previous.start : STARTING_WINDOW_BYTES;
+    let shortTail: CodexDurableSnapshot | null = null;
     while (bytes <= MAX_WINDOW_BYTES) {
       const start = Math.max(0, cutoff.endExclusive - bytes);
       const window = await readCodexRolloutWindow(cutoff, start, Boolean(previous) || start === 0);
@@ -1127,10 +1149,13 @@ export function createCodexConversationAdapter({
       if (!snapshot) return null;
       const end = pageEnd(snapshot.items, anchor);
       if (end >= 0 && (window.start === 0 || end > limit)) return snapshot;
-      if (previous || start === 0) return null;
+      // Older legacy rows can make every window end at the same short stable suffix. Keep the
+      // narrowest window for that suffix so later appends still have room inside the byte limit.
+      if (allowShortLatest && end > (shortTail?.items.length ?? 0)) shortTail = snapshot;
+      if (previous || start === 0) break;
       bytes *= 2;
     }
-    return null;
+    return shortTail;
   }
 
   async function readTailCheckpoint(
@@ -1169,7 +1194,7 @@ export function createCodexConversationAdapter({
       }
     }
     const snapshot = await selectWindow(session, cutoff, suppressedCompactorItems,
-      RECENT_HISTORY_ITEMS, undefined, previous);
+      RECENT_HISTORY_ITEMS, undefined, previous, true);
     if (!snapshot) return null;
     // Keep the live comparison floor stable. If an append makes older partial context unsafe, the
     // whole-rollout path supplies the missing history at that same cut.
@@ -1436,8 +1461,9 @@ export function createCodexConversationAdapter({
     }
     let items = snapshot.items;
     const tail = snapshot.tail;
+    let hasOlderWindow = !!tail && tail.start > 0;
     let end = anchor ? pageEnd(items, anchor) : items.length;
-    if (tail && tail.start > 0 && end <= request.limit) {
+    if (tail && hasOlderWindow && end <= request.limit && (anchor || request.limit > RECENT_HISTORY_ITEMS)) {
       const cutoff = tail.cutoff;
       const suppression = tail.suppressedCompactorItems;
       const key = suppressionKeyOf(suppression);
@@ -1449,17 +1475,22 @@ export function createCodexConversationAdapter({
       const expanded = wider ?? await expandedRollout(session, cutoff, suppression, key);
       items = expanded.items;
       end = pageEnd(items, anchor);
+      hasOlderWindow = !!expanded.tail && expanded.tail.start > 0;
     }
     if (!opening && nativeHistorySources.has(session.sessionId)) return readPage(session, request);
-    if (end < 0) throw new Error('Codex source cursor no longer matches the rollout');
+    if (end < 0) throw new ConversationContractError('Codex source cursor no longer matches the rollout', 'page_stale');
     const start = Math.max(0, end - request.limit);
+    const hasMore = start > 0 || (hasOlderWindow && start < end);
+    const precedingId = items[start - 1]?.id;
+    const followingId = start + 1 < end ? items[start + 1]?.id : undefined;
+    const fallback = precedingId ?? (followingId === undefined ? undefined : { followingId });
     const page = {
       ...base,
       items: items.slice(start, end),
-      ...(start > 0 ? { previousSourceCursor: JSON.stringify([
-        snapshot.sourceViewId, items[start]!.id, items[start - 1]!.id,
+      ...(hasMore ? { previousSourceCursor: JSON.stringify([
+        snapshot.sourceViewId, items[start]!.id, ...(fallback === undefined ? [] : [fallback]),
       ]) } : {}),
-      hasMore: start > 0,
+      hasMore,
     };
     releaseOpening();
     return page;
@@ -1879,10 +1910,23 @@ export function createCodexConversationAdapter({
         const session = { agentId: 'codex', sessionId };
         const source = nativeHistorySources.get(sessionId);
         const cutoff = source ? undefined : await captureDurableCutoff(sessionId);
-        const openingRead = cutoff ? await readDurablePrefix(
+        let openingRead = cutoff ? await readDurablePrefix(
           session, cutoff, () => readCompactorItemKeys(run.ref.paneId, sessionId),
         ) : undefined;
-        const baseline = openingRead?.snapshot ?? await readNativeHistorySnapshot(session, source!);
+        let baseline = openingRead?.snapshot ?? await readNativeHistorySnapshot(session, source!);
+        const inspectOpening = (snapshot: CodexDurableSnapshot) => suppressedOpeningEventIndexes(
+          openingEvents, sessionId, snapshot, cutoff ? trustedCheckpointLength(knownCheckpoint, cutoff, snapshot) : null,
+          durablyOwnedGoalLifecycleIds, source?.sourceViewId,
+        );
+        let openingSuppression = inspectOpening(baseline);
+        if (cutoff && baseline.tail && baseline.tail.start > 0 && baseline.items.length <= RECENT_HISTORY_ITEMS
+          && openingSuppression.unconfirmedMessageSnapshot) {
+          // A native repair without bounded durable proof may belong to the omitted prefix. Use
+          // the complete prefix for this opening rather than starting a live item we cannot settle.
+          openingRead = await readDurablePrefix(session, cutoff, undefined, baseline.tail.suppressedCompactorItems);
+          baseline = openingRead.snapshot;
+          openingSuppression = inspectOpening(baseline);
+        }
         live.sourceViewId = baseline.sourceViewId;
         live.durableToken = baseline.sourceHistoryToken;
         let floor = 0;
@@ -1894,10 +1938,6 @@ export function createCodexConversationAdapter({
         }
         live.durableItems = baseline.items.slice(floor);
         if (openingOverflow) throw new Error('Codex Conversation opening event buffer overflowed');
-        const knownLength = cutoff ? trustedCheckpointLength(knownCheckpoint, cutoff, baseline) : null;
-        const openingSuppression = suppressedOpeningEventIndexes(
-          openingEvents, sessionId, baseline, knownLength, durablyOwnedGoalLifecycleIds, source?.sourceViewId,
-        );
         for (const id of openingSuppression.durablyOwnedGoalIds) {
           rememberGoalLifecycle(durablyOwnedGoalLifecycleIds, sessionId, id);
         }

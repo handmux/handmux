@@ -14,6 +14,7 @@ export interface AgentSessionControlController {
   status: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
   error: string | null;
   modelControl: AgentModelControlSnapshot | null;
+  canRequestUpdate?: boolean;
   saving: boolean;
   refresh(): Promise<void>;
   update(patch: AgentModelControlPatch): Promise<void>;
@@ -30,10 +31,14 @@ function isCurrentRun(current: AgentRunRef | null, expected: AgentRunRef): boole
 }
 
 export function useAgentSessionControl(
-  run: AgentRunRef | null,
+  target: AgentRunRef | null,
   onAuthFail?: () => void,
   displayIdentity?: Pick<AgentRunRef, 'agentId' | 'paneId' | 'sessionId'> | null,
 ): AgentSessionControlController {
+  const displayCleared = displayIdentity === null;
+  const run = displayIdentity === undefined || (displayIdentity
+    && target?.agentId === displayIdentity.agentId && target.paneId === displayIdentity.paneId
+    && target.sessionId === displayIdentity.sessionId) ? target : null;
   const [status, setStatus] = useState<AgentSessionControlController['status']>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -52,6 +57,12 @@ export function useAgentSessionControl(
   runRef.current = run;
   authRef.current = onAuthFail;
 
+  const clearSnapshots = useCallback((): void => {
+    lastSettledRun.current = null;
+    snapshotsRef.current = new Map();
+    setSnapshots(snapshotsRef.current);
+  }, []);
+
   const load = useCallback(async (refresh: boolean, silent = false): Promise<void> => {
     const active = runRef.current;
     if (!active || savingRef.current) return;
@@ -68,11 +79,14 @@ export function useAgentSessionControl(
     } catch (cause) {
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
-      if (cause instanceof UnauthorizedError) authRef.current?.();
+      if (cause instanceof UnauthorizedError) {
+        clearSnapshots();
+        authRef.current?.();
+      }
       setError(message());
       setStatus('error');
     }
-  }, []);
+  }, [clearSnapshots]);
 
   useEffect(() => {
     generation.current += 1;
@@ -85,13 +99,14 @@ export function useAgentSessionControl(
     setError(null);
     setSaving(false);
     if (!run) {
+      if (displayCleared) clearSnapshots();
       setStatus('idle');
       return undefined;
     }
     setStatus(cached === undefined ? 'loading' : cached ? 'ready' : 'unavailable');
     void load(false, cached !== undefined);
     return () => { generation.current += 1; };
-  }, [run?.agentId, run?.paneId, run?.runId, run?.sessionId, load]);
+  }, [run?.agentId, run?.paneId, run?.runId, run?.sessionId, displayCleared, clearSnapshots, load]);
 
   const update = useCallback(async (patch: AgentModelControlPatch): Promise<void> => {
     const active = runRef.current;
@@ -112,7 +127,10 @@ export function useAgentSessionControl(
     } catch (cause) {
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
-      if (cause instanceof UnauthorizedError) authRef.current?.();
+      if (cause instanceof UnauthorizedError) {
+        clearSnapshots();
+        authRef.current?.();
+      }
       setError(message());
       throw cause;
     } finally {
@@ -122,7 +140,7 @@ export function useAgentSessionControl(
         setSaving(false);
       }
     }
-  }, []);
+  }, [clearSnapshots]);
 
   const key = run ? cacheKey(run) : null;
   const current = key ? snapshots.get(key) : undefined;
@@ -137,6 +155,7 @@ export function useAgentSessionControl(
     status: stateMatchesRun ? status : !key ? 'idle' : current === undefined ? 'loading' : current ? 'ready' : 'unavailable',
     error: stateMatchesRun ? error : null,
     modelControl: current ?? (retained ? { ...retained, canUpdate: false } : null),
+    canRequestUpdate: current?.canUpdate ?? retained?.canUpdate ?? false,
     saving: stateMatchesRun && saving,
     refresh: () => load(true),
     update,

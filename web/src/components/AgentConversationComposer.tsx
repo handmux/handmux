@@ -14,7 +14,7 @@ import {
   isConversationDeliveryUnknown,
   type AgentConversationController,
 } from '../hooks/useAgentConversation.js';
-import type { ForwardedRef, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import type { ForwardedRef, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { ServerShortcuts } from '../shortcutMerge.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
 import { DEFAULT_SERVER_SHORTCUTS, mergeShortcuts, shortcutIdentity } from '../shortcutMerge.js';
@@ -199,7 +199,8 @@ function AgentConversationComposer({
     setEditOpen(false);
     autoGrow(ref.current);
   }, [key]);
-  const capabilities = conversation.descriptor?.capabilities;
+  const displayDescriptor = conversation.displayDescriptor ?? conversation.descriptor;
+  const capabilities = displayDescriptor?.capabilities;
   const canSend = canSendConversation(capabilities);
   const scheduled = useScheduledMessagesSnapshot(scheduledScope, !!tmuxSession && !!paneId && canSend);
   useEffect(() => { onScheduledClock?.({ key: scheduledScopeKey, now: scheduled.snapshot?.serverNow }); }, [scheduledScopeKey, scheduled.snapshot?.serverNow, onScheduledClock]);
@@ -209,9 +210,7 @@ function AgentConversationComposer({
     ...(scheduledCount > 0 ? [t('scheduled.shortcutActive', { count: scheduledCount })] : []),
     ...(scheduledExceptions ? [t('scheduled.shortcutExceptions')] : []),
   ].join('，');
-  const sendUnavailable = deliveryPaused || !canSend || conversation.descriptor === null
-    || conversation.status === 'loading' || conversation.status === 'reconnecting'
-    || conversation.status === 'error';
+  const sendUnavailable = displayDescriptor !== null && !canSend;
   const canInterrupt = capabilities?.interrupt === true;
   const currentActivity = activity ?? (busy ? 'working' : 'idle');
 
@@ -320,7 +319,11 @@ function AgentConversationComposer({
 
   const send = async (requestedText = value, preserveDraft = false): Promise<void> => {
     const text = requestedText.trim();
-    if (!text || deliveryPaused || draftLockedRef.current || recordingRef.current) return;
+    if (!text || sendUnavailable || draftLockedRef.current || recordingRef.current) return;
+    if (deliveryPaused || !conversation.descriptor) {
+      setError(t('agentConversation.reconnecting'));
+      return;
+    }
     const sentAgentId = agentId;
     const sentSessionId = sessionId;
     const submission = { owner: editOwner, deferred: '' };
@@ -396,13 +399,14 @@ function AgentConversationComposer({
   };
   const cardPointerUp = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!isConversationComposerCardPointerTarget(event.currentTarget, event.target)) return;
-    if (tapRef.current.finishVoice) {
-      if (!tapRef.current.moved && !(event.target instanceof Element
-        && event.target.closest('button'))) void voice.stop();
-      return;
-    }
-    if (tapRef.current.moved || (event.target instanceof Element
+    if (tapRef.current.finishVoice && !tapRef.current.moved && !(event.target instanceof Element
+      && event.target.closest('button'))) void voice.stop();
+  };
+  const cardClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (!isConversationComposerCardPointerTarget(event.currentTarget, event.target)
+      || tapRef.current.finishVoice || tapRef.current.moved || (event.target instanceof Element
       && event.target.closest('button, input, textarea, [contenteditable]'))) return;
+    // Focus after the complete tap so the keyboard cannot move controls under the pending click.
     ref.current?.focus({ preventScroll: true });
   };
   return (
@@ -445,7 +449,7 @@ function AgentConversationComposer({
       {(voice.error || error || upload?.label) && <div className="cc-notice" role="alert">{voice.error || error || upload?.label}</div>}
       {queueContent}
       <div className={`cc-card${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}
-        onPointerDown={cardPointerDown} onPointerMove={cardPointerMove} onPointerUp={cardPointerUp}>
+        onPointerDown={cardPointerDown} onPointerMove={cardPointerMove} onPointerUp={cardPointerUp} onClick={cardClick}>
         <textarea ref={ref} className="cc-text" rows={2} value={value}
           aria-readonly={draftLocked}
           onBeforeInput={(event) => { if (draftLocked) event.preventDefault(); }}
@@ -455,7 +459,8 @@ function AgentConversationComposer({
             if (!images.length) return;
             event.preventDefault();
             const owner = uploadAccessRef.current;
-            if (draftLockedRef.current || !owner.allowed) return;
+            if (draftLockedRef.current) return;
+            if (!owner.allowed) { setError(t('agentConversation.reconnecting')); return; }
             void uploadFiles(images, () => mountedRef.current && uploadAccessRef.current === owner);
           }}
           onCompositionStart={() => { compositionOwnerRef.current = editOwner; }}
@@ -488,9 +493,10 @@ function AgentConversationComposer({
         <div className="cc-actions">
           <div className="cc-actions-left">
             <button type="button" className="cc-attach" aria-label={t('dock.attach')}
-              disabled={draftLocked || !uploadAccessRef.current.allowed}
+              disabled={draftLocked}
               onClick={() => {
-                if (draftLockedRef.current || !uploadAccessRef.current.allowed) return;
+                if (draftLockedRef.current) return;
+                if (!uploadAccessRef.current.allowed) { setError(t('agentConversation.reconnecting')); return; }
                 uploadPickerRef.current = uploadAccessRef.current;
                 uploadRef.current?.click();
               }}><PlusIcon /></button>

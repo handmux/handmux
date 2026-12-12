@@ -3340,6 +3340,28 @@ describe('generic Agent Conversation UI', () => {
     expect(scroll.scrollTop).toBe(1_200);
   });
 
+  it('waits for the user before loading older history when the latest messages fit the screen', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    const loadOlder = vi.fn(async () => {});
+    await act(async () => render(<AgentConversationView conversation={controller({
+      hasMore: true,
+      loadOlder,
+      items: [{
+        key: 'latest', provisional: false,
+        item: {
+          id: 'latest', sessionId: 'session-1', status: 'complete', kind: 'message',
+          role: 'assistant', content: [{ type: 'text', text: 'Latest answer' }],
+        },
+      }],
+    })} />));
+    expect(screen.getByText('Latest answer')).toBeTruthy();
+    expect(loadOlder).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '加载更早的消息' })); });
+    expect(loadOlder).toHaveBeenCalledOnce();
+  });
+
   it('opens a completed generic turn at its final assistant text and positions it only once', async () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1000);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
@@ -3600,18 +3622,19 @@ describe('generic Agent Conversation UI', () => {
     await waitFor(() => expect(conversation.interrupt).toHaveBeenCalledOnce());
   });
 
-  it('keeps loading and reconnecting drafts editable while disabling unavailable send', () => {
+  it('keeps the same focused draft and send control through loading and reconnecting', () => {
     const loading = controller({
       status: 'loading', canonicalReady: false, descriptor: null,
     });
     const view = render(<AgentConversationComposer agentId="pi" sessionId="loading-draft"
       busy={false} conversation={loading} />);
     const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    input.focus();
     fireEvent.change(input, { target: { value: 'keep this draft' } });
     const send = view.container.querySelector('button.cc-send') as HTMLButtonElement;
     expect(input.disabled).toBe(false);
     expect(input.value).toBe('keep this draft');
-    expect(send.disabled).toBe(true);
+    expect(send.disabled).toBe(false);
 
     view.rerender(<AgentConversationComposer agentId="pi" sessionId="loading-draft"
       busy={false} conversation={controller()} />);
@@ -3621,7 +3644,9 @@ describe('generic Agent Conversation UI', () => {
     view.rerender(<AgentConversationComposer agentId="pi" sessionId="loading-draft"
       busy={false} conversation={controller({ status: 'reconnecting' })} />);
     expect(input.value).toBe('keep this draft');
-    expect(send.disabled).toBe(true);
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(send.disabled).toBe(false);
     expect(view.container.querySelector('.agent-conversation-composer-status')).toBeNull();
     expect(view.container.textContent).not.toContain('正在重新连接实时对话');
   });
@@ -3895,13 +3920,15 @@ describe('generic Agent Conversation UI', () => {
     expect(document.activeElement).toBe(focusOwner);
   });
 
-  it('focuses on a real card blank tap while controls preserve the existing textarea focus', () => {
+  it('opens the keyboard from the completed blank tap and preserves the existing textarea focus at controls', () => {
     const { container } = render(<AgentConversationComposer agentId="pi" sessionId="card-focus"
       busy={false} conversation={controller()} />);
     const input = screen.getByRole('textbox') as HTMLTextAreaElement;
     const blank = container.querySelector('.cc-actions-left')!;
     fireEvent.pointerDown(blank, { clientX: 50, clientY: 100 });
     fireEvent.pointerUp(blank, { clientX: 50, clientY: 100 });
+    expect(document.activeElement).not.toBe(input);
+    fireEvent.click(blank);
     expect(document.activeElement).toBe(input);
 
     const attach = container.querySelector('.cc-attach')!;
@@ -3968,23 +3995,32 @@ describe('generic Agent Conversation UI', () => {
     expect(document.activeElement).toBe(focusedInput);
   });
 
-  it('keeps the composer editable during a connection failure without offering a doomed send', () => {
+  it('reports unavailable sends and attachments in place during a connection failure', () => {
     const conversation = controller({
       status: 'error', error: 'temporary disconnect', descriptor: null,
     });
     const { container } = render(
       <AgentConversationComposer agentId="pi" sessionId="session-1" busy={false}
-        conversation={conversation} />,
+        conversation={conversation} deliveryPaused attachmentAccess={{ key: 'outage', allowed: false }}
+        shortcuts={{ command: [], chat: [{ type: 'text', text: 'quick send', enter: true }] }} />,
     );
     const input = screen.getByRole('textbox') as HTMLTextAreaElement;
     expect(input.disabled).toBe(false);
+    input.focus();
     fireEvent.change(input, { target: { value: 'retry now' } });
     const send = container.querySelector('button.cc-send') as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
+    expect(send.disabled).toBe(false);
     fireEvent.click(send);
+    const quick = screen.getByRole('button', { name: 'quick send' }) as HTMLButtonElement;
+    expect(quick.disabled).toBe(false);
+    fireEvent.click(quick);
+    const attach = container.querySelector('button.cc-attach') as HTMLButtonElement;
+    expect(attach.disabled).toBe(false);
+    fireEvent.click(attach);
     expect(conversation.send).not.toHaveBeenCalled();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('正在重新连接实时对话…');
     expect(input.value).toBe('retry now');
+    expect(document.activeElement).toBe(input);
   });
 
   it.each([

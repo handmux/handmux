@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../i18n';
+import { isConversationDeliveryUnknown } from '../hooks/useAgentConversation.js';
 import type { AgentInteractionController } from '../hooks/useAgentInteraction.js';
 import type { AgentInteractionValue, PendingAgentInteraction } from '../agentInteractionTypes.js';
 
@@ -102,7 +103,7 @@ export default function AgentInteractionLayer(props: AgentInteractionLayerProps)
 }
 
 export function InteractionForm({
-  busy, errorCode, onRespond, textQuestion = false,
+  busy, errorCode, onRespond, textQuestion = false, initialText = '',
   onOpenTerminal,
   interaction,
 }: {
@@ -112,19 +113,21 @@ export function InteractionForm({
   onRespond(value: AgentInteractionValue): Promise<void>;
   onOpenTerminal?: () => void;
   textQuestion?: boolean;
+  initialText?: string;
 }) {
   const dialogTitleId = useId();
   const [selected, setSelected] = useState<string[]>([]);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(initialText);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ id: string; message: string } | null>(null);
+  const responseRef = useRef<{ id: string } | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     setSelected([]);
-    setText('');
+    setText(initialText);
     setAnswers({});
-    setError('');
-  }, [interaction?.id]);
+    setError(null);
+  }, [interaction?.id, initialText]);
   useEffect(() => {
     if (!interaction || (interaction.type !== 'text' && interaction.type !== 'editor')) return;
     // A pending interaction can arrive while the user is already typing in the conversation Composer.
@@ -136,6 +139,7 @@ export function InteractionForm({
     textInputRef.current?.focus({ preventScroll: true });
   }, [interaction?.id, interaction?.type]);
   if (!interaction) return null;
+  const isResponding = (): boolean => busy || responseRef.current?.id === interaction.id;
   const clarification = textQuestion || isClarification(interaction);
   const promptId = clarification ? dialogTitleId : undefined;
   const value = responseValue(interaction, selected, text, answers);
@@ -151,11 +155,18 @@ export function InteractionForm({
   const controllerError = errorCode === 'response_failed'
     ? t('agentConversation.interactionResponseFailed')
     : errorCode ? t('agentConversation.interactionUnavailable') : '';
+  const inlineError = error?.id === interaction.id ? error.message : controllerError;
   const respond = (nextValue: AgentInteractionValue | null): void => {
-    if (!nextValue || busy) return;
-    setError('');
-    void onRespond(nextValue).catch(() => {
-      setError(t('agentConversation.interactionResponseFailed'));
+    if (!nextValue || isResponding()) return;
+    const response = { id: interaction.id };
+    responseRef.current = response;
+    setError(null);
+    void onRespond(nextValue).catch((cause: unknown) => {
+      if (responseRef.current !== response) return;
+      setError({ id: response.id, message: t(isConversationDeliveryUnknown(cause)
+        ? 'chat.sendUnknown' : 'agentConversation.interactionResponseFailed') });
+    }).finally(() => {
+      if (responseRef.current === response) responseRef.current = null;
     });
   };
   const submit = (): void => { respond(value); };
@@ -185,7 +196,7 @@ export function InteractionForm({
   };
   const otherLabel = t('agentConversation.interactionOther');
   const clearSelectedOption = (): void => {
-    if (selected.length) setSelected([]);
+    if (!isResponding() && selected.length) setSelected([]);
   };
   const content = (
     <>
@@ -211,9 +222,11 @@ export function InteractionForm({
       )}
       {clarification && interaction.allowOther && (
         <input type="text" className="agent-interaction-input" aria-label={otherLabel}
-          placeholder={otherLabel} value={text} maxLength={MAX_OTHER_LENGTH} disabled={busy}
+          placeholder={otherLabel} value={text} maxLength={MAX_OTHER_LENGTH} aria-readonly={busy}
+          onBeforeInput={(event) => { if (isResponding()) event.preventDefault(); }}
           onFocus={clearSelectedOption} onClick={clearSelectedOption}
           onChange={(event) => {
+            if (isResponding()) return;
             clearSelectedOption();
             setText(event.target.value);
           }} />
@@ -225,9 +238,10 @@ export function InteractionForm({
       aria-labelledby={promptId}>
       {clarification ? <div className="agent-interaction-form">{content}</div> : content}
       {(interaction.type === 'text' || interaction.type === 'editor') && (
-        <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={text} disabled={busy}
+        <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={text} aria-readonly={busy}
           rows={interaction.type === 'editor' ? 4 : 2}
-          onChange={(event) => setText(event.target.value)} />
+          onBeforeInput={(event) => { if (isResponding()) event.preventDefault(); }}
+          onChange={(event) => { if (!isResponding()) setText(event.target.value); }} />
       )}
       {interaction.type === 'form' && interaction.fields && (
         <div className="agent-interaction-form">
@@ -235,9 +249,10 @@ export function InteractionForm({
             const answer = answers[field.id] ?? '';
             const optionIds = new Set(field.options?.map((option) => option.id) ?? []);
             const otherValue = optionIds.has(answer) ? '' : answer;
-            const update = (next: string): void => setAnswers((current) => ({
-              ...current, [field.id]: next,
-            }));
+            const update = (next: string): void => {
+              if (isResponding()) return;
+              setAnswers((current) => ({ ...current, [field.id]: next }));
+            };
             const clearSelectedAnswer = (): void => {
               if (field.type === 'select' && optionIds.has(answer)) update('');
             };
@@ -263,10 +278,11 @@ export function InteractionForm({
                     type={field.type === 'secret' ? 'password' : 'text'}
                     autoComplete={field.type === 'secret' ? 'off' : undefined}
                     value={field.type === 'select' ? otherValue : answer}
-                    disabled={busy}
+                    aria-readonly={busy}
                     placeholder={field.type === 'select'
                       ? t('agentConversation.interactionOther')
                       : t('agentConversation.interactionPlaceholder')}
+                    onBeforeInput={(event) => { if (isResponding()) event.preventDefault(); }}
                     onFocus={clearSelectedAnswer} onClick={clearSelectedAnswer}
                     onChange={(event) => update(event.target.value)} />
                 )}
@@ -278,12 +294,16 @@ export function InteractionForm({
       {interaction.type === 'local_only' && (
         <div className="chat-gate-hint">{t('agentConversation.interactionTerminal')}</div>
       )}
-      {(error || errorCode) && (
+      {inlineError && (
         <div className="chat-turn-notice is-warning" role="status">
-          {error || controllerError}
+          {inlineError}
         </div>
       )}
-      <div className="chat-gate-actions">
+      <div className="chat-gate-actions" onPointerDown={(event) => {
+        const active = document.activeElement;
+        if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)
+          && event.currentTarget.parentElement?.contains(active)) event.preventDefault();
+      }}>
         {interaction.type === 'local_only' ? (
           <button type="button" className="chat-gate-btn primary" onClick={onOpenTerminal}>
             {t('agentConversation.openTerminal')}

@@ -1701,16 +1701,23 @@ describe('useAgentConversation', () => {
     });
 
     const { result, rerender, unmount } = renderHook(
-      ({ run }) => useAgentConversation(run, undefined, undefined, identity),
+      ({ run }) => useAgentConversation(run, undefined, undefined, identity, true, {
+        key: run?.runId ?? 'unbound', displayKey: 'stable-project-role', allowed: !!run,
+      }),
       { initialProps: { run: first as typeof first | null } },
     );
     await waitFor(() => expect(result.current.status).toBe('ready'));
     expect(result.current.items[0]?.item).toMatchObject({ id: 'durable-1' });
+    const oldSend = result.current.send;
 
     rerender({ run: null });
     expect(result.current.status).toBe('reconnecting');
     expect(result.current.items[0]?.item).toMatchObject({ id: 'durable-1' });
+    expect(result.current.descriptor).toBeNull();
+    expect(result.current.displayDescriptor).toMatchObject({ session: { sessionId: 'session-1' }, viewId: 'view-1' });
     await expect(result.current.send('do not lose this')).rejects.toThrow('reconnecting');
+    await expect(oldSend('stale answer', { questionId: 'q1' })).rejects.toThrow('reconnecting');
+    expect(sendAgentConversationMessage).not.toHaveBeenCalled();
 
     rerender({ run: replacement });
     expect(result.current.items[0]?.item).toMatchObject({ id: 'durable-1' });

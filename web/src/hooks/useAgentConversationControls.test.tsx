@@ -5,6 +5,7 @@ import {
   readConversationControls,
 } from '../agentConversationControlsApi.js';
 import type { ConversationControlsSnapshot } from '../agentConversationControlsApi.js';
+import { UnauthorizedError } from '../apiErrors.js';
 import { useAgentConversationControls } from './useAgentConversationControls.js';
 
 vi.mock('../agentConversationControlsApi.js', () => ({
@@ -35,6 +36,58 @@ const visibility = (hidden: boolean) => {
 };
 
 describe('useAgentConversationControls', () => {
+  it('retains the displayed snapshot across a run gap without granting write authority', async () => {
+    const initial = { queue: queue('initial') };
+    const next = { queue: queue('next') };
+    let finishRead!: (snapshot: ConversationControlsSnapshot) => void;
+    vi.mocked(readConversationControls)
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }))
+      .mockResolvedValue(next);
+    vi.mocked(conversationQueueAction).mockResolvedValue(null);
+    const initialProps: { target: typeof run | null; display: typeof run | null } = { target: run, display: run };
+    const { result, rerender } = renderHook(
+      ({ target, display }) => useAgentConversationControls(target, !!target, undefined, display), { initialProps },
+    );
+    await act(async () => {});
+    expect(result.current.snapshot).toEqual(initial);
+    rerender({ target: null, display: run });
+    expect(result.current.snapshot).toEqual(initial);
+    await expect(result.current.queueAction('remove', 'initial')).rejects.toThrow('unavailable');
+    const replacement = { ...run, runId: 'run-2' };
+    rerender({ target: replacement, display: run });
+    expect(result.current.snapshot).toEqual(initial);
+    await expect(result.current.queueAction('remove', 'initial')).rejects.toThrow('unavailable');
+    expect(conversationQueueAction).not.toHaveBeenCalled();
+    await act(async () => { finishRead(next); });
+
+    expect(result.current.snapshot).toEqual(next);
+    await act(async () => { await result.current.queueAction('remove', 'next'); });
+    expect(conversationQueueAction).toHaveBeenCalledWith(replacement, { action: 'remove', itemId: 'next' });
+    rerender({ target: null, display: { ...run, sessionId: 's2' } });
+    expect(result.current.snapshot).toBeNull();
+  });
+
+  it('clears a retained snapshot on auth failure', async () => {
+    vi.mocked(readConversationControls)
+      .mockResolvedValueOnce({ queue: queue('initial') })
+      .mockRejectedValueOnce(new UnauthorizedError());
+    const onAuthFail = vi.fn();
+    const initialProps: { target: typeof run | null } = { target: run };
+    const { result, rerender } = renderHook(
+      ({ target }) => useAgentConversationControls(target, !!target, onAuthFail, run), { initialProps },
+    );
+    await act(async () => {});
+    expect(result.current.snapshot?.queue?.items[0]?.id).toBe('initial');
+    await act(async () => result.current.refresh());
+    expect(onAuthFail).toHaveBeenCalledOnce();
+    expect(result.current.snapshot).toBeNull();
+    rerender({ target: null });
+    expect(result.current.snapshot).toBeNull();
+    await expect(result.current.queueAction('remove', 'initial')).rejects.toThrow('unavailable');
+    expect(conversationQueueAction).not.toHaveBeenCalled();
+  });
+
   it('waits five seconds after each settled idle read', async () => {
     vi.useFakeTimers();
     let finishRead!: (snapshot: ConversationControlsSnapshot) => void;

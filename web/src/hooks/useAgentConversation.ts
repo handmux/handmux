@@ -62,6 +62,8 @@ export interface AgentConversationController {
   status: 'idle' | 'loading' | 'ready' | 'reconnecting' | 'error';
   error: string | null;
   descriptor: ConversationDescriptor | null;
+  /** Identity-scoped continuity for the visible history, independent of current write access. */
+  displayDescriptor?: ConversationDescriptor | null;
   canonicalReady?: boolean;
   revertHistory?: Omit<ConversationRevertRequest, 'messageId'>;
   revertMessage?(request: ConversationRevertRequest): Promise<ConversationRevertResult | null>;
@@ -909,7 +911,10 @@ export function useAgentConversation(
     assertAccess();
     const value = text.trim();
     if (!value) return;
-    if (!pageActive || submissionPageRef.current !== submissionPage) return;
+    if (!pageActive || submissionPageRef.current !== submissionPage) {
+      if (options.questionId) throw new Error('Agent is reconnecting; try again shortly');
+      return;
+    }
     if (!run?.sessionId || !activeDescriptor) throw new Error('Agent is reconnecting; try again shortly');
     const operationKey = sessionOperationKey(run.agentId, run.sessionId);
     if (sendBusyRef.current.has(operationKey)) throw new Error('A message is already being sent');
@@ -922,6 +927,8 @@ export function useAgentConversation(
     }
     const ownsSend = (): boolean => submissionPageRef.current === submissionPage
       && (!options.questionId || projectionViewIdRef.current === questionView);
+    const answerStillDisplayed = (): boolean => !!options.questionId
+      && accessRef.current.displayOwner === displayOwner && projectionViewIdRef.current === questionView;
     const previous = options.forceNewRequest
       ? undefined : sendAttemptsRef.current.get(operationKey);
     const attempt = previous?.text === value && previous.questionId === options.questionId
@@ -963,7 +970,10 @@ export function useAgentConversation(
         ...(attempt.questionId ? { questionId: attempt.questionId } : {}),
       };
       const receipt = await submitPrompt(run, request);
-      if (!receipt || !ownsSend()) return;
+      if (!receipt || !ownsSend()) {
+        if (answerStillDisplayed()) throw new ConversationSendError('Answer delivery is unknown', true);
+        return;
+      }
       if (receipt.status === 'rejected') {
         if (receipt.nativeMutation === false) {
           if (sendAttemptsRef.current.get(operationKey) === attempt) {
@@ -1010,7 +1020,10 @@ export function useAgentConversation(
         sendAttemptsRef.current.delete(operationKey);
       }
     } catch (cause) {
-      if (!ownsSend()) return;
+      if (!ownsSend()) {
+        if (answerStillDisplayed()) throw new ConversationSendError('Answer delivery is unknown', true);
+        return;
+      }
       if (cause instanceof UnauthorizedError) authRef.current?.();
       const unknown = cause instanceof ConversationSendError ? cause.deliveryUnknown : true;
       setOutgoing((items) => unknown
@@ -1025,7 +1038,7 @@ export function useAgentConversation(
         if (activeOperationKeyRef.current === operationKey) setSending(false);
       }
     }
-  }, [activeDescriptor, submitPrompt, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess]);
+  }, [activeDescriptor, submitPrompt, run, pageActive, submissionPage, displayOwner, rememberSubmissionReceipts, assertAccess]);
 
   const beginQueueSteer = useCallback((item: ConversationQueueItem): {
     submissionId: string;
@@ -1640,10 +1653,14 @@ export function useAgentConversation(
   const projectedItems = projectConversationTimeline(items, outgoingProjection.timeline);
   const scopedStatus: AgentConversationController['status'] = stateMatchesIdentity
     ? status : run?.sessionId ? 'loading' : activeIdentity ? 'reconnecting' : 'idle';
+  const displayViewId = projectionViewIdRef.current ?? descriptor?.viewId;
   return {
     status: scopedStatus,
     error: stateMatchesIdentity ? error : null,
     descriptor: activeDescriptor,
+    displayDescriptor: stateMatchesIdentity && descriptor && displayViewId
+      ? (displayViewId === descriptor.viewId ? descriptor : { ...descriptor, viewId: displayViewId })
+      : null,
     canonicalReady: stateMatchesIdentity && canonicalReady,
     ...(activeDescriptor?.capabilities.revert === true && page && run && activeDescriptor.run?.runId === run.runId
       ? { revertHistory: { viewId: page.viewId, historyVersion: page.historyVersion }, revertMessage } : {}),

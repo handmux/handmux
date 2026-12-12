@@ -25,14 +25,19 @@ export default function AgentModelControl({
   onOpenRequestConsumed?: (requestId: number) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   useBackButton(open, () => setOpen(false));
   const snapshot = control.modelControl;
+  const canRequestUpdate = control.canRequestUpdate ?? snapshot?.canUpdate ?? false;
   const selectedModel = snapshot?.models.find((model) => model.id === snapshot.selected.model);
   const tiers = selectedModel?.serviceTiers ?? [];
   const selectedTier = tiers.find((tier) => tier.id === snapshot?.selected.serviceTier) ?? null;
   useEffect(() => {
     if (control.status === 'unavailable') setOpen(false);
   }, [control.status]);
+  useEffect(() => {
+    if (!open || control.status === 'ready' || !snapshot) setUnavailable(false);
+  }, [open, control.status, snapshot]);
   useEffect(() => {
     if (openRequest <= 0) return;
     setOpen(true);
@@ -41,7 +46,7 @@ export default function AgentModelControl({
   if (control.status === 'unavailable') return null;
 
   const save = (patch: AgentModelControlPatch): void => {
-    if (!snapshot?.canUpdate) return;
+    if (!snapshot?.canUpdate) { setUnavailable(true); return; }
     void control.update(patch).catch(() => {});
   };
   const pickModel = (model: AgentModelOption): void => {
@@ -79,8 +84,11 @@ export default function AgentModelControl({
             <header className="agent-model-head">
               <strong>{t('chat.config.title')}</strong>
               <button type="button" className={control.status === 'loading' ? 'is-refreshing' : ''}
-                aria-label={t('chat.config.refresh')} disabled={control.saving || control.status === 'idle'}
-                onClick={() => { void control.refresh(); }}><RefreshIcon /></button>
+                aria-label={t('chat.config.refresh')} disabled={control.saving || (control.status === 'idle' && !snapshot)}
+                onClick={() => {
+                  if (control.status === 'idle') setUnavailable(true);
+                  else { setUnavailable(false); void control.refresh(); }
+                }}><RefreshIcon /></button>
             </header>
             <div className="agent-model-body">
               <div className="agent-model-section">
@@ -93,7 +101,7 @@ export default function AgentModelControl({
                   {snapshot?.models.map((model) => (
                     <button type="button" key={model.id}
                       className={model.id === snapshot?.selected.model ? 'selected' : ''}
-                      disabled={control.saving || !snapshot.canUpdate}
+                      disabled={control.saving || !canRequestUpdate}
                       aria-pressed={model.id === snapshot?.selected.model}
                       onClick={() => pickModel(model)}>
                       <span><strong>{model.label}</strong>
@@ -102,7 +110,7 @@ export default function AgentModelControl({
                   ))}
                 </div>
               </div>
-              {control.error && <div className="agent-model-error" role="status">
+              {(control.error || unavailable) && <div className="agent-model-error" role="status">
                 {t('chat.config.unavailable')}
               </div>}
             </div>
@@ -118,7 +126,7 @@ export default function AgentModelControl({
                       ...(effort.description === undefined ? {} : { description: effort.description }),
                     }))}
                     value={snapshot.selected.effort}
-                    disabled={control.saving || !snapshot.canUpdate}
+                    disabled={control.saving || !canRequestUpdate}
                     ariaLabel={t('chat.config.effort')}
                     onCommit={(effort: string) => save({ effort })}
                   />
@@ -139,7 +147,7 @@ export default function AgentModelControl({
                   </span>
                   <span className="cmd-switch">
                     <input type="checkbox" checked={snapshot.selected.serviceTier === tiers[0]!.id}
-                      disabled={control.saving || !snapshot.canUpdate}
+                      disabled={control.saving || !canRequestUpdate}
                       onChange={(event) => save({
                         serviceTier: event.target.checked ? tiers[0]!.id : null,
                       })} />
@@ -156,7 +164,7 @@ export default function AgentModelControl({
                     <button type="button" role="radio" key={option.id ?? 'default'}
                       aria-checked={snapshot.selected.serviceTier === option.id}
                       className={snapshot.selected.serviceTier === option.id ? 'selected' : ''}
-                      disabled={control.saving || !snapshot.canUpdate}
+                      disabled={control.saving || !canRequestUpdate}
                       onClick={() => save({ serviceTier: option.id })}>
                       {option.label || option.id}
                     </button>

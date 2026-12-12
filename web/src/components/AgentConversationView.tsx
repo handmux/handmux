@@ -170,6 +170,7 @@ export default function AgentConversationView({
   const pageAnchorRef = useRef<PageAnchor | null>(null);
   const [settledRequest, setSettledRequest] = useState(0);
   const [pageError, setPageError] = useState<string | null>(null);
+  const [historyFitsViewport, setHistoryFitsViewport] = useState(false);
   const [showHistorySpinner, setShowHistorySpinner] = useState(false);
   const [showEntrySpinner, setShowEntrySpinner] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
@@ -177,7 +178,9 @@ export default function AgentConversationView({
   const [sheetKey, setSheetKey] = useState<string | null>(null);
   const [planSheet, setPlanSheet] = useState<ConversationPlan | null>(null);
   const [goalSheet, setGoalSheet] = useState<ConversationGoal | null>(null);
-  const [questionTarget, setQuestionTarget] = useState<{ session: string; id: string } | null>(null);
+  const [questionTarget, setQuestionTarget] = useState<{
+    owner: string; question: ConversationQuestion; initialText?: string;
+  } | null>(null);
   const [resendCandidate, setResendCandidate] = useState<{
     clientRequestId: string;
   } | null>(null);
@@ -224,7 +227,6 @@ export default function AgentConversationView({
     setPlanSheet(null);
     setGoalSheet(null);
     setResendCandidate(null);
-    setQuestionTarget(null);
   }, [sessionId]);
 
   const enterReadingMode = (): void => {
@@ -305,23 +307,36 @@ export default function AgentConversationView({
       setRevertNotice({ label });
     }
   };
-  const canAnswer = !displayOnly && !!sessionId && canSendConversation(conversation.descriptor?.capabilities);
+  const displayDescriptor = conversation.displayDescriptor === undefined
+    ? conversation.descriptor : conversation.displayDescriptor;
+  const questionOwner = displayDescriptor && JSON.stringify([
+    displayDescriptor.session.agentId, displayDescriptor.session.sessionId,
+    displayDescriptor.run?.paneId, displayDescriptor.viewId,
+  ]);
+  const canOpenAnswer = !!questionOwner && canSendConversation(displayDescriptor?.capabilities);
+  const canSubmitAnswer = !displayOnly && canSendConversation(conversation.descriptor?.capabilities);
+  const questionAttempt = (id: string) => conversation.localSubmissions?.find((entry) =>
+    entry.clientRequestId === questionSubmissionId(id));
   const questionStatus = (question: ConversationQuestion) => {
     if (question.answered) return 'agentConversation.answered' as const;
     const id = questionSubmissionId(question.id);
-    const attempt = conversation.localSubmissions?.find((entry) => entry.clientRequestId === id);
-    if (attempt?.status === 'unknown') return 'chat.outgoing.unknown' as const;
+    const attempt = questionAttempt(question.id);
     if (queueItems.some((entry) => entry.id === id || entry.requestId === id)
       || (attempt?.owner === 'queue' && attempt.status === 'accepted')) return 'agentConversation.answerQueued' as const;
-    if (attempt?.status === 'sending') return 'chat.outgoing.sending' as const;
     if (attempt?.status === 'accepted' || conversation.submissionReceipts?.some((entry) => entry.id === id)) {
       return 'chat.outgoing.sent' as const;
     }
+    if (attempt?.status === 'unknown') return 'chat.outgoing.unknown' as const;
+    if (attempt?.status === 'sending') return 'chat.outgoing.sending' as const;
     return null;
   };
-  const openQuestion = canAnswer && questionTarget?.session === sessionId
+  const canKeepAnswerOpen = (status: ReturnType<typeof questionStatus>): boolean =>
+    !status || status === 'chat.outgoing.unknown' || status === 'chat.outgoing.sending';
+  const selectedQuestion = questionTarget && questionTarget.owner === questionOwner
     ? messages.flatMap((message) => message.questions ?? []).find((q) =>
-      q.id === questionTarget?.id && (!questionStatus(q) || questionStatus(q) === 'chat.outgoing.sending')) : undefined;
+      q.id === questionTarget.question.id) ?? questionTarget.question
+    : null;
+  const openQuestion = selectedQuestion && canKeepAnswerOpen(questionStatus(selectedQuestion)) ? selectedQuestion : null;
   useEffect(() => {
     if (questionTarget && !openQuestion) setQuestionTarget(null);
   }, [questionTarget, openQuestion]);
@@ -558,18 +573,19 @@ export default function AgentConversationView({
   }, [conversation.loadingOlder]);
   useEffect(() => {
     const element = scrollRef.current;
-    if (!element) return undefined;
-    const fill = (): void => {
-      if (pageError || conversation.loadingOlder || requestInFlightRef.current
-        || !conversation.hasMore || conversation.items.length === 0) return;
-      if (element.clientHeight > 0 && element.scrollHeight <= element.clientHeight) requestOlder();
+    if (!element || !conversation.hasMore || !conversation.items.length) {
+      setHistoryFitsViewport(false);
+      return undefined;
+    }
+    const measure = (): void => {
+      setHistoryFitsViewport(element.clientHeight > 0 && element.scrollHeight <= element.clientHeight);
     };
-    fill();
+    measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(fill);
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [conversation.hasMore, conversation.items, conversation.loadingOlder, pageError, requestOlder]);
+  }, [conversation.hasMore, conversation.items]);
 
   const onOutputLinkClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
     const anchor = event.target instanceof Element
@@ -697,6 +713,11 @@ export default function AgentConversationView({
                 {t('agentConversation.loadOlderFailed')}
               </button>
             )}
+            {historyFitsViewport && conversation.hasMore && !conversation.loadingOlder && !pageError && (
+              <button type="button" className="chat-history-load" onClick={requestOlder}>
+                {t('agentConversation.loadOlder')}
+              </button>
+            )}
           </div>
         )}
         {messages.map((message, index) => {
@@ -711,18 +732,19 @@ export default function AgentConversationView({
                 return <div key={question.id}>
                   <div className="chat-bubble chat-them" data-conversation-copy-root
                     data-conversation-copy-id={question.id}>{question.prompt}</div>
-                  {status ? <div className="chat-optimistic-state">
+                  {status && <div className="chat-optimistic-state">
                     <span role="status">{t(status)}</span>
-                    {status === 'chat.outgoing.unknown' && canAnswer && conversation.retryOutgoing && (
-                      <button type="button" onClick={() => {
-                        void conversation.retryOutgoing?.(questionSubmissionId(question.id)).catch(() => {});
-                      }}>{t('chat.outgoing.retry')}</button>
-                    )}
-                  </div>
-                    : canAnswer && <button type="button" className="chat-gate-btn"
-                      aria-label={t('agentConversation.answer') + ' ' + question.prompt}
-                      onClick={() => { onOpenTool?.(); setQuestionTarget({ session: sessionId!, id: question.id }); }}>
-                      {t('agentConversation.answer')}
+                  </div>}
+                  {canOpenAnswer && questionOwner && (status === null || status === 'chat.outgoing.unknown')
+                    && <button type="button" className="chat-gate-btn"
+                      aria-label={t(status ? 'chat.outgoing.retry' : 'agentConversation.answer') + ' ' + question.prompt}
+                      onClick={() => {
+                        if (questionTarget?.question.id === question.id) return;
+                        onOpenTool?.();
+                        const initialText = status ? questionAttempt(question.id)?.text : undefined;
+                        setQuestionTarget({ owner: questionOwner, question, ...(initialText ? { initialText } : {}) });
+                      }}>
+                      {t(status ? 'chat.outgoing.retry' : 'agentConversation.answer')}
                     </button>}
                 </div>;
               }) : <ConversationEntry message={message} running={runningTools.has(message)} copyId={key}
@@ -837,7 +859,8 @@ export default function AgentConversationView({
       )}
       <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
       <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
-      {openQuestion && <InteractionForm key={openQuestion.id} busy={conversation.sending}
+      {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
+        initialText={questionTarget.initialText ?? ''}
         textQuestion={!openQuestion.options?.length} interaction={{
           id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
           intent: 'input_request', prompt: openQuestion.prompt, canCancel: true,
@@ -848,10 +871,11 @@ export default function AgentConversationView({
           if (value.type !== 'cancel') {
             const answer = value.type === 'text' ? value.text : value.type === 'selection'
               ? openQuestion.options?.[Number(value.optionIds[0])] : undefined;
-            if (!answer || questionStatus(openQuestion)) return;
+            if (!answer || !canKeepAnswerOpen(questionStatus(openQuestion))) return;
+            if (!canSubmitAnswer) throw new Error('Answer submission is temporarily unavailable');
             await conversation.send(answer, { questionId: openQuestion.id });
           }
-          setQuestionTarget(null);
+          setQuestionTarget((current) => current === questionTarget ? null : current);
         }} />}
       {resendCandidate && <OverlayPortal>
         <div className="settings-confirm-backdrop cc-queue-dialog-backdrop"

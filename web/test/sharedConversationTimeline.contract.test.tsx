@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentConversationView from '../src/components/AgentConversationView.js';
 import { formatMessageTime } from '../src/components/ConversationEntry.js';
 import { projectConversationMessages } from '../src/conversationPresentation.js';
-import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
+import { ConversationSendError, type AgentConversationController } from '../src/hooks/useAgentConversation.js';
 
 afterEach(cleanup);
 
@@ -88,6 +88,117 @@ function timelineSignature(agentId: string): string {
 }
 
 describe('shared Conversation Timeline contract', () => {
+  it('keeps the known Answer and the same editable input through a write-access gap', async () => {
+    const conversation = controller('other-agent');
+    const run = { agentId: 'other-agent', paneId: '%1', runId: 'old-run', sessionId: 'session-1' };
+    conversation.descriptor = { ...conversation.descriptor!, run };
+    conversation.items = [{ key: 'question', provisional: false, item: { kind: 'message', role: 'assistant',
+      content: [{ type: 'text', text: 'Why?' }], questions: [{ id: 'reason', prompt: 'Why?' }],
+    } }];
+    const { rerender } = render(<AgentConversationView conversation={conversation} />);
+    fireEvent.click(screen.getByRole('button', { name: '回答 Why?' }));
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'first draft' } });
+    const reconnecting = { ...conversation, descriptor: null, displayDescriptor: conversation.descriptor,
+      status: 'reconnecting' as const, canonicalReady: true };
+    rerender(<AgentConversationView conversation={reconnecting} displayOnly />);
+    expect(screen.getByRole('button', { name: '回答 Why?' })).toBeTruthy();
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('first draft');
+    fireEvent.change(input, { target: { value: 'keep editing' } });
+    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认' });
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    await screen.findByText('没有发送成功，请重试或在终端中继续。');
+    expect(conversation.send).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('keep editing');
+    rerender(<AgentConversationView conversation={{ ...reconnecting, items: [] }} displayOnly />);
+    expect(screen.getByRole('textbox')).toBe(input);
+    const reconnected = { ...conversation, descriptor: { ...conversation.descriptor, run: { ...run, runId: 'new-run' } },
+      send: vi.fn(async () => {}) };
+    rerender(<AgentConversationView conversation={reconnected} />);
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(input.value).toBe('keep editing');
+    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(conversation.send).not.toHaveBeenCalled();
+    expect(reconnected.send).toHaveBeenCalledWith('keep editing', { questionId: 'reason' });
+  });
+
+  it('keeps the answer draft after rejected and unknown submissions and retries in place', async () => {
+    const conversation = controller('other-agent');
+    conversation.items = [{ key: 'question', provisional: false, item: { kind: 'message', role: 'assistant',
+      content: [{ type: 'text', text: 'Why?' }], questions: [{ id: 'reason', prompt: 'Why?' }],
+    } }];
+    let accept!: () => void;
+    const send = vi.fn<AgentConversationController['send']>()
+      .mockRejectedValueOnce(new ConversationSendError('rejected', false))
+      .mockRejectedValueOnce(new ConversationSendError('unknown', true))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { accept = resolve; }));
+    const ready = { ...conversation, send };
+    const view = render(<AgentConversationView conversation={ready} />);
+    fireEvent.click(screen.getByRole('button', { name: '回答 Why?' }));
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'the answer' } });
+    const confirm = screen.getByRole('button', { name: '确认' });
+    fireEvent.click(confirm);
+    await screen.findByText('没有发送成功，请重试或在终端中继续。');
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('the answer');
+    fireEvent.click(confirm);
+    view.rerender(<AgentConversationView conversation={{ ...ready, localSubmissions: [{
+      clientRequestId: 'question-answer:reason', text: 'the answer', owner: 'timeline', status: 'unknown', createdAt: 1,
+    }] }} />);
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(input.value).toBe('the answer');
+    await screen.findByText('无法确认消息是否送达，请检查对话后再重试');
+    act(() => { fireEvent.click(confirm); fireEvent.click(confirm); });
+    expect(send).toHaveBeenCalledTimes(3);
+    view.rerender(<AgentConversationView conversation={{ ...ready, sending: true }} />);
+    expect(document.activeElement).toBe(input);
+    expect(input.disabled).toBe(false);
+    expect(input.getAttribute('aria-readonly')).toBe('true');
+    fireEvent.change(input, { target: { value: 'edit during submit' } });
+    expect(input.value).toBe('the answer');
+    expect(send).toHaveBeenLastCalledWith('the answer', { questionId: 'reason' });
+    await act(async () => { accept(); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each(['session', 'history'] as const)('closes the previous answer on a %s replacement and ignores late completion', async (boundary) => {
+    const previous = controller('other-agent');
+    previous.items = [{ key: 'question', provisional: false, item: { kind: 'message', role: 'assistant',
+      content: [{ type: 'text', text: 'Why?' }], questions: [{ id: 'reason', prompt: 'Why?' }],
+    } }];
+    let accept!: () => void;
+    previous.send = vi.fn(() => new Promise<void>((resolve) => { accept = resolve; }));
+    const { rerender } = render(<AgentConversationView conversation={previous} />);
+    const open = (): void => { fireEvent.click(screen.getByRole('button', { name: '回答 Why?' })); };
+    open();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'first answer' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    const descriptor = previous.descriptor!;
+    const replacement = { ...previous, send: vi.fn(async () => {}), descriptor: boundary === 'session'
+      ? { ...descriptor, session: { ...descriptor.session, sessionId: 'session-2' } }
+      : { ...descriptor, viewId: 'view-2' } };
+    rerender(<AgentConversationView conversation={replacement} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    open();
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(input, { target: { value: 'new answer' } });
+    await act(async () => { accept(); });
+    expect(screen.getByRole('textbox')).toBe(input);
+    expect(input.value).toBe('new answer');
+    expect(replacement.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(replacement.send).toHaveBeenCalledWith('new answer', { questionId: 'reason' });
+  });
+
   it('confirms an async answer directly while the Agent is working and still allows cancellation', async () => {
     const conversation = controller('other-agent');
     conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant',
@@ -121,7 +232,8 @@ describe('shared Conversation Timeline contract', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('已回答')).toBeTruthy();
     view.rerender(<AgentConversationView conversation={conversation} displayOnly />);
-    expect(screen.queryByRole('button', { name: /回答/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '回答 Choose' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '回答 Why?' })).toBeNull();
   });
 
   it('keeps provider turn grouping separate from submission correlation', () => {

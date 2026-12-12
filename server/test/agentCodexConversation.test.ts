@@ -533,6 +533,115 @@ describe('Codex Conversation adapter', () => {
     }
   });
 
+  it.each(['unchanged', 'first row retracted'] as const)(
+    'opens a short stable rollout tail and pages older history with the tail %s', async (change) => {
+    const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-short-tail-'));
+    const file = resolve(dir, 'rollout.jsonl');
+    const row = (payload: Record<string, unknown>): string => `${JSON.stringify({
+      type: 'response_item', payload,
+    })}\n`;
+    const reply = (text: string, id?: string): string => row({
+      type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
+      ...(id ? { id, internal_chat_message_metadata_passthrough: { turn_id: 'turn' } } : {}),
+    });
+    const fullRead = vi.spyOn(transcriptReader as Required<TranscriptReader>, 'readSnapshot');
+    const fullPrefix = vi.spyOn(transcriptReader as Required<TranscriptReader>, 'readPrefixSnapshot');
+    let handle: Awaited<ReturnType<ConversationService['open']>> | undefined;
+    try {
+      const padding = row({ type: 'unrecognized', padding: 'a'.repeat(256 * 1024) }).repeat(68);
+      await writeFile(file, reply('older reply', 'older') + padding
+        + reply('legacy reply') + reply('first recent', 'recent-1') + reply('last recent', 'recent-2'));
+      const { service, lease, harness } = await setup([], 10_000, transcriptReader, 15_000, null, async () => file);
+      const descriptor = await service.discover(lease.ref);
+      expect(fullRead).not.toHaveBeenCalled();
+      if (!descriptor) throw new Error('expected conversation descriptor');
+
+      handle = await service.open(lease, { expectedViewId: descriptor.viewId }, () => {});
+      const latest = await service.readPage(lease.ref, {
+        limit: 50, expectedHistoryVersion: handle.checkpoint.historyVersion,
+      });
+      if (latest.status !== 'ok') throw new Error('expected latest page');
+      expect(latest.page.items.map((item) => item.id)).toEqual(['codex:turn:recent-1', 'codex:turn:recent-2']);
+      expect(latest.page.hasMore).toBe(true);
+      expect(latest.page.previousCursor).toBeTruthy();
+      expect(fullRead).not.toHaveBeenCalled();
+      expect(fullPrefix).not.toHaveBeenCalled();
+
+      let historyVersion = latest.page.historyVersion;
+      if (change === 'first row retracted') {
+        await handle.close();
+        harness.app.compactorItemKeys.mockResolvedValue(['turn\0recent-1']);
+        handle = await service.open(lease, { expectedViewId: descriptor.viewId }, () => {});
+        historyVersion = handle.checkpoint.historyVersion;
+      }
+      const older = await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor! });
+      expect(older).toMatchObject({ status: 'ok', page: {
+        viewId: latest.page.viewId, historyVersion, hasMore: false,
+        items: [
+          { id: 'codex:turn:older', content: [{ type: 'text', text: 'older reply' }] },
+          { content: [{ type: 'text', text: 'legacy reply' }] },
+        ],
+      } });
+      if (change === 'unchanged') expect(fullPrefix).toHaveBeenCalledOnce();
+    } finally {
+      await handle?.close();
+      fullRead.mockRestore();
+      fullPrefix.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['inside', 'outside'] as const)(
+    'suppresses a durable question snapshot cut off %s the bounded rollout window', async (position) => {
+      const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-short-tail-question-'));
+      const file = resolve(dir, 'rollout.jsonl');
+      const row = (payload: Record<string, unknown>): string => `${JSON.stringify({
+        type: 'response_item', payload,
+      })}\n`;
+      const questions = [{ title: 'Continue?' }];
+      const question = row({ type: 'function_call', id: 'fc', call_id: 'native',
+        name: 'request_user_input_async', arguments: JSON.stringify({ questions }) })
+        + row({ type: 'function_call_output', call_id: 'native', output: '{"accepted":true}' });
+      const padding = row({ type: 'unrecognized', padding: 'a'.repeat(256 * 1024) }).repeat(68);
+      const fullPrefix = vi.spyOn(transcriptReader as Required<TranscriptReader>, 'readPrefixSnapshot');
+      let handle: Awaited<ReturnType<ConversationService['open']>> | undefined;
+      try {
+        await writeFile(file, (position === 'inside' ? padding + question : question + padding) + row({
+          type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'legacy reply' }],
+        }) + row({
+          type: 'message', id: 'recent', role: 'assistant', content: [{ type: 'output_text', text: 'recent reply' }],
+          internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
+        }));
+        const { service, lease, harness } = await setup([], 25, transcriptReader, 150, null, async () => file);
+        harness.app.observeConversation.mockImplementationOnce(async (_pane, _thread, listener) => {
+          listener({ type: 'completed', threadId: 'thread-1', turnId: 'turn', itemId: 'native',
+            text: 'Continue?', delivery: 'async', questions, observationSnapshot: true });
+          return { cursor: 20, close: harness.close };
+        });
+        const descriptor = await service.discover(lease.ref);
+        if (!descriptor) throw new Error('expected conversation descriptor');
+        const events: ConversationEvent[] = [];
+        handle = await service.open(lease, { expectedViewId: descriptor.viewId }, (event) => { events.push(event); });
+        const latest = await service.readPage(lease.ref, {
+          limit: 50, expectedHistoryVersion: handle.checkpoint.historyVersion,
+        });
+        if (latest.status !== 'ok') throw new Error('expected live page');
+        expect(events.map((event) => event.type)).not.toContain('item.settled');
+        if (position === 'inside') {
+          expect(latest.page.items.map((item) => item.id)).toEqual(['codex:turn:recent']);
+          expect(fullPrefix).not.toHaveBeenCalled();
+        } else {
+          expect(latest.page.items.some((item) => item.kind === 'message' && item.questions?.length)).toBe(true);
+          expect(fullPrefix).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await handle?.close();
+        fullPrefix.mockRestore();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('keeps older Goals outside live reconciliation after a tail checkpoint promotes to full history', async () => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-tail-goal-'));
     const file = resolve(dir, 'rollout.jsonl');
