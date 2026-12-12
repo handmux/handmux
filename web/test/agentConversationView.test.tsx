@@ -178,12 +178,15 @@ it('keeps the confirmation open during revert and offers a copy if the composer 
     rerender(surface(ready));
     hold(container);
     fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    for (const text of ['这条提问及之后的对话。', '此操作无法撤销。', '项目文件会保持不变。']) {
+      expect(screen.getByText(text).tagName).toBe('STRONG');
+    }
     expect(screen.queryByText('回退后，现有输入草稿会被覆盖。')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     saveConversationDraft(run.agentId, run.sessionId, 'existing draft');
     hold(container);
     fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
-    expect(screen.getByText('回退后，现有输入草稿会被覆盖。')).toBeTruthy();
+    expect(screen.getByText('回退后，现有输入草稿会被覆盖。').tagName).toBe('STRONG');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(revertMessage).not.toHaveBeenCalled();
     expect(getConversationDraft(run.agentId, run.sessionId)).toBe('existing draft');

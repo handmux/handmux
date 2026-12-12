@@ -4627,7 +4627,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .cc-revert-modal:not([open]) { display: none; }
 .cc-revert-modal::backdrop { background: transparent; }
-.cc-revert-modal .cc-revert-draft-warning { margin-top: 6px; }
+.cc-revert-description p + p { margin-top: 6px; }
+.cc-revert-description strong { color: var(--ct-ink); font-weight: 600; }
 .cc-revert-modal .cc-revert-progress {
   flex: 1; display: grid; place-items: center; min-height: 48px; padding: 0 10px;
   outline: none;

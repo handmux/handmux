@@ -884,10 +884,12 @@ export default function AgentConversationView({
           }}>
           <div className="settings-confirm cc-confirm-dialog">
             <h2>{t('agentConversation.revert')}</h2>
-            <div id={revertDescriptionId}>
-              <p>{t('agentConversation.revertBody')}</p>
+            <div id={revertDescriptionId} className="cc-revert-description">
+              <p>{t('agentConversation.revertIntro')}<strong>{t('agentConversation.revertScope')}</strong></p>
+              <p><strong>{t('agentConversation.revertIrreversible')}</strong></p>
+              <p><strong>{t('agentConversation.revertFilesUnchanged')}</strong></p>
               {revertRun?.sessionId && getConversationDraft(revertRun.agentId, revertRun.sessionId) &&
-                <p className="cc-revert-draft-warning">{t('agentConversation.revertDraftWarning')}</p>}
+                <p><strong>{t('agentConversation.revertDraftWarning')}</strong></p>}
             </div>
             <div className="settings-confirm-actions">
               {reverting
