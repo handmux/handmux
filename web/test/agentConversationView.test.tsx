@@ -134,7 +134,7 @@ it('confirms a supported sent prompt before reverting and preserves an existing 
     const { container, rerender } = render(surface({ ...ready, descriptor: { ...descriptor,
       capabilities: { history: true, live: 'delta', sendable: true } } }));
     const hold = (): void => {
-      const bubble = container.querySelector('.chat-bubble')!;
+      const bubble = container.querySelector('.chat-bubble.chat-me')!;
       firePointer(bubble, 'pointerdown', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
       act(() => vi.advanceTimersByTime(500));
       firePointer(bubble, 'pointerup', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
@@ -143,6 +143,13 @@ it('confirms a supported sent prompt before reverting and preserves an existing 
     expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
     rerender(surface({ ...ready, hasMore: true }));
     hold();
+    expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
+    rerender(surface({ ...ready, hasMore: true, items: [{ key: 'late-answer', provisional: false,
+      item: { id: 'late-answer', sessionId: run.sessionId, groupingId: 'earlier-turn', kind: 'message',
+        role: 'assistant', status: 'complete', content: [{ type: 'text', text: 'late reply from an earlier turn' }] } },
+    ...ready.items] }));
+    hold();
+    expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
     rerender(surface(ready));
     hold();

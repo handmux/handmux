@@ -1601,7 +1601,9 @@ class CodexAppConnection {
       if (entry?.turnId !== anchor.groupingId || !item || typeof item.type !== 'string') break;
       if (item.type !== 'userMessage') continue;
       const content = Array.isArray(item.content) && item.content.length === 1 ? recordOf(item.content[0]) : null;
-      if (entry.outputDeferred !== true && codexItemMessageId(entry.turnId, item.id) === anchor.messageId
+      // Original rollout rows and the native item index can give the same prompt different IDs.
+      // Core has already proved that the selected row is the turn's first user message.
+      if (entry.outputDeferred !== true && typeof item.id === 'string' && item.id
         && content?.type === 'text' && typeof content.text === 'string' && content.text.trim()
         && !isCodexSyntheticUserText(content.text) && !codexAnswerEntries(content.text)
         && createHash('sha256').update(content.text).digest('hex') === anchor.textHash) text = content.text;

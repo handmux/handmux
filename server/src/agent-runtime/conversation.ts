@@ -101,6 +101,12 @@ interface CursorRecord {
   sessionId: string;
   viewId: string;
   sourceCursor: string;
+  revertBoundary?: RevertBoundary;
+}
+
+interface RevertBoundary {
+  groupingId: string;
+  firstUser: ConversationRevertAnchor | null;
 }
 
 interface InFlightSend {
@@ -539,9 +545,9 @@ export class ConversationService {
       if (descriptor.session.sessionId !== normalizedSession.sessionId) {
         throw new ConversationContractError('Conversation adapter returned another session');
       }
-      let sourceCursor: string | undefined;
+      let cursor: CursorRecord | undefined;
       if (request.before !== undefined) {
-        const cursor = this.#cursors.get(request.before);
+        cursor = this.#cursors.get(request.before);
         if (!cursor || cursor.agentId !== normalizedSession.agentId
           || cursor.sessionId !== normalizedSession.sessionId) {
           throw new ConversationContractError(
@@ -549,11 +555,10 @@ export class ConversationService {
             'page_stale',
           );
         }
-        sourceCursor = cursor.sourceCursor;
       }
       const page = this.#page(await adapter.readNativePage(normalizedSession, {
         limit: request.limit,
-        ...(sourceCursor === undefined ? {} : { beforeSourceCursor: sourceCursor }),
+        ...(cursor ? { beforeSourceCursor: cursor.sourceCursor } : {}),
       }), normalizedSession.agentId, normalizedSession.sessionId, request.limit);
       let projection: Projection;
       if (request.before === undefined) {
@@ -597,8 +602,7 @@ export class ConversationService {
           currentHistoryVersion: projection.historyVersion,
         };
       }
-      if (request.before !== undefined) {
-        const cursor = this.#cursors.get(request.before)!;
+      if (cursor) {
         // Provider cursors are absolute positions within one view. Appending to that same view changes
         // historyVersion but does not move an existing cursor; only a view replacement invalidates it.
         if (cursor.viewId !== projection.viewId) {
@@ -609,20 +613,11 @@ export class ConversationService {
           };
         }
       }
+      const revertBoundary = descriptor.capabilities.revert && page.sourceViewId === projection.sourceViewId
+        && page.sourceHistoryToken === projection.sourceHistoryToken
+        ? this.#recordRevertAnchors(projection, page, cursor?.revertBoundary) : undefined;
       const previousCursor = page.previousSourceCursor === undefined
-        ? undefined : this.#wrapCursor(projection, page.previousSourceCursor);
-      if (descriptor.capabilities.revert && page.sourceViewId === projection.sourceViewId
-        && page.sourceHistoryToken === projection.sourceHistoryToken) {
-        const anchors = projection.revertAnchors ??= new Map();
-        for (const item of page.items) {
-          if (item.kind !== 'message' || item.role !== 'user' || !item.groupingId || item.status !== 'complete'
-            || item.extensions?.['conversation.answeredQuestions'] || item.content.length !== 1
-            || item.content[0]?.type !== 'text' || !item.content[0].text.trim()) continue;
-          anchors.set(item.id, { messageId: item.id, groupingId: item.groupingId,
-            textHash: createHash('sha256').update(item.content[0].text).digest('hex') });
-        }
-        while (anchors.size > 1_000) anchors.delete(anchors.keys().next().value!);
-      }
+        ? undefined : this.#wrapCursor(projection, page.previousSourceCursor, revertBoundary);
       return {
         status: 'ok',
         page: {
@@ -1501,13 +1496,46 @@ export class ConversationService {
     };
   }
 
-  #wrapCursor(projection: Projection, sourceCursor: string): string {
+  #recordRevertAnchors(projection: Projection, page: ConversationAdapterPage, newer?: RevertBoundary): RevertBoundary | undefined {
+    const firstUsers = new Map<string, ConversationRevertAnchor | null>();
+    let ungroupedUser = false;
+    for (const item of page.items) {
+      if (item.kind !== 'message' || item.role !== 'user') continue;
+      const groupingId = item.groupingId;
+      if (!groupingId) { ungroupedUser = true; continue; }
+      if (!firstUsers.has(groupingId)) {
+        const block = item.content[0];
+        const eligible = !ungroupedUser && item.status === 'complete'
+          && !item.extensions?.['conversation.answeredQuestions'] && item.content.length === 1
+          && block?.type === 'text' && block.text.trim();
+        firstUsers.set(groupingId, eligible ? { messageId: item.id, groupingId,
+          textHash: createHash('sha256').update(block.text).digest('hex') } : null);
+      }
+      ungroupedUser = false;
+    }
+    if (newer && !firstUsers.has(newer.groupingId)) {
+      firstUsers.set(newer.groupingId, ungroupedUser ? null : newer.firstUser);
+    }
+    const oldest = page.hasMore ? firstUsers.keys().next().value : undefined;
+    const anchors = projection.revertAnchors ??= new Map();
+    for (const [groupingId, anchor] of firstUsers) {
+      if (groupingId !== oldest && anchor) anchors.set(anchor.messageId, anchor);
+    }
+    while (anchors.size > 1_000) anchors.delete(anchors.keys().next().value!);
+
+    // Only the order of user prompts proves the turn boundary. Replies/tools from an older turn
+    // can finish late, so the oldest user group stays pending until a preceding prompt or history start.
+    return oldest === undefined ? undefined : { groupingId: oldest, firstUser: firstUsers.get(oldest) ?? null };
+  }
+
+  #wrapCursor(projection: Projection, sourceCursor: string, revertBoundary?: RevertBoundary): string {
     const token = this.#token('cursor', (value) => this.#cursors.has(value));
     this.#cursors.set(token, {
       agentId: projection.agentId,
       sessionId: projection.sessionId,
       viewId: projection.viewId,
       sourceCursor,
+      ...(revertBoundary ? { revertBoundary } : {}),
     });
     while (this.#cursors.size > MAX_CURSORS) {
       const oldest = this.#cursors.keys().next().value;

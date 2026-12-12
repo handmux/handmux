@@ -240,16 +240,15 @@ export default function AgentConversationView({
   const selectedRevertMessage = useMemo(() => {
     if (!copy.ui?.rootId) return null;
     const rows = conversation.canonicalItems ?? conversation.items;
-    const partialTurn = conversation.hasMore
-      ? rows.find((row) => !row.provisional && !row.live && row.item.groupingId)?.item.groupingId : undefined;
     const turns = new Set<string>();
     for (const row of rows) {
       const item = row.item;
       if (row.provisional || row.live || row.outgoing || item.kind !== 'message' || item.role !== 'user'
         || !item.groupingId || !('id' in item) || !('status' in item)) continue;
-      if (item.groupingId === partialTurn || turns.has(item.groupingId)) continue;
+      if (turns.has(item.groupingId)) continue;
+      const partial = conversation.hasMore && turns.size === 0;
       turns.add(item.groupingId);
-      if (`${row.key}:message` === copy.ui.rootId && item.status === 'complete' && item.content.length === 1
+      if (!partial && `${row.key}:message` === copy.ui.rootId && item.status === 'complete' && item.content.length === 1
         && item.content[0]?.type === 'text' && item.content[0].text.trim()
         && !item.extensions?.['conversation.answeredQuestions']) return item.id;
     }

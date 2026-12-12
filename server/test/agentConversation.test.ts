@@ -21,7 +21,7 @@ import type {
   ScopedAgentRunController,
 } from '../src/agent-runtime/run.js';
 
-function message(id = 'item-1', text = 'hello'): ConversationItem {
+function message(id = 'item-1', text = 'hello'): Extract<ConversationItem, { kind: 'message' }> {
   return {
     id,
     sessionId: 'session-1',
@@ -165,6 +165,58 @@ describe('Conversation message revert', () => {
     await expect(service.revert(lease, request)).resolves.toEqual({ status: 'rejected', reason: 'stale_run' });
   });
 
+  it.each([false, true])('waits for an older page to prove the first user in a split turn (ineligible first user %s)', async (ineligible) => {
+    const { runtime, lease } = await liveRun();
+    const h = adapterHarness();
+    const discover = h.adapter.discoverNative;
+    h.adapter.discoverNative = async (target) => {
+      const descriptor = await discover(target);
+      if (descriptor?.run) descriptor.capabilities.revert = true;
+      return descriptor;
+    };
+    const original = { ...message('original-B', 'Same text'), role: 'user', groupingId: 'turn-B',
+      ...(ineligible ? { extensions: { 'conversation.answeredQuestions': ['question-A'] } } : {}) } as ConversationItem;
+    const items: ConversationItem[] = [
+      { ...message('original-A'), role: 'user', groupingId: 'turn-A' },
+      original,
+      { ...message('late-answer-A'), groupingId: 'turn-A' },
+      { ...message('steer-B', 'Same text'), role: 'user', groupingId: 'turn-B' },
+    ];
+    h.adapter.readNativePage = async ({ sessionId }, { beforeSourceCursor, limit }) => {
+      const end = beforeSourceCursor === undefined ? items.length : Number(beforeSourceCursor);
+      const start = Math.max(0, end - limit);
+      return { sessionId, sourceViewId: h.sourceViewId, sourceHistoryToken: h.sourceHistoryToken,
+        items: items.slice(start, end), hasMore: start > 0, ...(start > 0 ? { previousSourceCursor: String(start) } : {}) };
+    };
+    h.adapter.revertNative = vi.fn<NonNullable<AgentConversationAdapterV1['revertNative']>>(async (_run, anchor, guard) => {
+      expect(anchor).toMatchObject({ messageId: 'original-B', groupingId: 'turn-B' });
+      return await guard() ? { status: 'reverted', text: 'Same text' } : { status: 'rejected', reason: 'stale_history' };
+    });
+    const service = new ConversationService({ runs: runtime, adapters: { pi: h.adapter } });
+    const read = async (before?: string) => {
+      const result = await service.readPage(lease.ref, { limit: 1, ...(before === undefined ? {} : { before }) });
+      if (result.status !== 'ok') throw new Error('expected current page');
+      return result.page;
+    };
+    let page = await read();
+    const history = { viewId: page.viewId, historyVersion: page.historyVersion };
+    await expect(service.revert(lease, { ...history, messageId: 'steer-B' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+    page = await read(page.previousCursor!);
+    expect(page.items.map(({ id }) => id)).toEqual(['late-answer-A']);
+    await expect(service.revert(lease, { ...history, messageId: 'steer-B' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+    page = await read(page.previousCursor!);
+    expect(page.items.map(({ id }) => id)).toEqual(['original-B']);
+    await expect(service.revert(lease, { ...history, messageId: 'original-B' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+    await read(page.previousCursor!);
+    await expect(service.revert(lease, { ...history, messageId: 'steer-B' }))
+      .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+    expect(h.adapter.revertNative).not.toHaveBeenCalled();
+    await expect(service.revert(lease, { ...history, messageId: 'original-B' })).resolves.toEqual(ineligible
+      ? { status: 'rejected', reason: 'invalid_anchor' } : { status: 'reverted', text: 'Same text' });
+  });
 });
 
 describe('ConversationService durable projection', () => {

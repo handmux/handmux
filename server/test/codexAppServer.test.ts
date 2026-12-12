@@ -468,7 +468,9 @@ describe('Codex App Server client', () => {
     let path = originalPath;
     const first = { turnId: 'turn-a', item: { id: 'prompt-a', type: 'userMessage', content: [{ type: 'text', text: 'A' }] } };
     const second = { turnId: 'turn-b', item: { id: 'prompt-b', type: 'userMessage', content: [{ type: 'text', text: 'B' }] } };
-    await writeFile(originalPath, [first, second].map(({ turnId, item }) => JSON.stringify({
+    const steer = { ...second, item: { ...second.item, id: 'steer-b' } };
+    const nativeSecond = { ...second, item: { ...second.item, id: 'native-prompt-b' } };
+    await writeFile(originalPath, [first, second, steer].map(({ turnId, item }) => JSON.stringify({
       type: 'response_item', payload: { type: 'message', role: 'user', id: item.id,
         content: item.content.map(({ text }) => ({ type: 'input_text', text })),
         internal_chat_message_metadata_passthrough: { turn_id: turnId } },
@@ -477,8 +479,8 @@ describe('Codex App Server client', () => {
       ephemeral: false, canAcceptDirectInput: true });
     const proxy = fakeProxy({ userAgent: 'codex-cli/0.176.0', readThread: metadata,
       historyItems: ({ turnId }) => ({ data: turnId === 'turn-b'
-        ? [{ turnId, item: { id: 'preamble', type: 'reasoning' } }, second]
-        : path === originalPath ? [second, first] : [first], nextCursor: null }),
+        ? [{ turnId, item: { id: 'preamble', type: 'reasoning' } }, nativeSecond, steer]
+        : path === originalPath ? [steer, nativeSecond, first] : [first], nextCursor: null }),
       revert: () => {
         if (outcome === 'unknown') return null;
         if (outcome === 'unsupported') return { error: { code: -32601, message: 'Method not found' } };
@@ -499,14 +501,17 @@ describe('Codex App Server client', () => {
       expect((await service.discover(lease.ref))?.capabilities.revert).toBe(true);
       const before = await service.readPage(lease.ref, { limit: 10 });
       if (before.status !== 'ok') throw new Error('expected original history');
-      expect(before.page.items.map(({ id }) => id)).toEqual(['codex:turn-a:prompt-a', 'codex:turn-b:prompt-b']);
+      expect(before.page.items.map(({ id }) => id)).toEqual(['codex:turn-a:prompt-a', 'codex:turn-b:prompt-b', 'codex:turn-b:steer-b']);
+      const history = { viewId: before.page.viewId, historyVersion: before.page.historyVersion };
       if (outcome === 'confirmed') {
+        await expect(service.revert(lease, { ...history, messageId: 'codex:turn-b:steer-b' }))
+          .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+        expect(proxy.sent.some(({ method }) => method === 'thread/revert')).toBe(false);
         await expect(app.revertConversation('%1', 'thread-1', {
-          messageId: 'codex:turn-b:steer-b', groupingId: 'turn-b', textHash: createHash('sha256').update('B').digest('hex'),
+          messageId: 'codex:turn-b:prompt-b', groupingId: 'turn-b', textHash: createHash('sha256').update('Different text').digest('hex'),
         }, async () => true)).resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
       }
-      const receipt = await service.revert(lease, { messageId: 'codex:turn-b:prompt-b', viewId: before.page.viewId,
-        historyVersion: before.page.historyVersion });
+      const receipt = await service.revert(lease, { ...history, messageId: 'codex:turn-b:prompt-b' });
       expect(receipt).toEqual(outcome === 'confirmed' ? { status: 'reverted', text: 'B' }
         : outcome === 'unknown' ? { status: 'unknown' } : { status: 'rejected', reason: 'unsupported' });
       const writes = proxy.sent.filter(({ method }) => method === 'thread/revert');
