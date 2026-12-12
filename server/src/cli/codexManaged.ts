@@ -4,8 +4,7 @@ import os from 'node:os';
 import { spawn as spawnChild } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { isSessionUuid } from '../agents/scanUtils.js';
-import { probeSharedCodexRoot, startCodexPaneRelay } from './codexPaneRelay.js';
-import type { CodexPaneRelay } from './codexPaneRelay.js';
+import { probeSharedCodexRoot } from './codexPaneRelay.js';
 
 const PANE_RE = /^%\d+$/;
 
@@ -46,7 +45,6 @@ interface RunManagedCodexOptions {
   unlink?: (file: string) => unknown;
   waitOptions?: WaitForSocketOptions;
   sharedRoot?: (socketPath: string, threadId: string) => Promise<'loaded' | 'absent'>;
-  startRelay?: typeof startCodexPaneRelay;
 }
 
 function hasExplicitCwd(args: readonly string[]): boolean {
@@ -69,10 +67,6 @@ const errorCode = (error: unknown): string | null => {
 export function codexAppSocketPath(pane: unknown, home: string = os.homedir()): string {
   if (typeof pane !== 'string' || !PANE_RE.test(pane)) throw new Error('managed Codex requires a tmux pane');
   return path.join(home, '.handmux', 'codex-app', `${pane.slice(1)}.sock`);
-}
-
-export function codexOwnedSocketForPaneSocket(socketPath: string): string {
-  return socketPath.replace(/\.sock$/, '.unix');
 }
 
 export function codexUsesPaneSocket(commandLine: string | undefined, socketPath: string): boolean {
@@ -124,7 +118,6 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   mkdir = (dir: string) => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }),
   unlink = (file: string) => { try { fs.unlinkSync(file); } catch (error) { if (errorCode(error) !== 'ENOENT') throw error; } },
   waitOptions,
-  startRelay = startCodexPaneRelay,
   sharedRoot = async (socket, id) => {
     let isSocket: boolean;
     try { isSocket = fs.lstatSync(socket).isSocket(); }
@@ -149,19 +142,16 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   signal?.throwIfAborted();
   mkdir(path.dirname(socketPath));
   unlink(socketPath);
-  const ownedSocket = codexOwnedSocketForPaneSocket(socketPath);
-  if (!shared) unlink(ownedSocket);
 
   const managedEnv = { ...env, HANDMUX_CODEX_MANAGED: '1' };
   const appServer = spawn(shared ? process.execPath : 'codex', shared ? [
     fileURLToPath(new URL('./codexRelayChild.js', import.meta.url)),
     '--socket', socketPath, '--upstream', daemonSocket, '--thread', resumeId!,
-  ] : ['app-server', '--listen', `unix://${ownedSocket}`, ...appServerArgs], {
+  ] : ['app-server', '--listen', `unix://${socketPath}`, ...appServerArgs], {
     env: managedEnv,
     stdio: ['ignore', 'ignore', 'ignore'],
   });
   let tui: ManagedChild | null = null;
-  let relay: CodexPaneRelay | null = null;
   // The optional signal belongs to this invocation, never to a shared upstream daemon.
   const appExited = signal ? finish(appServer).catch(() => ({code: null, signal: null})) : null;
   let tuiExited: Promise<{code:number|null;signal:NodeJS.Signals|null}> | null = null;
@@ -177,8 +167,7 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   signal?.addEventListener('abort', stop, {once: true});
   try {
     signal?.throwIfAborted();
-    await waitForSocket(shared ? socketPath : ownedSocket, appServer, waitOptions);
-    if (!shared) relay = await startRelay({ socketPath, upstreamPath: ownedSocket, threadId: null, owned: true });
+    await waitForSocket(socketPath, appServer, waitOptions);
     signal?.throwIfAborted();
     tui = spawn('codex', [
       '--remote', `unix://${socketPath}`, ...managedCodexArgs(args, cwd),
@@ -191,13 +180,11 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   } finally {
     signal?.removeEventListener('abort', stop);
     stop();
-    if (relay) await relay.close();
     if (signal && appExited) {
       try { await Promise.all([appExited, tuiExited?.catch(() => undefined)]); }
       finally { clearTimeout(force); }
     }
     unlink(socketPath);
-    if (!shared) unlink(ownedSocket);
   }
 }
 

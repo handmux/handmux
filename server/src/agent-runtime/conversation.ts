@@ -368,7 +368,7 @@ export class ConversationService {
   readonly #open = new Map<string, LiveState>();
   readonly #sessionReads = new Map<string, Promise<void>>();
   readonly #inFlightSends = new Map<string, InFlightSend>();
-  readonly #sessionDispatches = new Map<string, Set<Promise<unknown>>>();
+  readonly #sessionDispatches = new Map<string, Set<Promise<ConversationSubmitReceipt>>>();
   readonly #startingSessions = new Set<string>();
   readonly #sessionPauseCounts = new Map<string, number>();
   readonly #dispatchers = new Map<string, DispatcherState>();
@@ -1082,13 +1082,9 @@ export class ConversationService {
   async pauseSessionDelivery(session: AgentSessionRef): Promise<() => void> {
     const target = this.#session(session);
     const owner = sessionKey(target.agentId, target.sessionId);
-    const release = this.#pauseDelivery(target, owner);
-    await Promise.allSettled([...(this.#sessionDispatches.get(owner) ?? [])]);
-    return release;
-  }
-
-  #pauseDelivery(target: AgentSessionRef, owner: string): () => void {
     this.#sessionPauseCounts.set(owner, (this.#sessionPauseCounts.get(owner) ?? 0) + 1);
+    const inFlight = [...(this.#sessionDispatches.get(owner) ?? [])];
+    await Promise.allSettled(inFlight);
     let released = false;
     return () => {
       if (released) return;
@@ -1116,54 +1112,29 @@ export class ConversationService {
     const session = { agentId: ref.agentId, sessionId: ref.sessionId };
     const owner = sessionKey(session.agentId, session.sessionId);
     try {
-      const activity = await this.#activitySource.read(run);
-      if (!current()) return rejected('stale_run');
-      if (activity.activity !== 'idle' || activity.activeTurn.state !== 'none') return rejected('busy');
-      await this.#observeActivity(run, activity);
-      let complete!: () => void;
-      const completion = new Promise<void>((resolve) => { complete = resolve; });
-      const release = await this.#withWrite(() => {
-        const cycle = this.#state.cycles.find((item) => item.agentId === session.agentId && item.sessionId === session.sessionId);
-        if (!current() || this.#isSessionDeliveryPaused(session) || this.#dispatchFences.has(ref.agentId)
-          || this.#sessionDispatches.has(owner) || this.hasPendingDelivery(session)
-          || (cycle && !this.#canStartTurn(cycle))) return null;
-        const unpause = this.#pauseDelivery(session, owner);
-        this.#trackDispatch(owner, completion);
-        return () => { complete(); unpause(); };
+      return await this.#withSessionRead(session.agentId, session.sessionId, async () => {
+        if (!current()) return rejected('stale_run');
+        const projection = this.#projections.get(owner);
+        if (projection?.viewId !== request.viewId || projection.historyVersion !== request.historyVersion) {
+          return rejected('stale_history');
+        }
+        const anchor = projection.revertAnchors?.get(request.messageId);
+        if (!anchor) return rejected('invalid_anchor');
+        const validate = async (): Promise<boolean> => {
+          if (!current()) return false;
+          const fresh = this.#page(await adapter.readNativePage(session, { limit: 1, fresh: true }),
+            session.agentId, session.sessionId, 1);
+          return fresh.sourceViewId === projection.sourceViewId && fresh.sourceHistoryToken === projection.sourceHistoryToken
+            && await this.#verifyRevertRun(run) && current();
+        };
+        let result: ConversationRevertResult;
+        try { result = await adapter.revertNative!(run, anchor, validate); }
+        catch { result = { status: 'unknown' }; }
+        if (result.status !== 'rejected') this.#projections.delete(owner);
+        if (result.status === 'reverted' && (!bounded(result.text, 256 * 1024)
+          || createHash('sha256').update(result.text).digest('hex') !== anchor.textHash)) return { status: 'unknown' };
+        return result;
       });
-      if (!release) return rejected(current() ? 'busy' : 'stale_run');
-      try {
-        return await this.#withSessionRead(session.agentId, session.sessionId, async () => {
-          const projection = this.#projections.get(owner);
-          if (!current()) return rejected('stale_run');
-          if (projection?.viewId !== request.viewId || projection.historyVersion !== request.historyVersion) {
-            return rejected('stale_history');
-          }
-          const anchor = projection.revertAnchors?.get(request.messageId);
-          if (!anchor) return rejected('invalid_anchor');
-          const descriptor = await adapter.discoverNative(ref);
-          if (!descriptor?.capabilities.revert || descriptor.run?.runId !== ref.runId
-            || descriptor.run.agentId !== ref.agentId || descriptor.run.paneId !== ref.paneId
-            || descriptor.run.sessionId !== session.sessionId || descriptor.session.sessionId !== session.sessionId) {
-            return rejected('unsupported');
-          }
-          const validate = async (): Promise<boolean> => {
-            if (!current()) return false;
-            const fresh = this.#page(await adapter.readNativePage(session, { limit: 1, fresh: true }),
-              session.agentId, session.sessionId, 1);
-            return fresh.sourceViewId === projection.sourceViewId && fresh.sourceHistoryToken === projection.sourceHistoryToken
-              && await this.#verifyRevertRun(run) && current() && this.#projections.get(owner) === projection
-              && this.#sessionPauseCounts.get(owner) === 1 && !this.#restartPending(session);
-          };
-          let result: ConversationRevertResult;
-          try { result = await adapter.revertNative!(run, anchor, validate); }
-          catch { result = { status: 'unknown' }; }
-          if (result.status !== 'rejected') this.#projections.delete(owner);
-          if (result.status === 'reverted' && (!bounded(result.text, 256 * 1024)
-            || createHash('sha256').update(result.text).digest('hex') !== anchor.textHash)) return { status: 'unknown' };
-          return result;
-        });
-      } finally { release(); }
     } catch { return rejected('temporarily_unavailable'); }
   }
 
@@ -1371,10 +1342,6 @@ export class ConversationService {
 
   #isSessionDeliveryPaused(session: AgentSessionRef): boolean {
     if ((this.#sessionPauseCounts.get(sessionKey(session.agentId, session.sessionId)) ?? 0) > 0) return true;
-    return this.#restartPending(session);
-  }
-
-  #restartPending(session: AgentSessionRef): boolean {
     if (!this.#isSessionRestartPending) return false;
     try { return this.#isSessionRestartPending({ ...session }) === true; }
     catch { return true; }
@@ -2123,8 +2090,8 @@ export class ConversationService {
     return dispatch;
   }
 
-  #trackDispatch<T>(owner: string, operation: Promise<T>): Promise<T> {
-    const active = this.#sessionDispatches.get(owner) ?? new Set<Promise<unknown>>();
+  #trackDispatch(owner: string, operation: Promise<ConversationSubmitReceipt>): Promise<ConversationSubmitReceipt> {
+    const active = this.#sessionDispatches.get(owner) ?? new Set<Promise<ConversationSubmitReceipt>>();
     this.#sessionDispatches.set(owner, active);
     active.add(operation);
     const remove = (): void => {

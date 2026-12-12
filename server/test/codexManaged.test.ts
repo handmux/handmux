@@ -78,7 +78,7 @@ describe('managed Codex launcher', () => {
         },
       })).resolves.toBe(0);
       expect(calls).toEqual([
-        { command: 'codex', args: ['app-server', '--listen', `unix://${home}/.handmux/codex-app/7.unix`] },
+        { command: 'codex', args: ['app-server', '--listen', paneSocket] },
         { command: 'codex', args: ['--remote', paneSocket, '--cd', '/work/current', 'resume', id] },
       ]);
       expect(fs.lstatSync(daemonSocket)).toMatchObject({ ino: stale.ino, dev: stale.dev });
@@ -112,30 +112,20 @@ describe('managed Codex launcher', () => {
     expect(() => codexAppSocketPath('42', '/home/me')).toThrow(/tmux pane/);
   });
 
-  it('starts the owned App Server on a private socket before binding the public TUI relay', async () => {
+  it('starts App Server first, then attaches the TUI to the same socket', async () => {
     const calls: Array<{ command: string; args: readonly string[]; options: ManagedSpawnOptions }> = [];
     const server = child();
-    const events: string[] = [];
     const code = await runManagedCodex(['resume', 'thread-1'], {
       home: '/home/me', cwd: '/work/current', env: { TMUX_PANE: '%7' },
       mkdir: () => {}, unlink: () => {},
       waitOptions: { exists: () => true },
-      appServerArgs: ['--test-flag'],
-      async startRelay(options) {
-        expect(options).toEqual({ socketPath: '/home/me/.handmux/codex-app/7.sock',
-          upstreamPath: '/home/me/.handmux/codex-app/7.unix', threadId: null, owned: true });
-        events.push('relay');
-        return { currentThread: () => null, close: async () => { events.push('relay closed'); } };
-      },
       spawn: (command, args, options) => {
         calls.push({ command, args, options });
-        events.push(calls.length === 1 ? 'server' : 'TUI');
         return calls.length === 1 ? server : child({ exits: true });
       },
     });
     expect(code).toBe(0);
-    expect(events).toEqual(['server', 'relay', 'TUI', 'relay closed']);
-    expect(calls[0]?.args).toEqual(['app-server', '--listen', 'unix:///home/me/.handmux/codex-app/7.unix', '--test-flag']);
+    expect(calls[0]?.args).toEqual(['app-server', '--listen', 'unix:///home/me/.handmux/codex-app/7.sock']);
     expect(calls[1]?.args).toEqual([
       '--remote', 'unix:///home/me/.handmux/codex-app/7.sock',
       '--cd', '/work/current', 'resume', 'thread-1',

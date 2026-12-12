@@ -259,7 +259,7 @@ export default function AgentConversationView({
   const canRevert = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun && !!conversation.revertMessage
     && conversation.descriptor?.capabilities.revert === true && !!revertHistory && !!selectedRevertMessage
     && conversation.status === 'ready' && !conversation.sending && !conversation.interrupting
-    && !working && (!activity || activity === 'idle') && !queueItems.length && !revertFlight.current;
+    && !working && (!activity || activity === 'idle') && !revertFlight.current;
   const confirmRevert = async (): Promise<void> => {
     if (!revertCandidate || !conversation.revertMessage || !revertRun || revertFlight.current) return;
     const operation = {};

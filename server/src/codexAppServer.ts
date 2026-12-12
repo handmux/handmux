@@ -13,11 +13,6 @@ import {
 } from './codexStreamProtocol.js';
 import { reconcileCodexRolloutMessages } from './codexConversationProjection.js';
 import { codexAppSocketPath } from './cli/codexManaged.js';
-import {
-  CODEX_DIAGNOSTICS_METHOD, CODEX_REVERT_CLAIM_METHOD, CODEX_REVERT_RELEASE_METHOD, CODEX_REVERT_SETTLEMENT_METHOD,
-  codexDiagnosticPid, codexProcessExited,
-} from './cli/codexPaneRelay.js';
-import type { CodexRelayObserver } from './cli/codexPaneRelay.js';
 import { isCodexSyntheticUserText } from './codexTranscriptParse.js';
 import type { CodexTranscriptMessage } from './codexTranscriptParse.js';
 import { parseCodexToolProjection } from './codexToolProtocol.js';
@@ -45,7 +40,6 @@ const RECEIPT_RECONCILE_PAGE_LIMIT = 10;
 // Resource/protocol fuse only. Valid histories are still scanned exhaustively; this permits 10,000 turns
 // while preventing a broken server from growing an unbounded cursor set or issuing RPCs forever.
 const MAX_RECEIPT_RECONCILE_PAGES = 1_000;
-const REVERT_VALIDATION_MS = 12_000;
 const QUEUE_EDIT_LEASE_MS = 30_000;
 const APPROVAL_METHODS = new Set([
   'item/commandExecution/requestApproval',
@@ -63,7 +57,6 @@ const RESUME_SNAPSHOT_INVALIDATING_METHODS = new Set([
   'turn/started',
   'turn/completed',
   'thread/compacted',
-  'thread/queue/changed',
   'thread/started',
 ]);
 
@@ -266,7 +259,6 @@ interface ThreadState {
   settingsRevision: number;
   readRevision: number;
   historyRevision?: number;
-  nativeReverts?: number;
   historyMetadata?: CodexConversationHistoryMetadata | null;
   thread: AppThread | null;
   status: AppStatus | null;
@@ -294,8 +286,6 @@ export interface CodexConversationHistoryMetadata {
   historyMode: 'paginated';
   revert?: true;
 }
-
-interface PendingHistoryRevert { active: boolean; observer: CodexRelayObserver; pid: number }
 
 export interface CodexConversationHistoryEntry {
   turnId: string;
@@ -338,7 +328,6 @@ interface InboxState {
 }
 
 interface PendingRpc {
-  onReply?: () => void;
   method: string;
   resolve: (value: RpcResult) => void;
   reject: (reason?: unknown) => void;
@@ -352,7 +341,6 @@ interface StreamSubscription {
 }
 
 interface CodexAppConnectionOptions {
-  pendingHistoryReverts?: Map<string, PendingHistoryRevert>;
   pane: string;
   socketPath: string;
   connect?: typeof connectUnixWebSocket;
@@ -1126,7 +1114,6 @@ class CodexAppConnection {
   baseline: boolean;
   readonly onStateChange: (pane: string) => unknown;
   readonly queueStore: Map<string, QueueState>;
-  readonly pendingHistoryReverts: Map<string, PendingHistoryRevert>;
   readonly submissionStore: Map<string, InternalSubmissionReceipt>;
   readonly nextQueueId: () => string;
   readonly persistOutbox: () => unknown;
@@ -1153,8 +1140,6 @@ class CodexAppConnection {
   closed: boolean;
   appServerUserAgent: string | null;
   boundedTurns: boolean;
-  historyRevertUnsupported = false;
-  relayObserver: CodexRelayObserver | undefined;
   ws?: WebSocket;
 
   constructor({
@@ -1162,7 +1147,7 @@ class CodexAppConnection {
     now = () => Date.now(), baseline = true, onStateChange = () => {}, onClose = () => {},
     onThreadBind = () => {},
     queueStore = new Map(), submissionStore = new Map(), nextQueueId = () => `${Date.now()}`,
-    persistOutbox = () => {}, streamEventStore = new Map(), pendingHistoryReverts = new Map(),
+    persistOutbox = () => {}, streamEventStore = new Map(),
   }: CodexAppConnectionOptions) {
     this.pane = pane;
     this.socketPath = socketPath;
@@ -1174,7 +1159,6 @@ class CodexAppConnection {
     this.baseline = baseline;
     this.onStateChange = onStateChange;
     this.queueStore = queueStore;
-    this.pendingHistoryReverts = pendingHistoryReverts;
     this.submissionStore = submissionStore;
     this.nextQueueId = nextQueueId;
     this.persistOutbox = persistOutbox;
@@ -1247,10 +1231,6 @@ class CodexAppConnection {
       capabilities: { experimentalApi: true },
     });
     this.appServerUserAgent = typeof initialized.userAgent === 'string' ? initialized.userAgent : null;
-    const relay = recordOf(initialized.handmuxPaneRelay);
-    if (typeof relay?.relayId === 'string' && typeof relay.observerId === 'string') {
-      this.relayObserver = { relayId: relay.relayId, observerId: relay.observerId };
-    }
     this.boundedTurns = supportsBoundedTurns(this.appServerUserAgent);
     this.notify('initialized', {});
     return this;
@@ -1267,7 +1247,6 @@ class CodexAppConnection {
       if (!waiter) return;
       this.pending.delete(message.id);
       clearTimeout(waiter.timer);
-      waiter.onReply?.();
       if (message.error) waiter.reject(new CodexRpcError(waiter.method, message.error));
       else waiter.resolve(rpcResultOf(message.result));
       return;
@@ -1491,8 +1470,6 @@ class CodexAppConnection {
         void this.drainQueue(params.threadId).catch(() => {});
       }
     } else if (message.method === 'thread/reverted') {
-      const state = this.state(params.threadId);
-      state.nativeReverts = (state.nativeReverts ?? 0) + 1;
       this.invalidateRevertedHistory(params.threadId);
       return;
     } else if (message.method === 'thread/started') {
@@ -1586,10 +1563,8 @@ class CodexAppConnection {
 
   async conversationHistoryMetadata(threadId: string, refresh: boolean): Promise<CodexConversationHistoryMetadata | null> {
     const state = this.state(threadId);
-    const revert = this.pendingHistoryReverts.get(threadId);
-    if (!refresh && state.historyMetadata !== undefined && (!revert || revert.active)) return state.historyMetadata;
+    if (!refresh && state.historyMetadata !== undefined) return state.historyMetadata;
     const revision = state.historyRevision;
-    const pid = revert && !revert.active ? await this.readDiagnosticPid() : undefined;
     const { thread } = await this.rpc('thread/read', { threadId, includeTurns: false });
     this.requireCurrentThread(threadId);
     if (revision !== state.historyRevision) throw new Error('Codex history changed during discovery');
@@ -1597,24 +1572,7 @@ class CodexAppConnection {
     const metadata: CodexConversationHistoryMetadata | null
       = thread.historyMode === 'paginated' && typeof thread.path === 'string' && thread.path
       ? { path: thread.path, historyMode: 'paginated',
-        ...(this.relayObserver && !this.historyRevertUnsupported && writablePaginatedRoot(thread, threadId)
-          ? { revert: true as const } : {}) } : null;
-    if (revert && !revert.active && writablePaginatedRoot(thread, threadId)) {
-      let settled = pid !== undefined && pid !== revert.pid && codexProcessExited(revert.pid);
-      if (!settled && this.relayObserver?.relayId === revert.observer.relayId) {
-        const scope = { threadId, ...revert.observer };
-        const readSettlement = () => this.rpc(CODEX_REVERT_SETTLEMENT_METHOD, scope).catch(() => null);
-        let proof = await readSettlement();
-        if (proof?.needsReadback === true) {
-          await this.rpc('thread/turns/list', { ...boundedTurnParams(1), threadId, itemsView: 'notLoaded' }).catch(() => null);
-          proof = await readSettlement();
-        }
-        settled = proof?.settled === true;
-      }
-      this.requireCurrentThread(threadId);
-      if (revision !== state.historyRevision) throw new Error('Codex history changed during reconciliation');
-      if (settled && this.pendingHistoryReverts.get(threadId) === revert) this.pendingHistoryReverts.delete(threadId);
-    }
+        ...(writablePaginatedRoot(thread, threadId) ? { revert: true as const } : {}) } : null;
     if (metadata && state.historyMetadata && state.historyMetadata.path !== metadata.path) {
       this.invalidateRevertedHistory(threadId, false);
     }
@@ -1622,186 +1580,61 @@ class CodexAppConnection {
     return state.historyMetadata;
   }
 
-  private async readDiagnosticPid(): Promise<number | undefined> {
-    return codexDiagnosticPid(await this.rpc(CODEX_DIAGNOSTICS_METHOD).catch(() => null));
-  }
-
-  private async firstRevertPrompt(threadId: string, anchor: ConversationRevertAnchor): Promise<string | null> {
-    const { data } = await this.rpc('thread/items/list', { threadId, turnId: anchor.groupingId, limit: 20, sortDirection: 'asc' });
-    if (!Array.isArray(data) || data.length > 20) return null;
-    for (const raw of data) {
-      const entry = recordOf(raw);
-      const item = recordOf(entry?.item);
-      if (entry?.turnId !== anchor.groupingId || !item || typeof item.type !== 'string') return null;
-      if (item.type !== 'userMessage') continue;
-      const content = Array.isArray(item.content) ? item.content : [];
-      const text = content.length === 1 && recordOf(content[0])?.type === 'text' ? recordOf(content[0])?.text : null;
-      if (entry.outputDeferred === true || codexItemMessageId(entry.turnId, item.id) !== anchor.messageId
-        || typeof text !== 'string' || !text.trim() || isCodexSyntheticUserText(text) || codexAnswerEntries(text)
-        || createHash('sha256').update(text).digest('hex') !== anchor.textHash) return null;
-      return text;
-    }
-    return null;
-  }
-
-  private async retainedTurn(threadId: string, anchorTurnId: string, deadline: number): Promise<string | null | undefined> {
-    let found = false;
-    let cursor: string | null = null;
-    const seen = new Set<string>();
-    do {
-      if (Date.now() >= deadline) throw new Error('Codex revert validation timed out');
-      const result = turnPage(await this.rpc('thread/turns/list', {
-        ...boundedTurnParams(100, cursor), threadId, itemsView: 'notLoaded',
-      }));
-      for (const turn of result.turns.reverse()) {
-        if (!turn.id || !['completed', 'interrupted', 'failed'].includes(String(turn.status))) return undefined;
-        if (found) return turn.id === anchorTurnId ? undefined : turn.id;
-        found = turn.id === anchorTurnId;
-      }
-      cursor = result.nextCursor;
-      if (!cursor) return found ? null : undefined;
-      if (seen.has(cursor)) break;
-      seen.add(cursor);
-    } while (seen.size < MAX_RECEIPT_RECONCILE_PAGES);
-    return undefined;
-  }
-
-  private async hasPendingRevertQuestion(threadId: string, anchor: ConversationRevertAnchor, deadline: number): Promise<boolean> {
-    const answered = new Set<string>();
-    const seen = new Set<string>();
-    let cursor: string | null = null;
-    do {
-      if (Date.now() >= deadline) throw new Error('Codex revert validation timed out');
-      const page = await this.rpc('thread/items/list', {
-        threadId, limit: 100, sortDirection: 'desc', ...(cursor ? { cursor } : {}),
-      });
-      if (!Array.isArray(page.data) || page.data.length > 100) return true;
-      for (const raw of page.data) {
-        const entry = recordOf(raw);
-        const item = recordOf(entry?.item);
-        if (!item || typeof item.type !== 'string') return true;
-        if (codexItemMessageId(entry?.turnId, item.id) === anchor.messageId) return false;
-        if (item.type === 'userMessage') {
-          for (const answer of codexAnswerInput(item.content, 'text') ?? []) answered.add(answer.questionItemId);
-        } else if (item.type === 'agentMessage' && item.delivery === 'async') {
-          const questions = codexQuestions(item.id, item.questions);
-          if (questions?.some((question) => !answered.has(question.nativeId) && !answered.has(question.messageId))) return true;
-        }
-      }
-      if (page.nextCursor === null) return true;
-      if (typeof page.nextCursor !== 'string' || !page.nextCursor || seen.has(page.nextCursor)) break;
-      cursor = page.nextCursor;
-      seen.add(cursor);
-    } while (seen.size < MAX_RECEIPT_RECONCILE_PAGES);
-    return true;
-  }
-
   async revertConversation(threadId: string, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
     Promise<ConversationRevertResult> {
-    const observer = this.relayObserver;
-    if (!observer || this.historyRevertUnsupported) return { status: 'rejected', reason: 'unsupported' };
-    const deadline = Date.now() + REVERT_VALIDATION_MS;
     const state = this.state(threadId);
-    const quiet = (): boolean => !this.activeTurn(threadId) && !this.approvalsFor(threadId).length
-      && !this.userInputsFor(threadId).length && !this.pendingGoalMutations.has(threadId)
-      && ![...this.queueStore].some(([key, queue]) => key.endsWith(`\0${threadId}`)
-        && (queue.items.length || queue.starting || queue.draining || queue.steering.size));
+    const revision = state.eventRevision;
+    const historyRevision = state.historyRevision;
     const before = (await this.rpc('thread/read', { threadId, includeTurns: false })).thread;
     this.requireCurrentThread(threadId);
     if (!writablePaginatedRoot(before, threadId)) return { status: 'rejected', reason: 'unsupported' };
-    if (before.status?.type !== 'idle' || !quiet() || this.pendingHistoryReverts.has(threadId)) {
-      return { status: 'rejected', reason: 'busy' };
-    }
-    const pid = await this.readDiagnosticPid();
-    if (pid === undefined) return { status: 'rejected', reason: 'unsupported' };
-    const revision = state.eventRevision;
-    const historyRevision = state.historyRevision;
-    const nativeReverts = state.nativeReverts;
-    const text = await this.firstRevertPrompt(threadId, anchor);
-    if (!text) return { status: 'rejected', reason: 'invalid_anchor' };
-    const retained = await this.retainedTurn(threadId, anchor.groupingId, deadline);
-    if (retained === undefined) return { status: 'rejected', reason: 'invalid_anchor' };
-    if (await this.hasPendingRevertQuestion(threadId, anchor, deadline)) return { status: 'rejected', reason: 'busy' };
-    try {
-      const claim = await this.rpc(CODEX_REVERT_CLAIM_METHOD, { threadId, retainedTurnId: retained });
-      if (claim.claimed !== true) return { status: 'rejected', reason: 'busy' };
-      return await this.revertClaimed({ threadId, previousPath: before.path, revision, historyRevision,
-        nativeReverts, anchor, retained, text, deadline, observer, pid, quiet, validate });
-    } finally {
-      if (!this.closed) void this.rpc(CODEX_REVERT_RELEASE_METHOD, { threadId }).catch(() => {});
-    }
-  }
+    if (before.status?.type !== 'idle') return { status: 'rejected', reason: 'busy' };
 
-  private async revertClaimed({ threadId, previousPath, revision, historyRevision, nativeReverts, anchor, retained,
-    text, deadline, observer, pid, quiet, validate }: {
-    threadId: string; previousPath: string; revision: number; historyRevision: number | undefined;
-    nativeReverts: number | undefined; anchor: ConversationRevertAnchor; retained: string | null;
-    text: string; deadline: number; observer: CodexRelayObserver; pid: number;
-    quiet: () => boolean; validate: () => Promise<boolean>;
-  }): Promise<ConversationRevertResult> {
-    const state = this.state(threadId);
+    const { data } = await this.rpc('thread/items/list', {
+      threadId, turnId: anchor.groupingId, limit: 20, sortDirection: 'asc',
+    });
+    let text: string | undefined;
+    if (!Array.isArray(data) || data.length > 20) return { status: 'rejected', reason: 'invalid_anchor' };
+    for (const raw of data) {
+      const entry = recordOf(raw);
+      const item = recordOf(entry?.item);
+      if (entry?.turnId !== anchor.groupingId || !item || typeof item.type !== 'string') break;
+      if (item.type !== 'userMessage') continue;
+      const content = Array.isArray(item.content) && item.content.length === 1 ? recordOf(item.content[0]) : null;
+      if (entry.outputDeferred !== true && codexItemMessageId(entry.turnId, item.id) === anchor.messageId
+        && content?.type === 'text' && typeof content.text === 'string' && content.text.trim()
+        && !isCodexSyntheticUserText(content.text) && !codexAnswerEntries(content.text)
+        && createHash('sha256').update(content.text).digest('hex') === anchor.textHash) text = content.text;
+      break;
+    }
+    if (!text) return { status: 'rejected', reason: 'invalid_anchor' };
+
     const fresh = (await this.rpc('thread/read', { threadId, includeTurns: false })).thread;
-    const nativeQueue = await this.rpc('thread/queue/list', { threadId, limit: 1 });
-    if (!await validate()) return { status: 'rejected', reason: 'stale_history' };
-    this.requireCurrentThread(threadId);
-    if (!writablePaginatedRoot(fresh, threadId) || fresh.path !== previousPath || revision !== state.eventRevision) {
+    if (!writablePaginatedRoot(fresh, threadId) || fresh.path !== before.path || !await validate()) {
       return { status: 'rejected', reason: 'stale_history' };
     }
-    if (fresh.status?.type !== 'idle' || !quiet() || this.pendingHistoryReverts.has(threadId)
-      || !Array.isArray(nativeQueue.data) || nativeQueue.data.length || nativeQueue.nextCursor !== null) {
-      return { status: 'rejected', reason: 'busy' };
-    }
-    if (Date.now() >= deadline) return { status: 'rejected', reason: 'temporarily_unavailable' };
-    const mutation = { active: true, observer, pid };
-    this.pendingHistoryReverts.set(threadId, mutation);
-    let replied = false;
-    let attempted = false;
-    let result: RpcResult | undefined;
+    this.requireCurrentThread(threadId);
+    if (revision !== state.eventRevision) return { status: 'rejected', reason: 'stale_history' };
+    if (fresh.status?.type !== 'idle' || this.activeTurn(threadId) || this.approvalsFor(threadId).length
+      || this.userInputsFor(threadId).length) return { status: 'rejected', reason: 'busy' };
+
     try {
-      result = await this.rpc('thread/revert', { threadId, beforeTurnId: anchor.groupingId }, () => {
-        replied = true;
-        if (!mutation.active && this.pendingHistoryReverts.get(threadId) === mutation) {
-          this.pendingHistoryReverts.delete(threadId);
-          if (state.historyRevision === historyRevision) this.invalidateRevertedHistory(threadId);
-          void this.rpc(CODEX_REVERT_RELEASE_METHOD, { threadId }).then(() => this.wakeQueue(threadId)).catch(() => {});
-        }
-      }, () => { attempted = true; });
+      const { thread } = await this.rpc('thread/revert', { threadId, beforeTurnId: anchor.groupingId });
+      if (this.isCurrentThread(threadId) && thread?.id === threadId && thread.historyMode === 'paginated'
+        && typeof thread.path === 'string' && thread.path && thread.path !== before.path) {
+        if (state.historyRevision === historyRevision) this.invalidateRevertedHistory(threadId);
+        return { status: 'reverted', text };
+      }
     } catch (cause) {
-      if (!attempted) {
-        this.pendingHistoryReverts.delete(threadId);
-        return { status: 'rejected', reason: 'temporarily_unavailable' };
-      }
       if (cause instanceof CodexRpcError && recordOf(cause.cause)?.code === -32601) {
-        this.historyRevertUnsupported = true;
-        delete state.historyMetadata;
-      }
-      // A timed out or failed reply can follow a committed native change. Inspect the thread.
-    }
-    try {
-      const after = (await this.rpc('thread/read', { threadId, includeTurns: false })).thread;
-      this.requireCurrentThread(threadId);
-      if (!writablePaginatedRoot(after, threadId)) return { status: 'unknown' };
-      if (after.path === previousPath) return this.historyRevertUnsupported
-        ? { status: 'rejected', reason: 'unsupported' } : { status: 'unknown' };
-      if (result && (!writablePaginatedRoot(result.thread, threadId) || result.thread.path !== after.path)) return { status: 'unknown' };
-      if (!result && state.nativeReverts === nativeReverts) return { status: 'unknown' };
-      const frontier = turnPage(await this.rpc('thread/turns/list', {
-        ...boundedTurnParams(1), threadId, itemsView: 'notLoaded',
-      }));
-      this.requireCurrentThread(threadId);
-      if ((retained === null ? frontier.turns.length !== 0 || frontier.nextCursor !== null
-        : frontier.turns.length !== 1 || frontier.turns[0]?.id !== retained)) return { status: 'unknown' };
-      replied = true;
-      return { status: 'reverted', text };
-    } catch { return { status: 'unknown' }; }
-    finally {
-      mutation.active = false;
-      if (replied) this.pendingHistoryReverts.delete(threadId);
-      if (!this.historyRevertUnsupported && !this.closed && this.isCurrentThread(threadId) && state.historyRevision === historyRevision) {
-        this.invalidateRevertedHistory(threadId);
+        return { status: 'rejected', reason: 'unsupported' };
       }
     }
+    // A lost reply is inconclusive. Let the existing history refresh rediscover the authoritative path.
+    if (this.isCurrentThread(threadId)) delete state.historyMetadata;
+    return { status: 'unknown' };
   }
+
   applyGoalSnapshot(
     threadId: string | null | undefined,
     goal: unknown,
@@ -2224,7 +2057,6 @@ class CodexAppConnection {
     // Keep the ownership check adjacent to the native mutation. Callers may have awaited resume/read after
     // their initial assertion, during which a TUI-originated /clear can switch this pane to another thread.
     this.requireCurrentThread(threadId);
-    if (this.pendingHistoryReverts.has(threadId)) throw new Error('Codex history revert is still pending');
     const queue = this.queueState(threadId);
     queue.starting = true;
     const state = this.state(threadId);
@@ -2273,13 +2105,13 @@ class CodexAppConnection {
       } catch { /* retain the safer queued behavior while App Server is unavailable */ }
       this.requireCurrentThread(threadId);
     }
-    if (this.pendingHistoryReverts.has(threadId) || this.activeTurn(threadId) || knownState.status?.type === 'active'
+    if (this.activeTurn(threadId) || knownState.status?.type === 'active'
       || queue.items.length || queue.starting || queue.draining) {
       return { queued: true, item: this.enqueue(threadId, text, requestId) };
     }
     const state = await this.ensureThread(threadId);
     this.requireCurrentThread(threadId);
-    if (this.pendingHistoryReverts.has(threadId) || this.activeTurn(threadId) || state.status?.type === 'active'
+    if (this.activeTurn(threadId) || state.status?.type === 'active'
       || queue.items.length || queue.starting || queue.draining) {
       return { queued: true, item: this.enqueue(threadId, text, requestId) };
     }
@@ -2295,7 +2127,7 @@ class CodexAppConnection {
     this.requireCurrentThread(threadId);
     const queue = this.queueState(threadId);
     let state = this.state(threadId);
-    if (this.pendingHistoryReverts.has(threadId) || this.activeTurn(threadId) || state.status?.type === 'active'
+    if (this.activeTurn(threadId) || state.status?.type === 'active'
       || queue.items.length || queue.starting || queue.draining || queue.steering.size) {
       return { busy: true };
     }
@@ -2307,7 +2139,7 @@ class CodexAppConnection {
       currentQueue = this.queueState(threadId);
     }
     this.requireCurrentThread(threadId);
-    if (this.pendingHistoryReverts.has(threadId) || this.activeTurn(threadId) || state.status?.type === 'active'
+    if (this.activeTurn(threadId) || state.status?.type === 'active'
       || currentQueue.items.length || currentQueue.starting || currentQueue.draining || currentQueue.steering.size) {
       return { busy: true };
     }
@@ -2325,7 +2157,6 @@ class CodexAppConnection {
       await this.ensureThread(threadId);
       if (answerGuard && (!await answerGuard.validate() || !answerGuard.isCurrent())) return { busy: true };
       this.requireCurrentThread(threadId);
-      if (this.pendingHistoryReverts.has(threadId)) return { busy: true };
     } catch (error) {
       if (answerGuard) return { busy: true };
       throw error;
@@ -2501,7 +2332,7 @@ class CodexAppConnection {
     await this.assertCurrentThread(threadId);
     this.expireQueueEdit(threadId, { resume: false });
     const queue = this.queueState(threadId, false);
-    if (this.pendingHistoryReverts.has(threadId) || !this.state(threadId).deliveryHistorySafe
+    if (!this.state(threadId).deliveryHistorySafe
       || !queue?.items.length || queue.draining || queue.starting || queue.steering.size
       || queue.editing || this.activeTurn(threadId)
       || this.state(threadId).status?.type === 'active') return;
@@ -3057,14 +2888,12 @@ class CodexAppConnection {
     if (state.status?.type === 'active') state.status = { ...state.status, activeFlags: [] };
   }
 
-  write(message: UnknownRecord, onWrite?: () => void): void {
+  write(message: UnknownRecord): void {
     if (this.closed || this.ws?.readyState !== WebSocket.OPEN) throw new Error('Codex App Server is unavailable');
-    const data = JSON.stringify(message);
-    onWrite?.();
-    this.ws.send(data);
+    this.ws.send(JSON.stringify(message));
   }
 
-  rpc(method: string, params: UnknownRecord = {}, onReply?: () => void, onWrite?: () => void): Promise<RpcResult> {
+  rpc(method: string, params: UnknownRecord = {}): Promise<RpcResult> {
     const resumeThreadId = method === 'thread/resume' && typeof params.threadId === 'string'
       ? params.threadId : null;
     if (resumeThreadId !== null && this.pendingResumes.has(resumeThreadId)) {
@@ -3073,17 +2902,18 @@ class CodexAppConnection {
     const id = this.nextId++;
     return new Promise<RpcResult>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (!onReply) this.pending.delete(id);
-        // Timeouts do not cancel native requests. Resume and revert can settle after their waiter expires.
+        this.pending.delete(id);
+        // A local timeout does not cancel native resume. Keep its ID until the response or close;
+        // a late response can release that ID but has no waiter left to resume business side effects.
         reject(new Error(`Codex App Server timed out: ${method}`));
       }, this.timeoutMs);
       timer.unref?.();
-      this.pending.set(id, { method, resolve, reject, timer, ...(onReply ? { onReply } : {}) });
+      this.pending.set(id, { method, resolve, reject, timer });
       if (resumeThreadId !== null) {
         this.pendingResumes.set(resumeThreadId, id);
         this.pendingResumeRequests.set(id, resumeThreadId);
       }
-      try { this.write({ jsonrpc: '2.0', id, method, params }, onWrite); }
+      try { this.write({ jsonrpc: '2.0', id, method, params }); }
       catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);
@@ -3459,7 +3289,6 @@ export function createCodexAppServer({
 }: CodexAppServerOptions = {}) {
   const connections = new Map<string, CodexAppConnection>();
   const queues = new Map<string, QueueState>();
-  const pendingHistoryReverts = new Map<string, PendingHistoryRevert>();
   const submissions = new Map<string, InternalSubmissionReceipt>();
   const streamEvents = new Map<string, StreamJournal>();
   let persisted: ReturnType<typeof parseCodexOutboxSnapshot> = null;
@@ -3736,7 +3565,7 @@ export function createCodexAppServer({
     if (!current || current.closed) {
       current = new CodexAppConnection({
         pane, socketPath, connect, now, baseline: true, onStateChange, timeoutMs: rpcTimeoutMs,
-        queueStore: queues, submissionStore: submissions, pendingHistoryReverts,
+        queueStore: queues, submissionStore: submissions,
         persistOutbox, streamEventStore: streamEvents,
         onThreadBind: bindOutboxToCurrentPane,
         nextQueueId: () => `${now().toString(36)}-${(++queueSequence).toString(36)}`,
@@ -3762,9 +3591,6 @@ export function createCodexAppServer({
     if (!client) return null;
     const threadId = await client.discoverThread();
     if (threadId) {
-      if (pendingHistoryReverts.get(threadId)?.active === false) {
-        await client.conversationHistoryMetadata(threadId, true).catch(() => {});
-      }
       await client.ensureThread(threadId);
       client.wakeQueue(threadId);
     }
@@ -3875,30 +3701,20 @@ export function createCodexAppServer({
         return { managed: null, threadId: null };
       }
     },
-    async restartBinding(pane: string, threadId: string): Promise<boolean> {
-      try {
-        const client = await connection(pane);
-        if (!client) return false;
-        if (!client.relayObserver) return (await observe(pane))?.threadId === threadId;
-        // Relay discovery already identifies the TUI's selected root. An operational observer would
-        // resume it and correctly hit the pending-revert fence this restart is trying to recover.
-        const bound = async (): Promise<boolean> => {
-          const loaded = await client.loadedThreads();
-          return !client.closed && loaded.length === 1 && loaded[0] === threadId;
-        };
-        if (!await bound()) return false;
-        const { thread } = await client.rpc('thread/read', { threadId, includeTurns: false });
-        return thread?.id === threadId && thread.parentThreadId == null && thread.ephemeral !== true
-          && thread.readOnly !== true && thread.canAcceptDirectInput !== false
-          && (thread.threadSource == null || thread.threadSource === 'user')
-          && (thread.sessionId === undefined || thread.sessionId === threadId) && await bound();
-      } catch { return false; }
-    },
     async conversationHistoryMetadata(pane: string, threadId: string, refresh = false) {
       const client = await connection(pane);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       await client.assertCurrentThread(threadId);
       return client.conversationHistoryMetadata(threadId, refresh);
+    },
+    async revertConversation(pane: string, threadId: string, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
+      Promise<ConversationRevertResult> {
+      try {
+        const client = await connection(pane);
+        if (!client) return { status: 'rejected', reason: 'temporarily_unavailable' };
+        await client.assertCurrentThread(threadId);
+        return await client.revertConversation(threadId, anchor, validate);
+      } catch { return { status: 'rejected', reason: 'temporarily_unavailable' }; }
     },
     async listConversationHistoryItems(
       pane: string, threadId: string, request: { path: string; limit: number; cursor?: string },
@@ -3936,23 +3752,6 @@ export function createCodexAppServer({
         }),
         nextCursor,
       };
-    },
-    async revertConversation(pane: string, threadId: string, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
-      Promise<ConversationRevertResult> {
-      try {
-        const client = await connection(pane);
-        if (!client) return { status: 'rejected', reason: 'temporarily_unavailable' };
-        await client.assertCurrentThread(threadId);
-        return await client.revertConversation(threadId, anchor, validate);
-      } catch { return { status: 'rejected', reason: 'temporarily_unavailable' }; }
-    },
-    async historyRevertPending(pane: string, threadId: string): Promise<boolean> {
-      if (pendingHistoryReverts.has(threadId)) return true;
-      const client = await connection(pane);
-      if (!client) return true;
-      await client.assertCurrentThread(threadId);
-      if (!client.relayObserver) return false;
-      return (await client.rpc(CODEX_REVERT_SETTLEMENT_METHOD, { threadId })).pending !== false;
     },
     async inboxStates(livePanes: LivePane[] = []) {
       const out: Record<string, UnknownRecord> = {};
