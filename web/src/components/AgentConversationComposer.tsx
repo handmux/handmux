@@ -175,6 +175,7 @@ function AgentConversationComposer({
   const draftLocked = conversation.sending || submitting;
   const draftLockedRef = useRef(draftLocked);
   const submissionRef = useRef<{ owner: typeof editOwner; deferred: string } | null>(null);
+  const voiceAnchorRef = useRef<{ head: string; tail: string; owner: typeof editOwner } | null>(null);
   const mountedRef = useRef(false);
   draftLockedRef.current = draftLocked;
   const isEditCurrent = (owner: typeof editOwner): boolean => mountedRef.current && editOwnerRef.current === owner;
@@ -256,8 +257,8 @@ function AgentConversationComposer({
     const current = recoveryTarget.current;
     if (!isEditCurrent(editOwner) || !current.canSend || !text || draftLockedRef.current
       || run.agentId !== current.agentId || run.sessionId !== current.sessionId
-      || run.paneId !== current.scheduledRun?.paneId || run.runId !== current.scheduledRun.runId
-      || getConversationDraft(current.agentId, current.sessionId)) return false;
+      || run.paneId !== current.scheduledRun?.paneId || run.runId !== current.scheduledRun.runId) return false;
+    voiceAnchorRef.current = null;
     saveConversationDraft(current.agentId, current.sessionId, text);
     setValue(text);
     return true;
@@ -278,7 +279,6 @@ function AgentConversationComposer({
     cwd, onPaths: insertPaths, ...(onAuthFail ? { onAuthFail } : {}),
   });
 
-  const voiceAnchorRef = useRef<{ head: string; tail: string; owner: typeof editOwner } | null>(null);
   const voice = usePushToTalk({
     mode: voiceMode,
     onText: (text) => {

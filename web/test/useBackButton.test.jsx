@@ -4,8 +4,9 @@ import { act, StrictMode, useEffect } from 'react';
 import { waitFor } from '@testing-library/react';
 import { createRoot } from 'react-dom/client';
 import { useBackButton, useHistoryLayer, unwindHistory } from '../src/hooks/useBackButton.js';
+import { useExitConfirm } from '../src/hooks/useExitConfirm.js';
 
-function Harness({ active, onClose }) { useBackButton(active, onClose); return null; }
+function Harness({ active, onClose, isLocked }) { useBackButton(active, onClose, false, isLocked); return null; }
 
 let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
@@ -46,6 +47,51 @@ describe('useBackButton', () => {
       key: 'Escape', bubbles: true, cancelable: true,
     })));
     expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps consuming browser Back while closing is locked, then releases its history entry', async () => {
+    const base = { page: 'locked-overlay-base' };
+    history.replaceState(base, '');
+    let locked = true;
+    const onClose = vi.fn();
+    const isLocked = () => locked;
+    render({ active: true, onClose, isLocked });
+    const entry = history.state;
+    const back = vi.spyOn(history, 'back');
+    act(() => window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    })));
+    expect(back).not.toHaveBeenCalled();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await act(async () => { history.back(); await new Promise(resolve => setTimeout(resolve, 30)); });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(history.state).toEqual(entry);
+    }
+    locked = false;
+    await act(async () => { history.back(); await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    render({ active: false, onClose, isLocked });
+    expect(history.state).toEqual(base);
+  });
+
+  it('restores the exit guard beneath a locked overlay after Back skips the guard', async () => {
+    history.replaceState({ page: 'locked-exit-guard-base' }, '');
+    const onClose = vi.fn();
+    const Guarded = () => {
+      useExitConfirm(true);
+      useBackButton(true, onClose, false, () => true);
+      return null;
+    };
+    act(() => root.render(<Guarded />));
+    const entry = history.state;
+    await act(async () => { history.go(-2); await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(history.state).toEqual(entry);
+    const landed = vi.fn();
+    window.addEventListener('popstate', (event) => landed(event.state), { once: true });
+    await act(async () => { history.back(); await new Promise(resolve => setTimeout(resolve, 30)); });
+    expect(landed).toHaveBeenCalledWith({ exitGuard: true });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(history.state).toEqual(entry);
   });
 
   it('consumes its pushed entry when closed by other means (history stays balanced)', () => {

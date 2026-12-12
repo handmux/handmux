@@ -1,12 +1,13 @@
 import { questionSubmissionId } from '../agentConversationTypes.js';
-import type { ConversationQuestion, ConversationRevertRequest } from '../agentConversationTypes.js';
+import type { ConversationQuestion, ConversationRevertRequest, ConversationRevertResult } from '../agentConversationTypes.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { copyText } from '../clipboard.js';
+import { getConversationDraft } from '../conversationDraftStore.js';
 import type { ConversationQueueItem } from '../agentConversationControlsApi.js';
 import { canSendConversation } from '../hooks/useAgentConversation.js';
 import { InteractionForm } from './AgentInteractionLayer.js';
 import type { ConversationRecovery } from '../agentConversationTypes.js';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import LensBoot from './LensBoot.jsx';
 import HistoryActivityIndicator from './HistoryActivityIndicator.js';
 import { completedEntryAnchor, positionCompletedEntry } from '../completedEntryAnchor.js';
@@ -181,15 +182,33 @@ export default function AgentConversationView({
     clientRequestId: string;
   } | null>(null);
   const [revertCandidate, setRevertCandidate] = useState<ConversationRevertRequest | null>(null);
+  const [reverting, setReverting] = useState(false);
   const [revertNotice, setRevertNotice] = useState<{ label: Parameters<typeof t>[0]; original?: string } | null>(null);
   const revertFlight = useRef<object | null>(null);
+  const revertDialog = useRef<HTMLDialogElement>(null);
+  const revertProgress = useRef<HTMLParagraphElement>(null);
+  const revertDescriptionId = useId();
   const revertRun = conversation.descriptor?.run;
-  useEffect(() => {
+  const revertOpen = revertCandidate !== null;
+  const closeRevert = (): void => {
+    if (!revertFlight.current) setRevertCandidate(null);
+  };
+  useLayoutEffect(() => {
     setRevertCandidate(null);
+    setReverting(false);
     setRevertNotice(null);
     return () => { revertFlight.current = null; };
   }, [revertRun?.agentId, revertRun?.paneId, revertRun?.runId, revertRun?.sessionId]);
-  useBackButton(revertCandidate !== null, () => setRevertCandidate(null));
+  useBackButton(revertOpen, closeRevert, false, () => revertFlight.current !== null);
+  useLayoutEffect(() => {
+    const dialog = revertDialog.current;
+    if (!revertOpen || !dialog) return undefined;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [revertOpen]);
+  useLayoutEffect(() => {
+    if (reverting) revertProgress.current?.focus({ preventScroll: true });
+  }, [reverting]);
   const conversationRef = useRef(conversation);
   const completedEntryConsumedRef = useRef(0);
   const completedEntryRefreshRef = useRef(new Set<number>());
@@ -255,7 +274,7 @@ export default function AgentConversationView({
     return null;
   }, [conversation.canonicalItems, conversation.items, conversation.hasMore, copy.ui?.rootId]);
   const revertHistory = conversation.revertHistory;
-  const canRevert = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun && !!conversation.revertMessage
+  const canRevert = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun?.sessionId && !!conversation.revertMessage
     && conversation.descriptor?.capabilities.revert === true && !!revertHistory && !!selectedRevertMessage
     && conversation.status === 'ready' && !conversation.sending && !conversation.interrupting
     && !working && (!activity || activity === 'idle') && !revertFlight.current;
@@ -263,15 +282,20 @@ export default function AgentConversationView({
     if (!revertCandidate || !conversation.revertMessage || !revertRun || revertFlight.current) return;
     const operation = {};
     revertFlight.current = operation;
-    setRevertCandidate(null);
-    setRevertNotice({ label: 'agentConversation.reverting' });
-    const result = await conversation.revertMessage(revertCandidate).catch(() => ({ status: 'unknown' as const }));
+    setReverting(true);
+    setRevertNotice(null);
+    let result: ConversationRevertResult | null;
+    try { result = await conversation.revertMessage(revertCandidate); }
+    catch { result = { status: 'unknown' }; }
     if (revertFlight.current !== operation) return;
     revertFlight.current = null;
-    if (!result) { setRevertNotice(null); return; }
+    setRevertCandidate(null);
+    setReverting(false);
+    if (!result) return;
     if (result.status === 'reverted') {
-      if (onRestoreRevertedPrompt?.(revertRun, result.text)) setRevertNotice(null);
-      else setRevertNotice({ label: 'agentConversation.revertDraftPreserved', original: result.text });
+      if (!onRestoreRevertedPrompt?.(revertRun, result.text)) {
+        setRevertNotice({ label: 'agentConversation.revertDraftUnavailable', original: result.text });
+      }
     } else {
       const label = result.status === 'unknown' ? 'agentConversation.revertUnknown'
         : result.reason === 'busy' ? 'agentConversation.revertBusy'
@@ -849,17 +873,32 @@ export default function AgentConversationView({
         </div>
       </OverlayPortal>}
       {revertCandidate && <OverlayPortal>
-        <div className="settings-confirm-backdrop cc-queue-dialog-backdrop" onClick={() => setRevertCandidate(null)}>
-          <div className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
-            aria-label={t('agentConversation.revert')} onClick={(event) => event.stopPropagation()}>
+        <dialog ref={revertDialog} className="settings-confirm-backdrop cc-queue-dialog-backdrop cc-revert-modal"
+          role="alertdialog" aria-modal="true" aria-label={t('agentConversation.revert')}
+          aria-describedby={revertDescriptionId} onClick={(event) => {
+            event.stopPropagation();
+            if (event.target === event.currentTarget) closeRevert();
+          }} onCancel={(event) => {
+            event.preventDefault();
+            closeRevert();
+          }}>
+          <div className="settings-confirm cc-confirm-dialog">
             <h2>{t('agentConversation.revert')}</h2>
-            <p>{t('agentConversation.revertBody')}</p>
+            <div id={revertDescriptionId}>
+              <p>{t('agentConversation.revertBody')}</p>
+              {revertRun?.sessionId && getConversationDraft(revertRun.agentId, revertRun.sessionId) &&
+                <p className="cc-revert-draft-warning">{t('agentConversation.revertDraftWarning')}</p>}
+            </div>
             <div className="settings-confirm-actions">
-              <button type="button" onClick={() => setRevertCandidate(null)}>{t('common.cancel')}</button>
-              <button type="button" className="danger" onClick={() => void confirmRevert()}>{t('agentConversation.revertConfirm')}</button>
+              {reverting
+                ? <p ref={revertProgress} className="cc-revert-progress" role="status" tabIndex={-1}>{t('agentConversation.reverting')}</p>
+                : <>
+                    <button type="button" onClick={closeRevert}>{t('common.cancel')}</button>
+                    <button type="button" className="danger" onClick={() => void confirmRevert()}>{t('agentConversation.revertConfirm')}</button>
+                  </>}
             </div>
           </div>
-        </div>
+        </dialog>
       </OverlayPortal>}
       {revertNotice && <OverlayPortal>
         <div className="doc-toast workspace-toast" role="status">
@@ -869,7 +908,7 @@ export default function AgentConversationView({
             void copyText(original).then((copied) => setRevertNotice((current) => current !== revertNotice ? current
               : copied ? null : { label: 'agentConversation.revertCopyFailed', original }));
           }}>{t('agentConversation.revertCopy')}</button>}
-          {!revertNotice.original && !revertFlight.current && <button type="button" onClick={() => setRevertNotice(null)}>
+          {!revertNotice.original && <button type="button" onClick={() => setRevertNotice(null)}>
             {t('common.close')}
           </button>}
         </div>

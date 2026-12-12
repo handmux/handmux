@@ -203,15 +203,23 @@ export function unwindHistory(depth: number): void {
 // pile up history entries); the effect depends only on `active`.
 // `page` is a fixed option for this hook instance: it registers below overlays, does not own input
 // focus, and waits for existing overlay history to finish before pushing its single entry.
-export function useBackButton(active: boolean, onClose: () => void, page = false): void {
+export function useBackButton(active: boolean, onClose: () => void, page = false, isLocked?: () => boolean): void {
   const callback = useRef(onClose);
+  const locked = useRef(isLocked);
+  const restoreHistory = useRef<(() => void) | null>(null);
   const layer = useRef<OverlayStackEntry | null>(null);
   callback.current = onClose;
+  locked.current = isLocked;
   if (!layer.current) {
-    layer.current = createOverlayStackEntry('history', () => callback.current(), undefined, page);
+    layer.current = createOverlayStackEntry('history', () => {
+      if (locked.current?.()) restoreHistory.current?.();
+      else callback.current();
+    }, undefined, page);
   }
   // Modal Escape follows Back. A nonmodal page must leave Escape to terminal/draft input owners.
-  useEscapeLayer(active && !page, () => window.history.back(), layer.current.id);
+  useEscapeLayer(active && !page, () => {
+    if (!locked.current?.()) window.history.back();
+  }, layer.current.id);
   useEffect(() => {
     if (!active) return undefined;
     const entry = layer.current;
@@ -226,6 +234,15 @@ export function useBackButton(active: boolean, onClose: () => void, page = false
       if (parentId !== entry.id) historyParents.set(entry.id, typeof parentId === 'number' ? parentId : null);
       window.history.pushState({ overlay: true, overlayId: entry.id }, '');
       pushed = true;
+    };
+    restoreHistory.current = () => {
+      // Let the exit guard schedule its own restoration before re-arming the overlay above it.
+      setTimeout(() => {
+        if (disposed || window.history.state?.overlayId === entry.id) return;
+        // The browser consumed our entry. Re-arm outside popstate for Android WebViews.
+        pendingHistoryPushes.set(entry.id, push);
+        flushHistoryPushes();
+      }, 0);
     };
     // A page may activate underneath an existing sheet. Keep its registry priority below overlays,
     // but defer its physical history entry until those overlays and their cleanup are gone. Registry
@@ -245,6 +262,7 @@ export function useBackButton(active: boolean, onClose: () => void, page = false
     else push();
     return () => {
       disposed = true;
+      restoreHistory.current = null;
       unsubscribe?.();
       if (pageTimer !== null) clearTimeout(pageTimer);
       removeHistoryLayer(entry);

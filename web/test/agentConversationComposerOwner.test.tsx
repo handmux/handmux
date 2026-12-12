@@ -27,21 +27,24 @@ function tapMic(container: HTMLElement) {
   fireEvent.pointerDown(mic); fireEvent.pointerUp(mic);
 }
 describe('retained conversation editor ownership', () => {
-  it('restores a reverted prompt into the empty matching composer without focusing or sending', () => {
+  it('overwrites the matching composer draft with a reverted prompt without focusing or sending', () => {
     const conversation = model();
     const run = { agentId: 'new-agent', sessionId: 'reverted-draft', runId: 'revert-run', paneId: '%5' };
     const composer = createRef<AgentConversationComposerHandle>();
-    render(<AgentConversationComposer busy={false} agentId={run.agentId} sessionId={run.sessionId}
-      ref={composer} conversation={conversation} scheduledRun={run} />);
+    const { container } = render(<AgentConversationComposer busy={false} agentId={run.agentId} sessionId={run.sessionId}
+      ref={composer} conversation={conversation} scheduledRun={run} micAvailable />);
     const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'existing draft' } });
     expect(composer.current?.restoreRevertedPrompt({ ...run, runId: 'stale' }, 'stale prompt')).toBe(false);
-    expect(input.value).toBe('');
-    fireEvent.change(input, { target: { value: 'draft typed during revert' } });
-    expect(composer.current?.restoreRevertedPrompt(run, 'original prompt')).toBe(false);
-    expect(input.value).toBe('draft typed during revert');
-    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('existing draft');
+    expect(getConversationDraft(run.agentId, run.sessionId)).toBe('existing draft');
+    tapMic(container);
+    const lateVoiceResult = voice.onText;
     act(() => { expect(composer.current?.restoreRevertedPrompt(run, 'original prompt')).toBe(true); });
+    act(() => { lateVoiceResult('late dictation'); });
     expect(input.value).toBe('original prompt');
+    expect(getConversationDraft(run.agentId, run.sessionId)).toBe('original prompt');
+    expect(localStorage.getItem('tw_agent_conversation_drafts_v1')).toContain('original prompt');
     expect(document.activeElement).not.toBe(input);
     expect(conversation.send).not.toHaveBeenCalled();
     saveConversationDraft(run.agentId, run.sessionId, '');

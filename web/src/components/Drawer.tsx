@@ -82,7 +82,7 @@ function startsInTabStrip(target: EventTarget | null): boolean {
 
 function isOverlayTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(
-    '[role="dialog"], .settings-backdrop, .file-sheet, .cmd-backdrop, .upload-overlay, .drawer-backdrop',
+    'dialog[open], [role="dialog"], .settings-backdrop, .file-sheet, .cmd-backdrop, .upload-overlay, .drawer-backdrop',
   ));
 }
 

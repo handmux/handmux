@@ -31,6 +31,7 @@ import {
 import type { AgentConversationControlsController } from '../src/hooks/useAgentConversationControls.js';
 import type { AgentSessionControlController } from '../src/hooks/useAgentSessionControl.js';
 import { projectConversationMessages } from '../src/conversationPresentation.js';
+import { getConversationDraft, saveConversationDraft } from '../src/conversationDraftStore.js';
 
 const upload = vi.hoisted(() => ({
   onPaths: (_paths: string[]) => {},
@@ -112,55 +113,109 @@ function deferred() {
   return { promise, resolve };
 }
 
-it('confirms a supported sent prompt before reverting and preserves an existing composer draft', async () => {
+function prepareRevertTest() {
+  const dialogPrototype = HTMLDialogElement.prototype;
+  const mockDialog = typeof dialogPrototype.showModal !== 'function';
+  if (mockDialog) Object.defineProperties(dialogPrototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+  });
   vi.useFakeTimers();
+  const run = { agentId: 'example', sessionId: 'revert-session', paneId: '%2', runId: 'revert-run' };
+  const descriptor = { session: run, run, viewId: 'view-1', historyVersion: 'history-1',
+    capabilities: { history: true, live: 'delta', sendable: true, revert: true } } as const;
+  const request = deferred();
+  const revertMessage = vi.fn(async () => {
+    await request.promise;
+    return { status: 'reverted' as const, text: 'original prompt' };
+  });
+  const ready = controller({ descriptor, revertMessage, revertHistory: { viewId: 'view-1', historyVersion: 'history-1' },
+    items: [{ key: 'old-prompt', provisional: false, item: { id: 'old-prompt', sessionId: run.sessionId,
+      groupingId: 'old-turn', kind: 'message', status: 'complete', role: 'user', content: [{ type: 'text', text: 'original prompt' }] } }],
+  });
+  const restore = vi.fn(() => false);
+  const surface = (conversation: AgentConversationController) => <AgentConversationView conversation={conversation}
+    onRestoreRevertedPrompt={restore} />;
+  const hold = (container: HTMLElement): void => {
+    const bubble = container.querySelector('.chat-bubble.chat-me')!;
+    firePointer(bubble, 'pointerdown', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
+    act(() => vi.advanceTimersByTime(500));
+    firePointer(bubble, 'pointerup', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
+  };
+  const finish = (): void => {
+    saveConversationDraft(run.agentId, run.sessionId, '');
+    restoreRealTimers();
+    if (mockDialog) {
+      Reflect.deleteProperty(dialogPrototype, 'showModal');
+      Reflect.deleteProperty(dialogPrototype, 'close');
+    }
+  };
+  return { run, descriptor, request, revertMessage, ready, restore, surface, hold, finish };
+}
+
+it('keeps the confirmation open during revert and offers a copy if the composer is unavailable', async () => {
+  const { run, descriptor, request, revertMessage, ready, restore, surface, hold, finish } = prepareRevertTest();
   const originalClipboard = navigator.clipboard;
   const originalSecureContext = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
   const writeText = vi.fn(async () => {});
   Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   try {
-    const run = { agentId: 'example', sessionId: 'revert-session', paneId: '%2', runId: 'revert-run' };
-    const descriptor = { session: run, run, viewId: 'view-1', historyVersion: 'history-1',
-      capabilities: { history: true, live: 'delta', sendable: true, revert: true } } as const;
-    const revertMessage = vi.fn(async () => ({ status: 'reverted' as const, text: 'original prompt' }));
-    const ready = controller({ descriptor, revertMessage, revertHistory: { viewId: 'view-1', historyVersion: 'history-1' },
-      items: [{ key: 'old-prompt', provisional: false, item: { id: 'old-prompt', sessionId: run.sessionId,
-        groupingId: 'old-turn', kind: 'message', status: 'complete', role: 'user', content: [{ type: 'text', text: 'original prompt' }] } }],
-    });
-    const restore = vi.fn(() => false);
-    const surface = (conversation: AgentConversationController) => <AgentConversationView conversation={conversation}
-      onRestoreRevertedPrompt={restore} />;
     const { container, rerender } = render(surface({ ...ready, descriptor: { ...descriptor,
       capabilities: { history: true, live: 'delta', sendable: true } } }));
-    const hold = (): void => {
-      const bubble = container.querySelector('.chat-bubble.chat-me')!;
-      firePointer(bubble, 'pointerdown', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
-      act(() => vi.advanceTimersByTime(500));
-      firePointer(bubble, 'pointerup', { pointerType: 'touch', pointerId: 70, clientX: 8, clientY: 8 });
-    };
-    hold();
+    hold(container);
     expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
     rerender(surface({ ...ready, hasMore: true }));
-    hold();
+    hold(container);
     expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
     rerender(surface({ ...ready, hasMore: true, items: [{ key: 'late-answer', provisional: false,
       item: { id: 'late-answer', sessionId: run.sessionId, groupingId: 'earlier-turn', kind: 'message',
         role: 'assistant', status: 'complete', content: [{ type: 'text', text: 'late reply from an earlier turn' }] } },
     ...ready.items] }));
-    hold();
+    hold(container);
     expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
     rerender(surface(ready));
-    hold();
+    hold(container);
     fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    expect(screen.queryByText('回退后，现有输入草稿会被覆盖。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    saveConversationDraft(run.agentId, run.sessionId, 'existing draft');
+    hold(container);
+    fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    expect(screen.getByText('回退后，现有输入草稿会被覆盖。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(revertMessage).not.toHaveBeenCalled();
-    hold();
+    expect(getConversationDraft(run.agentId, run.sessionId)).toBe('existing draft');
+    hold(container);
     fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确认回退' })); });
+    const dialog = screen.getByRole('alertdialog', { name: '回退并编辑' });
+    const confirm = screen.getByRole('button', { name: '确认回退' });
+    const cancel = screen.getByRole('button', { name: '取消' });
+    expect(dialog).toBeInstanceOf(HTMLDialogElement);
+    expect((dialog as HTMLDialogElement).open).toBe(true);
+    act(() => vi.advanceTimersByTime(50));
+    const modalHistory = history.state;
+    expect(modalHistory).toEqual(expect.objectContaining({ overlay: true }));
+    fireEvent.click(confirm);
+    expect(screen.getByRole('alertdialog', { name: '回退并编辑' })).toBe(dialog);
+    expect(screen.getByText('正在回退对话…')).toBeTruthy();
+    fireEvent.click(dialog);
+    fireEvent.click(cancel);
+    fireEvent.click(confirm);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(fireEvent(dialog, new Event('cancel', { cancelable: true }))).toBe(false);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await act(async () => { history.back(); vi.advanceTimersByTime(50); });
+      act(() => vi.advanceTimersByTime(50));
+      expect(history.state).toEqual(modalHistory);
+    }
+    expect(screen.getByRole('alertdialog', { name: '回退并编辑' })).toBe(dialog);
     expect(revertMessage).toHaveBeenCalledTimes(1);
     expect(revertMessage).toHaveBeenCalledWith({ messageId: 'old-prompt', viewId: 'view-1', historyVersion: 'history-1' });
+    expect(restore).not.toHaveBeenCalled();
+    await act(async () => { request.resolve(); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(restore).toHaveBeenCalledWith(run, 'original prompt');
     expect(ready.send).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制原提问' })); });
@@ -169,7 +224,35 @@ it('confirms a supported sent prompt before reverting and preserves an existing 
     Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true });
     if (originalSecureContext) Object.defineProperty(window, 'isSecureContext', originalSecureContext);
     else Reflect.deleteProperty(window, 'isSecureContext');
-    restoreRealTimers();
+    finish();
+  }
+});
+
+it.each(['failure', 'run change'] as const)('releases a pending revert on %s and leaves the draft alone', async (outcome) => {
+  const { run, descriptor, request, revertMessage: completeRevert, ready, restore, surface, hold, finish } = prepareRevertTest();
+  try {
+    saveConversationDraft(run.agentId, run.sessionId, 'existing draft');
+    const revertMessage = outcome === 'failure' ? async () => {
+      await request.promise;
+      throw new Error('lost response');
+    } : completeRevert;
+    const { container, rerender } = render(surface({ ...ready, revertMessage }));
+    hold(container);
+    fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认回退' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    if (outcome === 'run change') {
+      rerender(surface({ ...ready, descriptor: { ...descriptor, run: { ...run, runId: 'replacement' } } }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    }
+    await act(async () => { request.resolve(); });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(restore).not.toHaveBeenCalled();
+    expect(getConversationDraft(run.agentId, run.sessionId)).toBe('existing draft');
+    if (outcome === 'failure') expect(screen.getByText('回退结果待确认，请刷新对话查看。')).toBeTruthy();
+    else expect(screen.queryByRole('status')).toBeNull();
+  } finally {
+    finish();
   }
 });
 

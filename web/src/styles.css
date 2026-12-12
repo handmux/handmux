@@ -4622,6 +4622,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
   border-left-color: var(--ct-field-line, rgba(84,84,88,.45));
 }
 .cc-confirm-dialog .settings-confirm-actions button:focus-visible { background: var(--ct-chip-2); }
+.cc-revert-modal {
+  width: auto; height: auto; max-width: none; max-height: none; margin: 0; border: 0;
+}
+.cc-revert-modal:not([open]) { display: none; }
+.cc-revert-modal::backdrop { background: transparent; }
+.cc-revert-modal .cc-revert-draft-warning { margin-top: 6px; }
+.cc-revert-modal .cc-revert-progress {
+  flex: 1; display: grid; place-items: center; min-height: 48px; padding: 0 10px;
+  outline: none;
+}
 .cc-queue-edit-dialog {
   width: min(420px, 100%); max-height: min(80dvh, 640px);
   display: flex; flex-direction: column;
