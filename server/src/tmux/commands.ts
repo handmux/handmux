@@ -71,10 +71,11 @@ export const isValidStartupCmd = (value: unknown): value is string =>
     return code >= 0x20 && code !== 0x7f;
   });
 
+// The API consumes UTF-8 even when launchd or systemd supplies no locale to the tmux client.
 export function runTmux(args: string[]): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     assertRequestAuthority();
-    execFile('tmux', args, { maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile('tmux', ['-u', ...args], { maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr?.toString() || err.message));
       else resolve(stdout.toString());
     });
@@ -86,7 +87,7 @@ export function runTmux(args: string[]): Promise<string> {
 function runTmuxWithInput(args: string[], input: string | Uint8Array): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     assertRequestAuthority();
-    const child = execFile('tmux', args, { maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile('tmux', ['-u', ...args], { maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr?.toString() || err.message));
       else resolve(stdout.toString());
     });
