@@ -102,7 +102,6 @@ function controller(overrides: Partial<AgentConversationController> = {}): Agent
     items: [], hasMore: false, loadingOlder: false, sending: false, interrupting: false,
     send: vi.fn(async () => {}), interrupt: vi.fn(async () => {}), loadOlder: vi.fn(async () => {}),
     downloadResource: vi.fn(async () => {}), retryOutgoing: vi.fn(async () => false),
-    resendOutgoing: vi.fn(async () => {}),
     ...overrides,
   } as AgentConversationController;
 }
@@ -227,6 +226,24 @@ it('keeps the confirmation open during revert and offers a copy if the composer 
     Object.defineProperty(navigator, 'clipboard', { value: originalClipboard, configurable: true });
     if (originalSecureContext) Object.defineProperty(window, 'isSecureContext', originalSecureContext);
     else Reflect.deleteProperty(window, 'isSecureContext');
+    finish();
+  }
+});
+
+it('keeps a confirmed revert open when the current conversation briefly loses its live attachment', async () => {
+  const { descriptor, ready, request, restore, surface, hold, finish } = prepareRevertTest();
+  try {
+    const { container, rerender } = render(surface(ready));
+    hold(container);
+    fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认回退' }));
+    const dialog = screen.getByRole('alertdialog');
+    rerender(surface({ ...ready, descriptor: null, displayDescriptor: descriptor, status: 'reconnecting' }));
+    expect(screen.getByRole('alertdialog')).toBe(dialog);
+    await act(async () => { request.resolve(); });
+    expect(restore).toHaveBeenCalledWith(descriptor.run, 'original prompt');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  } finally {
     finish();
   }
 });
@@ -2676,9 +2693,8 @@ describe('generic Agent Conversation UI', () => {
     }
   });
 
-  it('offers an explicit confirmed resend only when an uncertain send remains unresolved', async () => {
+  it('keeps a status check separate from sending an uncertain message', async () => {
     const retryOutgoing = vi.fn(async (id: string) => id === 'unknown-send');
-    const resendOutgoing = vi.fn(async () => {});
     const outgoing = (key: string, status: 'failed' | 'unknown') => ({
       key, provisional: true, live: true,
       item: {
@@ -2689,7 +2705,7 @@ describe('generic Agent Conversation UI', () => {
     });
     const { container } = render(<AgentConversationView conversation={controller({
       items: [outgoing('failed-send', 'failed'), outgoing('unknown-send', 'unknown')],
-      retryOutgoing, resendOutgoing,
+      retryOutgoing,
     })} />);
 
     expect(container.querySelectorAll('.chat-turn-error')).toHaveLength(0);
@@ -2697,10 +2713,8 @@ describe('generic Agent Conversation UI', () => {
     expect(container.querySelector('.chat-typing')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     fireEvent.click(screen.getByRole('button', { name: '查询状态' }));
-    await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy());
-    expect(screen.getByText('这条消息可能已经发送。继续会作为一条新消息再次发送，可能导致任务重复执行。')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '仍然发送' }));
-    await waitFor(() => expect(resendOutgoing).toHaveBeenCalledWith('unknown-send'));
+    await waitFor(() => expect(retryOutgoing).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(retryOutgoing).toHaveBeenNthCalledWith(1, 'failed-send');
     expect(retryOutgoing).toHaveBeenNthCalledWith(2, 'unknown-send');
   });
@@ -3610,7 +3624,7 @@ describe('generic Agent Conversation UI', () => {
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'keep going' } });
     fireEvent.click(container.querySelector('button.cc-send:not(.cc-stop)')!);
-    await waitFor(() => expect(conversation.send).toHaveBeenCalledWith('keep going', { queueHint: true }));
+    await waitFor(() => expect(conversation.send).toHaveBeenCalledWith('keep going', expect.objectContaining({ queueHint: true })));
     expect(onSendStart).toHaveBeenCalledOnce();
     expect((input as HTMLTextAreaElement).value).toBe('');
 
@@ -3733,7 +3747,7 @@ describe('generic Agent Conversation UI', () => {
       sessionId="session-steer" busy conversation={conversation} />);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'redirect' } });
     fireEvent.click(container.querySelector('button.cc-send:not(.cc-stop)')!);
-    await waitFor(() => expect(conversation.send).toHaveBeenCalledWith('redirect', { queueHint: true }));
+    await waitFor(() => expect(conversation.send).toHaveBeenCalledWith('redirect', expect.objectContaining({ queueHint: true })));
   });
 
   it('uses desktop Enter to send, Shift+Enter for a newline, and Escape only to blur', async () => {
@@ -3755,7 +3769,7 @@ describe('generic Agent Conversation UI', () => {
     input.focus();
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(conversation.send).toHaveBeenCalledWith(
-      'keep this draft', { queueHint: false },
+      'keep this draft', expect.objectContaining({ queueHint: false }),
     ));
   });
 
@@ -3953,7 +3967,7 @@ describe('generic Agent Conversation UI', () => {
     outside.focus();
 
     fireEvent.click(screen.getByRole('button', { name: 'ok' }));
-    await waitFor(() => expect(conversation.send).toHaveBeenCalledWith('ok', { queueHint: false }));
+    await waitFor(() => expect(conversation.send).toHaveBeenCalledWith('ok', expect.objectContaining({ queueHint: false })));
     await act(async () => { pending.resolve(); await pending.promise; });
 
     expect(focus).not.toHaveBeenCalled();
@@ -4062,7 +4076,7 @@ describe('generic Agent Conversation UI', () => {
         fireEvent.click(container.querySelector('button.cc-send')!);
         await Promise.resolve();
       });
-      expect(screen.getByRole('alert').textContent).toBe('temporary send failure');
+      expect(screen.getByRole('alert').textContent).toBe('消息没有发送成功');
 
       await act(async () => { vi.advanceTimersByTime(3_999); });
       expect(screen.getByRole('alert')).toBeTruthy();
@@ -4091,7 +4105,7 @@ describe('generic Agent Conversation UI', () => {
     fireEvent.click(quick);
     fireEvent.change(input, { target: { value: 'programmatic overwrite' } });
     act(() => upload.onPaths(['/work/late-file.ts']));
-    expect(input.value).toBe('');
+    expect(input.value).toBe('do not lose this');
 
     await act(async () => { reject(new Error('definitive failure')); await pending.catch(() => {}); });
     await waitFor(() => expect(input.value).toBe('do not lose this\n/work/late-file.ts'));
@@ -4245,7 +4259,7 @@ describe('generic Agent Conversation UI', () => {
     fireEvent.change(input, { target: { value: 'send now' } });
     expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
     await waitFor(() => expect(desktopConversation.send).toHaveBeenCalledWith(
-      'send now', { queueHint: false },
+      'send now', expect.objectContaining({ queueHint: false }),
     ));
   });
 

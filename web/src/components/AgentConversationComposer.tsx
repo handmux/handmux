@@ -4,7 +4,7 @@ import type { ScheduledMessageInitialDraft } from './ScheduledMessagesSheet.js';
 import { useScheduledMessagesSnapshot } from '../hooks/useScheduledMessagesSnapshot.js';
 import ScheduledMessagesSheet from './ScheduledMessagesSheet.js';
 import type { AgentRunRef } from '../agentCatalog.js';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { isImeKey } from '../keyboardEvent.js';
 import { ArrowUpIcon, GearIcon, PlusIcon, StopIcon, ClockIcon } from './icons.jsx';
 import { t } from '../i18n';
@@ -32,9 +32,15 @@ import { isConversationComposerCardPointerTarget } from '../conversationOverlayB
 import { softKeyboardUp } from '../hooks/useKeyboardInset.js';
 import {
   getConversationDraft,
+  getConversationDraftEntry,
   appendConversationDraft,
-  mergeConversationDraftAfterFailure,
+  beginConversationDraftSend,
+  canRetryConversationDraft,
+  conversationRetryDeadline,
+  deferConversationDraftText,
   saveConversationDraft,
+  settleConversationDraftSend,
+  subscribeConversationDrafts,
 } from '../conversationDraftStore.js';
 import type { AsrMode } from '../voice/usePushToTalk.js';
 
@@ -62,6 +68,7 @@ export interface AgentConversationComposerProps {
   desktop?: boolean;
   conversation: AgentConversationController;
   deliveryPaused?: boolean;
+  submissionScope?: string;
   attachmentAccess?: { key: string; allowed: boolean };
   onSendStart?: () => void;
   cwd?: string | null;
@@ -90,6 +97,7 @@ function AgentConversationComposer({
   desktop = false,
   conversation,
   deliveryPaused = false,
+  submissionScope,
   attachmentAccess,
   onSendStart,
   cwd = null,
@@ -112,6 +120,20 @@ function AgentConversationComposer({
   const key = `${agentId}\0${sessionId}`;
   const saveDraft = (next: string): void => saveConversationDraft(agentId, sessionId, next);
   const [value, setValue] = useState(() => getConversationDraft(agentId, sessionId));
+  const draft = useSyncExternalStore(subscribeConversationDrafts, () => getConversationDraftEntry(agentId, sessionId));
+  const [, updateRetryWindow] = useState(0);
+  const pendingStartedAt = draft.pending?.startedAt;
+  const pendingCanRetry = !!draft.pending && canRetryConversationDraft(draft.pending);
+  useEffect(() => {
+    if (pendingStartedAt === undefined || !pendingCanRetry) return;
+    const timer = window.setTimeout(() => updateRetryWindow((value) => value + 1),
+      conversationRetryDeadline(pendingStartedAt) - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [pendingStartedAt, pendingCanRetry]);
+  const sendScope = JSON.stringify([key, submissionScope]);
+  const sendOwnerRef = useRef({ scope: sendScope });
+  if (sendOwnerRef.current.scope !== sendScope) sendOwnerRef.current = { scope: sendScope };
+  const sendOwner = sendOwnerRef.current;
   // Identity alone is insufficient for A → B → A or revoke → regrant. Never reuse an editing token.
   const editScope = JSON.stringify([key, tmuxSession, paneId, attachmentAccess?.key,
     attachmentAccess?.allowed !== false, deliveryPaused]);
@@ -172,9 +194,9 @@ function AgentConversationComposer({
     }
     if (document.activeElement === ref.current) ref.current?.blur();
   };
-  const draftLocked = conversation.sending || submitting;
+  const draftLocked = conversation.sending || submitting || pendingCanRetry;
   const draftLockedRef = useRef(draftLocked);
-  const submissionRef = useRef<{ owner: typeof editOwner; deferred: string } | null>(null);
+  const submissionRef = useRef<{ owner: typeof editOwner; deferred: string; id?: string } | null>(null);
   const voiceAnchorRef = useRef<{ head: string; tail: string; owner: typeof editOwner } | null>(null);
   const mountedRef = useRef(false);
   draftLockedRef.current = draftLocked;
@@ -190,7 +212,6 @@ function AgentConversationComposer({
   }, [error]);
   // Restore only the newly selected session's draft, retaining the textarea and its existing focus.
   useEffect(() => {
-    draftLockedRef.current = false;
     submissionRef.current = null;
     setSubmittingOwner(null);
     setValue(getConversationDraft(agentId, sessionId));
@@ -198,7 +219,8 @@ function AgentConversationComposer({
     setStopConfirm(false);
     setEditOpen(false);
     autoGrow(ref.current);
-  }, [key]);
+  }, [sendOwner]);
+  useLayoutEffect(() => { setValue(getConversationDraft(agentId, sessionId)); }, [draft, agentId, sessionId]);
   const displayDescriptor = conversation.displayDescriptor ?? conversation.descriptor;
   const capabilities = displayDescriptor?.capabilities;
   const canSend = canSendConversation(capabilities);
@@ -223,18 +245,23 @@ function AgentConversationComposer({
     (shortcuts || DEFAULT_SERVER_SHORTCUTS).chat, favs, 'chat',
   ), layout).filter((item) => item.kind !== 'key');
 
+  const deferText = (text: string): void => {
+    const pending = getConversationDraftEntry(agentId, sessionId).pending;
+    if (pending) deferConversationDraftText(agentId, sessionId, pending.id, text);
+    else if (submissionRef.current?.owner === editOwner) {
+      const submission = submissionRef.current;
+      submission.deferred = appendConversationDraft(submission.deferred, text);
+    }
+  };
   const fill = useCallback((text: string): void => {
     if (!text || !isEditCurrent(editOwner)) return;
     if (draftLockedRef.current) {
-      const submission = submissionRef.current;
-      if (submission?.owner === editOwner) submission.deferred = appendConversationDraft(submission.deferred, text);
+      deferText(text);
       return;
     }
-    setValue((current) => {
-      const next = current && !/\s$/.test(current) ? `${current} ${text}` : current + text;
-      saveDraft(next);
-      return next;
-    });
+    const current = getConversationDraft(agentId, sessionId);
+    const next = current && !/\s$/.test(current) ? `${current} ${text}` : current + text;
+    saveDraft(next);
     requestAnimationFrame(() => ref.current?.focus());
   }, [agentId, sessionId, editOwner]);
   const recoveryTarget = useRef({ agentId, sessionId, tmuxSession, paneId, canSend, scheduledRun, descriptor: conversation.descriptor });
@@ -254,9 +281,10 @@ function AgentConversationComposer({
   }, []);
   const restoreRevertedPrompt = useCallback((run: AgentRunRef, text: string): boolean => {
     const current = recoveryTarget.current;
+    const attached = current.scheduledRun;
     if (!isEditCurrent(editOwner) || !current.canSend || !text || draftLockedRef.current
       || run.agentId !== current.agentId || run.sessionId !== current.sessionId
-      || run.paneId !== current.scheduledRun?.paneId || run.runId !== current.scheduledRun.runId) return false;
+      || (attached ? run.paneId !== attached.paneId || run.runId !== attached.runId : run.paneId !== current.paneId)) return false;
     voiceAnchorRef.current = null;
     saveConversationDraft(current.agentId, current.sessionId, text);
     setValue(text);
@@ -286,8 +314,7 @@ function AgentConversationComposer({
       const { head, tail } = anchor;
       const next = head + text + tail;
       if (draftLockedRef.current) {
-        const submission = submissionRef.current;
-        if (submission?.owner === anchor.owner) submission.deferred = appendConversationDraft(submission.deferred, next);
+        deferText(next);
         return;
       }
       setValue(next);
@@ -318,58 +345,61 @@ function AgentConversationComposer({
   };
 
   const send = async (requestedText = value, preserveDraft = false): Promise<void> => {
-    const text = requestedText.trim();
-    if (!text || sendUnavailable || draftLockedRef.current || recordingRef.current) return;
+    const currentDraft = getConversationDraftEntry(agentId, sessionId);
+    const original = (currentDraft.pending?.shortcut ?? currentDraft.text).trim();
+    const previous = currentDraft.pending && (canRetryConversationDraft(currentDraft.pending)
+      || requestedText.trim() === original || preserveDraft) ? currentDraft.pending : undefined;
+    const text = previous ? original : requestedText.trim();
+    if (!text || sendUnavailable || conversation.sending || recordingRef.current
+      || submissionRef.current?.owner === editOwner || (previous && preserveDraft)) return;
     if (deliveryPaused || !conversation.descriptor) {
       setError(t('agentConversation.reconnecting'));
       return;
     }
-    const sentAgentId = agentId;
-    const sentSessionId = sessionId;
-    const submission = { owner: editOwner, deferred: '' };
+    if (previous && !canRetryConversationDraft(previous)) {
+      setError(t('chat.sendRetryExpired'));
+      void conversation.retryOutgoing?.(previous.id).catch(() => {});
+      return;
+    }
+    const submission: NonNullable<typeof submissionRef.current> = { owner: editOwner, deferred: '' };
     submissionRef.current = submission;
-    const isCurrent = () => isEditCurrent(submission.owner) && submissionRef.current === submission;
+    const isCurrentEdit = () => isEditCurrent(submission.owner) && submissionRef.current === submission;
+    const isCurrentSend = () => mountedRef.current && sendOwnerRef.current === sendOwner;
     draftLockedRef.current = true;
     setSubmittingOwner(editOwner);
     setError(null);
-    let definitiveFailure = false;
-    let deliveryStarted = false;
     try {
-      const handled = onSlashCommand ? await onSlashCommand(text) : false;
-      if (!isCurrent()) return;
+      const handled = !previous && onSlashCommand ? await onSlashCommand(text) : false;
+      if (!isCurrentEdit()) return;
       if (handled) {
-        if (!preserveDraft) { saveDraft(''); setValue(''); autoGrow(ref.current); }
+        if (!preserveDraft) saveDraft(submission.deferred);
         return;
       }
       if (!canSend) throw new Error(conversation.error || t('agentConversation.unavailable'));
+      const pending = previous ?? beginConversationDraftSend(agentId, sessionId, requestedText, preserveDraft,
+        conversation.descriptor.retryWindow);
+      submission.id = pending.id;
+      if (submission.deferred) deferConversationDraftText(agentId, sessionId, pending.id, submission.deferred);
       onSendStart?.();
-      if (!preserveDraft) { saveDraft(''); setValue(''); autoGrow(ref.current); }
-      deliveryStarted = true;
-      await conversation.send(text, { queueHint: currentActivity !== 'idle' });
+      await conversation.send(text, { queueHint: currentActivity !== 'idle', clientRequestId: pending.id, retry: !!previous });
+      settleConversationDraftSend(agentId, sessionId, pending.id, true);
     } catch (cause) {
-      definitiveFailure = !isConversationDeliveryUnknown(cause);
-      if (isCurrent()) {
-        setError(cause instanceof ConversationSendError && cause.publicMessage
-          ? t(cause.publicMessage === 'queueFull' ? 'chat.queueFull' : cause.publicMessage === 'terminalDraftConflict' ? 'chat.terminalDraftConflict'
-            : cause.publicMessage === 'sendUnknown' ? 'chat.sendUnknown' : 'chat.sendFailed')
-          : cause instanceof Error && cause.message ? cause.message : t('chat.sendFailed'));
+      const pending = getConversationDraftEntry(agentId, sessionId).pending;
+      if (submission.id && pending?.id === submission.id) {
+        if (!isConversationDeliveryUnknown(cause)) settleConversationDraftSend(agentId, sessionId, submission.id, false);
+        if (isCurrentSend()) {
+          setError(t(cause instanceof ConversationSendError ? `chat.${cause.publicMessage ?? 'sendFailed'}` : 'chat.sendFailed'));
+        }
+      } else if (!submission.id && isCurrentEdit()) {
+        if (submission.deferred && !preserveDraft) saveDraft(appendConversationDraft(value, submission.deferred));
+        setError(cause instanceof Error && cause.message ? cause.message : t('chat.sendFailed'));
       }
     } finally {
-      // A slash that never reached conversation.send belongs only to its original editor owner.
-      // Real sends retain the existing recovery contract even after navigation or unmount.
-      if (deliveryStarted || isCurrent()) {
-        const deferred = submission.deferred;
-        const persisted = getConversationDraft(sentAgentId, sentSessionId);
-        const nextDraft = appendConversationDraft(persisted, deferred);
-        const restored = preserveDraft ? persisted : (definitiveFailure
-          ? mergeConversationDraftAfterFailure(text, nextDraft) : nextDraft);
-        if (!preserveDraft) saveConversationDraft(sentAgentId, sentSessionId, restored);
-        if (isCurrent()) {
-          if (!preserveDraft) setValue(restored);
-          draftLockedRef.current = false;
-          submissionRef.current = null;
-          setSubmittingOwner(null);
-        }
+      if (submissionRef.current === submission) {
+        const pending = getConversationDraftEntry(agentId, sessionId).pending;
+        draftLockedRef.current = !!pending && canRetryConversationDraft(pending);
+        submissionRef.current = null;
+        if (mountedRef.current) setSubmittingOwner((owner) => owner === editOwner ? null : owner);
       }
     }
   };
@@ -446,7 +476,12 @@ function AgentConversationComposer({
           if (draftLockedRef.current || !isCurrent()) return;
           void uploadFiles(files, isCurrent);
         }} />
-      {(voice.error || error || upload?.label) && <div className="cc-notice" role="alert">{voice.error || error || upload?.label}</div>}
+      {(voice.error || error || upload?.label || (draft.pending && !conversation.sending && !submitting))
+        && <div className="cc-notice" role="alert">
+          {voice.error || error || upload?.label || t(pendingCanRetry ? 'chat.sendUnknown' : 'chat.sendRetryExpired')}
+          {draft.pending?.shortcut && !conversation.sending && !submitting
+            && <div className="cc-notice-prompt" dir="auto">{draft.pending.shortcut}</div>}
+        </div>}
       {queueContent}
       <div className={`cc-card${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}
         onPointerDown={cardPointerDown} onPointerMove={cardPointerMove} onPointerUp={cardPointerUp} onClick={cardClick}>
@@ -514,8 +549,10 @@ function AgentConversationComposer({
                 <StopIcon />
               </button>
             )}
-            <button type="button" className="cc-send" aria-label={t('dock.send')}
-              disabled={sendUnavailable || draftLocked || recording || !value.trim()}
+            <button type="button" className="cc-send" aria-label={t(draft.pending && (pendingCanRetry
+              || (draft.pending.shortcut ?? draft.text).trim() === value.trim())
+              ? pendingCanRetry ? 'common.retry' : 'chat.outgoing.retryUnknown' : 'dock.send')}
+              disabled={sendUnavailable || conversation.sending || submitting || recording || !(draft.pending?.shortcut ?? value).trim()}
               onClick={() => { void send(); }}>
               <ArrowUpIcon />
             </button>

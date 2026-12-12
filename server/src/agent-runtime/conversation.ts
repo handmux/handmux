@@ -52,6 +52,7 @@ const TOKEN_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,1023}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const SEND_RETENTION_MS = 24 * 60 * 60 * 1000;
 const MAX_DELIVERY_RECEIPTS = 4_096;
+const retryUnconfirmed = { status: 'unknown', reason: 'retry_window_expired', nativeMutation: 'unknown' } as const;
 
 function compareDeliveryReceiptPriority(
   left: PersistedConversationDeliveryReceipt,
@@ -382,6 +383,7 @@ export class ConversationService {
   readonly #editLeases = new Map<string, EditLease>();
   readonly #boundRuns = new WeakSet<AgentRunLease>();
   readonly #issuedTokens = new Set<string>();
+  #retryWindow = randomUUID();
   #state: PersistedConversationStateV2;
   #writeTail: Promise<void> = Promise.resolve();
 
@@ -534,7 +536,8 @@ export class ConversationService {
       // A live page read must retain its run identity. Codex can expose a newly-created managed thread
       // before its rollout file exists; collapsing the run to a historical session here made discovery
       // succeed and the immediately following page read fail as "session unavailable".
-      const descriptorRaw = await adapter.discoverNative(normalizedTarget);
+      const descriptorRaw = await adapter.discoverNative(normalizedTarget,
+        request.before === undefined ? undefined : { freshHistory: true });
       if (descriptorRaw === null) {
         throw new ConversationContractError(
           'Conversation session is unavailable',
@@ -850,6 +853,8 @@ export class ConversationService {
     }
     if (!isRecord(request) || !bounded(request.clientRequestId, 256)
       || !bounded(request.text, 256 * 1024) || request.delivery !== 'prompt'
+      || (request.retry !== undefined && (!isRecord(request.retry)
+        || (request.retry.window !== undefined && !bounded(request.retry.window, 128))))
       || (request.questionId === undefined ? request.clientRequestId.startsWith('question-answer:')
         : !bounded(request.questionId, 128) || !request.text.trim()
           || request.clientRequestId !== 'question-answer:' + request.questionId)
@@ -895,7 +900,7 @@ export class ConversationService {
     if (request.questionId) {
       return this.#trackDispatch(owner, this.#sendQuestionAnswer(run, session, {
         questionId: request.questionId, clientRequestId: request.clientRequestId, text: request.text,
-      }, payloadHash));
+      }, payloadHash, request.retry));
     }
     if (source && !this.#submission(session.agentId, session.sessionId, request.clientRequestId)) {
       const reason = await this.#checkSource(source, run, request.clientRequestId, request.text);
@@ -919,6 +924,7 @@ export class ConversationService {
         }
         return { kind: 'receipt' as const, value: this.#submitReceipt(existing) };
       }
+      if (!this.#retryIsCovered(request.retry)) return { kind: 'receipt' as const, value: retryUnconfirmed };
       const pending = this.#state.submissions.filter((item) => item.agentId === session.agentId
         && item.sessionId === session.sessionId && (item.state === 'queued'
           || item.state === 'unknown' || (item.state === 'dispatching' && item.dispatchOrigin === 'queue')));
@@ -980,6 +986,7 @@ export class ConversationService {
   async #sendQuestionAnswer(
     run: AgentRunLease, session: AgentSessionRef,
     request: { questionId: string; clientRequestId: string; text: string }, payloadHash: string,
+    retry?: ConversationSendRequest['retry'],
   ): Promise<ConversationSubmitReceipt> {
     const reject = (reason: ConversationReason): ConversationSubmitReceipt => ({
       status: 'rejected', reason, nativeMutation: false,
@@ -1011,6 +1018,7 @@ export class ConversationService {
     const existing = await this.#withWrite(() => {
       const receipt = this.#deliveryReceipt(session.agentId, session.sessionId, id);
       if (receipt) return receipt.payloadHash === payloadHash ? this.#deliveryReceiptView(receipt) : reject('conflict');
+      if (!this.#retryIsCovered(retry)) return retryUnconfirmed;
       if (!current()) return reject('temporarily_unavailable');
       const before = structuredClone(this.#state);
       const now = this.#now();
@@ -1123,7 +1131,11 @@ export class ConversationService {
             && await this.#verifyRevertRun(run) && current();
         };
         let result: ConversationRevertResult;
-        try { result = await adapter.revertNative!(run, anchor, validate); }
+        try {
+          result = await adapter.revertNative!(run, anchor, validate, {
+            sourceViewId: projection.sourceViewId, sourceHistoryToken: projection.sourceHistoryToken,
+          });
+        }
         catch { result = { status: 'unknown' }; }
         if (result.status !== 'rejected') this.#projections.delete(owner);
         if (result.status === 'reverted' && (!bounded(result.text, 256 * 1024)
@@ -1491,6 +1503,8 @@ export class ConversationService {
       viewId: projection.viewId,
       historyVersion: projection.historyVersion,
       capabilities: structuredClone(descriptor.capabilities),
+      ...(descriptor.run && (descriptor.capabilities.sendable || descriptor.capabilities.send?.includes('prompt'))
+        ? { retryWindow: this.#retryWindow } : {}),
       ...(descriptor.implementation === undefined
         ? {} : { implementation: structuredClone(descriptor.implementation) }),
     };
@@ -1763,12 +1777,27 @@ export class ConversationService {
     try { return await operation(); } finally { release(); }
   }
 
-  #save(): void {
+  #retryIsCovered(retry: ConversationSendRequest['retry']): boolean {
+    if (retry === undefined) return true;
     const now = this.#now();
-    this.#state.deliveryReceipts = (this.#state.deliveryReceipts ?? [])
+    return retry.window === this.#retryWindow
+      && !this.#state.deliveryReceipts?.some((receipt) => receipt.expiresAt <= now);
+  }
+
+  #pruneDeliveryReceipts(): void {
+    const receipts = this.#state.deliveryReceipts ?? [];
+    const now = this.#now();
+    const retained = receipts
       .filter((receipt) => receipt.expiresAt > now)
       .sort(compareDeliveryReceiptPriority)
       .slice(0, MAX_DELIVERY_RECEIPTS);
+    // An absent receipt no longer proves that the first request never arrived.
+    if (retained.length < receipts.length) this.#retryWindow = randomUUID();
+    this.#state.deliveryReceipts = retained;
+  }
+
+  #save(): void {
+    this.#pruneDeliveryReceipts();
     this.#state.ledgerRevision = Math.max(this.#state.ledgerRevision, 0,
       ...this.#state.submissions.map((item) => item.revision),
       ...this.#state.cycles.map((cycle) => cycle.revision));
@@ -2086,10 +2115,7 @@ export class ConversationService {
     this.#state.deliveryReceipts ??= [];
     if (existing) Object.assign(existing, receipt);
     else this.#state.deliveryReceipts.push(receipt);
-    this.#state.deliveryReceipts.sort(compareDeliveryReceiptPriority);
-    if (this.#state.deliveryReceipts.length > MAX_DELIVERY_RECEIPTS) {
-      this.#state.deliveryReceipts.length = MAX_DELIVERY_RECEIPTS;
-    }
+    this.#pruneDeliveryReceipts();
     this.#state.submissions = this.#state.submissions.filter((candidate) => candidate !== item);
   }
 

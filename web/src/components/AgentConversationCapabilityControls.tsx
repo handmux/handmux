@@ -510,8 +510,9 @@ export function AgentConversationQueueControl({
             }}><span className="cc-queue-text">{item.text}</span>
             {statusLabel && <span className="cc-queue-failure is-unknown">{statusLabel}
               {unknownQueue && !item.sourceLocked && conversation?.retryOutgoing && <button type="button"
-                className="cc-queue-action" onClick={() => {
-                  void conversation.retryOutgoing?.(submissionId).catch(() => {});
+                className="cc-queue-action" disabled={!queueSnapshotIsCurrent || controller.busy} onClick={() => {
+                  setActionError('');
+                  void conversation.retryOutgoing?.(submissionId).catch(() => setActionError(t('chat.queue.actionFailed')));
                 }}>{t('common.retry')}</button>}
               {/* A refused delivery waits here by design (nothing is replayed behind the user's back), so
                   the row that was refused needs its own way to be sent again — the same as tapping edit,
@@ -832,7 +833,10 @@ export function AgentConversationPermissionControl({
             onClick={() => {
               setError('');
               if (mode === permission.mode) { setOpen(false); return; }
-              void controller.setPermission(mode).then(() => setOpen(false))
+              void controller.setPermission(mode).then((result) => {
+                if (result.mode === mode) setOpen(false);
+                else setError(t('chat.controls.actionFailed'));
+              })
                 .catch(() => setError(t('chat.controls.actionFailed')));
             }}>
             <span><strong>{modeLabel(mode)}</strong>

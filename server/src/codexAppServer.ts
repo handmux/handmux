@@ -287,6 +287,12 @@ export interface CodexConversationHistoryMetadata {
   revert?: true;
 }
 
+export interface CodexConversationRevertGuard {
+  path: string;
+  signal: AbortSignal;
+  validate(): Promise<boolean>;
+}
+
 export interface CodexConversationHistoryEntry {
   turnId: string;
   item: Record<string, unknown>;
@@ -1569,6 +1575,11 @@ class CodexAppConnection {
     this.requireCurrentThread(threadId);
     if (revision !== state.historyRevision) throw new Error('Codex history changed during discovery');
     if (thread?.id !== threadId) throw new Error('Codex App Server returned another history thread');
+    return this.cacheConversationHistoryMetadata(threadId, thread);
+  }
+
+  private cacheConversationHistoryMetadata(threadId: string, thread: AppThread): CodexConversationHistoryMetadata | null {
+    const state = this.state(threadId);
     const metadata: CodexConversationHistoryMetadata | null
       = thread.historyMode === 'paginated' && typeof thread.path === 'string' && thread.path
       ? { path: thread.path, historyMode: 'paginated',
@@ -1580,13 +1591,21 @@ class CodexAppConnection {
     return state.historyMetadata;
   }
 
-  async revertConversation(threadId: string, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
-    Promise<ConversationRevertResult> {
+  async revertConversation(
+    threadId: string, anchor: ConversationRevertAnchor, guard: CodexConversationRevertGuard,
+  ): Promise<ConversationRevertResult> {
     const state = this.state(threadId);
     const revision = state.eventRevision;
     const historyRevision = state.historyRevision;
     const before = (await this.rpc('thread/read', { threadId, includeTurns: false })).thread;
     this.requireCurrentThread(threadId);
+    if (historyRevision !== state.historyRevision) return { status: 'rejected', reason: 'stale_history' };
+    if (before?.id === threadId) {
+      this.cacheConversationHistoryMetadata(threadId, before);
+      if (before.path !== guard.path) {
+        return { status: 'rejected', reason: 'stale_history' };
+      }
+    }
     if (!writablePaginatedRoot(before, threadId)) return { status: 'rejected', reason: 'unsupported' };
     if (before.status?.type !== 'idle') return { status: 'rejected', reason: 'busy' };
 
@@ -1610,12 +1629,17 @@ class CodexAppConnection {
       break;
     }
     if (!text) return { status: 'rejected', reason: 'invalid_anchor' };
+    if (!await guard.validate()) return { status: 'rejected', reason: 'stale_history' };
 
+    // Match the native thread after the asynchronous Core validation, immediately before dispatch.
     const fresh = (await this.rpc('thread/read', { threadId, includeTurns: false })).thread;
-    if (!writablePaginatedRoot(fresh, threadId) || fresh.path !== before.path || !await validate()) {
+    this.requireCurrentThread(threadId);
+    if (historyRevision !== state.historyRevision) return { status: 'rejected', reason: 'stale_history' };
+    if (fresh?.id === threadId) this.cacheConversationHistoryMetadata(threadId, fresh);
+    if (!writablePaginatedRoot(fresh, threadId) || fresh.path !== guard.path) {
       return { status: 'rejected', reason: 'stale_history' };
     }
-    this.requireCurrentThread(threadId);
+    if (guard.signal.aborted) return { status: 'rejected', reason: 'stale_run' };
     if (revision !== state.eventRevision) return { status: 'rejected', reason: 'stale_history' };
     if (fresh.status?.type !== 'idle' || this.activeTurn(threadId) || this.approvalsFor(threadId).length
       || this.userInputsFor(threadId).length) return { status: 'rejected', reason: 'busy' };
@@ -3709,13 +3733,14 @@ export function createCodexAppServer({
       await client.assertCurrentThread(threadId);
       return client.conversationHistoryMetadata(threadId, refresh);
     },
-    async revertConversation(pane: string, threadId: string, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
-      Promise<ConversationRevertResult> {
+    async revertConversation(
+      pane: string, threadId: string, anchor: ConversationRevertAnchor, guard: CodexConversationRevertGuard,
+    ): Promise<ConversationRevertResult> {
       try {
         const client = await connection(pane);
         if (!client) return { status: 'rejected', reason: 'temporarily_unavailable' };
         await client.assertCurrentThread(threadId);
-        return await client.revertConversation(threadId, anchor, validate);
+        return await client.revertConversation(threadId, anchor, guard);
       } catch { return { status: 'rejected', reason: 'temporarily_unavailable' }; }
     },
     async listConversationHistoryItems(
@@ -3805,10 +3830,10 @@ export function createCodexAppServer({
         revision: state.revision,
       };
     },
-    currentQuestion(pane: string, threadId: string, questionId: string, durable?: CodexQuestion) {
+    currentQuestion(pane: string, threadId: string, questionId: string, durable?: CodexQuestion, sourceViewId?: string) {
       const client = connections.get(pane);
       const turns = client?.isCurrentThread(threadId) ? client.threadState.get(threadId)?.thread?.turns : undefined;
-      return currentCodexQuestion(turns ?? [], questionId, durable);
+      return currentCodexQuestion(turns ?? [], questionId, durable, sourceViewId);
     },
     async compactorItemKeys(pane: string, threadId: string): Promise<string[]> {
       const client = await connection(pane);

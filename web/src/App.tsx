@@ -87,6 +87,7 @@ import AgentConversationView from './components/AgentConversationView.jsx';
 import LensBoot from './components/LensBoot.jsx';
 import AgentConversationComposer from './components/AgentConversationComposer.jsx';
 import type { AgentConversationComposerHandle } from './components/AgentConversationComposer.jsx';
+import { clearConversationDraftSends } from './conversationDraftStore.js';
 import AgentInteractionLayer from './components/AgentInteractionLayer.jsx';
 import AgentConversationActivationGuide from './components/AgentConversationActivationGuide.jsx';
 import ConversationRecoveryGuide from './components/ConversationRecoveryGuide.jsx';
@@ -1235,6 +1236,7 @@ export default function App() {
     projectAccessRef.current.ready = false;projectAccessRef.current.terminalReady = false;
     projectAgent.clear();currentRef.current=null;setCurrent(null);
     clearToken();
+    clearConversationDraftSends();
     ++projectAdoptionContextRef.current.account;
     projectAdoptionRef.current = null; setProjectAdoption(null);
     clearRecoveryOperation();
@@ -4063,13 +4065,16 @@ export default function App() {
       || active.run.runId !== target.runId || active.run.sessionId !== target.sessionId) return null;
     return active.refresh;
   }, []);
+  const conversationDisplayKey = projectAgent.selection ? projectConversationDisplayKey
+    : JSON.stringify([projectTerminal.selection, navigationRevision, projectTerminal.snapshot?.runtime.operationId, displayWorkspace?.paneId]);
   const genericConversation = useAgentConversation(
-    chatLens && normalizedConversationRun ? normalizedConversationRun : null,
+    chatLens && !needToken ? normalizedConversationRun : null,
     onAuthFail,
     refreshAgentRun,
-    chatLens ? normalizedConversationIdentity : null,
-    !!displayWorkspace,
-    projectAgent.selection ? {key: projectConversationAccessKey, displayKey: projectConversationDisplayKey, allowed: conversationAccessReady} : projectTerminal.selection?{key:JSON.stringify([projectTerminal.selection,navigationRevision,projectTerminal.snapshot?.runtime.operationId,terminalTarget,currentAgentRun?.runId,currentAgentRun?.sessionId]),displayKey:JSON.stringify([projectTerminal.selection,navigationRevision,projectTerminal.snapshot?.runtime.operationId]),allowed:conversationAccessReady}:undefined,
+    chatLens && !needToken ? normalizedConversationIdentity : null,
+    !!displayWorkspace && chatLens && !needToken,
+    { key: projectAgent.selection ? projectConversationAccessKey : JSON.stringify([conversationDisplayKey, terminalTarget,
+      currentAgentRun?.runId, currentAgentRun?.sessionId]), displayKey: conversationDisplayKey, allowed: conversationAccessReady },
     captureControlsReadback,
   );
   const conversationDisplayIdentity = !needToken && chatLens ? normalizedConversationIdentity : null;
@@ -5745,6 +5750,7 @@ export default function App() {
                 activity={conversationActivity}
                 conversation={projectedConversation}
                 deliveryPaused={!projectLiveReady || restartDeliveryPaused}
+                submissionScope={conversationDisplayKey}
                 attachmentAccess={{key: projectConversationAccessKey, allowed: conversationAccessReady}}
                 onSendStart={() => requestChatFollowLatest(displayWorkspace.paneId)}
                 cwd={currentPaneCwd}

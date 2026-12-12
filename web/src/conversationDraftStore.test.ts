@@ -6,14 +6,40 @@ beforeEach(() => {
 });
 
 describe('Conversation draft persistence', () => {
-  it('restores a failed message without dropping a concurrently produced draft', async () => {
+  it('keeps the submitted body and request ID together across reload and restores editable text on refusal', async () => {
     const store = await import('./conversationDraftStore.js');
-    expect(store.mergeConversationDraftAfterFailure('original message', 'new draft'))
-      .toBe('original message\nnew draft');
-    expect(store.mergeConversationDraftAfterFailure('original message', 'original message\nnew draft'))
-      .toBe('original message\nnew draft');
-    expect(store.appendConversationDraft('new draft', '/work/file.ts'))
-      .toBe('new draft\n/work/file.ts');
+    const pending = store.beginConversationDraftSend('future-agent', 'session-1', ' original message ', false, 'window-at-send');
+    store.deferConversationDraftText('future-agent', 'session-1', pending.id, '/work/file.ts');
+    vi.resetModules();
+    const reloaded = await import('./conversationDraftStore.js');
+    expect(reloaded.getConversationDraftEntry('future-agent', 'session-1')).toEqual({
+      text: ' original message ',
+      pending: { ...pending, retryWindow: 'window-at-send', nextDraft: '/work/file.ts' },
+    });
+    reloaded.settleConversationDraftSend('future-agent', 'session-1', pending.id, false);
+    expect(reloaded.getConversationDraftEntry('future-agent', 'session-1')).toEqual({
+      text: ' original message \n/work/file.ts',
+    });
+  });
+
+  it('preserves both the unsent draft and the text of a refused quick send', async () => {
+    const store = await import('./conversationDraftStore.js');
+    store.saveConversationDraft('future-agent', 'session-1', 'independent draft');
+    const pending = store.beginConversationDraftSend('future-agent', 'session-1', 'quick phrase', true);
+    store.settleConversationDraftSend('future-agent', 'session-1', pending.id, false);
+    expect(store.getConversationDraft('future-agent', 'session-1')).toBe('independent draft\nquick phrase');
+  });
+
+  it('drops pending sends on logout and keeps independent drafts and late results isolated', async () => {
+    const store = await import('./conversationDraftStore.js');
+    const pending = store.beginConversationDraftSend('future-agent', 'session-1', 'old submitted text', false);
+    store.saveConversationDraft('future-agent', 'other-session', 'unsent text');
+    store.clearConversationDraftSends();
+    expect(store.getConversationDraft('future-agent', 'session-1')).toBe('');
+    store.saveConversationDraft('future-agent', 'session-1', 'new draft');
+    store.settleConversationDraftSend('future-agent', 'session-1', pending.id, false);
+    expect(store.getConversationDraft('future-agent', 'session-1')).toBe('new draft');
+    expect(store.getConversationDraft('future-agent', 'other-session')).toBe('unsent text');
   });
 
   it('survives a module reload while unsent and disappears permanently after send clear', async () => {

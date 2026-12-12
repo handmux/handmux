@@ -103,7 +103,7 @@ export default function AgentInteractionLayer(props: AgentInteractionLayerProps)
 }
 
 export function InteractionForm({
-  busy, errorCode, onRespond, textQuestion = false, initialText = '',
+  busy, errorCode, onRespond, textQuestion = false, initialText = '', lockedText, checkingDelivery = false,
   onOpenTerminal,
   interaction,
 }: {
@@ -114,6 +114,8 @@ export function InteractionForm({
   onOpenTerminal?: () => void;
   textQuestion?: boolean;
   initialText?: string;
+  lockedText?: string;
+  checkingDelivery?: boolean;
 }) {
   const dialogTitleId = useId();
   const [selected, setSelected] = useState<string[]>([]);
@@ -140,9 +142,12 @@ export function InteractionForm({
   }, [interaction?.id, interaction?.type]);
   if (!interaction) return null;
   const isResponding = (): boolean => busy || responseRef.current?.id === interaction.id;
+  const editingLocked = busy || lockedText !== undefined;
+  const canEdit = (): boolean => lockedText === undefined && !isResponding();
   const clarification = textQuestion || isClarification(interaction);
   const promptId = clarification ? dialogTitleId : undefined;
-  const value = responseValue(interaction, selected, text, answers);
+  const value = lockedText === undefined ? responseValue(interaction, selected, text, answers)
+    : { type: 'text' as const, text: lockedText };
   const standaloneSelectField = interaction.type === 'form'
     && interaction.fields?.length === 1
     && interaction.fields[0]?.type === 'select'
@@ -155,7 +160,8 @@ export function InteractionForm({
   const controllerError = errorCode === 'response_failed'
     ? t('agentConversation.interactionResponseFailed')
     : errorCode ? t('agentConversation.interactionUnavailable') : '';
-  const inlineError = error?.id === interaction.id ? error.message : controllerError;
+  const inlineError = checkingDelivery ? t('chat.sendRetryExpired')
+    : error?.id === interaction.id ? error.message : controllerError;
   const respond = (nextValue: AgentInteractionValue | null): void => {
     if (!nextValue || isResponding()) return;
     const response = { id: interaction.id };
@@ -171,7 +177,7 @@ export function InteractionForm({
   };
   const submit = (): void => { respond(value); };
   const chooseOption = (optionId: string): void => {
-    if (busy) return;
+    if (!canEdit()) return;
     const nextSelected = interaction.type === 'multi_select'
       ? selected.includes(optionId)
         ? selected.filter((id) => id !== optionId)
@@ -196,7 +202,7 @@ export function InteractionForm({
   };
   const otherLabel = t('agentConversation.interactionOther');
   const clearSelectedOption = (): void => {
-    if (!isResponding() && selected.length) setSelected([]);
+    if (canEdit() && selected.length) setSelected([]);
   };
   const content = (
     <>
@@ -206,12 +212,12 @@ export function InteractionForm({
         <div className="chat-gate-options" role={interaction.type === 'multi_select'
           ? 'group' : 'radiogroup'} aria-labelledby={promptId}>
           {interaction.options.map((option) => {
-            const active = selected.includes(option.id);
+            const active = lockedText === undefined ? selected.includes(option.id) : lockedText === option.label;
             return (
               <button key={option.id} type="button"
                 role={interaction.type === 'multi_select' ? 'checkbox' : 'radio'}
                 aria-checked={active} className={`chat-gate-opt${active ? ' on' : ''}`}
-                disabled={busy} onClick={() => chooseOption(option.id)}>
+                disabled={editingLocked} onClick={() => chooseOption(option.id)}>
                 <span className="chat-gate-opt-label">{option.label}</span>
                 {option.description
                   && <span className="chat-gate-opt-desc">{option.description}</span>}
@@ -222,11 +228,13 @@ export function InteractionForm({
       )}
       {clarification && interaction.allowOther && (
         <input type="text" className="agent-interaction-input" aria-label={otherLabel}
-          placeholder={otherLabel} value={text} maxLength={MAX_OTHER_LENGTH} aria-readonly={busy}
-          onBeforeInput={(event) => { if (isResponding()) event.preventDefault(); }}
+          placeholder={otherLabel} value={lockedText === undefined ? text
+            : interaction.options?.some((option) => option.label === lockedText) ? '' : lockedText}
+          maxLength={MAX_OTHER_LENGTH} aria-readonly={editingLocked}
+          onBeforeInput={(event) => { if (!canEdit()) event.preventDefault(); }}
           onFocus={clearSelectedOption} onClick={clearSelectedOption}
           onChange={(event) => {
-            if (isResponding()) return;
+            if (!canEdit()) return;
             clearSelectedOption();
             setText(event.target.value);
           }} />
@@ -238,10 +246,10 @@ export function InteractionForm({
       aria-labelledby={promptId}>
       {clarification ? <div className="agent-interaction-form">{content}</div> : content}
       {(interaction.type === 'text' || interaction.type === 'editor') && (
-        <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={text} aria-readonly={busy}
+        <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={lockedText ?? text} aria-readonly={editingLocked}
           rows={interaction.type === 'editor' ? 4 : 2}
-          onBeforeInput={(event) => { if (isResponding()) event.preventDefault(); }}
-          onChange={(event) => { if (!isResponding()) setText(event.target.value); }} />
+          onBeforeInput={(event) => { if (!canEdit()) event.preventDefault(); }}
+          onChange={(event) => { if (canEdit()) setText(event.target.value); }} />
       )}
       {interaction.type === 'form' && interaction.fields && (
         <div className="agent-interaction-form">
@@ -315,7 +323,7 @@ export function InteractionForm({
                 onClick={() => respond({ type: 'cancel' })}>{t('common.cancel')}</button>
             )}
             <button type="button" className="chat-gate-btn primary" disabled={!value || busy}
-              onClick={submit}>{busy ? t('common.loading') : t('common.confirm')}</button>
+              onClick={submit}>{t(busy ? 'common.loading' : checkingDelivery ? 'chat.outgoing.retryUnknown' : 'common.confirm')}</button>
           </>
         )}
       </div>

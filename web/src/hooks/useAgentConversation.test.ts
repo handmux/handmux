@@ -5,6 +5,7 @@ import {
   interruptAgentConversation,
   queryAgentConversationSubmission,
   readAgentConversationPage,
+  revertAgentConversationMessage,
   sendAgentConversationMessage,
   streamAgentConversation,
 } from '../agentConversationApi.js';
@@ -29,6 +30,7 @@ function deferred<T>() {
 vi.mock('../agentConversationApi.js', () => ({
   discoverAgentConversation: vi.fn(),
   readAgentConversationPage: vi.fn(),
+  revertAgentConversationMessage: vi.fn(),
   streamAgentConversation: vi.fn(),
   sendAgentConversationMessage: vi.fn(),
   interruptAgentConversation: vi.fn(),
@@ -42,6 +44,81 @@ afterEach(() => {
 });
 
 describe('useAgentConversation', () => {
+  it('returns a confirmed revert result after the same displayed session temporarily loses access', async () => {
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const viewId = 'view-1';
+    const historyVersion = 'history-1';
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: run, run, viewId, historyVersion, capabilities: { history: true, live: 'poll', revert: true },
+    });
+    vi.mocked(readAgentConversationPage).mockResolvedValue({
+      status: 'ok', page: { sessionId: run.sessionId, viewId, historyVersion, items: [], hasMore: false },
+    });
+    const finished = deferred<{ status: 'reverted'; text: string }>();
+    vi.mocked(revertAgentConversationMessage).mockReturnValueOnce(finished.promise);
+    const { result, rerender } = renderHook(({ online }) =>
+      useAgentConversation(online ? run : null, undefined, undefined, run, true,
+        { key: online ? 'live' : 'offline', displayKey: 'same-pane', allowed: online }),
+    { initialProps: { online: true } });
+    await waitFor(() => expect(result.current.canonicalReady).toBe(true));
+    let operation!: ReturnType<NonNullable<typeof result.current.revertMessage>>;
+    act(() => { operation = result.current.revertMessage!({ viewId, historyVersion, messageId: 'prompt' }); });
+    expect(revertAgentConversationMessage).toHaveBeenCalledOnce();
+    rerender({ online: false });
+    const confirmed = { status: 'reverted' as const, text: 'original prompt' };
+    await act(async () => {
+      finished.resolve(confirmed);
+      expect(await operation).toEqual(confirmed);
+    });
+  });
+
+  it.each(['replaced view', 'expired cursor'])('resumes paging after a %s by fetching the latest page once', async (caseType) => {
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const item = (id: string) => ({ id, sessionId: run.sessionId, status: 'complete' as const,
+      kind: 'message' as const, role: 'assistant' as const, content: [{ type: 'text' as const, text: id }] });
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: run, run, viewId: 'view-1', historyVersion: 'history-1', capabilities: { history: true, live: 'delta' },
+    });
+    const pages = vi.mocked(readAgentConversationPage);
+    pages.mockResolvedValueOnce({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId: 'view-1', historyVersion: 'history-1',
+      items: [item('old view')], previousCursor: 'old cursor', hasMore: true,
+    } });
+    if (caseType === 'expired cursor') {
+      pages.mockRejectedValueOnce(new ApiError('conversation page stale', 409, 'conversation page stale'));
+    } else {
+      pages.mockResolvedValueOnce({ status: 'stale', currentViewId: 'view-2', currentHistoryVersion: 'history-2' });
+    }
+    pages.mockResolvedValueOnce({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId: 'view-2', historyVersion: 'history-2',
+      items: [item('latest view')], previousCursor: 'new cursor', hasMore: true,
+    } }).mockResolvedValueOnce({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId: 'view-2', historyVersion: 'history-2',
+      items: [item('older history')], hasMore: false,
+    } });
+    const live = deferred<void>();
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      await options?.onReady?.({ viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 });
+      await live.promise;
+    });
+
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.hasMore).toBe(true));
+    await act(async () => { await result.current.loadOlder(); });
+    expect(result.current.atLatest).toBe(true);
+    expect(result.current.hasMore).toBe(true);
+    expect(result.current.items[0]?.item).toMatchObject({ id: 'latest view' });
+    expect(pages).toHaveBeenCalledTimes(3);
+
+    await act(async () => { await result.current.loadOlder(); });
+    expect(pages).toHaveBeenLastCalledWith(run, expect.objectContaining({ before: 'new cursor' }));
+    expect(result.current.items.map(({ key }) => key)).toEqual([
+      'durable:older history', 'durable:latest view',
+    ]);
+    unmount();
+    live.resolve();
+  });
+
   it.each([
     ['timeout', new Error('first page timeout')],
     ['session unavailable', new ApiError(
@@ -272,7 +349,7 @@ describe('useAgentConversation', () => {
     const fresh = { ...stale, runId: 'run-new' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'codex', sessionId: 'session-1' }, run: stale,
-      viewId: 'view-1', historyVersion: 'history-1',
+      viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'original-retry-window',
       capabilities: { history: true, live: 'poll', send: ['prompt'], interrupt: true },
     });
     vi.mocked(readAgentConversationPage).mockResolvedValue({
@@ -295,14 +372,15 @@ describe('useAgentConversation', () => {
     expect(send.mock.calls[1]?.[0]).toEqual(fresh);
     expect(send.mock.calls[1]?.[1].clientRequestId)
       .toBe(send.mock.calls[0]?.[1].clientRequestId);
+    expect(send.mock.calls[1]?.[1]).not.toHaveProperty('retry');
     unmount();
   });
 
-  it('reuses an unknown transport attempt for unchanged text and creates a new id after editing', async () => {
+  it('reuses the original request on an unchanged retry and rejects edited text while delivery is uncertain', async () => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'codex', sessionId: 'session-1' }, run,
-      viewId: 'view-1', historyVersion: 'history-1',
+      viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'original-retry-window',
       capabilities: { history: true, live: 'poll', send: ['prompt'] },
     });
     vi.mocked(readAgentConversationPage).mockResolvedValue({
@@ -321,15 +399,14 @@ describe('useAgentConversation', () => {
       return failure;
     };
 
-    expect(await attempt('unchanged')).toMatchObject({ message: 'transport timeout', deliveryUnknown: true });
-    expect(await attempt('unchanged')).toMatchObject({ message: 'transport timeout', deliveryUnknown: true });
-    expect(await attempt('edited')).toMatchObject({ message: 'transport timeout', deliveryUnknown: true });
+    expect(await attempt('unchanged')).toMatchObject({ message: 'Message delivery is unknown', deliveryUnknown: true });
+    expect(await attempt('unchanged')).toMatchObject({ message: 'Message delivery is unknown', deliveryUnknown: true });
+    expect(await attempt('edited')).toMatchObject({ message: 'Message delivery is unknown', deliveryUnknown: true });
 
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]?.[1].clientRequestId)
       .toBe(send.mock.calls[0]?.[1].clientRequestId);
-    expect(send.mock.calls[2]?.[1].clientRequestId)
-      .not.toBe(send.mock.calls[1]?.[1].clientRequestId);
+    expect(send.mock.calls[1]?.[1].retry).toEqual({ window: 'original-retry-window' });
     unmount();
   });
 
@@ -458,7 +535,7 @@ describe('useAgentConversation', () => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'codex', sessionId: 'session-1' }, run,
-      viewId: 'view-1', historyVersion: 'history-1',
+      viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'original-retry-window',
       capabilities: { history: true, live: 'poll', send: ['prompt'] },
     });
     vi.mocked(readAgentConversationPage).mockResolvedValue({
@@ -518,7 +595,7 @@ describe('useAgentConversation', () => {
     const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'pi', sessionId: 'session-1' }, run,
-      viewId: 'view-1', historyVersion: 'history-1',
+      viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'original-retry-window',
       capabilities: { history: true, live: 'poll', send: ['prompt', 'steer', 'follow_up'] },
     });
     vi.mocked(readAgentConversationPage).mockResolvedValue({
@@ -527,15 +604,24 @@ describe('useAgentConversation', () => {
         items: [], hasMore: false,
       },
     });
-    vi.mocked(sendAgentConversationMessage).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ status: 'accepted' });
+    vi.mocked(sendAgentConversationMessage).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ status: 'unknown', reason: 'retry_window_expired', nativeMutation: 'unknown' });
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.status).toBe('ready'));
     await act(async () => { await result.current.send('East', { questionId: 'q1', queueHint: true }).catch(() => {}); });
     expect(result.current.localSubmissions).toMatchObject([{ status: 'unknown', owner: 'timeline' }]);
-    await act(async () => { await result.current.retryOutgoing!('question-answer:q1'); });
+    vi.mocked(queryAgentConversationSubmission).mockResolvedValue({ status: 'rejected', reason: 'invalid_request' });
+    await act(async () => {
+      await expect(result.current.retryOutgoing!('question-answer:q1')).rejects.toMatchObject({ publicMessage: 'sendRetryExpired' });
+    });
     expect(vi.mocked(sendAgentConversationMessage).mock.calls.at(-1)?.[1]).toEqual({
       questionId: 'q1', clientRequestId: 'question-answer:q1', delivery: 'prompt', text: 'East',
+      retry: { window: 'original-retry-window' },
     });
+    expect(result.current.localSubmissions).toMatchObject([{ status: 'unknown', retryExpired: true }]);
+    vi.mocked(queryAgentConversationSubmission).mockResolvedValueOnce({ status: 'accepted' });
+    await act(async () => { await result.current.retryOutgoing!('question-answer:q1'); });
+    expect(sendAgentConversationMessage).toHaveBeenCalledTimes(2);
     expect(result.current.localSubmissions).toMatchObject([{ status: 'accepted', owner: 'timeline' }]);
     expect(sendAgentConversationMessage).toHaveBeenCalledWith(run, {
       questionId: 'q1', clientRequestId: 'question-answer:q1', delivery: 'prompt', text: 'East',
@@ -735,20 +821,15 @@ describe('useAgentConversation', () => {
     const pending = deferred<{ status: 'queued' }>();
     vi.mocked(sendAgentConversationMessage)
       .mockResolvedValueOnce({ status: 'queued' })
-      .mockResolvedValueOnce({ status: 'unknown', reason: 'delivery_unconfirmed' })
       .mockReturnValueOnce(pending.promise);
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.status).toBe('ready'));
 
     await act(async () => { await result.current.send('accepted queue', { queueHint: true }); });
-    await act(async () => {
-      await result.current.send('unknown queue', { queueHint: true }).catch(() => {});
-    });
     let sending!: Promise<void>;
     act(() => { sending = result.current.send('sending queue', { queueHint: true }); });
     expect(result.current.localSubmissions).toEqual(expect.arrayContaining([
       expect.objectContaining({ text: 'accepted queue', owner: 'queue', status: 'accepted' }),
-      expect.objectContaining({ text: 'unknown queue', owner: 'queue', status: 'unknown' }),
       expect.objectContaining({ text: 'sending queue', owner: 'queue', status: 'sending' }),
     ]));
 
@@ -757,7 +838,6 @@ describe('useAgentConversation', () => {
     }));
     expect(result.current.localSubmissions).toEqual(expect.arrayContaining([
       expect.objectContaining({ text: 'accepted queue', owner: 'queue', status: 'accepted' }),
-      expect.objectContaining({ text: 'unknown queue', owner: 'queue', status: 'unknown' }),
       expect.objectContaining({ text: 'sending queue', owner: 'queue', status: 'sending' }),
     ]));
 
@@ -1210,51 +1290,11 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
-  it('resends a confirmed unknown delivery as a new request while retaining the original', async () => {
-    const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
-    vi.mocked(discoverAgentConversation).mockResolvedValue({
-      session: { agentId: 'pi', sessionId: 'session-1' }, run,
-      viewId: 'view-1', historyVersion: 'history-1',
-      capabilities: { history: true, live: 'poll', sendable: true },
-    });
-    vi.mocked(readAgentConversationPage).mockResolvedValue({ status: 'ok', page: {
-      sessionId: 'session-1', viewId: 'view-1', historyVersion: 'history-1',
-      items: [], hasMore: false,
-    } });
-    vi.mocked(sendAgentConversationMessage)
-      .mockResolvedValueOnce({ status: 'unknown' })
-      .mockResolvedValueOnce({ status: 'accepted' });
-    const { result, unmount } = renderHook(() => useAgentConversation(run));
-    await waitFor(() => expect(result.current.status).toBe('ready'));
-    await act(async () => {
-      await result.current.send('run it again').catch(() => {});
-    });
-    const otherUnknownId = vi.mocked(sendAgentConversationMessage).mock.calls[0]?.[1].clientRequestId;
-    act(() => result.current.observeSubmissionSnapshot?.([{
-      id: 'submission-unknown', text: 'run it again', state: 'unknown', revision: 3,
-      dispatchOrigin: 'queue', createdAt: 1, updatedAt: 2,
-    }]));
-
-    await act(async () => { await result.current.resendOutgoing?.('submission-unknown'); });
-
-    expect(sendAgentConversationMessage).toHaveBeenCalledWith(run, expect.objectContaining({
-      text: 'run it again', delivery: 'prompt',
-    }));
-    const replacementId = vi.mocked(sendAgentConversationMessage).mock.calls[1]?.[1].clientRequestId;
-    expect(replacementId).not.toBe('submission-unknown');
-    expect(replacementId).not.toBe(otherUnknownId);
-    expect(result.current.localSubmissions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ clientRequestId: 'submission-unknown', status: 'unknown' }),
-      expect.objectContaining({ clientRequestId: replacementId, status: 'accepted' }),
-    ]));
-    unmount();
-  });
-
   it('retries an unknown Queue submission with the same id and text', async () => {
     const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'pi', sessionId: 'session-1' }, run,
-      viewId: 'view-1', historyVersion: 'history-1',
+      viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'original-retry-window',
       capabilities: { history: true, live: 'poll', sendable: true },
     });
     vi.mocked(readAgentConversationPage).mockResolvedValue({ status: 'ok', page: {
@@ -1278,12 +1318,13 @@ describe('useAgentConversation', () => {
       expect.objectContaining({ clientRequestId, owner: 'queue', status: 'unknown' }),
     ]);
 
+    vi.mocked(queryAgentConversationSubmission).mockResolvedValue({ status: 'rejected', reason: 'invalid_request' });
     await act(async () => { await result.current.retryOutgoing?.(clientRequestId); });
 
     expect(sendAgentConversationMessage).toHaveBeenNthCalledWith(2, run, {
-      clientRequestId, text: 'retry queue', delivery: 'prompt',
+      clientRequestId, text: 'retry queue', delivery: 'prompt', retry: { window: 'original-retry-window' },
     });
-    expect(queryAgentConversationSubmission).not.toHaveBeenCalled();
+    expect(queryAgentConversationSubmission).toHaveBeenCalledWith(run, { submissionId: clientRequestId });
     expect(result.current.localSubmissions).toEqual([
       expect.objectContaining({
         clientRequestId, owner: 'queue', status: 'accepted',
@@ -1336,7 +1377,7 @@ describe('useAgentConversation', () => {
     const run = { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'pi', sessionId: 'session-1' }, run,
-      viewId: 'view-1', historyVersion: 'history-1',
+      viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'original-retry-window',
       capabilities: { history: true, live: 'poll', sendable: true },
     });
     vi.mocked(readAgentConversationPage).mockResolvedValue({ status: 'ok', page: {
@@ -2196,7 +2237,7 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
-  it('keeps the current reading window when an older-page cursor belongs to a replaced view', async () => {
+  it('keeps the current reading window when replacing a stale older-page cursor fails', async () => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'codex', sessionId: 'session-1' }, run,
@@ -2217,19 +2258,20 @@ describe('useAgentConversation', () => {
       })
       .mockResolvedValueOnce({
         status: 'stale', currentViewId: 'view-2', currentHistoryVersion: 'history-2',
-      });
+      })
+      .mockRejectedValueOnce(new Error('Latest page unavailable'));
 
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.hasMore).toBe(true));
-    await act(async () => { await result.current.loadOlder(); });
+    await act(async () => { await expect(result.current.loadOlder()).rejects.toThrow('Latest page unavailable'); });
 
     expect(result.current.items[0]?.item).toMatchObject({ id: 'recent-1' });
     expect(readAgentConversationPage).toHaveBeenNthCalledWith(2, run, expect.objectContaining({
       before: 'cursor-1', expectedViewId: 'view-1', expectedHistoryVersion: 'history-1',
     }));
-    expect(readAgentConversationPage).toHaveBeenCalledTimes(2);
-    expect(result.current.atLatest).toBe(false);
-    expect(result.current.hasMore).toBe(false);
+    expect(readAgentConversationPage).toHaveBeenCalledTimes(3);
+    expect(result.current.atLatest).toBe(true);
+    expect(result.current.hasMore).toBe(true);
     expect(result.current.error).toBeNull();
     unmount();
   });

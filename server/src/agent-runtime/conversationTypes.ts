@@ -52,7 +52,7 @@ export interface ConversationAdapterLiveHandle {
 
 export interface AgentConversationAdapterV1 {
   apiVersion: 1;
-  discoverNative(target: AgentSessionRef | AgentRunRef):
+  discoverNative(target: AgentSessionRef | AgentRunRef, options?: { freshHistory?: true }):
     Promise<ConversationAdapterDescriptor | null>;
   readNativePage(session: AgentSessionRef, request: ConversationAdapterPageRequest):
     Promise<ConversationAdapterPage>;
@@ -74,8 +74,8 @@ export interface AgentConversationAdapterV1 {
   dispatchSend?(run: AgentRunLease, request: ConversationSendRequest):
     Promise<ConversationSendReceipt>;
   dispatchInterrupt?(run: AgentRunLease): Promise<InterruptReceipt>;
-  revertNative?(run: AgentRunLease, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>):
-    Promise<ConversationRevertResult>;
+  revertNative?(run: AgentRunLease, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>,
+    source: ConversationRevertSource): Promise<ConversationRevertResult>;
 }
 
 export interface ConversationRevertRequest {
@@ -89,6 +89,8 @@ export interface ConversationRevertAnchor {
   groupingId: string;
   textHash: string;
 }
+
+export type ConversationRevertSource = Pick<ConversationAdapterPage, 'sourceViewId' | 'sourceHistoryToken'>;
 
 export type ConversationRevertResult =
   | { status: 'reverted'; text: string }
@@ -123,6 +125,7 @@ export interface ConversationDescriptor {
   viewId: string;
   historyVersion: string;
   capabilities: ConversationCapabilities;
+  retryWindow?: string;
   implementation?: { version: number; reloadRequired?: true };
 }
 
@@ -326,6 +329,7 @@ export interface ConversationSendRequest {
   clientRequestId: string;
   text: string;
   delivery: 'prompt' | 'steer' | 'follow_up';
+  retry?: { window?: string };
 }
 
 export interface ConversationPromptRequest {
@@ -355,7 +359,8 @@ export type ConversationReason =
   | 'temporarily_unavailable'
   | 'queue_full'
   | 'duplicate_queued'
-  | 'delivery_unconfirmed';
+  | 'delivery_unconfirmed'
+  | 'retry_window_expired';
 
 export interface ConversationSendReceipt {
   status: 'accepted' | 'queued' | 'rejected' | 'unknown';

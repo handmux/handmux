@@ -1,6 +1,7 @@
 import { recordProjectTerminal, removeProjectTerminal } from './projectTask/useProjectTerminals.js';
 import {removeProjectAgentRecord, PROJECT_AGENT_CHANGE_EVENT} from './projectTask/useProjectAgents.js';
 import { applyAuthStatus } from './authSession.js';
+import { clearConversationDraftSends } from './conversationDraftStore.js';
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,7 +80,7 @@ const api = vi.hoisted(() => ({
 const storage = vi.hoisted(() => ({ applyWorkspaceRestoreMapping: vi.fn() }));
 const conversationApi = vi.hoisted(() => ({
   discoverAgentConversation: vi.fn(), readAgentConversationPage: vi.fn(),
-  sendAgentConversationMessage: vi.fn(),
+  sendAgentConversationMessage: vi.fn(), queryAgentConversationSubmission: vi.fn(),
 }));
 const conversation = vi.hoisted(() => ({ controller: null as AgentConversationController | null }));
 const controlsInput = vi.hoisted(() => ({ run: null as unknown, enabled: false }));
@@ -419,6 +420,7 @@ beforeEach(() => {
   backButtons.entries = [];
   overlayActivity.active = false;
   overlayActivity.listeners.clear();
+  clearConversationDraftSends();
   localStorage.clear();
   localStorage.setItem('tw_lang', 'zh');
   localStorage.setItem('tw_token', 'good');
@@ -597,7 +599,7 @@ describe('App established conversation during server restart', () => {
     api.getAgentDiscovery.mockResolvedValue({ descriptors, runs: [run], health: [] });
     conversationApi.discoverAgentConversation.mockImplementation(async (activeRun) => ({
       session: { agentId: activeRun.agentId, sessionId: activeRun.sessionId }, run: activeRun,
-      viewId: activeRun.sessionId, historyVersion: '1', capabilities: { history: true, live: 'poll', send: ['prompt'] },
+      viewId: activeRun.sessionId, historyVersion: '1', retryWindow: 'established-retry-window', capabilities: { history: true, live: 'poll', send: ['prompt'] },
     }));
     conversationApi.readAgentConversationPage.mockImplementation(async (activeRun) => ({
       status: 'ok', page: { sessionId: activeRun.sessionId, viewId: activeRun.sessionId,
@@ -4531,7 +4533,7 @@ describe('project ordinary terminal composition',()=>{
       conversationContext: options.actionControls, conversationPermission: options.actionControls,
       conversationCommands: options.actionControls,
     }}], runs: [run], health: []});
-    conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', capabilities: {history: true, live: 'poll', send: ['prompt']}});
+    conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', retryWindow: 'terminal-retry-window', capabilities: {history: true, live: 'poll', send: ['prompt']}});
     conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: run.sessionId, viewId: 'terminal-view', historyVersion: '1', hasMore: false,
       items: [{id: 'terminal-answer', kind: 'message', role: 'assistant', content: [{type: 'text', text: 'Existing terminal conversation'}]}]}});
   }
@@ -4756,6 +4758,78 @@ describe('project ordinary terminal composition',()=>{
   expect(screen.getByTestId('dock-input')).toBe(dock);
   expect(dock.getAttribute('data-input-allowed')).toBe('true');
   expect(terminalProps().writeEnabled).toBe(true);
+ });
+ it('keeps definitively rejected prompt after transient project runtime failure', async () => {
+  const f = await terminalFixture({savedChat:true, conversation:true});
+  await flush(5_000);
+  const composer = requiredElement<HTMLTextAreaElement>(f.view.container,'.cc-text');
+  const send = deferred<{ status: 'rejected'; nativeMutation: false }>();
+  conversationApi.sendAgentConversationMessage.mockReturnValueOnce(send.promise);
+  fireEvent.change(composer,{target:{value:'draft before disconnection'}});
+  fireEvent.click(requiredElement(f.view.container,'.cc-send'));
+  await flush();
+  expect(conversationApi.sendAgentConversationMessage).toHaveBeenCalledTimes(1);
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway',502));
+  await flush(2_000);
+  expect(conversation.controller!.descriptor).toBeNull();
+  await act(async () => { send.resolve({status:'rejected', nativeMutation:false}); });
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
+  await flush(2_000);
+  expect(screen.getByText('Existing terminal conversation')).toBeTruthy();
+  expect(composer.value).toBe('draft before disconnection');
+  expect(composer.getAttribute('aria-readonly')).toBe('false');
+ });
+ it.each(['accepted', 'missing', 'expired'] as const)('checks a lost send receipt once after reconnect when it is %s', async outcome => {
+  const f = await terminalFixture({savedChat:true, conversation:true});
+  await flush(5_000);
+  const composer = requiredElement<HTMLTextAreaElement>(f.view.container, '.cc-text');
+  act(() => composer.focus());
+  fireEvent.change(composer, {target:{value:'unconfirmed draft'}});
+  const failed = deferred<never>();
+  conversationApi.sendAgentConversationMessage.mockReturnValueOnce(failed.promise).mockResolvedValueOnce(outcome === 'expired'
+   ? {status:'unknown', reason:'retry_window_expired', nativeMutation:'unknown'} : {status:'queued'});
+  fireEvent.click(requiredElement(f.view.container, '.cc-send'));
+  await flush();
+  const original = conversationApi.sendAgentConversationMessage.mock.calls[0]![1];
+  expect(localStorage.getItem('tw_agent_conversation_drafts_v1')).toContain(original.clientRequestId);
+  expect(composer.value).toBe('unconfirmed draft');
+  projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
+  await flush(2_000);
+  expect(conversation.controller!.descriptor).toBeNull();
+  await act(async () => { failed.reject(new ApiError('Network timeout', 502)); });
+  conversationApi.queryAgentConversationSubmission.mockResolvedValue({status:'rejected', reason:'invalid_request'});
+  conversationApi.queryAgentConversationSubmission.mockResolvedValueOnce(outcome === 'accepted'
+    ? {status:'accepted'} : {status:'rejected', reason:'invalid_request'});
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
+  await flush(2_000);
+  expect(conversationApi.queryAgentConversationSubmission).toHaveBeenCalledTimes(1);
+  expect(conversationApi.queryAgentConversationSubmission).toHaveBeenCalledWith(
+    expect.objectContaining({sessionId:'terminal-conversation-session'}), {submissionId:original.clientRequestId});
+  expect(conversationApi.sendAgentConversationMessage).toHaveBeenCalledTimes(1);
+  expect(requiredElement(f.view.container, '.cc-text')).toBe(composer);
+  expect(document.activeElement).toBe(composer);
+  if (outcome === 'accepted') {
+   expect(composer.value).toBe('');
+   return;
+  }
+  expect(composer.value).toBe('unconfirmed draft');
+  fireEvent.change(composer, {target:{value:'altered answer'}});
+  fireEvent.click(requiredElement(f.view.container, '.cc-send'));
+  await flush();
+  expect(conversationApi.sendAgentConversationMessage.mock.calls[1]![1]).toEqual({
+   ...original, retry: {window:'terminal-retry-window'},
+  });
+  if (outcome === 'expired') {
+   expect(composer.value).toBe('unconfirmed draft');
+   expect(composer.getAttribute('aria-readonly')).toBe('false');
+   expect(screen.getByText('无法确认消息是否送达，已超过重试期限。请先核对对话。')).toBeTruthy();
+   fireEvent.click(requiredElement(f.view.container, '.cc-send'));
+   await flush();
+   expect(conversationApi.sendAgentConversationMessage).toHaveBeenCalledTimes(2);
+   expect(conversationApi.queryAgentConversationSubmission).toHaveBeenCalledTimes(3);
+   return;
+  }
+  expect(composer.value).toBe('');
  });
  it.each(['overlapping', 'resized'])('keeps the %s keyboard and draft and shows runtime failures only in the conversation', async (mode) => {
   const fullHeight = window.innerHeight;

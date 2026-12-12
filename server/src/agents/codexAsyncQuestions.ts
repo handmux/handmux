@@ -110,6 +110,7 @@ export function currentCodexQuestion(
   turns: readonly { items?: { type?: string; id?: string; [key: string]: unknown }[] }[],
   id: string,
   durable?: CodexQuestion,
+  sourceViewId?: string,
 ): CodexQuestion | undefined {
   if (durable?.answered) return;
   let question = durable;
@@ -117,7 +118,7 @@ export function currentCodexQuestion(
   for (const turn of turns) {
     for (const item of turn.items ?? []) {
       if (!question && item.type === 'agentMessage' && item.delivery === 'async') {
-        question = codexQuestions(item.id, item.questions)?.find((q) => q.id === id);
+        question = codexQuestions(item.id, item.questions, sourceViewId)?.find((q) => q.id === id);
       }
       if (item.type === 'userMessage') {
         for (const reply of codexAnswerInput(item.content, 'text') ?? []) answered.add(reply.questionItemId);

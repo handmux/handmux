@@ -43,6 +43,7 @@ export interface ConversationDescriptor {
   viewId: string;
   historyVersion: string;
   capabilities: ConversationCapabilities;
+  retryWindow?: string;
   implementation?: { version: number; reloadRequired?: true };
 }
 
@@ -171,7 +172,8 @@ export type ConversationReason =
   | 'temporarily_unavailable'
   | 'queue_full'
   | 'duplicate_queued'
-  | 'delivery_unconfirmed';
+  | 'delivery_unconfirmed'
+  | 'retry_window_expired';
 
 export interface ConversationSubmissionSnapshot {
   sourceLocked?:true;

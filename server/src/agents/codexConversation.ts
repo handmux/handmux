@@ -15,6 +15,7 @@ import type {
   ConversationAdapterPageRequest,
   ConversationRevertAnchor,
   ConversationRevertResult,
+  ConversationRevertSource,
   ConversationItem,
   ConversationItemDraft,
   ConversationDispatchReceipt,
@@ -30,7 +31,9 @@ import {
 } from '../codexTranscriptParse.js';
 import type { CodexTranscriptMessage } from '../codexTranscriptParse.js';
 import { projectCodexHistoryItem } from '../codexAppServer.js';
-import type { CodexConversationHistoryMetadata, CodexConversationHistoryPage } from '../codexAppServer.js';
+import type {
+  CodexConversationHistoryMetadata, CodexConversationHistoryPage, CodexConversationRevertGuard,
+} from '../codexAppServer.js';
 import { projectCodexConversationMutation } from '../codexConversationProjection.js';
 import { parseCodexStreamEvent } from '../codexStreamProtocol.js';
 import type { CodexStreamEvent } from '../codexStreamProtocol.js';
@@ -78,7 +81,7 @@ const RECENT_HISTORY_ITEMS = 50;
 const MAX_NATIVE_HISTORY_PAGES = 1_000;
 const MAX_NATIVE_HISTORY_ANSWERS = 8_192;
 const STARTING_WINDOW_BYTES = 1024 * 1024;
-const HISTORY_HASH_SEED = createHash('sha256').update('codex-conversation-v1').digest('hex');
+const HISTORY_HASH_SEED = 'codex-conversation-v1';
 
 interface CodexConversationApp {
   discover(paneId: string): Promise<{ managed?: boolean | null; threadId?: string | null } | null | undefined>;
@@ -93,8 +96,9 @@ interface CodexConversationApp {
     path: string; limit: number; cursor?: string;
   }): Promise<CodexConversationHistoryPage>;
   revertConversation?(paneId: string, threadId: string, anchor: ConversationRevertAnchor,
-    validate: () => Promise<boolean>): Promise<ConversationRevertResult>;
-  currentQuestion?(paneId: string, threadId: string, id: string, durable?: CodexQuestion): CodexQuestion | undefined;
+    guard: CodexConversationRevertGuard): Promise<ConversationRevertResult>;
+  currentQuestion?(paneId: string, threadId: string, id: string, durable?: CodexQuestion, sourceViewId?: string):
+    CodexQuestion | undefined;
   compactorItemKeys(paneId: string, threadId: string): Promise<string[]>;
   send(paneId: string, threadId: string, text: string, requestId?: string | null): Promise<unknown>;
   dispatchPrompt(
@@ -149,6 +153,7 @@ interface LiveProjection {
   closeNative: (() => unknown) | undefined;
   durableToken: string | undefined;
   durableItems: ConversationItem[];
+  frontierQuestions: Map<string, ConversationItem>;
   durableFloorId?: string;
   durableCandidateToken: string | undefined;
   durableCandidateAt: number | undefined;
@@ -162,6 +167,7 @@ interface CodexDurableSnapshot {
   sourceViewId: string;
   sourceHistoryToken: string;
   items: ConversationItem[];
+  hiddenBoundaries?: ReadonlyMap<string, { before: number; messageIndex: number }>;
   native?: { source: CodexNativeHistorySource; rows: CodexNativeHistoryRow[] };
   tail?: {
     cutoff: CodexRolloutCutoff;
@@ -335,7 +341,13 @@ function suppressedOpeningEventIndexes(
   knownLength: number | null,
   durablyOwnedGoalLifecycleIds: ReadonlySet<string>,
   questionSourceViewId?: string,
-): { suppressed: Set<number>; durablyOwnedGoalIds: Set<string>; unconfirmedMessageSnapshot: boolean } {
+  isCurrentQuestion?: (id: string) => boolean,
+): {
+  suppressed: Set<number>;
+  durablyOwnedGoalIds: Set<string>;
+  unconfirmedMessageSnapshot: boolean;
+  frontierQuestions: Map<number, ConversationItem>;
+} {
   const groups = new Map<string, {
     messageId: string;
     messageType: 'text' | 'goal';
@@ -385,8 +397,12 @@ function suppressedOpeningEventIndexes(
 
   const suppressed = new Set<number>();
   const durablyOwnedGoalIds = new Set<string>();
+  const frontierQuestions = new Map<number, ConversationItem>();
   let unconfirmedMessageSnapshot = false;
   const claimedDurableIndexes = new Set<number>();
+  const latestStart = Math.max(0, baseline.items.length - RECENT_HISTORY_ITEMS);
+  const hasEarlierHistory = (baseline.tail !== undefined && baseline.tail.start > 0)
+    || (baseline.native !== undefined && baseline.native.rows.length > RECENT_HISTORY_ITEMS);
   const suppress = (group: { indexes: number[] }): void => {
     for (const index of group.indexes) suppressed.add(index);
   };
@@ -401,18 +417,31 @@ function suppressedOpeningEventIndexes(
       !claimedDurableIndexes.has(index)
       && durableOwnsSettledItem(projected, item)
     ));
-    if (durableIndex < 0) {
-      if (group.repairOnly && group.settled && projected.kind === 'message') {
-        const firstQuestion = projected.questions?.[0];
-        const groupOnDisk = firstQuestion && baseline.tail?.questions.get(firstQuestion.id)?.group;
+    if (group.repairOnly && group.settled && projected.kind === 'message') {
+      const firstQuestion = projected.questions?.[0];
+      const groupOnDisk = firstQuestion && baseline.tail?.questions.get(firstQuestion.id)?.group;
+      const olderThanPage = durableIndex >= 0 ? durableIndex < latestStart : hasEarlierHistory;
+      const questions = olderThanPage && isCurrentQuestion && projected.questions?.map((question) => {
+        const answeredOnDisk = groupOnDisk?.some((entry) => entry.id === question.id && entry.answered);
+        return answeredOnDisk || !isCurrentQuestion(question.id) ? { ...question, answered: true as const } : question;
+      });
+      if (questions && questions.some((question) => !question.answered)) {
+        // The current native question may sit outside the contiguous page. Keep its canonical
+        // identity in the live stream without moving the historical pagination boundary.
+        suppress(group);
+        if (durableIndex >= 0) claimedDurableIndexes.add(durableIndex);
+        frontierQuestions.set(group.indexes.at(-1)!, { ...projected, questions });
+        continue;
+      }
+      if (durableIndex < 0) {
         // A bounded tail can prove the complete question even when an earlier legacy row keeps
         // it out of the displayed page. Match the same canonical item used for ordinary replay.
         const durable = groupOnDisk && finalItem(questionMessageId(groupOnDisk), sessionId, questionDraft(groupOnDisk));
         if (durable && durableOwnsSettledItem(projected, durable)) suppress(group);
         else unconfirmedMessageSnapshot = true;
       }
-      continue;
     }
+    if (durableIndex < 0) continue;
     claimedDurableIndexes.add(durableIndex);
     if (goalIdentity(projected)) durablyOwnedGoalIds.add(group.messageId);
     suppress(group);
@@ -444,7 +473,7 @@ function suppressedOpeningEventIndexes(
   // Active Goal context uses a rollout item identity rather than App Server's timestamp identity. Only a
   // proven addition after a previously read durable prefix may bridge that identity, one occurrence each.
   // With no trustworthy checkpoint, retaining the native card is safer than swallowing a repeated Goal.
-  if (knownLength === null) return { suppressed, durablyOwnedGoalIds, unconfirmedMessageSnapshot };
+  if (knownLength === null) return { suppressed, durablyOwnedGoalIds, unconfirmedMessageSnapshot, frontierQuestions };
   const semanticGroups = [...groups.values()].filter((group) => (
     !group.repairOnly && group.settled
     && !group.indexes.every((index) => suppressed.has(index))
@@ -481,7 +510,7 @@ function suppressedOpeningEventIndexes(
     durablyOwnedGoalIds.add(group.messageId);
     suppress(group);
   }
-  return { suppressed, durablyOwnedGoalIds, unconfirmedMessageSnapshot };
+  return { suppressed, durablyOwnedGoalIds, unconfirmedMessageSnapshot, frontierQuestions };
 }
 
 function coveredPendingItemIds(
@@ -584,14 +613,19 @@ function compactorItemKey(message: CodexTranscriptMessage): string | null {
     ? `${message.turnId}\0${message.itemId}` : null;
 }
 
+function hiddenCompactorId(
+  message: CodexTranscriptMessage,
+  suppressedCompactorItems: ReadonlySet<string>,
+): string | undefined {
+  const sourceKey = compactorItemKey(message);
+  return message.type === 'text' && message.role === 'assistant'
+    && sourceKey && suppressedCompactorItems.has(sourceKey) ? stableId(message) : undefined;
+}
+
 function projectDurableMessage(
   message: CodexTranscriptMessage,
   sessionId: string,
-  suppressedCompactorItems: ReadonlySet<string>,
 ): ConversationItem[] {
-  const sourceKey = compactorItemKey(message);
-  if (message.type === 'text' && message.role === 'assistant'
-    && sourceKey && suppressedCompactorItems.has(sourceKey)) return [];
   if (message.questions) return [{ ...itemBase(message, sessionId), ...questionDraft(message.questions) }];
   const text = message.type === 'text' ? message.text : message.notificationText;
   if (message.role && typeof text === 'string') {
@@ -812,10 +846,13 @@ function readPageAnchor(cursor: string): PageAnchor {
     ...(followingId === undefined ? {} : { followingId }) };
 }
 
-function pageEnd(items: readonly ConversationItem[], anchor?: PageAnchor): number {
+function pageEnd(snapshot: CodexDurableSnapshot, anchor?: PageAnchor): number {
+  const { items, hiddenBoundaries } = snapshot;
   if (!anchor) return items.length;
   const index = items.findIndex((item) => item.id === anchor.firstId);
   if (index >= 0) return index;
+  const hidden = hiddenBoundaries?.get(anchor.firstId);
+  if (hidden) return hidden.before;
   // A compaction can retract the first visible row after a page was read.
   const preceding = anchor.precedingId === undefined
     ? -1 : items.findIndex((item) => item.id === anchor.precedingId);
@@ -852,11 +889,18 @@ function projectWindow(
   parser.push(window.lines);
   if (updatedOlderCall) return null;
 
-  const hash = createHash('sha256').update(`codex-rollout:${cutoff.dev}:${cutoff.ino}:${window.start}`);
+  const hash = createHash('sha256')
+    .update(JSON.stringify(['codex-rollout', cutoff.file, cutoff.dev, cutoff.ino, window.start]));
   const items: ConversationItem[] = [];
+  const hiddenBoundaries = new Map<string, { before: number; messageIndex: number }>();
   let canonicalStart = 0;
   for (const message of parser.messages) {
-    const projected = projectDurableMessage(message, session.sessionId, suppressedCompactorItems);
+    const hidden = hiddenCompactorId(message, suppressedCompactorItems);
+    if (hidden) {
+      hiddenBoundaries.set(hidden, { before: items.length, messageIndex: message.i });
+      continue;
+    }
+    const projected = projectDurableMessage(message, session.sessionId);
     if (!projected.length) continue;
     hash.update('\0').update(JSON.stringify(projected));
     items.push(...projected);
@@ -865,11 +909,13 @@ function projectWindow(
     if (window.start > 0 && (!message.id || message.i === uncertainGoalLine
       || message.i === uncertainUserLine)) canonicalStart = items.length;
   }
+  for (const position of hiddenBoundaries.values()) position.before = Math.max(0, position.before - canonicalStart);
   return {
     sessionId: session.sessionId,
     sourceViewId: viewId(session.sessionId),
     sourceHistoryToken: hash.digest('hex'),
     items: canonicalStart ? items.slice(canonicalStart) : items,
+    hiddenBoundaries,
     tail: { cutoff, start: window.start, completeEnd: window.completeEnd, suppressedCompactorItems,
       questions: new Map(parser.messages.flatMap(({ questions: group }) =>
         group?.map((question) => [question.id, { question, group }] as const) ?? [])),
@@ -952,14 +998,17 @@ export function createCodexConversationAdapter({
     const previous = nativeHistorySources.get(sessionId);
     const metadata = await app.conversationHistoryMetadata(pane, sessionId, refresh);
     if (nativeHistorySources.get(sessionId) !== previous) return;
-    // The original rollout ends with the thread ID. Replacements can use different filename
-    // formats, so use the path confirmed by App Server as the opaque view identity.
+    // The original rollout ends with the thread ID. Once read, its actual path also distinguishes
+    // a replacement that happens to use the same filename. Use App Server's path for the new view.
     const originalSuffix = `-${sessionId.toLowerCase()}.jsonl`;
     const filename = basename(metadata?.path ?? '').toLowerCase().replace(/\.zst$/, '');
-    if (!metadata || filename.endsWith(originalSuffix)) {
+    const originalPath = durableCheckpoints.get(sessionId)?.file;
+    if (!metadata) {
       if (previous) throw new Error('Codex replacement history is unavailable');
       return;
     }
+    if (!previous && filename.endsWith(originalSuffix)
+      && (!originalPath || metadata.path.replace(/\.zst$/, '') === originalPath)) return;
     if (previous?.path === metadata.path && previous.pane === pane) return;
     nativeHistorySources.delete(sessionId);
     nativeHistorySources.set(sessionId, {
@@ -1026,7 +1075,12 @@ export function createCodexConversationAdapter({
     const suppressedCompactorItems = suppressedCompactorItemsBySession.get(sessionId) ?? new Set<string>();
     let pastAnchor = anchor === undefined;
     for await (const { message, nativeCursor } of nativeHistoryMessages(sessionId, source, anchor?.precedingId)) {
-      for (const item of projectDurableMessage(message, sessionId, suppressedCompactorItems).reverse()) {
+      const hidden = hiddenCompactorId(message, suppressedCompactorItems);
+      if (hidden) {
+        if (hidden === anchor?.firstId) pastAnchor = true;
+        continue;
+      }
+      for (const item of projectDurableMessage(message, sessionId).reverse()) {
         if (seenItems.has(item.id)) continue;
         seenItems.add(item.id);
         if (!pastAnchor) {
@@ -1147,7 +1201,7 @@ export function createCodexConversationAdapter({
       const snapshot = projectWindow(window, cutoff, session, suppressedCompactorItems,
         previous?.completeEnd);
       if (!snapshot) return null;
-      const end = pageEnd(snapshot.items, anchor);
+      const end = pageEnd(snapshot, anchor);
       if (end >= 0 && (window.start === 0 || end > limit)) return snapshot;
       // Older legacy rows can make every window end at the same short stable suffix. Keep the
       // narrowest window for that suffix so later appends still have room inside the byte limit.
@@ -1236,17 +1290,22 @@ export function createCodexConversationAdapter({
     const durableFloor = checkpoint?.suppressionKey === suppressionKey
       ? checkpoint.snapshot.items.length : 0;
     const items = next?.snapshot.items ?? [];
+    const hiddenBoundaries = new Map(next?.snapshot.hiddenBoundaries);
+    for (const [id, position] of hiddenBoundaries) {
+      if (position.messageIndex >= from) hiddenBoundaries.delete(id);
+    }
     const itemOffsets = next?.itemOffsets ?? [0];
     const historyHashes = next?.historyHashes ?? [];
     const prefixItems = itemOffsets[from] ?? 0;
     items.length = prefixItems;
     itemOffsets.length = from + 1;
     historyHashes.length = from;
-    let historyHash = historyHashes.at(-1) ?? HISTORY_HASH_SEED;
+    let historyHash = historyHashes.at(-1)
+      ?? createHash('sha256').update(JSON.stringify([HISTORY_HASH_SEED, file])).digest('hex');
     for (let index = from; index < parsed.length; index++) {
-      const projected = projectDurableMessage(
-        parsed[index]!, session.sessionId, suppressedCompactorItems,
-      );
+      const hidden = hiddenCompactorId(parsed[index]!, suppressedCompactorItems);
+      if (hidden) hiddenBoundaries.set(hidden, { before: items.length, messageIndex: index });
+      const projected = hidden ? [] : projectDurableMessage(parsed[index]!, session.sessionId);
       items.push(...projected);
       itemOffsets.push(items.length);
       // A suppressed compactor record is not a visible history revision. Keep the token unchanged until
@@ -1276,6 +1335,7 @@ export function createCodexConversationAdapter({
         sourceViewId: viewId(session.sessionId),
         sourceHistoryToken: historyHash,
         items,
+        hiddenBoundaries,
       },
     };
   }
@@ -1462,7 +1522,7 @@ export function createCodexConversationAdapter({
     let items = snapshot.items;
     const tail = snapshot.tail;
     let hasOlderWindow = !!tail && tail.start > 0;
-    let end = anchor ? pageEnd(items, anchor) : items.length;
+    let end = pageEnd(snapshot, anchor);
     if (tail && hasOlderWindow && end <= request.limit && (anchor || request.limit > RECENT_HISTORY_ITEMS)) {
       const cutoff = tail.cutoff;
       const suppression = tail.suppressedCompactorItems;
@@ -1474,7 +1534,7 @@ export function createCodexConversationAdapter({
       const wider = reusable ? await cached.read : await selectWindow(session, cutoff, suppression, request.limit, anchor);
       const expanded = wider ?? await expandedRollout(session, cutoff, suppression, key);
       items = expanded.items;
-      end = pageEnd(items, anchor);
+      end = pageEnd(expanded, anchor);
       hasOlderWindow = !!expanded.tail && expanded.tail.start > 0;
     }
     if (!opening && nativeHistorySources.has(session.sessionId)) return readPage(session, request);
@@ -1498,13 +1558,13 @@ export function createCodexConversationAdapter({
 
   return {
     apiVersion: 1,
-    async discoverNative(target) {
+    async discoverNative(target, options) {
       if (target.agentId !== 'codex' || !target.sessionId) return null;
       if (isRun(target)) {
         const discovered = await app.discover(target.paneId);
         if (!discovered?.managed || discovered.threadId !== target.sessionId) return null;
         const opening = openingSnapshots.get(target.sessionId);
-        if (!opening) await refreshNativeHistorySource(target.paneId, target.sessionId);
+        if (!opening) await refreshNativeHistorySource(target.paneId, target.sessionId, options?.freshHistory);
         const canRevert = app.revertConversation && app.conversationHistoryMetadata
           && (await app.conversationHistoryMetadata(target.paneId, target.sessionId))?.revert === true;
         return {
@@ -1529,11 +1589,20 @@ export function createCodexConversationAdapter({
     },
     readNativePage: readPage,
     ...(app.revertConversation ? {
-      revertNative: (run: AgentRunLease, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>) => {
+      async revertNative(
+        run: AgentRunLease, anchor: ConversationRevertAnchor, validate: () => Promise<boolean>,
+        source: ConversationRevertSource,
+      ) {
         const { paneId, sessionId } = run.ref;
-        return sessionId && !run.signal.aborted
-          ? app.revertConversation!(paneId, sessionId, anchor, validate)
-          : Promise.resolve({ status: 'rejected' as const, reason: 'stale_run' as const });
+        if (!sessionId || run.signal.aborted) return { status: 'rejected', reason: 'stale_run' };
+        const native = nativeHistorySources.get(sessionId);
+        let expectedPath = native?.sourceViewId === source.sourceViewId ? native.path : undefined;
+        if (!native && source.sourceViewId === viewId(sessionId)) {
+          const durable = durableCheckpoints.get(sessionId);
+          if (durable?.snapshot.sourceHistoryToken === source.sourceHistoryToken) expectedPath = durable.file ?? undefined;
+        }
+        if (!expectedPath) return { status: 'rejected', reason: 'stale_history' };
+        return app.revertConversation!(paneId, sessionId, anchor, { path: expectedPath, signal: run.signal, validate });
       },
     } : {}),
     async observeNative(run: AgentRunLease, sink: ConversationAdapterEventSink) {
@@ -1545,7 +1614,7 @@ export function createCodexConversationAdapter({
         pendingDurableItems: new Map(),
         observedTurnIds: new Set(),
         tail: Promise.resolve(), closeNative: undefined, durableToken: undefined,
-        durableItems: [],
+        durableItems: [], frontierQuestions: new Map(),
         durableCandidateToken: undefined, durableCandidateAt: undefined,
         pollTimer: undefined, pollDueAt: undefined,
         openingPagePending: true,
@@ -1564,6 +1633,7 @@ export function createCodexConversationAdapter({
         live.durableCandidateAt = undefined;
         live.provisional.clear();
         live.pendingDurableItems.clear();
+        live.frontierQuestions.clear();
         live.observedTurnIds.clear();
         live.durableItems = [];
         const opening = openingSnapshots.get(sessionId);
@@ -1720,10 +1790,11 @@ export function createCodexConversationAdapter({
         }, delay);
         live.pollTimer.unref?.();
       };
-      const settleItem = async (item: ConversationItem): Promise<void> => {
+      const settleItem = async (item: ConversationItem, frontierQuestion = false): Promise<void> => {
         const provisionalId = item.id;
         // App Server item history does not record standalone Goal lifecycle notifications.
-        if (!goalIdentity(item) || nativeHistorySources.get(sessionId)?.sourceViewId !== live.sourceViewId) {
+        if (frontierQuestion) live.frontierQuestions.set(provisionalId, item);
+        else if (!goalIdentity(item) || nativeHistorySources.get(sessionId)?.sourceViewId !== live.sourceViewId) {
           live.pendingDurableItems.set(provisionalId, {
             item,
             baselineMatches: durableMatchCount(item, live.durableItems),
@@ -1751,6 +1822,7 @@ export function createCodexConversationAdapter({
         if (value && typeof value === 'object' && 'answeredNativeIds' in value && Array.isArray(value.answeredNativeIds)) {
           const answers = value.answeredNativeIds.map((id) => answeredQuestionIdentity(id, currentView));
           const known = new Map(live.durableItems.map((item) => [item.id, item]));
+          for (const [id, question] of live.frontierQuestions) known.set(id, question);
           for (const [id, pending] of live.pendingDurableItems) known.set(id, pending.item);
           for (const item of known.values()) {
             if (item.kind !== 'message' || !item.questions) continue;
@@ -1760,7 +1832,7 @@ export function createCodexConversationAdapter({
             const draft: ConversationItemDraft = { kind: 'message', role: item.role, content: item.content, questions,
               ...(item.groupingId ? { groupingId: item.groupingId } : {}) };
             await emit({ type: 'item.opened', provisionalId: item.id, draft });
-            await settleItem({ ...item, questions });
+            await settleItem({ ...item, questions }, live.frontierQuestions.has(item.id));
           }
           armDurablePoll(DURABLE_QUIET_MS);
           return;
@@ -1914,10 +1986,17 @@ export function createCodexConversationAdapter({
           session, cutoff, () => readCompactorItemKeys(run.ref.paneId, sessionId),
         ) : undefined;
         let baseline = openingRead?.snapshot ?? await readNativeHistorySnapshot(session, source!);
-        const inspectOpening = (snapshot: CodexDurableSnapshot) => suppressedOpeningEventIndexes(
-          openingEvents, sessionId, snapshot, cutoff ? trustedCheckpointLength(knownCheckpoint, cutoff, snapshot) : null,
-          durablyOwnedGoalLifecycleIds, source?.sourceViewId,
-        );
+        const inspectOpening = (snapshot: CodexDurableSnapshot) => {
+          const currentSource = snapshot.native?.source;
+          return suppressedOpeningEventIndexes(
+            openingEvents, sessionId, snapshot, cutoff ? trustedCheckpointLength(knownCheckpoint, cutoff, snapshot) : null,
+            durablyOwnedGoalLifecycleIds, currentSource?.sourceViewId,
+            (id) => {
+              const current = app.currentQuestion?.(run.ref.paneId, sessionId, id, undefined, currentSource?.sourceViewId);
+              return !!current && !currentSource?.answers.has(current.nativeId) && !currentSource?.answers.has(current.messageId);
+            },
+          );
+        };
         let openingSuppression = inspectOpening(baseline);
         if (cutoff && baseline.tail && baseline.tail.start > 0 && baseline.items.length <= RECENT_HISTORY_ITEMS
           && openingSuppression.unconfirmedMessageSnapshot) {
@@ -1943,9 +2022,18 @@ export function createCodexConversationAdapter({
         }
         if (openingRead) rememberCheckpoint(sessionId, openingRead.checkpoint);
         opening = false;
-        openingEvents.forEach((event, index) => (
-          enqueueNative(event, openingSuppression.suppressed.has(index))
-        ));
+        openingEvents.forEach((event, index) => {
+          const question = openingSuppression.frontierQuestions.get(index);
+          if (question?.kind === 'message' && question.questions) {
+            const { id, role, content, questions, groupingId } = question;
+            const draft: ConversationItemDraft = { kind: 'message', role, content, questions,
+              ...(groupingId ? { groupingId } : {}) };
+            live.tail = live.tail.then(async () => {
+              await emit({ type: 'item.opened', provisionalId: id, draft });
+              await settleItem(question, true);
+            }).catch(failClosed);
+          } else enqueueNative(event, openingSuppression.suppressed.has(index));
+        });
         openingEvents.length = 0;
         await live.tail;
         if (live.closed) throw new Error('Codex Conversation observation failed while opening');

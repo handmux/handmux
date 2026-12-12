@@ -25,7 +25,8 @@ const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,1023}$/;
 const SEND_DELIVERIES = new Set(['prompt', 'steer', 'follow_up']);
 const CONVERSATION_REASONS = new Set<ConversationReason>([
   'invalid_request', 'unsupported', 'stale_run', 'conflict',
-  'provider_rejected', 'terminal_draft_conflict', 'temporarily_unavailable', 'delivery_unconfirmed', 'queue_full', 'duplicate_queued',
+  'provider_rejected', 'terminal_draft_conflict', 'temporarily_unavailable', 'delivery_unconfirmed',
+  'retry_window_expired', 'queue_full', 'duplicate_queued',
 ]);
 const CONVERSATION_READY_TIMEOUT_MS = 20_000;
 // The Server sends an SSE comment every 20 seconds. Three missed keepalives means the fetch body is no
@@ -345,6 +346,7 @@ function parseDescriptor(value: unknown, agentId: string): ConversationDescripto
     viewId: descriptor.viewId,
     historyVersion: descriptor.historyVersion,
     capabilities: caps,
+    ...(bounded(descriptor.retryWindow, 128) ? { retryWindow: descriptor.retryWindow } : {}),
     ...(run ? { run } : {}),
     ...(implementation === undefined ? {} : { implementation }),
   };
@@ -626,7 +628,8 @@ function sendReceipt(value: unknown): ConversationSendReceipt {
 
 export async function sendAgentConversationMessage(
   run: AgentRunRef,
-  request: { questionId?: string; clientRequestId: string; text: string; delivery: 'prompt' | 'steer' | 'follow_up' },
+  request: { questionId?: string; clientRequestId: string; text: string; delivery: 'prompt' | 'steer' | 'follow_up';
+    retry?: { window?: string } },
 ): Promise<ConversationSendReceipt> {
   return sendReceipt(await post('/api/agents/conversation/send', { run, request }));
 }

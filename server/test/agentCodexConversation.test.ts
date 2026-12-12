@@ -10,6 +10,7 @@ import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-r
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
 import { codexQuestions } from '../src/agents/codexAsyncQuestions.js';
+import type { CodexQuestion } from '../src/agents/codexAsyncQuestions.js';
 import type { CodexTranscriptMessage } from '../src/codexTranscriptParse.js';
 import type { TranscriptReader } from '../src/transcriptReader.js';
 import { createTranscriptReader, transcriptReader } from '../src/transcriptReader.js';
@@ -28,7 +29,8 @@ function appHarness() {
   const close = vi.fn();
   const app = {
     discover: vi.fn(async () => ({ managed: true, threadId: 'thread-1' })),
-    conversationHistoryMetadata: vi.fn(async (): Promise<{ path: string; historyMode: 'paginated' } | null> => null),
+    conversationHistoryMetadata: vi.fn(async (_pane?: string, _thread?: string, _refresh?: boolean):
+      Promise<{ path: string; historyMode: 'paginated' } | null> => null),
     listConversationHistoryItems: vi.fn(async (_pane?: string, _thread?: string, _request?: { limit: number; cursor?: string }): Promise<{
       data: Array<{ turnId: string; item: Record<string, unknown>; startedAtMs?: number }>;
       nextCursor: string | null;
@@ -37,11 +39,13 @@ function appHarness() {
       _pane: string,
       _threadId: string,
       next: (event: unknown) => void,
+      _onQuestionAnswers?: (answeredIds: string[]) => void,
     ) => {
       listener = next;
       return { cursor: 20, close };
     }),
     compactorItemKeys: vi.fn(async (): Promise<string[]> => []),
+    currentQuestion: vi.fn((_pane: string, _thread: string, _id: string, durable?: CodexQuestion) => durable),
     send: vi.fn(async (): Promise<unknown> => ({ turn: { id: 'turn-new' } })),
     dispatchPrompt: vi.fn(async (): Promise<unknown> => ({
       busy: false, result: { turn: { id: 'turn-new' } },
@@ -100,15 +104,21 @@ describe('Codex Conversation adapter', () => {
       i, id: `codex:${text}:${text}`, type: 'text', role: 'assistant', text, ts: undefined,
     }));
     const { service, lease, harness } = await setup(durable, 10);
-    harness.app.conversationHistoryMetadata.mockResolvedValue({
+    const originalMetadata = {
       path: `/sessions/rollout-2026-12-11T16-00-00-${lease.ref.sessionId}.jsonl`, historyMode: 'paginated',
-    });
+    } as const;
+    harness.app.conversationHistoryMetadata.mockResolvedValue(originalMetadata);
     const before = await service.readPage(lease.ref, { limit: 1 });
     if (before.status !== 'ok') throw new Error('expected original history');
     expect(before.page.items[0]?.id).toBe('codex:removed:removed');
-    harness.app.conversationHistoryMetadata.mockResolvedValue({
+    const replacementMetadata = {
       path: `/sessions/rollout-2026-12-11T17-00-00-${lease.ref.sessionId}_019b0a1e-a000-7000-8000-000000000002.jsonl`,
       historyMode: 'paginated',
+    } as const;
+    harness.app.conversationHistoryMetadata.mockImplementation(async (_pane, _thread, refresh) => {
+      if (!refresh) return originalMetadata;
+      harness.app.conversationHistoryMetadata.mockResolvedValue(replacementMetadata);
+      return replacementMetadata;
     });
     harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
       { turnId: 'new', item: { id: 'new-reply', type: 'agentMessage', text: 'new reply' } },
@@ -116,6 +126,7 @@ describe('Codex Conversation adapter', () => {
       { turnId: 'new', item: { id: 'new-prompt', type: 'userMessage', content: [{ type: 'text', text: 'edited prompt' }] } },
       { turnId: 'retained', item: { id: 'retained', type: 'agentMessage', text: 'retained' } },
     ] });
+    const stale = await service.readPage(lease.ref, { limit: 1, before: before.page.previousCursor! });
     const after = await service.readPage(lease.ref, { limit: 10 });
     if (after.status !== 'ok') throw new Error('expected replacement history');
     expect(after.page.items.map((item) => item.id)).toEqual([
@@ -123,7 +134,7 @@ describe('Codex Conversation adapter', () => {
       'codex:new:command:result', 'codex:new:new-reply',
     ]);
     expect(after.page.viewId).not.toBe(before.page.viewId);
-    expect(await service.readPage(lease.ref, { limit: 1, before: before.page.previousCursor! })).toMatchObject({
+    expect(stale).toMatchObject({
       status: 'stale', currentViewId: after.page.viewId,
     });
     const events: ConversationEvent[] = [];
@@ -533,8 +544,11 @@ describe('Codex Conversation adapter', () => {
     }
   });
 
-  it.each(['unchanged', 'first row retracted'] as const)(
-    'opens a short stable rollout tail and pages older history with the tail %s', async (change) => {
+  it.each([
+    { retracted: false, oneRow: false },
+    { retracted: true, oneRow: false },
+    { retracted: true, oneRow: true },
+  ])('pages a short rollout tail ($retracted retracted, $oneRow one row)', async ({ retracted, oneRow }) => {
     const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-short-tail-'));
     const file = resolve(dir, 'rollout.jsonl');
     const row = (payload: Record<string, unknown>): string => `${JSON.stringify({
@@ -549,8 +563,9 @@ describe('Codex Conversation adapter', () => {
     let handle: Awaited<ReturnType<ConversationService['open']>> | undefined;
     try {
       const padding = row({ type: 'unrecognized', padding: 'a'.repeat(256 * 1024) }).repeat(68);
-      await writeFile(file, reply('older reply', 'older') + padding
-        + reply('legacy reply') + reply('first recent', 'recent-1') + reply('last recent', 'recent-2'));
+      const earlierIds = oneRow ? Array.from({ length: 60 }, (_, i) => `older-${i}`) : ['older'];
+      await writeFile(file, earlierIds.map((id) => reply('older reply', id)).join('') + padding
+        + reply('legacy reply') + reply('first recent', 'recent-1') + (oneRow ? '' : reply('last recent', 'recent-2')));
       const { service, lease, harness } = await setup([], 10_000, transcriptReader, 15_000, null, async () => file);
       const descriptor = await service.discover(lease.ref);
       expect(fullRead).not.toHaveBeenCalled();
@@ -561,14 +576,16 @@ describe('Codex Conversation adapter', () => {
         limit: 50, expectedHistoryVersion: handle.checkpoint.historyVersion,
       });
       if (latest.status !== 'ok') throw new Error('expected latest page');
-      expect(latest.page.items.map((item) => item.id)).toEqual(['codex:turn:recent-1', 'codex:turn:recent-2']);
+      expect(latest.page.items.map((item) => item.id)).toEqual(
+        oneRow ? ['codex:turn:recent-1'] : ['codex:turn:recent-1', 'codex:turn:recent-2'],
+      );
       expect(latest.page.hasMore).toBe(true);
       expect(latest.page.previousCursor).toBeTruthy();
       expect(fullRead).not.toHaveBeenCalled();
       expect(fullPrefix).not.toHaveBeenCalled();
 
       let historyVersion = latest.page.historyVersion;
-      if (change === 'first row retracted') {
+      if (retracted) {
         await handle.close();
         harness.app.compactorItemKeys.mockResolvedValue(['turn\0recent-1']);
         handle = await service.open(lease, { expectedViewId: descriptor.viewId }, () => {});
@@ -576,13 +593,20 @@ describe('Codex Conversation adapter', () => {
       }
       const older = await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor! });
       expect(older).toMatchObject({ status: 'ok', page: {
-        viewId: latest.page.viewId, historyVersion, hasMore: false,
-        items: [
-          { id: 'codex:turn:older', content: [{ type: 'text', text: 'older reply' }] },
-          { content: [{ type: 'text', text: 'legacy reply' }] },
-        ],
+        viewId: latest.page.viewId, historyVersion, hasMore: oneRow,
       } });
-      if (change === 'unchanged') expect(fullPrefix).toHaveBeenCalledOnce();
+      if (older.status !== 'ok') throw new Error('expected older page');
+      expect(older.page.items.slice(0, -1).map((item) => item.id))
+        .toEqual(earlierIds.slice(-49).map((id) => `codex:turn:${id}`));
+      expect(older.page.items.at(-1)).toMatchObject({ content: [{ type: 'text', text: 'legacy reply' }] });
+      if (oneRow) {
+        const first = await service.readPage(lease.ref, { limit: 50, before: older.page.previousCursor! });
+        expect(first).toMatchObject({ status: 'ok', page: {
+          viewId: latest.page.viewId, historyVersion, hasMore: false,
+          items: earlierIds.slice(0, -49).map((id) => ({ id: `codex:turn:${id}` })),
+        } });
+      }
+      if (!retracted) expect(fullPrefix).toHaveBeenCalledOnce();
     } finally {
       await handle?.close();
       fullRead.mockRestore();
@@ -591,8 +615,13 @@ describe('Codex Conversation adapter', () => {
     }
   });
 
-  it.each(['inside', 'outside'] as const)(
-    'suppresses a durable question snapshot cut off %s the bounded rollout window', async (position) => {
+  it.each([
+    { position: 'inside', pending: false },
+    { position: 'outside', pending: false },
+    { position: 'inside', pending: true },
+    { position: 'outside', pending: true },
+    { position: 'before latest', pending: true },
+  ])('opens a question snapshot ($position the bounded rollout window, pending $pending)', async ({ position, pending }) => {
       const dir = await mkdtemp(resolve(tmpdir(), 'handmux-codex-short-tail-question-'));
       const file = resolve(dir, 'rollout.jsonl');
       const row = (payload: Record<string, unknown>): string => `${JSON.stringify({
@@ -603,17 +632,29 @@ describe('Codex Conversation adapter', () => {
         name: 'request_user_input_async', arguments: JSON.stringify({ questions }) })
         + row({ type: 'function_call_output', call_id: 'native', output: '{"accepted":true}' });
       const padding = row({ type: 'unrecognized', padding: 'a'.repeat(256 * 1024) }).repeat(68);
+      const stableReply = (id: string) => row({
+        type: 'message', id, role: 'assistant', content: [{ type: 'output_text', text: 'recent reply' }],
+        internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
+      });
       const fullPrefix = vi.spyOn(transcriptReader as Required<TranscriptReader>, 'readPrefixSnapshot');
       let handle: Awaited<ReturnType<ConversationService['open']>> | undefined;
       try {
-        await writeFile(file, (position === 'inside' ? padding + question : question + padding) + row({
+        const manyReplies = position === 'before latest';
+        const replyIds = manyReplies ? Array.from({ length: 55 }, (_, i) => `recent-${i}`) : ['recent'];
+        const legacyReply = manyReplies ? '' : row({
           type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'legacy reply' }],
-        }) + row({
-          type: 'message', id: 'recent', role: 'assistant', content: [{ type: 'output_text', text: 'recent reply' }],
-          internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
-        }));
+        });
+        await writeFile(file, (position === 'outside' ? question + padding : padding + question)
+          + legacyReply + replyIds.map(stableReply).join(''));
         const { service, lease, harness } = await setup([], 25, transcriptReader, 150, null, async () => file);
-        harness.app.observeConversation.mockImplementationOnce(async (_pane, _thread, listener) => {
+        const [currentQuestion] = codexQuestions('native', questions)!;
+        if (pending) {
+          harness.app.currentQuestion.mockImplementation((_pane, _thread, id, durable) =>
+            id === currentQuestion!.id ? currentQuestion : durable);
+        }
+        let observeAnswers: ((answeredIds: string[]) => void) | undefined;
+        harness.app.observeConversation.mockImplementationOnce(async (_pane, _thread, listener, onQuestionAnswers) => {
+          observeAnswers = onQuestionAnswers;
           listener({ type: 'completed', threadId: 'thread-1', turnId: 'turn', itemId: 'native',
             text: 'Continue?', delivery: 'async', questions, observationSnapshot: true });
           return { cursor: 20, close: harness.close };
@@ -626,6 +667,30 @@ describe('Codex Conversation adapter', () => {
           limit: 50, expectedHistoryVersion: handle.checkpoint.historyVersion,
         });
         if (latest.status !== 'ok') throw new Error('expected live page');
+        if (pending) {
+          expect(latest.page.items.map((item) => item.id)).toEqual(replyIds.slice(-50).map((id) => `codex:turn:${id}`));
+          expect(fullPrefix).not.toHaveBeenCalled();
+          await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toMatchObject([
+            { item: { questions: [{ id: currentQuestion!.id, prompt: 'Continue?' }] } },
+          ]));
+          const overlay = events.find((event) => event.type === 'item.settled');
+          if (!overlay?.item || !latest.page.previousCursor) throw new Error('expected a live question and older history');
+          const older = await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor });
+          expect(older).toMatchObject({ status: 'ok', page: { items: expect.arrayContaining([
+            expect.objectContaining({ id: overlay.item.id }),
+          ]) } });
+          observeAnswers?.([currentQuestion!.nativeId]);
+          await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled').at(-1)).toMatchObject({
+            item: { questions: [{ id: currentQuestion!.id, answered: true }] },
+          }));
+          await appendFile(file, row({
+            type: 'message', id: 'later', role: 'assistant', content: [{ type: 'output_text', text: 'later reply' }],
+            internal_chat_message_metadata_passthrough: { turn_id: 'turn' },
+          }));
+          await vi.waitFor(() => expect(events.some((event) => event.type === 'history.changed')).toBe(true));
+          expect(events.some((event) => event.type === 'stream.gap')).toBe(false);
+          return;
+        }
         expect(events.map((event) => event.type)).not.toContain('item.settled');
         if (position === 'inside') {
           expect(latest.page.items.map((item) => item.id)).toEqual(['codex:turn:recent']);

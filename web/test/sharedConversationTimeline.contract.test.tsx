@@ -156,6 +156,8 @@ describe('shared Conversation Timeline contract', () => {
     expect(screen.getByRole('textbox')).toBe(input);
     expect(input.value).toBe('the answer');
     await screen.findByText('无法确认消息是否送达，请检查对话后再重试');
+    fireEvent.change(input, { target: { value: 'edited uncertain reply' } });
+    expect(input.value).toBe('the answer');
     act(() => { fireEvent.click(confirm); fireEvent.click(confirm); });
     expect(send).toHaveBeenCalledTimes(3);
     view.rerender(<AgentConversationView conversation={{ ...ready, sending: true }} />);

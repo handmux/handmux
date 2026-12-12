@@ -4385,6 +4385,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   font-size: 13px; line-height: 1.35; text-align: center; pointer-events: none;
   animation: exit-toast-in .18s ease;
 }
+.cc-notice-prompt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .cc-notice { animation: none; } }
 .cc-quick > .quick-scroll {
   overflow-y: hidden;

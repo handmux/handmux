@@ -21,6 +21,7 @@ import {
 import type { AgentConversationProjection } from '../agentConversationState.js';
 import { ApiError, UnauthorizedError } from '../apiErrors.js';
 import type { AgentRunRef } from '../agentCatalog.js';
+import { expireConversationDraftSend, getConversationDraftEntry, settleConversationDraftSend, withinConversationRetryWindow } from '../conversationDraftStore.js';
 import type {
   ConversationQueueItem,
   ConversationSettledReceipt,
@@ -41,6 +42,7 @@ import type {
   ConversationPage,
   ConversationRevertRequest,
   ConversationRevertResult,
+  ConversationSendReceipt,
   ConversationSubmissionSnapshot,
 } from '../agentConversationTypes.js';
 
@@ -75,7 +77,7 @@ export interface AgentConversationController {
   sending: boolean;
   interrupting: boolean;
   downloadResource(resource: { resourceId: string; name?: string; mediaType?: string }): Promise<void>;
-  send(text: string, options?: { queueHint?: boolean; forceNewRequest?: boolean; questionId?: string }): Promise<void>;
+  send(text: string, options?: SendOptions): Promise<void>;
   localSubmissions?: Array<{
     clientRequestId: string;
     text: string;
@@ -95,6 +97,7 @@ export interface AgentConversationController {
     nativeId?: string;
     acceptedAt?: number;
     error?: string;
+    retryExpired?: true;
   }>;
   submissionReceipts?: readonly ConversationSettledReceipt[];
   beginQueueSteer?(item: ConversationQueueItem): {
@@ -122,13 +125,13 @@ export interface AgentConversationController {
   loadOlder(): Promise<void>;
   loadLatest?(options?: { force?: boolean }): Promise<void>;
   retryOutgoing?(clientRequestId: string): Promise<boolean>;
-  resendOutgoing?(clientRequestId: string): Promise<void>;
 }
+
+interface SendOptions { queueHint?: boolean; questionId?: string; clientRequestId?: string; retry?: boolean }
 
 export type RefreshAgentRun = (stale: AgentRunRef, isCurrent?: () => boolean) => Promise<AgentRunRef | null>;
 export type AgentConversationIdentity = Pick<AgentRunRef, 'agentId' | 'paneId'> & { sessionId: string };
 export const MAX_AGENT_CONVERSATION_ITEMS = 1_000;
-const MAX_RETAINED_SEND_ATTEMPTS = 20;
 const MAX_LOCAL_SUBMISSIONS = 1_000;
 const ACCEPTED_OUTGOING_LIFETIME_MS = 120_000;
 
@@ -231,6 +234,9 @@ interface SendAttempt {
   text: string;
   delivery: 'prompt' | 'steer' | 'follow_up';
   clientRequestId: string;
+  createdAt: number;
+  retryWindow?: string;
+  retryExpired?: true;
 }
 
 interface OutgoingAttempt extends SendAttempt {
@@ -258,12 +264,31 @@ export class ConversationSendError extends Error {
   constructor(
     message: string,
     readonly deliveryUnknown: boolean,
-    readonly publicMessage?: 'sendFailed' | 'sendUnknown' | 'terminalDraftConflict' | 'queueFull',
+    readonly publicMessage?: 'sendFailed' | 'sendUnknown' | 'sendRetryExpired' | 'terminalDraftConflict' | 'queueFull',
   ) { super(message); }
 }
 
 export function isConversationDeliveryUnknown(error: unknown): boolean {
   return error instanceof ConversationSendError && error.deliveryUnknown;
+}
+
+function acceptedIntoQueue(receipt: ConversationSendReceipt): boolean {
+  return receipt.status !== 'rejected' && (receipt.status === 'queued' || receipt.submission?.state === 'queued'
+    || (receipt.submission?.state === 'dispatching' && receipt.submission.dispatchOrigin === 'queue'));
+}
+
+function acceptedAfterDispatch(receipt: ConversationSendReceipt): boolean {
+  return receipt.status === 'accepted' && receipt.submission?.state !== 'dispatching'
+    && receipt.submission?.state !== 'steering';
+}
+
+function confirmedSendRejection(receipt: ConversationSendReceipt): boolean {
+  return receipt.status === 'rejected' && receipt.nativeMutation === false && receipt.reason !== 'conflict';
+}
+
+function rejectedAfterLedgerLookup(receipt: ConversationSendReceipt): boolean {
+  return confirmedSendRejection(receipt) && (receipt.reason === 'provider_rejected'
+    || receipt.reason === 'queue_full' || receipt.reason === 'terminal_draft_conflict');
 }
 
 function durableItemId(item: ConversationItem | ConversationItemDraft | undefined): string | undefined {
@@ -289,20 +314,6 @@ function requestId(): string {
 
 function sessionOperationKey(agentId: string, sessionId: string): string {
   return `${agentId}\0${sessionId}`;
-}
-
-function rememberSendAttempt(
-  attempts: Map<string, SendAttempt>,
-  key: string,
-  attempt: SendAttempt,
-): void {
-  attempts.delete(key);
-  attempts.set(key, attempt);
-  while (attempts.size > MAX_RETAINED_SEND_ATTEMPTS) {
-    const oldest = attempts.keys().next().value;
-    if (oldest === undefined) return;
-    attempts.delete(oldest);
-  }
 }
 
 function aborted(error: unknown, signal: AbortSignal): boolean {
@@ -374,9 +385,12 @@ export function useAgentConversation(
 ): AgentConversationController {
   // Display continuity never substitutes for the exact write/submission owner.
   const displayAccessKey = access?.displayKey ?? access?.key;
-  const activeIdentity = identity ?? (run?.sessionId ? {
-    agentId: run.agentId, paneId: run.paneId, sessionId: run.sessionId,
-  } : null);
+  const identityAgent = identity?.agentId ?? run?.agentId;
+  const identityPane = identity?.paneId ?? run?.paneId;
+  const identitySession = identity?.sessionId ?? run?.sessionId;
+  const activeIdentity = useMemo(() => identityAgent && identityPane && identitySession
+    ? { agentId: identityAgent, paneId: identityPane, sessionId: identitySession } : null,
+  [identityAgent, identityPane, identitySession]);
   const displayOwner = useMemo(() => ({}), [
     pageActive, displayAccessKey, activeIdentity?.agentId, activeIdentity?.paneId, activeIdentity?.sessionId,
   ]);
@@ -410,8 +424,7 @@ export function useAgentConversation(
   const [interrupting, setInterrupting] = useState(false);
   const [outgoing, setOutgoing] = useState<OutgoingAttempt[]>([]);
   const [submissionReceipts, setSubmissionReceipts] = useState<ConversationSettledReceipt[]>([]);
-  const submissionPageKey = pageActive ? activeIdentityKey : null;
-  const submissionPage = useMemo(() => ({}), [submissionPageKey, access?.key]);
+  const submissionPage = displayOwner;
   const submissionPageRef = useRef<object | null>(submissionPage);
   const [outgoingPage, setOutgoingPage] = useState(submissionPage);
   submissionPageRef.current = submissionPage;
@@ -616,10 +629,12 @@ export function useAgentConversation(
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pageshow', wake);
     window.addEventListener('focus', wake);
+    window.addEventListener('online', wake);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', wake);
       window.removeEventListener('focus', wake);
+      window.removeEventListener('online', wake);
     };
   }, [run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
 
@@ -861,9 +876,12 @@ export function useAgentConversation(
 
   const submitPrompt = useCallback(async (
     target: AgentRunRef, request: Parameters<typeof sendAgentConversationMessage>[1],
+    retryWindow?: string,
+    ownsRequest?: () => boolean,
   ) => {
     assertAccess();
-    const ownsSubmissionPage = () => submissionPageRef.current === submissionPage;
+    const ownsSubmissionPage = () => submissionPageRef.current === submissionPage && ownsRequest?.() !== false;
+    const firstOrdinarySend = request.questionId === undefined && request.retry === undefined;
     // The initiating attachment owns the readback, including across leave and return.
     const readback = captureSendReadback?.(target);
     let replacement: AgentRunRef | null = null;
@@ -878,16 +896,23 @@ export function useAgentConversation(
         if (!ownsSubmissionPage()) return undefined;
         const fresh = await recoverRun(target, ownsSubmissionPage);
         if (!ownsSubmissionPage()) return undefined;
-        if (!fresh) throw cause;
-        assertAccess();
+        if (!fresh || (!firstOrdinarySend && !retryWindow)) throw cause;
+        const live = accessRef.current;
+        if (live.owner === accessOwner) assertAccess();
+        else if (!live.access?.allowed || live.run?.agentId !== fresh.agentId || live.run.paneId !== fresh.paneId
+          || live.run.runId !== fresh.runId || live.run.sessionId !== fresh.sessionId) throw cause;
         replacement = fresh;
         mayReadback = true;
-        receipt = await sendAgentConversationMessage(fresh, request);
+        receipt = await sendAgentConversationMessage(fresh, firstOrdinarySend ? request
+          : { ...request, retry: { ...(retryWindow ? { window: retryWindow } : {}) } });
       }
       if (receipt.status === 'rejected' && receipt.nativeMutation === false) mayReadback = false;
       return receipt;
     } catch (cause) {
       if (cause instanceof UnauthorizedError || staleRun(cause)) mayReadback = false;
+      if (staleRun(cause) && firstOrdinarySend) {
+        throw new ConversationSendError('Agent is reconnecting; try again shortly', false, 'sendFailed');
+      }
       throw cause;
     } finally {
       const live = accessRef.current;
@@ -906,15 +931,12 @@ export function useAgentConversation(
 
   const send = useCallback(async (
     text: string,
-    options: { queueHint?: boolean; forceNewRequest?: boolean; questionId?: string } = {},
+    options: SendOptions = {},
   ): Promise<void> => {
     assertAccess();
     const value = text.trim();
     if (!value) return;
-    if (!pageActive || submissionPageRef.current !== submissionPage) {
-      if (options.questionId) throw new Error('Agent is reconnecting; try again shortly');
-      return;
-    }
+    if (!pageActive || submissionPageRef.current !== submissionPage) throw new Error('Agent is reconnecting; try again shortly');
     if (!run?.sessionId || !activeDescriptor) throw new Error('Agent is reconnecting; try again shortly');
     const operationKey = sessionOperationKey(run.agentId, run.sessionId);
     if (sendBusyRef.current.has(operationKey)) throw new Error('A message is already being sent');
@@ -929,26 +951,37 @@ export function useAgentConversation(
       && (!options.questionId || projectionViewIdRef.current === questionView);
     const answerStillDisplayed = (): boolean => !!options.questionId
       && accessRef.current.displayOwner === displayOwner && projectionViewIdRef.current === questionView;
-    const previous = options.forceNewRequest
-      ? undefined : sendAttemptsRef.current.get(operationKey);
-    const attempt = previous?.text === value && previous.questionId === options.questionId
-      ? previous
-      : {
+    const attemptKey = options.questionId ? `${operationKey}\0${options.questionId}` : operationKey;
+    const draft = getConversationDraftEntry(run.agentId, run.sessionId);
+    const pending = options.clientRequestId === undefined ? undefined : draft.pending;
+    const retained = sendAttemptsRef.current.get(attemptKey);
+    const previous = retained && pending && pending.id !== retained.clientRequestId
+      && (retained.retryExpired || !withinConversationRetryWindow(retained.createdAt)) ? undefined : retained;
+    if ((previous && (previous.text !== value || (options.clientRequestId && previous.clientRequestId !== options.clientRequestId)))
+      || (options.clientRequestId && (pending?.id !== options.clientRequestId
+        || (pending.shortcut ?? draft.text).trim() !== value))) {
+      throw new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
+    }
+    const retry = !!previous || options.retry === true;
+    const retryWindow = previous ? previous.retryWindow : pending ? pending.retryWindow : activeDescriptor.retryWindow;
+    const attempt: SendAttempt = previous ?? {
         agentId: run.agentId,
         sessionId: run.sessionId,
         text: value,
         delivery: 'prompt' as const,
-        clientRequestId: options.questionId ? questionSubmissionId(options.questionId) : requestId(),
+        clientRequestId: options.questionId ? questionSubmissionId(options.questionId) : pending?.id ?? requestId(),
+        createdAt: pending?.startedAt ?? Date.now(),
+        ...(retryWindow ? { retryWindow } : {}),
         ...(options.questionId ? { questionId: options.questionId } : {}),
     };
-    rememberSendAttempt(sendAttemptsRef.current, operationKey, attempt);
+    sendAttemptsRef.current.set(attemptKey, attempt);
     const baselineSlots = projectionRef.current.slots;
     const baselineTailKey = baselineSlots.at(-1)?.key;
     setOutgoing((items) => {
       const next = [
         ...items.filter((item) => item.clientRequestId !== attempt.clientRequestId),
         {
-          ...attempt, status: 'sending' as const, createdAt: Date.now(),
+          ...attempt, status: 'sending' as const,
           ...(attempt.questionId ? { sourceLocked: true as const } : {}),
           owner: !attempt.questionId && options.queueHint ? 'queue' as const : 'timeline' as const,
           baselineKeys: baselineSlots.map((slot) => slot.key),
@@ -960,50 +993,60 @@ export function useAgentConversation(
     sendBusyRef.current.add(operationKey);
     if (activeOperationKeyRef.current === operationKey) setSending(true);
     try {
-      // Keep one id across stale-run recovery and a later manual retry of the same unedited text. A phone
-      // can lose the HTTP response after the Agent accepted the message; generating a new id on the second
-      // tap would execute it twice. Editing the text starts a deliberately new request.
       const request = {
         clientRequestId: attempt.clientRequestId,
         text: attempt.text,
         delivery: attempt.delivery,
         ...(attempt.questionId ? { questionId: attempt.questionId } : {}),
       };
-      const receipt = await submitPrompt(run, request);
-      if (!receipt || !ownsSend()) {
-        if (answerStillDisplayed()) throw new ConversationSendError('Answer delivery is unknown', true);
+      let receipt: ConversationSendReceipt | undefined;
+      if (retry) {
+        const current = await queryAgentConversationSubmission(run, { submissionId: attempt.clientRequestId });
+        if (!ownsSend()) throw new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
+        if (current && (acceptedAfterDispatch(current) || acceptedIntoQueue(current) || rejectedAfterLedgerLookup(current))) {
+          receipt = current;
+        } else if (attempt.retryExpired || current?.reason === 'retry_window_expired' || !withinConversationRetryWindow(attempt.createdAt)) {
+          throw new ConversationSendError('Message delivery is unknown', true, 'sendRetryExpired');
+        } else if (!retryWindow) {
+          throw new ConversationSendError('Message delivery is unknown', true, 'sendRetryExpired');
+        }
+        assertAccess();
+      }
+      receipt ??= await submitPrompt(run, { ...request, ...(retry && retryWindow ? { retry: { window: retryWindow } } : {}) },
+        retryWindow, ownsSend);
+      if (!ownsSend() && options.questionId) {
+        if (answerStillDisplayed()) throw new ConversationSendError('Answer delivery is unknown', true, 'sendUnknown');
         return;
       }
+      if (!receipt) throw new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
+      if (receipt.submission && receipt.submission.id !== attempt.clientRequestId) {
+        throw new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
+      }
+      if (receipt.reason === 'retry_window_expired') {
+        throw new ConversationSendError('Message delivery is unknown', true, 'sendRetryExpired');
+      }
       if (receipt.status === 'rejected') {
-        if (receipt.nativeMutation === false) {
-          if (sendAttemptsRef.current.get(operationKey) === attempt) {
-            sendAttemptsRef.current.delete(operationKey);
-          }
+        if (confirmedSendRejection(receipt) && (!retry || rejectedAfterLedgerLookup(receipt))) {
           throw new ConversationSendError('Agent rejected the message', false,
             receipt.reason === 'queue_full' ? 'queueFull' : receipt.reason === 'terminal_draft_conflict' ? 'terminalDraftConflict' : 'sendFailed');
         }
         throw new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
       }
-      if (receipt.status === 'unknown') {
-        const detail = 'Message delivery is unknown';
-        setOutgoing((items) => items.map((item) => item.clientRequestId === attempt.clientRequestId
-          && item.acceptedAt === undefined
-          ? {
-            ...item,
-            owner: receipt.submission?.dispatchOrigin === 'queue' ? 'queue' : item.owner,
-            status: 'unknown', error: detail,
-          } : item));
-        throw new ConversationSendError(detail, true, 'sendUnknown');
+      const queueOwner = acceptedIntoQueue(receipt);
+      if (!queueOwner && !acceptedAfterDispatch(receipt)) {
+        if (receipt.submission?.id === attempt.clientRequestId && receipt.submission.dispatchOrigin === 'queue') {
+          settleConversationDraftSend(run.agentId, run.sessionId, attempt.clientRequestId, true);
+          forgetSendAttempt(sendAttemptsRef.current, attempt.clientRequestId);
+        }
+        throw new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
       }
-      const submissionQueueOwner = receipt.submission?.state === 'queued'
-        || (receipt.submission?.dispatchOrigin === 'queue'
-          && receipt.submission.state === 'dispatching');
-      if (receipt.status === 'queued' || submissionQueueOwner) {
+      if (!ownsSend()) return;
+      if (queueOwner) {
         setOutgoing((items) => items.map((item) => item.clientRequestId === attempt.clientRequestId
           && item.acceptedAt === undefined
           ? { ...item, owner: 'queue', status: 'accepted' } : item));
-        if (sendAttemptsRef.current.get(operationKey) === attempt) {
-          sendAttemptsRef.current.delete(operationKey);
+        if (sendAttemptsRef.current.get(attemptKey) === attempt) {
+          sendAttemptsRef.current.delete(attemptKey);
         }
         return;
       }
@@ -1016,29 +1059,33 @@ export function useAgentConversation(
           acceptedAt: item.acceptedAt ?? Date.now(),
           ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) };
       }));
-      if (sendAttemptsRef.current.get(operationKey) === attempt) {
-        sendAttemptsRef.current.delete(operationKey);
+      if (sendAttemptsRef.current.get(attemptKey) === attempt) {
+        sendAttemptsRef.current.delete(attemptKey);
       }
     } catch (cause) {
-      if (!ownsSend()) {
-        if (answerStillDisplayed()) throw new ConversationSendError('Answer delivery is unknown', true);
-        return;
-      }
-      if (cause instanceof UnauthorizedError) authRef.current?.();
+      if (cause instanceof UnauthorizedError && accessRef.current.owner === accessOwner && ownsSend()) authRef.current?.();
       const unknown = cause instanceof ConversationSendError ? cause.deliveryUnknown : true;
-      setOutgoing((items) => unknown
-        ? items.map((item) => item.clientRequestId === attempt.clientRequestId && item.acceptedAt === undefined
-          ? { ...item, status: 'unknown', error: message(cause) } : item)
-        : items.filter((item) => item.clientRequestId !== attempt.clientRequestId));
+      const retryExpired = cause instanceof ConversationSendError && cause.publicMessage === 'sendRetryExpired';
+      if (retryExpired) {
+        attempt.retryExpired = true;
+        expireConversationDraftSend(run.agentId, run.sessionId, attempt.clientRequestId);
+      }
+      if (ownsSend()) {
+        if (!unknown && sendAttemptsRef.current.get(attemptKey) === attempt) sendAttemptsRef.current.delete(attemptKey);
+        setOutgoing((items) => unknown
+          ? items.map((item) => item.clientRequestId === attempt.clientRequestId && item.status !== 'accepted'
+            ? { ...item, status: 'unknown', error: message(cause), ...(retryExpired ? { retryExpired: true as const } : {}) } : item)
+          : items.filter((item) => item.clientRequestId !== attempt.clientRequestId || item.status === 'accepted'));
+      } else if (!options.clientRequestId && !answerStillDisplayed()) return;
       throw cause instanceof ConversationSendError
-        ? cause : new ConversationSendError(message(cause), unknown);
+        ? cause : new ConversationSendError('Message delivery is unknown', true, 'sendUnknown');
     } finally {
       if (submissionPageRef.current === submissionPage) {
         sendBusyRef.current.delete(operationKey);
         if (activeOperationKeyRef.current === operationKey) setSending(false);
       }
     }
-  }, [activeDescriptor, submitPrompt, run, pageActive, submissionPage, displayOwner, rememberSubmissionReceipts, assertAccess]);
+  }, [activeDescriptor, submitPrompt, run, pageActive, submissionPage, displayOwner, accessOwner, rememberSubmissionReceipts, assertAccess]);
 
   const beginQueueSteer = useCallback((item: ConversationQueueItem): {
     submissionId: string;
@@ -1166,6 +1213,12 @@ export function useAgentConversation(
     const snapshotIds = new Set(snapshot.map((submission) => submission.id));
     const queueIds = new Set((options.queue ?? []).map(queueSubmissionId));
     const settledIds = new Set((options.settled ?? []).map((receipt) => receipt.id));
+    const pending = getConversationDraftEntry(activeIdentity.agentId, activeIdentity.sessionId).pending;
+    if (pending && (settledIds.has(pending.id) || queueIds.has(pending.id)
+      || snapshot.some((entry) => entry.id === pending.id && (entry.state === 'queued' || entry.dispatchOrigin === 'queue')))) {
+      settleConversationDraftSend(activeIdentity.agentId, activeIdentity.sessionId, pending.id, true);
+      forgetSendAttempt(sendAttemptsRef.current, pending.id);
+    }
     rememberSubmissionReceipts(options.settled ?? [], true);
     setOutgoing((items) => {
       let next = items;
@@ -1189,7 +1242,9 @@ export function useAgentConversation(
         // A fresh page restores real Core queue state, not discarded direct/steer placeholders.
         if (!existing && owner !== 'queue' && submission.dispatchOrigin !== 'queue') continue;
         const status = existing?.acceptedAt !== undefined && owner === 'timeline' ? 'accepted' as const
-          : submission.state === 'unknown' ? 'unknown' as const : 'sending' as const;
+          : submission.state === 'unknown' ? 'unknown' as const
+            : (owner === 'queue' && existing?.status === 'accepted') || submission.id === pending?.id && owner === 'queue'
+              ? 'accepted' as const : 'sending' as const;
         const nativeId = submission.nativeId ?? existing?.nativeId;
         const currentSlots = projectionRef.current.slots;
         const currentPage = pageRef.current;
@@ -1231,6 +1286,8 @@ export function useAgentConversation(
           owner,
           status,
           createdAt: submission.createdAt,
+          ...(existing?.retryWindow ? { retryWindow: existing.retryWindow } : {}),
+          ...(existing?.retryExpired ? { retryExpired: true as const } : {}),
           revision: submission.revision,
           ...(existing?.actionId || submission.steerActionId
             ? { actionId: existing?.actionId ?? submission.steerActionId } : {}),
@@ -1301,101 +1358,110 @@ export function useAgentConversation(
     });
   }, [activeIdentity, pageActive, submissionPage, rememberSubmissionReceipts]);
 
+  const applySubmissionReceipt = useCallback((target: AgentRunRef, id: string, receipt: ConversationSendReceipt): boolean => {
+    if (submissionPageRef.current !== submissionPage || !target.sessionId) return false;
+    if (receipt.submission && receipt.submission.id !== id) return true;
+    if (receipt.reason === 'retry_window_expired') {
+      expireConversationDraftSend(target.agentId, target.sessionId, id);
+      for (const attempt of sendAttemptsRef.current.values()) {
+        if (attempt.clientRequestId === id) attempt.retryExpired = true;
+      }
+      setOutgoing((items) => items.map((item) => item.clientRequestId === id ? { ...item, retryExpired: true as const } : item));
+      return true;
+    }
+    if (receipt.submission?.id === id) observeSubmissionSnapshot([receipt.submission]);
+    const queued = acceptedIntoQueue(receipt);
+    const accepted = acceptedAfterDispatch(receipt);
+    if (rejectedAfterLedgerLookup(receipt) && getConversationDraftEntry(target.agentId, target.sessionId).pending?.id === id) {
+      settleConversationDraftSend(target.agentId, target.sessionId, id, false);
+      forgetSendAttempt(sendAttemptsRef.current, id);
+      setOutgoing((items) => items.filter((entry) => entry.clientRequestId !== id || entry.status === 'accepted'));
+      return false;
+    }
+    if (!queued && !accepted) return true;
+    settleConversationDraftSend(target.agentId, target.sessionId, id, true);
+    forgetSendAttempt(sendAttemptsRef.current, id);
+    if (accepted) rememberSubmissionReceipts([{ id, ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) }]);
+    setOutgoing((items) => items.map((entry) => {
+      if (entry.clientRequestId !== id || (queued && entry.acceptedAt !== undefined)) return entry;
+      const { error: _error, ...delivered } = entry;
+      return { ...delivered, owner: queued ? 'queue' : 'timeline', status: 'accepted',
+        ...(!queued ? { acceptedAt: entry.acceptedAt ?? Date.now() } : {}),
+        ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) };
+    }));
+    return false;
+  }, [observeSubmissionSnapshot, rememberSubmissionReceipts, submissionPage]);
+
+  useEffect(() => {
+    if (!pageActive || status !== 'ready' || !activeDescriptor || !run?.sessionId
+      || (activeDescriptor.run && activeDescriptor.run.runId !== run.runId)) return;
+    const pending = getConversationDraftEntry(run.agentId, run.sessionId).pending;
+    const ids = new Set([...sendAttemptsRef.current.values()].map((attempt) => attempt.clientRequestId));
+    if (pending) ids.add(pending.id);
+    let cancelled = false;
+    const view = projectionViewIdRef.current;
+    const current = () => !cancelled && submissionPageRef.current === submissionPage
+      && accessRef.current.owner === accessOwner;
+    for (const id of ids) {
+      void Promise.resolve().then(() => {
+        if (!current()) return undefined;
+        return queryAgentConversationSubmission(run, { submissionId: id });
+      }).then((receipt) => {
+        if (!receipt) return;
+        if (!current() || (id.startsWith('question-answer:') && projectionViewIdRef.current !== view)) return;
+        applySubmissionReceipt(run, id, receipt);
+      }).catch((cause) => {
+        if (current() && cause instanceof UnauthorizedError) authRef.current?.();
+      });
+    }
+    return () => { cancelled = true; };
+  }, [pageActive, status, activeDescriptor?.viewId, activeDescriptor?.run?.runId, !!activeDescriptor, run?.agentId, run?.paneId, run?.runId,
+    run?.sessionId, accessOwner, submissionPage, foregroundEpoch, applySubmissionReceipt]);
+
   const retryOutgoing = useCallback(async (clientRequestId: string): Promise<boolean> => {
     assertAccess();
-    if (submissionPageRef.current !== submissionPage || !pageActive) return false;
+    if (submissionPageRef.current !== submissionPage || !pageActive || !run?.sessionId) return false;
     const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
-    if (!attempt || attempt.status !== 'unknown' || !run?.sessionId) return false;
-    if (attempt.questionId) {
+    const recoveryId = getConversationDraftEntry(run.agentId, run.sessionId).pending?.id;
+    if (attempt?.status !== 'unknown' && recoveryId !== clientRequestId) return false;
+    if (attempt?.questionId) {
       await send(attempt.text, { questionId: attempt.questionId });
       return false;
     }
-    if (attempt.sourceLocked) return false;
-    if (attempt.owner === 'queue' && !attempt.actionId) {
-      const request = {
-        clientRequestId: attempt.clientRequestId,
-        text: attempt.text,
-        delivery: 'prompt' as const,
-      };
-      const receipt = await submitPrompt(run, request);
-      if (!receipt || submissionPageRef.current !== submissionPage) return false;
-      if (receipt.status === 'accepted') rememberSubmissionReceipts([{ id: clientRequestId,
-        ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) }]);
-      if (receipt.submission) observeSubmissionSnapshot([receipt.submission]);
-      if (receipt.status === 'queued' || receipt.submission?.state === 'queued'
-        || (receipt.submission?.state === 'dispatching'
-          && receipt.submission.dispatchOrigin === 'queue')) {
-        setOutgoing((items) => items.map((entry) => {
-          if (entry.clientRequestId !== clientRequestId) return entry;
-          if (entry.acceptedAt !== undefined) return entry;
-          const { error: _error, ...accepted } = entry;
-          return { ...accepted, owner: 'queue' as const, status: 'accepted' as const };
-        }));
-        forgetSendAttempt(sendAttemptsRef.current, clientRequestId);
-      } else if (receipt.status === 'accepted') {
-        setOutgoing((items) => items.map((entry) => {
-          if (entry.clientRequestId !== clientRequestId) return entry;
-          const { error: _error, ...accepted } = entry;
-          return { ...accepted, owner: 'timeline' as const, status: 'accepted' as const,
-            acceptedAt: entry.acceptedAt ?? Date.now(),
-            ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) };
-        }));
-        forgetSendAttempt(sendAttemptsRef.current, clientRequestId);
-      }
-      return receipt.status === 'unknown' || receipt.status === 'rejected'
-        || receipt.submission?.state === 'unknown';
-    }
+    if (attempt?.sourceLocked) return false;
     const request = {
-      submissionId: attempt.clientRequestId,
-      ...(attempt.actionId ? { actionId: attempt.actionId } : {}),
+      submissionId: clientRequestId,
+      ...(attempt?.actionId ? { actionId: attempt.actionId } : {}),
     };
-    let receipt;
-    try {
-      receipt = await queryAgentConversationSubmission(run, request);
-      if (submissionPageRef.current !== submissionPage) return false;
-      if (receipt.status === 'rejected' && receipt.reason === 'conflict' && attempt.actionId) {
-        receipt = await queryAgentConversationSubmission(run, { submissionId: attempt.clientRequestId });
-      }
-    } catch (cause) {
-      if (!staleRun(cause)) throw cause;
-      const fresh = await recoverRun(run);
-      if (submissionPageRef.current !== submissionPage) return false;
-      if (!fresh) throw cause;
-      receipt = await queryAgentConversationSubmission(fresh, request);
-      if (submissionPageRef.current !== submissionPage) return false;
-      if (receipt.status === 'rejected' && receipt.reason === 'conflict' && attempt.actionId) {
-        receipt = await queryAgentConversationSubmission(fresh, { submissionId: attempt.clientRequestId });
-      }
+    const ownsQuery = () => submissionPageRef.current === submissionPage && accessRef.current.owner === accessOwner;
+    let receipt = await queryAgentConversationSubmission(run, request);
+    if (!ownsQuery()) return false;
+    if (receipt.status === 'rejected' && receipt.reason === 'conflict' && attempt?.actionId) {
+      receipt = await queryAgentConversationSubmission(run, { submissionId: attempt.clientRequestId });
     }
-    if (submissionPageRef.current !== submissionPage) return false;
-    if (receipt.status === 'accepted') rememberSubmissionReceipts([{ id: clientRequestId,
-      ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) }]);
-    if (receipt.submission) observeSubmissionSnapshot([receipt.submission]);
-    if (receipt.status === 'accepted' && receipt.submission?.state !== 'queued'
-      && !(receipt.submission?.state === 'dispatching' && receipt.submission.dispatchOrigin === 'queue')) {
-      setOutgoing((items) => items.map((entry) => {
-        if (entry.clientRequestId !== clientRequestId) return entry;
-        const { error: _error, ...accepted } = entry;
-        return { ...accepted, owner: 'timeline' as const, status: 'accepted' as const,
-          acceptedAt: entry.acceptedAt ?? Date.now(),
-          ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) };
-      }));
-    }
-    return receipt.status === 'unknown' || receipt.status === 'rejected'
-      || receipt.submission?.state === 'unknown';
-  }, [observeSubmissionSnapshot, outgoing, recoverRun, run, pageActive, submissionPage, rememberSubmissionReceipts, assertAccess, submitPrompt, send]);
-
-  const resendOutgoing = useCallback(async (clientRequestId: string): Promise<void> => {
-    assertAccess();
-    const attempt = outgoing.find((item) => item.clientRequestId === clientRequestId);
-    if (!attempt || attempt.sourceLocked || attempt.status !== 'unknown') return;
-    await send(attempt.text, { queueHint: true, forceNewRequest: true });
-  }, [outgoing, send, assertAccess]);
+    if (!ownsQuery()) return false;
+    const unresolved = applySubmissionReceipt(run, clientRequestId, receipt);
+    const retryWindow = attempt?.retryWindow;
+    if (!unresolved || attempt?.owner !== 'queue' || attempt.actionId || !retryWindow || attempt.retryExpired
+      || !withinConversationRetryWindow(attempt.createdAt)) return unresolved;
+    const retried = await submitPrompt(run, {
+      clientRequestId, text: attempt.text, delivery: 'prompt', retry: { window: retryWindow },
+    }, retryWindow);
+    return !retried || applySubmissionReceipt(run, clientRequestId, retried);
+  }, [outgoing, run, pageActive, submissionPage, accessOwner, assertAccess, submitPrompt, send, applySubmissionReceipt]);
 
   const removeQueueSubmission = useCallback((submissionId: string): void => {
     if (submissionPageRef.current !== submissionPage || !pageActive) return;
     setOutgoing((items) => items.filter((entry) => entry.clientRequestId !== submissionId));
   }, [pageActive, submissionPage]);
+
+  useEffect(() => {
+    if (!activeIdentity || !pageActive || submissionPageRef.current !== submissionPage) return;
+    const { agentId, sessionId } = activeIdentity;
+    const pending = getConversationDraftEntry(agentId, sessionId).pending;
+    if (pending && projection.slots.some(({ item }) => item?.kind === 'message' && item.role === 'user'
+      && item.correlationId === pending.id)) settleConversationDraftSend(agentId, sessionId, pending.id, true);
+  }, [activeIdentity, pageActive, projection, submissionPage]);
 
   useEffect(() => {
     setOutgoing((items) => {
@@ -1451,86 +1517,6 @@ export function useAgentConversation(
       if (activeOperationKeyRef.current === operationKey) setInterrupting(false);
     }
   }, [activeDescriptor, recoverRun, run, assertAccess]);
-
-  const loadOlder = useCallback(async (): Promise<void> => {
-    assertAccess();
-    if (!stateMatchesIdentity) return;
-    const requestedPage = pageRef.current;
-    if (!run?.sessionId || !page || !requestedPage?.hasMore || !requestedPage.previousCursor
-      || loadOlderInFlightRef.current || !hasPageStart(requestedPage, projectionRef.current)) return;
-    const flight = {};
-    loadOlderInFlightRef.current = flight;
-    const current = (): boolean => loadOlderInFlightRef.current === flight;
-    setLoadingOlder(true);
-    try {
-      const result = await readAgentConversationPage(run, {
-        before: requestedPage.previousCursor, limit: 50,
-        expectedViewId: requestedPage.viewId, expectedHistoryVersion: requestedPage.historyVersion,
-      });
-      if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
-      if (result.status !== 'ok') {
-        // A real view replacement invalidates this pagination chain. Keep the reader's current window
-        // intact and let the existing "reload latest" action cross that boundary explicitly.
-        const staleWindow: PageState = {
-          ...requestedPage,
-          hasMore: false,
-        };
-        pageRef.current = staleWindow;
-        setPage(staleWindow);
-        atLatestRef.current = false;
-        setAtLatest(false);
-        setError(null);
-        return;
-      }
-      const expanded = prependAgentConversationItems(projectionRef.current, result.page.items);
-      const trimmedLatest = expanded.slots.length > MAX_AGENT_CONVERSATION_ITEMS;
-      const next = trimmedLatest
-        ? { ...expanded, slots: expanded.slots.slice(0, MAX_AGENT_CONVERSATION_ITEMS) }
-        : expanded;
-      const wasFollowing = atLatestRef.current;
-      if (trimmedLatest
-        || (result.page.hasMore && next.slots.length >= MAX_AGENT_CONVERSATION_ITEMS)) {
-        atLatestRef.current = false;
-        setAtLatest(false);
-      }
-      if (wasFollowing) publishLatest(trimLatestProjection(expanded));
-      if (!atLatestRef.current) publishVisible(next);
-      const latestVersion = pageRef.current?.historyVersion ?? requestedPage.historyVersion;
-      const nextPage: PageState = {
-        viewId: result.page.viewId,
-        historyVersion: latestVersion === requestedPage.historyVersion ? result.page.historyVersion : latestVersion,
-        historyStartId: historyStartId(next),
-        hasMore: result.page.hasMore,
-        ...(result.page.previousCursor === undefined ? {} : { previousCursor: result.page.previousCursor }),
-      };
-      pageRef.current = nextPage;
-      setPage(nextPage);
-      canonicalReadyRef.current = true;
-      setCanonicalReady(true);
-    } catch (cause) {
-      if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
-      if (cause instanceof UnauthorizedError) authRef.current?.();
-      if (stalePage(cause)) {
-        const currentPage = pageRef.current;
-        if (currentPage) {
-          const staleWindow = { ...currentPage, hasMore: false };
-          pageRef.current = staleWindow;
-          setPage(staleWindow);
-        }
-        atLatestRef.current = false;
-        setAtLatest(false);
-        setError(null);
-        return;
-      }
-      if (staleRun(cause) && await recoverRun(run)) return;
-      throw cause;
-    } finally {
-      if (current()) {
-        loadOlderInFlightRef.current = null;
-        setLoadingOlder(false);
-      }
-    }
-  }, [page, publishLatest, publishVisible, recoverRun, run, stateMatchesIdentity, assertAccess]);
 
   const loadLatest = useCallback((
     options: { force?: boolean } = {},
@@ -1603,10 +1589,75 @@ export function useAgentConversation(
     return start(options.force === true);
   }, [applyLatestPage, recoverRun, run]);
 
+  const loadOlder = useCallback(async (): Promise<void> => {
+    assertAccess();
+    if (!stateMatchesIdentity) return;
+    const requestedPage = pageRef.current;
+    if (!run?.sessionId || !page || !requestedPage?.hasMore || !requestedPage.previousCursor
+      || loadOlderInFlightRef.current || !hasPageStart(requestedPage, projectionRef.current)) return;
+    const flight = {};
+    loadOlderInFlightRef.current = flight;
+    const current = (): boolean => loadOlderInFlightRef.current === flight;
+    setLoadingOlder(true);
+    try {
+      const result = await readAgentConversationPage(run, {
+        before: requestedPage.previousCursor, limit: 50,
+        expectedViewId: requestedPage.viewId, expectedHistoryVersion: requestedPage.historyVersion,
+      }).catch((cause) => {
+        if (stalePage(cause)) return null;
+        throw cause;
+      });
+      if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
+      if (result?.status !== 'ok') {
+        // Read the current history once. The old cursor cannot safely cross this boundary.
+        await loadLatest({ force: true });
+        return;
+      }
+      const expanded = prependAgentConversationItems(projectionRef.current, result.page.items);
+      const trimmedLatest = expanded.slots.length > MAX_AGENT_CONVERSATION_ITEMS;
+      const next = trimmedLatest
+        ? { ...expanded, slots: expanded.slots.slice(0, MAX_AGENT_CONVERSATION_ITEMS) }
+        : expanded;
+      const wasFollowing = atLatestRef.current;
+      if (trimmedLatest
+        || (result.page.hasMore && next.slots.length >= MAX_AGENT_CONVERSATION_ITEMS)) {
+        atLatestRef.current = false;
+        setAtLatest(false);
+      }
+      if (wasFollowing) publishLatest(trimLatestProjection(expanded));
+      if (!atLatestRef.current) publishVisible(next);
+      const latestVersion = pageRef.current?.historyVersion ?? requestedPage.historyVersion;
+      const nextPage: PageState = {
+        viewId: result.page.viewId,
+        historyVersion: latestVersion === requestedPage.historyVersion ? result.page.historyVersion : latestVersion,
+        historyStartId: historyStartId(next),
+        hasMore: result.page.hasMore,
+        ...(result.page.previousCursor === undefined ? {} : { previousCursor: result.page.previousCursor }),
+      };
+      pageRef.current = nextPage;
+      setPage(nextPage);
+      canonicalReadyRef.current = true;
+      setCanonicalReady(true);
+    } catch (cause) {
+      if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
+      if (cause instanceof UnauthorizedError) authRef.current?.();
+      if (staleRun(cause) && await recoverRun(run)) return;
+      throw cause;
+    } finally {
+      if (current()) {
+        loadOlderInFlightRef.current = null;
+        setLoadingOlder(false);
+      }
+    }
+  }, [loadLatest, page, publishLatest, publishVisible, recoverRun, run, stateMatchesIdentity, assertAccess]);
+
   const revertMessage = useCallback(async (request: ConversationRevertRequest): Promise<ConversationRevertResult | null> => {
     if (!run?.sessionId || activeDescriptor?.capabilities.revert !== true) return { status: 'rejected', reason: 'unsupported' };
-    const current = (): boolean => accessRef.current.owner === accessOwner && accessRef.current.displayOwner === displayOwner;
-    if (!current()) return null;
+    const stillDisplayed = (): boolean => {
+      const active = accessRef.current;
+      return active.displayOwner === displayOwner && (!active.run || active.run.runId === run.runId);
+    };
+    if (!stillDisplayed() || accessRef.current.owner !== accessOwner) return null;
     if (pageRef.current?.viewId !== request.viewId || pageRef.current.historyVersion !== request.historyVersion) {
       return { status: 'rejected', reason: 'stale_history' };
     }
@@ -1618,10 +1669,11 @@ export function useAgentConversation(
       if (cause instanceof UnauthorizedError) authRef.current?.();
       result = { status: 'unknown' };
     }
-    if (current() && (result.status !== 'rejected' || result.reason === 'stale_history')) {
+    if (stillDisplayed() && accessRef.current.owner === accessOwner
+      && (result.status !== 'rejected' || result.reason === 'stale_history')) {
       try { await loadLatest({ force: true }); } catch { /* The live stream also reconciles the history reset. */ }
     }
-    return current() ? result : null;
+    return stillDisplayed() ? result : null;
   }, [accessOwner, activeDescriptor, assertAccess, displayOwner, loadLatest, run]);
 
   const downloadResource = useCallback(async (
@@ -1681,7 +1733,7 @@ export function useAgentConversation(
     observeSubmissionSnapshot,
     settleQueueSteer,
     removeQueueSubmission,
-    send, interrupt, loadOlder, loadLatest, downloadResource, retryOutgoing, resendOutgoing,
+    send, interrupt, loadOlder, loadLatest, downloadResource, retryOutgoing,
   };
 }
 

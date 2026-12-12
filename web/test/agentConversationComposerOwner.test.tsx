@@ -27,6 +27,18 @@ function tapMic(container: HTMLElement) {
   fireEvent.pointerDown(mic); fireEvent.pointerUp(mic);
 }
 describe('retained conversation editor ownership', () => {
+  it('restores a confirmed reverted draft when the same displayed pane is temporarily offline', () => {
+    const run = { agentId: 'new-agent', sessionId: 'offline-reverted-draft', runId: 'revert-run', paneId: '%5' };
+    const conversation = model();
+    const composer = createRef<AgentConversationComposerHandle>();
+    render(<AgentConversationComposer busy={false} agentId={run.agentId} sessionId={run.sessionId}
+      ref={composer} conversation={conversation} paneId={run.paneId} deliveryPaused />);
+    act(() => { expect(composer.current?.restoreRevertedPrompt(run, 'original prompt')).toBe(true); });
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('original prompt');
+    expect(conversation.send).not.toHaveBeenCalled();
+    act(() => saveConversationDraft(run.agentId, run.sessionId, ''));
+  });
+
   it('overwrites the matching composer draft with a reverted prompt without focusing or sending', () => {
     const conversation = model();
     const run = { agentId: 'new-agent', sessionId: 'reverted-draft', runId: 'revert-run', paneId: '%5' };
@@ -47,7 +59,7 @@ describe('retained conversation editor ownership', () => {
     expect(localStorage.getItem('tw_agent_conversation_drafts_v1')).toContain('original prompt');
     expect(document.activeElement).not.toBe(input);
     expect(conversation.send).not.toHaveBeenCalled();
-    saveConversationDraft(run.agentId, run.sessionId, '');
+    act(() => saveConversationDraft(run.agentId, run.sessionId, ''));
   });
   it.each(['roundtrip','permission','remount'].flatMap(boundary=>
     ['handled','unhandled','rejected'].map(result=>({boundary,result}))))(

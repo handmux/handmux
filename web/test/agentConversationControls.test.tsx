@@ -454,8 +454,8 @@ describe('Agent Conversation controls UI', () => {
     await waitFor(() => expect(control.queueAction).toHaveBeenCalledWith('retry', 'q1'));
   });
 
-  it('shows neutral terminal guidance and retries an unknown Queue row', async () => {
-    const retryOutgoing = vi.fn(async () => false);
+  it('shows neutral terminal guidance and reports a failed retry of an unknown Queue row', async () => {
+    const retryOutgoing = vi.fn(async () => { throw new Error('offline'); });
     const view = render(<AgentConversationQueueControl activity="idle" controller={controller({
       snapshot: { queue: {
         items: [{
@@ -483,6 +483,7 @@ describe('Agent Conversation controls UI', () => {
     expect(screen.queryByRole('button', { name: '删除排队消息' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(retryOutgoing).toHaveBeenCalledWith('q1'));
+    expect((await screen.findByRole('status')).textContent).toBe('没有处理成功，请稍后重试');
   });
 
   it('reacquires an expired queue edit lease after foregrounding and preserves the draft', async () => {
@@ -679,6 +680,19 @@ describe('Agent Conversation controls UI', () => {
     fireEvent.click(screen.getByRole('button', { name: '权限模式' }));
     fireEvent.click(screen.getByRole('radio', { name: /^自动/ }));
     await waitFor(() => expect(setPermission).toHaveBeenCalledWith('auto-review'));
+  });
+
+  it('shows feedback if the permission response returns a different mode', async () => {
+    const permission = { mode: 'default' as const, options: ['default', 'auto-review'] as const };
+    const snapshot = { ...permission, options: [...permission.options] };
+    render(<AgentConversationPermissionControl controller={controller({
+      setPermission: vi.fn(async () => snapshot),
+      snapshot: { permission: snapshot, permissionCanUpdate: true },
+    })} />);
+    fireEvent.click(screen.getByRole('button', { name: '权限模式' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^自动/ }));
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '权限模式' })).toBeTruthy();
   });
 
   it('closes without rewriting settings when the selected permission is tapped', () => {

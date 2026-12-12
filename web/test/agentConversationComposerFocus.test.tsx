@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { t } from '../src/i18n';
 import AgentConversationComposer from '../src/components/AgentConversationComposer.js';
 import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
+import { beginConversationDraftSend, saveConversationDraft } from '../src/conversationDraftStore.js';
 
 vi.mock('../src/hooks/useUpload.js', () => ({
   useUpload: () => ({ uploadFiles: vi.fn(async () => {}) }),
@@ -72,7 +73,43 @@ it('leaves the Enter used to commit IME text in the desktop conversation compose
   expect(send).not.toHaveBeenCalled();
 
   fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(send.mock.calls).toEqual([['确认内容', { queueHint: false }]]));
+  await waitFor(() => expect(send.mock.calls).toEqual([['确认内容', expect.objectContaining({ queueHint: false })]]));
+});
+
+it('keeps expired original text editable and checks its original ID on an unchanged retry', async () => {
+  const now = Date.now();
+  const time = vi.spyOn(Date, 'now').mockReturnValue(now - 24 * 60 * 60 * 1_000);
+  const pending = beginConversationDraftSend('pi', 'expired-send', 'unconfirmed original', false, 'past-window');
+  time.mockRestore();
+  const send = vi.fn(async () => {});
+  const retryOutgoing = vi.fn(async () => true);
+  const { container } = render(<AgentConversationComposer agentId="pi" sessionId="expired-send"
+    busy={false} conversation={{ ...conversation(send), retryOutgoing }} />);
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(input.value).toBe('unconfirmed original');
+  expect(input.getAttribute('aria-readonly')).toBe('false');
+  fireEvent.click(container.querySelector('.cc-send')!);
+  expect(retryOutgoing).toHaveBeenCalledWith(pending.id);
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: 'new deliberate draft' } });
+  fireEvent.click(container.querySelector('.cc-send')!);
+  await waitFor(() => expect(send).toHaveBeenCalledWith('new deliberate draft', expect.objectContaining({ retry: false })));
+});
+
+it('shows the pending shortcut separately from the draft before retrying it', async () => {
+  saveConversationDraft('pi', 'pending-shortcut', 'my independent draft');
+  const pending = beginConversationDraftSend('pi', 'pending-shortcut', 'pending shortcut', true, 'held-window');
+  const send = vi.fn(async () => {});
+  const { container } = render(<AgentConversationComposer agentId="pi" sessionId="pending-shortcut"
+    busy={false} conversation={conversation(send)} />);
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement;
+  expect(input.value).toBe('my independent draft');
+  expect(screen.getByRole('alert').textContent).toContain('pending shortcut');
+  fireEvent.click(container.querySelector('.cc-send')!);
+  await waitFor(() => expect(send).toHaveBeenCalledWith('pending shortcut', expect.objectContaining({
+    clientRequestId: pending.id, retry: true,
+  })));
+  expect(input.value).toBe('my independent draft');
 });
 
 describe('AgentConversationComposer mobile focus ownership', () => {
@@ -128,7 +165,7 @@ describe('AgentConversationComposer mobile focus ownership', () => {
     expect(sendPointer.defaultPrevented).toBe(true);
     expect(blur).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(input);
-    await waitFor(() => expect(send).toHaveBeenCalledWith('继续', { queueHint: false }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('继续', expect.objectContaining({ queueHint: false })));
     expect(document.activeElement).toBe(input);
   });
 

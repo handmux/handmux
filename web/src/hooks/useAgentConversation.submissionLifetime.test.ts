@@ -25,7 +25,7 @@ beforeEach(() => {
   history = [];
   vi.mocked(discoverAgentConversation).mockImplementation(async (current) => ({
     session: { agentId: current.agentId, sessionId: current.sessionId! }, run: current,
-    viewId: 'view-1', historyVersion: 'history-1',
+    viewId: 'view-1', historyVersion: 'history-1', retryWindow: 'retained-window',
     capabilities: { history: true, live: 'delta', send: ['prompt'] },
   }));
   vi.mocked(readAgentConversationPage).mockImplementation(async () => ({ status: 'ok', page: {
@@ -38,6 +38,7 @@ beforeEach(() => {
     await new Promise<void>((resolve) => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
   });
   vi.mocked(sendAgentConversationMessage).mockResolvedValue({ status: 'accepted' });
+  vi.mocked(queryAgentConversationSubmission).mockResolvedValue({ status: 'unknown' });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
 async function mount() {
@@ -116,10 +117,9 @@ describe('page-local outgoing lifetime', () => {
   });
 
   it('does not expire unknown, and does not extend accepted across a same-session reconnect', async () => {
-    vi.mocked(sendAgentConversationMessage).mockResolvedValueOnce({ status: 'unknown' })
-      .mockResolvedValueOnce({ status: 'accepted' });
     const { result, rerender } = await mount();
-    await act(async () => { await result.current.send('unknown').catch(() => {}); });
+    act(() => result.current.observeSubmissionSnapshot?.([{ id: 'unknown-request', text: 'unknown', state: 'unknown',
+      revision: 1, dispatchOrigin: 'queue', createdAt: 1, updatedAt: 1 }]));
     await act(async () => { await result.current.send('accepted'); });
     await tick(5_000);
     rerender({ run: null, identity });
@@ -147,14 +147,14 @@ describe('page-local outgoing lifetime', () => {
 
   it('does not downgrade an exact settled mapping when the earlier HTTP response arrives late with a turn id', async () => {
     let resolveSend!: (value: Awaited<ReturnType<typeof sendAgentConversationMessage>>) => void;
-    vi.mocked(sendAgentConversationMessage).mockResolvedValueOnce({ status: 'unknown' })
-      .mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
+    vi.mocked(sendAgentConversationMessage).mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
     const { result } = await mount();
-    await act(async () => { await result.current.send('repeat').catch(() => {}); });
-    const unknownId = result.current.localSubmissions![0]!.clientRequestId;
+    const unknownId = 'earlier-request';
+    act(() => result.current.observeSubmissionSnapshot?.([{ id: unknownId, text: 'repeat', state: 'unknown',
+      revision: 1, dispatchOrigin: 'queue', createdAt: 1, updatedAt: 1 }]));
     let sent!: Promise<void>;
-    act(() => { sent = result.current.send('repeat', { forceNewRequest: true }); });
-    const acceptedId = vi.mocked(sendAgentConversationMessage).mock.calls[1]![1].clientRequestId;
+    act(() => { sent = result.current.send('repeat'); });
+    const acceptedId = vi.mocked(sendAgentConversationMessage).mock.calls[0]![1].clientRequestId;
     act(() => result.current.observeSubmissionSnapshot?.([], { settled: [{ id: acceptedId, nativeId: 'formal' }] }));
     await tick(3_000);
     await act(async () => { resolveSend({ status: 'accepted', nativeId: 'turn-1' }); await sent; });
@@ -206,7 +206,8 @@ describe('page-local outgoing lifetime', () => {
     rerender({ current: replacement, displayKey: sameDisplay ? 'project-role' : 'other-project-role' });
     await act(async () => { finishSend({ status: 'queued' }); await pending; });
     expect(readback).toHaveBeenCalledTimes(sameDisplay ? 1 : 0);
-    expect(result.current.localSubmissions).toEqual([]);
+    expect(result.current.localSubmissions).toEqual(sameDisplay
+      ? [expect.objectContaining({ text: 'retry', owner: 'queue', status: 'accepted' })] : []);
   });
 
   it.each(['pane', 'session', 'leave'] as const)('discards temporary rows on %s switch and return', async (change) => {
@@ -282,12 +283,12 @@ describe('page-local outgoing lifetime', () => {
   });
 
   it.each(['canonical first', 'settled first'] as const)('corrects same-text unknown claim with exact settled mapping: %s', async (order) => {
-    vi.mocked(sendAgentConversationMessage).mockResolvedValueOnce({ status: 'unknown' })
-      .mockResolvedValueOnce({ status: 'accepted', nativeId: 'turn-1' });
+    vi.mocked(sendAgentConversationMessage).mockResolvedValueOnce({ status: 'accepted', nativeId: 'turn-1' });
     const { result } = await mount();
-    await act(async () => { await result.current.send('repeat').catch(() => {}); });
-    const unknownId = result.current.localSubmissions![0]!.clientRequestId;
-    await act(async () => { await result.current.send('repeat', { forceNewRequest: true }); });
+    const unknownId = 'earlier-request';
+    act(() => result.current.observeSubmissionSnapshot?.([{ id: unknownId, text: 'repeat', state: 'unknown',
+      revision: 1, dispatchOrigin: 'queue', createdAt: 1, updatedAt: 1 }]));
+    await act(async () => { await result.current.send('repeat'); });
     const acceptedId = result.current.localSubmissions!.find((item) => item.status === 'accepted')!.clientRequestId;
     const settle = () => act(() => result.current.observeSubmissionSnapshot?.([], {
       settled: [{ id: acceptedId, nativeId: 'formal' }],

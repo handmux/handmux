@@ -94,6 +94,36 @@ async function harness(options: {
 }
 
 describe('Conversation Core public queue', () => {
+  it('accepts a missing retry only while its original receipt window is still valid', async () => {
+    const h = await harness();
+    const window = (await h.service.discover(h.lease.ref))?.retryWindow;
+    const first = { clientRequestId: 'once', text: 'send once', delivery: 'prompt' as const };
+    const retry = (clientRequestId: string, window?: string) => h.service.send(h.lease, {
+      ...first, clientRequestId, retry: window ? { window } : {},
+    });
+    await expect(retry('missing', 'retired-window'))
+      .resolves.toMatchObject({ status: 'unknown', reason: 'retry_window_expired' });
+    await expect(retry('missing')).resolves.toMatchObject({ status: 'unknown' });
+    expect(h.dispatchPrompt).not.toHaveBeenCalled();
+    expect(window).toEqual(expect.any(String));
+    await expect(retry(first.clientRequestId, window)).resolves.toMatchObject({ status: 'accepted' });
+    await expect(retry(first.clientRequestId, 'retired-window')).resolves.toMatchObject({ status: 'accepted' });
+    expect(h.dispatchPrompt).toHaveBeenCalledOnce();
+  });
+
+  it('blocks a retry whose receipt expired before the next ledger write', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    const h = await harness();
+    const window = (await h.service.discover(h.lease.ref))?.retryWindow;
+    const submit = { clientRequestId: 'lost-reply', text: 'do it once', delivery: 'prompt' as const };
+    await expect(h.service.send(h.lease, submit)).resolves.toMatchObject({ status: 'accepted' });
+    vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1_000 + 1);
+    await expect(h.service.send(h.lease, { ...submit, retry: window ? { window } : {} }))
+      .resolves.toMatchObject({ status: 'unknown' });
+    expect(h.dispatchPrompt).toHaveBeenCalledOnce();
+  });
+
   it('atomically caps all pending messages at twenty, preserves idempotency, and deduplicates only scheduled repeats', async () => {
     const h = await harness({ activity: { activity: 'working', activeTurn: { state: 'active' }, revision: 1, epoch: 'run-1' } as ConversationActivitySnapshot });
     const request = (index: number) => ({ clientRequestId: `request-${index}`, text: `text-${index}`, delivery: 'prompt' as const });
@@ -480,7 +510,7 @@ describe('Conversation Core public queue', () => {
     expect(dispatchPrompt).not.toHaveBeenCalled();
   });
 
-  it('prunes expired receipts, caps idempotency tombstones, and allows an expired id to dispatch', async () => {
+  it('caps receipts and blocks a retry for an id discarded before it expires', async () => {
     const now = 10_000;
     const store = new MemoryConversationStateStore();
     const receipts = Array.from({ length: 4_100 }, (_, index) => ({
@@ -505,8 +535,15 @@ describe('Conversation Core public queue', () => {
     const service = new ConversationService({
       runs,
       adapters: { test: {
-        apiVersion: 1, discoverNative: async () => null,
-        readNativePage: async () => { throw new Error('unused'); }, dispatchPrompt,
+        apiVersion: 1,
+        discoverNative: async () => ({
+          session: { agentId: 'test', sessionId: 'session-prune' }, run: lease.ref, sourceViewId: 'view',
+          capabilities: { history: true, live: 'poll', sendable: true },
+        }),
+        readNativePage: async () => ({
+          sessionId: 'session-prune', sourceViewId: 'view', sourceHistoryToken: 'history', items: [], hasMore: false,
+        }),
+        dispatchPrompt,
       } },
       store, now: () => now,
       activitySource: { read: async () => ({
@@ -515,9 +552,17 @@ describe('Conversation Core public queue', () => {
     });
 
     expect((store.load() as { deliveryReceipts: unknown[] }).deliveryReceipts).toHaveLength(4_096);
+    const window = (await service.discover(lease.ref))?.retryWindow;
+    expect(window).toEqual(expect.any(String));
+    expect(service.querySubmission(lease, 'request-4').status).toBe('accepted');
     await expect(service.send(lease, {
       clientRequestId: 'request-expired', text: 'retry me', delivery: 'prompt',
     })).resolves.toEqual({ status: 'accepted' });
+    expect(service.querySubmission(lease, 'request-4').status).toBe('rejected');
+    await expect(service.send(lease, {
+      clientRequestId: 'request-4', text: 'text-4', delivery: 'prompt', retry: window ? { window } : {},
+    })).resolves.toMatchObject({ status: 'unknown' });
+    expect((await service.discover(lease.ref))?.retryWindow).not.toBe(window);
     expect(dispatchPrompt).toHaveBeenCalledOnce();
   });
 

@@ -509,7 +509,8 @@ describe('Codex App Server client', () => {
         expect(proxy.sent.some(({ method }) => method === 'thread/revert')).toBe(false);
         await expect(app.revertConversation('%1', 'thread-1', {
           messageId: 'codex:turn-b:prompt-b', groupingId: 'turn-b', textHash: createHash('sha256').update('Different text').digest('hex'),
-        }, async () => true)).resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+        }, { path: originalPath, signal: lease.signal, validate: async () => true }))
+          .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
       }
       const receipt = await service.revert(lease, { ...history, messageId: 'codex:turn-b:prompt-b' });
       expect(receipt).toEqual(outcome === 'confirmed' ? { status: 'reverted', text: 'B' }
@@ -521,6 +522,61 @@ describe('Codex App Server client', () => {
         if (after.status !== 'ok') throw new Error('expected retained history');
         expect(after.page.items.map(({ id }) => id)).toEqual(['codex:turn-a:prompt-a']);
       }
+    } finally { app.close(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    { replacement: 'rollout-replacement.jsonl', duringVerification: false },
+    { replacement: 'other/rollout-test-thread-1.jsonl', duringVerification: false },
+    { replacement: 'rollout-replacement.jsonl', duringVerification: true },
+  ])('rejects stale revert after replacing $replacement (during run check $duringVerification)',
+    async ({ replacement, duringVerification }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'handmux-stale-revert-'));
+    const originalPath = join(directory, 'rollout-test-thread-1.jsonl');
+    const replacementPath = join(directory, replacement);
+    let path = originalPath;
+    const first = { turnId: 'turn-a', item: { id: 'prompt-a', type: 'userMessage', content: [{ type: 'text', text: 'A' }] } };
+    const second = { turnId: 'turn-b', item: { id: 'prompt-b', type: 'userMessage', content: [{ type: 'text', text: 'B' }] } };
+    const third = { turnId: 'turn-c', item: { id: 'prompt-c', type: 'userMessage', content: [{ type: 'text', text: 'C' }] } };
+    await writeFile(originalPath, [first, second, third].map(({ turnId, item }) => JSON.stringify({
+      type: 'response_item', payload: { type: 'message', role: 'user', id: item.id,
+        content: item.content.map(({ text }) => ({ type: 'input_text', text })),
+        internal_chat_message_metadata_passthrough: { turn_id: turnId } },
+    })).join('\n') + '\n');
+    const metadata = () => ({ ...fixtureThread(), path, historyMode: 'paginated', threadSource: 'user',
+      ephemeral: false, canAcceptDirectInput: true });
+    const proxy = fakeProxy({ userAgent: 'codex-cli/0.176.0', readThread: metadata,
+      historyItems: () => ({ data: [second], nextCursor: null }),
+      revert: () => {
+        path = join(directory, 'rollout-replacement-after-stale-confirmation.jsonl');
+        return { result: { thread: { ...metadata(), turns: [] } } };
+      },
+    });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws, rpcTimeoutMs: 1000 });
+    try {
+      await expect(app.discover('%1')).resolves.toEqual({ managed: true, threadId: 'thread-1' });
+      const runs = new AgentRunRuntime();
+      const lease = await runs.controller('codex', async () => true).attach({
+        paneId: '%1', attachmentId: 'direct-managed', sessionId: 'thread-1', process: { pid: 101 },
+      });
+      const service = new ConversationService({
+        runs, adapters: { codex: createCodexConversationAdapter({ app, findRollout: async () => originalPath }) },
+        verifyRevertRun: async () => {
+          if (duringVerification) path = replacementPath;
+          return true;
+        },
+      });
+      const page = await service.readPage(lease.ref, { limit: 10 });
+      if (page.status !== 'ok') throw new Error('expected original page');
+      if (!duringVerification) path = replacementPath;
+      const result = await service.revert(lease, {
+        viewId: page.page.viewId, historyVersion: page.page.historyVersion, messageId: 'codex:turn-b:prompt-b',
+      });
+      expect({ result, writes: proxy.sent.filter(({ method }) => method === 'thread/revert').length })
+        .toEqual({ result: { status: 'rejected', reason: 'stale_history' }, writes: 0 });
+      const latest = await service.readPage(lease.ref, { limit: 10 });
+      expect(latest).toMatchObject({ status: 'ok', page: { items: [{ id: 'codex:turn-b:prompt-b' }] } });
+      if (latest.status === 'ok') expect(latest.page.viewId).not.toBe(page.page.viewId);
     } finally { app.close(); await rm(directory, { recursive: true, force: true }); }
   });
 
@@ -4985,6 +5041,55 @@ describe('Codex App Server client', () => {
       expect(slots.at(-1)).toMatchObject({ item: { questions: [{ answered: true, prompt: 'Why?' }] } });
       expect(new Set(slots.map((e) => e.durableItemId)).size).toBe(1);
     } finally { await subscription.close(); app.close(); }
+  });
+
+  it('keeps a pending question visible beyond the latest page of a replacement rollout', async () => {
+    const thread = { ...fixtureThread(), path: '/sessions/rollout-thread-1_replaced.jsonl', historyMode: 'paginated' };
+    const turn = firstTurn(thread);
+    turn.items = [
+      { type: 'agentMessage', id: 'retained-question', delivery: 'async', text: 'Continue?', questions: [{ title: 'Continue?' }] },
+      ...Array.from({ length: 55 }, (_, index) => ({ type: 'agentMessage', id: `reply-${index}`, text: `Reply ${index}` })),
+    ];
+    const proxy = fakeProxy({
+      userAgent: 'codex-cli/0.176.0',
+      readThread: () => thread,
+      resumeThread: () => thread,
+      historyItems: ({ limit = 50, cursor = '0' }) => {
+        const offset = Number(cursor);
+        const rows = [...turn.items].reverse().slice(offset, offset + limit);
+        return { data: rows.map((item) => ({ turnId: turn.id, item })),
+          nextCursor: offset + limit < turn.items.length ? String(offset + limit) : null };
+      },
+    });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws, rpcTimeoutMs: 250 });
+    await expect(app.discover('%1')).resolves.toEqual({ managed: true, threadId: 'thread-1' });
+    const findRollout = vi.fn(async () => null);
+    const runs = new AgentRunRuntime();
+    const lease = await runs.controller('codex', async () => true).attach({
+      paneId: '%1', attachmentId: 'retained-question', sessionId: 'thread-1', process: { pid: 201 },
+    });
+    const service = new ConversationService({ runs, adapters: { codex: createCodexConversationAdapter({
+      app, findRollout, durablePollMs: 10, durableSettleTimeoutMs: 150,
+    }) } });
+    const events: ConversationEvent[] = [];
+    const live = await service.open(lease, {}, (event) => { events.push(event); });
+    try {
+      const latest = await service.readPage(lease.ref, { limit: 50, expectedHistoryVersion: live.checkpoint.historyVersion });
+      if (latest.status !== 'ok' || !latest.page.previousCursor) throw new Error('expected latest replacement page');
+      expect(latest.page.items).toHaveLength(50);
+      const older = await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor });
+      if (older.status !== 'ok') throw new Error('expected older replacement page');
+      const question = older.page.items.find((item) => item.kind === 'message' && item.questions?.length);
+      expect(question).toBeDefined();
+      await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toMatchObject([
+        { item: question },
+      ]));
+
+      turn.items.push({ type: 'agentMessage', id: 'later-reply', text: 'A new reply' });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'history.changed')).toBe(true));
+      expect(events.some((event) => event.type === 'stream.gap')).toBe(false);
+      expect(findRollout).not.toHaveBeenCalled();
+    } finally { await live.close(); app.close(); }
   });
 
   it.each(['interrupted turn', 'missing turn boundaries'])('shows subsequent Codex replies after an unfinished compaction with %s', async (scenario) => {

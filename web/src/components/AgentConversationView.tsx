@@ -181,9 +181,7 @@ export default function AgentConversationView({
   const [questionTarget, setQuestionTarget] = useState<{
     owner: string; question: ConversationQuestion; initialText?: string;
   } | null>(null);
-  const [resendCandidate, setResendCandidate] = useState<{
-    clientRequestId: string;
-  } | null>(null);
+  const [outgoingCheckError, setOutgoingCheckError] = useState<string | null>(null);
   const [revertCandidate, setRevertCandidate] = useState<ConversationRevertRequest | null>(null);
   const [reverting, setReverting] = useState(false);
   const [revertNotice, setRevertNotice] = useState<{ label: Parameters<typeof t>[0]; original?: string } | null>(null);
@@ -191,6 +189,9 @@ export default function AgentConversationView({
   const revertDialog = useRef<HTMLDialogElement>(null);
   const revertProgress = useRef<HTMLParagraphElement>(null);
   const revertDescriptionId = useId();
+  const displayDescriptor = conversation.displayDescriptor === undefined
+    ? conversation.descriptor : conversation.displayDescriptor;
+  const displayedRun = displayDescriptor?.run;
   const revertRun = conversation.descriptor?.run;
   const revertOpen = revertCandidate !== null;
   const closeRevert = (): void => {
@@ -201,7 +202,7 @@ export default function AgentConversationView({
     setReverting(false);
     setRevertNotice(null);
     return () => { revertFlight.current = null; };
-  }, [revertRun?.agentId, revertRun?.paneId, revertRun?.runId, revertRun?.sessionId]);
+  }, [displayedRun?.agentId, displayedRun?.paneId, displayedRun?.runId, displayedRun?.sessionId]);
   useBackButton(revertOpen, closeRevert, false, () => revertFlight.current !== null);
   useLayoutEffect(() => {
     const dialog = revertDialog.current;
@@ -220,13 +221,13 @@ export default function AgentConversationView({
   const [, setCompletedEntryRefreshSettled] = useState(0);
   conversationRef.current = conversation;
   const atLatestWindow = conversation.atLatest !== false;
-  const sessionId = conversation.descriptor?.session.sessionId ?? null;
+  const sessionId = displayDescriptor?.session.sessionId ?? null;
   useEffect(() => {
     setCompactionDetail(null);
     setSheetKey(null);
     setPlanSheet(null);
     setGoalSheet(null);
-    setResendCandidate(null);
+    setOutgoingCheckError(null);
   }, [sessionId]);
 
   const enterReadingMode = (): void => {
@@ -281,7 +282,12 @@ export default function AgentConversationView({
     && conversation.status === 'ready' && !conversation.sending && !conversation.interrupting
     && !working && (!activity || activity === 'idle') && !revertFlight.current;
   const confirmRevert = async (): Promise<void> => {
-    if (!revertCandidate || !conversation.revertMessage || !revertRun || revertFlight.current) return;
+    if (!revertCandidate || revertFlight.current) return;
+    if (!conversation.revertMessage || !revertRun) {
+      setRevertCandidate(null);
+      setRevertNotice({ label: 'agentConversation.revertUnavailable' });
+      return;
+    }
     const operation = {};
     revertFlight.current = operation;
     setReverting(true);
@@ -307,8 +313,6 @@ export default function AgentConversationView({
       setRevertNotice({ label });
     }
   };
-  const displayDescriptor = conversation.displayDescriptor === undefined
-    ? conversation.descriptor : conversation.displayDescriptor;
   const questionOwner = displayDescriptor && JSON.stringify([
     displayDescriptor.session.agentId, displayDescriptor.session.sessionId,
     displayDescriptor.run?.paneId, displayDescriptor.viewId,
@@ -337,6 +341,7 @@ export default function AgentConversationView({
       q.id === questionTarget.question.id) ?? questionTarget.question
     : null;
   const openQuestion = selectedQuestion && canKeepAnswerOpen(questionStatus(selectedQuestion)) ? selectedQuestion : null;
+  const openQuestionAttempt = openQuestion ? questionAttempt(openQuestion.id) : undefined;
   useEffect(() => {
     if (questionTarget && !openQuestion) setQuestionTarget(null);
   }, [questionTarget, openQuestion]);
@@ -390,7 +395,6 @@ export default function AgentConversationView({
     if (sheetKey != null && !sheetMessage) setSheetKey(null);
   }, [sheetKey, sheetMessage]);
   useBackButton(sheetKey != null, () => setSheetKey(null));
-  useBackButton(resendCandidate != null, () => setResendCandidate(null));
   const consumeCompletedEntry = useCallback((request: number): void => {
     if (request <= 0 || completedEntryConsumedRef.current === request) return;
     completedEntryConsumedRef.current = request;
@@ -729,6 +733,9 @@ export default function AgentConversationView({
             <div key={key} className="chat-entry-row" data-completed-entry-key={key}>
               {message.questions ? message.questions.map((question) => {
                 const status = questionStatus(question);
+                const attempt = questionAttempt(question.id);
+                const answerAction = attempt?.retryExpired ? 'chat.outgoing.retryUnknown'
+                  : status ? 'chat.outgoing.retry' : 'agentConversation.answer';
                 return <div key={question.id}>
                   <div className="chat-bubble chat-them" data-conversation-copy-root
                     data-conversation-copy-id={question.id}>{question.prompt}</div>
@@ -737,14 +744,14 @@ export default function AgentConversationView({
                   </div>}
                   {canOpenAnswer && questionOwner && (status === null || status === 'chat.outgoing.unknown')
                     && <button type="button" className="chat-gate-btn"
-                      aria-label={t(status ? 'chat.outgoing.retry' : 'agentConversation.answer') + ' ' + question.prompt}
+                      aria-label={t(answerAction) + ' ' + question.prompt}
                       onClick={() => {
                         if (questionTarget?.question.id === question.id) return;
                         onOpenTool?.();
-                        const initialText = status ? questionAttempt(question.id)?.text : undefined;
+                        const initialText = status ? attempt?.text : undefined;
                         setQuestionTarget({ owner: questionOwner, question, ...(initialText ? { initialText } : {}) });
                       }}>
-                      {t(status ? 'chat.outgoing.retry' : 'agentConversation.answer')}
+                      {t(answerAction)}
                     </button>}
                 </div>;
               }) : <ConversationEntry message={message} running={runningTools.has(message)} copyId={key}
@@ -777,21 +784,21 @@ export default function AgentConversationView({
                       aria-label={t(outgoing.status === 'unknown'
                         ? 'chat.outgoing.retryUnknown' : 'chat.outgoing.retry')}
                       onClick={() => {
-                        const queriedSessionId = sessionId;
-                        void conversation.retryOutgoing?.(outgoing.clientRequestId).then((unresolved) => {
-                          if (outgoing.status === 'unknown' && unresolved
-                            && conversation.resendOutgoing
-                            && conversationRef.current.descriptor?.session.sessionId === queriedSessionId) {
-                            setResendCandidate({
-                              clientRequestId: outgoing.clientRequestId,
-                            });
-                          }
-                        }).catch(() => {});
+                        setOutgoingCheckError(null);
+                        const queriedView = questionOwner;
+                        void conversation.retryOutgoing?.(outgoing.clientRequestId).catch(() => {
+                          const current = conversationRef.current.displayDescriptor ?? conversationRef.current.descriptor;
+                          const currentView = current && JSON.stringify([
+                            current.session.agentId, current.session.sessionId, current.run?.paneId, current.viewId,
+                          ]);
+                          if (currentView === queriedView) setOutgoingCheckError(outgoing.clientRequestId);
+                        });
                       }}>
                       {t(outgoing.status === 'unknown'
                         ? 'chat.outgoing.retryUnknown' : 'chat.outgoing.retry')}
                     </button>
                   )}
+                  {outgoingCheckError === outgoing.clientRequestId && <span role="status">{t('chat.sendUnknown')}</span>}
                 </div>
               )}
               {plan && <ConversationPlanSummary plan={plan} onOpen={() => { onOpenTool?.(); setPlanSheet(plan); }} />}
@@ -861,6 +868,8 @@ export default function AgentConversationView({
       <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
       {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
         initialText={questionTarget.initialText ?? ''}
+        {...(openQuestionAttempt?.status === 'unknown' ? { lockedText: openQuestionAttempt.text } : {})}
+        checkingDelivery={openQuestionAttempt?.retryExpired === true}
         textQuestion={!openQuestion.options?.length} interaction={{
           id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
           intent: 'input_request', prompt: openQuestion.prompt, canCancel: true,
@@ -877,25 +886,6 @@ export default function AgentConversationView({
           }
           setQuestionTarget((current) => current === questionTarget ? null : current);
         }} />}
-      {resendCandidate && <OverlayPortal>
-        <div className="settings-confirm-backdrop cc-queue-dialog-backdrop"
-          onClick={() => setResendCandidate(null)}>
-          <div className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
-            aria-label={t('chat.outgoing.resendTitle')}
-            onClick={(event) => event.stopPropagation()}>
-            <h2>{t('chat.outgoing.resendTitle')}</h2>
-            <p>{t('chat.outgoing.resendBody')}</p>
-            <div className="settings-confirm-actions">
-              <button type="button" onClick={() => setResendCandidate(null)}>{t('common.cancel')}</button>
-              <button type="button" className="danger" onClick={() => {
-                const candidate = resendCandidate;
-                setResendCandidate(null);
-                void conversation.resendOutgoing?.(candidate.clientRequestId).catch(() => {});
-              }}>{t('chat.outgoing.resendConfirm')}</button>
-            </div>
-          </div>
-        </div>
-      </OverlayPortal>}
       {revertCandidate && <OverlayPortal>
         <dialog ref={revertDialog} className="settings-confirm-backdrop cc-queue-dialog-backdrop cc-revert-modal"
           role="alertdialog" aria-modal="true" aria-label={t('agentConversation.revert')}
@@ -912,7 +902,7 @@ export default function AgentConversationView({
               <p>{t('agentConversation.revertIntro')}<strong>{t('agentConversation.revertScope')}</strong></p>
               <p><strong>{t('agentConversation.revertIrreversible')}</strong></p>
               <p><strong>{t('agentConversation.revertFilesUnchanged')}</strong></p>
-              {revertRun?.sessionId && getConversationDraft(revertRun.agentId, revertRun.sessionId) &&
+              {displayedRun?.sessionId && getConversationDraft(displayedRun.agentId, displayedRun.sessionId) &&
                 <p><strong>{t('agentConversation.revertDraftWarning')}</strong></p>}
             </div>
             <div className="settings-confirm-actions">
