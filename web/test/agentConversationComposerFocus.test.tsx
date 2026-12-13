@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { t } from '../src/i18n';
 import AgentConversationComposer from '../src/components/AgentConversationComposer.js';
-import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
+import { ConversationSendError, type AgentConversationController } from '../src/hooks/useAgentConversation.js';
 import { beginConversationDraftSend, expireConversationDraftSend, saveConversationDraft } from '../src/conversationDraftStore.js';
 
 vi.mock('../src/hooks/useUpload.js', () => ({
@@ -74,6 +74,38 @@ it('leaves the Enter used to commit IME text in the desktop conversation compose
 
   fireEvent.keyDown(input, { key: 'Enter' });
   await waitFor(() => expect(send.mock.calls).toEqual([['确认内容', expect.objectContaining({ queueHint: false })]]));
+});
+
+it.each(['timeline', 'queue'] as const)('hands the draft to the %s once and restores it only on rejection', async (owner) => {
+  const model = conversation();
+  let reject!: (error: Error) => void;
+  model.send = (text, options) => {
+    model.localSubmissions = [{ clientRequestId: options!.clientRequestId!, text, owner, status: 'sending', createdAt: Date.now() }];
+    return new Promise<void>((_, fail) => { reject = fail; });
+  };
+  const composer = () => <AgentConversationComposer agentId="pi" sessionId={`handoff-${owner}`}
+    desktop busy={owner === 'queue'} conversation={{ ...model }} />;
+  const { rerender } = render(composer());
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  input.focus();
+  fireEvent.change(input, { target: { value: 'my message' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  rerender(composer());
+  expect(input.value).toBe('');
+  expect(document.activeElement).toBe(input);
+  const submission = model.localSubmissions?.[0];
+  if (!submission) throw new Error('Expected a local submission');
+  submission.status = 'unknown';
+  await act(async () => { reject(new ConversationSendError('timeout', true, 'sendUnknown')); });
+  rerender(composer());
+  expect(input.value).toBe('');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(model.localSubmissions?.[0]?.clientRequestId).toBe(submission.clientRequestId);
+  model.localSubmissions = [];
+  await act(async () => { reject(new ConversationSendError('rejected', false, 'sendFailed')); });
+  rerender(composer());
+  expect(input.value).toBe('my message');
+  expect(document.activeElement).toBe(input);
 });
 
 it('keeps expired original text editable and checks its original ID on an unchanged retry', async () => {

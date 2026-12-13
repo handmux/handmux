@@ -213,6 +213,11 @@ function AgentConversationComposer({
     if (document.activeElement === ref.current) ref.current?.blur();
   };
   const draftLocked = sending || submitting || pendingCanRetry;
+  // Keep the original for retry, but show it only once while the timeline or queue owns it.
+  const pendingDisplayed = pendingCanRetry && conversation.localSubmissions?.some(
+    (item) => item.clientRequestId === draft.pending?.id,
+  );
+  const displayValue = pendingDisplayed && draft.pending?.shortcut === undefined ? '' : value;
   const draftLockedRef = useRef(draftLocked);
   const submissionRef = useRef<{ owner: typeof editOwner; deferred: string; id?: string } | null>(null);
   const voiceAnchorRef = useRef<{ head: string; tail: string; owner: typeof textOwner } | null>(null);
@@ -454,7 +459,7 @@ function AgentConversationComposer({
       setError(cause instanceof Error && cause.message ? cause.message : t('chat.stopFailed'));
     }
   };
-  useLayoutEffect(() => autoGrow(ref.current), [value]);
+  useLayoutEffect(() => autoGrow(ref.current), [displayValue]);
   const cardPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!isConversationComposerCardPointerTarget(event.currentTarget, event.target)) return;
     const button = event.target instanceof Element && event.target.closest('button');
@@ -523,13 +528,13 @@ function AgentConversationComposer({
       {(voice.error || error || upload?.label || (draft.pending && !conversation.sending && !submitting))
         && <div className="cc-notice" role="alert">
           {voice.error || error || upload?.label || t(pendingCanRetry ? 'chat.sendUnknown' : 'chat.sendRetryExpired')}
-          {draft.pending?.shortcut && !conversation.sending && !submitting
+          {draft.pending?.shortcut && !pendingDisplayed && !conversation.sending && !submitting
             && <div className="cc-notice-prompt" dir="auto">{draft.pending.shortcut}</div>}
         </div>}
       {queueContent}
       <div className={`cc-card${capturing ? ' recording' : ''}${recognizing ? ' recognizing' : ''}`}
         onPointerDown={cardPointerDown} onPointerMove={cardPointerMove} onPointerUp={cardPointerUp} onClick={cardClick}>
-        <textarea ref={ref} className="cc-text" rows={2} value={value}
+        <textarea ref={ref} className="cc-text" rows={2} value={displayValue}
           aria-readonly={draftLocked}
           onBeforeInput={(event) => { if (draftLocked) event.preventDefault(); }}
           placeholder={t('chat.composer.placeholder')}
@@ -546,7 +551,7 @@ function AgentConversationComposer({
           onCompositionEnd={(event) => {
             const owner = compositionOwnerRef.current;
             compositionOwnerRef.current = null;
-            if (owner && owner !== textOwner) event.currentTarget.value = value;
+            if (owner && owner !== textOwner) event.currentTarget.value = displayValue;
           }}
           onChange={(event) => {
             if (draftLockedRef.current || (compositionOwnerRef.current && compositionOwnerRef.current !== textOwner)) return;

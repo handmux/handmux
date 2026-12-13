@@ -20,6 +20,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 对话消息出现在气泡或待发队列时，输入框不再重复显示原文。明确发送失败时自动恢复草稿。
 - 修复电脑重启后，Codex 后台服务的失效链接导致项目 Agent 无法恢复原会话的问题。
 - 修复项目 Agent 启动期间遇到 tmux 重启，可能无法再次启动或删除的问题。删除受阻时区分启动未确认、停止未确认和待处理任务。
 
