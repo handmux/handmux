@@ -191,8 +191,8 @@ function configChanges(
     const running = st[key];
     if (running != null && String(cfg[key]) !== String(running)) out.push({ key, from: running, to: cfg[key] });
   }
-  const currentRex = st.terminalBackends?.rex !== false;
-  const requestedRex = cfg.terminalBackends.rex !== false;
+  const currentRex = st.terminalBackends?.rex === true;
+  const requestedRex = cfg.terminalBackends.rex === true;
   if (currentRex !== requestedRex) {
     out.push({ key: t('setup.rexExperimental'),
       from: t(currentRex ? 'setup.rexDiscovery' : 'setup.off'),

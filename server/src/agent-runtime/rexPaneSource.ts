@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { basename, isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { executablePath, stripDeletedMarker } from '../agents/processIdentity.js';
 import { isForegroundProcess, normTty, parseTtyProcessRows, TTY_PROCESS_FORMAT } from '../agents/scanUtils.js';
 import type { RunCommand, TtyProcessRow } from '../agents/scanUtils.js';
@@ -9,6 +10,7 @@ import { createRexTerminal, isRexBlock, rexRecord, RexTerminalError } from '../r
 import type { RexPaneTarget, RexRequestLifetime } from '../rexTerminal.js';
 import { configuredTerminalBackends, parseTerminalBackends, resolveRexSocket } from '../terminalBackendConfig.js';
 import { parseRexPaneAddress, rexPaneId, rexSessionId, rexWindowId } from '../terminalBackends.js';
+import { isTmuxServerAbsent } from '../tmux/format.js';
 import { isPaneId } from '../tmux/commands.js';
 import type { ForegroundProcessIdentity, LivePane, ReadonlyPaneSource } from './adapter.js';
 import { processStartedAt } from './tmuxRuntime.js';
@@ -240,16 +242,18 @@ async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[],
 }
 
 export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBounded, pollMs = 1_000 }: {
-  tmux: ReadonlyPaneSource; socket: () => string | undefined; agentIds?: readonly string[]; run?: RunCommand; pollMs?: number;
+  tmux: ReadonlyPaneSource; socket: (() => string | undefined) | undefined; agentIds?: readonly string[]; run?: RunCommand; pollMs?: number;
 }): ReadonlyPaneSource {
   const listeners = new Set<(snapshot: readonly LivePane[]) => void>();
   let tmuxSnapshot: readonly LivePane[] = [];
   let rexPanes: readonly LivePane[] = [];
+  let publishedRex: readonly LivePane[] = [];
   let rexPending: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let unsubscribeTmux: (() => void) | undefined;
   const snapshot = () => [...tmuxSnapshot, ...rexPanes];
   const publish = () => {
+    publishedRex = rexPanes;
     const state = snapshot();
     for (const listener of listeners) {
       try { listener(structuredClone(state)); } catch { /* another subscriber can still receive the snapshot */ }
@@ -258,20 +262,32 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
   const refreshRex = (): Promise<void> => {
     rexPending ??= (async () => {
       try {
-        const path = socket();
+        const path = socket?.();
         const panes = path ? await rexSnapshot(createRexTerminal(path), rexPanes, run) : rexPanes.map(unavailable);
         rexPanes = agentIds === undefined ? panes : panes.map(pane => ({ ...pane, agentIds: [...agentIds] }));
       } catch { rexPanes = rexPanes.map(unavailable); }
     })().finally(() => { rexPending = undefined; });
     return rexPending;
   };
-  const poll = () => { void refreshRex().then(publish); };
+  const poll = () => {
+    void refreshRex().then(() => {
+      // Active panes need periodic process validation. Publish an outage or removal only once.
+      if (rexPanes.some(pane => pane.availability !== 'unknown') || !isDeepStrictEqual(rexPanes, publishedRex)) publish();
+    });
+  };
   return {
     async list() {
-      await Promise.all([
-        tmux.list().then(value => { tmuxSnapshot = value; }),
-        refreshRex(),
-      ]);
+      if (!socket) return tmux.list();
+      const refresh = refreshRex();
+      try { tmuxSnapshot = await tmux.list(); }
+      catch (error) {
+        if (!(error instanceof Error) || !isTmuxServerAbsent(error.message)) throw error;
+        await refresh;
+        if (!rexPanes.length) throw error;
+        // No tmux server is normal on a Rex-only host, but cannot prove prior panes were deleted.
+        tmuxSnapshot = tmuxSnapshot.map(unavailable);
+      }
+      await refresh;
       return structuredClone(snapshot());
     },
     async isPaneMissing(paneId: string): Promise<boolean> {
@@ -281,7 +297,7 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
         catch { return false; }
       }
       try {
-        const path = socket();
+        const path = socket?.();
         if (!path) return false;
         // Revision 31 reads block placement per session. A concurrent transfer can evade all
         // those reads, so only an independently verified instance change authorizes cleanup.
@@ -289,6 +305,7 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
       } catch { return false; }
     },
     subscribe(listener) {
+      if (!socket) return tmux.subscribe(listener);
       listeners.add(listener);
       if (listeners.size === 1 && !timer) {
         unsubscribeTmux = tmux.subscribe(value => { tmuxSnapshot = value; publish(); });

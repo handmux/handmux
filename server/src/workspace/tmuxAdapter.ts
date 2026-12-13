@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
 import { homedir } from 'node:os';
 import { createAgentRunner } from './agentRunner.js';
-import { parseTmuxRows, tmuxFormat } from '../tmux/format.js';
+import { isTmuxServerAbsent, parseTmuxRows, tmuxFormat } from '../tmux/format.js';
 import type { CapturedTopology } from './capture.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const NO_SERVER_RE = /^(?:no server running on(?: .+)?|no sessions|error connecting to .+ \(no such file or directory\))$/i;
 const MISSING_OPTION_RE = /invalid option|unknown option|not set/i;
 const SESSION_FORMAT = tmuxFormat(['session_id', 'session_name', 'session_last_attached', '@handmux_session_id']);
 const WINDOW_FORMAT = tmuxFormat(['session_id', 'window_id', 'window_index', 'window_name', 'window_active', 'window_layout', '@handmux_window_id']);
@@ -56,7 +55,7 @@ function isUuid(value: unknown): value is string { return typeof value === 'stri
 function isNoServer(error: unknown): boolean {
   const fields = errorFields(error);
   if (fields.code === 'ENOENT') return true;
-  return NO_SERVER_RE.test(String(fields.stderr || fields.message || error || '').trim());
+  return isTmuxServerAbsent(String(fields.stderr || fields.message || error || ''));
 }
 function isMissingOption(error: unknown): boolean {
   const fields = errorFields(error);

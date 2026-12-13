@@ -41,7 +41,7 @@ function statDirectory(path: string): RuntimeDirectoryStat | undefined {
 export function resolveRexSocket(config: TerminalBackendsConfig, {
   platform = process.platform, env = process.env, home = homedir(), uid = process.getuid?.(), statRuntimeDirectory = statDirectory,
 }: Partial<RexSocketContext> = {}): string | undefined {
-  if (config.rex === false || (platform !== 'darwin' && platform !== 'linux')) return undefined;
+  if (config.rex !== true || (platform !== 'darwin' && platform !== 'linux')) return undefined;
   const override = absoluteDirectory(env.REX_RUNTIME_DIR);
   if (override) return join(override, 'server.sock');
   const accountHome = absoluteDirectory(home);

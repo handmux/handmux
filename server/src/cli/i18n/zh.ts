@@ -265,7 +265,7 @@ export default {
   'setup.secName': '名称',
   'setup.secPort': '端口',
   'setup.secTerminalBackends': '终端后端',
-  'setup.backendsAbout': 'tmux 必选。本机 Rex Server 运行时可以访问 Rex 会话。',
+  'setup.backendsAbout': 'tmux 必选。Rex 默认关闭，开启后自动发现本机 Rex Server 的会话。',
   'setup.rexDiscovery': '自动发现',
   'setup.rexExperimental': 'Rex 终端（实验性）',
   'setup.secToken': 'Token 登录',

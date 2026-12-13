@@ -43,7 +43,7 @@ describe('resolveConfig', () => {
     expect(c.port).toBe(3000);
     expect(c.host).toBe('127.0.0.1');
   });
-  it('leaves automatic Rex discovery implicit and preserves an explicit switch', () => {
+  it('leaves Rex off by default and preserves an explicit switch', () => {
     const file = { terminalBackends: { tmux: true, rex: true } };
     const disabled = { terminalBackends: { tmux: true, rex: false } };
     expect(resolveConfig({}, {}, {}, gen).terminalBackends).toEqual({ tmux: true });
@@ -58,8 +58,8 @@ describe('resolveConfig', () => {
   });
   it('explains which source selected the terminal backends, including explicit tmux-only', () => {
     const backendRow = (cfg = {}) => explainConfig({}, cfg, '/home/config.json', {}).find(row => row.key === 'terminalBackends');
-    expect(backendRow()).toMatchObject({ display: 'tmux + Rex (auto)', origin: 'default' });
-    expect(backendRow({ terminalBackends: { tmux: true } })).toMatchObject({ display: 'tmux + Rex (auto)', origin: '/home/config.json' });
+    expect(backendRow()).toMatchObject({ display: 'tmux (Rex off)', origin: 'default' });
+    expect(backendRow({ terminalBackends: { tmux: true } })).toMatchObject({ display: 'tmux (Rex off)', origin: '/home/config.json' });
     expect(backendRow({ terminalBackends: { tmux: true, rex: false } }))
       .toMatchObject({ display: 'tmux (Rex off)', origin: '/home/config.json' });
     expect(backendRow({ terminalBackends: { tmux: true, rex: true } }))

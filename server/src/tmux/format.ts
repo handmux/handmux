@@ -1,3 +1,9 @@
+const NO_SERVER_RE = /^(?:no server running on(?: .+)?|no sessions|error connecting to .+ \(no such file or directory\))$/i;
+
+export function isTmuxServerAbsent(message: string): boolean {
+  return NO_SERVER_RE.test(message.trim());
+}
+
 const Q_ESCAPED = new Set([
   '|', '&', ';', '<', '>', '(', ')', '{', '}', '$', '`', '\\', '"', "'", '*', '?', '[', '#', ' ', '=', '%', '\n', '\t',
 ]);

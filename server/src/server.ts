@@ -206,7 +206,9 @@ const workspace = createWorkspaceRuntime({
 
 // Reconciliation uses a shared pane roster. The legacy Hook sources still inspect tmux.
 const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: 3_000 });
-const agentPanes = createRexAgentPaneSource({ tmux: tmuxAgentPanes, socket: rexSocket, agentIds: ['codex'] });
+const agentPanes = createRexAgentPaneSource({
+  tmux: tmuxAgentPanes, socket: cfg.terminalBackends.rex === true ? rexSocket : undefined, agentIds: ['codex'],
+});
 const agentProcess = createLocalAgentProcessContext();
 
 async function verifyManagedRexCodexPane(socket: string, pane: string, anchor?: NonNullable<AgentRunLease['process']>) {

@@ -67,12 +67,12 @@ describe('local Rex socket selection', () => {
     } finally { rmSync(parent, { recursive: true, force: true }); }
   });
 
-  it('discovers Rex by default and skips all runtime directories when explicitly disabled', () => {
+  it('ignores Rex runtime directories unless explicitly enabled', () => {
     const context = {
       platform: 'linux', env: { REX_RUNTIME_DIR: '/tmp/test' },
       statRuntimeDirectory: () => { throw new Error('unexpected filesystem access'); },
     };
-    expect(resolveRexSocket({ tmux: true }, context)).toBe('/tmp/test/server.sock');
+    expect(resolveRexSocket({ tmux: true }, context)).toBeUndefined();
     expect(resolveRexSocket({ tmux: true, rex: false }, context)).toBeUndefined();
   });
 });

@@ -151,7 +151,7 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   if (env.REX_BLOCK !== undefined) {
     const context = { env, home, pid: process.pid };
     const verified = await resolveRexPane(context) ?? await resolveTmuxPane(context);
-    if (!verified) throw new Error('managed Codex requires a verified tmux or Rex pane; launch it from the terminal pane');
+    if (!verified) throw new Error('managed Codex requires a verified tmux or Rex pane. For Rex, enable discovery in handmux setup and run handmux restart.');
     pane = verified;
   }
   const socketPath = codexAppSocketPath(pane, home);

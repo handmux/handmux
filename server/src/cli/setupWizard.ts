@@ -109,7 +109,7 @@ export async function runSetup({
       } catch (e) { if (e !== CANCELLED) throw e; }
     }
     for (;;) {
-      const rexEnabled = a.terminalBackends?.rex !== false;
+      const rexEnabled = a.terminalBackends?.rex === true;
       // Esc / Ctrl-C AT THE HUB (or during first-run onboarding) exits setup — caught by the outer try.
       const choice = await ask(select({
         message: t('setup.hubTitle'),
@@ -206,10 +206,9 @@ async function editTerminalBackends(current?: TerminalBackendsConfig): Promise<T
   note(t('setup.backendsAbout'));
   const discover = await ask(confirm({
     message: withBack(`${t('setup.rexExperimental')} · ${t('setup.rexDiscovery')}`),
-    initialValue: current?.rex !== false,
+    initialValue: current?.rex === true,
   }));
-  if (!discover) return { tmux: true, rex: false };
-  return current?.rex === true ? current : { tmux: true };
+  return { tmux: true, rex: discover };
 }
 
 async function editBrowserDomain(a: SetupAnswers): Promise<string> {

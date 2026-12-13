@@ -56,7 +56,7 @@ describe('setup wizard authentication', () => {
     expect(authChoice).toBeUndefined();
   });
 
-  it('starts with automatic Rex discovery and restores it after an explicit opt-out', async () => {
+  it('starts with Rex off and persists explicit opt-in, opt-out and re-enablement', async () => {
     const target = path.join(root, 'config.json');
     const original = { token: 'current-token', tunnel: 'none', host: '127.0.0.1', port: 12345, lang: 'en' };
     new PrivateStateStore(target).write(original);
@@ -64,9 +64,9 @@ describe('setup wizard authentication', () => {
     prompt.confirm.mockResolvedValueOnce(true);
     const configured = await runSetup({ target, home: root });
     expect(configured?.cfg).toMatchObject(original);
-    expect(configured?.cfg.terminalBackends).toEqual({ tmux: true });
+    expect(configured?.cfg.terminalBackends).toEqual({ tmux: true, rex: true });
     expect(prompt.confirm.mock.calls[0]?.[0]).toMatchObject({
-      message: expect.stringMatching(/Rex terminal \(experimental\).*automatic discovery/), initialValue: true,
+      message: expect.stringMatching(/Rex terminal \(experimental\).*automatic discovery/), initialValue: false,
     });
 
     prompt.select.mockResolvedValueOnce('terminalBackends').mockResolvedValueOnce('start');
@@ -82,7 +82,7 @@ describe('setup wizard authentication', () => {
     prompt.confirm.mockResolvedValueOnce(true);
     const automatic = await runSetup({ target, home: root });
     expect(prompt.confirm.mock.calls[2]?.[0].initialValue).toBe(false);
-    expect(automatic?.cfg.terminalBackends).toEqual({ tmux: true });
+    expect(automatic?.cfg.terminalBackends).toEqual({ tmux: true, rex: true });
   });
 
   it('does not add backend configuration while saving a different setup section', async () => {

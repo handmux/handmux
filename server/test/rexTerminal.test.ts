@@ -467,6 +467,48 @@ describe('shared terminal routes', () => {
     await expect(source.list()).resolves.toEqual([legacy, expect.objectContaining({ paneId: nextId, foregroundPid })]);
   });
 
+  it('lists Rex when tmux has no sessions without treating tmux errors as proof of deletion', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex({ management: true, terminalProcess: processFixture });
+    const list = vi.fn().mockRejectedValue(new Error('error connecting to /tmp/tmux/default (No such file or directory)\n'));
+    const source = createRexAgentPaneSource({ socket: () => fixture.path, run: localProcessFixture(),
+      tmux: { list, subscribe: () => () => {} } });
+    const rex = expect.objectContaining({ currentCommand: 'codex', foregroundPid });
+    await expect(source.list()).resolves.toEqual([rex]);
+    await expect(source.isPaneMissing?.('%1')).resolves.toBe(false);
+    const legacy = { paneId: '%1', sessionName: 'shared', currentCommand: 'codex', windowId: '@1', windowName: 'Tmux' };
+    list.mockResolvedValueOnce([legacy]);
+    await expect(source.list()).resolves.toEqual([legacy, rex]);
+    for (const message of ['no sessions', 'no server running on /tmp/tmux/default']) {
+      list.mockRejectedValueOnce(new Error(message));
+      await expect(source.list()).resolves.toEqual([{ ...legacy, availability: 'unknown' }, rex]);
+    }
+    list.mockRejectedValueOnce(new Error('error connecting to /tmp/tmux/default (Permission denied)'));
+    await expect(source.list()).rejects.toThrow('Permission denied');
+  });
+
+  it('uses only the tmux subscription when disabled and preserves scheduled Rex panes', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const stop = vi.fn();
+    const source = createRexAgentPaneSource({ socket: undefined,
+      tmux: { list: async () => [], subscribe: () => stop } });
+    expect(source.subscribe(vi.fn())).toBe(stop);
+    await expect(source.isPaneMissing?.(backendsModule.rexPaneId({ instance, session, window, block }))).resolves.toBe(false);
+  });
+
+  it('does not republish tmux snapshots while Rex is unavailable', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const socket = vi.fn(() => '/tmp/handmux-rex-missing/server.sock');
+    const source = createRexAgentPaneSource({ socket, pollMs: 20,
+      tmux: { list: async () => [], subscribe: listener => { listener([]); return () => {}; } } });
+    const listener = vi.fn();
+    const stop = source.subscribe(listener);
+    try {
+      await vi.waitFor(() => expect(socket.mock.calls.length).toBeGreaterThan(2));
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
   it('does not report authoritative pane deletion during a source outage', async () => {
     const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
     const fixture = await startRex();
@@ -510,6 +552,11 @@ describe('shared terminal routes', () => {
     const fixture = await startRex({ runtimeDirectory, terminalProcess: processFixture });
     const env = { REX_RUNTIME_DIR: runtimeDirectory, REX_BLOCK: block, TMUX_PANE: '%1', TMUX: '/tmp/tmux-fixture,123,0' };
     const context = { env, home: runtimeDirectory, pid: callerPid };
+    expect(await resolveRexLaunchPane(context, localProcessFixture())).toBeNull();
+    expect(fixture.controlConnections()).toBe(0);
+    const configDir = join(runtimeDirectory, '.handmux');
+    mkdirSync(configDir, { mode: 0o700 });
+    writeFileSync(join(configDir, 'config.json'), JSON.stringify({ terminalBackends: { tmux: true, rex: true } }), { mode: 0o600 });
     expect(await resolveRexLaunchPane(context, localProcessFixture('ttys077', 'ttys085'))).toEqual(
       backendsModule.rexPaneId({ instance, session, window, block }),
     );
@@ -519,8 +566,6 @@ describe('shared terminal routes', () => {
     expect(await resolveRexLaunchPane(context, nested)).toBeNull();
     expect(await resolveTmuxLaunchPane(context, nested)).toEqual('%1');
     expect(fixture.controlConnections()).toBe(connections);
-    const configDir = join(runtimeDirectory, '.handmux');
-    mkdirSync(configDir, { mode: 0o700 });
     writeFileSync(join(configDir, 'config.json'), JSON.stringify({ terminalBackends: { tmux: true, rex: false } }), { mode: 0o600 });
     expect(await resolveRexLaunchPane(context, localProcessFixture())).toBeNull();
     expect(fixture.controlConnections()).toBe(connections);
@@ -906,22 +951,24 @@ describe('shared terminal routes', () => {
     expect(tmuxWrites).toHaveBeenCalledWith('%19', 'Enter');
   });
 
-  it('leaves the local Rex socket alone when off and discovers a late start with default configuration', async () => {
+  it('leaves the local Rex socket alone when off and discovers a late start only when enabled', async () => {
     const directory = mkdtempSync('/tmp/hm-rex-late-');
     try {
       const context = { platform: 'darwin' as const, env: { REX_RUNTIME_DIR: directory } };
       const disabled = app(resolveRexSocket({ tmux: true, rex: false }, context));
-      const automatic = app(resolveRexSocket({ tmux: true }, context));
+      const defaults = app(resolveRexSocket({ tmux: true }, context));
       const enabled = app(resolveRexSocket({ tmux: true, rex: true }, context));
-      await automatic.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
-      expect((await automatic.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
+      await enabled.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      expect((await enabled.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
       const fixture = await startRex({ runtimeDirectory: directory });
       await disabled.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
       expect((await disabled.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
-      await automatic.get('/api/config').expect(401);
+      await enabled.get('/api/config').expect(401);
       expect(fixture.controlConnections()).toBe(0);
-      await discover(automatic);
-      expect((await automatic.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux', 'rex']);
+      await defaults.get('/api/sessions').set(auth).expect(200, [tmuxSession]);
+      expect((await defaults.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux']);
+      expect(fixture.controlConnections()).toBe(0);
+      expect((await enabled.get('/api/config').set(auth).expect(200)).body.sessionCreateBackends).toEqual(['tmux', 'rex']);
       await discover(enabled);
     } finally { cleanups.push(async () => { rmSync(directory, { recursive: true, force: true }); }); }
   });
@@ -931,7 +978,7 @@ describe('shared terminal routes', () => {
     const runtime = join(directory, 'runtime');
     const rexDirectory = join(runtime, 'rex');
     try {
-      const api = app(() => resolveRexSocket({ tmux: true }, {
+      const api = app(() => resolveRexSocket({ tmux: true, rex: true }, {
         platform: 'linux',
         env: { XDG_RUNTIME_DIR: runtime },
         home: directory,
