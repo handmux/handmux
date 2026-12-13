@@ -636,7 +636,7 @@ export default function App() {
   const projectDeleteBusyRef = useRef(false);
   const [projectRoleMutation,setProjectRoleMutation] = useState<'stop'|'delete'|null>(null);
   const projectDeleteBusy=projectRoleMutation!==null;
-  const [projectDeleteError,setProjectDeleteError] = useState<{projectId:string;roleId:string;message:string}|null>(null);
+  const [projectDeleteError,setProjectDeleteError] = useState<{projectId:string;roleId:string;message:string;configOnlyVersion?:number}|null>(null);
   const projectMenuRoles = projectRoleMenu ? projectItems(projectRoleMenu.project.id,projectRoleMenu.roles,projectRoleMenu.terminals??[]) : [];
   const openProjectRoleMenu = (project:Project,role:ProjectAgentRole,roles:ProjectAgentRole[],terminals:ProjectTerminalSnapshot[]=projectTabTerminals):void => {
     if(projectDeleteBusyRef.current)return;
@@ -2898,13 +2898,16 @@ export default function App() {
       }
     }finally{projectDeleteBusyRef.current=false;setProjectRoleMutation(null);}
   };
-  const deleteManagedProjectRole = async ():Promise<void> => {
+  const canRemoveConfig = !!projectRoleMenu && projectDeleteError?.projectId===projectRoleMenu.project.id
+    && projectDeleteError.roleId===projectRoleMenu.role.id && projectDeleteError.configOnlyVersion===projectRoleMenu.role.version;
+  const deleteManagedProjectRole = async (options?:{configOnly:true}):Promise<void> => {
+    if(options && !canRemoveConfig)return;
     const target=projectRoleMenu;if(!target || projectDeleteBusyRef.current)return;
     projectDeleteBusyRef.current=true;setProjectRoleMutation('delete');setProjectDeleteError(null);
     const navigationEpoch=sessionSelectionRef.current;
     const release=projectAgent.hold(target.project.id,target.role.id);
     try {
-      try {await deleteProjectAgent(target.project.id,target.role.id,target.role.version);}
+      try {await deleteProjectAgent(target.project.id,target.role.id,target.role.version,options);}
       catch(error){if(!(error instanceof ApiError && error.code==='PROJECT_AGENT_NOT_FOUND'))throw error;}
       const all=projectItems(target.project.id,target.roles,target.terminals??[]);const remaining=all.filter(item=>item.id!==target.role.id&&(item.kind==='terminal'||!projectAgent.isRemoved(target.project.id,item.id)));
       if(navigationEpoch===sessionSelectionRef.current && perspectiveRef.current==='project'
@@ -2930,9 +2933,13 @@ export default function App() {
           :code==='TASK_TRANSITION_INVALID'?'project.agent.stopPendingTask'
           :code==='PROJECT_AGENT_LAUNCH_UNCONFIRMED'?'project.agent.deleteLaunchUnknown'
           :code==='PROJECT_AGENT_STOP_UNCONFIRMED'?'project.agent.deleteStopUnknown'
+          :code==='PROJECT_AGENT_ADOPTION_PENDING'?'project.agent.deleteAdoptionPending'
           :code==='PROJECT_AGENT_RUNTIME_UNAVAILABLE'?'project.agent.deleteRuntimeUnavailable'
           :'project.agent.deleteUnconfirmed';
-        setProjectDeleteError({projectId:target.project.id,roleId:target.role.id,message:t(key)});
+        const allowConfigOnly=code==='PROJECT_AGENT_LAUNCH_UNCONFIRMED' || code==='PROJECT_AGENT_STOP_UNCONFIRMED'
+          || code==='PROJECT_AGENT_IDENTITY_MISMATCH';
+        setProjectDeleteError({projectId:target.project.id,roleId:target.role.id,message:t(key),
+          ...(allowConfigOnly?{configOnlyVersion:target.role.version}:{})});
         void getProjectAgent(target.project.id,target.role.id).then(role=>{
           projectRoles.record(role);
           setProjectRoleMenu(current=>current?.role.id===target.role.id && current.project.id===target.project.id?{...current,role,roles:current.roles.map(row=>row.id===role.id?role:row)}:current);
@@ -5692,7 +5699,10 @@ export default function App() {
           ...(projectRoleMenu.stopChoice && projectRoleMenu.stopEpoch===projectSizeEpoch?[{key:`stop-agent-${projectRoleMenu.stopChoice.expectedOperationId}-${projectRoleMenu.stopChoice.expectedRunId}`,icon:<StopIcon />,label:t(projectRoleMutation==='stop'?'project.agent.stopping':'project.agent.stop'),danger:true,confirm:true,
             confirmLabel:t('project.agent.stopConfirm'),disabled:projectDeleteBusy,onClick:stopManagedProjectRole}]:[]),
           {key:'delete-agent',icon:<XIcon />,label:t(projectRoleMutation==='delete'?'project.agent.deleting':'project.agent.delete'),danger:true,confirm:true,
-            confirmLabel:t('project.agent.deleteConfirm'),disabled:projectDeleteBusy,onClick:deleteManagedProjectRole},
+            confirmLabel:t('project.agent.deleteConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteManagedProjectRole()},
+          ...(canRemoveConfig?[{key:'remove-agent-config',icon:<XIcon />,label:t('project.agent.deleteConfigOnly'),
+            danger:true,confirm:true,confirmLabel:t('project.agent.deleteConfigConfirm'),disabled:projectDeleteBusy,
+            onClick:()=>deleteManagedProjectRole({configOnly:true})}]:[]),
         ] : []}>
         {projectSizeMenu === projectRoleMenu && windowSizeControls(projectSizeWindow)}
         {projectDeleteError && projectDeleteError.projectId===projectRoleMenu?.project.id && projectDeleteError.roleId===projectRoleMenu.role.id && <p className="sheet-error" role="alert">{projectDeleteError.message}</p>}

@@ -13,6 +13,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
+- 删除项目 Agent 时无法核实运行状态，可再次确认「仅删除 Agent 配置」，保留运行中的进程、项目文件和历史对话。
 - 终端抽屉的会话使用叠窗图标，更容易和下方的终端窗口区分。
 
 ### Fixed

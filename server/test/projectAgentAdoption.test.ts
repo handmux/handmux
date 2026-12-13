@@ -280,6 +280,11 @@ it('recovers a completed move on reopening the role after losing the acknowledge
   const record = () => db.prepare('SELECT record_json FROM project_agent_launches WHERE role_id = ?').get(role!.id)?.record_json;
   const pending = record();
   expect(JSON.parse(String(pending)).target).toBeUndefined();
+  const readCarrier=vi.spyOn(f.carrier,'read').mockClear();
+  await expect(f.launch.remove(f.projectId,role!.id,{expectedVersion:1,configOnly:true}))
+    .rejects.toMatchObject({code:'PROJECT_AGENT_ADOPTION_PENDING'});
+  expect(readCarrier).not.toHaveBeenCalled();
+  expect(record()).toBe(pending);
   const readonly = f.makeLaunch();
   const recovered = await readonly.read(f.projectId, role!.id);
   expect(recovered).toMatchObject({ status: 'running', run: source.ref, target: { paneId: source.ref.paneId } });

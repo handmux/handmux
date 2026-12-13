@@ -388,6 +388,8 @@ export function createProjectAgentLaunchService(options: {
   },
   async remove(projectId:string,roleId:string,input:Record<string,unknown>):Promise<void>{
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
+   const configOnly=input.configOnly;
+   if(configOnly!==undefined && configOnly!==true)throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',400,'configOnly must be true when provided');
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
     const check=async()=>{
      assertRequestAuthority();const {role}=await config(projectId,roleId);assertRequestAuthority();
@@ -396,7 +398,10 @@ export function createProjectAgentLaunchService(options: {
     };
     await check();assertRequestAuthority();
     const intent=store().get(roleId);
-    if(intent){
+    const pendingAdoption=intent && intent.adoption?.operationId===intent.operationId && !intent.target;
+    // A pending move may still own a staging pane. Keep the reservation until it is reconciled.
+    if(configOnly && pendingAdoption)throw new ProjectTaskError('PROJECT_AGENT_ADOPTION_PENDING',409,'Finish the pending Agent move or use normal deletion first');
+    if(intent && !configOnly){
      const checkRun=()=>{
       const paneId=intent.target?.paneId;if(!paneId)return;
       const lease=options.currentRun(paneId);
@@ -405,7 +410,6 @@ export function createProjectAgentLaunchService(options: {
        throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent process identity changed; refresh before deleting');
      };
      let observed=await options.carrier.read(intent);assertRequestAuthority();
-     const pendingAdoption=intent.adoption?.operationId===intent.operationId && !intent.target;
      if(pendingAdoption && observed.kind!=='owned' && await options.carrier.adoption?.discardStaging(intent)) {
       await check(); assertRequestAuthority();
       await options.runtime.requireStore().deleteProjectAgent(projectId,roleId,expectedVersion);

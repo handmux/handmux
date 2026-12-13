@@ -161,7 +161,11 @@ export const startProjectAgent=async(projectId:string,roleId:string,input:{expec
 export const stopProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;expectedOperationId:string;expectedRunId:string})=>
   agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/stop`,{...json('POST',input),timeoutMs:15000}));
 
-export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number):Promise<void>=>{await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{...json('DELETE',{expectedVersion}),timeoutMs:15000});};
+export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number,options?:{configOnly:true}):Promise<void>=>{
+  await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{
+    ...json('DELETE',{expectedVersion,...options}),timeoutMs:15000,
+  });
+};
 
 function terminalResource(value:unknown):import('./contracts.js').ProjectTerminal {
  const row=record(value);if(typeof row.id!=='string'||typeof row.projectId!=='string'||typeof row.name!=='string'||typeof row.cwd!=='string'||!Number.isSafeInteger(row.version)||typeof row.createdAt!=='string'||typeof row.updatedAt!=='string')throw Error('Invalid Project Terminal response');

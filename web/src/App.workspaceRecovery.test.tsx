@@ -4362,7 +4362,7 @@ describe('project role Window prepare and atomic publication',()=>{
 
  async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal'){
   const project={id:'atomic-project',name:'Atomic project',rootPath:'/project-root'};
-  const roleA={id:'atomic-A',projectId:project.id,name:'A',agentId:'codex',version:1};
+  const roleA={id:'atomic-A',projectId:project.id,name:'A',agentId:'codex',responsibilities:'',version:1};
   const roleB={...roleA,id:'atomic-B',name:'B'};
   const sessionA={id:'$101',name:'hm-a-atomic-A',projectOwned:true},sessionB={id:'$102',name:'hm-a-atomic-B',projectOwned:true};
   const paneA={id:'%101',active:true,width:80,height:24,command:'node',agent:'codex' as string|null,cwd:'/work'},paneB={...paneA,id:'%102'};
@@ -4399,6 +4399,9 @@ describe('project role Window prepare and atomic publication',()=>{
   ['PROJECT_AGENT_LAUNCH_UNCONFIRMED','上次启动结果未确认'],
   ['PROJECT_AGENT_STOP_UNCONFIRMED','无法确认 Agent 已停止'],
   ['PROJECT_AGENT_RUNTIME_UNAVAILABLE','Agent 服务不可用'],
+  ['PROJECT_AGENT_ADOPTION_PENDING','分屏接管尚未确认'],
+  ['PROJECT_AGENT_IDENTITY_MISMATCH','运行身份已变化'],
+  ['VERSION_CONFLICT','配置已在其他设备修改'],
   ['TASK_TRANSITION_INVALID','请先取消或核对待发送的项目任务'],
   ['internal_error','未能确认删除结果，请刷新列表后重试'],
  ])('explains a rejected Agent deletion without redirecting (%s)',async(code, message)=>{
@@ -4407,11 +4410,39 @@ describe('project role Window prepare and atomic publication',()=>{
   act(()=>roleEntry.drawer!.onManageProjectAgent!(f.project as Project,f.roleA as ProjectAgentRole,[]));
   await flush();
   const sheet=within(screen.getByRole('dialog',{name:f.roleA.name}));
+  expect(sheet.queryByRole('button',{name:'仅删除 Agent 配置'})).toBeNull();
   fireEvent.click(sheet.getByRole('button',{name:'删除 Agent'}));
   fireEvent.click(sheet.getByRole('button',{name:/确认删除并结束运行/}));
   await flush();
   expect(sheet.getByRole('alert').textContent).toContain(message);
   expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
+  const fallback=sheet.queryByRole('button',{name:'仅删除 Agent 配置'});
+  if(!['PROJECT_AGENT_STOP_UNCONFIRMED','PROJECT_AGENT_LAUNCH_UNCONFIRMED','PROJECT_AGENT_IDENTITY_MISMATCH'].includes(code)){
+   expect(fallback).toBeNull();
+   return;
+  }
+  fireEvent.click(fallback!);
+  expect(projectRoleApi.deleteProjectAgent).toHaveBeenCalledTimes(1);
+  projectRoleApi.deleteProjectAgent.mockResolvedValue(undefined);
+  projectRoleApi.listProjectAgents.mockResolvedValue([f.roleB]);
+  fireEvent.click(sheet.getByRole('button',{name:/确认仅删除配置/}));
+  await flush();
+  expect(projectRoleApi.deleteProjectAgent).toHaveBeenLastCalledWith(f.project.id,f.roleA.id,1,{configOnly:true});
+  expect(projectRoleApi.stopProjectAgent).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog',{name:f.roleA.name})).toBeNull();
+ });
+ it('does not offer config-only removal after another device edits the role',async()=>{
+  const f=await setup('chat','terminal');
+  projectRoleApi.deleteProjectAgent.mockRejectedValue(new ApiError('unknown',409,null,'PROJECT_AGENT_STOP_UNCONFIRMED'));
+  projectRoleApi.getProjectAgent.mockResolvedValue({...f.roleA,version:2});
+  act(()=>roleEntry.drawer!.onManageProjectAgent!(f.project as Project,f.roleA as ProjectAgentRole,[]));
+  await flush();
+  const sheet=within(screen.getByRole('dialog',{name:f.roleA.name}));
+  fireEvent.click(sheet.getByRole('button',{name:'删除 Agent'}));
+  fireEvent.click(sheet.getByRole('button',{name:/确认删除并结束运行/}));
+  await flush();
+  expect(projectRoleApi.deleteProjectAgent).toHaveBeenCalledTimes(1);
+  expect(sheet.queryByRole('button',{name:'仅删除 Agent 配置'})).toBeNull();
  });
  it.each([true,false])('confirms stopping only the chosen role and preserves selection (selected=%s)',async(selected)=>{
   const f=await setup('chat','terminal');

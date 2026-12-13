@@ -1,6 +1,6 @@
 import {getSessions,getSessionTopology} from '../src/api.js';
 import {afterEach,expect,it,vi} from 'vitest';
-import {createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
+import {deleteProjectAgent,createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
 const role={id:'role /1',projectId:'project /1',name:'Dev',agentId:'pi',responsibilities:'Build',version:1,createdAt:'now',updatedAt:'now'};
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 it('uses nested encoded project routes and preserves the versioned configuration payload',async()=>{
@@ -57,4 +57,14 @@ it('never retries an uncertain adoption automatically',async()=>{
  const fetch=vi.fn().mockRejectedValueOnce(new Error('Lost response'));vi.stubGlobal('fetch',fetch);
  await expect(adoptProjectAgent('p1',{paneId:'%1',runId:'run',sourceToken:'source',requestId:'same-request'})).rejects.toThrow();
  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('requests configuration-only removal only when explicitly selected',async()=>{
+ const fetch=vi.fn().mockResolvedValue({status:200,ok:true,json:async()=>({deleted:true})});
+ vi.stubGlobal('fetch',fetch);
+ await deleteProjectAgent('p','r',3);
+ await deleteProjectAgent('p','r',3,{configOnly:true});
+ expect(fetch.mock.calls.map(([,options])=>JSON.parse(options.body))).toEqual([
+  {expectedVersion:3},{expectedVersion:3,configOnly:true},
+ ]);
 });

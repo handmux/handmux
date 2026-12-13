@@ -59,6 +59,27 @@ describe('project Agent launch',()=>{
   }finally{await f.runtime.close()}
  });
 });
+it('requires explicit config-only deletion and releases the role without probing or destroying its live carrier',async()=>{
+ const f=await fixture();try{
+  const app=express();
+  app.use('/api',createApiRouter({token:'good',projectTask:f.runtime,projectAgentLaunch:f.service}));
+  const path=`/api/projects/${f.project.id}/agents/${f.role.id}`;
+  const remove=(configOnly:unknown,expectedVersion=1)=>request(app).delete(path).set('Authorization','Bearer good').send({expectedVersion,configOnly});
+  await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'a'});
+  const task=await f.runtime.requireStore().createProjectTask(f.project.id,{title:'Work',description:'Keep this task',type:'task',assigneeRoleId:f.role.id});
+  f.carrier.read.mockClear();
+  await request(app).delete(path).send({expectedVersion:1,configOnly:true}).expect(401);
+  for(const invalid of [false,null,1,'true',{},[]])await remove(invalid).expect(400);
+  await remove(true,2).expect(409);
+  expect(await f.runtime.requireStore().listProjectAgents(f.project.id)).toEqual([f.role]);
+  await remove(true).expect(200,{deleted:true});
+  expect(f.carrier.read).not.toHaveBeenCalled();expect(f.carrier.destroy).not.toHaveBeenCalled();
+  expect(await f.runtime.requireStore().listProjectAgents(f.project.id)).toEqual([]);
+  expect(f.runtime.requireDatabase().prepare('SELECT 1 FROM project_agent_launches WHERE role_id=?').get(f.role.id)).toBeUndefined();
+  expect(f.runtime.requireDatabase().prepare('SELECT assignee_role_id FROM tasks WHERE id=?').get(task.id)?.assignee_role_id).toBeNull();
+ }finally{await f.runtime.close()}
+});
+
 it('reads project resource status in a batch without changing the role list or persisted launch',async()=>{
  const f=await fixture();try{
   const app=express();
@@ -385,6 +406,7 @@ describe('stop a project Agent while keeping its conversation',()=>{
    f.runtime.requireDatabase().prepare("INSERT INTO project_task_executions(id,task_id,project_id,role_id,request_id,phase,record_json) VALUES('exec',?,?,?,'req','queued','{}')")
     .run(task.id,f.project.id,f.role.id);
    await expect(f.stop()).rejects.toMatchObject({code:'TASK_TRANSITION_INVALID'});
+   await expect(f.service.remove(f.project.id,f.role.id,{expectedVersion:1,configOnly:true})).rejects.toMatchObject({code:'TASK_TRANSITION_INVALID'});
    expect(f.verifyStopRecovery).not.toHaveBeenCalled();expect(f.carrier.destroy).not.toHaveBeenCalled();
   }finally{await f.runtime.close()}
  });

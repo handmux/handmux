@@ -199,6 +199,26 @@ it('does not repeat an unobserved create after an epoch change',async()=>{
   await expect(remove()).rejects.toMatchObject({code:'PROJECT_AGENT_STOP_UNCONFIRMED'});
   expect(f.record()).toMatchObject({phase:'dispatched',operationId:first.operationId});
   expect(f.run.mock.calls.filter(([args])=>args[0]==='new-session')).toHaveLength(1);
+  f.run.mockClear();
+  await f.service.remove(f.project.id,f.role.id,{expectedVersion:1,configOnly:true});
+  expect(f.run).not.toHaveBeenCalled();
+  expect(await f.runtime.requireStore().listProjectAgents(f.project.id)).toEqual([]);
+ }finally{await f.runtime.close()}
+});
+
+it('rechecks config-only deletion authority after waiting for the workspace lock',async()=>{
+ const f=await fixture();try{
+  await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  const original=f.record(),release=f.holdLock();
+  let authorized=true;
+  f.run.mockClear();
+  const deletion=withRequestAuthority(()=>{if(!authorized)throw Error('revoked')},
+   ()=>f.service.remove(f.project.id,f.role.id,{expectedVersion:1,configOnly:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  authorized=false;release();
+  await expect(deletion).rejects.toThrow('revoked');
+  expect(f.record()).toEqual(original);
+  expect(f.run).not.toHaveBeenCalled();
  }finally{await f.runtime.close()}
 });
 
