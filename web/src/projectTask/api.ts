@@ -161,6 +161,9 @@ export const startProjectAgent=async(projectId:string,roleId:string,input:{expec
 export const stopProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;expectedOperationId:string;expectedRunId:string})=>
   agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/stop`,{...json('POST',input),timeoutMs:15000}));
 
+export const restartProjectAgent=async(projectId:string,roleId:string,input:Parameters<typeof stopProjectAgent>[2] & {requestId:string})=>
+  agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/restart`,{...json('POST',input),timeoutMs:30000}));
+
 export const deleteProjectAgent=async(projectId:string,roleId:string,expectedVersion:number,options?:{configOnly:true}):Promise<void>=>{
   await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}`,{
     ...json('DELETE',{expectedVersion,...options}),timeoutMs:15000,

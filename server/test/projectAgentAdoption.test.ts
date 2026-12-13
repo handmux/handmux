@@ -27,7 +27,11 @@ afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 async function fixture() {
   const scratch = await fs.mkdtemp('/tmp/hm-adopt-');
   const socket = path.join(scratch, 'tmux');
-  const run = async (args: string[]) => (await execute('tmux', ['-f', '/dev/null', '-S', socket, ...args])).stdout;
+  // A test launched by a project Agent must still start with ordinary, unowned panes.
+  const env = { ...process.env };
+  for (const key of ['HANDMUX_PROJECT_OWNER', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL',
+    'HANDMUX_PROJECT_OPERATION', 'HANDMUX_AGENT_PROJECT', 'HANDMUX_TERMINAL_PROJECT']) delete env[key];
+  const run = async (args: string[]) => (await execute('tmux', ['-f', '/dev/null', '-S', socket, ...args], { env })).stdout;
   cleanup.push(async () => { await run(['kill-server']).catch(() => { }); await fs.rm(scratch, { force: true, recursive: true }); });
   const runtime = await createProjectTaskRuntime({ home: tmpHome('hm-adopt-db-') });
   cleanup.push(() => runtime.close());
@@ -39,12 +43,13 @@ async function fixture() {
   const shell = { executable: '/bin/cat', args: ['-u'] };
   const launcher = { apiVersion: 1 as const, prepare: vi.fn(async () => shell), prepareResume: vi.fn(async () => shell), prepareNativeResume: vi.fn(async () => shell), verifyStopRecovery: vi.fn(async () => {}) };
   const processes = createLocalAgentProcessContext();
-  const verify = vi.fn(async (source: Pick<AdoptionSource,'tty'>, identity: NonNullable<AgentRunLease['process']>) => {
+  const verify = vi.fn(async (source: Pick<AdoptionSource,'tty'>, identity: NonNullable<AgentRunLease['process']>,pids?:Set<number>) => {
     const rows = await processes.inspectForegroundGroupFresh!(source);
+    if(pids)for(const row of rows)pids.add(row.pid);
     return rows.some(row => row.pid === identity.pid && row.startedAt === identity.startedAt && row.tty === identity.tty);
   });
   const makeLaunch = () => createProjectAgentLaunchService({
-    runtime, carrier,
+    runtime, carrier, conversation: {pauseSessionDelivery:async()=>()=>{}},
     lock: createWorkspaceLock({ dir: path.join(scratch, 'mutation-lock'), retryMs: 5 }), launchFor: () => launcher,
     currentRun: paneId => leases.get(paneId) ?? null, processGeneration: async () => generation, verifyForegroundProcess: verify,
   });
@@ -153,6 +158,30 @@ it('reconciles a lost move response and rejects moving a project-owned pane into
   await request(f.app).post('/api/projects/' + other.id + '/adopt-agent').set('Authorization', 'Bearer test')
     .send({ paneId: source.ref.paneId, runId: source.ref.runId, requestId: 'other', sourceToken: f.tokens.get(source.ref.paneId) }).expect(409);
   expect(await f.roles.listProjectAgents(other.id)).toEqual([]);
+});
+
+it('restarts an adopted Agent via its native recovery path and never accepts a client-selected session', async () => {
+  const f = await fixture();
+  const original = tmpHome('hm-adopt-restart-');
+  const source = await f.pane(['new-session', '-d', '-s', 'source', '-c', original], 'restart');
+  await f.run(['new-session', '-d', '-s', 'keep']);
+  const role = (await f.adopt(source.ref.paneId, source.ref.runId, 'one').expect(200)).body;
+  const old = await f.launch.read(f.projectId, role.id);
+  const restart = () => f.auth(request(f.app).post(f.base + '/agents/' + role.id + '/restart'));
+  const choice = {expectedVersion: role.version, expectedOperationId: old.operationId, expectedRunId: source.ref.runId};
+  const body = {...choice, requestId: 'restart'};
+  await restart().send(choice).expect(400);
+  await restart().send({...body, sessionId: 'other'}).expect(400);
+  expect(f.launcher.verifyStopRecovery).not.toHaveBeenCalled();
+  const [first, again] = await Promise.all([restart().send(body).expect(200), restart().send(body).expect(200)]);
+  expect(first.body.status).toBe('starting');
+  expect(first.body.operationId).toBe(again.body.operationId);
+  expect(first.body.target.paneId).not.toBe(source.ref.paneId);
+  expect(first.body.target.runnerPid).toBeUndefined();
+  expect(f.launcher.prepareNativeResume).toHaveBeenCalledTimes(1);
+  expect(f.launcher.prepareNativeResume).toHaveBeenCalledWith({cwd:await fs.realpath(original),sessionId:source.ref.sessionId},expect.any(AbortSignal));
+  expect(f.launcher.prepare).not.toHaveBeenCalled();
+  expect(f.launcher.prepareResume).not.toHaveBeenCalled();
 });
 
 it('restores an adopted native session with its original directory and no project configuration override', async () => {

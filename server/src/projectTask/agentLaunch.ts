@@ -4,6 +4,8 @@ import {createAgentAdoption, type ProbeGeneration} from './agentAdoption.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentCliLaunchAdapterV1, PreparedAgentLaunch, ReadLaunchEnvironment } from '../agent-runtime/cliLaunch.js';
 import type { AgentRunLease, AgentRunRef } from '../agent-runtime/run.js';
+import type { ConversationService } from '../agent-runtime/conversation.js';
+import { waitForPaneProcessesToExit } from '../agent-runtime/tmuxRuntime.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { createProjectAgentLaunchStore } from './agentLaunchStore.js';
 import type { AdoptionSource, OwnedAgentTarget, ProjectAgentLaunchIntent } from './agentLaunchStore.js';
@@ -38,7 +40,8 @@ export function createProjectAgentLaunchService(options: {
  launchFor(agentId: string): AgentCliLaunchAdapterV1 | null;
  currentRun(paneId: string): AgentRunLease | null;
  processGeneration?: ProbeGeneration;
- verifyForegroundProcess?:(source:Pick<AdoptionSource,'tty'>,process:NonNullable<AgentRunLease['process']>)=>Promise<boolean>;
+ verifyForegroundProcess?:(source:Pick<AdoptionSource,'tty'>,process:NonNullable<AgentRunLease['process']>,pids?:Set<number>)=>Promise<boolean>;
+ conversation?:Pick<ConversationService,'pauseSessionDelivery'>|null;
 }) {
  const store=()=>createProjectAgentLaunchStore(options.runtime.requireDatabase(),()=>options.runtime.successfulWrite());
  const pending=new Map<string,Promise<unknown>>();
@@ -47,7 +50,9 @@ export function createProjectAgentLaunchService(options: {
  const sameProcess=(a:AgentRunLease['process'],b:AgentRunLease['process'])=>!!a && !!b
   && a.pid===b.pid && a.startedAt===b.startedAt && a.tty===b.tty;
  const sessionForResume=(intent:ProjectAgentLaunchIntent)=>failedRevocations.has(intent.operationId) ? undefined : intent.nativeSession;
- const acceptsSession=(intent:ProjectAgentLaunchIntent,ref:AgentRunRef)=>
+ // A restarted tmux server can reuse the old pane number before Runtime retires its lease.
+ const previousRun=(intent:ProjectAgentLaunchIntent,ref:AgentRunRef)=>!!intent.expectedSession && intent.nativeSession?.runId===ref.runId;
+ const acceptsSession=(intent:ProjectAgentLaunchIntent,ref:AgentRunRef)=>!previousRun(intent,ref) &&
   (!intent.expectedSession || (ref.agentId===intent.expectedSession.agentId && ref.sessionId===intent.expectedSession.sessionId))
   && !(intent.excludedSession?.agentId===ref.agentId && intent.excludedSession.sessionId===ref.sessionId);
  // Call only with a fresh owned live target while holding role serial + workspace lock. This
@@ -121,7 +126,8 @@ export function createProjectAgentLaunchService(options: {
    if(persist && !intent.target)rememberObservedTarget(intent,target);
    return {...base,status:'interrupted',canStart:true,target,carrierDead:true};
   }
-  const lease=options.currentRun(target.paneId);
+  const current=options.currentRun(target.paneId);
+  const lease=current && !previousRun(intent,current.ref) ? current : null;
   if (intent.adoption?.operationId===intent.operationId && intent.process && !sameProcess(lease?.process,intent.process)) {
    const status=await options.processGeneration?.(intent.process);
    if(status==='exited' || status==='replaced')return {...base,status:'interrupted',canStart:true,carrierDead:true,...(!lease?{target}:{})};
@@ -322,7 +328,16 @@ export function createProjectAgentLaunchService(options: {
    }));
    return Object.fromEntries(rows);
   },
-  async stop(projectId:string, roleId:string, input:Record<string,unknown>, readInbox?:ReadResourceInbox):Promise<ProjectAgentRuntimeState> {
+  stop(projectId:string,roleId:string,input:Record<string,unknown>,readInbox?:ReadResourceInbox) {
+   return stopOrRestart(projectId,roleId,input,readInbox);
+  },
+  async restart(projectId:string,roleId:string,input:Record<string,unknown>,readInbox?:ReadResourceInbox) {
+   const requestId=requireTrimmedString(input.requestId,'requestId',128,'PROJECT_AGENT_VALIDATION');
+   return stopOrRestart(projectId,roleId,input,readInbox,requestId);
+  },
+  remove, start,
+ };
+ async function stopOrRestart(projectId:string,roleId:string,input:Record<string,unknown>,readInbox?:ReadResourceInbox,restartRequestId?:string):Promise<ProjectAgentRuntimeState> {
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
    const expectedOperation=requireTrimmedString(input.expectedOperationId,'expectedOperationId',128,'PROJECT_AGENT_VALIDATION');
    const expectedRun=requireTrimmedString(input.expectedRunId,'expectedRunId',128,'PROJECT_AGENT_VALIDATION');
@@ -338,6 +353,10 @@ export function createProjectAgentLaunchService(options: {
     };
     const {role,project}=await checkConfig();
     const intent=store().get(roleId);
+    if(restartRequestId && intent?.requestId===restartRequestId){
+     if(intent.operationId===expectedOperation || intent.mode!=='resume')throw changed();
+     return nextLaunchEligibility(await reconcile(intent,false),role,intent);
+    }
     if(!intent || intent.operationId!==expectedOperation)throw changed();
     const lease=stoppableLease(intent);
     if(!lease?.process?.tty || lease.ref.runId!==expectedRun || project.rootPath!==(intent.projectRoot??intent.cwd))throw unverified();
@@ -348,45 +367,58 @@ export function createProjectAgentLaunchService(options: {
      if(pendingTaskDelivery(roleId))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before stopping this Agent.');
     };
     checkTasks();
-    const target=await options.carrier.read(intent,true);
-    assertRequestAuthority();
-    if(target.kind!=='owned' || target.dead || stoppableLease(intent)!==lease)throw unverified();
-    try{await verifier({cwd:session.cwd,sessionId:session.sessionId},lease.signal,options.carrier.readLaunchEnvironment);}
-    catch{
+    if(restartRequestId && !options.conversation)throw unverified();
+    const release=restartRequestId ? await options.conversation!.pauseSessionDelivery({agentId:session.agentId,sessionId:session.sessionId}) : undefined;
+    try {
      assertRequestAuthority();
-     throw new ProjectTaskError('PROJECT_AGENT_RECOVERY_UNVERIFIED',409,'The saved conversation could not be reopened. Keep the Agent running and retry after its history is saved.');
-    }
-    assertRequestAuthority();
-    const process=lease.process;
-    const tty=lease.process.tty;
-    let activityAt=target.activityAt;
-    const observed=await options.carrier.destroy(intent,async()=>{
-     // The carrier has checked its tmux identity and guards it again in the kill command.
-     // Its runner PID can outlive a different native Agent process or conversation.
-     const same=await options.verifyForegroundProcess!({tty},process).catch(()=>false);
-     await checkConfig();
+     const target=await options.carrier.read(intent,true);
+     assertRequestAuthority();
+     if(target.kind!=='owned' || target.dead || stoppableLease(intent)!==lease)throw unverified();
+     try{await verifier({cwd:session.cwd,sessionId:session.sessionId},lease.signal,options.carrier.readLaunchEnvironment);}
+     catch{
+      assertRequestAuthority();
+      throw new ProjectTaskError('PROJECT_AGENT_RECOVERY_UNVERIFIED',409,'The saved conversation could not be reopened. Keep the Agent running and retry after its history is saved.');
+     }
+     assertRequestAuthority();
+     const process=lease.process;
+     const tty=lease.process.tty;
+     const pids=restartRequestId ? new Set([process.pid]) : undefined;
+     if(target.target.runnerPid)pids?.add(target.target.runnerPid);
+     let activityAt=target.activityAt;
+     const observed=await options.carrier.destroy(intent,async()=>{
+      // The carrier has checked its tmux identity and guards it again in the kill command.
+      // Its runner PID can outlive a different native Agent process or conversation.
+      const same=await options.verifyForegroundProcess!({tty},process,pids).catch(()=>false);
+      await checkConfig();
+      const latest=store().get(roleId);
+      if(!same || !latest || latest.operationId!==expectedOperation || latest.ownerToken!==intent.ownerToken
+       || stoppableLease(latest)!==lease || lease.ref.runId!==expectedRun)throw unverified();
+      checkTasks();
+      try{activityAt=resourceActivityAt(activityAt,readInbox?.(lease.ref));}
+      catch{ /* Retain the tmux observation if Inbox activity is unavailable. */ }
+     },true);
+     assertRequestAuthority();
+     if(observed.kind==='mismatch')throw unverified();
+     if(observed.kind!=='missing')throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Agent stop could not be confirmed. Refresh its status.');
+     // Retain the observed carrier receipt for workspace recovery and the frozen native session for resume.
      const latest=store().get(roleId);
-     if(!same || !latest || latest.operationId!==expectedOperation || latest.ownerToken!==intent.ownerToken
-      || stoppableLease(latest)!==lease || lease.ref.runId!==expectedRun)throw unverified();
-     checkTasks();
-     try{activityAt=resourceActivityAt(activityAt,readInbox?.(lease.ref));}
-     catch{ /* Retain the tmux observation if Inbox activity is unavailable. */ }
-    },true);
-    assertRequestAuthority();
-    if(observed.kind==='mismatch')throw unverified();
-    if(observed.kind!=='missing')throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Agent stop could not be confirmed. Refresh its status.');
-    // Retain the observed carrier receipt for workspace recovery and the frozen native session for resume.
-    const latest=store().get(roleId);
-    const saved=latest && sessionForResume(latest);
-    if(!latest || saved?.operationId!==expectedOperation || saved.runId!==expectedRun || saved.sessionId!==session.sessionId)throw unverified();
-    if(activityAt){
-     try{store().put({...latest,lastActivityAt:activityAt},latest.operationId);}
-     catch{ /* The carrier has already stopped; activity is optional display metadata. */ }
-    }
-    return nextLaunchEligibility(await reconcile(latest,false,observed),role,latest);
+     const saved=latest && sessionForResume(latest);
+     if(!latest || saved?.operationId!==expectedOperation || saved.runId!==expectedRun || saved.sessionId!==session.sessionId)throw unverified();
+     if(activityAt){
+      try{store().put({...latest,lastActivityAt:activityAt},latest.operationId);}
+      catch{ /* The carrier has already stopped; activity is optional display metadata. */ }
+     }
+     // Keep the role and workspace locks across both phases. A failed resume retains the
+     // same durable recovery source as a manual stop; never fall back to a new conversation.
+     if(restartRequestId && pids){
+      if(!await waitForPaneProcessesToExit(pids))throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Previous processes are still exiting. Check the Agent status before resuming.');
+      return await startLocked(projectId,roleId,expectedVersion,restartRequestId,'resume',expectedOperation);
+     }
+     return nextLaunchEligibility(await reconcile(latest,false,observed),role,latest);
+    } finally {release?.();}
    }));
-  },
-  async remove(projectId:string,roleId:string,input:Record<string,unknown>):Promise<void>{
+ }
+ async function remove(projectId:string,roleId:string,input:Record<string,unknown>):Promise<void>{
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
    const configOnly=input.configOnly;
    if(configOnly!==undefined && configOnly!==true)throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',400,'configOnly must be true when provided');
@@ -436,8 +468,8 @@ export function createProjectAgentLaunchService(options: {
     await check();assertRequestAuthority();
     await options.runtime.requireStore().deleteProjectAgent(projectId,roleId,expectedVersion);
    }));
-  },
-  async start(projectId:string,roleId:string,input:Record<string,unknown>):Promise<ProjectAgentRuntimeState>{
+ }
+ async function start(projectId:string,roleId:string,input:Record<string,unknown>):Promise<ProjectAgentRuntimeState>{
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
    const requestId=requireTrimmedString(input.requestId,'requestId',128,'PROJECT_AGENT_VALIDATION');
    const mode=input.mode??'new';
@@ -445,7 +477,10 @@ export function createProjectAgentLaunchService(options: {
    const expectedOperationId=mode==='new' && (input.expectedOperationId===undefined || input.expectedOperationId===null)
     ? input.expectedOperationId
     : requireTrimmedString(input.expectedOperationId,'expectedOperationId',128,'PROJECT_AGENT_VALIDATION');
-   return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>{
+   return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},
+    ()=>startLocked(projectId,roleId,expectedVersion,requestId,mode,expectedOperationId)));
+ }
+ async function startLocked(projectId:string,roleId:string,expectedVersion:number,requestId:string,mode:'new'|'resume',expectedOperationId?:string|null):Promise<ProjectAgentRuntimeState>{
     assertRequestAuthority();const {role,project}=await config(projectId,roleId);assertRequestAuthority();
     let previous=store().get(roleId);
     if(mode==='new' && expectedOperationId!==undefined && previous?.requestId!==requestId
@@ -515,8 +550,6 @@ export function createProjectAgentLaunchService(options: {
     if(creation?.kind==='owned')rememberObservedTarget(intent,creation.target);
     const latest=store().get(roleId)??intent;
     const state=nextLaunchEligibility(await reconcile(latest,true),role,latest);return {...state,continuity:'new'};
-   }));
-  },
- };
+ }
 }
 export type ProjectAgentLaunchService=ReturnType<typeof createProjectAgentLaunchService>;

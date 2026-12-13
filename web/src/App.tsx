@@ -390,6 +390,14 @@ function workspaceNavigationMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function projectStopFailure(error: unknown, fallback: 'project.agent.stopUnconfirmed' | 'project.agent.restartUnconfirmed') {
+  const code = error instanceof ApiError ? error.code : null;
+  return t(code === 'PROJECT_AGENT_RECOVERY_UNVERIFIED' ? 'project.agent.stopRecoveryUnverified'
+    : code === 'TASK_TRANSITION_INVALID' ? 'project.agent.stopPendingTask'
+    : code === 'VERSION_CONFLICT' || code === 'PROJECT_AGENT_IDENTITY_MISMATCH' ? 'project.agent.stopChanged'
+    : fallback);
+}
+
 function projectReadOwner(
   selection: {projectId: string; roleId: string | null; terminalId?: string} | null,
   epoch: number,
@@ -1571,6 +1579,7 @@ export default function App() {
   const roleTarget = projectAgent.runtime?.target;
   const roleSelectionKey = projectAgent.selection?.roleId ? `${projectAgent.selection.projectId}:${projectAgent.selection.roleId}` : null;
   const roleOpenedRef = useRef<string | null>(null);
+  const restartChatOwner = useRef<string | null>(null);
   const [roleOpenRetry, setRoleOpenRetry] = useState(0);
   // A rejected explicit terminal target leaves the original project selected. Restart only that
   // still-current role's cancelled opening; a late failure must not interrupt a newer navigation.
@@ -1605,10 +1614,13 @@ export default function App() {
         setProjectReadIssues(issues => issues.topology?.owner === owner ? {...issues,topology:null} : issues);
         setProjectOpeningError(previous => previous?.key === openingOwner ? null : previous);
         const saved = localStorage.getItem('tw_lens_' + roleTarget.paneId);
-        const value = saved === 'terminal' || saved === 'chat' ? saved : 'chat';
-        setLensSelection(previous => previous.paneId === roleTarget.paneId
+        // A replacement can reuse a pane ID with an unrelated saved terminal preference.
+        const returningToChat = restartChatOwner.current === projectSurfaceNavigationKey;
+        restartChatOwner.current = null;
+        const value = !returningToChat && saved === 'terminal' ? 'terminal' : 'chat';
+        setLensSelection(previous => !returningToChat && previous.paneId === roleTarget.paneId
           ? previous : {paneId:roleTarget.paneId,value});
-        if (saved !== 'terminal' && saved !== 'chat') localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
+        if (saved !== value) localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
       } else retry(); })
       .catch(error => {
         if(cancelled || navigationEpoch!==sessionSelectionRef.current || handledAuth(error))return;
@@ -2887,10 +2899,7 @@ export default function App() {
       release();
       if(stillSelected())void projectAgent.refresh();
       if(!handledAuth(error)){
-        const key=error instanceof ApiError && error.code==='TASK_TRANSITION_INVALID'?'project.agent.stopPendingTask'
-          :error instanceof ApiError && error.code==='PROJECT_AGENT_RECOVERY_UNVERIFIED'?'project.agent.stopRecoveryUnverified'
-          :error instanceof ApiError && ['VERSION_CONFLICT','PROJECT_AGENT_IDENTITY_MISMATCH'].includes(error.code??'')?'project.agent.stopChanged':'project.agent.stopUnconfirmed';
-        setProjectDeleteError({projectId:project.id,roleId:role.id,message:t(key)});
+        setProjectDeleteError({projectId:project.id,roleId:role.id,message:projectStopFailure(error,'project.agent.stopUnconfirmed')});
         setProjectRoleMenu(current=>{
           if(current?.sizeMenu!==menu.sizeMenu)return current;
           const {stopChoice:_,...rest}=current;return rest;
@@ -4082,7 +4091,7 @@ export default function App() {
       ?? localStorage.getItem(`tw_chat_agent_${currentPaneId}`) : null;
   const restartPaneAgent = currentAgent ?? authoritativePaneSession?.agentId ?? rememberedRestartAgent;
   const verifiedRestartAgent = currentAgent ?? authoritativePaneSession?.agentId ?? null;
-  const restartLookupEnabled = projectLiveReady && lens === 'chat' && (verifiedRestartAgent
+  const restartLookupEnabled = !projectAgent.selection && projectLiveReady && lens === 'chat' && (verifiedRestartAgent
     ? agentDiscovery?.descriptors.some((descriptor) => descriptor.id === verifiedRestartAgent
       && descriptor.capabilities.conversationRestart === true) === true
     : agentDiscovery?.descriptors.some((descriptor) => (
@@ -4429,6 +4438,28 @@ export default function App() {
   );
   const conversationDisplayIdentity = !needToken && chatLens ? normalizedConversationIdentity : null;
   const conversationControlCapabilities = currentAgentDescriptor?.capabilities;
+  // Project roles own their launch and recovery. A replacement pane cannot use the shell restart receipt.
+  const restartAction = projectAgent.selection ? {
+    ...conversationRestart,
+    canRestart: conversationAccessReady && !!projectAgent.role && !!projectAgent.runtime?.canStop
+      && !!projectAgent.runtime.operationId && !!projectConversationDisplayIdentity && !projectAgent.starting
+      && normalizedConversationRun?.runId === liveProjectRun?.runId
+      && normalizedConversationRun?.sessionId === liveProjectRun?.sessionId,
+    confirmationKey: JSON.stringify([projectConversationAccessKey, projectAgent.role?.version]),
+    confirmHint: t('project.agent.restartConfirmHint'),
+    restart: async () => {
+      if (!projectAgent.role || !projectAgent.runtime) return;
+      restartChatOwner.current = projectSurfaceNavigationKey;
+      roleOpenedRef.current = null;
+      try {
+        await projectAgent.launch(projectAgent.role, projectAgent.runtime, 'restart');
+      } catch (error) {
+        if (handledAuth(error)) return;
+        setRestartToast(projectStopFailure(error, 'project.agent.restartUnconfirmed'));
+        void projectAgent.refresh();
+      }
+    },
+  } : conversationRestart;
   const agentInteraction = useAgentInteraction(
     chatLens && (!projectTerminal.selection||projectLiveReady) && normalizedConversationRun ? normalizedConversationRun : null,
     projectLiveReady && conversationControlCapabilities?.interaction === true,
@@ -6156,7 +6187,7 @@ export default function App() {
                     showContext={conversationControlCapabilities && (conversationControlCapabilities.conversationContext === true
                       || conversationControlCapabilities.conversationCommands === true
                       || conversationControlCapabilities.conversationRestart === true)}
-                    restartController={conversationRestart}
+                    restartController={restartAction}
                     restartEnabled={conversationControlCapabilities?.conversationRestart === true} /> : undefined}
                 sessionControl={sessionControlRun || agentSessionControl.modelControl
                   ? <AgentModelControl key={JSON.stringify([composerIdentity.agentId, composerIdentity.paneId, composerIdentity.sessionId])}

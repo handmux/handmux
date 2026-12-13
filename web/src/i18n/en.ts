@@ -1784,6 +1784,8 @@ export default {
   'project.agent.stopRecoveryUnverified': 'Could not verify the saved conversation. Reopen the menu and try again after the history has been saved.',
   'project.agent.stopPendingTask': 'Cancel or check the pending task message, then reopen the menu.',
   'project.agent.stopChanged': 'The run or configuration changed. Reopen the menu to check it.',
+  'project.agent.restartConfirmHint': 'The current Agent process will exit. Tasks in progress will be interrupted and won’t be resent automatically. The session ID and history are kept. If automatic recovery fails, choose Resume in the project.',
+  'project.agent.restartUnconfirmed': 'Restart could not be confirmed. Check the Agent status in the project.',
   'project.agent.stopUnconfirmed': 'The stop could not be confirmed. Reopen the menu to check the run.',
   'project.agent.deleteConfigOnly': 'Remove Agent configuration only',
   'project.agent.deleteConfigConfirm': 'Remove configuration only? Processes keep running. Files and chat history are preserved.',

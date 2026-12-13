@@ -192,6 +192,20 @@ function processPresence(pid: number): 'present' | 'missing' | 'unknown' {
   }
 }
 
+// Losing a pane does not mean its foreground processes finished cleaning up pane-scoped files.
+export async function waitForPaneProcessesToExit(pids: ReadonlySet<number>): Promise<boolean> {
+  const pending = new Set(pids);
+  for (let attempt = 0; attempt <= 40; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 50));
+    for (const pid of pending) {
+      if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+      if (processPresence(pid) === 'missing') pending.delete(pid);
+    }
+    if (!pending.size) return true;
+  }
+  return false;
+}
+
 export function createLocalAgentProcessContext({
   run = defaultRun,
 }: {

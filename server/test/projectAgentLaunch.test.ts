@@ -322,19 +322,106 @@ describe('stop a project Agent while keeping its conversation',()=>{
  async function running(){
   const f=await fixture();
   let lease={ref:{agentId:'codex',paneId:'%1',runId:'run-one',sessionId:'thread-one'},signal:new AbortController().signal,
-   process:{pid:101,startedAt:123,tty:'tty-a'}};
+   process:{pid:2147483647,startedAt:123,tty:'tty-a'}};
   const prepareResume=vi.fn(async()=>({executable:'/resume',args:[]}));
   const verifyForegroundProcess=vi.fn(async()=>true);
   const verifyStopRecovery=vi.fn(async()=>{});
-  const deps={...f.deps,verifyForegroundProcess,currentRun:()=>lease,launchFor:()=>({...f.deps.launchFor(),prepareResume,verifyStopRecovery})};
+  const release=vi.fn();
+  const conversation={pauseSessionDelivery:vi.fn(async()=>release)};
+  const deps={...f.deps,conversation,verifyForegroundProcess,currentRun:()=>lease,launchFor:()=>({...f.deps.launchFor(),prepareResume,verifyStopRecovery})};
   const service=createProjectAgentLaunchService(deps);
   const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'initial'});
   const choice={expectedVersion:1,expectedOperationId:state.operationId,expectedRunId:lease.ref.runId};
   const stop=()=>service.stop(f.project.id,f.role.id,choice);
+  const restart=(requestId='restart')=>service.restart(f.project.id,f.role.id,{...choice,requestId});
   const read=()=>service.read(f.project.id,f.role.id);
-  return {...f,service,deps,state,choice,stop,read,prepareResume,verifyForegroundProcess,verifyStopRecovery,
-   replace:()=>{lease={...lease,ref:{...lease.ref,runId:'run-new',sessionId:'thread-new'}}}};
+  return {...f,service,deps,state,choice,stop,restart,read,prepareResume,verifyForegroundProcess,verifyStopRecovery,release,
+   replace:(sessionId='thread-new')=>{lease={...lease,ref:{...lease.ref,runId:'run-new',sessionId}}}};
  }
+ it('restarts once under the same role lock, even when tmux reuses the old pane number',async()=>{
+  const f=await running();try{
+   const lock=vi.spyOn(f.deps.lock,'withLock');
+   f.carrier.destroy.mockImplementation(async(_intent,before)=>{
+    expect(f.deps.conversation.pauseSessionDelivery).toHaveBeenCalledWith({agentId:'codex',sessionId:'thread-one'});
+    expect(f.release).not.toHaveBeenCalled();
+    await before();f.setObserved({kind:'missing'});return {kind:'missing'};
+   });
+   const state=await f.restart();
+   expect(f.release).toHaveBeenCalledTimes(1);
+   expect(f.release.mock.invocationCallOrder[0]).toBeGreaterThan(f.carrier.create.mock.invocationCallOrder[1]!);
+   expect(lock).toHaveBeenCalledTimes(1);
+   expect(state.operationId).not.toBe(f.choice.expectedOperationId);
+   expect(state.status).toBe('starting');
+   expect(state.run).toBeUndefined();
+   expect(f.prepareResume).toHaveBeenCalledWith({cwd:f.project.rootPath,instructions:'Builder\n\nKeep "quotes"\n职责',sessionId:'thread-one'},expect.any(AbortSignal));
+   expect(f.prepare).toHaveBeenCalledTimes(1);
+   expect((await f.restart()).operationId).toBe(state.operationId);
+   await expect(f.restart('other')).rejects.toMatchObject({code:'VERSION_CONFLICT'});
+   expect(f.carrier.destroy).toHaveBeenCalledTimes(1);
+   expect(f.carrier.create).toHaveBeenCalledTimes(2);
+   f.replace();
+   expect(await f.read()).toMatchObject({status:'interrupted',error:'identity-mismatch'});
+   f.replace('thread-one');
+   await f.service.rememberSession(f.deps.currentRun(),new AbortController().signal);
+   expect(await f.read()).toMatchObject({status:'running',canStop:true,run:{sessionId:'thread-one',runId:'run-new'}});
+  }finally{await f.runtime.close()}
+ });
+ it('leaves the saved session recoverable when the previous runner has not exited',async()=>{
+  const f=await running();try{
+   f.setObserved({kind:'owned',target:{...f.state.target,runnerPid:process.pid}});
+   f.carrier.destroy.mockImplementation(async(_intent,before)=>{
+    await before();f.setObserved({kind:'missing'});return {kind:'missing'};
+   });
+   await expect(f.restart()).rejects.toMatchObject({code:'PROJECT_AGENT_STOP_UNCONFIRMED'});
+   expect(f.release).toHaveBeenCalledTimes(1);
+   expect(f.prepareResume).not.toHaveBeenCalled();
+   expect((await f.read()).canResume).toBe(true);
+  }finally{await f.runtime.close()}
+ });
+ it('never stops on a request collision, unverified history, or stale run and never launches on unknown stop',async()=>{
+  const f=await running();try{
+   await expect(f.restart('initial')).rejects.toMatchObject({status:409});
+   f.verifyStopRecovery.mockRejectedValueOnce(new Error('missing'));
+   await expect(f.restart()).rejects.toMatchObject({code:'PROJECT_AGENT_RECOVERY_UNVERIFIED'});
+   expect(f.deps.conversation.pauseSessionDelivery.mock.invocationCallOrder[0]).toBeLessThan(f.verifyStopRecovery.mock.invocationCallOrder[0]!);
+   expect(f.release.mock.invocationCallOrder[0]).toBeGreaterThan(f.verifyStopRecovery.mock.invocationCallOrder[0]!);
+   expect(f.release).toHaveBeenCalledTimes(1);
+   expect(f.carrier.destroy).not.toHaveBeenCalled();
+   await expect(f.restart()).rejects.toMatchObject({code:'PROJECT_AGENT_STOP_UNCONFIRMED'});
+   f.replace();
+   await expect(f.restart()).rejects.toMatchObject({status:409});
+   expect(f.carrier.destroy).toHaveBeenCalledTimes(1);
+   expect(f.prepareResume).not.toHaveBeenCalled();
+  }finally{await f.runtime.close()}
+ });
+ it('keeps the original session recoverable when the resume preparation fails',async()=>{
+  const f=await running();try{
+   f.carrier.destroy.mockImplementation(async(_intent,before)=>{
+    await before();f.setObserved({kind:'missing'});return {kind:'missing'};
+   });
+   f.prepareResume.mockRejectedValueOnce(new Error('offline'));
+   const state=await f.restart();
+   expect(state).toMatchObject({status:'unavailable',canResume:true});
+   const recovered=createProjectAgentLaunchService(f.deps);
+   expect((await recovered.read(f.project.id,f.role.id)).canResume).toBe(true);
+   await recovered.start(f.project.id,f.role.id,{mode:'resume',expectedOperationId:state.operationId,expectedVersion:1,requestId:'retry'});
+   expect(f.prepareResume).toHaveBeenLastCalledWith(expect.objectContaining({sessionId:'thread-one'}),expect.any(AbortSignal));
+   expect(f.prepare).toHaveBeenCalledTimes(1);
+  }finally{await f.runtime.close()}
+ });
+ it('does not launch after authorization is revoked during restart',async()=>{
+  const f=await running();try{
+   let authorized=true;
+   f.carrier.destroy.mockImplementation(async(_intent,before)=>{
+    await before();f.setObserved({kind:'missing'});return {kind:'missing'};
+   });
+   f.prepareResume.mockImplementationOnce(async()=>{authorized=false;return {executable:'/resume',args:[]}});
+   await expect(withRequestAuthority(()=>{if(!authorized)throw Error('revoked')},()=>f.restart())).rejects.toThrow('revoked');
+   expect(f.release).toHaveBeenCalledTimes(1);
+   expect(f.carrier.create).toHaveBeenCalledTimes(1);
+   expect((await f.read()).canResume).toBe(true);
+  }finally{await f.runtime.close()}
+ });
  it('stops the chosen managed run once, retains its exact session and rejects the old choice after restore',async()=>{
   const f=await running();try{
    expect((await f.read()).canStop).toBe(true);

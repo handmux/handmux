@@ -622,6 +622,8 @@ function ContextRing({ percent }: { percent: number | null }) {
 
 const unknownContext: ConversationContextSnapshot = { activity: 'unknown' };
 
+type RestartAction = ConversationRestartController & { confirmHint?: string; confirmationKey?: string };
+
 export function AgentConversationContextControl({
   controller,
   sessionId,
@@ -630,7 +632,7 @@ export function AgentConversationContextControl({
 }: {
   controller: AgentConversationControlsController;
   sessionId: string;
-  restartController?: ConversationRestartController;
+  restartController?: RestartAction;
   restartEnabled?: boolean;
 }) {
   const canRestart = restartEnabled && restartController?.canRestart === true;
@@ -648,7 +650,7 @@ export function AgentConversationContextControl({
   const [worktree, setWorktree] = useState<string | null>(null);
   useBackButton(open, () => setOpen(false));
   useBackButton(confirmRestart, () => setConfirmRestart(false));
-  useEffect(() => { if (!canRestart) setConfirmRestart(false); }, [canRestart]);
+  useEffect(() => { setConfirmRestart(false); }, [canRestart, restartController?.confirmationKey]);
   useBackButton(confirmClear, () => setConfirmClear(false));
   useEffect(() => {
     if (!commandToast) return undefined;
@@ -775,7 +777,7 @@ export function AgentConversationContextControl({
             aria-labelledby="conversation-restart-title" aria-describedby="conversation-restart-hint"
             onClick={(event) => event.stopPropagation()}>
             <h2 id="conversation-restart-title">{t('chat.restart.confirmTitle')}</h2>
-            <p id="conversation-restart-hint">{t('chat.restart.confirmHint')}</p>
+            <p id="conversation-restart-hint">{restartController.confirmHint ?? t('chat.restart.confirmHint')}</p>
             <div className="settings-confirm-actions">
               <button type="button" autoFocus onClick={() => setConfirmRestart(false)}>
                 {t('common.cancel')}
@@ -863,7 +865,7 @@ export function AgentConversationActionControls({
   sessionId: string;
   showPermission: boolean | undefined;
   showContext: boolean | undefined;
-  restartController?: ConversationRestartController;
+  restartController?: RestartAction;
   restartEnabled?: boolean;
 }) {
   const snapshot = controller.snapshot;

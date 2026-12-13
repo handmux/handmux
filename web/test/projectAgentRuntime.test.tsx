@@ -4,7 +4,7 @@ import {act,cleanup,renderHook,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getLastProjectAgentSelection,useProjectAgentRuntime} from '../src/projectTask/useProjectAgentRuntime.js';
 import * as api from '../src/projectTask/api.js';
-vi.mock('../src/projectTask/api.js',()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn()}));
+vi.mock('../src/projectTask/api.js',()=>({getProject:vi.fn(),getProjectAgent:vi.fn(),getProjectAgentRuntime:vi.fn(),startProjectAgent:vi.fn(),restartProjectAgent:vi.fn()}));
 const project={id:'p',name:'Project'};const role={id:'r',projectId:'p',name:'Builder',version:1};
 const stopped={status:'stopped',canStart:true,agentId:'codex',roleVersion:1,continuity:'new'};
 const deferred=()=>{let resolve!:(v:any)=>void;return {promise:new Promise<any>(r=>resolve=r),resolve}};
@@ -111,4 +111,19 @@ it('updates saved project metadata without resetting a selected role and rejects
  const saved={...original,name:'Saved project',version:2};act(()=>hook.result.current.recordProject(saved as any));expect(hook.result.current.project?.name).toBe('Saved project');expect(hook.result.current.runtime).toBe(runtime);
  await act(async()=>{pending.resolve(original);await read});expect(hook.result.current.project?.name).toBe('Saved project');expect(api.startProjectAgent).not.toHaveBeenCalled();
  act(()=>hook.result.current.recordProject({...saved,id:'elsewhere'} as any));expect(hook.result.current.project?.id).toBe('p');
+});
+
+it('serializes restart and drops a late response after leaving the role',async()=>{
+ const pending=deferred();
+ const state={...stopped,status:'running',canStart:false,canStop:true,operationId:'op',run:{agentId:'codex',runId:'run',paneId:'%1',sessionId:'session'}};
+ vi.mocked(api.getProjectAgentRuntime).mockResolvedValue(state as any);
+ vi.mocked(api.restartProjectAgent).mockReturnValueOnce(pending.promise);
+ const {result}=renderHook(()=>useProjectAgentRuntime());
+ act(()=>result.current.select(project as any,role as any));await waitFor(()=>expect(result.current.runtime?.canStop).toBe(true));
+ const restart=()=>result.current.launch(result.current.role!,state as any,'restart');
+ act(()=>{void restart();void restart()});
+ expect(api.restartProjectAgent).toHaveBeenCalledTimes(1);
+ act(()=>result.current.clear());
+ await act(async()=>pending.resolve({...state,operationId:'next'}));
+ expect(result.current.runtime).toBeNull();expect(result.current.starting).toBe(false);
 });

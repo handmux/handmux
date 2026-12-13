@@ -28,7 +28,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),deleteProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),restartProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),deleteProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -4360,7 +4360,7 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();expect(projectGuideProbe.render).not.toHaveBeenCalled();
  });
 
- async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal'){
+ async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal',restart?:boolean){
   const project={id:'atomic-project',name:'Atomic project',rootPath:'/project-root'};
   const roleA={id:'atomic-A',projectId:project.id,name:'A',agentId:'codex',responsibilities:'',version:1};
   const roleB={...roleA,id:'atomic-B',name:'B'};
@@ -4370,7 +4370,7 @@ describe('project role Window prepare and atomic publication',()=>{
   const runA={agentId:'codex',runId:'atomic-run-A',paneId:paneA.id,sessionId:'atomic-session-A'},runB={...runA,runId:'atomic-run-B',paneId:paneB.id,sessionId:'atomic-session-B'};
   const state=(target:typeof sessionA,win:typeof winA,run:typeof runA)=>({status:'running' as const,canStart:false,agentId:'codex',operationId:run.runId,roleVersion:1,continuity:'existing' as const,
    target:{sessionId:target.id,sessionName:target.name,windowId:win.id,paneId:run.paneId},run});
-  const runtimeA=state(sessionA,winA,runA),runtimeB=state(sessionB,winB,runB);
+  const runtimeA={...state(sessionA,winA,runA),...(restart?{canStop:true}:{})},runtimeB=state(sessionB,winB,runB);
   const runtime=deferred<ProjectAgentRuntimeState>(),topology=deferred();
   localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:roleA.id}));
   localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
@@ -4381,7 +4381,7 @@ describe('project role Window prepare and atomic publication',()=>{
   api.getSessions.mockResolvedValue([sessionA,sessionB]);api.getWindows.mockImplementation(async id=>id===sessionA.id?[winA]:[winB]);
   api.getPanes.mockImplementation(async id=>id===winA.id?[paneA]:[paneB]);
   api.getSessionTopology.mockImplementation(async(ids:string[])=>ids.includes(sessionB.id)?topology.promise:[{session:sessionA,windows:[winA]}]);
-  api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[runA,runB],health:[]});
+  api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true,...(restart!==undefined?{conversationRestart:true}:{})}}],runs:[runA,runB],health:[]});
   conversationApi.discoverAgentConversation.mockImplementation(async(run)=>({session:{agentId:run.agentId,sessionId:run.sessionId},run,
    viewId:run.sessionId,historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}}));
   conversationApi.readAgentConversationPage.mockImplementation(async(target)=>({status:'ok',page:{sessionId:target.sessionId,viewId:target.sessionId,historyVersion:'1',hasMore:false,
@@ -4395,6 +4395,64 @@ describe('project role Window prepare and atomic publication',()=>{
   };
   return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeA,runtimeB,topology,select};
  }
+ it('restarts a project role through the existing confirmation and follows the same conversation to its replacement pane',async()=>{
+  const f=await setup('chat','terminal',true);
+  const pending=deferred<ProjectAgentRuntimeState>();
+  projectRoleApi.restartProjectAgent.mockReturnValueOnce(pending.promise);
+  expect(restartHook.args?.[1]).toBe(false);
+  fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
+  fireEvent.click(screen.getByRole('button',{name:'重启会话'}));
+  const dialog=screen.getByRole('alertdialog',{name:'重启当前会话？'});
+  expect(dialog.textContent).toContain('恢复运行');
+  expect(projectRoleApi.restartProjectAgent).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button',{name:'重启会话'}));
+  await flush();
+  expect(projectRoleApi.restartProjectAgent).toHaveBeenCalledWith(f.project.id,f.roleA.id,{
+   requestId:expect.any(String),expectedVersion:1,expectedOperationId:f.runtimeA.operationId,expectedRunId:f.runtimeA.run.runId,
+  });
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  expect(projectRoleApi.stopProjectAgent).not.toHaveBeenCalled();
+  expect(projectGuideProbe.render).toHaveBeenCalledWith(expect.objectContaining({starting:true}));
+  const replacement={...f.runtimeB,run:{...f.runtimeB.run,sessionId:f.runtimeA.run.sessionId}};
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue(replacement);
+  api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true,conversationRestart:true}}],runs:[replacement.run],health:[]});
+  await act(async()=>{f.topology.resolve([{session:f.sessionB,windows:[f.winB]}]);pending.resolve(replacement)});
+  await flush(5100);await flush();
+  expect(conversationApi.discoverAgentConversation).toHaveBeenCalledWith(expect.objectContaining(replacement.run));
+  expect(screen.getByText('Answer A')).toBeTruthy();
+  expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.roleA.id);
+ });
+ it('reads back a lost project restart without submitting a new session and leaves recovery available',async()=>{
+  const f=await setup('chat','chat',true);
+  const stopped={status:'interrupted',agentId:'codex',roleVersion:1,operationId:f.runtimeA.operationId,
+    continuity:'existing',canStart:true,canResume:true};
+  projectRoleApi.restartProjectAgent.mockRejectedValueOnce(new Error('lost response'));
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue(stopped);
+  fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
+  fireEvent.click(screen.getByRole('button',{name:'重启会话'}));
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button',{name:'重启会话'}));
+  await flush();
+  expect(screen.getByRole('button',{name:'恢复会话'})).toBeTruthy();
+  await flush(5100);
+  expect(projectRoleApi.restartProjectAgent).toHaveBeenCalledTimes(1);
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it('drops an old confirmation when the project role configuration changes',async()=>{
+  const f=await setup('chat','chat',true);
+  fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
+  fireEvent.click(screen.getByRole('button',{name:'重启会话'}));
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  projectRoleApi.getProjectAgent.mockResolvedValue({...f.roleA,version:2});
+  await flush(2100);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(projectRoleApi.restartProjectAgent).not.toHaveBeenCalled();
+ });
+ it('does not offer project restart without a recoverable run, even with a positive shell preflight',async()=>{
+  restartHook.result={status:'ready',canRestart:true,receipt:null,restart:vi.fn()};
+  await setup('chat','chat',false);
+  fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
+  expect(screen.queryByRole('button',{name:'重启会话'})).toBeNull();
+ });
  it.each([
   ['PROJECT_AGENT_LAUNCH_UNCONFIRMED','上次启动结果未确认'],
   ['PROJECT_AGENT_STOP_UNCONFIRMED','无法确认 Agent 已停止'],

@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {getProject,getProjectAgent,getProjectAgentRuntime,startProjectAgent,listProjectAgents} from './api.js';
+import {getProject,getProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgents} from './api.js';
 import type {Project,ProjectAgentRole,ProjectAgentRuntimeState} from './contracts.js';
 import {t} from '../i18n';
 import {ApiError} from '../apiErrors.js';
@@ -85,19 +85,34 @@ export function useProjectAgentRuntime() {
   return()=>{cancelled=true;clearTimeout(timer)};
  },[selection,refresh]);
  useEffect(()=>()=>{generation.current++;request.current++},[]);
- const launch=useCallback(async(role:ProjectAgentRole,runtime:ProjectAgentRuntimeState,mode:'new'|'resume',guardOperation=false)=>{
+ const launch=useCallback(async(role:ProjectAgentRole,runtime:ProjectAgentRuntimeState,mode:'new'|'resume'|'restart',guardOperation=false)=>{
   const selected=current.current;
   if(!selected?.roleId || role.id!==selected.roleId || role.projectId!==selected.projectId || held.current || busy.current
-   || (mode==='resume' ? !runtime.canResume || !runtime.operationId : !runtime.canStart))return;
+   || (mode==='restart' ? !runtime.canStop || !runtime.operationId || !runtime.run?.sessionId || !runtime.run.runId
+    : mode==='resume' ? !runtime.canResume || !runtime.operationId : !runtime.canStart))return;
   const epoch=generation.current;const seq=++request.current;busy.current=true;setLaunchStartedAt(Date.now());setError(null);
   if(guardOperation){setRuntime(runtime);setVerified(true);setLoading(false);setReadFailed(false);}
+  if(mode==='restart'){
+   // The project replaces its pane. Release the old target and use the normal launch guide and readback.
+   const {target:_,run:__,canStop:___,...pending}=runtime;
+   setRuntime(pending);
+  }
   try{
-   const state=await startProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,
+   const requestId=globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+   const state=mode==='restart'
+    ? await restartProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,requestId,
+      expectedOperationId:runtime.operationId!,expectedRunId:runtime.run!.runId})
+    : await startProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,requestId,
     ...(mode==='resume'?{mode,expectedOperationId:runtime.operationId!}
      :guardOperation?{expectedOperationId:runtime.operationId??null}:{}),
-    requestId:globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`});
+   });
    if(epoch===generation.current && seq===request.current){setRuntime(state);if(launchSettled(state))setLaunchStartedAt(null);}
-  }catch{if(epoch===generation.current && seq===request.current){setError(t('project.agent.startUnconfirmed'));setRuntime(previous=>previous?{...previous,status:'unavailable',canStart:false}:null)}}
+  }catch(cause){
+   if(epoch!==generation.current || seq!==request.current)return;
+   if(mode==='restart')throw cause;
+   setError(t('project.agent.startUnconfirmed'));
+   setRuntime(previous=>previous?{...previous,status:'unavailable',canStart:false}:null);
+  }
   // POST acknowledgement (or a lost response) does not end the launch. Only an authoritative
   // settled runtime or leaving the role ends its presentation and its original reminder budget.
   finally{if(epoch===generation.current)busy.current=false}

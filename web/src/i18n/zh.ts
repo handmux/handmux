@@ -1781,6 +1781,8 @@ export default {
   'project.agent.stopRecoveryUnverified': '尚未确认会话可恢复。请等历史记录保存后，重新打开菜单重试。',
   'project.agent.stopPendingTask': '请先取消或核对待发送的项目任务，再重新打开菜单。',
   'project.agent.stopChanged': '运行或配置已变化，请重新打开菜单核对。',
+  'project.agent.restartConfirmHint': '当前 Agent 进程会退出，正在执行的任务会中断且不会自动重发。会话 ID 和历史会保留。若自动恢复失败，可在项目中选择「恢复运行」。',
+  'project.agent.restartUnconfirmed': '暂时无法确认重启结果，请查看项目中的 Agent 状态。',
   'project.agent.stopUnconfirmed': '暂时无法确认是否已停止，请重新打开菜单查看状态。',
   'project.agent.deleteConfigOnly': '仅删除 Agent 配置',
   'project.agent.deleteConfigConfirm': '确认仅删除配置？不会停止进程，文件和历史对话保留。',

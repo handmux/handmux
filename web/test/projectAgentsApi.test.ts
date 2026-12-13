@@ -1,6 +1,6 @@
 import {getSessions,getSessionTopology} from '../src/api.js';
 import {afterEach,expect,it,vi} from 'vitest';
-import {deleteProjectAgent,createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
+import {deleteProjectAgent,createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
 const role={id:'role /1',projectId:'project /1',name:'Dev',agentId:'pi',responsibilities:'Build',version:1,createdAt:'now',updatedAt:'now'};
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 it('uses nested encoded project routes and preserves the versioned configuration payload',async()=>{
@@ -67,4 +67,12 @@ it('requests configuration-only removal only when explicitly selected',async()=>
  expect(fetch.mock.calls.map(([,options])=>JSON.parse(options.body))).toEqual([
   {expectedVersion:3},{expectedVersion:3,configOnly:true},
  ]);
+});
+
+it('submits one project restart against the selected role, operation and live run',async()=>{
+ const fetch=vi.fn().mockRejectedValueOnce(new Error('lost response'));vi.stubGlobal('fetch',fetch);
+ const input={expectedVersion:3,expectedOperationId:'op',expectedRunId:'active',requestId:'restart-id'};
+ await expect(restartProjectAgent('p /','r /',input)).rejects.toThrow();
+ expect(fetch).toHaveBeenCalledOnce();
+ expect(fetch).toHaveBeenCalledWith('/api/projects/p%20%2F/agents/r%20%2F/restart',expect.objectContaining({method:'POST',body:JSON.stringify(input)}));
 });
