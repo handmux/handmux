@@ -4,7 +4,7 @@ import { createRef } from 'react';
 import AgentConversationComposer from '../src/components/AgentConversationComposer.js';
 import type { AgentConversationComposerHandle } from '../src/components/AgentConversationComposer.js';
 import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
-import { getConversationDraft, saveConversationDraft } from '../src/conversationDraftStore.js';
+import { beginConversationDraftSend, getConversationDraft, getConversationDraftEntry, saveConversationDraft, settleConversationDraftSend } from '../src/conversationDraftStore.js';
 const voice = vi.hoisted(() => ({ state: 'idle', partial: '', level: 0, error: null,
   start: vi.fn(), stop: vi.fn(), onText: (_text: string) => {} }));
 vi.mock('../src/voice/usePushToTalk.js', () => ({
@@ -89,6 +89,143 @@ describe('retained conversation editor ownership', () => {
       expect(screen.getByRole('textbox')).toBe(currentInput);expect(input.value).toBe('current draft');
       expect(input.getAttribute('aria-readonly')).not.toBe('true');
       expect(screen.queryByRole('alert')).toBeNull();view.unmount();
+  });
+
+  it('isolates pending pane edits and merges them into the confirmed session without moving focus', () => {
+    const agentId = 'new-agent';
+    const old = beginConversationDraftSend(agentId, 'previous', 'previous request', false);
+    saveConversationDraft(agentId, 'confirmed', 'existing typed more');
+    const composer = createRef<AgentConversationComposerHandle>();
+    const props = { agentId, sessionId: 'previous', busy: false, conversation: model(), ref: composer };
+    const view = render(<AgentConversationComposer {...props} submissionScope="previous" />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    input.focus();
+    view.rerender(<AgentConversationComposer {...props} pendingTarget deliveryPaused submissionScope="next"
+      conversation={{ ...props.conversation, sending: true }}
+      shortcuts={{ command: [], chat: [{ type: 'text', text: 'fill', enter: false }] }} />);
+    expect(input.value).toBe('');
+    expect(input.getAttribute('aria-readonly')).toBe('false');
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'fill' }));
+    expect(input.value).toBe('fill');
+    fireEvent.change(input, { target: { value: 'typed' } });
+    act(() => composer.current!.fill('more'));
+    expect(input.value).toBe('typed more');
+    fireEvent.click(view.container.querySelector('.cc-send')!);
+    expect(props.conversation.send).not.toHaveBeenCalled();
+    expect(getConversationDraftEntry(agentId, 'previous')).toEqual({ text: 'previous request', pending: old });
+    act(() => settleConversationDraftSend(agentId, 'previous', old.id, true));
+    expect(input.value).toBe('typed more');
+    view.rerender(<AgentConversationComposer {...props} sessionId="confirmed" submissionScope="next" />);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('existing typed more\ntyped more');
+    expect(getConversationDraft(agentId, 'confirmed')).toBe(input.value);
+  });
+
+  it('defers local text behind a pending send for the confirmed pane only', () => {
+    const agentId = 'new-agent';
+    const pending = beginConversationDraftSend(agentId, 'destination', 'in flight', false);
+    const props = { agentId, sessionId: 'source', busy: false, conversation: model() };
+    const view = render(<AgentConversationComposer {...props} pendingTarget submissionScope="skipped" />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(input, { target: { value: 'skipped pane' } });
+    view.rerender(<AgentConversationComposer {...props} pendingTarget submissionScope="destination" />);
+    expect(input.value).toBe('');
+    fireEvent.change(input, { target: { value: 'destination draft' } });
+    expect(getConversationDraft(agentId, 'source')).toBe('');
+    view.rerender(<AgentConversationComposer {...props} sessionId="destination" submissionScope="destination" />);
+    expect(input.value).toBe('in flight');
+    act(() => settleConversationDraftSend(agentId, 'destination', pending.id, true));
+    expect(input.value).toBe('destination draft');
+  });
+
+  it('keeps composition across confirmation but never merges a skipped pane into another scope', () => {
+    const props = { agentId: 'new-agent', sessionId: 'ime-source', busy: false, conversation: model() };
+    const view = render(<AgentConversationComposer {...props} pendingTarget submissionScope="skip" />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(input, { target: { value: 'skipped' } });
+    view.rerender(<AgentConversationComposer {...props} sessionId="ime-destination" submissionScope="confirmed" />);
+    expect(input.value).toBe('');
+    view.rerender(<AgentConversationComposer {...props} pendingTarget submissionScope="next" />);
+    fireEvent.compositionStart(input);
+    view.rerender(<AgentConversationComposer {...props} sessionId="ime-next" submissionScope="next" />);
+    fireEvent.change(input, { target: { value: '下一页' } });
+    fireEvent.compositionEnd(input, { data: '下一页' });
+    expect(getConversationDraft(props.agentId, 'ime-next')).toBe('下一页');
+  });
+
+  it('keeps dictation in the same displayed conversation through delivery and attachment outages', () => {
+    const props = { agentId: 'new-agent', sessionId: 'voice-outage', busy: false, micAvailable: true,
+      submissionScope: 'display', attachmentAccess: { key: 'run', allowed: true }, conversation: model() };
+    const view = render(<AgentConversationComposer {...props} />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(input, { target: { value: '正文' } });
+    tapMic(view.container);
+    const final = voice.onText;
+    voice.state = 'recording';
+    voice.partial = '片段';
+    view.rerender(<AgentConversationComposer {...props} deliveryPaused attachmentAccess={{ key: 'offline', allowed: false }} />);
+    expect(input.value).toBe('正文片段');
+    view.rerender(<AgentConversationComposer {...props} />);
+    act(() => final('最终结果'));
+    expect(input.value).toBe('正文最终结果');
+    expect(getConversationDraft(props.agentId, props.sessionId)).toBe(input.value);
+    expect(props.conversation.send).not.toHaveBeenCalled();
+  });
+
+  it('keeps manual edits over late partial and final results while dictation finishes offline', () => {
+    const props = { agentId: 'new-agent', sessionId: 'voice-manual', busy: false, micAvailable: true,
+      submissionScope: 'display', attachmentAccess: { key: 'run', allowed: true }, conversation: model() };
+    const view = render(<AgentConversationComposer {...props} />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    tapMic(view.container);
+    const final = voice.onText;
+    voice.state = 'recording';
+    voice.partial = '语音';
+    view.rerender(<AgentConversationComposer {...props} />);
+    voice.state = 'finalizing';
+    voice.partial = '语音片段';
+    view.rerender(<AgentConversationComposer {...props} deliveryPaused attachmentAccess={{ key: 'offline', allowed: false }} />);
+    expect(input.value).toBe('语音片段');
+    fireEvent.change(input, { target: { value: '手动修订' } });
+    voice.partial = '迟到的片段';
+    view.rerender(<AgentConversationComposer {...props} />);
+    expect(input.value).toBe('手动修订');
+    act(() => final('迟到的结果'));
+    expect(input.value).toBe('手动修订');
+    expect(getConversationDraft(props.agentId, props.sessionId)).toBe('手动修订');
+  });
+
+  it('retains composition and focus through hydration within the displayed conversation', () => {
+    const props = { agentId: 'new-agent', sessionId: 'ime-outage', busy: false, submissionScope: 'display', conversation: model() };
+    const view = render(<AgentConversationComposer {...props} deliveryPaused attachmentAccess={{ key: 'offline', allowed: false }} />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    input.focus();
+    fireEvent.compositionStart(input);
+    view.rerender(<AgentConversationComposer {...props} attachmentAccess={{ key: 'run', allowed: true }} />);
+    fireEvent.change(input, { target: { value: '中文' } });
+    fireEvent.compositionEnd(input, { data: '中文' });
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('中文');
+    expect(getConversationDraft(props.agentId, props.sessionId)).toBe('中文');
+  });
+
+  it('rejects late voice and composition after switching away and back to the same display', () => {
+    const props = { agentId: 'new-agent', sessionId: 'display-return', busy: false, micAvailable: true,
+      submissionScope: 'display', conversation: model() };
+    const view = render(<AgentConversationComposer {...props} />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    tapMic(view.container);
+    const final = voice.onText;
+    fireEvent.compositionStart(input);
+    view.rerender(<AgentConversationComposer {...props} submissionScope="other" />);
+    view.rerender(<AgentConversationComposer {...props} />);
+    act(() => final('旧语音'));
+    expect(input.value).toBe('');
+    fireEvent.change(input, { target: { value: '旧输入' } });
+    fireEvent.compositionEnd(input, { data: '旧输入' });
+    expect(input.value).toBe('');
+    expect(getConversationDraft(props.agentId, props.sessionId)).toBe('');
   });
 
   it.each(['switch', 'roundtrip', 'permission'] as const)('rejects old voice partial/final after %s without replacing the textarea', (boundary) => {

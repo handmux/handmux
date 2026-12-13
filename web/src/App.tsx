@@ -1024,7 +1024,6 @@ export default function App() {
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null); // { current, latest, updateAvailable } — npm update hint (checked once per launch)
   const [serverReloadRequired, setServerReloadRequired] = useState(isServerReloadRequired);
   const [serverReloadDialogDismissed, setServerReloadDialogDismissed] = useState(false);
-  const showServerReloadDialog = serverReloadRequired && !serverReloadDialogDismissed;
   const [verSeen, setVerSeen] = useState(getVersionSeen); // npm "latest" already acknowledged by opening Settings
   const [seen, setSeen] = useState(getInboxSeen); // pane → last-viewed ts (inbox read state)
   const [readTs, setReadTs] = useState(getInboxReadTs); // server-ts high-water mark for done history (null=unset)
@@ -1396,6 +1395,11 @@ export default function App() {
   usePageScrollLock(); // keyboard-up: stop the browser panning the whole page (see hook) — also keeps inset honest
   const [softKeyboardVisible, setSoftKeyboardVisible] = useState(false);
   const inset = useKeyboardInset(setSoftKeyboardVisible);
+  const [workspaceEditor, setWorkspaceEditor] = useState<HTMLElement | null>(null);
+  const editingWorkspace = softKeyboardVisible || (workspaceEditor !== null && workspaceEditor === document.activeElement);
+  const editingWorkspaceRef = useRef(editingWorkspace);
+  editingWorkspaceRef.current = editingWorkspace;
+  const showServerReloadDialog = serverReloadRequired && !serverReloadDialogDismissed && !editingWorkspace;
 
   // Hardware Back closes the open overlay (→ one level up) instead of exiting the app.
   // Multi-level tools pop one level at a time instead of closing mid-navigation. FileManager and GitPanel
@@ -1546,7 +1550,10 @@ export default function App() {
   const publishSession = useCallback((workspace:CurrentWorkspace,privateTarget=false):void=>{
     const {session,window,panes,paneId}=workspace;
     if(panes.every(pane=>Object.hasOwn(pane,'agent')))prefetchedPanesRef.current.set(window.id,panes);
-    setControlsRevision(revision=>revision+1);
+    const previous = currentRef.current;
+    if (previous?.session.id !== session.id || previous.window.id !== window.id || previous.paneId !== paneId) {
+      setControlsRevision(revision => revision + 1);
+    }
     currentRef.current=workspace;setCurrent(workspace);
     if(!privateTarget){
       remember({sessionId:session.id,sessionName:session.name,windowId:window.id,paneId});
@@ -1702,7 +1709,8 @@ export default function App() {
       return;
     }
     setRecoveryPlan(plan);
-    if (mode === 'auto-dialog' && plan) {
+    // Leave the checkpoint unacknowledged so the next poll can prompt after editing.
+    if (mode === 'auto-dialog' && plan && !editingWorkspaceRef.current) {
       if (plan.checkpointId) markWorkspaceAutoShown(plan.checkpointId);
       setDrawerOpen(false);
       setRecoveryDialogOpen(true);
@@ -4337,7 +4345,7 @@ export default function App() {
     };
   }
   const heldByGuide = !!durableConversationRecovery || conversationRestartInProgress || activationPending
-    || (!!activationRun && currentAgentDescriptor?.capabilities.conversationActivation === true);
+    || takeoverAvailable;
   const retainedComposerIdentity = !heldByGuide
     && lastComposerIdentityRef.current?.surfaceKey === composerSurfaceKey
     && lastComposerIdentityRef.current?.revision === controlsRevision
@@ -4550,7 +4558,7 @@ export default function App() {
   // on an intentional pane navigation.
   const paneSurfaceControlsKey = chatLens
     ? 'conversation-controls'
-    : projectTerminalSurfaceKey ?? `${currentPaneId ?? 'none'}\0${controlsRevision}`;
+    : projectTerminalSurfaceKey ?? `${composerSurfaceKey ?? 'none'}\0${controlsRevision}`;
   const completedEntryRequest = completedChatEntry
     && completedChatEntry.paneId === current?.paneId
     && completedChatEntry.window === current?.window.id
@@ -4993,10 +5001,8 @@ export default function App() {
       addProjectFailure('terminal-list', t('project.page.terminalsReadFailed'), retryTerminalList, !terminalListState.error);
     }
   }
-  const [workspaceEditor, setWorkspaceEditor] = useState<HTMLElement | null>(null);
   // Keep the bottom toast away from the input until focus and the keyboard's closing animation settle.
-  const workspaceNoticeBlocked = softKeyboardVisible || !!(docToast || restartToast)
-    || (workspaceEditor !== null && workspaceEditor === document.activeElement);
+  const workspaceNoticeBlocked = editingWorkspace || !!(docToast || restartToast);
   const workspaceNotice = useWorkspaceNotice(needToken ? [] : workspaceFailures, workspaceNoticeBlocked);
 
   useEffect(() => {
@@ -6099,9 +6105,10 @@ export default function App() {
                   || genericConversation.items.some((item) => item.provisional)}
                 activity={conversationActivity}
                 conversation={projectedConversation}
-                deliveryPaused={!projectLiveReady || restartDeliveryPaused}
+                pendingTarget={composerIdentity.paneId !== displayWorkspace.paneId}
+                deliveryPaused={!projectLiveReady || restartDeliveryPaused || !normalizedConversationIdentity}
                 submissionScope={conversationDisplayKey}
-                attachmentAccess={{key: projectConversationAccessKey, allowed: conversationAccessReady}}
+                attachmentAccess={{key: projectConversationAccessKey, allowed: conversationAccessReady && !!normalizedConversationIdentity}}
                 onSendStart={() => requestChatFollowLatest(displayWorkspace.paneId)}
                 cwd={currentPaneCwd}
                 shortcuts={serverShortcuts}

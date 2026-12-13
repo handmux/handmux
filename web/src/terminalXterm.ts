@@ -76,6 +76,12 @@ export interface OpenXtermResult {
   dispose(): void;
 }
 
+function externalEditorFocused(host: HTMLElement): boolean {
+  const active = document.activeElement;
+  return active instanceof HTMLElement && !host.contains(active)
+    && (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active.isContentEditable);
+}
+
 function primeCursorRenderer(term: XTerm, host: HTMLElement): void {
   const helper = host.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea');
   if (helper) {
@@ -87,9 +93,7 @@ function primeCursorRenderer(term: XTerm, host: HTMLElement): void {
   const previousFocus = document.activeElement;
   // The existing editor owns the keyboard across a real pane switch. Normal terminal
   // paint initializes the cursor too; priming must not borrow/restore that input's focus.
-  if (previousFocus instanceof HTMLElement && previousFocus.isConnected && !host.contains(previousFocus)
-    && (previousFocus instanceof HTMLInputElement || previousFocus instanceof HTMLTextAreaElement
-      || previousFocus.isContentEditable)) return;
+  if (externalEditorFocused(host)) return;
   term.focus();
   term.blur();
   if (previousFocus instanceof HTMLElement && previousFocus !== document.body) {
@@ -114,7 +118,7 @@ function prepareInput(
     helper.removeAttribute('inputmode');
     helper.removeAttribute('aria-hidden');
   }
-  if (autoFocusInput) term.focus();
+  if (autoFocusInput && !externalEditorFocused(host)) term.focus();
 }
 
 function usesAppleCommandKey(): boolean {

@@ -1136,6 +1136,22 @@ describe('BottomDock', () => {
       expect(container.querySelector('.dock-track').style.transform).toBe(''); // no inline drag transform
     });
 
+    it('cancels a held key and a pending send when the pane changes', () => {
+      vi.useFakeTimers();
+      const onKey = vi.fn();
+      render({ pane: '%1', onKey });
+      fire(container.querySelector('[data-key="up"]'), 'pointerdown');
+      act(() => vi.advanceTimersByTime(600));
+      expect(onKey).toHaveBeenCalled();
+      onKey.mockClear();
+      fire(container.querySelector('.input-send'), 'pointerdown');
+      render({ pane: '%2', onKey });
+      act(() => vi.advanceTimersByTime(600));
+      fire(container.querySelector('.input-send'), 'pointerup');
+      expect(onKey).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+    });
+
     it('a held repeat key (keyHeldRef engaged) blocks the pager from paging out from under it', () => {
       render({ pane: '%1', onAuthFail: vi.fn(), onKey: vi.fn(), onText: vi.fn() }); // command
       const up = container.querySelector('[data-key="up"]');

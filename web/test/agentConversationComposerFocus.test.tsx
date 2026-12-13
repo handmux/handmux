@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { t } from '../src/i18n';
 import AgentConversationComposer from '../src/components/AgentConversationComposer.js';
 import type { AgentConversationController } from '../src/hooks/useAgentConversation.js';
-import { beginConversationDraftSend, saveConversationDraft } from '../src/conversationDraftStore.js';
+import { beginConversationDraftSend, expireConversationDraftSend, saveConversationDraft } from '../src/conversationDraftStore.js';
 
 vi.mock('../src/hooks/useUpload.js', () => ({
   useUpload: () => ({ uploadFiles: vi.fn(async () => {}) }),
@@ -94,6 +94,25 @@ it('keeps expired original text editable and checks its original ID on an unchan
   fireEvent.change(input, { target: { value: 'new deliberate draft' } });
   fireEvent.click(container.querySelector('.cc-send')!);
   await waitFor(() => expect(send).toHaveBeenCalledWith('new deliberate draft', expect.objectContaining({ retry: false })));
+});
+
+it('explains a blocked quick send after expiry without resending either message', () => {
+  const pending = beginConversationDraftSend('pi', 'expired-quick', 'unconfirmed', false);
+  expireConversationDraftSend('pi', 'expired-quick', pending.id);
+  const model = conversation();
+  render(<AgentConversationComposer agentId="pi" sessionId="expired-quick" busy={false} conversation={model}
+    shortcuts={{ command: [], chat: [{ type: 'text', text: 'send now', enter: true },
+      { type: 'text', text: 'new draft', enter: false }] }} />);
+  expect(screen.getByRole('alert').textContent).toContain(t('chat.sendRetryExpired'));
+  const quick = screen.getByRole<HTMLButtonElement>('button', { name: 'send now' });
+  expect(quick.disabled).toBe(false);
+  fireEvent.click(quick);
+  expect(screen.getByRole('alert').textContent).toContain(t('chat.quickSendRetryExpired'));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('unconfirmed');
+  expect(model.send).not.toHaveBeenCalled();
+  expect(model.retryOutgoing).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'new draft' }));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('new draft');
 });
 
 it('shows the pending shortcut separately from the draft before retrying it', async () => {

@@ -642,6 +642,14 @@ describe('desktop terminal input', () => {
     expect(terminalRef.current.wake).toHaveBeenCalledTimes(3);
   });
 
+  it.each([true, false])('does not take focus from a draft during terminal mount (desktop=%s)', (desktop) => {
+    const editor = render(<textarea />).container.querySelector('textarea');
+    editor.focus();
+    render(<Terminal pane="%1" desktop={desktop} />);
+    expect(mocks.instances[0].focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(editor);
+  });
+
   it('enables desktop stdin, focuses on mount, and queues onData for the captured pane', async () => {
     mocks.sendInput.mockResolvedValue({ ok: true });
     render(<Terminal pane="%1" desktop />);

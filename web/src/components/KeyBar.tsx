@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type {
   Dispatch,
   MutableRefObject,
@@ -137,6 +137,13 @@ function Key({ id, dispatch, keyHeldRef }: KeyProps) {
   // Mark this touch as "owned by a held key" so the pager won't swipe out from under it (BottomDock reads
   // keyHeldRef). Released the moment we detect a swipe, so a deliberate swipe starting here still pages.
   const claim = (value: boolean): void => { if (keyHeldRef) keyHeldRef.current = value; };
+  useLayoutEffect(() => () => {
+    const gesture = gRef.current;
+    if (!gesture) return;
+    if (gesture.guard !== null) clearTimeout(gesture.guard);
+    repRef.current?.stop();
+    claim(false);
+  }, []);
   const label = KEY_LABELS[id];
   if (!REPEAT_KEYS.has(id)) {
     // Fires on CLICK (release), never on touch-down — a left/right page swipe that starts on the key

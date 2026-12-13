@@ -1,7 +1,7 @@
 import { recordProjectTerminal, removeProjectTerminal } from './projectTask/useProjectTerminals.js';
 import {removeProjectAgentRecord, PROJECT_AGENT_CHANGE_EVENT} from './projectTask/useProjectAgents.js';
 import { applyAuthStatus } from './authSession.js';
-import { clearConversationDraftSends } from './conversationDraftStore.js';
+import { clearConversationDraftSends, getConversationDraft, saveConversationDraft } from './conversationDraftStore.js';
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -271,7 +271,7 @@ vi.mock('./components/BottomDock.jsx', async () => {
         focusComposer: bottomDock.focusComposer,
         composerFocused: () => false,
       }), []);
-      return <textarea data-testid="dock-input" data-input-allowed={access?.allowed ?? true} />;
+      return <div className="bottom-dock"><textarea className="input-text" data-testid="dock-input" data-input-allowed={access?.allowed ?? true} /></div>;
     }),
   };
 });
@@ -2552,6 +2552,29 @@ describe('App window switching', () => {
     expect(api.getSessions).not.toHaveBeenCalled();expect(location.hash).toBe('#a');
   });
 
+  it('keeps the terminal input focused when a cached pane is corrected and a restore plan arrives', async () => {
+    const pane = { id: '%1', active: true, width: 80, agent: null };
+    localStorage.setItem('tw_bound', JSON.stringify(['current']));
+    api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
+    api.getWindows.mockResolvedValue([{ id: '@1', name: 'one', panes: 1, active: true, activePaneId: pane.id }]);
+    api.getPanes.mockResolvedValue([pane]);
+    await renderApp();
+    const dock = screen.getByTestId('dock-input');
+    act(() => dock.focus());
+    api.getPanes.mockResolvedValue([{ ...pane, id: '%2' }]);
+    await flush(5_000);
+    expect(screen.getByTestId('terminal-pane').textContent).toBe('%2');
+    expect(document.activeElement).toBe(dock);
+    api.getSessions.mockResolvedValue([]);
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    await flush(15_000);
+    expect(screen.queryByRole('dialog', {name: '恢复上次工作区'})).toBeNull();
+    expect(document.activeElement).toBe(dock);
+    act(() => dock.blur());
+    await flush(15_000);
+    expect(screen.getByRole('dialog', {name: '恢复上次工作区'})).toBeTruthy();
+  });
+
   it('preserves the Dock for current window/pane reselect and A → slow B → A', async () => {
     const session={id:'$7',name:'current'};
     const first={id:'@1',name:'one',panes:1,active:true,activePaneId:'%1'};
@@ -2611,7 +2634,7 @@ describe('App window switching', () => {
     expect(screen.getByTestId('terminal-pane').textContent).toBe('%3');
   });
 
-  it('keeps the focused chat composer mounted while a switched window identifies its Agent', async () => {
+  it.each([false, true])('keeps the focused chat composer mounted while a switched window identifies its Agent (pending=%s)', async (pending) => {
     const session = { id: '$7', name: 'current' };
     const first = { id: '@1', name: 'one', active: true, panes: 1, activePaneId: '%1' };
     const second = { id: '@2', name: 'two', active: false, panes: 1, activePaneId: '%2' };
@@ -2633,10 +2656,12 @@ describe('App window switching', () => {
     api.getWindows.mockResolvedValue([first, second]);
     api.getPanes.mockImplementation((windowId: string) => windowId === first.id
       ? Promise.resolve([firstPane]) : secondPanes.promise);
-    api.getAgentDiscovery.mockResolvedValue({
-      descriptors: [{ id: 'codex', label: 'Codex', capabilities: { conversation: true } }],
+    recoveryApi.describeConversationActivation.mockResolvedValue({state:'pending'});
+    const discovery = {
+      descriptors: [{ id: 'codex', label: 'Codex', capabilities: { conversation: true, conversationActivation: pending } }],
       runs: [firstRun, secondRun], health: [],
-    });
+    };
+    api.getAgentDiscovery.mockResolvedValue(pending ? {...discovery, runs:[firstRun, {...secondRun, sessionId:undefined}]} : discovery);
     conversationApi.discoverAgentConversation.mockImplementation(async (run: typeof firstRun) => ({
       session: { agentId: run.agentId, sessionId: run.sessionId }, run,
       viewId: run.sessionId, historyVersion: '1',
@@ -2652,6 +2677,7 @@ describe('App window switching', () => {
     const composer = requiredElement<HTMLTextAreaElement>(view.container, '.cc-text');
     act(() => composer.focus());
 
+    if (pending) fireEvent.change(composer, { target: { value: 'first draft' } });
     let switchPromise!: Promise<unknown>;
     act(() => { switchPromise = windowBarProps().onSelectWindow(second); });
     expect(windowBarProps().currentWindowId).toBe(first.id);
@@ -2666,6 +2692,20 @@ describe('App window switching', () => {
     expect(view.container.querySelector('.cc-text')).toBe(composer);
     expect(document.activeElement).toBe(composer);
 
+    if (pending) {
+      expect(composer.value).toBe('');
+      fireEvent.change(composer, { target: { value: 'second draft' } });
+      expect(getConversationDraft('codex', firstRun.sessionId)).toBe('first draft');
+      api.getAgentDiscovery.mockResolvedValue(discovery);
+      await flush(5_000);
+      expect(document.activeElement).toBe(composer);
+      expect(composer.value).toBe('second draft');
+      expect(getConversationDraft('codex', secondRun.sessionId)).toBe('second draft');
+      act(() => {
+        saveConversationDraft('codex', firstRun.sessionId, '');
+        saveConversationDraft('codex', secondRun.sessionId, '');
+      });
+    }
     await act(async () => {
       secondPage.resolve({
         status: 'ok', page: { sessionId: secondRun.sessionId, viewId: secondRun.sessionId,
@@ -3782,6 +3822,17 @@ describe.each(['claude', 'codebuddy', 'codex'])('App %s chat composer focus acro
     const view = await renderApp();
     return { view, deliverPage };
   }
+
+  it('defers background reload prompts while editing during initial load', async () => {
+    const { view } = await openLoadingConversation();
+    const input = requiredElement<HTMLTextAreaElement>(view.container, '.cc-text');
+    act(() => input.focus());
+    act(() => { window.dispatchEvent(new Event('handmux:server-version')); });
+    expect(document.activeElement).toBe(input);
+    expect(document.querySelector('.server-reload-dialog')).toBeNull();
+    act(() => input.blur());
+    expect(document.querySelector('.server-reload-dialog')).toBeTruthy();
+  });
 
   it('keeps the SAME focused composer element when the first page arrives', async () => {
     const { view, deliverPage } = await openLoadingConversation();

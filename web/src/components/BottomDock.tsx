@@ -153,6 +153,7 @@ function HoldButton({ className, onTap, onHold, children, ...rest }: HoldButtonP
     x: 0,
     y: 0,
   });
+  useLayoutEffect(() => () => { if (st.current.timer !== null) clearTimeout(st.current.timer); }, []);
   const down = (event: ReactPointerEvent<HTMLButtonElement>): void => {
     if (event.cancelable) event.preventDefault();
     const s = st.current; s.long = false; s.moved = false; s.x = event.clientX; s.y = event.clientY;
@@ -1033,6 +1034,18 @@ function BottomDock({
   const sendTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendLongRef = useRef(false);
   const sendPtRef = useRef({ x: 0, y: 0, moved: false });
+  // A pane correction keeps the draft, but a gesture already in progress belongs to the old terminal.
+  useLayoutEffect(() => {
+    setInputOwner(owner => owner === 'command' ? null : owner);
+    setKeyboardUp(document.activeElement === ref.current);
+    composingRef.current = false;
+    compositionOwnerRef.current = null;
+    setMods(current => Object.values(current).some(modActive) ? { ctrl: 'off', shift: 'off', alt: 'off' } : current);
+    return () => {
+      if (sendTimer.current !== null) clearTimeout(sendTimer.current);
+      sendPtRef.current.moved = true;
+    };
+  }, [pane]);
   const sendDown = (event: ReactPointerEvent<HTMLElement>): void => {
     if (event.cancelable) event.preventDefault();
     sendLongRef.current = false;
@@ -1138,7 +1151,7 @@ function BottomDock({
         )}
         <div className="dock-pager" ref={pagerRef}>
           <div className={`dock-track${pageIndex === 1 ? ' at-chat' : ''}`} ref={trackRef}>
-            {!desktopUnified && <div className={`dock-page command${mode === 'command' ? ' on' : ''}`}>
+            {!desktopUnified && <div key={pane} className={`dock-page command${mode === 'command' ? ' on' : ''}`}>
               {/* Hidden capture: the ⌨ key focuses it to pop the system keyboard; each keystroke then
                   streams straight into the pane and the field wipes to empty (the terminal is the
                   display). onFocus/onBlur track whether the keyboard is up. */}
@@ -1221,7 +1234,7 @@ function BottomDock({
                       hold. It goes to the pane, NOT the chat composer (these are terminal commands, not chat
                       text). A key fav has nothing to edit, so it has no hold. */}
                   {chatShortcuts.map((f, i) => (
-                    <HoldButton key={`${shortcutIdentity(f)}:${i}`}
+                    <HoldButton key={`${pane}:${shortcutIdentity(f)}:${i}`}
                       className={`quick-cmd qc-${f.kind === 'key' ? 'esc' : chipTint(f.text)}`}
                       onTap={() => runShortcut(f)} {...holdProps(f)}>
                       {favLabel(f)}</HoldButton>

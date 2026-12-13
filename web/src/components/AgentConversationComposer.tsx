@@ -44,6 +44,7 @@ import {
 } from '../conversationDraftStore.js';
 import type { AsrMode } from '../voice/usePushToTalk.js';
 
+const EMPTY_DRAFT: ReturnType<typeof getConversationDraftEntry> = { text: '' };
 const COMPOSER_ERROR_DISMISS_MS = 4_000;
 
 function autoGrow(element: HTMLTextAreaElement | null): void {
@@ -69,6 +70,7 @@ export interface AgentConversationComposerProps {
   conversation: AgentConversationController;
   deliveryPaused?: boolean;
   submissionScope?: string;
+  pendingTarget?: boolean;
   attachmentAccess?: { key: string; allowed: boolean };
   onSendStart?: () => void;
   cwd?: string | null;
@@ -98,6 +100,7 @@ function AgentConversationComposer({
   conversation,
   deliveryPaused = false,
   submissionScope,
+  pendingTarget = false,
   attachmentAccess,
   onSendStart,
   cwd = null,
@@ -118,9 +121,11 @@ function AgentConversationComposer({
   paneId = '',
 }: AgentConversationComposerProps, forwardedRef: ForwardedRef<AgentConversationComposerHandle>) {
   const key = `${agentId}\0${sessionId}`;
-  const saveDraft = (next: string): void => saveConversationDraft(agentId, sessionId, next);
-  const [value, setValue] = useState(() => getConversationDraft(agentId, sessionId));
-  const draft = useSyncExternalStore(subscribeConversationDrafts, () => getConversationDraftEntry(agentId, sessionId));
+  // A retained textarea can outlive the previous pane while discovery resolves its replacement.
+  const [value, setValue] = useState(() => pendingTarget ? '' : getConversationDraft(agentId, sessionId));
+  const draft = useSyncExternalStore(subscribeConversationDrafts,
+    () => pendingTarget ? EMPTY_DRAFT : getConversationDraftEntry(agentId, sessionId));
+  const sending = !pendingTarget && conversation.sending;
   const [, updateRetryWindow] = useState(0);
   const pendingStartedAt = draft.pending?.startedAt;
   const pendingCanRetry = !!draft.pending && canRetryConversationDraft(draft.pending);
@@ -130,16 +135,29 @@ function AgentConversationComposer({
       conversationRetryDeadline(pendingStartedAt) - Date.now());
     return () => window.clearTimeout(timer);
   }, [pendingStartedAt, pendingCanRetry]);
-  const sendScope = JSON.stringify([key, submissionScope]);
+  const sendScope = JSON.stringify([pendingTarget ? null : key, submissionScope]);
   const sendOwnerRef = useRef({ scope: sendScope });
   if (sendOwnerRef.current.scope !== sendScope) sendOwnerRef.current = { scope: sendScope };
   const sendOwner = sendOwnerRef.current;
   // Identity alone is insufficient for A → B → A or revoke → regrant. Never reuse an editing token.
-  const editScope = JSON.stringify([key, tmuxSession, paneId, attachmentAccess?.key,
+  const editScope = JSON.stringify([sendScope, tmuxSession, paneId, attachmentAccess?.key,
     attachmentAccess?.allowed !== false, deliveryPaused]);
   const editOwnerRef = useRef({ scope: editScope });
   if (editOwnerRef.current.scope !== editScope) editOwnerRef.current = { scope: editScope };
   const editOwner = editOwnerRef.current;
+  // Local text belongs to the displayed conversation through reconnects. Without a
+  // display identity, fall back to the stricter access boundary used by commands.
+  const textScope = submissionScope === undefined ? editScope : JSON.stringify([sendScope, tmuxSession, paneId]);
+  const textOwnerRef = useRef({ scope: textScope });
+  if (textOwnerRef.current.scope !== textScope) textOwnerRef.current = { scope: textScope };
+  const textOwner = textOwnerRef.current;
+  const compositionOwnerRef = useRef<typeof textOwner | null>(null);
+  const localDraft = useRef<{ scope: string | undefined; text: string; owner: typeof textOwner } | null>(null);
+  const saveDraft = (next: string): void => {
+    if (!pendingTarget) return saveConversationDraft(agentId, sessionId, next);
+    if (localDraft.current) localDraft.current.text = next;
+    setValue(next);
+  };
   const [submittingOwner, setSubmittingOwner] = useState<typeof editOwner | null>(null);
   const submitting = submittingOwner === editOwner;
   const [error, setError] = useState<string | null>(null);
@@ -194,10 +212,10 @@ function AgentConversationComposer({
     }
     if (document.activeElement === ref.current) ref.current?.blur();
   };
-  const draftLocked = conversation.sending || submitting || pendingCanRetry;
+  const draftLocked = sending || submitting || pendingCanRetry;
   const draftLockedRef = useRef(draftLocked);
   const submissionRef = useRef<{ owner: typeof editOwner; deferred: string; id?: string } | null>(null);
-  const voiceAnchorRef = useRef<{ head: string; tail: string; owner: typeof editOwner } | null>(null);
+  const voiceAnchorRef = useRef<{ head: string; tail: string; owner: typeof textOwner } | null>(null);
   const mountedRef = useRef(false);
   draftLockedRef.current = draftLocked;
   const isEditCurrent = (owner: typeof editOwner): boolean => mountedRef.current && editOwnerRef.current === owner;
@@ -214,14 +232,30 @@ function AgentConversationComposer({
   useEffect(() => {
     submissionRef.current = null;
     setSubmittingOwner(null);
-    setValue(getConversationDraft(agentId, sessionId));
     setError(null);
     setStopConfirm(false);
     setEditOpen(false);
     autoGrow(ref.current);
   }, [sendOwner]);
-  useLayoutEffect(() => { setValue(getConversationDraft(agentId, sessionId)); }, [draft, agentId, sessionId]);
-  const displayDescriptor = conversation.displayDescriptor ?? conversation.descriptor;
+  useLayoutEffect(() => {
+    const local = localDraft.current;
+    if (pendingTarget) {
+      localDraft.current = { scope: submissionScope, text: '', owner: textOwner };
+      setValue('');
+      return;
+    }
+    localDraft.current = null;
+    if (local && submissionScope !== undefined && local.scope === submissionScope) {
+      if (compositionOwnerRef.current === local.owner) compositionOwnerRef.current = textOwner;
+      if (local.text) {
+        const current = getConversationDraftEntry(agentId, sessionId);
+        if (current.pending) deferConversationDraftText(agentId, sessionId, current.pending.id, local.text);
+        else saveConversationDraft(agentId, sessionId, current.text ? `${current.text}\n${local.text}` : local.text);
+      }
+    }
+    setValue(getConversationDraft(agentId, sessionId));
+  }, [draft, sendOwner]);
+  const displayDescriptor = pendingTarget ? null : conversation.displayDescriptor ?? conversation.descriptor;
   const capabilities = displayDescriptor?.capabilities;
   const canSend = canSendConversation(capabilities);
   const scheduled = useScheduledMessagesSnapshot(scheduledScope, !!tmuxSession && !!paneId && canSend);
@@ -259,8 +293,9 @@ function AgentConversationComposer({
       deferText(text);
       return;
     }
-    const current = getConversationDraft(agentId, sessionId);
+    const current = pendingTarget ? localDraft.current?.text ?? '' : getConversationDraft(agentId, sessionId);
     const next = current && !/\s$/.test(current) ? `${current} ${text}` : current + text;
+    voiceAnchorRef.current = null;
     saveDraft(next);
     requestAnimationFrame(() => ref.current?.focus());
   }, [agentId, sessionId, editOwner]);
@@ -310,7 +345,7 @@ function AgentConversationComposer({
     mode: voiceMode,
     onText: (text) => {
       const anchor = voiceAnchorRef.current;
-      if (!anchor || anchor.owner !== editOwner || !isEditCurrent(editOwner)) return;
+      if (!anchor || anchor.owner !== textOwner || !mountedRef.current || textOwnerRef.current !== textOwner) return;
       const { head, tail } = anchor;
       const next = head + text + tail;
       if (draftLockedRef.current) {
@@ -330,28 +365,37 @@ function AgentConversationComposer({
   useEffect(() => {
     if (!recording || draftLockedRef.current) return;
     const anchor = voiceAnchorRef.current;
-    if (!anchor || !isEditCurrent(anchor.owner)) return;
+    if (!anchor || anchor.owner !== textOwner) return;
     const { head, tail } = anchor;
     const next = head + voice.partial + tail;
     setValue(next);
     saveDraft(next);
-  }, [editOwner, recording, voice.partial]);
+  }, [textOwner, recording, voice.partial]);
   const toggleMic = (): void => {
     if (recording) { void voice.stop(); return; }
-    if (draftLockedRef.current || deliveryPaused || attachmentAccess?.allowed === false) return;
+    if (pendingTarget || draftLockedRef.current || deliveryPaused || attachmentAccess?.allowed === false) return;
     const selection = ref.current?.selectionStart ?? value.length;
-    voiceAnchorRef.current = { head: value.slice(0, selection), tail: value.slice(selection), owner: editOwner };
+    voiceAnchorRef.current = { head: value.slice(0, selection), tail: value.slice(selection), owner: textOwner };
     void voice.start();
   };
 
   const send = async (requestedText = value, preserveDraft = false): Promise<void> => {
+    if (pendingTarget) {
+      setError(t('agentConversation.reconnecting'));
+      return;
+    }
     const currentDraft = getConversationDraftEntry(agentId, sessionId);
     const original = (currentDraft.pending?.shortcut ?? currentDraft.text).trim();
     const previous = currentDraft.pending && (canRetryConversationDraft(currentDraft.pending)
       || requestedText.trim() === original || preserveDraft) ? currentDraft.pending : undefined;
     const text = previous ? original : requestedText.trim();
     if (!text || sendUnavailable || conversation.sending || recordingRef.current
-      || submissionRef.current?.owner === editOwner || (previous && preserveDraft)) return;
+      || submissionRef.current?.owner === editOwner) return;
+    if (previous && preserveDraft) {
+      // A shortcut must never retry the earlier message on the user's behalf.
+      setError(t(canRetryConversationDraft(previous) ? 'chat.sendUnknown' : 'chat.quickSendRetryExpired'));
+      return;
+    }
     if (deliveryPaused || !conversation.descriptor) {
       setError(t('agentConversation.reconnecting'));
       return;
@@ -410,7 +454,6 @@ function AgentConversationComposer({
       setError(cause instanceof Error && cause.message ? cause.message : t('chat.stopFailed'));
     }
   };
-  const compositionOwnerRef = useRef<typeof editOwner | null>(null);
   useLayoutEffect(() => autoGrow(ref.current), [value]);
   const cardPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (!isConversationComposerCardPointerTarget(event.currentTarget, event.target)) return;
@@ -455,7 +498,8 @@ function AgentConversationComposer({
             disabled={draftLocked || recording || (item.enter === true && sendUnavailable)} onClick={() => {
               if (draftLockedRef.current || recordingRef.current
                 || (item.enter === true && sendUnavailable)) return;
-            if (item.enter) { void send(item.text, true); return; }
+              if (item.enter) { void send(item.text, true); return; }
+              voiceAnchorRef.current = null;
               setValue(item.text);
               saveDraft(item.text);
               requestAnimationFrame(() => ref.current?.focus());
@@ -498,14 +542,16 @@ function AgentConversationComposer({
             if (!owner.allowed) { setError(t('agentConversation.reconnecting')); return; }
             void uploadFiles(images, () => mountedRef.current && uploadAccessRef.current === owner);
           }}
-          onCompositionStart={() => { compositionOwnerRef.current = editOwner; }}
+          onCompositionStart={() => { compositionOwnerRef.current = textOwner; }}
           onCompositionEnd={(event) => {
             const owner = compositionOwnerRef.current;
             compositionOwnerRef.current = null;
-            if (owner && !isEditCurrent(owner)) event.currentTarget.value = value;
+            if (owner && owner !== textOwner) event.currentTarget.value = value;
           }}
           onChange={(event) => {
-            if (draftLockedRef.current || (compositionOwnerRef.current && !isEditCurrent(compositionOwnerRef.current))) return;
+            if (draftLockedRef.current || (compositionOwnerRef.current && compositionOwnerRef.current !== textOwner)) return;
+            // The recording's original insertion point is stale after a manual edit.
+            voiceAnchorRef.current = null;
             setValue(event.target.value);
             saveDraft(event.target.value);
             autoGrow(event.target);
@@ -552,7 +598,7 @@ function AgentConversationComposer({
             <button type="button" className="cc-send" aria-label={t(draft.pending && (pendingCanRetry
               || (draft.pending.shortcut ?? draft.text).trim() === value.trim())
               ? pendingCanRetry ? 'common.retry' : 'chat.outgoing.retryUnknown' : 'dock.send')}
-              disabled={sendUnavailable || conversation.sending || submitting || recording || !(draft.pending?.shortcut ?? value).trim()}
+              disabled={sendUnavailable || sending || submitting || recording || !(draft.pending?.shortcut ?? value).trim()}
               onClick={() => { void send(); }}>
               <ArrowUpIcon />
             </button>

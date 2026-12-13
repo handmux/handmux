@@ -901,6 +901,7 @@ export default {
 'chat.queue.terminalDraftConflict': 'The terminal has an unconfirmed draft. Handle it there, then tap "Send again".',
 'chat.queueFull': 'Queue is full (maximum 20). Manage pending messages, then retry.',
 'chat.sendUnknown': 'Delivery could not be confirmed. Check the conversation before trying again.',
+'chat.quickSendRetryExpired': 'Quick reply not sent. The previous message’s retry window has ended. Check the conversation first.',
 'chat.sendRetryExpired': 'Delivery could not be confirmed. The retry window has ended. Check the conversation before sending again.',
 'chat.stopFailed': 'Could not stop the turn. Try again.',
 'chat.queue.title': 'Queued messages',

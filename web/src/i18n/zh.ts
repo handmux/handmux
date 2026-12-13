@@ -898,6 +898,7 @@ export default {
 'chat.queue.terminalDraftConflict': '终端有未确认的草稿，请先在终端处理，然后点「重新发送」',
 'chat.queueFull': '队列已满（最多 20 条），请处理待发消息后重试',
 'chat.sendUnknown': '无法确认消息是否送达，请检查对话后再重试',
+'chat.quickSendRetryExpired': '快捷消息未发送。上一条消息已超过重试期限，请先核对对话。',
 'chat.sendRetryExpired': '无法确认消息是否送达，已超过重试期限。请先核对对话。',
 'chat.stopFailed': '没有停止成功，请稍后重试',
 'chat.queue.title': '排队消息',
