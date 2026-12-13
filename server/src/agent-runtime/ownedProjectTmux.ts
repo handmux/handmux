@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { AgentLaunchNotCreatedError } from './cliLaunch.js';
-import { tmuxFormat, parseTmuxRows } from '../tmux/format.js';
+import { isTmuxServerAbsent, tmuxFormat, parseTmuxRows } from '../tmux/format.js';
 import type { CarrierObservation } from '../projectTask/agentLaunch.js';
 import type { OwnedAgentTarget } from '../projectTask/agentLaunchStore.js';
 export interface OwnedProjectIntent {
@@ -64,8 +64,10 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             });
         }
         catch (error) {
-            const missing = /no server running|no sessions|error connecting to .*No such file/.test(error instanceof Error ? error.message : '');
-            return intents.map(intent => ({ kind: missing && (intent.target || intent.phase === 'prepared') ? 'missing' : 'unknown' }));
+            // As with an empty list, callers still need a verified target to resolve a dispatched create.
+            const stderr = error instanceof Error && 'stderr' in error ? error.stderr : undefined;
+            const missing = error instanceof Error && isTmuxServerAbsent(String(stderr || error.message));
+            return intents.map(() => ({ kind: missing ? 'missing' : 'unknown' }));
         }
     }
     const read = async (intent: OwnedProjectIntent, includeActivity = false): Promise<CarrierObservation> => (await readMany([intent], includeActivity))[0] ?? { kind: 'unknown' };

@@ -115,6 +115,24 @@ it.each([false,true])('keeps the dead target returned by create when reconciliat
  }finally{await f.runtime.close()}
 });
 
+it.each(['new epoch','no server'])('can delete a live creation lost during reconciliation (%s)',async(restart)=>{
+ const f=await fixture();try{
+  const readTmux=f.run.getMockImplementation()!;
+  let reads=0;
+  f.run.mockImplementation(async args=>{
+   if(args[0]==='list-panes' && ++reads>=2){
+    f.replace();
+    if(restart==='no server')throw Error('error connecting to /tmp/tmux-test/default (No such file or directory)');
+   }
+   return readTmux(args);
+  });
+  await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  await f.service.remove(f.project.id,f.role.id,{expectedVersion:1});
+  expect(await f.runtime.requireStore().listProjectAgents(f.project.id)).toEqual([]);
+  expect(f.run.mock.calls.map(([args])=>args[0]).filter(command=>command!=='list-panes')).toEqual(['new-session']);
+ }finally{await f.runtime.close()}
+});
+
 it('leaves a first dead observation read-only on GET and after write authority is revoked',async()=>{
  const f=await fixture(false);try{
   f.createDead();
@@ -173,6 +191,13 @@ it('does not repeat an unobserved create after an epoch change',async()=>{
   const state=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'second'});
   expect(state).toMatchObject({status:'unavailable',canStart:false,operationId:first.operationId,error:'launch-unknown'});
   expect(state.canResume).not.toBe(true);expect(f.prepare).toHaveBeenCalledTimes(1);
+  const remove=()=>f.service.remove(f.project.id,f.role.id,{expectedVersion:1});
+  await expect(remove()).rejects.toMatchObject({code:'PROJECT_AGENT_LAUNCH_UNCONFIRMED'});
+  f.run.mockRejectedValueOnce(Error('no server running on /tmp/tmux-test/default'));
+  await expect(remove()).rejects.toMatchObject({code:'PROJECT_AGENT_LAUNCH_UNCONFIRMED'});
+  f.run.mockRejectedValueOnce(Error('error connecting to /tmp/tmux-test/default (Permission denied)'));
+  await expect(remove()).rejects.toMatchObject({code:'PROJECT_AGENT_STOP_UNCONFIRMED'});
+  expect(f.record()).toMatchObject({phase:'dispatched',operationId:first.operationId});
   expect(f.run.mock.calls.filter(([args])=>args[0]==='new-session')).toHaveLength(1);
  }finally{await f.runtime.close()}
 });

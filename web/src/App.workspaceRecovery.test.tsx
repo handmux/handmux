@@ -28,7 +28,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),deleteProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -4395,6 +4395,24 @@ describe('project role Window prepare and atomic publication',()=>{
   };
   return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeA,runtimeB,topology,select};
  }
+ it.each([
+  ['PROJECT_AGENT_LAUNCH_UNCONFIRMED','上次启动结果未确认'],
+  ['PROJECT_AGENT_STOP_UNCONFIRMED','无法确认 Agent 已停止'],
+  ['PROJECT_AGENT_RUNTIME_UNAVAILABLE','Agent 服务不可用'],
+  ['TASK_TRANSITION_INVALID','请先取消或核对待发送的项目任务'],
+  ['internal_error','未能确认删除结果，请刷新列表后重试'],
+ ])('explains a rejected Agent deletion without redirecting (%s)',async(code, message)=>{
+  const f=await setup('chat','terminal');
+  projectRoleApi.deleteProjectAgent.mockRejectedValue(new ApiError('internal',409,null,code));
+  act(()=>roleEntry.drawer!.onManageProjectAgent!(f.project as Project,f.roleA as ProjectAgentRole,[]));
+  await flush();
+  const sheet=within(screen.getByRole('dialog',{name:f.roleA.name}));
+  fireEvent.click(sheet.getByRole('button',{name:'删除 Agent'}));
+  fireEvent.click(sheet.getByRole('button',{name:/确认删除并结束运行/}));
+  await flush();
+  expect(sheet.getByRole('alert').textContent).toContain(message);
+  expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
+ });
  it.each([true,false])('confirms stopping only the chosen role and preserves selection (selected=%s)',async(selected)=>{
   const f=await setup('chat','terminal');
   const role=selected?f.roleA:f.roleB;

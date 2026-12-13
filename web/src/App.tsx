@@ -2924,7 +2924,15 @@ export default function App() {
       setProjectRoleMenu(current=>current?.role.id===target.role.id && current.project.id===target.project.id?null:current);
     }catch(error){
       if(!handledAuth(error)){
-        setProjectDeleteError({projectId:target.project.id,roleId:target.role.id,message:t(error instanceof ApiError && error.code==='VERSION_CONFLICT'?'project.agent.deleteConflict':error instanceof ApiError && error.code==='PROJECT_AGENT_IDENTITY_MISMATCH'?'project.agent.deleteIdentity':'project.agent.deleteUnconfirmed')});
+        const code=error instanceof ApiError ? error.code : null;
+        const key=code==='VERSION_CONFLICT'?'project.agent.deleteConflict'
+          :code==='PROJECT_AGENT_IDENTITY_MISMATCH'?'project.agent.deleteIdentity'
+          :code==='TASK_TRANSITION_INVALID'?'project.agent.stopPendingTask'
+          :code==='PROJECT_AGENT_LAUNCH_UNCONFIRMED'?'project.agent.deleteLaunchUnknown'
+          :code==='PROJECT_AGENT_STOP_UNCONFIRMED'?'project.agent.deleteStopUnknown'
+          :code==='PROJECT_AGENT_RUNTIME_UNAVAILABLE'?'project.agent.deleteRuntimeUnavailable'
+          :'project.agent.deleteUnconfirmed';
+        setProjectDeleteError({projectId:target.project.id,roleId:target.role.id,message:t(key)});
         void getProjectAgent(target.project.id,target.role.id).then(role=>{
           projectRoles.record(role);
           setProjectRoleMenu(current=>current?.role.id===target.role.id && current.project.id===target.project.id?{...current,role,roles:current.roles.map(row=>row.id===role.id?role:row)}:current);

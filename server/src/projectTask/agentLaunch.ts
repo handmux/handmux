@@ -421,8 +421,11 @@ export function createProjectAgentLaunchService(options: {
       observed=await options.carrier.destroy(pinned,async()=>{await check();assertRequestAuthority();checkRun();});assertRequestAuthority();
      }
      if(observed.kind==='mismatch')throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent terminal identity changed; refresh its status before deleting');
-     if(observed.kind!=='missing' || (!intent.target && intent.phase==='dispatched')){
+     if(observed.kind==='missing' && !intent.target && intent.phase==='dispatched'){
       // A never-observed dispatched create can still be in flight outside this server after a crash.
+      throw new ProjectTaskError('PROJECT_AGENT_LAUNCH_UNCONFIRMED',409,'Agent launch was never confirmed. Check the original tmux server before retrying deletion.');
+     }
+     if(observed.kind!=='missing'){
       throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Agent stop could not be confirmed; configuration is kept. Retry reading its status');
      }
     }
@@ -504,7 +507,8 @@ export function createProjectAgentLaunchService(options: {
      }
      // Unknown outcome must be reconciled; never blindly replay create.
     }
-    if(creation?.kind==='owned' && creation.dead)rememberObservedTarget(intent,creation.target);
+    // Persist the first verified carrier before a restart can interrupt the next read.
+    if(creation?.kind==='owned')rememberObservedTarget(intent,creation.target);
     const latest=store().get(roleId)??intent;
     const state=nextLaunchEligibility(await reconcile(latest,true),role,latest);return {...state,continuity:'new'};
    }));
