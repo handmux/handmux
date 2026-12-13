@@ -10,7 +10,7 @@ import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-r
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
 import { codexQuestions } from '../src/agents/codexAsyncQuestions.js';
-import type { CodexQuestion } from '../src/agents/codexAsyncQuestions.js';
+import type { CodexAnswerEntry, CodexQuestion } from '../src/agents/codexAsyncQuestions.js';
 import type { CodexTranscriptMessage } from '../src/codexTranscriptParse.js';
 import type { TranscriptReader } from '../src/transcriptReader.js';
 import { createTranscriptReader, transcriptReader } from '../src/transcriptReader.js';
@@ -39,7 +39,7 @@ function appHarness() {
       _pane: string,
       _threadId: string,
       next: (event: unknown) => void,
-      _onQuestionAnswers?: (answeredIds: string[]) => void,
+      _onQuestionAnswers?: (answers: CodexAnswerEntry[]) => void,
     ) => {
       listener = next;
       return { cursor: 20, close };
@@ -353,9 +353,15 @@ describe('Codex Conversation adapter', () => {
     });
     const latest = await service.readPage(lease.ref, { limit: 50 });
     if (latest.status !== 'ok') throw new Error('expected latest page');
-    expect(await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor! })).toMatchObject({
+    const older = await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor! });
+    expect(older).toMatchObject({
       status: 'ok', page: { items: [{ questions: [{ answered: true }] }, { id: 'codex:later:reply-49' }] },
     });
+    const first = older.status === 'ok' && older.page.items[0];
+    if (!first || first.kind !== 'message' || !first.questions?.[0]) throw new Error('expected original question');
+    expect(latest.page.items.at(-1)?.extensions?.['conversation.questionReplies']).toEqual([
+      { questionId: first.questions[0].id, prompt: 'Which region?', answer: 'East' },
+    ]);
     expect(await service.send(lease, {
       questionId: questions[0]!.id, clientRequestId: 'question-answer:' + questions[0]!.id, text: 'East', delivery: 'prompt',
     })).toMatchObject({ status: 'rejected', reason: 'conflict' });
@@ -474,6 +480,20 @@ describe('Codex Conversation adapter', () => {
       expect(history[0]).toMatchObject({ questions: [{ id: first!.id }, { id: second!.id, answered: true }] });
       expect(history[0]).not.toHaveProperty('questions.0.answered');
       expect(history.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: 'Near family' }] });
+      expect(history.at(-1)?.extensions?.['conversation.questionReplies']).toEqual([
+        { questionId: second!.id, prompt: 'Why?', answer: 'Near family' },
+      ]);
+      expect(history[1]?.extensions).toBeUndefined();
+      // Older clients identify a whole message. Preserve order and embedded blank lines without guessing IDs.
+      const replies = [{ questionItemId: nativeId, question: 'Which region?', answer: 'North' },
+        { questionItemId: nativeId, question: 'Why?', answer: 'Free text\n\nsecond paragraph' }];
+      await appendFile(file, user('<send_user_message_question_reply>' + JSON.stringify(replies)
+        + '</send_user_message_question_reply>'));
+      const legacy = (await read()).at(-1);
+      expect(legacy?.extensions?.['conversation.questionReplies']).toEqual([
+        { messageId: question.id, prompt: 'Which region?', answer: 'North' },
+        { messageId: question.id, prompt: 'Why?', answer: 'Free text\n\nsecond paragraph' },
+      ]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -801,7 +821,7 @@ describe('Codex Conversation adapter', () => {
           harness.app.currentQuestion.mockImplementation((_pane, _thread, id, durable) =>
             id === currentQuestion!.id ? currentQuestion : durable);
         }
-        let observeAnswers: ((answeredIds: string[]) => void) | undefined;
+        let observeAnswers: ((answers: CodexAnswerEntry[]) => void) | undefined;
         harness.app.observeConversation.mockImplementationOnce(async (_pane, _thread, listener, onQuestionAnswers) => {
           observeAnswers = onQuestionAnswers;
           listener({ type: 'completed', threadId: 'thread-1', turnId: 'turn', itemId: 'native',
@@ -828,7 +848,7 @@ describe('Codex Conversation adapter', () => {
           expect(older).toMatchObject({ status: 'ok', page: { items: expect.arrayContaining([
             expect.objectContaining({ id: overlay.item.id }),
           ]) } });
-          observeAnswers?.([currentQuestion!.nativeId]);
+          observeAnswers?.([{ questionItemId: currentQuestion!.nativeId, question: 'Continue?', answer: 'Yes' }]);
           await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled').at(-1)).toMatchObject({
             item: { questions: [{ id: currentQuestion!.id, answered: true }] },
           }));

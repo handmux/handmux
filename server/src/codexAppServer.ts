@@ -1,5 +1,5 @@
-import { codexAnswerInput, codexAnswerEntries, currentCodexQuestion, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
-import type { CodexAnswerGuard, CodexQuestion } from './agents/codexAsyncQuestions.js';
+import { publicQuestionReply, codexAnswerInput, codexAnswerEntries, currentCodexQuestion, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
+import type { CodexAnswerEntry, CodexAnswerGuard, CodexQuestion } from './agents/codexAsyncQuestions.js';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import net from 'node:net';
@@ -348,7 +348,7 @@ interface PendingRpc {
 }
 
 interface StreamSubscription {
-  onQuestionAnswers?: (ids: string[]) => void;
+  onQuestionAnswers?: (answers: CodexAnswerEntry[]) => void;
   threadId: string;
   listener: StreamListener;
 }
@@ -828,7 +828,10 @@ export function projectCodexHistoryItem(entry: CodexConversationHistoryEntry, so
     const text = replies ? replies.map((reply) => reply.answer).join('\n\n') : displayUserPrompt(inputText(item.content));
     return text.trim() ? [{ ...base, type: 'text', role: 'user', text,
       ...(item.clientId ? { correlationId: item.clientId } : {}),
-      ...(replies ? { answeredQuestionIds: replies.map((reply) => reply.questionItemId) } : {}),
+      ...(replies ? {
+        answeredQuestionIds: replies.map((reply) => reply.questionItemId),
+        questionReplies: replies.map((reply) => publicQuestionReply(reply, sourceViewId)),
+      } : {}),
     }] : [];
   }
   if (item.type === 'agentMessage') {
@@ -1411,7 +1414,7 @@ class CodexAppConnection {
         const answers = codexAnswerInput(params.item.content, 'text');
         if (answers) for (const subscription of this.streamListeners) {
           if (subscription.threadId !== params.threadId) continue;
-          subscription.onQuestionAnswers?.(answers.map((reply) => reply.questionItemId));
+          subscription.onQuestionAnswers?.(answers);
         }
       }
       const prompt = userPromptFromItem(params.item);
@@ -2861,7 +2864,7 @@ class CodexAppConnection {
     return () => this.streamListeners.delete(subscription);
   }
 
-  observeStream(threadId: string, listener: StreamListener, onQuestionAnswers?: (ids: string[]) => void): { cursor: number; close(): boolean } {
+  observeStream(threadId: string, listener: StreamListener, onQuestionAnswers?: (answers: CodexAnswerEntry[]) => void): { cursor: number; close(): boolean } {
     const journal = this.streamJournal(threadId);
     const subscription = { threadId, listener, ...(onQuestionAnswers ? { onQuestionAnswers } : {}) };
     this.streamListeners.add(subscription);
@@ -4128,14 +4131,18 @@ export function createCodexAppServer({
       await client.ensureThread(threadId);
       return client.subscribeStream(threadId, listener, afterSequence);
     },
-    async observeConversation(pane: string, threadId: string, listener: StreamListener, onQuestionAnswers?: (ids: string[]) => void) {
+    async observeConversation(pane: string, threadId: string, listener: StreamListener, onQuestionAnswers?: (answers: CodexAnswerEntry[]) => void) {
       // Reserve the journal suffix synchronously, before opening/resuming the native thread. Goal and
       // message notifications can arrive during any of those awaits and must not fall between the
       // returned baseline cursor and the installed listener.
       const client = parseRexPaneAddress(pane) ? await rexConnectionCandidate(pane) : tmuxConnectionCandidate(pane);
       if (!client) throw new Error('Codex session is not managed by Handmux');
       const setupEvents: CodexStreamEvent[] = [];
-      const setupAnswers = new Set<string>();
+      const setupAnswers = new Map<string, CodexAnswerEntry>();
+      // Opening events can overlap the snapshot. Old clients reply to a whole message at once.
+      const bufferAnswer = (answer: CodexAnswerEntry) => {
+        setupAnswers.set(JSON.stringify([answer.questionItemId, answer.question, answer.answer]), answer);
+      };
       let setup = true;
       let closed = false;
       let overflowed = false;
@@ -4147,11 +4154,11 @@ export function createCodexAppServer({
           return;
         }
         try { listener(event); } catch { /* isolate the Conversation adapter */ }
-      }, (ids) => {
-        if (!setup) { onQuestionAnswers?.(ids); return; }
-        for (const id of ids) {
+      }, (answers) => {
+        if (!setup) { onQuestionAnswers?.(answers); return; }
+        for (const answer of answers) {
           if (setupAnswers.size >= MAX_OBSERVATION_SETUP_EVENTS) { overflowed = true; return; }
-          setupAnswers.add(id);
+          bufferAnswer(answer);
         }
       });
       const close = () => {
@@ -4193,7 +4200,7 @@ export function createCodexAppServer({
           for (const turn of recent) {
             for (const item of (turn.items ?? []).slice(-MAX_OBSERVATION_SETUP_EVENTS)) {
               if (item.type === 'userMessage') {
-                for (const answer of codexAnswerInput(item.content, 'text') ?? []) setupAnswers.add(answer.questionItemId);
+                for (const answer of codexAnswerInput(item.content, 'text') ?? []) bufferAnswer(answer);
               } else if (item.type === 'agentMessage' && item.delivery === 'async' && Array.isArray(item.questions)
                 && item.id && turn.id && !buffered.has(item.id)) {
                 listener({ type: 'completed', threadId, turnId: turn.id, itemId: item.id, text: item.text ?? '',
@@ -4224,7 +4231,8 @@ export function createCodexAppServer({
           if (closed) throw new Error('Codex Conversation observation closed while opening');
           try { listener(event); } catch { /* adapter isolation */ }
         }
-        if (setupAnswers.size) onQuestionAnswers?.([...setupAnswers]);
+        if (setupAnswers.size) onQuestionAnswers?.([...setupAnswers.values()]);
+        setupAnswers.clear();
         setup = false;
         return { cursor: observation.cursor, close };
       } catch (error) {

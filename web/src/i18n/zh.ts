@@ -702,6 +702,8 @@ export default {
   'agentConversation.revertInvalidAnchor': '这条提问无法回退，请选择一轮对话的首条提问。',
   'agentConversation.revertUnavailable': '暂时无法回退，请刷新对话后再试。',
   'agentConversation.answered': '已回答',
+  'agentConversation.viewAnswer': '查看问答',
+  'agentConversation.answerUnavailable': '暂未找到回答内容。',
   'agentConversation.answerQueued': '已排队',
   'agentConversation.interactionOther': '输入其他回答',
   'agentConversation.interactionPlaceholder': '输入回答',

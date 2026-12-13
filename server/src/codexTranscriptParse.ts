@@ -1,4 +1,4 @@
-import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, codexAnswerInput, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
+import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, publicQuestionReply, codexAnswerInput, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
 import type { CodexQuestion } from './agents/codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './agents/codexUsageLimitRecovery.js';
 import type { ConversationRecovery } from './agent-runtime/conversationTypes.js';
@@ -31,6 +31,7 @@ export interface CodexTranscriptMessage extends SourceIdentity {
   text?: string;
   notificationText?: string;
   answeredQuestionIds?: string[];
+  questionReplies?: ReturnType<typeof publicQuestionReply>[];
   answeredQuestionMessageIds?: string[];
   questions?: CodexQuestion[];
   recovery?: ConversationRecovery;
@@ -733,6 +734,7 @@ export function createCodexTranscriptParser({
               return owner.questions.map((q) => q.id);
             });
             messages.push({ answeredQuestionIds, i, role: 'user', type: 'text', ts, ...sourceIdentity(item, userClientId),
+              questionReplies: replies.map((reply) => publicQuestionReply(reply)),
               text: replies.map((reply) => reply.answer).join('\n\n') });
             continue;
           }

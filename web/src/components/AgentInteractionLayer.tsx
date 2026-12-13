@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { isConversationDeliveryUnknown } from '../hooks/useAgentConversation.js';
 import type { AgentInteractionController } from '../hooks/useAgentInteraction.js';
-import type { AgentInteractionValue, PendingAgentInteraction } from '../agentInteractionTypes.js';
+import type { QuestionReview } from '../conversationPresentation.js';
+import type { AgentInteractionOption, AgentInteractionValue, PendingAgentInteraction } from '../agentInteractionTypes.js';
 
 type InteractionFormData = Omit<PendingAgentInteraction, 'runId' | 'resolutionToken'>;
 
@@ -102,11 +103,7 @@ export default function AgentInteractionLayer(props: AgentInteractionLayerProps)
     {...(props.onOpenTerminal ? { onOpenTerminal: props.onOpenTerminal } : {})} />;
 }
 
-export function InteractionForm({
-  busy, errorCode, onRespond, textQuestion = false, initialText = '', lockedText, checkingDelivery = false,
-  onOpenTerminal,
-  interaction,
-}: {
+interface InteractionProps {
   interaction: InteractionFormData | null;
   busy: boolean;
   errorCode?: AgentInteractionController['error'];
@@ -116,8 +113,51 @@ export function InteractionForm({
   initialText?: string;
   lockedText?: string;
   checkingDelivery?: boolean;
+}
+
+function Choice({ option, active, multiple, onChoose }: {
+  option: AgentInteractionOption; active: boolean; multiple?: boolean; onChoose?: (id: string) => void;
 }) {
+  return <button type="button" role={multiple ? 'checkbox' : 'radio'} aria-checked={active}
+    className={`chat-gate-opt${active ? ' on' : ''}`} disabled={!onChoose} onClick={() => onChoose?.(option.id)}>
+    <span className="chat-gate-opt-label">{option.label}</span>
+    {option.description && <span className="chat-gate-opt-desc">{option.description}</span>}
+  </button>;
+}
+
+export function InteractionForm(props: InteractionProps | { review: QuestionReview[]; onClose(): void }) {
   const dialogTitleId = useId();
+  const reviewing = 'review' in props;
+  if (!reviewing && !props.interaction) return null;
+  const promptId = !reviewing && (props.textQuestion || isClarification(props.interaction!)) ? dialogTitleId : undefined;
+  return <div className="chat-gate agent-interaction-layer" role="dialog" aria-modal="true"
+    aria-label={reviewing ? t('agentConversation.answered') : undefined} aria-labelledby={promptId}>
+    {reviewing ? <>
+      <div className="agent-interaction-form">
+        {props.review.map(({ prompt, options, answer }, index) => {
+          const promptId = dialogTitleId + index;
+          const selected = options?.findIndex(label => label === answer);
+          return <section key={promptId} className="agent-interaction-field chat-answer-review">
+            <div className="chat-gate-prompt" id={promptId}>{prompt}</div>
+            {!!options?.length && <div className="chat-gate-options" role="radiogroup" aria-labelledby={promptId}>
+              {options.map((label, i) => <Choice key={i} option={{ id: String(i), label }} active={i === selected} />)}
+            </div>}
+            {answer === undefined ? <p className="chat-gate-hint">{t('agentConversation.answerUnavailable')}</p>
+              : (selected === undefined || selected < 0) && <div className="agent-interaction-input">{answer}</div>}
+          </section>;
+        })}
+      </div>
+      <div className="chat-gate-actions">
+        <button type="button" className="chat-gate-btn" onClick={props.onClose}>{t('common.close')}</button>
+      </div>
+    </> : <EditableInteraction {...props} promptId={promptId} />}
+  </div>;
+}
+
+function EditableInteraction({
+  busy, errorCode, onRespond, textQuestion = false, initialText = '', lockedText, checkingDelivery = false,
+  onOpenTerminal, interaction, promptId,
+}: InteractionProps & { promptId: string | undefined }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [text, setText] = useState(initialText);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -145,7 +185,6 @@ export function InteractionForm({
   const editingLocked = busy || lockedText !== undefined;
   const canEdit = (): boolean => lockedText === undefined && !isResponding();
   const clarification = textQuestion || isClarification(interaction);
-  const promptId = clarification ? dialogTitleId : undefined;
   const value = lockedText === undefined ? responseValue(interaction, selected, text, answers)
     : { type: 'text' as const, text: lockedText };
   const standaloneSelectField = interaction.type === 'form'
@@ -213,16 +252,8 @@ export function InteractionForm({
           ? 'group' : 'radiogroup'} aria-labelledby={promptId}>
           {interaction.options.map((option) => {
             const active = lockedText === undefined ? selected.includes(option.id) : lockedText === option.label;
-            return (
-              <button key={option.id} type="button"
-                role={interaction.type === 'multi_select' ? 'checkbox' : 'radio'}
-                aria-checked={active} className={`chat-gate-opt${active ? ' on' : ''}`}
-                disabled={editingLocked} onClick={() => chooseOption(option.id)}>
-                <span className="chat-gate-opt-label">{option.label}</span>
-                {option.description
-                  && <span className="chat-gate-opt-desc">{option.description}</span>}
-              </button>
-            );
+            return <Choice key={option.id} option={option} multiple={interaction.type === 'multi_select'}
+              active={active} {...(!editingLocked ? { onChoose: chooseOption } : {})} />;
           })}
         </div>
       )}
@@ -242,8 +273,7 @@ export function InteractionForm({
     </>
   );
   return (
-    <div className="chat-gate agent-interaction-layer" role="dialog" aria-modal="true"
-      aria-labelledby={promptId}>
+    <>
       {clarification ? <div className="agent-interaction-form">{content}</div> : content}
       {(interaction.type === 'text' || interaction.type === 'editor') && (
         <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={lockedText ?? text} aria-readonly={editingLocked}
@@ -327,6 +357,6 @@ export function InteractionForm({
           </>
         )}
       </div>
-    </div>
+    </>
   );
 }

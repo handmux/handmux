@@ -4338,6 +4338,24 @@ button.cmd-text { background: none; border: none; text-align: left; }
   border: none; border-radius: 10px; background: var(--ct-chip-2); color: var(--ct-accent);
   font-size: 15px; font-weight: 600; touch-action: manipulation;
 }
+.chat-answered-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  color: color-mix(in srgb, var(--green) 55%, var(--ct-ink));
+  background: color-mix(in srgb, var(--green) 12%, var(--ct-chip));
+}
+.chat-answered-btn svg { width: 16px; height: 16px; stroke-width: 2.25; }
+.chat-reply-icon {
+  display: inline-flex; vertical-align: middle; align-items: center; justify-content: center;
+  width: 34px; height: 42px; padding: 0; margin: -12px 1px -10px -10px;
+  color: inherit; background: transparent; border: 0; touch-action: manipulation;
+}
+.chat-reply-icon svg { width: 18px; height: 18px; stroke-width: 2; opacity: .8; }
+.chat-reply-icon:active { opacity: .55; }
+.chat-answer-review .chat-gate-prompt, .chat-answer-review .agent-interaction-input {
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.chat-answer-review .chat-gate-opt { opacity: 1; flex-shrink: 0; }
+.chat-answer-review .chat-gate-opt-label { display: block; overflow: visible; white-space: pre-wrap; }
 .chat-gate-btn.primary { background: var(--ct-accent); color: #fff; }
 .chat-gate-btn.primary:disabled { background: var(--ct-chip-2); color: var(--ct-muted); }
 .chat-gate-btn:active { filter: brightness(1.08); }

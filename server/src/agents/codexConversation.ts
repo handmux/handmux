@@ -1,5 +1,5 @@
-import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, codexQuestions, encodeCodexAnswer, publicQuestions, questionMessageId } from './codexAsyncQuestions.js';
-import type { CodexAnswerGuard, CodexQuestion } from './codexAsyncQuestions.js';
+import { ASYNC_QUESTION_TOOL, answeredQuestionIdentity, publicQuestionReply, codexQuestions, encodeCodexAnswer, publicQuestions, questionMessageId } from './codexAsyncQuestions.js';
+import type { CodexAnswerEntry, CodexAnswerGuard, CodexQuestion } from './codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './codexUsageLimitRecovery.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -94,7 +94,7 @@ interface CodexConversationApp extends CodexRunBindingSource {
     paneId: string,
     threadId: string,
     listener: (event: unknown) => void,
-    onQuestionAnswers?: (ids: string[]) => void,
+    onQuestionAnswers?: (answers: CodexAnswerEntry[]) => void,
   ): Promise<{ cursor: number; close(): unknown }>;
   conversationHistoryMetadata?(pane: string, threadId: string, refresh?: boolean): Promise<CodexConversationHistoryMetadata | null>;
   listConversationHistoryItems?(pane: string, threadId: string, request: {
@@ -646,6 +646,12 @@ function hiddenCompactorId(
     && sourceKey && suppressedCompactorItems.has(sourceKey) ? stableId(message) : undefined;
 }
 
+// Reply metadata duplicates the visible answer. Never let it break the item size limit.
+function replyExtension(replies: JsonValue[] | undefined) {
+  return replies?.length && Buffer.byteLength(JSON.stringify(replies)) <= 256 * 1024
+    ? { 'conversation.questionReplies': replies } : {};
+}
+
 function projectDurableMessage(
   message: CodexTranscriptMessage,
   sessionId: string,
@@ -661,6 +667,7 @@ function projectDurableMessage(
       content: [{ type: 'text', text: output.text }],
       ...(message.answeredQuestionIds ? { extensions: {
         'conversation.answeredQuestions': message.answeredQuestionIds,
+        ...replyExtension(message.questionReplies),
         ...(message.answeredQuestionMessageIds?.length ? {
           'conversation.answeredQuestionMessages': message.answeredQuestionMessageIds,
         } : {}),
@@ -1933,20 +1940,27 @@ export function createCodexConversationAdapter({
           await failClosed();
           return;
         }
-        if (value && typeof value === 'object' && 'answeredNativeIds' in value && Array.isArray(value.answeredNativeIds)) {
-          const answers = value.answeredNativeIds.map((id) => answeredQuestionIdentity(id, currentView));
+        if (value && typeof value === 'object' && 'nativeAnswers' in value && Array.isArray(value.nativeAnswers)) {
+          const answers = value.nativeAnswers.map((entry: CodexAnswerEntry) => publicQuestionReply(entry, currentView));
           const known = new Map(live.durableItems.map((item) => [item.id, item]));
           for (const [id, question] of live.frontierQuestions) known.set(id, question);
           for (const [id, pending] of live.pendingDurableItems) known.set(id, pending.item);
           for (const item of known.values()) {
             if (item.kind !== 'message' || !item.questions) continue;
-            const questions = item.questions.map((q) => !q.answered && answers.some((target) =>
-              'id' in target ? target.id === q.id : target.messageId === item.id) ? { ...q, answered: true as const } : q);
-            if (questions.every((q, index) => q === item.questions![index])) continue;
-            const draft: ConversationItemDraft = { kind: 'message', role: item.role, content: item.content, questions,
+            const matched = answers.filter((reply) => 'questionId' in reply
+              ? item.questions!.some((q) => q.id === reply.questionId) : reply.messageId === item.id);
+            if (!matched.length) continue;
+            const questions = item.questions.map((q) => !q.answered && matched.some((reply) =>
+              !('questionId' in reply) || reply.questionId === q.id) ? { ...q, answered: true as const } : q);
+            const previous = item.extensions?.['conversation.questionReplies'];
+            // A frontier snapshot can know the answer state before replaying the actual reply.
+            if (questions.every((q, index) => q === item.questions![index])
+              && (previous || !live.frontierQuestions.has(item.id))) continue;
+            const extensions = { ...item.extensions, ...replyExtension([...(Array.isArray(previous) ? previous : []), ...matched]) };
+            const draft: ConversationItemDraft = { kind: 'message', role: item.role, content: item.content, questions, extensions,
               ...(item.groupingId ? { groupingId: item.groupingId } : {}) };
             await emit({ type: 'item.opened', provisionalId: item.id, draft });
-            await settleItem({ ...item, questions }, live.frontierQuestions.has(item.id));
+            await settleItem({ ...item, questions, extensions }, live.frontierQuestions.has(item.id));
           }
           armDurablePoll(DURABLE_QUIET_MS);
           return;
@@ -2083,7 +2097,7 @@ export function createCodexConversationAdapter({
           enqueueNative(event);
         };
         const native = await app.observeConversation(run.ref.paneId, sessionId, receive,
-          (answeredNativeIds) => receive({ answeredNativeIds }));
+          (nativeAnswers) => receive({ nativeAnswers }));
         live.closeNative = native.close;
         if (live.closed) {
           await native.close();

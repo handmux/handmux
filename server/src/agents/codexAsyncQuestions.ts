@@ -76,7 +76,17 @@ export function encodeCodexAnswer(question: CodexQuestion, answer: string): stri
   }]) + '\n' + CLOSE;
 }
 
-export function codexAnswerEntries(text: string): { questionItemId: string; answer: string }[] | null {
+export interface CodexAnswerEntry { questionItemId: string; question: string; answer: string }
+
+export function publicQuestionReply(reply: CodexAnswerEntry, sourceViewId?: string) {
+  const target = answeredQuestionIdentity(reply.questionItemId, sourceViewId);
+  return {
+    ...('id' in target ? { questionId: target.id } : { messageId: target.messageId }),
+    prompt: reply.question, answer: reply.answer,
+  };
+}
+
+export function codexAnswerEntries(text: string): CodexAnswerEntry[] | null {
   let body = text.trim();
   if (body.startsWith('# Context from my IDE setup:\n')) {
     const marker = '\n## My request for Codex:\n';

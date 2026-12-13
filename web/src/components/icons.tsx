@@ -413,6 +413,10 @@ export function PencilIcon() {
   );
 }
 
+export function ReplyIcon() {
+  return <svg {...base}><path d="m9 17-5-5 5-5" /><path d="M4 12h11a6 6 0 0 1 6 6v2"/></svg>;
+}
+
 export function UndoIcon() {
   return <svg {...base}><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg>;
 }

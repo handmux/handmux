@@ -8,6 +8,7 @@ import type {
   ConversationContentBlock,
   ConversationItem,
   ConversationItemDraft,
+  ConversationQuestion,
   ConversationTruncation,
   JsonValue,
 } from './agentConversationTypes.js';
@@ -18,6 +19,50 @@ type TranscriptMessage = ConversationTimelineMessage;
 function jsonRecord(value: JsonValue | undefined): Record<string, JsonValue> | null {
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, JsonValue> : null;
+}
+
+export type QuestionReview = Pick<ConversationQuestion, 'prompt' | 'options'> & { answer?: string };
+
+/** Join only by public IDs. A legacy reply can identify an entire group, not one choice. */
+export function conversationQuestionHistory(items: AgentConversationViewItem[]) {
+  const questions = new Map<string, ConversationQuestion>();
+  const groups = new Map<string, ConversationQuestion[]>();
+  const byQuestion = new Map<string, QuestionReview[]>();
+  const byReply = new Map<string, QuestionReview[]>();
+  for (const { item } of items) {
+    if (item.kind !== 'message' || !item.questions) continue;
+    if ('id' in item) groups.set(item.id, item.questions);
+    for (const question of item.questions) questions.set(question.id, question);
+  }
+  for (const { item, key } of items) {
+    if (item.kind !== 'message') continue;
+    const replies = item.extensions?.['conversation.questionReplies'];
+    if (!Array.isArray(replies)) continue;
+    const records: QuestionReview[] = [];
+    const grouped = new Map<string, QuestionReview[]>();
+    for (const entry of replies) {
+      const reply = jsonRecord(entry);
+      if (!reply || typeof reply.prompt !== 'string' || typeof reply.answer !== 'string' || !reply.answer.trim()) continue;
+      const { questionId, messageId, prompt, answer } = reply;
+      if (typeof questionId === 'string' && questionId) {
+        const record = { ...(questions.get(questionId) ?? { prompt }), answer };
+        byQuestion.set(questionId, [record]);
+        records.push(record);
+      } else if (typeof messageId === 'string' && messageId) {
+        const group = groups.get(messageId);
+        const record = { ...(group?.length === 1 ? group[0]! : { prompt }), answer };
+        const answers = grouped.get(messageId) ?? [];
+        answers.push(record);
+        grouped.set(messageId, answers);
+        records.push(record);
+      }
+    }
+    for (const [id, answers] of grouped) {
+      for (const q of groups.get(id) ?? []) byQuestion.set(q.id, answers);
+    }
+    if (item.role === 'user' && records.length) byReply.set(key, records);
+  }
+  return { byQuestion, byReply };
 }
 
 export function conversationContentText(blocks: ConversationContentBlock[]): string {

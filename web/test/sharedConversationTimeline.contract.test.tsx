@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentConversationView from '../src/components/AgentConversationView.js';
 import { formatMessageTime } from '../src/components/ConversationEntry.js';
@@ -88,6 +88,79 @@ function timelineSignature(agentId: string): string {
 }
 
 describe('shared Conversation Timeline contract', () => {
+  it('reviews the recorded selection from either side without allowing edits or resubmission', () => {
+    const conversation = controller('other-agent');
+    conversation.items = [
+      { key: 'q', provisional: false, item: { kind: 'message', role: 'assistant', content: [],
+        questions: [{ id: 'region', prompt: 'Which direction?', options: ['South', 'North'], answered: true }] } },
+      { key: 'ordinary', provisional: false, item: { kind: 'message', role: 'user', content: [{ type: 'text', text: 'North' }] } },
+      { key: 'a', provisional: false, item: { kind: 'message', role: 'user', content: [{ type: 'text', text: 'North' }],
+        extensions: { 'conversation.questionReplies': [{ questionId: 'region', prompt: 'Which', answer: 'North' }] } } },
+    ];
+    const openTool = vi.fn();
+    const view = render(<AgentConversationView conversation={conversation} displayOnly onOpenTool={openTool} />);
+    const marker = screen.getByRole('button', { name: '查看问答' });
+    expect(marker.closest('.chat-me')?.textContent).toBe('North');
+    for (const button of [screen.getByRole('button', { name: '已回答 Which direction?' }), marker]) {
+      fireEvent.click(button);
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText('Which direction?')).toBeTruthy();
+      expect(dialog.getByRole<HTMLButtonElement>('radio', { name: 'North', checked: true }).disabled).toBe(true);
+      const other = dialog.getByRole<HTMLButtonElement>('radio', { name: 'South', checked: false });
+      expect(other.disabled).toBe(true);
+      fireEvent.click(other);
+      expect(dialog.queryByRole('textbox')).toBeNull();
+      expect(dialog.queryByText('确认')).toBeNull();
+      fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+    expect(openTool).toHaveBeenCalledTimes(2);
+    expect(conversation.send).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it('reviews grouped replies before the original question page is loaded and clears on view change', () => {
+    const conversation = controller('other-agent');
+    conversation.items = [{ key: 'answers', provisional: false, item: { kind: 'message', role: 'user',
+      content: [{ type: 'text', text: 'one\n\ntwo' }], extensions: { 'conversation.questionReplies': [
+        { messageId: 'legacy', prompt: 'First?', answer: 'one' },
+        { messageId: 'legacy', prompt: 'Second?', answer: 'two' },
+      ] } } }];
+    const view = render(<AgentConversationView conversation={conversation} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看问答' }));
+    const dialog = within(screen.getByRole('dialog'));
+    for (const value of ['First?', 'one', 'Second?', 'two']) expect(dialog.getByText(value)).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
+    conversation.items = [{ key: 'old', provisional: false, item: {
+      kind: 'message', role: 'assistant', id: 'legacy', status: 'complete', sessionId: 'session-1', content: [],
+      questions: [{ id: 'second', prompt: 'Second?', options: ['one', 'two'], answered: true },
+        { id: 'first', prompt: 'First?', answered: true }],
+    } }, ...conversation.items];
+    view.rerender(<AgentConversationView conversation={conversation} />);
+    fireEvent.click(screen.getByRole('button', { name: '已回答 Second?' }));
+    const group = within(screen.getByRole('dialog'));
+    expect(group.queryByRole('radio')).toBeNull();
+    expect(group.getByText('one')).toBeTruthy();
+    expect(group.getByText('two')).toBeTruthy();
+    view.rerender(<AgentConversationView conversation={{ ...conversation, descriptor: { ...conversation.descriptor!, viewId: 'new' } }} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows a live freeform answer, never the local draft, before its user message arrives', () => {
+    const conversation = controller('other-agent');
+    conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant', content: [],
+      questions: [{ id: 'region', prompt: 'Which?', options: ['North'], answered: true }],
+      extensions: { 'conversation.questionReplies': [{ questionId: 'region', prompt: 'Which?', answer: 'Other route' }] } } }];
+    render(<AgentConversationView conversation={{ ...conversation, localSubmissions: [{
+      clientRequestId: 'question-answer:region', text: 'a draft', owner: 'timeline', status: 'unknown', createdAt: 1,
+    }] }} />);
+    fireEvent.click(screen.getByRole('button', { name: '已回答 Which?' }));
+    expect(screen.getByText('Other route')).toBeTruthy();
+    expect(screen.getByRole('radio', { checked: false })).toBeTruthy();
+    expect(screen.queryByText('a draft')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
   it('keeps the known Answer and the same editable input through a write-access gap', async () => {
     const conversation = controller('other-agent');
     const run = { agentId: 'other-agent', paneId: '%1', runId: 'old-run', sessionId: 'session-1' };
@@ -233,6 +306,9 @@ describe('shared Conversation Timeline contract', () => {
     view.rerender(<AgentConversationView conversation={{ ...conversation, items: [...conversation.items] }} />);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('已回答')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '已回答 Why?' }));
+    expect(screen.getByText('暂未找到回答内容。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     view.rerender(<AgentConversationView conversation={conversation} displayOnly />);
     expect(screen.getByRole('button', { name: '回答 Choose' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '回答 Why?' })).toBeNull();

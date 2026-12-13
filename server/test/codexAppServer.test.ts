@@ -5486,7 +5486,8 @@ describe('Codex App Server client', () => {
         text: 'Phone', delivery: 'prompt' })).toMatchObject({ status: 'rejected', nativeMutation: false, reason: 'conflict' });
       await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toMatchObject([
         { item: { id: question.item!.id } },
-        { item: { id: question.item!.id, questions: [{ id, answered: true }] } },
+        { item: { id: question.item!.id, questions: [{ id, answered: true }],
+          extensions: { 'conversation.questionReplies': [{ questionId: id, prompt: 'Why?', answer: 'PC' }] } } },
       ]));
       expect((await service.queueSnapshot(lease)).items).toEqual([]);
       expect(proxy.sent.filter((msg) => msg.method === 'turn/start' || msg.method === 'turn/steer')).toEqual([]);
@@ -5512,7 +5513,8 @@ describe('Codex App Server client', () => {
     const subscription = await adapter.observeNative!(lease, (event) => { events.push(event); });
     try {
       const slots = events.filter((e) => e.type === 'item.settled');
-      expect(slots.at(-1)).toMatchObject({ item: { questions: [{ answered: true, prompt: 'Why?' }] } });
+      expect(slots.at(-1)).toMatchObject({ item: { questions: [{ answered: true, prompt: 'Why?' }],
+        extensions: { 'conversation.questionReplies': [{ questionId: expect.any(String), prompt: 'Why?', answer: 'Because' }] } } });
       expect(new Set(slots.map((e) => e.durableItemId)).size).toBe(1);
     } finally { await subscription.close(); app.close(); }
   });

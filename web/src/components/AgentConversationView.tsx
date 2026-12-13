@@ -21,7 +21,8 @@ import {
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { AgentConversationController } from '../hooks/useAgentConversation.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
-import { projectConversationMessages, runningConversationTools } from '../conversationPresentation.js';
+import { conversationQuestionHistory, projectConversationMessages, runningConversationTools } from '../conversationPresentation.js';
+import { CheckIcon } from './icons.js';
 import {
   CompactionDetail,
   ConversationEntry,
@@ -182,6 +183,9 @@ export default function AgentConversationView({
   const [questionTarget, setQuestionTarget] = useState<{
     owner: string; question: ConversationQuestion; initialText?: string;
   } | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<{
+    owner: string | null; question?: ConversationQuestion; replyKey?: string;
+  } | null>(null);
   const [outgoingCheckError, setOutgoingCheckError] = useState<string | null>(null);
   const [revertCandidate, setRevertCandidate] = useState<ConversationRevertRequest | null>(null);
   const [reverting, setReverting] = useState(false);
@@ -320,11 +324,24 @@ export default function AgentConversationView({
     displayDescriptor.run?.paneId, displayDescriptor.viewId,
   ]);
   const canOpenAnswer = !!questionOwner && canSendConversation(displayDescriptor?.capabilities);
+  const history = useMemo(() => conversationQuestionHistory(conversation.items), [conversation.items]);
+  const review = reviewTarget?.owner !== questionOwner ? null : reviewTarget.question
+    ? history.byQuestion.get(reviewTarget.question.id) ?? [reviewTarget.question]
+    : history.byReply.get(reviewTarget.replyKey!);
+  const showReview = (target: { question: ConversationQuestion } | { replyKey: string }) => {
+    if (questionTarget) return;
+    onOpenTool?.();
+    setReviewTarget({ owner: questionOwner, ...target });
+  };
+  useEffect(() => {
+    if (reviewTarget && !review) setReviewTarget(null);
+  }, [reviewTarget, review]);
+  useBackButton(!!review, () => setReviewTarget(null));
   const canSubmitAnswer = !displayOnly && canSendConversation(conversation.descriptor?.capabilities);
   const questionAttempt = (id: string) => conversation.localSubmissions?.find((entry) =>
     entry.clientRequestId === questionSubmissionId(id));
   const questionStatus = (question: ConversationQuestion) => {
-    if (question.answered) return 'agentConversation.answered' as const;
+    if (question.answered || history.byQuestion.has(question.id)) return 'agentConversation.answered' as const;
     const id = questionSubmissionId(question.id);
     const attempt = questionAttempt(question.id);
     if (queueItems.some((entry) => entry.id === id || entry.requestId === id)
@@ -741,7 +758,12 @@ export default function AgentConversationView({
                 return <div key={question.id}>
                   <div className="chat-bubble chat-them" data-conversation-copy-root
                     data-conversation-copy-id={question.id}>{question.prompt}</div>
-                  {status && <div className="chat-optimistic-state">
+                  {status === 'agentConversation.answered' ? (
+                    <button type="button" className="chat-gate-btn chat-answered-btn"
+                      aria-label={t(status) + ' ' + question.prompt} onClick={() => showReview({ question })}>
+                      <CheckIcon />{t(status)}
+                    </button>
+                  ) : status && <div className="chat-optimistic-state">
                     <span role="status">{t(status)}</span>
                   </div>}
                   {canOpenAnswer && questionOwner && (status === null || status === 'chat.outgoing.unknown')
@@ -749,6 +771,7 @@ export default function AgentConversationView({
                       aria-label={t(answerAction) + ' ' + question.prompt}
                       onClick={() => {
                         if (questionTarget?.question.id === question.id) return;
+                        setReviewTarget(null);
                         onOpenTool?.();
                         const initialText = status ? attempt?.text : undefined;
                         setQuestionTarget({ owner: questionOwner, question, ...(initialText ? { initialText } : {}) });
@@ -757,6 +780,7 @@ export default function AgentConversationView({
                     </button>}
                 </div>;
               }) : <ConversationEntry message={message} running={runningTools.has(message)} copyId={key}
+                {...(history.byReply.has(key) ? { onReview: () => showReview({ replyKey: key }) } : {})}
                 fontSize={conversationFontSize}
                 {...(scheduledServerNow === undefined ? {} : { scheduledServerNow })}
                 {...(onScheduleRecovery && conversation.descriptor?.capabilities.sendable ? { onScheduleRecovery } : {})}
@@ -871,6 +895,7 @@ export default function AgentConversationView({
       )}
       <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
       <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
+      {review && <InteractionForm review={review} onClose={() => setReviewTarget(null)} />}
       {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
         initialText={questionTarget.initialText ?? ''}
         {...(openQuestionAttempt?.status === 'unknown' ? { lockedText: openQuestionAttempt.text } : {})}

@@ -10,6 +10,7 @@ import type { AgentConversationController } from '../hooks/useAgentConversation.
 import type { ConversationContentBlock } from '../agentConversationTypes.js';
 import type { ReactNode } from 'react';
 import CompactionDetail, { CompactionBanner } from './CompactionDetail.js';
+import { ReplyIcon } from './icons.js';
 
 type TranscriptMessage = ConversationTimelineMessage;
 
@@ -170,6 +171,7 @@ export function ConversationEntry({
   renderTool,
   renderGoal,
   onOpenCompaction,
+  onReview,
   onScheduleRecovery,
   scheduledServerNow,
   downloadResource,
@@ -181,6 +183,7 @@ export function ConversationEntry({
   renderTool: (message: TranscriptMessage, running: boolean) => ReactNode;
   renderGoal?: (message: TranscriptMessage) => ReactNode;
   onOpenCompaction: (message: TranscriptMessage) => void;
+  onReview?: () => void;
   onScheduleRecovery?: (recovery: ConversationRecovery) => void;
   scheduledServerNow?: number;
   downloadResource?: AgentConversationController['downloadResource'];
@@ -229,7 +232,10 @@ export function ConversationEntry({
       copyId={`${copyId}:message`} fontSize={fontSize} />
     : <div className="chat-bubble chat-me" data-conversation-copy-root
       data-conversation-copy-id={`${copyId}:message`}
-      style={fontSize === 15 ? undefined : { fontSize }}>{message.text}</div>;
+      style={fontSize === 15 ? undefined : { fontSize }}>
+      {onReview && <button type="button" className="chat-reply-icon chat-copy-ignore"
+        aria-label={t('agentConversation.viewAnswer')} onClick={onReview}><ReplyIcon /></button>}{message.text}
+    </div>;
   const attachments = (
     <ConversationResources message={message} copyId={copyId}
       {...(downloadResource ? { downloadResource } : {})} />

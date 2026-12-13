@@ -705,6 +705,8 @@ export default {
   'agentConversation.revertInvalidAnchor': 'This prompt cannot be reverted. Select the first prompt of a turn.',
   'agentConversation.revertUnavailable': 'Revert is temporarily unavailable. Refresh the conversation and try again.',
   'agentConversation.answered': 'Answered',
+  'agentConversation.viewAnswer': 'View question and answer',
+  'agentConversation.answerUnavailable': 'The answer is not available yet.',
   'agentConversation.answerQueued': 'Queued',
   'agentConversation.interactionOther': 'Enter another answer',
   'agentConversation.interactionPlaceholder': 'Enter an answer',
