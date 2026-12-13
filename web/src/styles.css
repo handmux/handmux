@@ -4285,18 +4285,17 @@ button.cmd-text { background: none; border: none; text-align: left; }
 
 /* Gate card — a conversation-scoped bottom sheet docked over the composer. The conversation page owns
    the positioning context and stacking level, so this card cannot cover the Window settings or drawer. */
+.chat-gate-backdrop { position: absolute; }
 .chat-gate {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 1;
-  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
-  border-radius: 14px 14px 0 0;
-  /* The card has to say where it starts on its own. --ct-bar sits within a step of --ct-body in every
-     tone (dusk #1b150c vs #1b150d, light #ece3d0 vs #efe6d2), so a fill-only card read as part of the
-     chat behind it and the shadow was the only edge there was. The border is mixed from the tone's own
-     ink, so all three tones separate without another colour to keep in sync. No bottom edge: the sheet
-     is flush with the viewport there. */
-  border: 1px solid color-mix(in srgb, var(--ct-ink) 26%, transparent); border-bottom: 0;
-  background: var(--ct-bar); box-shadow: 0 -4px 18px rgba(0,0,0,.35);
+  position: absolute; max-height: min(100%, 85dvh, 680px);
+  background: var(--ct-bar); color: var(--ct-ink);
 }
+.chat-gate-header { flex: none; touch-action: none; }
+.chat-gate .settings-head { grid-template-columns: minmax(0, 1fr) auto; }
+.chat-gate .settings-title { text-align: left; }
+.chat-gate .settings-close { color: var(--ct-muted); }
+.chat-gate .bind-sheet-grabber i { background: var(--ct-chip-line); }
+.chat-gate .bind-sheet-body { flex: 0 1 auto; overscroll-behavior: contain; }
 /* Lead-in context: the assistant's last line(s) before the question (scraped — the jsonl turn isn't flushed
    until AFTER the answer). Quiet, clamped to two lines, separated from the question by a hairline. */
 .chat-gate-leadin {
@@ -4380,7 +4379,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   margin: 0 2px; color: var(--ct-muted);
   font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere;
 }
-.agent-interaction-form { max-height: min(66dvh, 560px); overflow-y: auto; overscroll-behavior: contain; }
+
 .agent-interaction-field + .agent-interaction-field {
   margin-top: 12px; padding-top: 12px; border-top: .5px solid var(--ct-chip-line);
 }

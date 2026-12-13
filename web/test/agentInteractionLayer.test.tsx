@@ -46,7 +46,7 @@ describe('AgentInteractionLayer', () => {
       options: [{ id: 'allow', label: 'Allow once' }, { id: 'deny', label: 'Deny' }],
     }])} />);
 
-    expect(screen.getByRole('dialog').textContent).toContain('允许执行这个命令吗？');
+    expect(screen.getByRole('dialog', { name: '授权确认' }).textContent).toContain('允许执行这个命令吗？');
     expect(screen.getByRole('dialog').textContent).toContain('Tests must pass.');
     expect(screen.getByRole('dialog').textContent).toContain('npm test');
     expect(screen.getByRole('dialog').textContent).toContain('/work/project');
@@ -112,6 +112,10 @@ describe('AgentInteractionLayer', () => {
     const value = controller([interaction]);
     render(<AgentInteractionLayer controller={value} />);
 
+    expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
+    fireEvent.click(document.querySelector('.chat-gate-backdrop')!);
+    expect(screen.getByRole('dialog', { name: '需要你确认' })).toBeTruthy();
+    expect(value.respond).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(value.respond).toHaveBeenCalledOnce();
     expect(value.respond).toHaveBeenCalledWith(interaction, { type: 'cancel' });

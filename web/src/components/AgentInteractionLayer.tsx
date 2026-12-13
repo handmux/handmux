@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { XIcon } from './icons.jsx';
 import { t } from '../i18n';
 import { isConversationDeliveryUnknown } from '../hooks/useAgentConversation.js';
 import type { AgentInteractionController } from '../hooks/useAgentInteraction.js';
@@ -111,6 +112,9 @@ interface InteractionProps {
   onOpenTerminal?: () => void;
   textQuestion?: boolean;
   initialText?: string;
+  initialOption?: string;
+  onClose?: () => void;
+  onDraft?: (draft: { text: string; option?: string }) => void;
   lockedText?: string;
   checkingDelivery?: boolean;
 }
@@ -127,49 +131,77 @@ function Choice({ option, active, multiple, onChoose }: {
 
 export function InteractionForm(props: InteractionProps | { review: QuestionReview[]; onClose(): void }) {
   const dialogTitleId = useId();
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   const reviewing = 'review' in props;
   if (!reviewing && !props.interaction) return null;
   const promptId = !reviewing && (props.textQuestion || isClarification(props.interaction!)) ? dialogTitleId : undefined;
-  return <div className="chat-gate agent-interaction-layer" role="dialog" aria-modal="true"
-    aria-label={reviewing ? t('agentConversation.answered') : undefined} aria-labelledby={promptId}>
-    {reviewing ? <>
-      <div className="agent-interaction-form">
-        {props.review.map(({ prompt, options, answer }, index) => {
-          const promptId = dialogTitleId + index;
-          const selected = options?.findIndex(label => label === answer);
-          return <section key={promptId} className="agent-interaction-field chat-answer-review">
-            <div className="chat-gate-prompt" id={promptId}>{prompt}</div>
-            {!!options?.length && <div className="chat-gate-options" role="radiogroup" aria-labelledby={promptId}>
-              {options.map((label, i) => <Choice key={i} option={{ id: String(i), label }} active={i === selected} />)}
-            </div>}
-            {answer === undefined ? <p className="chat-gate-hint">{t('agentConversation.answerUnavailable')}</p>
-              : (selected === undefined || selected < 0) && <div className="agent-interaction-input">{answer}</div>}
-          </section>;
-        })}
+  const close = props.onClose;
+  const title = reviewing ? t('agentConversation.reviewTitle') : close ? t('agentConversation.answerTitle')
+    : props.interaction?.type === 'approval' || props.interaction?.intent?.endsWith('_approval')
+      ? t('agentConversation.approvalTitle') : t('agentConversation.confirmationTitle');
+  return <>
+    <div className="settings-backdrop bind-session-backdrop chat-gate-backdrop" onClick={close} />
+    <div className="settings-card bind-session-sheet chat-gate agent-interaction-layer" role="dialog"
+      aria-modal="true" aria-label={title}>
+      <div className="chat-gate-header"
+        onTouchStart={(event) => {
+          const point = event.touches[0];
+          swipe.current = close && point && event.touches.length === 1
+            ? { x: point.clientX, y: point.clientY } : null;
+        }}
+        onTouchEnd={(event) => {
+          const start = swipe.current;
+          swipe.current = null;
+          const end = event.changedTouches[0];
+          if (!start || !end) return;
+          const dy = end.clientY - start.y;
+          if (dy > 48 && dy > Math.abs(end.clientX - start.x)) close?.();
+        }}>
+        {close && <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>}
+        <div className="settings-head">
+          <span className="settings-title">{title}</span>
+          {close && <button type="button" className="settings-close" onClick={close}
+            aria-label={t('common.close')}><XIcon /></button>}
+        </div>
       </div>
-      <div className="chat-gate-actions">
-        <button type="button" className="chat-gate-btn" onClick={props.onClose}>{t('common.close')}</button>
+      <div className="bind-sheet-body">
+        {reviewing ? (
+          <div className="agent-interaction-form">
+            {props.review.map(({ prompt, options, answer }, index) => {
+              const promptId = dialogTitleId + index;
+              const selected = options?.findIndex(label => label === answer);
+              return <section key={promptId} className="agent-interaction-field chat-answer-review">
+                <div className="chat-gate-prompt" id={promptId}>{prompt}</div>
+                {!!options?.length && <div className="chat-gate-options" role="radiogroup" aria-labelledby={promptId}>
+                  {options.map((label, i) => <Choice key={i} option={{ id: String(i), label }} active={i === selected} />)}
+                </div>}
+                {answer === undefined ? <p className="chat-gate-hint">{t('agentConversation.answerUnavailable')}</p>
+                  : (selected === undefined || selected < 0) && <div className="agent-interaction-input">{answer}</div>}
+              </section>;
+            })}
+          </div>
+        ) : <EditableInteraction {...props} promptId={promptId} />}
       </div>
-    </> : <EditableInteraction {...props} promptId={promptId} />}
-  </div>;
+    </div>
+  </>;
 }
 
 function EditableInteraction({
   busy, errorCode, onRespond, textQuestion = false, initialText = '', lockedText, checkingDelivery = false,
-  onOpenTerminal, interaction, promptId,
+  onOpenTerminal, interaction, promptId, initialOption, onDraft,
 }: InteractionProps & { promptId: string | undefined }) {
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(() => initialOption ? [initialOption] : []);
   const [text, setText] = useState(initialText);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const responseRef = useRef<{ id: string } | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    setSelected([]);
+    setSelected(initialOption ? [initialOption] : []);
     setText(initialText);
     setAnswers({});
     setError(null);
-  }, [interaction?.id, initialText]);
+  }, [interaction?.id, initialText, initialOption]);
   useEffect(() => {
     if (!interaction || (interaction.type !== 'text' && interaction.type !== 'editor')) return;
     // A pending interaction can arrive while the user is already typing in the conversation Composer.
@@ -225,6 +257,7 @@ function EditableInteraction({
     setSelected(nextSelected);
     if (clarification) {
       setText('');
+      onDraft?.({ text: '', option: optionId });
     } else if (interaction.type === 'select') {
       respond({ type: 'selection', optionIds: nextSelected });
     } else if (interaction.type === 'approval') {
@@ -241,7 +274,16 @@ function EditableInteraction({
   };
   const otherLabel = t('agentConversation.interactionOther');
   const clearSelectedOption = (): void => {
-    if (canEdit() && selected.length) setSelected([]);
+    if (canEdit() && selected.length) {
+      setSelected([]);
+      onDraft?.({ text });
+    }
+  };
+  const editText = (next: string): void => {
+    if (!canEdit()) return;
+    if (selected.length) setSelected([]);
+    setText(next);
+    onDraft?.({ text: next });
   };
   const content = (
     <>
@@ -264,11 +306,7 @@ function EditableInteraction({
           maxLength={MAX_OTHER_LENGTH} aria-readonly={editingLocked}
           onBeforeInput={(event) => { if (!canEdit()) event.preventDefault(); }}
           onFocus={clearSelectedOption} onClick={clearSelectedOption}
-          onChange={(event) => {
-            if (!canEdit()) return;
-            clearSelectedOption();
-            setText(event.target.value);
-          }} />
+          onChange={(event) => editText(event.target.value)} />
       )}
     </>
   );
@@ -279,7 +317,7 @@ function EditableInteraction({
         <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={lockedText ?? text} aria-readonly={editingLocked}
           rows={interaction.type === 'editor' ? 4 : 2}
           onBeforeInput={(event) => { if (!canEdit()) event.preventDefault(); }}
-          onChange={(event) => { if (canEdit()) setText(event.target.value); }} />
+          onChange={(event) => editText(event.target.value)} />
       )}
       {interaction.type === 'form' && interaction.fields && (
         <div className="agent-interaction-form">

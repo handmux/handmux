@@ -103,7 +103,7 @@ describe('shared Conversation Timeline contract', () => {
     expect(marker.closest('.chat-me')?.textContent).toBe('North');
     for (const button of [screen.getByRole('button', { name: '已回答 Which direction?' }), marker]) {
       fireEvent.click(button);
-      expect(screen.getByRole('dialog').parentElement).toBe(view.container);
+      expect(screen.getByRole('dialog', { name: '查看回答' }).parentElement).toBe(view.container);
       const dialog = within(screen.getByRole('dialog'));
       expect(dialog.getByText('Which direction?')).toBeTruthy();
       expect(dialog.getByRole<HTMLButtonElement>('radio', { name: 'North', checked: true }).disabled).toBe(true);
@@ -112,7 +112,9 @@ describe('shared Conversation Timeline contract', () => {
       fireEvent.click(other);
       expect(dialog.queryByRole('textbox')).toBeNull();
       expect(dialog.queryByText('确认')).toBeNull();
-      fireEvent.click(dialog.getByRole('button', { name: '关闭' }));
+      const close = dialog.getByRole('button', { name: '关闭' });
+      expect(close.closest('.settings-head')).toBeTruthy();
+      fireEvent.click(button === marker ? view.container.querySelector('.chat-gate-backdrop')! : close);
       expect(screen.queryByRole('dialog')).toBeNull();
     }
     expect(openTool).toHaveBeenCalledTimes(2);
@@ -276,7 +278,7 @@ describe('shared Conversation Timeline contract', () => {
     expect(replacement.send).toHaveBeenCalledWith('new answer', { questionId: 'reason' });
   });
 
-  it('confirms an async answer directly while the Agent is working and still allows cancellation', async () => {
+  it('confirms an async answer directly while the Agent is working and preserves drafts across dismissal', async () => {
     const conversation = controller('other-agent');
     conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant',
       content: [{ type: 'text', text: 'Choose' }], questions: [
@@ -287,14 +289,28 @@ describe('shared Conversation Timeline contract', () => {
     const open = (index: number) => fireEvent.click(screen.getAllByRole('button', { name: /回答/ })[index]!);
     open(0);
     fireEvent.click(screen.getByRole('radio', { name: 'South' }));
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByRole('dialog', { name: '回答问题' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     expect(conversation.send).not.toHaveBeenCalled();
     open(0);
+    expect(screen.getByRole('radio', { name: 'South', checked: true })).toBeTruthy();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'West' } });
+    fireEvent.click(view.container.querySelector('.chat-gate-backdrop')!);
+    open(1);
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+    const header = view.container.querySelector('.chat-gate-header')!;
+    fireEvent.touchStart(header, { touches: [{ clientX: 50, clientY: 10 }] });
+    fireEvent.touchEnd(header, { changedTouches: [{ clientX: 55, clientY: 100 }] });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    open(0);
+    expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('West');
+    expect(conversation.send).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '确认' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(conversation.send).toHaveBeenCalledWith('West', { questionId: 'region' });
     open(0);
+    expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('');
     view.rerender(<AgentConversationView conversation={{ ...conversation,
       submissionReceipts: [{ id: 'question-answer:region' }],
     }} queueItems={[{ id: 'ordinary', text: 'Ordinary message', createdAt: 10, state: 'queued' }]} />);

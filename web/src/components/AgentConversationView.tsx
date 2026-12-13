@@ -181,7 +181,7 @@ export default function AgentConversationView({
   const [planSheet, setPlanSheet] = useState<ConversationPlan | null>(null);
   const [goalSheet, setGoalSheet] = useState<ConversationGoal | null>(null);
   const [questionTarget, setQuestionTarget] = useState<{
-    owner: string; question: ConversationQuestion; initialText?: string;
+    owner: string; question: ConversationQuestion; initialText?: string; initialOption?: string;
   } | null>(null);
   const [reviewTarget, setReviewTarget] = useState<{
     owner: string | null; question?: ConversationQuestion; replyKey?: string;
@@ -323,6 +323,7 @@ export default function AgentConversationView({
     displayDescriptor.session.agentId, displayDescriptor.session.sessionId,
     displayDescriptor.run?.paneId, displayDescriptor.viewId,
   ]);
+  const answerDrafts = useMemo(() => new Map<string, { text: string; option?: string }>(), [questionOwner]);
   const canOpenAnswer = !!questionOwner && canSendConversation(displayDescriptor?.capabilities);
   const history = useMemo(() => conversationQuestionHistory(conversation.items), [conversation.items]);
   const review = reviewTarget?.owner !== questionOwner ? null : reviewTarget.question
@@ -773,8 +774,10 @@ export default function AgentConversationView({
                         if (questionTarget?.question.id === question.id) return;
                         setReviewTarget(null);
                         onOpenTool?.();
-                        const initialText = status ? attempt?.text : undefined;
-                        setQuestionTarget({ owner: questionOwner, question, ...(initialText ? { initialText } : {}) });
+                        const draft = answerDrafts.get(question.id);
+                        setQuestionTarget({ owner: questionOwner, question,
+                          initialText: status ? attempt?.text ?? '' : draft?.text ?? '',
+                          ...(!status && draft?.option ? { initialOption: draft.option } : {}) });
                       }}>
                       {t(answerAction)}
                     </button>}
@@ -943,11 +946,14 @@ export default function AgentConversationView({
     {review && <InteractionForm review={review} onClose={() => setReviewTarget(null)} />}
     {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
       initialText={questionTarget.initialText ?? ''}
+      {...(questionTarget.initialOption ? { initialOption: questionTarget.initialOption } : {})}
+      onClose={() => setQuestionTarget(null)}
+      onDraft={(draft) => answerDrafts.set(openQuestion.id, draft)}
       {...(openQuestionAttempt?.status === 'unknown' ? { lockedText: openQuestionAttempt.text } : {})}
       checkingDelivery={openQuestionAttempt?.retryExpired === true}
       textQuestion={!openQuestion.options?.length} interaction={{
         id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
-        intent: 'input_request', prompt: openQuestion.prompt, canCancel: true,
+        intent: 'input_request', prompt: openQuestion.prompt,
         ...(openQuestion.options?.length ? { allowOther: true,
           options: openQuestion.options.map((label, index) => ({ id: String(index), label })) } : {}),
       }}
@@ -958,6 +964,7 @@ export default function AgentConversationView({
           if (!answer || !canKeepAnswerOpen(questionStatus(openQuestion))) return;
           if (!canSubmitAnswer) throw new Error('Answer submission is temporarily unavailable');
           await conversation.send(answer, { questionId: openQuestion.id });
+          answerDrafts.delete(openQuestion.id);
         }
         setQuestionTarget((current) => current === questionTarget ? null : current);
       }} />}
