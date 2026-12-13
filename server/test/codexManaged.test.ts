@@ -51,7 +51,7 @@ describe('managed Codex launcher', () => {
     expect(spawns).toBe(0);
   });
 
-  it('resumes through a pane-owned App Server when the daemon socket has no listener', async () => {
+  it.each(['socket', 'linked socket', 'broken link'])('resumes locally when the daemon has no listener (%s)', async kind => {
     const home = fs.mkdtempSync('/tmp/hm-codex-');
     const codexHome = path.join(home, 'codex');
     const daemonSocket = path.join(codexHome, 'app-server-control', 'app-server-control.sock');
@@ -62,11 +62,14 @@ describe('managed Codex launcher', () => {
       listener.listen(temporarySocket);
       await once(listener, 'listening');
       // Leave a real socket inode behind after Node closes its original bind path.
-      fs.renameSync(temporarySocket, daemonSocket);
+      const target = kind === 'socket' ? daemonSocket : path.join(home, 'daemon.sock');
+      fs.renameSync(temporarySocket, target);
+      if (kind !== 'socket') fs.symlinkSync(target, daemonSocket);
+      if (kind === 'broken link') fs.unlinkSync(target);
       listener.close();
       await once(listener, 'close');
       const stale = fs.lstatSync(daemonSocket);
-      expect(stale.isSocket()).toBe(true);
+      expect(stale.isSymbolicLink()).toBe(kind !== 'socket');
 
       const id = '12345678-1234-1234-1234-123456789abc';
       const calls: Array<{ command: string; args: readonly string[] }> = [];

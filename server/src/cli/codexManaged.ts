@@ -134,7 +134,8 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   resolveTmuxPane = async (input) => (await import('../agent-runtime/rexPaneSource.js')).resolveTmuxLaunchPane(input),
   sharedRoot = async (socket, id) => {
     let isSocket: boolean;
-    try { isSocket = fs.lstatSync(socket).isSocket(); }
+    // Codex may link to a temporary daemon socket that disappears on reboot.
+    try { isSocket = fs.statSync(socket).isSocket(); }
     catch (error) { if (errorCode(error) === 'ENOENT') return 'absent'; throw error; }
     try { return await probeSharedCodexRoot(socket, id); }
     catch (error) {
