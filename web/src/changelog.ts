@@ -20,7 +20,7 @@ export interface ChangelogEntry {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     version: '0.38.0',
-    date: '2026-12-13',
+    date: '2026-12-14',
     highlight: {
       zh: '本机 Rex 终端接入与 Codex 对话回退',
       en: 'Local Rex terminals and Codex conversation rollback',
@@ -35,6 +35,7 @@ export const CHANGELOG: ChangelogEntry[] = [
         '可在手机上触摸操作支持鼠标协议的全屏终端应用，并调整和恢复 Rex 分屏尺寸。',
         '修复重启后部分项目 Agent 无法恢复的问题。无法确认运行状态时，可单独删除配置并保留进程。',
         '修复 Codex 回退、长对话和断线恢复时可能出现的历史或输入状态问题。',
+        '修复移除排队消息后，重启可能导致对话不可用、其他设备重试可能重新入队的问题。',
       ],
       en: [
         'Enable Rex under Terminal backends in handmux setup and restart to manage local Rex sessions, windows, and panes. This experimental feature is off by default.',
@@ -45,6 +46,7 @@ export const CHANGELOG: ChangelogEntry[] = [
         'Use touch with full-screen terminal apps that support mouse input, and adjust or restore Rex split-pane sizes.',
         'Fixed project Agent recovery after a restart. If the running state cannot be verified, you can remove just the configuration and leave the process running.',
         'Fixed conversation history and composer state issues during Codex rollback, long conversations, and reconnects.',
+        'Fixed conversation recovery after removing queued messages and prevented retries from restoring them.',
       ],
     },
   },
