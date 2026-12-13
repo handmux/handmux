@@ -5147,11 +5147,17 @@ describe('project ordinary terminal composition',()=>{
   await flush();
   const original = conversationApi.sendAgentConversationMessage.mock.calls[0]![1];
   expect(localStorage.getItem('tw_agent_conversation_drafts_v1')).toContain(original.clientRequestId);
-  expect(composer.value).toBe('unconfirmed draft');
+  const expectSingleOutgoing = () => {
+   expect(composer.value).toBe('');
+   expect(screen.getAllByText('unconfirmed draft')).toHaveLength(1);
+   expect(document.activeElement).toBe(composer);
+  };
+  expectSingleOutgoing();
   projectTerminalApi.getProjectTerminal.mockRejectedValue(new ApiError('Bad Gateway', 502));
   await flush(2_000);
   expect(conversation.controller!.descriptor).toBeNull();
   await act(async () => { failed.reject(new ApiError('Network timeout', 502)); });
+  expectSingleOutgoing();
   conversationApi.queryAgentConversationSubmission.mockResolvedValue({status:'rejected', reason:'invalid_request'});
   conversationApi.queryAgentConversationSubmission.mockResolvedValueOnce(outcome === 'accepted'
     ? {status:'accepted'} : {status:'rejected', reason:'invalid_request'});
@@ -5167,7 +5173,7 @@ describe('project ordinary terminal composition',()=>{
    expect(composer.value).toBe('');
    return;
   }
-  expect(composer.value).toBe('unconfirmed draft');
+  expectSingleOutgoing();
   fireEvent.change(composer, {target:{value:'altered answer'}});
   fireEvent.click(requiredElement(f.view.container, '.cc-send'));
   await flush();
