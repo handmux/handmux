@@ -100,6 +100,8 @@ export interface PersistedConversationStateV2 {
   ledgerRevision: number;
   submissions: PersistedConversationSubmission[];
   deliveryReceipts?: PersistedConversationDeliveryReceipt[];
+  /** Kept separate from accepted receipts: a removal can never claim a transcript message. */
+  cancelled?: Array<{ agentId: string; sessionId: string; clientRequestId: string; expiresAt: number }>;
   cycles: PersistedConversationCycle[];
   legacySends?: PersistedConversationSend[];
   migrations?: {
@@ -367,9 +369,25 @@ export function parseConversationState(value: unknown): PersistedConversationSta
     }
     receiptKeys.add(key);
   }
+  const cancelled: NonNullable<PersistedConversationStateV2['cancelled']> = [];
+  if (root.cancelled !== undefined) {
+    if (!Array.isArray(root.cancelled)) throw new Error('Corrupt Conversation cancellations');
+    for (const candidate of root.cancelled) {
+      const row = record(candidate);
+      if (!row || !text(row.agentId, 64) || !text(row.sessionId, 1024)
+        || !text(row.clientRequestId, 256) || !time(row.expiresAt)) {
+        throw new Error('Corrupt Conversation cancellation');
+      }
+      const { agentId, sessionId, clientRequestId, expiresAt } = row;
+      const key = `${agentId}\0${sessionId}\0${clientRequestId}`;
+      if (submissionKeys.has(key) || receiptKeys.has(key)) throw new Error('Conflicting Conversation cancellation');
+      submissionKeys.add(key);
+      cancelled.push({ agentId, sessionId, clientRequestId, expiresAt });
+    }
+  }
   const cycleKeys = new Set<string>();
   const cycles = root.cycles.map((candidate): PersistedConversationCycle => {
-    const row = record(candidate);
+    const row = record(structuredClone(candidate));
     if (!row || !text(row.agentId, 64) || !text(row.sessionId, 1024)
       || !['closed', 'dispatching', 'awaiting_non_idle', 'awaiting_idle', 'unknown'].includes(String(row.state))
       || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0
@@ -381,6 +399,23 @@ export function parseConversationState(value: unknown): PersistedConversationSta
       || (row.nonIdleRevision !== undefined && !integer(row.nonIdleRevision))
       || (row.closedIdleRevision !== undefined && !integer(row.closedIdleRevision))) {
       throw new Error('Corrupt Conversation dispatch cycle');
+    }
+    // Late busy/accepted replies used to reset the gate but leave an observed
+    // working/completed revision. Accepted and completed claims had no owner.
+    if (row.state === 'awaiting_non_idle'
+      && (row.nonIdleRevision !== undefined || row.closedIdleRevision !== undefined)) {
+      const ownerKey = `${row.agentId}\0${row.sessionId}\0${row.ownerSubmissionId}`;
+      const fallback = row.ownerSubmissionId === undefined
+        ? row.closedIdleRevision !== undefined || Number(row.nonIdleRevision) > Number(row.baselineRevision)
+        : !receiptKeys.has(ownerKey) && (!activeSubmissionKeys.has(ownerKey)
+          || submissions.some(item => item.agentId === row.agentId && item.sessionId === row.sessionId
+            && item.clientRequestId === row.ownerSubmissionId && item.state === 'queued'));
+      if (fallback) {
+        row.state = 'unknown';
+        delete row.ownerSubmissionId;
+        delete row.nonIdleRevision;
+        delete row.closedIdleRevision;
+      }
     }
     if ((row.state === 'closed' && row.ownerSubmissionId !== undefined)
       || (row.state === 'dispatching' && row.ownerSubmissionId === undefined)
@@ -395,13 +430,18 @@ export function parseConversationState(value: unknown): PersistedConversationSta
     const key = `${row.agentId}\0${row.sessionId}`;
     if (cycleKeys.has(key)) throw new Error('Duplicate Conversation dispatch cycle');
     cycleKeys.add(key);
-    return structuredClone(row) as unknown as PersistedConversationCycle;
+    return row as unknown as PersistedConversationCycle;
   });
   for (const cycle of cycles) {
     if (!cycle.ownerSubmissionId) continue;
-    if (!submissions.some((submission) => submission.agentId === cycle.agentId
+    const owner = submissions.find((submission) => submission.agentId === cycle.agentId
       && submission.sessionId === cycle.sessionId
-      && submission.clientRequestId === cycle.ownerSubmissionId)) {
+      && submission.clientRequestId === cycle.ownerSubmissionId);
+    // A queued message never owns an in-flight operation. Old busy fallbacks retained
+    // the pointer even after removal. Keep the activity barrier and all unrelated work.
+    if (cycle.state !== 'dispatching' && (!owner || owner.state === 'queued')) {
+      delete cycle.ownerSubmissionId;
+    } else if (!owner) {
       const ownerKey = `${cycle.agentId}\0${cycle.sessionId}\0${cycle.ownerSubmissionId}`;
       const settled = retiredTerminalKeys.has(ownerKey) || deliveryReceipts.some((receipt) => (
         receipt.agentId === cycle.agentId && receipt.sessionId === cycle.sessionId
@@ -422,6 +462,7 @@ export function parseConversationState(value: unknown): PersistedConversationSta
     ledgerRevision: root.ledgerRevision as number,
     submissions,
     deliveryReceipts,
+    ...(cancelled.length ? { cancelled } : {}),
     cycles,
   };
   if (root.legacySends !== undefined) state.legacySends = parseLegacySends(root.legacySends);

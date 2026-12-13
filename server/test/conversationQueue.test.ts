@@ -8,6 +8,7 @@ import { migrateLegacyCodexOutbox } from '../src/agent-runtime/migrateLegacyCode
 import {
   FileConversationStateStore,
   MemoryConversationStateStore,
+  parseConversationState,
   type AnyPersistedConversationState,
 } from '../src/agent-runtime/conversationStore.js';
 import type {
@@ -700,6 +701,118 @@ describe('Conversation Core public queue', () => {
     await service.queueSnapshot(lease);
     await vi.waitFor(() => expect(dispatchPrompt).toHaveBeenCalledOnce());
     expect(dispatchPrompt.mock.calls[0]?.[1]).toMatchObject({ text: 'continue queue' });
+  });
+
+  it('keeps removed requests cancelled across retries and restarts without retaining the body', async () => {
+    const h = await harness({
+      activity: { activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn' }, revision: 1, epoch: 'run-1' },
+    });
+    const window = (await h.service.discover(h.lease.ref))!.retryWindow!;
+    const request = { clientRequestId: 'removed', text: 'do not repeat', delivery: 'prompt' as const };
+    expect(await h.service.send(h.lease, request)).toMatchObject({ status: 'queued' });
+    const edit = await h.service.queueAction(h.lease, {
+      action: 'begin_edit', itemId: 'removed',
+    }) as { lease: { token: string } };
+    await h.service.queueAction(h.lease, {
+      action: 'commit_edit', itemId: 'removed', token: edit.lease.token, text: 'edited prompt',
+    });
+    await h.service.queueAction(h.lease, { action: 'remove', itemId: 'removed' });
+    expect(JSON.stringify(h.store.load())).not.toMatch(/do not repeat|edited prompt/);
+    const rejected = { status: 'rejected', reason: 'provider_rejected', nativeMutation: false };
+    expect(await h.service.send(h.lease, { ...request, retry: { window } })).toMatchObject(rejected);
+    const restarted = new ConversationService({
+      runs: h.runs, adapters: { test: h.adapter }, store: h.store,
+      activitySource: { read: async () => ({ activity: 'idle', activeTurn: { state: 'none' }, revision: 2, epoch: 'run-1' }) },
+    });
+    expect(restarted.querySubmission(h.lease, 'removed')).toMatchObject(rejected);
+    expect(await restarted.send(h.lease, request)).toMatchObject(rejected);
+    expect(await restarted.queueSnapshot(h.lease)).toMatchObject({ items: [], submissions: [], settled: [] });
+    expect(h.dispatchPrompt).not.toHaveBeenCalled();
+    expect(await restarted.send(h.lease, { ...request, clientRequestId: 'intentional' })).toMatchObject({ status: 'accepted' });
+    expect(h.dispatchPrompt).toHaveBeenCalledOnce();
+  });
+
+  it('drops expired cancellations before issuing a fresh retry window on startup', async () => {
+    const h = await harness();
+    h.store.save({ version: 2, ledgerRevision: 0, submissions: [], cycles: [],
+      cancelled: [{ agentId: 'test', sessionId: 'session-1', clientRequestId: 'old', expiresAt: 1 }] });
+    const service = new ConversationService({
+      runs: h.runs, adapters: { test: h.adapter }, store: h.store,
+      activitySource: { read: async () => ({ activity: 'idle', activeTurn: { state: 'none' }, revision: 1, epoch: 'run-1' }) },
+    });
+    const window = (await service.discover(h.lease.ref))!.retryWindow!;
+    expect(await service.send(h.lease, { clientRequestId: 'new', text: 'send', delivery: 'prompt', retry: { window } }))
+      .toMatchObject({ status: 'accepted' });
+  });
+
+  it('can reload after removing a busy fallback, including legacy dangling owners', async () => {
+    const h = await harness({ prompt: async () => ({ outcome: 'busy', nativeMutation: false }) });
+    const request = { clientRequestId: 'busy', text: 'remove me', delivery: 'prompt' as const };
+    await h.service.send(h.lease, request);
+    await h.service.queueAction(h.lease, { action: 'remove', itemId: 'busy' });
+    const state = parseConversationState(h.store.load());
+    expect(state.cycles[0]?.ownerSubmissionId).toBeUndefined();
+    // Reproduce the old file: the removed submission is gone, but the gate references it.
+    state.cycles[0]!.ownerSubmissionId = 'busy';
+    Reflect.deleteProperty(state, 'cancelled');
+    h.store.save(state);
+    const restarted = new ConversationService({
+      runs: h.runs, adapters: { test: h.adapter }, store: h.store,
+      activitySource: { read: async () => ({ activity: 'idle', activeTurn: { state: 'none' }, revision: 2, epoch: 'run-1' }) },
+    });
+    expect(await restarted.queueSnapshot(h.lease)).toMatchObject({ items: [], settled: [] });
+    expect(parseConversationState(h.store.load()).cycles[0]?.ownerSubmissionId).toBeUndefined();
+    expect(h.dispatchPrompt).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('preserves working before a busy receipt and drains on idle (concurrent read %s)', async (read) => {
+    let finish!: (receipt: ConversationDispatchReceipt) => void;
+    const h = await harness({ prompt: () => new Promise((resolve) => { finish = resolve; }) });
+    const first = h.service.send(h.lease, { clientRequestId: 'race', text: 'keep me', delivery: 'prompt' });
+    await vi.waitFor(() => expect(h.dispatchPrompt).toHaveBeenCalledOnce());
+    h.setActivity({ activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn' }, revision: 2, epoch: 'run-1' });
+    if (read) await h.service.queueSnapshot(h.lease);
+    finish({ outcome: 'busy', nativeMutation: false });
+    expect(await first).toMatchObject({ status: 'queued' });
+    const state = parseConversationState(h.store.load());
+    expect(state.cycles[0]).toMatchObject({ state: 'awaiting_idle', nonIdleRevision: 2 });
+    expect(state.cycles[0]?.ownerSubmissionId).toBeUndefined();
+    // Older builds reset the baseline while retaining the observed revision.
+    Object.assign(state.cycles[0]!, { state: 'awaiting_non_idle', baselineRevision: 2, ownerSubmissionId: 'race' });
+    expect(parseConversationState(state).submissions[0]?.text).toBe('keep me');
+    h.dispatchPrompt.mockResolvedValue({ outcome: 'accepted' });
+    h.setActivity({ activity: 'idle', activeTurn: { state: 'none' }, revision: 3, epoch: 'run-1' });
+    await h.service.queueSnapshot(h.lease);
+    await vi.waitFor(() => expect(h.dispatchPrompt).toHaveBeenCalledTimes(2));
+    expect(h.dispatchPrompt.mock.calls[1]?.[1].text).toBe('keep me');
+  });
+
+  it('closes a previously observed working cycle if the accepted receipt observes idle', async () => {
+    let finish!: (receipt: ConversationDispatchReceipt) => void;
+    const h = await harness({ prompt: () => new Promise((resolve) => { finish = resolve; }) });
+    const first = h.service.send(h.lease, { clientRequestId: 'accepted', text: 'once', delivery: 'prompt' });
+    await vi.waitFor(() => expect(h.dispatchPrompt).toHaveBeenCalledOnce());
+    h.setActivity({ activity: 'working', activeTurn: { state: 'active', nativeTurnId: 'turn' }, revision: 2, epoch: 'run-1' });
+    await h.service.queueSnapshot(h.lease);
+    h.setActivity({ activity: 'idle', activeTurn: { state: 'none' }, revision: 3, epoch: 'run-1' });
+    finish({ outcome: 'accepted' });
+    expect(await first).toMatchObject({ status: 'accepted' });
+    expect(parseConversationState(h.store.load()).cycles[0]).toMatchObject({ state: 'closed', closedIdleRevision: 3 });
+    expect(h.dispatchPrompt).toHaveBeenCalledOnce();
+  });
+
+  it('uses a new completion token observed at the busy receipt to drain once', async () => {
+    const idle = { activity: 'idle' as const, activeTurn: { state: 'none' as const }, revision: 1, epoch: 'run-1' };
+    const h = await harness({ activity: { ...idle, completionToken: 'a' } });
+    h.dispatchPrompt.mockImplementationOnce(async () => {
+      h.setActivity({ ...idle, revision: 2, completionToken: 'b' });
+      return { outcome: 'busy', nativeMutation: false };
+    });
+    expect(await h.service.send(h.lease, { clientRequestId: 'once', text: 'once', delivery: 'prompt' }))
+      .toMatchObject({ status: 'queued' });
+    await h.service.queueSnapshot(h.lease);
+    await vi.waitFor(() => expect(h.dispatchPrompt).toHaveBeenCalledTimes(2));
+    expect(parseConversationState(h.store.load()).submissions).toEqual([]);
   });
 
   it('moves a no-mutation busy race to Queue and does not retry stale idle', async () => {

@@ -89,6 +89,31 @@ describe('Conversation v2 store schema', () => {
     ))).toThrow();
   });
 
+  it.each([{ nonIdleRevision: 2 }, {}])('recovers the ownerless busy fallback after completion %j', (observed) => {
+    const legacy = state([submission()], [cycle({
+      state: 'awaiting_non_idle', revision: 4, baselineRevision: 3, ...observed, closedIdleRevision: 3,
+    })]);
+    const recovered = parseConversationState(legacy);
+    expect(recovered.submissions).toEqual([submission()]);
+    expect(recovered.cycles[0]).toEqual(cycle({ state: 'unknown', revision: 4, baselineRevision: 3 }));
+    expect(parseConversationState(recovered)).toEqual(recovered);
+  });
+
+  it('recovers a late accepted cycle with an observed working edge without replaying any body', () => {
+    const recovered = parseConversationState(state([], [cycle({
+      state: 'awaiting_non_idle', revision: 3, nonIdleRevision: 2,
+    })]));
+    expect(recovered.cycles[0]).toEqual(cycle({ state: 'unknown', revision: 3 }));
+    expect(recovered.submissions).toEqual([]);
+  });
+
+  it('keeps the activity gate after removal of an old busy fallback that has since observed working', () => {
+    const recovered = parseConversationState(state([], [cycle({
+      state: 'awaiting_idle', ownerSubmissionId: 'removed', revision: 3, nonIdleRevision: 2,
+    })]));
+    expect(recovered.cycles[0]).toEqual(cycle({ state: 'awaiting_idle', revision: 3, nonIdleRevision: 2 }));
+  });
+
   it('rejects a cycle owner that does not resolve to the same session submission', () => {
     expect(() => parseConversationState(state(
       [submission({ sessionId: 'other-thread' })],

@@ -52,6 +52,7 @@ const TOKEN_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,1023}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
 const SEND_RETENTION_MS = 24 * 60 * 60 * 1000;
 const MAX_DELIVERY_RECEIPTS = 4_096;
+const removedReceipt = { status: 'rejected', reason: 'provider_rejected', nativeMutation: false } as const;
 const retryUnconfirmed = { status: 'unknown', reason: 'retry_window_expired', nativeMutation: 'unknown' } as const;
 
 function compareDeliveryReceiptPriority(
@@ -477,13 +478,8 @@ export class ConversationService {
         changed = true;
       }
     }
-    const retainedReceipts = (this.#state.deliveryReceipts ?? [])
-      .filter((receipt) => receipt.expiresAt > startedAt)
-      .sort(compareDeliveryReceiptPriority)
-      .slice(0, MAX_DELIVERY_RECEIPTS);
-    if (retainedReceipts.length !== (this.#state.deliveryReceipts ?? []).length) changed = true;
-    this.#state.deliveryReceipts = retainedReceipts;
-    for (const receipt of retainedReceipts) {
+    if (this.#pruneDeliveryReceipts()) changed = true;
+    for (const receipt of this.#state.deliveryReceipts ?? []) {
       if (receipt.status === 'dispatching') {
         receipt.status = 'unknown';
         changed = true;
@@ -761,6 +757,7 @@ export class ConversationService {
   }
 
   sourceReceipt(session: AgentSessionRef, id: string): ConversationSubmitReceipt | null {
+    if (this.#wasRemoved(session, id)) return removedReceipt;
     const item = this.#submission(session.agentId, session.sessionId, id);
     if (item) return this.#submitReceipt(item);
     const receipt = this.#deliveryReceipt(session.agentId, session.sessionId, id);
@@ -775,7 +772,7 @@ export class ConversationService {
       // The source commits its cancellation first. If the second store fails, validation blocks
       // dispatch and background reconciliation can finish removing this same queued identity.
       this.#source(id)!.cancel(session, id);
-      this.#state.submissions = this.#state.submissions.filter(candidate => candidate !== item);
+      this.#removeQueued(item);
       try { this.#save(); } catch {
         this.#state = before;
         throw new ConversationContractError('Conversation queue is temporarily unavailable');
@@ -874,6 +871,7 @@ export class ConversationService {
     const legacyPayloadHash = createHash('sha256').update(JSON.stringify({
       text: request.text, delivery: request.delivery,
     })).digest('hex');
+    if (this.#wasRemoved(session, request.clientRequestId)) return removedReceipt;
     const settled = this.#deliveryReceipt(
       session.agentId, session.sessionId, request.clientRequestId,
     );
@@ -908,6 +906,7 @@ export class ConversationService {
     }
     const activity = await this.#activitySource.read(run);
     const begin = await this.#withWrite(() => {
+      if (this.#wasRemoved(session, request.clientRequestId)) return { kind: 'receipt' as const, value: removedReceipt };
       const completed = this.#deliveryReceipt(session.agentId, session.sessionId, request.clientRequestId);
       if (completed) {
         const value = completed.payloadHash === payloadHash || completed.payloadHash === legacyPayloadHash
@@ -1224,7 +1223,7 @@ export class ConversationService {
     if (request.action === 'remove') {
       await this.#mutateQueued(run, itemId, (item) => {
         this.#source(itemId)?.cancel({agentId:run.ref.agentId,sessionId:run.ref.sessionId!},itemId);
-        this.#state.submissions = this.#state.submissions.filter((candidate) => candidate !== item);
+        this.#removeQueued(item);
       });
       return { ok: true };
     }
@@ -1287,6 +1286,7 @@ export class ConversationService {
     }
     const item = this.#submission(run.ref.agentId, run.ref.sessionId, submissionId);
     if (!item) {
+      if (this.#wasRemoved({ agentId: run.ref.agentId, sessionId: run.ref.sessionId }, submissionId)) return removedReceipt;
       const settled = this.#deliveryReceipt(run.ref.agentId, run.ref.sessionId, submissionId);
       if (settled) {
         if (actionId !== undefined && settled.steerActionId !== actionId) {
@@ -1780,14 +1780,27 @@ export class ConversationService {
     try { return await operation(); } finally { release(); }
   }
 
+  #removeQueued(item: PersistedConversationSubmission): void {
+    const { agentId, sessionId, clientRequestId } = item;
+    this.#state.submissions = this.#state.submissions.filter(candidate => candidate !== item);
+    this.#state.cancelled ??= [];
+    this.#state.cancelled.push({ agentId, sessionId, clientRequestId, expiresAt: this.#now() + SEND_RETENTION_MS });
+  }
+
+  #wasRemoved(session: AgentSessionRef, id: string): boolean {
+    return this.#state.cancelled?.some(item => item.agentId === session.agentId && item.sessionId === session.sessionId
+      && item.clientRequestId === id && item.expiresAt > this.#now()) ?? false;
+  }
+
   #retryIsCovered(retry: ConversationSendRequest['retry']): boolean {
     if (retry === undefined) return true;
     const now = this.#now();
     return retry.window === this.#retryWindow
-      && !this.#state.deliveryReceipts?.some((receipt) => receipt.expiresAt <= now);
+      && !this.#state.deliveryReceipts?.some((receipt) => receipt.expiresAt <= now)
+      && !this.#state.cancelled?.some((receipt) => receipt.expiresAt <= now);
   }
 
-  #pruneDeliveryReceipts(): void {
+  #pruneDeliveryReceipts(): boolean {
     const receipts = this.#state.deliveryReceipts ?? [];
     const now = this.#now();
     const retained = receipts
@@ -1795,8 +1808,13 @@ export class ConversationService {
       .sort(compareDeliveryReceiptPriority)
       .slice(0, MAX_DELIVERY_RECEIPTS);
     // An absent receipt no longer proves that the first request never arrived.
-    if (retained.length < receipts.length) this.#retryWindow = randomUUID();
+    const cancelled = this.#state.cancelled;
+    const remaining = cancelled?.filter(item => item.expiresAt > now).slice(-MAX_DELIVERY_RECEIPTS);
+    const pruned = retained.length < receipts.length || remaining?.length !== cancelled?.length;
+    if (pruned) this.#retryWindow = randomUUID();
+    if (remaining) this.#state.cancelled = remaining;
     this.#state.deliveryReceipts = retained;
+    return pruned;
   }
 
   #save(): void {
@@ -2023,6 +2041,50 @@ export class ConversationService {
     this.#setCycleCompletionBaseline(cycle, activity.completionToken);
     delete cycle.nonIdleRevision;
     delete cycle.closedIdleRevision;
+    cycle.revision += 1;
+  }
+
+  // Activity may arrive before, with or after the adapter receipt. Use the same
+  // progression for all three orders, without rewinding an already observed edge.
+  #advanceCycle(cycle: PersistedConversationCycle, activity: ConversationActivitySnapshot): boolean {
+    if (cycle.activityEpoch !== activity.epoch) return false;
+    const starting = cycle.state === 'dispatching' || cycle.state === 'awaiting_non_idle';
+    if (starting && activity.revision > cycle.baselineRevision
+      && activity.activity !== 'idle' && activity.activity !== 'unknown') {
+      cycle.state = 'awaiting_idle';
+      cycle.nonIdleRevision = activity.revision;
+      return true;
+    }
+    const completed = starting && cycle.baselineCompletionToken !== undefined
+      && activity.completionToken !== undefined && activity.completionToken !== cycle.baselineCompletionToken
+      && activity.activeTurn.state === 'none';
+    const returnedIdle = cycle.state === 'awaiting_idle'
+      && activity.revision > (cycle.nonIdleRevision ?? cycle.baselineRevision);
+    if (activity.activity !== 'idle' || (!completed && !returnedIdle)) return false;
+    cycle.state = 'closed';
+    cycle.closedIdleRevision = activity.revision;
+    delete cycle.ownerSubmissionId;
+    return true;
+  }
+
+  #finishStart(cycle: PersistedConversationCycle, outcome: 'accepted' | 'busy' | 'rejected',
+    activity: ConversationActivitySnapshot): void {
+    if (cycle.state !== 'closed' && cycle.activityEpoch !== activity.epoch) {
+      cycle.state = 'unknown';
+      cycle.activityEpoch = activity.epoch;
+      cycle.baselineRevision = activity.revision;
+      this.#setCycleCompletionBaseline(cycle, activity.completionToken);
+      delete cycle.nonIdleRevision;
+      delete cycle.closedIdleRevision;
+    } else if (!this.#advanceCycle(cycle, activity) && cycle.state === 'dispatching') {
+      cycle.state = outcome === 'rejected' ? 'closed' : 'awaiting_non_idle';
+      if (outcome === 'busy') {
+        cycle.baselineRevision = activity.revision;
+        this.#setCycleCompletionBaseline(cycle, activity.completionToken);
+      }
+    }
+    // The gate belongs to the session. A queued or retired row cannot own a start.
+    delete cycle.ownerSubmissionId;
     cycle.revision += 1;
   }
 
@@ -2289,29 +2351,7 @@ export class ConversationService {
           const cycle = this.#cycle(runRef.agentId, runRef.sessionId!, activity);
           const settleAcceptedFallbackCycle = (): void => {
             if (detached.steerDispatchPlan?.kind !== 'start-turn-fallback') return;
-            if (cycle.activityEpoch !== activity.epoch) {
-              cycle.state = 'unknown'; cycle.activityEpoch = activity.epoch;
-              cycle.baselineRevision = activity.revision;
-              this.#setCycleCompletionBaseline(cycle, activity.completionToken);
-            } else if (cycle.baselineCompletionToken !== undefined
-              && activity.completionToken !== undefined
-              && activity.completionToken !== cycle.baselineCompletionToken
-              && activity.activity === 'idle' && activity.activeTurn.state === 'none') {
-              cycle.state = 'closed'; cycle.closedIdleRevision = activity.revision;
-              delete cycle.ownerSubmissionId;
-            } else if (cycle.state === 'closed'
-              && cycle.closedIdleRevision !== undefined
-              && cycle.closedIdleRevision > cycle.baselineRevision) {
-              // Activity may complete before canonical correlation and the Adapter receipt. The
-              // late receipt must not reopen a fully observed fallback cycle.
-            } else if (activity.revision > cycle.baselineRevision
-              && activity.activity !== 'idle' && activity.activity !== 'unknown') {
-              cycle.state = 'awaiting_idle'; cycle.nonIdleRevision = activity.revision;
-            } else cycle.state = 'awaiting_non_idle';
-            if (cycle.ownerSubmissionId === detached.clientRequestId) {
-              delete cycle.ownerSubmissionId;
-            }
-            cycle.revision += 1;
+            this.#finishStart(cycle, 'accepted', activity);
           };
           if (settled.canonicalObservedAt !== undefined) {
             // Canonical correlation is stronger than a late Adapter receipt. In particular, a
@@ -2361,11 +2401,7 @@ export class ConversationService {
             detached.updatedAt = now;
             this.#state.submissions.push(detached);
             if (steerPlan?.kind === 'start-turn-fallback') {
-              cycle.state = receipt.outcome === 'busy' ? 'awaiting_non_idle' : 'closed';
-              cycle.activityEpoch = activity.epoch; cycle.baselineRevision = activity.revision;
-              this.#setCycleCompletionBaseline(cycle, activity.completionToken);
-              if (cycle.state === 'closed') delete cycle.ownerSubmissionId;
-              cycle.revision += 1;
+              this.#finishStart(cycle, receipt.outcome, activity);
             }
           } else {
             settled.status = 'unknown';
@@ -2401,30 +2437,8 @@ export class ConversationService {
         delete current.autoDispatchBlockedReason;
         if (receipt.nativeId) current.nativeId = receipt.nativeId;
         if (origin !== 'steer' || current.steerDispatchPlan?.kind === 'start-turn-fallback') {
-          if (cycle.activityEpoch !== activity.epoch) {
-            cycle.state = 'unknown'; cycle.activityEpoch = activity.epoch;
-            cycle.baselineRevision = activity.revision;
-            this.#setCycleCompletionBaseline(cycle, activity.completionToken);
-          } else if (cycle.baselineCompletionToken !== undefined
-            && activity.completionToken !== undefined
-            && activity.completionToken !== cycle.baselineCompletionToken
-            && activity.activity === 'idle' && activity.activeTurn.state === 'none') {
-            cycle.state = 'closed'; cycle.closedIdleRevision = activity.revision;
-            delete cycle.ownerSubmissionId;
-          } else if (cycle.state === 'closed'
-            && cycle.closedIdleRevision !== undefined
-            && cycle.closedIdleRevision > cycle.baselineRevision) {
-            // Activity may complete before the Adapter receipt. A late accepted receipt must not reopen
-            // a cycle that already observed its baseline -> non-idle -> idle sequence.
-          } else if (activity.revision > cycle.baselineRevision
-            && activity.activity !== 'idle' && activity.activity !== 'unknown') {
-            cycle.state = 'awaiting_idle'; cycle.nonIdleRevision = activity.revision;
-          } else {
-            cycle.state = 'awaiting_non_idle';
-          }
-          cycle.revision += 1;
+          this.#finishStart(cycle, 'accepted', activity);
         }
-        if (cycle.ownerSubmissionId === current.clientRequestId) delete cycle.ownerSubmissionId;
         this.#settleAccepted(current, receipt.nativeId);
       } else if (receipt.outcome === 'busy' || receipt.outcome === 'rejected') {
         if (receipt.outcome === 'rejected' && origin === 'direct') {
@@ -2442,11 +2456,7 @@ export class ConversationService {
         } else delete current.autoDispatchBlockedReason;
         current.queueOrderKey ??= this.#queueOrderKey(now, ++this.#state.ledgerRevision);
         if (origin !== 'steer' || current.steerDispatchPlan?.kind === 'start-turn-fallback') {
-          cycle.state = receipt.outcome === 'busy' ? 'awaiting_non_idle' : 'closed';
-          cycle.activityEpoch = activity.epoch; cycle.baselineRevision = activity.revision;
-          this.#setCycleCompletionBaseline(cycle, activity.completionToken);
-          if (cycle.state === 'closed') delete cycle.ownerSubmissionId;
-          cycle.revision += 1;
+          this.#finishStart(cycle, receipt.outcome, activity);
         }
       } else {
         current.state = 'unknown'; current.dispatchOrigin = origin;
@@ -2702,6 +2712,8 @@ export class ConversationService {
         cycle.state = 'awaiting_idle'; cycle.nonIdleRevision = activity.revision;
         cycle.revision += 1; changed = true;
       } else if (cycle.activityEpoch !== activity.epoch && cycle.state !== 'closed') {
+        delete cycle.nonIdleRevision;
+        delete cycle.closedIdleRevision;
         cycle.state = 'unknown'; cycle.activityEpoch = activity.epoch;
         cycle.baselineRevision = activity.revision;
         this.#setCycleCompletionBaseline(cycle, activity.completionToken);
@@ -2711,23 +2723,8 @@ export class ConversationService {
         cycle.baselineRevision = activity.revision; cycle.nonIdleRevision = activity.revision;
         this.#setCycleCompletionBaseline(cycle, activity.completionToken);
         cycle.revision += 1; changed = true;
-      } else if ((cycle.state === 'dispatching' || cycle.state === 'awaiting_non_idle')
-        && cycle.activityEpoch === activity.epoch
-        && cycle.baselineCompletionToken !== undefined
-        && activity.completionToken !== undefined
-        && activity.completionToken !== cycle.baselineCompletionToken
-        && activity.activity === 'idle' && activity.activeTurn.state === 'none') {
-        cycle.state = 'closed'; cycle.closedIdleRevision = activity.revision;
-        delete cycle.ownerSubmissionId; cycle.revision += 1; changed = true;
-      } else if ((cycle.state === 'dispatching' || cycle.state === 'awaiting_non_idle')
-        && cycle.activityEpoch === activity.epoch && activity.revision > cycle.baselineRevision
-        && activity.activity !== 'idle' && activity.activity !== 'unknown') {
-        cycle.state = 'awaiting_idle'; cycle.nonIdleRevision = activity.revision;
+      } else if (this.#advanceCycle(cycle, activity)) {
         cycle.revision += 1; changed = true;
-      } else if (cycle.state === 'awaiting_idle' && cycle.activityEpoch === activity.epoch
-        && activity.activity === 'idle' && activity.revision > (cycle.nonIdleRevision ?? cycle.baselineRevision)) {
-        cycle.state = 'closed'; cycle.closedIdleRevision = activity.revision;
-        delete cycle.ownerSubmissionId; cycle.revision += 1; changed = true;
       }
       if (changed) {
         try { this.#save(); } catch { this.#state = before; changed = false; }
