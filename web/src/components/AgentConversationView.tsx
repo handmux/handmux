@@ -2,6 +2,7 @@ import { questionSubmissionId } from '../agentConversationTypes.js';
 import type { ConversationQuestion, ConversationRevertRequest, ConversationRevertResult } from '../agentConversationTypes.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { copyText } from '../clipboard.js';
+import { shouldKeepKeyboard } from '../dockKeyboard.js';
 import { getConversationDraft } from '../conversationDraftStore.js';
 import type { ConversationQueueItem } from '../agentConversationControlsApi.js';
 import { canSendConversation } from '../hooks/useAgentConversation.js';
@@ -850,6 +851,9 @@ export default function AgentConversationView({
       )}
       {(!atBottom || !atLatestWindow) && (
         <button type="button" className="new-output" aria-label={t('chat.scroll.latest')}
+          onPointerDown={(event) => {
+            if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
+          }}
           onClick={scrollToBottom}>{t(atLatestWindow
             ? 'chat.scroll.bottom' : 'chat.scroll.reloadLatest')}</button>
       )}

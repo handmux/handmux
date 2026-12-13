@@ -3603,6 +3603,31 @@ describe('generic Agent Conversation UI', () => {
     expect(scroll.scrollTop).toBe(1_300);
   });
 
+  it('returns to the conversation bottom without taking focus from the input', () => {
+    const conversation = controller({ items: [{
+      key: 'answer', provisional: false,
+      item: {
+        id: 'answer', sessionId: 'session-1', status: 'complete', kind: 'message',
+        role: 'assistant', content: [{ type: 'text', text: 'Answer' }],
+      },
+    }] });
+    const { container } = render(<><textarea aria-label="消息输入" />
+      <AgentConversationView conversation={conversation} /></>);
+    const scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+    Object.defineProperty(scroll, 'clientHeight', { value: 300 });
+    Object.defineProperty(scroll, 'scrollHeight', { value: 1_000 });
+    scroll.scrollTop = 300;
+    fireEvent.scroll(scroll);
+    const input = screen.getByRole('textbox', { name: '消息输入' });
+    const button = screen.getByRole('button', { name: '回到最新' });
+    expect(button.textContent).toBe('↓ 回到底部');
+    input.focus();
+    expect(fireEvent.pointerDown(button)).toBe(false);
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(input);
+    expect(scroll.scrollTop).toBe(1_000);
+  });
+
   it('keeps return-to-latest available when the bounded history window no longer owns the tail', () => {
     const loadLatest = vi.fn(async () => {});
     const conversation = controller({ atLatest: false, loadLatest });

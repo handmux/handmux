@@ -230,7 +230,11 @@ export default function TerminalOverlays({
             onClick={onDismissClipHint}>×</button>
         </div>
       )}
-      {scrollInfo && <button className="new-output" onClick={onResume}>↓ 回到底部</button>}
+      {scrollInfo && (
+        <button type="button" className="new-output" onPointerDown={(event) => {
+          if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
+        }} onClick={onResume}>↓ 回到底部</button>
+      )}
       {altScreen && (
         <div
           className="term-pager"

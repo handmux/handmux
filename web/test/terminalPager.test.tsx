@@ -68,6 +68,20 @@ describe('clipped full-screen hint', () => {
   });
 });
 
+it('returns to the terminal bottom without taking focus from the input', () => {
+  const onResume = vi.fn();
+  const view = render(<><textarea aria-label="命令输入" />
+    <TerminalOverlays {...props({ onResume, scrollInfo: '历史模式 · 行 1/9' })} /></>);
+  const input = view.getByRole('textbox');
+  const button = view.getByRole('button', { name: /回到底部/ });
+  expect(fireEvent.pointerDown(button)).toBe(true);
+  input.focus();
+  expect(fireEvent.pointerDown(button)).toBe(false);
+  fireEvent.click(button);
+  expect(document.activeElement).toBe(input);
+  expect(onResume).toHaveBeenCalledOnce();
+});
+
 describe('full-screen terminal pager', () => {
   it('keeps compact hit targets and a subtle border without a bright inset rim', () => {
     const view = render(<TerminalOverlays {...props()} />);
