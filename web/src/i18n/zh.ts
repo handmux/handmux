@@ -695,6 +695,7 @@ export default {
   'agentConversation.revertDraftUnavailable': '已回退，可复制原提问。',
   'agentConversation.revertCopy': '复制原提问',
   'agentConversation.revertCopyFailed': '复制失败，请再试一次。',
+  'agentConversation.revertReopen': '当前窗口不支持回退，请用新版 Handmux CLI 重新打开原会话。',
   'agentConversation.revertUnknown': '回退结果待确认，请刷新对话查看。',
   'agentConversation.revertBusy': '请等对话空闲后再试。',
   'agentConversation.revertStale': '对话已变化，请刷新后重新选择提问。',

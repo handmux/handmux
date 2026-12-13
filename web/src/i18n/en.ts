@@ -698,6 +698,7 @@ export default {
   'agentConversation.revertDraftUnavailable': 'Conversation reverted. You can copy the original prompt.',
   'agentConversation.revertCopy': 'Copy original prompt',
   'agentConversation.revertCopyFailed': 'Couldn’t copy the prompt. Try again.',
+  'agentConversation.revertReopen': 'This window cannot revert messages. Reopen the same session with the latest Handmux CLI.',
   'agentConversation.revertUnknown': 'Revert status is unknown. Refresh the conversation to check.',
   'agentConversation.revertBusy': 'Wait until the conversation is idle, then try again.',
   'agentConversation.revertStale': 'The conversation changed. Refresh it and select the prompt again.',

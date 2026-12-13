@@ -32,6 +32,7 @@ import type { AgentConversationControlsController } from '../src/hooks/useAgentC
 import type { AgentSessionControlController } from '../src/hooks/useAgentSessionControl.js';
 import { projectConversationMessages } from '../src/conversationPresentation.js';
 import { getConversationDraft, saveConversationDraft } from '../src/conversationDraftStore.js';
+import { revertAgentConversationMessage } from '../src/agentConversationApi.js';
 
 const upload = vi.hoisted(() => ({
   onPaths: (_paths: string[]) => {},
@@ -243,6 +244,23 @@ it('keeps a confirmed revert open when the current conversation briefly loses it
     await act(async () => { request.resolve(); });
     expect(restore).toHaveBeenCalledWith(descriptor.run, 'original prompt');
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  } finally {
+    finish();
+  }
+});
+
+it('explains when an old connection rejects revert and preserves the draft', async () => {
+  const { run, ready, restore, surface, hold, finish } = prepareRevertTest();
+  try {
+    saveConversationDraft(run.agentId, run.sessionId, 'existing draft');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ status: 'rejected', reason: 'reopen_required' }));
+    const { container } = render(surface({ ...ready, revertMessage: request => revertAgentConversationMessage(run, request) }));
+    hold(container);
+    fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确认回退' })); });
+    expect(screen.getByText('当前窗口不支持回退，请用新版 Handmux CLI 重新打开原会话。')).toBeTruthy();
+    expect(restore).not.toHaveBeenCalled();
+    expect(getConversationDraft(run.agentId, run.sessionId)).toBe('existing draft');
   } finally {
     finish();
   }

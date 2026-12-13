@@ -1716,7 +1716,7 @@ export function createCodexConversationAdapter({
           if (durable?.snapshot.sourceHistoryToken === source.sourceHistoryToken) expectedPath = durable.file ?? undefined;
         }
         if (!expectedPath) return { status: 'rejected', reason: 'stale_history' };
-        return app.revertConversation!(paneId, sessionId, anchor, { path: expectedPath, signal: run.signal, validate });
+        return app.revertConversation!(paneId, sessionId, anchor, { path: expectedPath, run, validate });
       },
     } : {}),
     async observeNative(run: AgentRunLease, sink: ConversationAdapterEventSink) {

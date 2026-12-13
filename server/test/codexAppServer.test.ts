@@ -7,6 +7,7 @@ import path, { join } from 'node:path';
 import { codexAppSocketPath } from '../src/cli/codexManaged.js';
 import { RuntimeConversationActivitySource } from '../src/agent-runtime/conversationActivity.js';
 import { ConversationService } from '../src/agent-runtime/conversation.js';
+import { withRequestAuthority } from '../src/requestAuthority.js';
 import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import type { ConversationAdapterEvent, ConversationEvent } from '../src/agent-runtime/conversationTypes.js';
 import { EventEmitter } from 'node:events';
@@ -854,6 +855,48 @@ describe('Codex App Server Rex bindings', () => {
     } finally { app.close(); }
   });
 
+  it.each(['history', 'turn', 'lease', 'process', 'authorization', 'unchanged'] as const)(
+    'checks Rex revert at dispatch after the final process check (%s)', async (change) => {
+      const controller = new AbortController();
+      const run = { ref: { agentId: 'codex', paneId: pane, runId: 'revert-run', sessionId: 'thread-1' },
+        signal: controller.signal, process: { pid: 202 } };
+      const readThread = () => ({ ...fixtureThread(), path: '/sessions/before.jsonl', historyMode: 'paginated',
+        threadSource: 'user', ephemeral: false, canAcceptDirectInput: true });
+      let proxy!: ReturnType<typeof fakeProxy>;
+      const connect = () => (proxy = fakeProxy({ readThread, resumeThread: readThread,
+        historyItems: () => ({ data: [{ turnId: 'turn-1', item: firstTurn(readThread()).items[0] }], nextCursor: null }),
+        revert: () => ({ result: { thread: { ...readThread(), path: '/sessions/after.jsonl' } } }),
+      })).ws;
+      let validated = false;
+      let verified = false;
+      const app = createCodexAppServer({
+        home: '/home/test', listRexPanes: async () => [pane], rexSocketIdentity: () => 'socket-1',
+        connect,
+        verifyRexRun: async (_pane, process) => {
+          if (!validated) return true;
+          verified = process.pid === run.process.pid;
+          if (change === 'history') proxy.push({ method: 'thread/reverted', params: { threadId: 'thread-1' } });
+          if (change === 'turn') proxy.push({ method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-2' } } });
+          if (change === 'lease') controller.abort();
+          return change !== 'process';
+        },
+      });
+      const adapter = createCodexConversationAdapter({ app, findRollout: async () => null });
+      try {
+        await adapter.discoverNative(run.ref);
+        const page = await adapter.readNativePage(run.ref, { limit: 20 });
+        const result = await withRequestAuthority(() => {
+          if (verified && change === 'authorization') throw new Error('revoked');
+        }, () => adapter.revertNative!(run, {
+          messageId: 'codex:turn-1:user-1', groupingId: 'turn-1', textHash: createHash('sha256').update('hello').digest('hex'),
+        }, async () => { validated = true; return true; }, page));
+        expect(verified).toBe(true);
+        expect(proxy.sent.filter(({ method }) => method === 'thread/revert')).toHaveLength(change === 'unchanged' ? 1 : 0);
+        expect(result.status).toBe(change === 'unchanged' ? 'reverted' : 'rejected');
+      } finally { app.close(); }
+    },
+  );
+
   it.each(['interrupt', 'steer'] as const)(
     'refuses Rex %s when the replacement socket reuses the native turn ID', async (operation) => {
       let identity = 'old';
@@ -891,7 +934,7 @@ describe('Codex App Server Rex bindings', () => {
 });
 
 describe('Codex App Server client', () => {
-  it.each(['confirmed', 'unknown', 'unsupported'] as const)('reverts a direct managed rollout once (%s)', async (outcome) => {
+  it.each(['confirmed', 'unknown', 'unsupported', 'reopen_required', 'other_error'] as const)('reverts a direct managed rollout once (%s)', async (outcome) => {
     const directory = await mkdtemp(join(tmpdir(), 'handmux-direct-revert-'));
     const originalPath = join(directory, 'rollout-test-thread-1.jsonl');
     let path = originalPath;
@@ -912,6 +955,8 @@ describe('Codex App Server client', () => {
         : path === originalPath ? [steer, nativeSecond, first] : [first], nextCursor: null }),
       revert: () => {
         if (outcome === 'unknown') return null;
+        if (outcome === 'reopen_required') return { error: { code: -32600, message: "Request does not target this pane's bound root" } };
+        if (outcome === 'other_error') return { error: { code: -32600, message: 'Other failure' } };
         if (outcome === 'unsupported') return { error: { code: -32601, message: 'Method not found' } };
         path = join(directory, 'rollout-test-thread-1_replacement.jsonl');
         return { result: { thread: { ...metadata(), turns: [] } } };
@@ -938,12 +983,12 @@ describe('Codex App Server client', () => {
         expect(proxy.sent.some(({ method }) => method === 'thread/revert')).toBe(false);
         await expect(app.revertConversation('%1', 'thread-1', {
           messageId: 'codex:turn-b:prompt-b', groupingId: 'turn-b', textHash: createHash('sha256').update('Different text').digest('hex'),
-        }, { path: originalPath, signal: lease.signal, validate: async () => true }))
+        }, { path: originalPath, run: lease, validate: async () => true }))
           .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
       }
       const receipt = await service.revert(lease, { ...history, messageId: 'codex:turn-b:prompt-b' });
       expect(receipt).toEqual(outcome === 'confirmed' ? { status: 'reverted', text: 'B' }
-        : outcome === 'unknown' ? { status: 'unknown' } : { status: 'rejected', reason: 'unsupported' });
+        : outcome === 'unknown' || outcome === 'other_error' ? { status: 'unknown' } : { status: 'rejected', reason: outcome });
       const writes = proxy.sent.filter(({ method }) => method === 'thread/revert');
       expect(writes.map(({ params }) => params)).toEqual([{ threadId: 'thread-1', beforeTurnId: 'turn-b' }]);
       if (outcome === 'confirmed') {

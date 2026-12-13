@@ -310,7 +310,8 @@ export default function AgentConversationView({
         : result.reason === 'busy' ? 'agentConversation.revertBusy'
           : result.reason === 'stale_run' || result.reason === 'stale_history' ? 'agentConversation.revertStale'
             : result.reason === 'invalid_anchor' ? 'agentConversation.revertInvalidAnchor'
-              : 'agentConversation.revertUnavailable';
+              : result.reason === 'reopen_required' ? 'agentConversation.revertReopen'
+                : 'agentConversation.revertUnavailable';
       setRevertNotice({ label });
     }
   };

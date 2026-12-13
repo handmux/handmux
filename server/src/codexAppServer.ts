@@ -14,6 +14,7 @@ import {
 } from './codexStreamProtocol.js';
 import { reconcileCodexRolloutMessages } from './codexConversationProjection.js';
 import { codexAppSocketPath } from './cli/codexManaged.js';
+import { assertRequestAuthority } from './requestAuthority.js';
 import { parseRexPaneAddress } from './terminalBackends.js';
 import type { AgentRunLease } from './agent-runtime/run.js';
 import { isCodexSyntheticUserText } from './codexTranscriptParse.js';
@@ -295,7 +296,7 @@ export interface CodexConversationHistoryMetadata {
 
 export interface CodexConversationRevertGuard {
   path: string;
-  signal: AbortSignal;
+  run: AgentRunLease;
   validate(): Promise<boolean>;
 }
 
@@ -577,8 +578,8 @@ export class CodexStaleBindingError extends Error {
   constructor() { super('Codex App Server binding is stale'); }
 }
 
-class CodexAnswerChangedError extends Error {
-  constructor() { super('Codex question changed before sending its answer'); }
+class CodexWriteChangedError extends Error {
+  constructor() { super('Codex conversation changed before writing'); }
 }
 
 function asError(error: unknown): Error {
@@ -1671,7 +1672,7 @@ class CodexAppConnection {
   }
 
   async revertConversation(
-    threadId: string, anchor: ConversationRevertAnchor, guard: CodexConversationRevertGuard,
+    threadId: string, anchor: ConversationRevertAnchor, guard: CodexConversationRevertGuard, binding?: CodexRunBinding,
   ): Promise<ConversationRevertResult> {
     const state = this.state(threadId);
     const revision = state.eventRevision;
@@ -1718,21 +1719,37 @@ class CodexAppConnection {
     if (!writablePaginatedRoot(fresh, threadId) || fresh.path !== guard.path) {
       return { status: 'rejected', reason: 'stale_history' };
     }
-    if (guard.signal.aborted) return { status: 'rejected', reason: 'stale_run' };
+    if (guard.run.signal.aborted) return { status: 'rejected', reason: 'stale_run' };
     if (revision !== state.eventRevision) return { status: 'rejected', reason: 'stale_history' };
     if (fresh.status?.type !== 'idle' || this.activeTurn(threadId) || this.approvalsFor(threadId).length
       || this.userInputsFor(threadId).length) return { status: 'rejected', reason: 'busy' };
 
+    let dispatched = false;
     try {
-      const { thread } = await this.rpc('thread/revert', { threadId, beforeTurnId: anchor.groupingId });
+      const { thread } = await this.rpc('thread/revert', { threadId, beforeTurnId: anchor.groupingId }, binding, () => {
+        assertRequestAuthority();
+        if (guard.run.signal.aborted || !this.isCurrentThread(threadId)) throw new CodexStaleBindingError();
+        if (historyRevision !== state.historyRevision || revision !== state.eventRevision
+          || this.activeTurn(threadId) || this.approvalsFor(threadId).length || this.userInputsFor(threadId).length) return false;
+        dispatched = true;
+        return true;
+      });
       if (this.isCurrentThread(threadId) && thread?.id === threadId && thread.historyMode === 'paginated'
         && typeof thread.path === 'string' && thread.path && thread.path !== before.path) {
         if (state.historyRevision === historyRevision) this.invalidateRevertedHistory(threadId);
         return { status: 'reverted', text };
       }
     } catch (cause) {
-      if (cause instanceof CodexRpcError && recordOf(cause.cause)?.code === -32601) {
-        return { status: 'rejected', reason: 'unsupported' };
+      if (cause instanceof CodexStaleBindingError) return { status: 'rejected', reason: 'stale_run' };
+      if (cause instanceof CodexWriteChangedError) return { status: 'rejected', reason: 'stale_history' };
+      if (!dispatched) return { status: 'rejected', reason: 'temporarily_unavailable' };
+      if (cause instanceof CodexRpcError) {
+        const error = recordOf(cause.cause);
+        if (error?.code === -32601) return { status: 'rejected', reason: 'unsupported' };
+        // Older pane relays allow reads but reject thread/revert before forwarding it.
+        if (error?.code === -32600 && error.message === "Request does not target this pane's bound root") {
+          return { status: 'rejected', reason: 'reopen_required' };
+        }
       }
     }
     // A lost reply is inconclusive. Let the existing history refresh rediscover the authoritative path.
@@ -3013,21 +3030,21 @@ class CodexAppConnection {
   }
 
   rpc(
-    method: string, params: UnknownRecord = {}, binding?: CodexRunBinding, isCurrentAnswer?: () => boolean,
+    method: string, params: UnknownRecord = {}, binding?: CodexRunBinding, isCurrentWrite?: () => boolean,
   ): Promise<RpcResult> {
     if (binding?.signal.aborted) return Promise.reject(new CodexStaleBindingError());
-    if (!this.verifyBinding || READ_ONLY_RPCS.has(method)) return this.sendRpc(method, params, isCurrentAnswer);
+    if (!this.verifyBinding || READ_ONLY_RPCS.has(method)) return this.sendRpc(method, params, isCurrentWrite);
     const thread = this.currentThreadId;
     return this.verifyBinding(this, binding).then(() => {
       if (binding?.signal.aborted) throw new CodexStaleBindingError();
       if (this.currentThreadId !== thread) throw new Error('Codex session changed');
-      return this.sendRpc(method, params, isCurrentAnswer);
+      return this.sendRpc(method, params, isCurrentWrite);
     });
   }
 
-  private sendRpc(method: string, params: UnknownRecord, isCurrentAnswer?: () => boolean): Promise<RpcResult> {
+  private sendRpc(method: string, params: UnknownRecord, isCurrentWrite?: () => boolean): Promise<RpcResult> {
     // A native revert may preserve the current thread while async Rex verification is in flight.
-    if (isCurrentAnswer && !isCurrentAnswer()) return Promise.reject(new CodexAnswerChangedError());
+    if (isCurrentWrite && !isCurrentWrite()) return Promise.reject(new CodexWriteChangedError());
     const resumeThreadId = method === 'thread/resume' && typeof params.threadId === 'string'
       ? params.threadId : null;
     if (resumeThreadId !== null && this.pendingResumes.has(resumeThreadId)) {
@@ -3990,11 +4007,14 @@ export function createCodexAppServer({
       pane: string, threadId: string, anchor: ConversationRevertAnchor, guard: CodexConversationRevertGuard,
     ): Promise<ConversationRevertResult> {
       try {
-        const client = await connection(pane);
+        const binding = captureRunBinding(guard.run);
+        const client = await clientForOperation(pane, binding);
         if (!client) return { status: 'rejected', reason: 'temporarily_unavailable' };
         await client.assertCurrentThread(threadId);
-        return await client.revertConversation(threadId, anchor, guard);
-      } catch { return { status: 'rejected', reason: 'temporarily_unavailable' }; }
+        return await client.revertConversation(threadId, anchor, guard, binding);
+      } catch (error) {
+        return { status: 'rejected', reason: error instanceof CodexStaleBindingError ? 'stale_run' : 'temporarily_unavailable' };
+      }
     },
     async listConversationHistoryItems(
       pane: string, threadId: string, request: { path: string; limit: number; cursor?: string },
@@ -4302,7 +4322,7 @@ export function createCodexAppServer({
         return await client.dispatchSteerDirect(threadId, text, requestId, plan, answerGuard, binding);
       } catch (error) {
         if (error instanceof CodexStaleBindingError) return { stale: true as const };
-        if (error instanceof CodexAnswerChangedError
+        if (error instanceof CodexWriteChangedError
           || (answerGuard && error instanceof CodexRpcError && error.refusedTurnInput)) return { busy: true };
         throw error;
       }

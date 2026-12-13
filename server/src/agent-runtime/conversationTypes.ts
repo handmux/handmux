@@ -97,7 +97,7 @@ export type ConversationRevertResult =
   | { status: 'reverted'; text: string }
   | { status: 'unknown' }
   | { status: 'rejected'; reason: 'invalid_request' | 'stale_run' | 'stale_history'
-    | 'invalid_anchor' | 'busy' | 'unsupported' | 'temporarily_unavailable' };
+    | 'invalid_anchor' | 'busy' | 'unsupported' | 'reopen_required' | 'temporarily_unavailable' };
 
 export interface ConversationActivitySnapshot {
   activity: ConversationActivity;

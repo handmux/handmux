@@ -648,7 +648,7 @@ export async function revertAgentConversationMessage(run: AgentRunRef, request: 
   }));
   if (result?.status === 'reverted' && bounded(result.text, 256 * 1024)) return { status: 'reverted', text: result.text };
   if (result?.status === 'rejected') {
-    const reasons = ['invalid_request', 'stale_run', 'stale_history', 'invalid_anchor', 'busy', 'unsupported', 'temporarily_unavailable'] as const;
+    const reasons = ['invalid_request', 'stale_run', 'stale_history', 'invalid_anchor', 'reopen_required', 'busy', 'unsupported', 'temporarily_unavailable'] as const;
     const reason = reasons.find((value) => value === result.reason);
     if (reason) return { status: 'rejected', reason };
   }
