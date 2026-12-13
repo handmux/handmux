@@ -27,14 +27,14 @@ export const CHANGELOG: ChangelogEntry[] = [
     },
     items: {
       zh: [
-        'Handmux 可自动发现本机 Rex，并沿用现有终端界面管理 Rex 会话、窗口和分屏。',
+        '在 handmux setup 的「终端后端」开启 Rex 并重启后，可管理本机 Rex 会话、窗口和分屏。实验性功能，默认关闭。',
         'Rex 普通窗格可启动或恢复托管 Codex，并使用 Handmux 对话、审批、收件箱和恢复能力。',
         'Codex 对话支持回退到之前的提问并编辑；确认后恢复原提问，由用户修改并手动发送。',
         '可在手机上触摸操作支持鼠标协议的全屏终端应用，并调整和恢复 Rex 分屏尺寸。',
         '修复 Codex 回退、长对话和断线恢复时可能出现的历史或输入状态问题。',
       ],
       en: [
-        'Handmux automatically discovers local Rex and uses the existing terminal interface to manage Rex sessions, windows, and panes.',
+        'Enable Rex under Terminal backends in handmux setup and restart to manage local Rex sessions, windows, and panes. This experimental feature is off by default.',
         'Start or resume managed Codex in a regular Rex pane, with Handmux conversations, approvals, Inbox, and recovery.',
         'Roll back to an earlier prompt in a Codex conversation and edit it. After confirmation, revise the restored prompt and send it manually.',
         'Use touch with full-screen terminal apps that support mouse input, and adjust or restore Rex split-pane sizes.',
