@@ -103,6 +103,7 @@ describe('shared Conversation Timeline contract', () => {
     expect(marker.closest('.chat-me')?.textContent).toBe('North');
     for (const button of [screen.getByRole('button', { name: '已回答 Which direction?' }), marker]) {
       fireEvent.click(button);
+      expect(screen.getByRole('dialog').parentElement).toBe(view.container);
       const dialog = within(screen.getByRole('dialog'));
       expect(dialog.getByText('Which direction?')).toBeTruthy();
       expect(dialog.getByRole<HTMLButtonElement>('radio', { name: 'North', checked: true }).disabled).toBe(true);
@@ -168,8 +169,9 @@ describe('shared Conversation Timeline contract', () => {
     conversation.items = [{ key: 'question', provisional: false, item: { kind: 'message', role: 'assistant',
       content: [{ type: 'text', text: 'Why?' }], questions: [{ id: 'reason', prompt: 'Why?' }],
     } }];
-    const { rerender } = render(<AgentConversationView conversation={conversation} />);
+    const { container, rerender } = render(<AgentConversationView conversation={conversation} />);
     fireEvent.click(screen.getByRole('button', { name: '回答 Why?' }));
+    expect(screen.getByRole('dialog').parentElement).toBe(container);
     const input = screen.getByRole<HTMLTextAreaElement>('textbox');
     act(() => input.focus());
     fireEvent.change(input, { target: { value: 'first draft' } });

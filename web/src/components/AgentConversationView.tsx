@@ -644,7 +644,7 @@ export default function AgentConversationView({
   const hasTimeline = canonicalReady && (visibleMessageCount > 0 || timelineWorking
     || liveCompacting || conversation.hasMore
     || conversation.loadingOlder || !!pageError || reloadRequired) && !locatingCompletedEntry;
-  return (
+  return (<>
     <div className="chat-view agent-conversation-view" ref={viewRef} onClick={onOutputLinkClick}
       onPointerDown={copy.onPointerDown} onPointerMove={copy.onPointerMove}
       onPointerUp={(event) => {
@@ -895,27 +895,6 @@ export default function AgentConversationView({
       )}
       <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
       <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
-      {review && <InteractionForm review={review} onClose={() => setReviewTarget(null)} />}
-      {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
-        initialText={questionTarget.initialText ?? ''}
-        {...(openQuestionAttempt?.status === 'unknown' ? { lockedText: openQuestionAttempt.text } : {})}
-        checkingDelivery={openQuestionAttempt?.retryExpired === true}
-        textQuestion={!openQuestion.options?.length} interaction={{
-          id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
-          intent: 'input_request', prompt: openQuestion.prompt, canCancel: true,
-          ...(openQuestion.options?.length ? { allowOther: true,
-            options: openQuestion.options.map((label, index) => ({ id: String(index), label })) } : {}),
-        }}
-        onRespond={async (value) => {
-          if (value.type !== 'cancel') {
-            const answer = value.type === 'text' ? value.text : value.type === 'selection'
-              ? openQuestion.options?.[Number(value.optionIds[0])] : undefined;
-            if (!answer || !canKeepAnswerOpen(questionStatus(openQuestion))) return;
-            if (!canSubmitAnswer) throw new Error('Answer submission is temporarily unavailable');
-            await conversation.send(answer, { questionId: openQuestion.id });
-          }
-          setQuestionTarget((current) => current === questionTarget ? null : current);
-        }} />}
       {revertCandidate && <OverlayPortal>
         <dialog ref={revertDialog} className="settings-confirm-backdrop cc-queue-dialog-backdrop cc-revert-modal"
           role="alertdialog" aria-modal="true" aria-label={t('agentConversation.revert')}
@@ -960,5 +939,27 @@ export default function AgentConversationView({
         </div>
       </OverlayPortal>}
     </div>
-  );
+    {/* Dock both sheets to the conversation page, including the composer. */}
+    {review && <InteractionForm review={review} onClose={() => setReviewTarget(null)} />}
+    {openQuestion && questionTarget && <InteractionForm key={openQuestion.id} busy={conversation.sending}
+      initialText={questionTarget.initialText ?? ''}
+      {...(openQuestionAttempt?.status === 'unknown' ? { lockedText: openQuestionAttempt.text } : {})}
+      checkingDelivery={openQuestionAttempt?.retryExpired === true}
+      textQuestion={!openQuestion.options?.length} interaction={{
+        id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
+        intent: 'input_request', prompt: openQuestion.prompt, canCancel: true,
+        ...(openQuestion.options?.length ? { allowOther: true,
+          options: openQuestion.options.map((label, index) => ({ id: String(index), label })) } : {}),
+      }}
+      onRespond={async (value) => {
+        if (value.type !== 'cancel') {
+          const answer = value.type === 'text' ? value.text : value.type === 'selection'
+            ? openQuestion.options?.[Number(value.optionIds[0])] : undefined;
+          if (!answer || !canKeepAnswerOpen(questionStatus(openQuestion))) return;
+          if (!canSubmitAnswer) throw new Error('Answer submission is temporarily unavailable');
+          await conversation.send(answer, { questionId: openQuestion.id });
+        }
+        setQuestionTarget((current) => current === questionTarget ? null : current);
+      }} />}
+  </>);
 }
