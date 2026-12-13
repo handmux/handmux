@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 ### Fixed
 
 - 长 Codex 对话优先显示最近消息和当前待回答的问题，避免打开时扫描完整历史而超时。
+- Codex 回退后的对话可查看已记录的上下文压缩摘要。
 - 对话暂时断线时保留消息和回答原文、焦点及底栏控件。重连后核对发送结果，重试沿用同一次提交。
 - 在终端或对话中点「回到底部」时保留输入焦点和键盘。
 

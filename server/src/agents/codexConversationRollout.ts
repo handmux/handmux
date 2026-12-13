@@ -16,7 +16,84 @@ export interface CodexRolloutWindow {
   lineOffsets: number[];
 }
 
+export interface CodexCompactionRange {
+  start: number;
+  end: number;
+}
+
+export type CodexCompactionSummaries = ReadonlyMap<string, ReadonlyMap<string, (CodexCompactionRange & { summary: string }) | null>>;
+
 export const MAX_WINDOW_BYTES = 16 * 1024 * 1024;
+
+interface CodexCompactionRecord {
+  type?: unknown;
+  payload?: {
+    type?: unknown;
+    thread_id?: unknown;
+    turn_id?: unknown;
+    message?: unknown;
+    item?: { type?: unknown; id?: unknown };
+  };
+}
+
+export function indexCodexCompactionSummaries(window: CodexRolloutWindow, sessionId: string): CodexCompactionSummaries {
+  const summaries = new Map<string, Map<string, (CodexCompactionRange & { summary: string }) | null>>();
+  let turnId: string | undefined;
+  let turnStart: number;
+  let startedItemId: string | null | undefined;
+  let pending: string | null | undefined;
+  for (const [index, line] of window.lines.entries()) {
+    let row: CodexCompactionRecord | null;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      turnId = undefined;
+      startedItemId = undefined;
+      pending = undefined;
+      continue;
+    }
+    const payload = row?.payload;
+    if (row?.type === 'event_msg' && payload?.type === 'task_started') {
+      turnId = typeof payload.turn_id === 'string' && payload.turn_id
+        && (payload.thread_id === undefined || payload.thread_id === sessionId) ? payload.turn_id : undefined;
+      turnStart = window.lineOffsets[index]!;
+      startedItemId = undefined;
+      pending = undefined;
+    } else if ((row?.type === 'turn_context' && payload?.turn_id !== turnId)
+      || (row?.type === 'event_msg' && (payload?.type === 'task_complete' || payload?.type === 'turn_aborted'))) {
+      turnId = undefined;
+      startedItemId = undefined;
+      pending = undefined;
+    } else if (turnId && row?.type === 'event_msg' && payload?.type === 'item_started'
+      && payload.item?.type === 'ContextCompaction') {
+      startedItemId = payload.thread_id === sessionId && payload.turn_id === turnId
+        && typeof payload.item.id === 'string' && payload.item.id ? payload.item.id : null;
+      pending = undefined;
+    } else if (turnId && row?.type === 'compacted') {
+      // The rollout's retained summary has no native item ID. Use only a single explicit public
+      // summary in the current turn before its exact native completion. Null marks ambiguous data.
+      pending = pending === undefined && typeof payload?.message === 'string' && payload.message
+        && (payload.turn_id === undefined || payload.turn_id === turnId)
+        && (payload.thread_id === undefined || payload.thread_id === sessionId) ? payload.message : null;
+    } else if (turnId && row?.type === 'event_msg' && payload?.type === 'item_completed') {
+      const item = payload.item;
+      if (payload.thread_id === sessionId && payload.turn_id === turnId && item?.type === 'ContextCompaction'
+        && typeof item.id === 'string' && item.id) {
+        let items = summaries.get(turnId);
+        if (!items) summaries.set(turnId, items = new Map());
+        const matchesStartedItem = startedItemId === undefined || startedItemId === item.id;
+        items.set(item.id, pending && matchesStartedItem && !items.has(item.id) ? {
+          summary: pending, start: turnStart!, end: window.lineOffsets[index + 1] ?? window.completeEnd,
+        } : null);
+        startedItemId = undefined;
+      }
+      pending = undefined;
+    } else if (pending !== undefined && row?.type === 'response_item') {
+      pending = null;
+    }
+  }
+  return summaries;
+}
 
 export function rolloutCutoff(file: string, snapshot: Stats): CodexRolloutCutoff {
   return {

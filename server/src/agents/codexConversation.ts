@@ -3,8 +3,8 @@ import type { CodexAnswerGuard, CodexQuestion } from './codexAsyncQuestions.js';
 import { codexUsageLimitRecovery } from './codexUsageLimitRecovery.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { basename, resolve } from 'node:path';
-import { stat } from 'node:fs/promises';
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
 import { ConversationContractError } from '../agent-runtime/conversation.js';
 import type { AgentRunLease, AgentRunRef, AgentSessionRef } from '../agent-runtime/run.js';
 import type {
@@ -39,9 +39,12 @@ import { parseCodexStreamEvent } from '../codexStreamProtocol.js';
 import type { CodexStreamEvent } from '../codexStreamProtocol.js';
 import { resolveCodexRollout, sessionsDir } from './codex.js';
 import {
-  MAX_WINDOW_BYTES, readCodexRolloutWindow, rolloutCutoff, sameRollout, verifyRolloutCutoff,
+  indexCodexCompactionSummaries, MAX_WINDOW_BYTES, readCodexRolloutWindow, rolloutCutoff,
+  sameRollout, verifyRolloutCutoff,
 } from './codexConversationRollout.js';
-import type { CodexRolloutCutoff, CodexRolloutWindow } from './codexConversationRollout.js';
+import type {
+  CodexCompactionRange, CodexCompactionSummaries, CodexRolloutCutoff, CodexRolloutWindow,
+} from './codexConversationRollout.js';
 import {
   clipConversationText,
   safeProviderDiffPath,
@@ -184,10 +187,22 @@ interface CodexNativeHistorySource {
   sourceViewId: string;
   answers: Set<string>;
   verifiedToken?: string;
+  compactionRead?: CodexNativeCompactionRead;
+}
+
+interface CodexNativeCompactionRead {
+  cutoff: CodexRolloutCutoff;
+  ctimeMs: number;
+  origins: Map<string, CodexCompactionRange>;
+  recovered: Map<string, Promise<CodexCompactionSummaries | undefined>>;
+  recoveryBytes: number;
+  recent?: Promise<CodexCompactionSummaries | undefined>;
+  wider?: Promise<CodexCompactionSummaries | undefined>;
 }
 
 interface CodexNativeHistoryRow {
   item: ConversationItem;
+  compaction?: CodexTranscriptMessage;
   nativeCursor?: string;
 }
 
@@ -1067,6 +1082,90 @@ export function createCodexConversationAdapter({
     throw new Error('Codex native history cursor did not complete');
   }
 
+  async function nativeCompactionRead(source: CodexNativeHistorySource): Promise<CodexNativeCompactionRead | undefined> {
+    if (!isAbsolute(source.path) || !source.path.endsWith('.jsonl')) return;
+    try {
+      const [file, root] = await Promise.all([realpath(source.path), realpath(sessionsRoot)]);
+      const fromRoot = relative(root, file);
+      if (!fromRoot || fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) return;
+      const info = await stat(file);
+      if (!info.isFile()) return;
+      const cutoff = rolloutCutoff(file, info);
+      const previous = source.compactionRead;
+      const sameFile = previous && sameRollout(previous.cutoff, cutoff);
+      if (sameFile && previous.cutoff.endExclusive === cutoff.endExclusive
+        && previous.cutoff.mtimeMs === cutoff.mtimeMs && previous.ctimeMs === info.ctimeMs) return previous;
+      // Byte ranges are hints after growth. Re-read the exact records before using any retained summary.
+      return source.compactionRead = {
+        cutoff, ctimeMs: info.ctimeMs, recoveryBytes: 0, recovered: new Map(),
+        origins: sameFile && cutoff.endExclusive > previous.cutoff.endExclusive ? previous.origins : new Map(),
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function readNativeCompactionSummary(
+    sessionId: string, read: CodexNativeCompactionRead, turnId: string, itemId: string,
+  ): Promise<string | undefined> {
+    const { cutoff } = read;
+    const scan = async (start: number, end = cutoff.endExclusive, aligned = start === 0) => {
+      const window = await readCodexRolloutWindow({ ...cutoff, endExclusive: end }, start, aligned);
+      await verifyRolloutCutoff(cutoff);
+      return indexCodexCompactionSummaries(window, sessionId);
+    };
+    const recentStart = Math.max(0, cutoff.endExclusive - STARTING_WINDOW_BYTES);
+    const widerStart = Math.max(0, cutoff.endExclusive - MAX_WINDOW_BYTES);
+    const recent = await (read.recent ??= scan(recentStart).catch(() => {
+      delete read.recent;
+      return undefined;
+    }));
+    if (!recent) return;
+    let match = recent.get(turnId)?.get(itemId);
+    if (match === undefined && recentStart > 0) {
+      const wider = await (read.wider ??= scan(widerStart).catch(() => {
+        delete read.wider;
+        return undefined;
+      }));
+      if (!wider) return;
+      match = wider.get(turnId)?.get(itemId);
+    }
+    const key = JSON.stringify([turnId, itemId]);
+    const origin = read.origins.get(key);
+    if (match === undefined && origin && origin.start <= widerStart) {
+      let recovered = read.recovered.get(key);
+      const bytes = origin.end - origin.start;
+      if (!recovered && bytes <= MAX_WINDOW_BYTES - read.recoveryBytes) {
+        read.recoveryBytes += bytes;
+        recovered = scan(origin.start, origin.end, true).catch(() => {
+          read.recoveryBytes -= bytes;
+          read.recovered.delete(key);
+          return undefined;
+        });
+        read.recovered.set(key, recovered);
+      }
+      match = (await recovered)?.get(turnId)?.get(itemId);
+    }
+    if (match !== undefined) read.origins.delete(key);
+    if (match) {
+      read.origins.set(key, { start: match.start, end: match.end });
+      if (read.origins.size > RECENT_HISTORY_ITEMS) read.origins.delete(read.origins.keys().next().value!);
+    }
+    return match?.summary;
+  }
+
+  async function nativePageItems(
+    sessionId: string, source: CodexNativeHistorySource, rows: CodexNativeHistoryRow[],
+  ): Promise<ConversationItem[]> {
+    let lookup: Promise<CodexNativeCompactionRead | undefined> | undefined;
+    return Promise.all(rows.map(async ({ item, compaction }) => {
+      if (!compaction?.turnId || !compaction.itemId) return item;
+      const read = await (lookup ??= nativeCompactionRead(source));
+      const summary = read && await readNativeCompactionSummary(sessionId, read, compaction.turnId, compaction.itemId);
+      return summary ? projectDurableMessage({ ...compaction, summary }, sessionId)[0]! : item;
+    }));
+  }
+
   async function readNativeHistoryRows(
     sessionId: string, source: CodexNativeHistorySource, limit: number, anchor?: PageAnchor,
   ): Promise<CodexNativeHistoryRow[]> {
@@ -1087,7 +1186,8 @@ export function createCodexConversationAdapter({
           if (item.id === anchor?.firstId) pastAnchor = true;
           continue;
         }
-        rows.push({ item, ...(nativeCursor === undefined ? {} : { nativeCursor }) });
+        rows.push({ item, ...(message.type === 'compact' ? { compaction: message } : {}),
+          ...(nativeCursor === undefined ? {} : { nativeCursor }) });
         if (rows.length > limit) return rows;
       }
     }
@@ -1494,6 +1594,7 @@ export function createCodexConversationAdapter({
     if (snapshot.native) {
       const source = snapshot.native.source;
       let rows = snapshot.native.rows;
+      let current: CodexNativeHistorySource | undefined = source;
       if (anchor) {
         try {
           rows = await readNativeHistoryRows(session.sessionId, source, request.limit, anchor);
@@ -1501,23 +1602,27 @@ export function createCodexConversationAdapter({
           const current = await confirmNativeHistorySource(session.sessionId, source);
           if (current === source) throw cause;
         }
-        const current = await confirmNativeHistorySource(session.sessionId, source);
-        if (current !== source) {
-          const latest = await readNativeHistorySnapshot(session, current);
-          return { ...base, sourceViewId: latest.sourceViewId, sourceHistoryToken: latest.sourceHistoryToken,
-            items: [], hasMore: false };
+        current = await confirmNativeHistorySource(session.sessionId, source);
+      }
+      if (current === source) {
+        const visible = rows.slice(0, request.limit);
+        const items = await nativePageItems(session.sessionId, source, visible);
+        current = nativeHistorySources.get(session.sessionId);
+        if (current === source) {
+          const oldest = visible.at(-1);
+          const hasMore = rows.length > request.limit;
+          releaseOpening();
+          return {
+            ...base, items: items.reverse(), hasMore,
+            ...(hasMore && oldest ? { previousSourceCursor: JSON.stringify([
+              snapshot.sourceViewId, oldest.item.id, ...(oldest.nativeCursor === undefined ? [] : [oldest.nativeCursor]),
+            ]) } : {}),
+          };
         }
       }
-      const visible = rows.slice(0, request.limit);
-      const oldest = visible.at(-1);
-      const hasMore = rows.length > request.limit;
-      releaseOpening();
-      return {
-        ...base, items: visible.map(({ item }) => item).reverse(), hasMore,
-        ...(hasMore && oldest ? { previousSourceCursor: JSON.stringify([
-          snapshot.sourceViewId, oldest.item.id, ...(oldest.nativeCursor === undefined ? [] : [oldest.nativeCursor]),
-        ]) } : {}),
-      };
+      const latest = await readNativeHistorySnapshot(session, current ?? await confirmNativeHistorySource(session.sessionId, source));
+      return { ...base, sourceViewId: latest.sourceViewId, sourceHistoryToken: latest.sourceHistoryToken,
+        items: [], hasMore: false };
     }
     let items = snapshot.items;
     const tail = snapshot.tail;

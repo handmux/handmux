@@ -178,6 +178,155 @@ describe('Codex Conversation adapter', () => {
     }
   });
 
+  it('keeps the retained compaction summary on the matching native item after a rollout replacement', async () => {
+    const sessionsRoot = await mkdtemp(resolve(tmpdir(), 'handmux-codex-compact-'));
+    const run = { agentId: 'codex', sessionId: 'thread-1', paneId: '%1', runId: 'run-1' };
+    const { app } = appHarness();
+    const adapter = createCodexConversationAdapter({ app, sessionsRoot });
+    const event = (type: string, turn_id: string) => ({ type: 'event_msg', payload: { type, turn_id } });
+    const compacted = (message: string) => ({ type: 'compacted', payload: { message, replacement_history: [
+      { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'private replacement history' }] },
+    ] } });
+    const started = (turn_id: string, id: string) => ({ type: 'event_msg', payload: {
+      type: 'item_started', thread_id: run.sessionId, turn_id, item: { type: 'ContextCompaction', id },
+    } });
+    const complete = (turn_id: string, id: string, thread_id = run.sessionId) => ({
+      type: 'event_msg', payload: { type: 'item_completed', thread_id, turn_id, item: { type: 'ContextCompaction', id } },
+    });
+    const replaceRollout = async (filename: string, rows: unknown[]) => {
+      const path = resolve(sessionsRoot, filename);
+      await writeFile(path, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+      app.conversationHistoryMetadata.mockResolvedValue({ path, historyMode: 'paginated' });
+      return adapter.discoverNative(run, { freshHistory: true });
+    };
+    const summary = `Retained summary\n${'context '.repeat(580)}`;
+    try {
+      const prior = await replaceRollout('rollout-prior-branch.jsonl', [
+        event('task_started', 'compacted-turn'), compacted('summary from the discarded rollout'),
+        complete('compacted-turn', 'compact-1'), event('task_complete', 'compacted-turn'),
+      ]);
+      app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
+        { turnId: 'compacted-turn', item: { type: 'contextCompaction', id: 'compact-1' } },
+      ] });
+      const oldPage = await adapter.readNativePage(run, { limit: 10 });
+
+      const current = await replaceRollout('rollout-current-branch.jsonl', [
+        event('task_started', 'compacted-turn'),
+        { type: 'response_item', payload: { type: 'message', role: 'assistant', phase: 'final_answer',
+          content: [{ type: 'output_text', text: 'compactor precursor' }],
+          internal_chat_message_metadata_passthrough: { turn_id: 'compacted-turn' } } },
+        event('token_usage_record', 'compacted-turn'),
+        compacted(summary), { type: 'world_state', payload: {} },
+        { type: 'turn_context', payload: { turn_id: 'compacted-turn' } }, event('token_count', 'compacted-turn'),
+        complete('compacted-turn', 'compact-1'), event('task_complete', 'compacted-turn'),
+        event('task_started', 'wrong-id'), compacted('wrong ID summary'),
+        complete('wrong-id', 'another-item'), event('task_complete', 'wrong-id'),
+        event('task_started', 'unrelated-turn'), compacted('wrong turn summary'),
+        complete('wrong-turn', 'compact-3'), event('task_complete', 'unrelated-turn'),
+        event('task_started', 'wrong-thread'), compacted('wrong thread summary'),
+        complete('wrong-thread', 'compact-4', 'unrelated-thread'), event('task_complete', 'wrong-thread'),
+        event('task_started', 'missing-summary'), compacted(''),
+        complete('missing-summary', 'compact-5'), event('task_complete', 'missing-summary'),
+        event('task_started', 'ambiguous'), compacted('first unpaired summary'), compacted('second unpaired summary'),
+        complete('ambiguous', 'compact-6'), event('task_complete', 'ambiguous'),
+        event('task_started', 'no-summary'), complete('no-summary', 'compact-7'), event('task_complete', 'no-summary'),
+        event('task_started', 'new-start'), started('new-start', 'abandoned'), compacted('abandoned summary'),
+        started('new-start', 'compact-8'), complete('new-start', 'compact-8'), event('task_complete', 'new-start'),
+        event('task_started', 'wrong-start'), started('wrong-start', 'unrelated'), compacted('unrelated summary'),
+        complete('wrong-start', 'compact-9'), event('task_complete', 'wrong-start'),
+      ]);
+      app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
+        { turnId: 'wrong-start', item: { type: 'contextCompaction', id: 'compact-9' } },
+        { turnId: 'new-start', item: { type: 'contextCompaction', id: 'compact-8' } },
+        { turnId: 'no-summary', item: { type: 'contextCompaction', id: 'compact-7' } },
+        { turnId: 'ambiguous', item: { type: 'contextCompaction', id: 'compact-6' } },
+        { turnId: 'missing-summary', item: { type: 'contextCompaction', id: 'compact-5' } },
+        { turnId: 'wrong-thread', item: { type: 'contextCompaction', id: 'compact-4' } },
+        { turnId: 'wrong-turn', item: { type: 'contextCompaction', id: 'compact-3' } },
+        { turnId: 'wrong-id', item: { type: 'contextCompaction', id: 'compact-2' } },
+        { turnId: 'compacted-turn', item: { type: 'contextCompaction', id: 'compact-1' }, startedAtMs: 1_800_000_000_000 },
+      ] });
+      const newest = await adapter.readNativePage(run, { limit: 8 });
+      expect(oldPage.sourceViewId).toBe(prior?.sourceViewId);
+      expect(newest.sourceViewId).toBe(current?.sourceViewId);
+      expect(newest.sourceViewId).not.toBe(oldPage.sourceViewId);
+      expect(newest.items.map((item) => item.id)).toEqual([
+        'codex:wrong-id:compact-2', 'codex:wrong-turn:compact-3', 'codex:wrong-thread:compact-4',
+        'codex:missing-summary:compact-5', 'codex:ambiguous:compact-6', 'codex:no-summary:compact-7',
+        'codex:new-start:compact-8', 'codex:wrong-start:compact-9',
+      ]);
+      expect(newest.items.every((item) => item.kind === 'compaction' && item.summary === undefined)).toBe(true);
+      const older = await adapter.readNativePage(run, { limit: 6, beforeSourceCursor: newest.previousSourceCursor! });
+      expect(older.items).toEqual([{
+        id: 'codex:compacted-turn:compact-1', kind: 'compaction', groupingId: 'compacted-turn', sessionId: run.sessionId,
+        status: 'complete', sourceCreatedAt: 1_800_000_000_000, summary,
+      }]);
+
+      await replaceRollout('rollout-later-branch.jsonl', [
+        event('task_started', 'compacted-turn'), complete('compacted-turn', 'compact-1'),
+        event('task_complete', 'compacted-turn'),
+      ]);
+      app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
+        { turnId: 'compacted-turn', item: { type: 'contextCompaction', id: 'compact-1' } },
+      ] });
+      const later = await adapter.readNativePage(run, { limit: 6 });
+      expect(later.sourceViewId).not.toBe(newest.sourceViewId);
+      expect(later.items).toEqual([{
+        id: 'codex:compacted-turn:compact-1', kind: 'compaction', groupingId: 'compacted-turn', sessionId: run.sessionId,
+        status: 'complete',
+      }]);
+    } finally {
+      await rm(sessionsRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a native compaction summary across rollout growth and discards it after an in-place rewrite', async () => {
+    const sessionsRoot = await mkdtemp(resolve(tmpdir(), 'handmux-codex-compact-growth-'));
+    const file = resolve(sessionsRoot, 'rollout-replacement.jsonl');
+    const { app } = appHarness();
+    const run = { agentId: 'codex', sessionId: 'thread-1', paneId: '%1', runId: 'run-1' };
+    const adapter = createCodexConversationAdapter({ app, sessionsRoot });
+    const retained = { turnId: 'turn-compact', item: { type: 'contextCompaction', id: 'compact-id' } };
+    const expected = { kind: 'compaction', id: 'codex:turn-compact:compact-id', summary: 'Retained summary' };
+    const line = (type: string, payload: object) => JSON.stringify({ type, payload }) + '\n';
+    const event = (type: string, payload: object = {}) => line('event_msg', {
+      type, turn_id: retained.turnId, ...payload,
+    });
+    const padding = line('world_state', { data: 'x'.repeat(1024 * 1024) });
+    try {
+      app.conversationHistoryMetadata.mockResolvedValue({ path: file, historyMode: 'paginated' });
+      app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [retained] });
+      await writeFile(file, event('task_started') + line('compacted', { message: 'Retained summary' })
+        + event('item_completed', { thread_id: run.sessionId, item: { type: 'ContextCompaction', id: 'compact-id' } })
+        + event('task_complete') + padding);
+      await adapter.discoverNative(run);
+      const initial = await adapter.readNativePage(run, { limit: 10 });
+      expect.soft(initial.items).toMatchObject([expected]);
+
+      // The compact item stays in the native page even when its raw proof ages out of the seek limit.
+      await appendFile(file, padding.repeat(16));
+      const afterGrowth = await adapter.readNativePage(run, { limit: 10 });
+      expect.soft(afterGrowth.items).toMatchObject([expected]);
+      expect(afterGrowth.sourceHistoryToken).toBe(initial.sourceHistoryToken);
+
+      await appendFile(file, event('task_started') + line('compacted', { message: 'One candidate' })
+        + line('compacted', { message: 'Another candidate' })
+        + event('item_completed', { thread_id: run.sessionId, item: { type: 'ContextCompaction', id: 'compact-id' } })
+        + event('task_complete') + padding.repeat(2));
+      const ambiguous = await adapter.readNativePage(run, { limit: 10 });
+      expect.soft(ambiguous.items[0]).not.toHaveProperty('summary');
+      expect(ambiguous.sourceHistoryToken).toBe(initial.sourceHistoryToken);
+
+      await writeFile(file, padding.repeat(20));
+      const afterRewrite = await adapter.readNativePage(run, { limit: 10 });
+      expect(afterRewrite.items[0]).toMatchObject({ kind: 'compaction', id: expected.id });
+      expect(afterRewrite.items[0]).not.toHaveProperty('summary');
+      expect(afterRewrite.sourceHistoryToken).toBe(initial.sourceHistoryToken);
+    } finally {
+      await rm(sessionsRoot, { recursive: true, force: true });
+    }
+  });
+
   it('keeps native answers across pages and rejects an answer to a reverted question', async () => {
     const prompt = [{ title: 'Which region?' }];
     const questions = codexQuestions('removed-question', prompt)!;
