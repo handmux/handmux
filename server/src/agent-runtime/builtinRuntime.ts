@@ -1,3 +1,4 @@
+import type { CodexBackgroundObserver } from '../codexAppServer.js';
 import type { LivePane } from './adapter.js';
 import type { HookBridgeConnector } from '../../connectors/hookBridge.js';
 import {createCodexCliLaunch} from '../agents/codexCliLaunch.js';
@@ -60,7 +61,8 @@ export type CodexRuntimeApp =
   & Parameters<typeof createCodexConversationControls>[0]
   & Parameters<typeof createCodexNativeInboxSource>[0]
   & {
-    start?(wake: () => void): void;
+    start?(wake: () => void, observer: CodexBackgroundObserver): void;
+    inboxSubscribed?(pane: string): boolean;
     close?(): void;
     refreshSockets?(roster: readonly LivePane[]): Promise<void>;
     hasSocketCandidate?(pane: string): boolean;
@@ -385,23 +387,30 @@ export function createBuiltinAgentRuntime({
         })
         : undefined;
       const codexInboxSource = createCodexNativeInboxSource(codexApp);
-      const hasSource = (pane: LivePane) => context.currentRunForPane(pane.paneId)?.ref.agentId === 'codex'
+      const ownsPane = (id: string) => context.currentRunForPane(id)?.ref.agentId === 'codex';
+      const hasSource = (pane: LivePane) => ownsPane(pane.paneId)
         && (codexApp.hasSocketCandidate?.(pane.paneId) ?? true);
       const inbox = new NativeInboxCoordinator({
         agentId: 'codex', sourceId: 'codex.app-server', context,
         source: {
           async read(panes) {
             // Runtime discovers and verifies new runs independently of the Inbox.
-            const snapshot = await codexInboxSource.read(panes.filter(hasSource));
+            const sources = panes.filter(hasSource);
+            const snapshot = await codexInboxSource.read(sources);
+            let retryRestart = false;
             if (conversationRestart) {
               for (const row of snapshot.rows) {
                 const run = context.currentRunForPane(row.paneId);
                 if (!run || run.ref.agentId !== 'codex' || !row.sessionId
                   || run.ref.sessionId !== row.sessionId) continue;
-                try { await conversationRestart.reconcileRun(run); }
-                catch { /* Keep the durable fence; restart failure must not suppress Inbox rows. */ }
+                try {
+                  await conversationRestart.reconcileRun(run);
+                  if (codexRestartReceipts?.isPending('codex', row.sessionId)) retryRestart = true;
+                } catch { retryRestart = true; }
               }
             }
+            snapshot.subscribed = !retryRestart && !!codexApp.start && sources.length > 0 && sources.every(pane =>
+              codexApp.inboxSubscribed?.(pane.paneId) === true);
             return snapshot;
           },
         },
@@ -431,7 +440,7 @@ export function createBuiltinAgentRuntime({
           codexApp.start?.(() => {
             const panes = context.inboxPanes?.();
             if (panes) inbox.onDiscovery(panes.filter(hasSource));
-          });
+          }, { ownsTmuxPane: ownsPane, inboxChanged: () => inbox.wake() });
           const stop = inbox.start();
           return async () => {
             codexApp.close?.();

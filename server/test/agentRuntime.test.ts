@@ -1782,7 +1782,7 @@ describe('AgentRuntime composition root', () => {
     expect(mutations).toEqual([]);
   });
 
-  it('projects managed Codex native Inbox transitions while Claude waits for its Bridge Connector', async () => {
+  it.each([true, false])('projects managed Codex native Inbox transitions while Claude waits for its Bridge Connector (subscribed=%s)', async subscribed => {
     const panes = new TestPanes([
       pane('claude'),
       {
@@ -1798,8 +1798,13 @@ describe('AgentRuntime composition root', () => {
     };
     let managed = false;
     let wake!: () => void;
+    let changed!: () => void;
     const codexApp = {
-      start(listener: () => void) { wake = listener; },
+      start(listener: () => void, observer: { inboxChanged(): void }) {
+        wake = listener;
+        changed = observer.inboxChanged;
+      },
+      inboxSubscribed: () => subscribed,
       close: vi.fn(),
       hasSocketCandidate: () => managed,
       discover: vi.fn(async () => ({ managed: true, threadId: 'codex-thread' })),
@@ -1846,7 +1851,13 @@ describe('AgentRuntime composition root', () => {
     expect(run).toBe(1);
 
     const reads = list.mock.calls.length;
+    if (subscribed) {
+      const baseline = codexApp.inboxStates.mock.calls.length;
+      await new Promise(resolve => setTimeout(resolve, 600));
+      expect(codexApp.inboxStates).toHaveBeenCalledTimes(baseline);
+    }
     codexKind = 'done';
+    if (subscribed) changed();
     await vi.waitFor(() => expect(runtime.inbox.read().terminalNotifications).toEqual(expect.arrayContaining([
       expect.objectContaining({ agentId: 'codex', state: 'done' }),
     ])), { timeout: 2_000 });

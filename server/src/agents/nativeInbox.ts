@@ -24,6 +24,8 @@ export interface NativeInboxRow {
 }
 
 export interface NativeInboxSnapshot {
+  // All sources can wake the coordinator. Shared discovery remains the safety net.
+  subscribed?: boolean;
   availability: InboxAvailability;
   rows: NativeInboxRow[];
   message?: string;
@@ -102,6 +104,7 @@ export class NativeInboxCoordinator {
   #tail: Promise<void> = Promise.resolve();
   #started = false;
   #active = false;
+  #subscribed = false;
   #polling = false;
   #dirty = false;
   #closed = false;
@@ -138,8 +141,16 @@ export class NativeInboxCoordinator {
     if (!this.#started || this.#closed) return;
     const active = panes.some(pane => pane.availability !== 'unknown' &&
       this.#context.currentRunForPane(pane.paneId)?.ref.agentId === this.#agentId);
-    if (active === this.#active && (this.#baselineReady || this.#polling)) return;
+    if (active === this.#active && (this.#baselineReady || this.#polling)) {
+      if (active && (this.#subscribed || this.#polling)) this.wake();
+      return;
+    }
     this.#active = active;
+    this.wake();
+  }
+
+  wake(): void {
+    if (!this.#started || this.#closed) return;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
     this.#poll();
@@ -179,7 +190,7 @@ export class NativeInboxCoordinator {
       }
       // Failed inventories cannot prove exit. Preserve the lease and wait for
       // shared discovery to recover instead of probing a missing backend at 2 Hz.
-      if (!this.#active || this.#availability === 'unavailable') return;
+      if (!this.#active || this.#subscribed || this.#availability === 'unavailable') return;
       this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
       this.#timer.unref?.();
     });
@@ -187,6 +198,7 @@ export class NativeInboxCoordinator {
 
   async #reconcile(): Promise<void> {
     if (this.#closed || this.#context.signal.aborted) return;
+    this.#subscribed = false;
     let panes: readonly LivePane[];
     let snapshot: NativeInboxSnapshot;
     try {
@@ -314,6 +326,7 @@ export class NativeInboxCoordinator {
       effectiveMessage = nextMessage;
       await restore();
     }
+    this.#subscribed = snapshot.subscribed === true && effectiveAvailability === 'ready';
     this.#projectionError = projectionError;
     this.#availability = effectiveAvailability;
     this.#availabilityMessage = effectiveMessage;

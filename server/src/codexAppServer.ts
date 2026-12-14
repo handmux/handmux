@@ -463,6 +463,11 @@ interface InteractionSubscription {
   listener: InteractionSnapshotListener;
 }
 
+export interface CodexBackgroundObserver {
+  ownsTmuxPane(pane: string): boolean;
+  inboxChanged(): void;
+}
+
 interface CodexAppServerOptions {
   home?: string;
   connect?: typeof connectUnixWebSocket;
@@ -3282,12 +3287,21 @@ class CodexAppConnection {
       : [];
   }
 
+  private discovering: Promise<string | null> | undefined;
+
   async discoverThread(): Promise<string | null> {
     if (this.currentThreadId) {
       this.threadBindingKnown = true;
       await this.onThreadBind(this, this.currentThreadId);
       return this.currentThreadId;
     }
+    // Startup, Inbox and workspace capture can arrive together. A later read
+    // must still retry an empty or failed lookup, even on the same socket.
+    this.discovering ??= this.discoverLoadedThread().finally(() => { this.discovering = undefined; });
+    return this.discovering;
+  }
+
+  private async discoverLoadedThread(): Promise<string | null> {
     const loaded = await this.loadedThreads();
     // Native thread/started is newer than the startup list/read RPCs. Never let their stale replies
     // overwrite a /clear (or first-thread) event that arrived while discovery was awaiting I/O.
@@ -3721,6 +3735,11 @@ export function createCodexAppServer({
   }
   let queueSequence = 0;
   let started = false;
+  let observer: CodexBackgroundObserver | undefined;
+  // A healthy pane can emit many events while a sibling is reconnecting.
+  // Keep the existing Inbox retry cadence, without delaying explicit operations.
+  const retryAfter = new Map<string, number>();
+  const backingOff = (pane: string) => (retryAfter.get(pane) ?? 0) > now();
   let lifecycle = 0;
   const rexProbes = new Map<string | undefined, Promise<Map<string, string | null>>>();
   // A WebSocket can reconnect to the same listening socket. A replaced listening socket has a
@@ -3793,13 +3812,23 @@ export function createCodexAppServer({
     }
     if (!current || current.closed) {
       current = new CodexAppConnection({
-        pane, socketPath, connect, now, baseline: true, onStateChange, timeoutMs: rpcTimeoutMs,
+        pane, socketPath, connect, now, baseline: true, timeoutMs: rpcTimeoutMs,
+        onStateChange(id) {
+          observer?.inboxChanged();
+          return onStateChange(id);
+        },
         ...(rexIdentity === undefined ? {} : { rexSocketIdentity: rexIdentity, verifyBinding: verifyRexConnection }),
         queueStore: queues, submissionStore: submissions,
         persistOutbox, streamEventStore: streamEvents,
         onThreadBind: bindOutboxToCurrentPane,
         nextQueueId: () => `${now().toString(36)}-${(++queueSequence).toString(36)}`,
-        onClose: (closed) => { if (connections.get(pane) === closed) connections.delete(pane); },
+        onClose: (closed) => {
+          if (connections.get(pane) !== closed) return;
+          connections.delete(pane);
+          if (observer) retryAfter.set(pane, now() + 500);
+          // An initial failure must not recursively schedule its own immediate retry.
+          if (!closed.baseline) observer?.inboxChanged();
+        },
       });
       connections.set(pane, current);
     }
@@ -3912,6 +3941,12 @@ export function createCodexAppServer({
       && rexSocketIdentity(client.socketPath) === client.rexSocketIdentity);
   }
 
+  function inboxSubscribed(pane: string): boolean {
+    const client = connections.get(pane);
+    return !!client && !client.closed && !client.baseline && !!client.currentThreadId
+      && client.subscribed.has(client.currentThreadId);
+  }
+
   async function scan(roster?: readonly RuntimePane[]): Promise<void> {
     let names: string[] = [];
     let listingFailed = false;
@@ -3919,12 +3954,37 @@ export function createCodexAppServer({
       listingFailed = (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
     }
     // Directory contents only schedule observations. Sends still verify the live endpoint.
+    for (const [pane, deadline] of retryAfter) if (deadline <= now()) retryAfter.delete(pane);
+    const previous = socketNames;
     const next = listingFailed ? undefined : new Set(names);
     if (!isDeepStrictEqual(socketNames, next)) {
       socketNames = next;
       onSocketsChanged?.();
     }
-    const tmux = [...tmuxCandidates(names)].map(pane => observe(pane).catch(() => {}));
+    // A socket can outlive both the process and the pane. The Runtime owns
+    // background interest. Explicit discovery and operations always probe directly.
+    const tmux = [...tmuxCandidates(names)].map(async pane => {
+      // Subscribe immediately to a newly created socket even if the first
+      // process roster has not caught up. Old files alone cannot sustain retries.
+      const appeared = previous && !previous.has(pane.slice(1) + '.sock');
+      const current = connections.get(pane);
+      // Migration can already have opened an old source to prove it no longer
+      // owns the thread. Finish discovery outside the serialized outbox bind.
+      const needsBinding = current && !current.threadBindingKnown;
+      if (appeared) retryAfter.delete(pane);
+      if (!current && backingOff(pane)) return;
+      if (!appeared && !needsBinding && observer && !observer.ownsTmuxPane(pane)) return;
+      const thread = current?.currentThreadId;
+      if (current && thread && inboxSubscribed(pane)) {
+        // Keep retrying durable outbox migration and delivery without rediscovery.
+        if (queues.size || submissions.size) {
+          await current.onThreadBind(current, thread);
+          current.wakeQueue(thread);
+        }
+        return;
+      }
+      await observe(pane);
+    });
     // Still verify (and retire) existing connections after their last socket disappears.
     const hasRex = listingFailed || names.some(name => /^r-[a-f0-9]{24}\.sock$/.test(name))
       || [...connections.values()].some(client => client.rexSocketIdentity !== undefined);
@@ -3932,12 +3992,12 @@ export function createCodexAppServer({
     const rex = listRexPanes && verify ? refreshRexPanes(undefined, roster).then(async (panes) => {
       if (!started) return;
       await Promise.all([...panes].map(async ([socketPath, pane]) => {
-        if (!pane) return;
+        if (!pane || (!connections.has(pane) && backingOff(pane))) return;
         const candidate = verifiedRexConnectionCandidate(pane, socketPath);
         if (candidate) await observe(pane, candidate);
       }));
     }) : null;
-    await Promise.all([...tmux, rex?.catch(() => {})]);
+    await Promise.allSettled([...tmux, rex]);
   }
 
   function sameGoalSnapshot(left: CodexGoal | null, right: CodexGoal | null): boolean {
@@ -4107,18 +4167,20 @@ export function createCodexAppServer({
     async inboxStates(livePanes: LivePane[] = []) {
       const out: Record<string, UnknownRecord> = {};
       await Promise.all(livePanes.map(async (pane) => {
-        if (!exists(codexAppSocketPath(pane.id, home))) return;
+        const current = connections.get(pane.id);
+        const subscribed = started && current && inboxSubscribed(pane.id);
+        if (subscribed && current.rexSocketIdentity === undefined && socketNames) {
+          if (!socketNames.has(pane.id.slice(1) + '.sock')) return;
+        } else if (!exists(codexAppSocketPath(pane.id, home))) return;
         try {
           // The active observer already receives thread events. Reading that projection must
           // neither rediscover every process nor wake its queue. Writes still verify the binding.
-          const current = connections.get(pane.id);
-          if (started && current && !current.closed && !current.baseline && current.currentThreadId
-            && current.subscribed.has(current.currentThreadId)
+          if (subscribed
             && (current.rexSocketIdentity === undefined || current.rexSocketIdentity === rexSocketIdentity(current.socketPath))) {
             out[pane.id] = { ...current.takeInbox(), threadId: current.currentThreadId };
             return;
           }
-          const observed = await observe(pane.id);
+          const observed = !current && backingOff(pane.id) ? null : await observe(pane.id);
           out[pane.id] = observed
             ? { ...observed.client.takeInbox(), threadId: observed.threadId }
             : { kind: null, msg: '', ts: 0, suppressPush: false, threadId: null, unavailable: true };
@@ -4605,14 +4667,16 @@ export function createCodexAppServer({
       }
     },
     refreshSockets,
+    inboxSubscribed,
     hasSocketCandidate(pane: string) {
       if (!socketNames) return true;
       const file = codexAppSocketPath(pane, home);
       return socketNames.has(file.slice(file.lastIndexOf('/') + 1));
     },
-    start(wake?: () => void) {
+    start(wake?: () => void, background?: CodexBackgroundObserver) {
       if (started) return;
       started = true;
+      observer = background;
       onSocketsChanged = wake;
       sockets = watchPath(dir, () => {
         changed = true;
@@ -4627,6 +4691,8 @@ export function createCodexAppServer({
       sockets?.close();
       sockets = undefined;
       socketNames = undefined;
+      observer = undefined;
+      retryAfter.clear();
       onSocketsChanged = undefined;
       pendingScan = undefined;
       for (const client of connections.values()) client.close();

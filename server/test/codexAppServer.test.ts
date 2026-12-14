@@ -2778,7 +2778,7 @@ describe('Codex App Server client', () => {
     app.close();
   });
 
-  it('moves an outbox after a live old pane is authoritatively discovered with no thread', async () => {
+  it.each(['explicit', 'background'])('moves an outbox after an old pane has no thread (%s)', async mode => {
     const item = {
       id: 'queue-old-empty', text: 'follow the resumed thread', createdAt: 10,
       requestId: 'request-old-empty',
@@ -2791,15 +2791,21 @@ describe('Codex App Server client', () => {
         status: 'queued', queueItemId: item.id, createdAt: 10, updatedAt: 10,
       }],
     });
-    const oldPane = fakeProxy({ loaded: [] });
-    let replacement: ReturnType<typeof fakeProxy> | undefined;
     const app = createCodexAppServer({
-      home: '/home/test', exists: () => true, outboxStore,
-      connect: (socketPath) => socketPath.endsWith('/1.sock') ? oldPane.ws : replacement!.ws,
+      home: '/home/test', exists: () => true, outboxStore, readdir: () => ['1.sock', '2.sock'],
+      connect: (socketPath) => socketPath.endsWith('/1.sock')
+        ? fakeProxy({ loaded: [] }).ws
+        : fakeProxy({ status: { type: 'active', activeFlags: [] } }).ws,
     });
 
-    await expect(app.discover('%1')).resolves.toEqual({ managed: true, threadId: null });
-    replacement = fakeProxy({ status: { type: 'active', activeFlags: [] } });
+    if (mode === 'explicit') await expect(app.discover('%1')).resolves.toEqual({ managed: true, threadId: null });
+    if (mode === 'background') {
+      app.start(undefined, { ownsTmuxPane: id => id === '%2', inboxChanged() {} });
+      await app.refreshSockets();
+      await app.refreshSockets();
+      await app.refreshSockets();
+      expect(outboxStore.snapshot().queues[0]?.pane).toBe('%2');
+    }
     expect((await app.status('%2', 'thread-1')).queue).toEqual([item]);
     expect(outboxStore.snapshot()).toMatchObject({
       queues: [{ pane: '%2', threadId: 'thread-1', items: [{ id: item.id }] }],
@@ -5291,6 +5297,66 @@ describe('Codex App Server client', () => {
     const state = (await app.inboxStates([{ id: '%1' }]))['%1'];
     expect(state).toMatchObject({ kind: 'permission', suppressPush: true });
     app.close();
+  });
+
+  it('shares only overlapping first thread discovery on the same connection', async () => {
+    const proxy = fakeProxy({ loaded: [] });
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    try {
+      await Promise.all([app.discover('%1'), app.inboxStates([{ id: '%1' }])]);
+      const lists = () => proxy.sent.filter(message => message.method === 'thread/loaded/list');
+      expect(lists()).toHaveLength(1);
+      await app.discover('%1');
+      expect(lists()).toHaveLength(2);
+    } finally { app.close(); }
+  });
+
+  it('follows Runtime ownership, skips repeated observation and wakes the Inbox on events and disconnect', async () => {
+    const exists = vi.fn(() => true);
+    const proxies: ReturnType<typeof fakeProxy>[] = [];
+    const connect = vi.fn(() => {
+      const proxy = fakeProxy();
+      proxies.push(proxy);
+      return proxy.ws;
+    });
+    let active = false;
+    let time = 1000;
+    const changed = vi.fn();
+    const app = createCodexAppServer({ home: '/home/test', exists, readdir: () => ['1.sock', '2.sock'], connect, now: () => time });
+    try {
+      app.start(undefined, { ownsTmuxPane: pane => active && pane === '%1', inboxChanged: changed });
+      await app.refreshSockets();
+      await app.refreshSockets([]);
+      expect(connect).not.toHaveBeenCalled();
+      active = true;
+      await app.refreshSockets();
+      expect(connect).toHaveBeenCalledOnce();
+      expect(app.inboxSubscribed('%1')).toBe(true);
+      exists.mockClear();
+      changed.mockClear();
+      await app.refreshSockets();
+      await app.inboxStates([{ id: '%1' }]);
+      expect(exists).not.toHaveBeenCalled();
+      proxies[0]!.push({ method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'next' } } });
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      changed.mockClear();
+      proxies[0]!.ws.emit('close');
+      expect(app.inboxSubscribed('%1')).toBe(false);
+      expect(changed).toHaveBeenCalled();
+      await app.refreshSockets();
+      expect((await app.inboxStates([{ id: '%1' }]))['%1']).toMatchObject({ unavailable: true });
+      expect(connect).toHaveBeenCalledOnce();
+      time += 500;
+      await app.refreshSockets();
+      expect(connect).toHaveBeenCalledTimes(2);
+      active = false;
+      proxies[1]!.ws.emit('close');
+      time += 500;
+      await app.refreshSockets();
+      expect(connect).toHaveBeenCalledTimes(2);
+      // Direct discovery is not constrained by a background roster.
+      expect((await app.discover('%2')).managed).toBe(true);
+    } finally { app.close(); }
   });
 
   it('observes a late socket directory and releases its watcher on close', async () => {

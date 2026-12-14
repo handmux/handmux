@@ -67,6 +67,57 @@ async function setup(
 }
 
 describe('NativeInboxCoordinator', () => {
+  it('uses events and shared discovery for subscribed sources and retries an incomplete subscription', async () => {
+    vi.useFakeTimers();
+    try {
+      let subscribed = true;
+      const read = vi.fn(async (): Promise<NativeInboxSnapshot> => ({ availability: 'ready', rows: [], subscribed }));
+      const h = await setup({ availability: 'ready', rows: [] }, { source: { read } });
+      h.coordinator.start();
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(1);
+      read.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(read).not.toHaveBeenCalled();
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledOnce();
+      subscribed = false;
+      h.coordinator.wake();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(2);
+      subscribed = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(read).toHaveBeenCalledTimes(3);
+      await h.coordinator.close();
+      h.coordinator.wake();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('coalesces roster changes during a subscribed read into one trailing refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const snapshot: NativeInboxSnapshot = { availability: 'ready', rows: [], subscribed: true };
+      const read = vi.fn(async () => snapshot);
+      const h = await setup(snapshot, { source: { read } });
+      h.coordinator.start();
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(1);
+      read.mockClear();
+      let release!: () => void;
+      read.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(snapshot); }));
+      h.coordinator.wake();
+      await vi.advanceTimersByTimeAsync(1);
+      h.coordinator.onDiscovery(h.panes.slice(1));
+      h.coordinator.onDiscovery(h.panes);
+      release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('suspends retries until discovery returns after losing the terminal backend', async () => {
     vi.useFakeTimers();
     try {
