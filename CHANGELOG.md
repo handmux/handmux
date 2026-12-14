@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-14
+
 ### Fixed
 
 - 修复项目中的 Codex 启动或恢复失败时，终端只显示通用提示、无法判断失败环节的问题。
