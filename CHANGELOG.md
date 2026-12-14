@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-14
+
 ### Fixed
 
 - 项目接管 Codex 时核实会话工作目录，统一停止、重启和恢复流程，修复历史目录记录错误导致无法恢复的问题。
