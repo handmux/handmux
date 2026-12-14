@@ -112,15 +112,15 @@ export async function readManagedCodexBindings(topology: CapturedTopology, {
   // A fresh socket inventory also covers startup before Runtime has attached any runs.
   const candidates = codexApp.managedTmuxCandidates?.();
   const panes = topologyPanes(topology).filter(pane => !candidates || candidates.has(pane.runtimeId));
-  const discovered = new Map<string, string | null>(await Promise.all(panes.map(async (pane): Promise<[string, string | null]> => {
-    const state = await codexApp.discover(pane.runtimeId);
-    if (state?.managed == null) throw new Error('Managed session discovery unavailable');
-    return [pane.runtimeId, state.managed && typeof state.threadId === 'string' ? state.threadId : null];
-  })));
-
+  // Socket names are hints. A disconnected App Server cannot invalidate the
+  // tmux topology or the independent observations for other panes.
+  const observations = await Promise.allSettled(panes.map(async pane => codexApp.discover(pane.runtimeId)));
   const bindings: BindingMap = new Map();
-  for (const pane of panes) {
-    const sessionId = discovered.get(pane.runtimeId);
+  for (const [index, pane] of panes.entries()) {
+    const observation = observations[index];
+    const state = observation?.status === 'fulfilled' ? observation.value : undefined;
+    if (!state?.managed) continue;
+    const sessionId = state.threadId;
     if (typeof sessionId !== 'string' || !driver.sessions?.isId(sessionId)) continue;
     let transcriptPath;
     try {

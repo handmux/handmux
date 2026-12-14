@@ -77,7 +77,7 @@ describe('canonical workspace capture', () => {
     ]);
   });
 
-  it('skips absent drivers and unrelated panes, and preserves a checkpoint on uncertain discovery', async () => {
+  it('skips absent drivers and unrelated panes, and isolates uncertain discovery', async () => {
     const discover = vi.fn(async () => ({ managed: null }));
     const managedTmuxCandidates = vi.fn(() => new Set(['%2']));
     const options = {
@@ -87,8 +87,31 @@ describe('canonical workspace capture', () => {
     };
     expect((await captureWorkspace({ ...options, agents: [] })).status).toBe('ok');
     expect(managedTmuxCandidates).not.toHaveBeenCalled();
-    expect((await captureWorkspace({ ...options, agents })).status).toBe('unknown');
+    expect((await captureWorkspace({ ...options, agents })).status).toBe('ok');
     expect(discover.mock.calls).toEqual([['%2']]);
+  });
+
+  it('saves the other panes when an App Server disconnects or a leftover socket refuses a connection', async () => {
+    const result = await captureWorkspace({
+      tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => topology },
+      stateFile: '/state.json', environment, agents,
+      readFile: async () => JSON.stringify({
+        '%1': { payload: { session_id: UUID.claude, transcript_path: '/claude.jsonl' } },
+      }),
+      codexApp: {
+        managedTmuxCandidates: () => new Set(['%1', '%2', '%3']),
+        discover: async pane => {
+          if (pane === '%1') return { managed: null };
+          if (pane === '%2') throw new Error('ECONNREFUSED');
+          return { managed: true, threadId: UUID.codex };
+        },
+      },
+      findCodexRollout: async () => '/codex.jsonl',
+      access: async () => {}, stat: async () => ({ isFile: () => true }),
+    });
+    expect(result.status).toBe('ok');
+    expect(result.snapshot.windows[0].panes.map(p => p.agent?.id ?? null))
+      .toEqual(['claude', null, 'codex', null, null, null]);
   });
 
   it('captures managed Codex identity from App Server instead of legacy Hook rows', async () => {
