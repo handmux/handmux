@@ -19,6 +19,24 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.38.2',
+    date: '2026-12-14',
+    highlight: {
+      zh: '修复项目 Agent 恢复和终端关闭问题',
+      en: 'Fixes for resuming project Agents and closing stopped terminals',
+    },
+    items: {
+      zh: [
+        '修复 tmux 3.8 下已停止的项目 Agent 无法恢复、已停止的项目终端无法关闭的问题。',
+        '修复旧版接管的 Codex 会话因工作目录记录错误而无法恢复的问题，无需重新绑定。',
+      ],
+      en: [
+        'Fixed an issue on tmux 3.8 that prevented resuming stopped project Agents or closing stopped project terminals.',
+        'Fixed resume failures caused by incorrect working directories in previously adopted Codex sessions. No need to reconnect the Agent.',
+      ],
+    },
+  },
+  {
     version: '0.38.1',
     date: '2026-12-14',
     highlight: {
