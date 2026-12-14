@@ -550,11 +550,7 @@ app.use(healthRoutes({
 app.use(browserWorker.publicHandler);
 app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(), browserWorker.apiHandler);
 app.use('/api', createApiRouter({
-  async additionalManagedPanes(mode) {
-    const panes = await agentPanes.listRexPanes(mode);
-    if (!agentPanes.isRexRosterComplete()) throw new Error('Incomplete terminal membership');
-    return panes;
-  },
+  additionalManagedPanes: agentPanes.requireRexMembership,
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
   agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
   terminalBackends,

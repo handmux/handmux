@@ -476,24 +476,19 @@ describe('shared terminal routes', () => {
     let socket = fixture.path + '.missing';
     const source = createRexAgentPaneSource({ socket: () => socket, run: localProcessFixture(), pollMs: 60_000,
       tmux: { list: async () => [], subscribe: () => () => {} } });
-    expect(await source.listRexPanes()).toEqual([]);
-    expect(source.isRexRosterComplete()).toBe(true);
+    await expect(source.requireRexMembership('fresh')).resolves.toEqual([]);
     socket = failed.path;
-    await source.listRexPanes();
-    expect(source.isRexRosterComplete()).toBe(false);
+    await expect(source.requireRexMembership('fresh')).rejects.toThrow('Incomplete terminal membership');
     socket = fixture.path;
     const stop = source.subscribe(vi.fn());
     try {
-      expect(await source.listRexPanes('roster')).toHaveLength(1);
-      expect(source.isRexRosterComplete()).toBe(true);
+      expect(await source.requireRexMembership('roster')).toHaveLength(1);
       fixture.breakRoster();
-      expect(await source.listRexPanes('roster')).toHaveLength(1);
-      expect(source.isRexRosterComplete()).toBe(true);
-      expect(await source.listRexPanes('fresh')).toMatchObject([{ availability: 'unknown' }]);
-      expect(source.isRexRosterComplete()).toBe(false);
+      expect(await source.requireRexMembership('roster')).toHaveLength(1);
+      await expect(source.requireRexMembership('fresh')).rejects.toThrow('Incomplete terminal membership');
+      expect(await source.listRexPanes()).toMatchObject([{ availability: 'unknown' }]);
       socket += '.missing';
-      await source.listRexPanes('fresh');
-      expect(source.isRexRosterComplete()).toBe(false);
+      await expect(source.requireRexMembership('fresh')).rejects.toThrow('Incomplete terminal membership');
     } finally { stop(); }
   });
 

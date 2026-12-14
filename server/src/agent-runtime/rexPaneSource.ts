@@ -243,8 +243,8 @@ async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[],
 export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBounded, pollMs = 1_000 }: {
   tmux: ReadonlyPaneSource; socket: (() => string | undefined) | undefined; agentIds?: readonly string[]; run?: RunCommand; pollMs?: number;
 }): ReadonlyPaneSource & {
-  listRexPanes(mode?: 'roster' | 'fresh'): Promise<readonly LivePane[]>;
-  isRexRosterComplete(): boolean;
+  listRexPanes(): Promise<readonly LivePane[]>;
+  requireRexMembership(mode: 'roster' | 'fresh'): Promise<readonly LivePane[]>;
 } {
   let complete = !socket;
   const listeners = new Set<(snapshot: readonly LivePane[]) => void>();
@@ -289,11 +289,15 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
     });
   };
   return {
-    isRexRosterComplete: () => complete,
-    async listRexPanes(mode) {
+    async listRexPanes() {
+      await refreshRex();
+      return structuredClone(rexPanes);
+    },
+    async requireRexMembership(mode) {
       // An in-flight display read can predate a takeover or the newly launched process.
       if (mode === 'fresh' && rexPending) await rexPending;
       await (mode === 'roster' && timer ? rexPending : refreshRex());
+      if (!complete) throw new Error('Incomplete terminal membership');
       return structuredClone(rexPanes);
     },
     async list(mode) {
