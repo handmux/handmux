@@ -1,0 +1,122 @@
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: npm-handmux
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  pack:
+    if: >-
+      github.repository == 'handmux/handmux' && !github.event.repository.private &&
+      !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Verify release and both test pushes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          n='(0|[1-9][0-9]*)'
+          [[ "$TAG" =~ ^v$n\.$n\.$n$ && "$GITHUB_REF" == "refs/tags/$TAG" ]] ||
+            { echo "Expected a stable vX.Y.Z release tag" >&2; exit 1; }
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] ||
+            { echo "Release tag moved since publication" >&2; exit 1; }
+          jq -e --arg version "${TAG#v}" '
+            .name == "handmux" and .version == $version and
+            .repository.url == "git+https://github.com/handmux/handmux.git"
+          ' server/package.json
+          gh api "repos/handmux/handmux/actions/workflows/test.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=100" |
+            jq -e --arg tag "$TAG" --arg sha "$GITHUB_SHA" '
+              [.workflow_runs[] | select(.event == "push" and .head_sha == $sha)] as $runs |
+              all("master", $tag; . as $ref |
+                ($runs | map(select(.head_branch == $ref)) | max_by(.run_number)) |
+                .status == "completed" and .conclusion == "success")
+            '
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --global --ignore-scripts npm@11.21.3
+      - run: test "$(npm --version)" = 11.21.3
+      - run: npm ci
+        working-directory: web
+      - run: npm ci && npm pack
+        working-directory: server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: handmux-${{ github.sha }}
+          path: server/handmux-*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --global --ignore-scripts npm@11.21.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: handmux-${{ github.sha }}
+          path: artifact
+      # Re-run failed jobs to reuse the exact bytes (each new build has a fresh build ID).
+      - name: Publish with npm trusted publishing and verify registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(npm --version)" == 11.21.3 ]] || exit 1
+          version=${TAG#v}
+          package="./artifact/handmux-$version.tgz"
+          registry=https://registry.npmjs.org
+          tar -xOf "$package" package/package.json | jq -e --arg version "$version" '
+            .name == "handmux" and .version == $version and .publishConfig == null and
+            .repository.url == "git+https://github.com/handmux/handmux.git"
+          '
+          sri="sha512-$(openssl dgst -sha512 -binary "$package" | openssl base64 -A)"
+          metadata() { curl -fsS --max-time 15 "$registry/handmux"; }
+          info=$(metadata)
+          latest=$(jq -er 'select(.name == "handmux" and (.versions | type == "object")) |
+            ."dist-tags".latest | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$info")
+          if jq -e --arg v "$version" '.versions | has($v)' <<< "$info"; then
+            echo "Version already exists. Verifying the original artifact."
+          else
+            [[ "$latest" != "$version" && "$(printf '%s\n' "$latest" "$version" | sort -V | tail -1)" == "$version" ]] ||
+              { echo "Refusing to roll back latest ($latest)" >&2; exit 1; }
+            npm publish "$package" --access public --provenance --ignore-scripts --registry "$registry"
+          fi
+          for attempt in {1..12}; do
+            if metadata | jq -e --arg v "$version" --arg sri "$sri" '
+              .versions[$v].dist.integrity == $sri and ."dist-tags".latest == $v
+            '; then
+              echo "Verified handmux@$version $sri"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Registry integrity or latest mismatch for handmux@$version" >&2
+          exit 1
