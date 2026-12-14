@@ -5499,8 +5499,9 @@ describe('project ordinary terminal composition',()=>{
   expect(windowBarProps().currentWindowId).toBe(role.id);expect(terminalProps().pane).toBe(pane.id);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.closeProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminalResource.id,1);
  });
 
- it.each(['default', 'LAN HTTP'])('creates and opens a terminal from a selected empty project without an Agent role (%s)',async mode=>{
+ it.each(['default', 'LAN HTTP', 'throwing randomUUID'])('creates and opens a terminal from a selected empty project without an Agent role (%s)',async mode=>{
   if (mode === 'LAN HTTP') vi.stubGlobal('crypto', {});
+  if (mode === 'throwing randomUUID') vi.stubGlobal('crypto', { randomUUID() { throw new Error('randomUUID unavailable'); } });
   const project={id:'empty-terminal-project',name:'Empty project',rootPath:'/work',version:1} as Project;
   projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockResolvedValue([]);projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
   localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));await renderApp();expect(within(projectResourcePanel()).getByText('尚无终端')).toBeTruthy();
