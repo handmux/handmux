@@ -2729,7 +2729,7 @@ export default function App() {
   };
   const openNewProjectTerminal = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    setProjectNewTerminal({project, requestId: crypto.randomUUID(),
+    setProjectNewTerminal({project, requestId: globalThis.crypto?.randomUUID?.() ?? `terminal-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       navigationEpoch: sessionSelectionRef.current,
       bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0});
     setProjectAddTarget(null);

@@ -6,6 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复通过局域网 HTTP 等方式访问时，在项目中点击「新建终端」没有反应的问题。
 - 修复重新打开 Codex 长对话时，已回答的问题在翻到原始位置前重复显示在对话底部的问题。
 
 ## [0.38.2] - 2026-12-14

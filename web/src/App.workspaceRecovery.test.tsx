@@ -5499,14 +5499,15 @@ describe('project ordinary terminal composition',()=>{
   expect(windowBarProps().currentWindowId).toBe(role.id);expect(terminalProps().pane).toBe(pane.id);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.closeProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminalResource.id,1);
  });
 
- it('creates and opens a terminal from a selected empty project without an Agent role',async()=>{
+ it.each(['default', 'LAN HTTP'])('creates and opens a terminal from a selected empty project without an Agent role (%s)',async mode=>{
+  if (mode === 'LAN HTTP') vi.stubGlobal('crypto', {});
   const project={id:'empty-terminal-project',name:'Empty project',rootPath:'/work',version:1} as Project;
   projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.listProjectAgents.mockResolvedValue([]);projectTerminalApi.listProjectTerminals.mockResolvedValue([]);
   localStorage.setItem('hm_root_view','project');localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));localStorage.setItem('handmux.project-agent-selection',JSON.stringify({projectId:project.id,roleId:null}));await renderApp();expect(within(projectResourcePanel()).getByText('尚无终端')).toBeTruthy();
   const session={id:'$811',name:'hm-t-empty',projectOwned:true},pane={id:'%811',agent:null,active:true,width:80,height:24},win={id:'@811',name:'private',panes:1,active:true,paneList:[pane]};
   const snapshot={terminal:{id:'empty-terminal',projectId:project.id,name:'Terminal',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'},runtime:{status:'running',operationId:'empty-op',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}}};
   api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);projectTerminalApi.createProjectTerminal.mockResolvedValue(snapshot);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
-  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'添加终端'}));fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+  fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'添加终端'}));fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));expect(screen.getByRole('dialog',{name:'新建终端'}).textContent).toContain('/work');fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.stringMatching(/\S/)}));expect(windowBarProps().currentWindowId).toBe(snapshot.terminal.id);expect(terminalProps()).toMatchObject({pane:pane.id,readEnabled:true,writeEnabled:true});expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
 
  function openTerminalRename(f: Awaited<ReturnType<typeof terminalFixture>>, snapshot = f.snapshot) {
