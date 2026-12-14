@@ -1,3 +1,8 @@
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {expect,it,vi} from 'vitest';
@@ -58,4 +63,40 @@ it.each(['split-utf8','null','array-config','string-config','late-message'])('va
  if(['null','array-config','string-config'].includes(mode))await expect(result).rejects.toThrow('Native configuration unavailable');
  else expect(await result).toBe(baseline);
  expect(child.kill).toHaveBeenCalledWith('SIGTERM');expect(methods).toEqual(['initialize','initialized','config/read']);
+});
+
+it.each(['tmux', 'probe-spawn', 'thread-read', 'thread-exit', 'thread-identity', 'app-server'])('retains a safe project runner failure stage: %s', (stage) => {
+ const home = mkdtempSync(join(tmpdir(), 'hm-project-launch-'));
+ const sessionId = '925aaabf-e71f-41c5-8d4c-6d26a0765b86';
+ try {
+  writeFileSync(join(home, 'tmux'), `#!/bin/sh
+case "$2" in
+ display-message) echo '$1' ;;
+ show-environment) echo "$5=secret" ;;
+esac
+`, {mode: 0o700});
+  if(stage !== 'probe-spawn') writeFileSync(join(home, 'codex'), `#!${process.execPath}
+if (process.argv.includes('--listen')) process.exit(1);
+const input = require('node:readline').createInterface({input: process.stdin});
+input.on('line', line => {
+ const {id} = JSON.parse(line);
+ if (!id) return;
+ if (id === 3 && '${stage}' === 'thread-exit') process.exit(1);
+ if (id === 3 && '${stage}' === 'thread-read') return console.log(JSON.stringify({id, error: {message:'secret'}}));
+ console.log(JSON.stringify({id, result: {config:{}, thread:{id:'wrong'}}}));
+});
+`, {mode:0o700});
+  const args = [fileURLToPath(new URL('../dist/src/agents/codexProjectRunner.js', import.meta.url)), Buffer.from('secret').toString('base64')];
+  if (stage.startsWith('thread-')) args.push(sessionId);
+  const result = spawnSync(process.execPath, args, {cwd:home, encoding:'utf8', timeout:5000, env:{
+   PATH:home, HOME:home, TMUX_PANE:'%1', HANDMUX_PROJECT_OWNER:stage==='tmux'?'different':'secret',
+   HANDMUX_PROJECT_OPERATION:'secret', HANDMUX_PROJECT_ROLE:'secret',
+  }});
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain(`[${stage==='thread-exit'?'thread-read':stage}]`);
+  if(stage==='probe-spawn')expect(result.stderr).toContain('(ENOENT)');
+  expect(result.stderr).not.toContain('secret');
+  expect(result.stderr).not.toContain(sessionId);
+  expect(result.stderr).not.toContain(home);
+ } finally {rmSync(home,{recursive:true,force:true})}
 });

@@ -37,7 +37,10 @@ interface WaitForSocketOptions {
   now?: () => number;
 }
 
+export type ManagedCodexStage = 'pane' | 'daemon' | 'socket' | 'relay' | 'app-server' | 'tui';
+
 interface RunManagedCodexOptions {
+  onStage?: (stage: ManagedCodexStage) => void;
   appServerArgs?: readonly string[];
   signal?: AbortSignal;
   home?: string;
@@ -121,6 +124,7 @@ function finish(child: ManagedChild): Promise<{ code: number | null; signal: Nod
 // One App Server belongs to one terminal pane. The TUI and Handmux connect to that pane-owned Unix socket,
 // so thread identity, messages, approvals, settings, interrupts and inbox state share one runtime.
 export async function runManagedCodexProcess(args: readonly string[] = [], {
+  onStage,
   appServerArgs = [],
   signal,
   home = os.homedir(),
@@ -148,6 +152,7 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   },
 }: RunManagedCodexOptions = {}): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   signal?.throwIfAborted();
+  onStage?.('pane');
   let pane = env.TMUX_PANE;
   if (env.REX_BLOCK !== undefined) {
     const context = { env, home, pid: process.pid };
@@ -159,12 +164,15 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
   const resumeIndex = args.indexOf('resume');
   const resumeId = resumeIndex >= 0 ? args[resumeIndex + 1] : undefined;
   const daemonSocket = path.join(env.CODEX_HOME || path.join(home, '.codex'), 'app-server-control', 'app-server-control.sock');
+  onStage?.('daemon');
   const shared = isSessionUuid(resumeId) && await sharedRoot(daemonSocket, resumeId! as string) === 'loaded';
   signal?.throwIfAborted();
+  onStage?.('socket');
   mkdir(path.dirname(socketPath));
   unlink(socketPath);
 
   const managedEnv = { ...env, HANDMUX_CODEX_MANAGED: '1' };
+  onStage?.(shared ? 'relay' : 'app-server');
   const appServer = spawn(shared ? process.execPath : 'codex', shared ? [
     fileURLToPath(new URL('./codexRelayChild.js', import.meta.url)),
     '--socket', socketPath, '--upstream', daemonSocket, '--thread', resumeId!,
@@ -190,6 +198,7 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
     signal?.throwIfAborted();
     await waitForSocket(socketPath, appServer, waitOptions);
     signal?.throwIfAborted();
+    onStage?.('tui');
     tui = spawn('codex', [
       '--remote', `unix://${socketPath}`, ...managedCodexArgs(args, cwd),
     ], {
@@ -205,7 +214,8 @@ export async function runManagedCodexProcess(args: readonly string[] = [], {
       try { await Promise.all([appExited, tuiExited?.catch(() => undefined)]); }
       finally { clearTimeout(force); }
     }
-    unlink(socketPath);
+    try { unlink(socketPath); }
+    catch (error) { onStage?.('socket'); throw error; }
   }
 }
 

@@ -1,4 +1,4 @@
-import {runManagedCodexProcess} from '../cli/codexManaged.js';
+import {runManagedCodexProcess,type ManagedCodexStage} from '../cli/codexManaged.js';
 import {StringDecoder} from 'node:string_decoder';
 import {spawn as spawnChild} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -9,6 +9,12 @@ import {isCodexRootThread} from './codexEmptyRoot.js';
 /** TOML basic string, not shell quoting. JSON escapes overlap TOML; DEL needs an explicit escape. */
 export function tomlInstructionString(value:string):string {return JSON.stringify(value).replace(/\x7f/g,'\\u007f')}
 
+export class CodexProbeError extends Error {
+ constructor(readonly stage:'probe-spawn'|'probe-timeout'|'thread-timeout'|'thread-read'|'thread-identity',cause?:unknown){
+  super(stage.startsWith('thread-')?'Native conversation cannot be restored':'Native configuration unavailable',{cause});
+ }
+}
+
 /** Read effective native config in the project cwd without mutating it or creating a thread/turn. */
 export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
  spawn=spawnChild,timeoutMs=8_000,sessionId,env=process.env,
@@ -17,7 +23,7 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
   if(signal.aborted){reject(new Error('Launch cancelled'));return}
   if(sessionId!==undefined && !isSessionUuid(sessionId)){reject(new Error('Invalid native session'));return}
   let settled=false;let buffer='';const decoder=new StringDecoder('utf8');let child:ReturnType<typeof spawnChild>;
-  let baseline:string|null=null;
+  let baseline:string|null=null;let readingThread=false;
   const finish=(error:Error|null,value:string|null=null)=>{
    if(settled)return;settled=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);
    // The short-lived probe owns no TUI. Only kill the process this call created.
@@ -27,33 +33,35 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
    child.once('exit',()=>{clearTimeout(cleanupTimer);complete()});
    try{child.kill('SIGTERM')}catch{clearTimeout(cleanupTimer);complete()}
   };
+  const readFailed=()=>finish(readingThread?new CodexProbeError('thread-read'):new Error('Native configuration unavailable'));
   const cancel=()=>finish(new Error('Launch cancelled'));
-  const timer=setTimeout(()=>finish(new Error('Native configuration unavailable')),timeoutMs);
+  const timer=setTimeout(()=>finish(new CodexProbeError(readingThread?'thread-timeout':'probe-timeout')),timeoutMs);
   signal.addEventListener('abort',cancel,{once:true});
-  try{child=spawn('codex',['app-server'],{cwd,env,stdio:['pipe','pipe','ignore']})}catch{finish(new Error('Native configuration unavailable'));return}
+  try{child=spawn('codex',['app-server'],{cwd,env,stdio:['pipe','pipe','ignore']})}catch(error){finish(new CodexProbeError('probe-spawn',error));return}
   const send=(value:unknown)=>child.stdin?.write(JSON.stringify(value)+'\n');
-  child.on('error',()=>finish(new Error('Native configuration unavailable')));
-  child.on('exit',()=>finish(new Error('Native configuration unavailable')));
-  child.stdin?.on('error',()=>finish(new Error('Native configuration unavailable')));
+  child.on('error',error=>readingThread?readFailed():finish(new CodexProbeError('probe-spawn',error)));
+  child.on('exit',readFailed);
+  child.stdin?.on('error',readFailed);
+  child.stdout?.on('error',readFailed);
   child.stdout?.on('data',(data:Buffer|string)=>{
    if(settled)return;
-   buffer+=typeof data==='string'?data:decoder.write(data);if(buffer.length>1024*1024){finish(new Error('Native configuration unavailable'));return}
+   buffer+=typeof data==='string'?data:decoder.write(data);if(buffer.length>1024*1024){readFailed();return}
    let newline:number;
    while(!settled && (newline=buffer.indexOf('\n'))>=0){
     const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);let message:Record<string,unknown>;
-    try{const parsed:unknown=JSON.parse(line);if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){finish(new Error('Native configuration unavailable'));return}message=parsed as Record<string,unknown>}catch{finish(new Error('Native configuration unavailable'));return}
-    if(message.id===1){if(message.error){finish(new Error('Native configuration unavailable'));return}
+    try{const parsed:unknown=JSON.parse(line);if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){readFailed();return}message=parsed as Record<string,unknown>}catch{readFailed();return}
+    if(message.id===1){if(message.error){readFailed();return}
      send({method:'initialized',params:{}});send({id:2,method:'config/read',params:{cwd,includeLayers:false}});
     }else if(message.id===2){
      const result=message.result as {config?:{developer_instructions?:unknown}}|undefined;
      const config=result?.config;const instructions=config?.developer_instructions;
-     if(message.error || !config || typeof config!=='object' || Array.isArray(config) || (instructions!==undefined && instructions!==null && typeof instructions!=='string')){finish(new Error('Native configuration unavailable'));return}
+     if(message.error || !config || typeof config!=='object' || Array.isArray(config) || (instructions!==undefined && instructions!==null && typeof instructions!=='string')){readFailed();return}
      baseline=typeof instructions==='string'?instructions:null;
-     if(sessionId)send({id:3,method:'thread/read',params:{threadId:sessionId,includeTurns:false}});
+     if(sessionId){readingThread=true;send({id:3,method:'thread/read',params:{threadId:sessionId,includeTurns:false}});}
      else finish(null,baseline);
     }else if(message.id===3 && sessionId){
      const result=message.result as {thread?:unknown}|undefined;
-     if(message.error || !isCodexRootThread(result?.thread,sessionId,cwd)){finish(new Error('Native conversation cannot be restored'));return}
+     if(message.error || !isCodexRootThread(result?.thread,sessionId,cwd)){finish(new CodexProbeError(message.error?'thread-read':'thread-identity'));return}
      finish(null,baseline);
     }
    }
@@ -86,12 +94,13 @@ export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
 // This runs inside the owned carrier: native config probe and final children inherit exactly the same
 // tmux environment and project cwd, including the user's existing PATH / HOME / CODEX_HOME.
 export async function runProjectCodex(instructions:string | null,{
- readInstructions=readCodexDeveloperInstructions,run=runManagedCodexProcess,cwd=process.cwd(),signal=new AbortController().signal,sessionId,
-}:{readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal;sessionId?:string}={}) {
+ onStage,readInstructions=readCodexDeveloperInstructions,run=runManagedCodexProcess,cwd=process.cwd(),signal=new AbortController().signal,sessionId,
+}:{onStage?:(stage:ManagedCodexStage)=>void;readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal;sessionId?:string}={}) {
  if((instructions===null && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
  const baseline=sessionId ? await readInstructions(cwd,signal,{sessionId}) : await readInstructions(cwd,signal);signal.throwIfAborted();
  const args = sessionId ? ['resume', sessionId] : [];
- if(instructions===null)return run(args,{cwd,signal});
+ const options={cwd,signal,...(onStage?{onStage}:{})};
+ if(instructions===null)return run(args,options);
  const combined=baseline ? `${baseline}\n\n${instructions}` : instructions;
- return run(args,{cwd,signal,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
+ return run(args,{...options,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
 }

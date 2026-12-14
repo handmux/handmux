@@ -6,6 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复项目中的 Codex 启动或恢复失败时，终端只显示通用提示、无法判断失败环节的问题。
 - 减少多窗格待机时反复启动系统命令的开销，合并后台窗格检查，避免空闲定时任务重复扫描。
 - 修复后台服务缺少 UTF-8 语言环境时，tmux 窗口名、会话名和目录路径中的中文显示为下划线的问题（#15，感谢 envestcc 反馈、feiiiiii5 提交 #18）。
 
