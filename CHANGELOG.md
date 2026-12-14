@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复重新打开 Codex 长对话时，已回答的问题在翻到原始位置前重复显示在对话底部的问题。
+
 ## [0.38.2] - 2026-12-14
 
 ### Fixed

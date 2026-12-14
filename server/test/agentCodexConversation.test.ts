@@ -351,6 +351,18 @@ describe('Codex Conversation adapter', () => {
       const end = offset + (request?.limit ?? 50);
       return { data: native.slice(offset, end), nextCursor: end < native.length ? String(end) : null };
     });
+    // Opening repairs the recent turn even when its question is on the previous page.
+    harness.app.observeConversation.mockImplementationOnce(async (_pane, _thread, listener) => {
+      listener({ type: 'completed', threadId: 'thread-1', turnId: 'first', itemId: 'retained-question',
+        text: 'Which region?', delivery: 'async', questions: prompt, observationSnapshot: true });
+      return { cursor: 20, close: harness.close };
+    });
+    const events: ConversationEvent[] = [];
+    const handle = await service.open(lease, {}, event => { events.push(event); });
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(events.filter(event => event.type.startsWith('item.'))).toEqual([]);
+    } finally { await handle.close(); }
     const latest = await service.readPage(lease.ref, { limit: 50 });
     if (latest.status !== 'ok') throw new Error('expected latest page');
     const older = await service.readPage(lease.ref, { limit: 50, before: latest.page.previousCursor! });

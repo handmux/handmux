@@ -372,7 +372,9 @@ function suppressedOpeningEventIndexes(
   unconfirmedMessageSnapshot: boolean;
   frontierQuestions: Map<number, ConversationItem>;
 } {
+  const openingAnswers = new Set<string>();
   const groups = new Map<string, {
+    questions?: CodexQuestion[];
     messageId: string;
     messageType: 'text' | 'goal';
     indexes: number[];
@@ -382,6 +384,10 @@ function suppressedOpeningEventIndexes(
     repairOnly: boolean;
   }>();
   values.forEach((value, index) => {
+    if (value && typeof value === 'object' && 'nativeAnswers' in value && Array.isArray(value.nativeAnswers)) {
+      for (const answer of value.nativeAnswers as CodexAnswerEntry[]) openingAnswers.add(answer.questionItemId);
+      return;
+    }
     const event = parseCodexStreamEvent(value);
     if (!event || event.type === 'ready' || event.type === 'cursorReset'
       || event.type === 'conversationSnapshot' || event.type === 'disconnected'
@@ -403,6 +409,7 @@ function suppressedOpeningEventIndexes(
       };
       groups.set(mutation.message.id, group);
     }
+    if ('questions' in mutation.message) group.questions = mutation.message.questions;
     group.indexes.push(index);
     // A stable ID can appear as both a setup snapshot and a real journal lifecycle. Such a mixed group
     // is real lifecycle evidence and must never inherit the snapshot's weaker semantic suppression rule.
@@ -445,6 +452,13 @@ function suppressedOpeningEventIndexes(
       const firstQuestion = projected.questions?.[0];
       const groupOnDisk = firstQuestion && baseline.tail?.questions.get(firstQuestion.id)?.group;
       const olderThanPage = durableIndex >= 0 ? durableIndex < latestStart : hasEarlierHistory;
+      // Setup can replay a whole turn whose question predates the first history page.
+      // Only suppress repairs with positive answer evidence. Real events still update live cards.
+      if (olderThanPage && group.questions?.every(q => openingAnswers.has(q.nativeId) || openingAnswers.has(q.messageId)
+        || baseline.native?.source.answers.has(q.nativeId) || baseline.native?.source.answers.has(q.messageId))) {
+        suppress(group);
+        continue;
+      }
       const questions = olderThanPage && isCurrentQuestion && projected.questions?.map((question) => {
         const answeredOnDisk = groupOnDisk?.some((entry) => entry.id === question.id && entry.answered);
         return answeredOnDisk || !isCurrentQuestion(question.id) ? { ...question, answered: true as const } : question;

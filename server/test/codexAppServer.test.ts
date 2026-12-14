@@ -5559,11 +5559,15 @@ describe('Codex App Server client', () => {
     } finally { await subscription.close(); app.close(); }
   });
 
-  it('keeps a pending question visible beyond the latest page of a replacement rollout', async () => {
+  it.each(['pending', 'answered'])('only replays pending questions beyond the latest replacement page (%s)', async state => {
     const thread = { ...fixtureThread(), path: '/sessions/rollout-thread-1_replaced.jsonl', historyMode: 'paginated' };
     const turn = firstTurn(thread);
     turn.items = [
       { type: 'agentMessage', id: 'retained-question', delivery: 'async', text: 'Continue?', questions: [{ title: 'Continue?' }] },
+      ...(state === 'answered' ? [{ type: 'userMessage', id: 'answer', content: [{ type: 'text',
+        text: '<send_user_message_question_reply>' + JSON.stringify([{
+          questionItemId: '["request_user_input_async","retained-question",0]', question: 'Continue?', answer: 'Yes',
+        }]) + '</send_user_message_question_reply>' }] }] : []),
       ...Array.from({ length: 55 }, (_, index) => ({ type: 'agentMessage', id: `reply-${index}`, text: `Reply ${index}` })),
     ];
     const proxy = fakeProxy({
@@ -5597,13 +5601,19 @@ describe('Codex App Server client', () => {
       if (older.status !== 'ok') throw new Error('expected older replacement page');
       const question = older.page.items.find((item) => item.kind === 'message' && item.questions?.length);
       expect(question).toBeDefined();
-      await vi.waitFor(() => expect(events.filter((event) => event.type === 'item.settled')).toMatchObject([
-        { item: question },
-      ]));
+      if (state === 'answered') {
+        expect(question).toMatchObject({ questions: [{ answered: true }] });
+        expect(older.page.items.some(item => item.extensions?.['conversation.questionReplies'])).toBe(true);
+      } else {
+        await vi.waitFor(() => expect(events.filter(event => event.type === 'item.settled')).toMatchObject([
+          { item: question },
+        ]));
+      }
 
       turn.items.push({ type: 'agentMessage', id: 'later-reply', text: 'A new reply' });
       await vi.waitFor(() => expect(events.some((event) => event.type === 'history.changed')).toBe(true));
       expect(events.some((event) => event.type === 'stream.gap')).toBe(false);
+      if (state === 'answered') expect(events.filter(event => event.type.startsWith('item.'))).toEqual([]);
       expect(findRollout).not.toHaveBeenCalled();
     } finally { await live.close(); app.close(); }
   });
