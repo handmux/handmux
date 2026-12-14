@@ -9,39 +9,22 @@ import {expect,it,vi} from 'vitest';
 import {tmpHome} from './tmphome.js';
 import {createCodexCliLaunch,readCodexDeveloperInstructions,tomlInstructionString,runProjectCodex} from '../src/agents/codexCliLaunch.js';
 
-it('leaves valid or unrelated adopted paths alone and never probes on errors other than ENOENT',async()=>{
- const resolve=createCodexCliLaunch().resolveNativeResumeCwd!;
- const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
- const signal=new AbortController().signal,read=vi.fn(async()=>({}));
- const home=tmpHome('hm-native-');
- const original=join(home,'____-JDQ');
- mkdirSync(original);
- for(const cwd of [original,join(home,'missing-JDQ'),join(home,'健康-____-JDQ')]){
-  expect(await resolve({cwd,sessionId},signal,read)).toBe(cwd);
- }
- const file=join(home,'file');
- writeFileSync(file,'test');
- await expect(resolve({cwd:join(file,'____-JDQ'),sessionId},signal,read)).rejects.toMatchObject({code:'ENOTDIR'});
- expect(read).not.toHaveBeenCalled();
-});
-
-it.each(['wrong-id','subagent','wrong-width','different-parent','missing','file','symlink'])('rejects unsafe adopted cwd repair: %s',async(mode)=>{
+it.each(['wrong-id','subagent','relative','missing','file','symlink'])('rejects unverified or unavailable directories before adoption: %s',async(mode)=>{
  const home=realpathSync(tmpHome('hm-native-'));
  const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
- const cwd=join(home,'____-JDQ');
- const candidate=join(home,mode==='different-parent'?'other':'',mode==='wrong-width'?'健-JDQ':'健康-JDQ');
+ const candidate=join(home,'original');
  if(mode==='file')writeFileSync(candidate,'test');
  else if(mode==='symlink')symlinkSync(home,candidate);
  else if(mode!=='missing')mkdirSync(candidate,{recursive:true});
- const thread={id:mode==='wrong-id'?'other':sessionId,sessionId,cwd:candidate,threadSource:'user',ephemeral:false,
+ const thread={id:mode==='wrong-id'?'other':sessionId,sessionId,cwd:mode==='relative'?'original':candidate,threadSource:'user',ephemeral:false,
   parentThreadId:mode==='subagent'?'parent':null};
  writeFileSync(join(home,'codex'),`#!${process.execPath}
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
  const {id}=JSON.parse(line);
  if(id)console.log(JSON.stringify({id,result:{thread:${JSON.stringify(thread)}}}));
 });`,{mode:0o700});
- const resolve=createCodexCliLaunch().resolveNativeResumeCwd!;
- const result=resolve({cwd,sessionId},new AbortController().signal,async()=>({HOME:home,PATH:home}));
+ const resolve=createCodexCliLaunch().resolveAdoptionCwd!;
+ const result=resolve({sessionId},new AbortController().signal,async()=>({HOME:home,PATH:home}));
  if(mode==='missing')await expect(result).rejects.toMatchObject({code:'ENOENT'});
  else await expect(result).rejects.toMatchObject({stage:'thread-identity'});
 });
@@ -51,16 +34,16 @@ it('resumes an adopted thread by its exact ID without supplying project instruct
   const cwd = '/original worktree';
   const signal = new AbortController().signal;
   const binding = createCodexCliLaunch();
-  const launch = await binding.prepareNativeResume!({cwd, sessionId}, signal);
-  expect(launch.args.slice(1)).toEqual(['--native-resume', sessionId]);
+  const launch = await binding.prepareResume!({cwd, sessionId, instructions:''}, signal);
+  expect(launch.args.slice(1)).toEqual(['', sessionId]);
   const readInstructions = vi.fn(async () => 'current project configuration');
   const run = vi.fn(async () => ({code: 0, signal: null}));
-  await runProjectCodex(null, {cwd, sessionId, readInstructions, run, signal});
+  await runProjectCodex('', {cwd, sessionId, readInstructions, run, signal});
   expect(readInstructions).toHaveBeenCalledWith(cwd, signal, {sessionId});
   expect(run).toHaveBeenCalledWith(['resume', sessionId], {cwd, signal});
   run.mockClear();
   readInstructions.mockRejectedValueOnce(new Error('Native conversation cannot be restored'));
-  await expect(runProjectCodex(null, {cwd, sessionId, readInstructions, run, signal})).rejects.toThrow();
+  await expect(runProjectCodex('', {cwd, sessionId, readInstructions, run, signal})).rejects.toThrow();
   expect(run).not.toHaveBeenCalled();
 });
 it('preserves configured instructions, encodes control characters, and prepares only the fixed runner',async()=>{
@@ -124,7 +107,7 @@ input.on('line', line => {
  console.log(JSON.stringify({id, result: {config:{}, thread:{id:'wrong'}}}));
 });
 `, {mode:0o700});
-  const args = [fileURLToPath(new URL('../dist/src/agents/codexProjectRunner.js', import.meta.url)), Buffer.from('secret').toString('base64')];
+  const args = [fileURLToPath(new URL('../dist/src/agents/codexProjectRunner.js', import.meta.url)), stage==='thread-read'?'':Buffer.from('secret').toString('base64')];
   if (stage.startsWith('thread-')) args.push(sessionId);
   const result = spawnSync(process.execPath, args, {cwd:home, encoding:'utf8', timeout:5000, env:{
    PATH:home, HOME:home, TMUX_PANE:'%1', HANDMUX_PROJECT_OWNER:stage==='tmux'?'different':'secret',

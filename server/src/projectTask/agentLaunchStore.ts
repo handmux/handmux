@@ -13,6 +13,7 @@ export type AdoptedPaneIdentity = Pick<AdoptionSource,'epoch'|'sessionId'|'windo
 export interface ProjectAgentNativeSession {
   agentId: string; sessionId: string; operationId: string; runId: string;
   cwd: string; instructions: string;
+  /** Legacy adoption marker. Removed on the first verified handoff. */
   nativeInstructions?: true;
 }
 export interface ProjectAgentLaunchIntent {
@@ -26,6 +27,7 @@ export interface ProjectAgentLaunchIntent {
   excludedSession?: {agentId: string; sessionId: string};
   projectRoot?: string;
   projectId?: string;
+  /** Legacy adoption marker. Removed on the first verified handoff. */
   nativeInstructions?: true;
   adoption?: {operationId:string; requestId:string; runId:string; source:AdoptedPaneIdentity};
   missingWorkspaceTargets?: OwnedAgentTarget[];

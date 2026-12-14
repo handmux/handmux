@@ -96,7 +96,36 @@ export function createProjectAgentLaunchService(options: {
  function restorable(intent:ProjectAgentLaunchIntent):boolean {
   const session=sessionForResume(intent);
   const adapter=session && options.launchFor(session.agentId);
-  return !!(session?.nativeInstructions ? adapter?.prepareNativeResume : adapter?.prepareResume);
+  return !!adapter?.prepareResume;
+ }
+ // Old adoptions froze the tmux path before checking the native thread. Convert only those
+ // explicit records under the role lock, never while observing or associating a running Agent.
+ async function normalizeLegacyAdoption(intent:ProjectAgentLaunchIntent,signal:AbortSignal,allowAbsentServer:boolean){
+  const saved=sessionForResume(intent);
+  if(!saved || !(intent.nativeInstructions || saved.nativeInstructions))return intent;
+  const resolve=options.launchFor(saved.agentId)?.resolveAdoptionCwd;
+  const read=options.carrier.readLaunchEnvironment;
+  let cwd:string;
+  try{
+   if(!resolve || !read)throw new Error('Native verification unavailable');
+   cwd=await resolve({sessionId:saved.sessionId},signal,allowAbsentServer ? keys=>read(keys,{allowAbsentServer:true}) : read);
+   signal.throwIfAborted();
+  }catch{
+   assertRequestAuthority();
+   throw new ProjectTaskError('PROJECT_AGENT_RECOVERY_UNVERIFIED',409,'Could not verify the original conversation or its directory.');
+  }
+  assertRequestAuthority();
+  const latest=store().get(intent.roleId);
+  const current=latest && sessionForResume(latest);
+  if(!latest || latest.operationId!==intent.operationId || !current || current.operationId!==saved.operationId
+   || current.sessionId!==saved.sessionId || current.agentId!==saved.agentId || current.runId!==saved.runId)
+   throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent or conversation changed. Refresh its status.');
+  const {nativeInstructions:_,...launch}=latest;
+  const {nativeInstructions:__,...session}=current;
+  // An explicit new launch can still hold the previous session as its fallback.
+  const next={...launch,...(saved.operationId===latest.operationId?{cwd,instructions:''}:{}),nativeSession:{...session,cwd,instructions:''}};
+  store().put(next,latest.operationId);
+  return next;
  }
  function stoppableLease(intent:ProjectAgentLaunchIntent):AgentRunLease|null {
   if(!options.verifyForegroundProcess || !options.carrier.readLaunchEnvironment || !intent.target || !intent.process?.startedAt || !intent.process.tty
@@ -374,7 +403,9 @@ export function createProjectAgentLaunchService(options: {
      const target=await options.carrier.read(intent,true);
      assertRequestAuthority();
      if(target.kind!=='owned' || target.dead || stoppableLease(intent)!==lease)throw unverified();
-     try{await verifier({cwd:session.cwd,sessionId:session.sessionId},lease.signal,options.carrier.readLaunchEnvironment);}
+     const normalized=await normalizeLegacyAdoption(intent,lease.signal,false);
+     if(stoppableLease(normalized)!==lease)throw unverified();
+     try{await verifier({cwd:normalized.nativeSession!.cwd,sessionId:session.sessionId},lease.signal,options.carrier.readLaunchEnvironment);}
      catch{
       assertRequestAuthority();
       throw new ProjectTaskError('PROJECT_AGENT_RECOVERY_UNVERIFIED',409,'The saved conversation could not be reopened. Keep the Agent running and retry after its history is saved.');
@@ -505,11 +536,17 @@ export function createProjectAgentLaunchService(options: {
      previous=store().get(roleId);
     }
     if(role.version!==expectedVersion)throw new ProjectTaskError('VERSION_CONFLICT',409,'Agent role changed; refresh before starting');
+    const signal=new AbortController().signal;
+    if(mode==='resume' && previous){
+     if((previous.projectRoot??previous.cwd)!==project.rootPath)
+      throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'The prior conversation cannot be restored in this project');
+     previous=await normalizeLegacyAdoption(previous,signal,true);
+    }
     const recovery=mode==='resume' && previous ? sessionForResume(previous) : undefined;
     if(mode==='resume' && !recovery)throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'No verified conversation is available to restore');
     const launch=options.launchFor(recovery?.agentId??role.agentId);
     if(!launch)return {status:'unavailable',canStart:false,agentId:role.agentId,roleVersion:role.version,continuity:'new',error:'launch-unsupported'};
-    if(recovery && (recovery.nativeInstructions ? !launch.prepareNativeResume : (recovery.cwd!==project.rootPath || !launch.prepareResume)))
+    if(recovery && !launch.prepareResume)
      throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'The prior conversation cannot be restored in this project');
     assertRequestAuthority();const beforePrepare=await config(projectId,roleId);assertRequestAuthority();
     if(mode==='new' && (beforePrepare.project.version!==project.version || beforePrepare.role.version!==expectedVersion))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
@@ -518,23 +555,15 @@ export function createProjectAgentLaunchService(options: {
      ...(previous?.adoption?{adoption:previous.adoption}:{}),
      ...(missingWorkspaceTargets.length ? { missingWorkspaceTargets } : {}),
      ...(previous && observedLaunch(previous) ? { previouslyStarted: true } : {}),
-     ...(recovery?.nativeInstructions?{nativeInstructions:true,projectRoot:project.rootPath}:{}),
+     projectRoot:project.rootPath,
      ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
      ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),
      ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
     store().put(intent,previous?.operationId??null);
     let prepared:PreparedAgentLaunch;
-    const signal=new AbortController().signal;
     try{
-     if(recovery?.nativeInstructions && launch.resolveNativeResumeCwd && options.carrier.readLaunchEnvironment){
-      const read=options.carrier.readLaunchEnvironment;
-      intent.cwd=await launch.resolveNativeResumeCwd({cwd:intent.cwd,sessionId:recovery.sessionId},signal,keys=>read(keys,{allowAbsentServer:true}));
-      assertRequestAuthority();
-     }
      prepared=recovery
-     ? recovery.nativeInstructions
-       ? await launch.prepareNativeResume!({cwd:intent.cwd,sessionId:recovery.sessionId},signal)
-       : await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},signal)
+     ? await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},signal)
      : await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},signal);
     }catch{
      assertRequestAuthority();

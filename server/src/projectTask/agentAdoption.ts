@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { access, constants, stat } from 'node:fs/promises';
+import type { AgentCliLaunchAdapterV1 } from '../agent-runtime/cliLaunch.js';
 import { createProjectTerminalStore } from './terminals.js';
 import { adoptedDisplayName, adoptedSessionName, sourceToken } from '../agent-runtime/adoptPane.js';
 import type { ProcessGenerationStatus } from '../agent-runtime/adapter.js';
@@ -18,6 +20,7 @@ const sameProcess = (a: Process | undefined, b: Process | undefined) => !!a && !
 
 export function createAgentAdoption(options: {
   runtime: ProjectTaskRuntime; carrier: ProjectAgentCarrier;
+  launchFor(agentId: string): AgentCliLaunchAdapterV1 | null;
   currentRun: (paneId: string) => AgentRunLease | null;
   verifyForegroundProcess?: (source: Pick<AdoptionSource,'tty'>, process: Process) => Promise<boolean>;
   lock: { withLock<T>(owner: { operationId: string; }, fn: () => Promise<T>): Promise<T>; };
@@ -94,8 +97,10 @@ export function createAgentAdoption(options: {
         const lease = current(source);
         if (!lease?.process || lease.ref.runId !== runId) throw changed();
         const process = { ...lease.process };
+        const { agentId, sessionId: nativeId } = lease.ref;
         const verify = async () => {
-          if (!await options.verifyForegroundProcess!(source, process) || current(source) !== lease || lease.ref.runId !== runId) throw changed();
+          if (!await options.verifyForegroundProcess!(source, process) || current(source) !== lease || !sameProcess(lease.process, process)
+            || lease.ref.runId !== runId || lease.ref.agentId !== agentId || lease.ref.sessionId !== nativeId) throw changed();
           assertRequestAuthority();
         };
         await verify();
@@ -105,19 +110,39 @@ export function createAgentAdoption(options: {
         if (reserved && (reserved.projectId !== projectId || !sameProcess(reserved.process, process))) throw changed();
         intent ??= reserved;
         if (intent && (!sameSource(intent.adoption!.source, source) || !sameProcess(intent.process, process))) throw changed();
-        if (!intent) {
+        if (intent && (intent.agentId !== agentId || (intent.nativeSession && intent.nativeSession.sessionId !== nativeId))) throw changed();
+        let cwd = source.cwd;
+        const resolve = options.launchFor(agentId)?.resolveAdoptionCwd;
+        if (resolve) {
+          try {
+            if (nativeId) {
+              if (!options.carrier.readLaunchEnvironment) throw changed();
+              cwd = await resolve({sessionId: nativeId}, lease.signal, options.carrier.readLaunchEnvironment);
+            } else {
+              if (!(await stat(cwd)).isDirectory()) throw changed();
+              await access(cwd, constants.R_OK | constants.X_OK);
+            }
+          } catch {
+            assertRequestAuthority();
+            throw new ProjectTaskError('PROJECT_AGENT_RECOVERY_UNVERIFIED', 409, 'Could not verify the original conversation or its directory. Check the terminal before retrying.');
+          }
+          await verify();
+        }
+        const handoff = (operationId: string) => ({
+          cwd, projectRoot: targetProject.rootPath, instructions: '',
+          ...(nativeId ? {nativeSession: {agentId, sessionId: nativeId, operationId, runId, cwd, instructions: ''}} : {})
+        });
+        if (intent) {
+          // Only an unfinished reservation reaches here. Its lease may now have a verified thread ID.
+          const {nativeInstructions: _, ...pending} = intent;
+          intent = {...pending, ...handoff(intent.operationId)};
+          launches.put(intent, intent.operationId);
+        } else {
           const operationId = randomUUID();
           const { epoch, sessionId, windowId, runnerPid, tty } = source;
           const draft = {
-            projectId, operationId, requestId, ownerToken: randomUUID(), agentId: lease.ref.agentId, roleVersion: 1,
-            cwd: source.cwd, projectRoot: targetProject.rootPath, instructions: '', nativeInstructions: true as const,
+            projectId, operationId, requestId, ownerToken: randomUUID(), agentId, roleVersion: 1, ...handoff(operationId),
             sessionName: adoptedSessionName('hm-a', source, lease.ref.agentId, operationId), phase: 'dispatched' as const, process,
-            ...(lease.ref.sessionId ? {
-              nativeSession: {
-                agentId: lease.ref.agentId, sessionId: lease.ref.sessionId,
-                operationId, runId, cwd: source.cwd, instructions: '', nativeInstructions: true as const
-              }
-            } : {}),
             adoption: { operationId, requestId, runId, source: { epoch, sessionId, windowId, paneId, runnerPid, tty } }
           };
           const name = adoptedDisplayName(source.windowName, lease.ref.agentId);

@@ -41,7 +41,7 @@ async function fixture() {
   const carrier = createOwnedAgentTmux(run);
   let generation: 'same' | 'exited' | 'unknown' = 'same';
   const shell = { executable: '/bin/cat', args: ['-u'] };
-  const launcher = { apiVersion: 1 as const, prepare: vi.fn(async () => shell), prepareResume: vi.fn(async () => shell), prepareNativeResume: vi.fn(async () => shell), verifyStopRecovery: vi.fn(async () => {}) };
+  const launcher = { apiVersion: 1 as const, prepare: vi.fn(async () => shell), prepareResume: vi.fn(async () => shell), resolveAdoptionCwd: vi.fn(async () => fs.realpath(scratch)), verifyStopRecovery: vi.fn(async () => {}) };
   const processes = createLocalAgentProcessContext();
   const verify = vi.fn(async (source: Pick<AdoptionSource,'tty'>, identity: NonNullable<AgentRunLease['process']>,pids?:Set<number>) => {
     const rows = await processes.inspectForegroundGroupFresh!(source);
@@ -50,7 +50,7 @@ async function fixture() {
   });
   const makeLaunch = () => createProjectAgentLaunchService({
     runtime, carrier, conversation: {pauseSessionDelivery:async()=>()=>{}},
-    lock: createWorkspaceLock({ dir: path.join(scratch, 'mutation-lock'), retryMs: 5 }), launchFor: () => launcher,
+    lock: createWorkspaceLock({ dir: path.join(scratch, 'mutation-lock'), retryMs: 5 }), launchFor: agentId => agentId === 'codex' ? launcher : null,
     currentRun: paneId => leases.get(paneId) ?? null, processGeneration: async () => generation, verifyForegroundProcess: verify,
   });
   const launch = makeLaunch();
@@ -136,6 +136,50 @@ it('moving the only pane closes the empty source session and an exited Agent is 
   expect(await f.launch.read(f.projectId, role.id)).toMatchObject({ status: 'interrupted', canStart: true });
 });
 
+it('keeps the original pane and project untouched if native verification fails or the thread changes', async () => {
+  const f = await fixture();
+  const source = await f.pane(['new-session', '-d', '-s', 'source'], 'verify');
+  const move = vi.spyOn(f.carrier.adoption!, 'move');
+  f.launcher.resolveAdoptionCwd.mockRejectedValueOnce(new Error('unknown thread'));
+  await f.adopt(source.ref.paneId, source.ref.runId, 'verify').expect(409);
+  f.launcher.resolveAdoptionCwd.mockImplementationOnce(async () => {
+    source.ref.sessionId = 'changed';
+    return f.scratch;
+  });
+  await f.adopt(source.ref.paneId, source.ref.runId, 'changed').expect(409);
+  expect(move).not.toHaveBeenCalled();
+  expect(await f.roles.listProjectAgents(f.projectId)).toEqual([]);
+  expect((await f.run(['list-panes', '-a', '-F', '#{session_name}|#{pane_id}'])).trim()).toBe('source|' + source.ref.paneId);
+});
+
+it('keeps non-Codex adoption available without a launch adapter', async () => {
+  const f = await fixture();
+  const source = await f.pane(['new-session', '-d', '-s', 'source'], 'other');
+  source.ref.agentId = 'claude';
+  const role = (await f.adopt(source.ref.paneId, source.ref.runId, 'other').expect(200)).body;
+  expect(role.agentId).toBe('claude');
+  expect(await f.launch.read(f.projectId, role.id)).toMatchObject({status:'running',run:source.ref});
+  expect(f.launcher.resolveAdoptionCwd).not.toHaveBeenCalled();
+});
+
+it('freezes the real pane directory without a native ID and associates the session without a probe', async () => {
+  const f = await fixture();
+  const cwd = path.join(await fs.realpath(f.scratch), '健康-JDQ');
+  await fs.mkdir(cwd);
+  const source = await f.pane(['new-session', '-d', '-s', 'source', '-c', cwd], 'late');
+  const lease = {...source, ref:{agentId:'codex', paneId:source.ref.paneId, runId:source.ref.runId}};
+  f.leases.set(lease.ref.paneId,lease);
+  const role = (await f.adopt(source.ref.paneId, source.ref.runId, 'late').expect(200)).body;
+  f.leases.set(source.ref.paneId,source);
+  await f.launch.rememberSession(source,new AbortController().signal);
+  const old = await f.launch.read(f.projectId, role.id);
+  await f.run(['kill-session','-t',old.target!.sessionId]);
+  f.leases.clear();
+  await f.launch.start(f.projectId, role.id, {expectedVersion:1,mode:'resume',expectedOperationId:old.operationId,requestId:'again'});
+  expect(f.launcher.prepareResume).toHaveBeenCalledWith({cwd,instructions:'',sessionId:source.ref.sessionId},expect.any(AbortSignal));
+  expect(f.launcher.resolveAdoptionCwd).not.toHaveBeenCalled();
+});
+
 it('discards a verified temporary carrier and reservation when the Agent changes before the move', async () => {
   const f = await fixture();
   const source = await f.pane(['new-session', '-d', '-s', 'source'], 'changed');
@@ -160,10 +204,11 @@ it('reconciles a lost move response and rejects moving a project-owned pane into
   expect(await f.roles.listProjectAgents(other.id)).toEqual([]);
 });
 
-it('restarts an adopted Agent via its native recovery path and never accepts a client-selected session', async () => {
+it('restarts an adopted Agent via the standard project recovery path and never accepts a client-selected session', async () => {
   const f = await fixture();
   const original = tmpHome('hm-adopt-restart-');
   const source = await f.pane(['new-session', '-d', '-s', 'source', '-c', original], 'restart');
+  f.launcher.resolveAdoptionCwd.mockResolvedValueOnce(await fs.realpath(original));
   await f.run(['new-session', '-d', '-s', 'keep']);
   const role = (await f.adopt(source.ref.paneId, source.ref.runId, 'one').expect(200)).body;
   const old = await f.launch.read(f.projectId, role.id);
@@ -178,16 +223,17 @@ it('restarts an adopted Agent via its native recovery path and never accepts a c
   expect(first.body.operationId).toBe(again.body.operationId);
   expect(first.body.target.paneId).not.toBe(source.ref.paneId);
   expect(first.body.target.runnerPid).toBeUndefined();
-  expect(f.launcher.prepareNativeResume).toHaveBeenCalledTimes(1);
-  expect(f.launcher.prepareNativeResume).toHaveBeenCalledWith({cwd:await fs.realpath(original),sessionId:source.ref.sessionId},expect.any(AbortSignal));
+  expect(f.launcher.prepareResume).toHaveBeenCalledTimes(1);
+  expect(f.launcher.prepareResume).toHaveBeenCalledWith({instructions:'',cwd:await fs.realpath(original),sessionId:source.ref.sessionId},expect.any(AbortSignal));
   expect(f.launcher.prepare).not.toHaveBeenCalled();
-  expect(f.launcher.prepareResume).not.toHaveBeenCalled();
+  expect(f.launcher.resolveAdoptionCwd).toHaveBeenCalledTimes(1);
 });
 
 it('restores an adopted native session with its original directory and no project configuration override', async () => {
   const f = await fixture();
   const original = tmpHome('hm-adopt-original-cwd-');
-  const source = await f.pane(['new-session', '-d', '-s', 'source', '-c', original], 'native');
+  const source = await f.pane(['new-session', '-d', '-s', 'source', '-c', f.scratch], 'native');
+  f.launcher.resolveAdoptionCwd.mockResolvedValueOnce(await fs.realpath(original));
   const role = (await f.adopt(source.ref.paneId, source.ref.runId, 'one').expect(200)).body;
   await f.roles.updateProject(f.projectId, { expectedVersion: 1, description: 'Updated project' });
   const edited = await f.roles.updateProjectAgent(f.projectId, role.id, { expectedVersion: 1, responsibilities: 'later role edits' });
@@ -205,8 +251,8 @@ it('restores an adopted native session with its original directory and no projec
   const stopped = await f.launch.read(f.projectId, role.id);
   expect(stopped).toMatchObject({ status: 'interrupted', canResume: true });
   const resumed = await f.launch.start(f.projectId, role.id, { expectedVersion: edited.version, mode: 'resume', expectedOperationId: old.operationId, requestId: 'resume-one' });
-  expect(f.launcher.prepareNativeResume).toHaveBeenCalledWith({ cwd: await fs.realpath(original), sessionId: source.ref.sessionId }, expect.any(AbortSignal));
-  expect(f.launcher.prepareResume).not.toHaveBeenCalled();
+  expect(f.launcher.prepareResume).toHaveBeenCalledWith({ instructions:'', cwd: await fs.realpath(original), sessionId: source.ref.sessionId }, expect.any(AbortSignal));
+  expect(f.launcher.resolveAdoptionCwd).toHaveBeenCalledTimes(1);
   const target = resumed.target!;
   const lease = { ...source, ref: { ...source.ref, paneId: target.paneId, runId: 'resumed-run' }, signal: new AbortController().signal };
   f.leases.set(target.paneId, lease); await f.launch.rememberSession(lease, new AbortController().signal);
@@ -214,7 +260,8 @@ it('restores an adopted native session with its original directory and no projec
   const twice = await f.launch.read(f.projectId, role.id);
   expect(twice.canResume).toBe(true);
   await f.launch.start(f.projectId, role.id, { expectedVersion: edited.version, mode: 'resume', expectedOperationId: twice.operationId, requestId: 'resume-two' });
-  expect(f.launcher.prepareNativeResume).toHaveBeenCalledTimes(2);
+  expect(f.launcher.prepareResume).toHaveBeenCalledTimes(2);
+  expect(f.launcher.resolveAdoptionCwd).toHaveBeenCalledTimes(1);
 });
 
 it('requires a fresh choice when the original pane moves between the list and confirmation', async () => {
@@ -288,6 +335,10 @@ it('resumes a reserved move after restart with a new lease, excluding competing 
   const [candidate] = await fresh.candidates(f.projectId);
   const other = await f.roles.createProject({ name: 'Other', rootPath: tmpHome('hm-adopt-pending-') });
   await expect(fresh.adopt(other.id, { ...candidate, requestId: 'competing' })).rejects.toMatchObject({ status: 409 });
+  f.leases.set(seed.ref.paneId, { ...seed, ref: { ...seed.ref, runId: 'rediscovered', sessionId: 'another' } });
+  await expect(fresh.adopt(f.projectId, { ...candidate, requestId: 'different' })).rejects.toMatchObject({ status: 409 });
+  expect((await f.run(['list-panes', '-t', 'original', '-F', '#{pane_id}'])).trim()).toBe(seed.ref.paneId);
+  f.leases.set(seed.ref.paneId, { ...seed, ref: { ...seed.ref, runId: 'rediscovered' } });
   const adopted = await fresh.adopt(f.projectId, { ...candidate, requestId: 'after-restart' });
   expect(await f.roles.listProjectAgents(f.projectId)).toEqual([adopted]);
   expect(await fresh.read(f.projectId, adopted.id)).toMatchObject({ status: 'running', run: { runId: 'rediscovered' } });

@@ -75,7 +75,6 @@ function readCodexProbe(cwd:string,signal:AbortSignal,{
   send({id:1,method:'initialize',params:{clientInfo:{name:'handmux',title:'handmux',version:'1'},capabilities:{experimentalApi:true}}});
  });
 }
-export const NATIVE_RESUME_ARG = '--native-resume';
 
 async function codexLaunchEnvironment(read:ReadLaunchEnvironment){
  const paths=await read(['HOME','CODEX_HOME','CODEX_SQLITE_HOME','PATH']);
@@ -84,46 +83,39 @@ async function codexLaunchEnvironment(read:ReadLaunchEnvironment){
 }
 
 export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
- const prepare=(instructions:string | null,signal:AbortSignal,sessionId?:string)=>{
+ const prepare=(instructions:string,signal:AbortSignal,sessionId?:string)=>{
   signal.throwIfAborted();
-  if((instructions===null && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
-  const promptArg = instructions === null ? NATIVE_RESUME_ARG : Buffer.from(instructions).toString('base64');
+  if((!instructions && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
+  const promptArg = Buffer.from(instructions).toString('base64');
   return {executable:process.execPath,args:[fileURLToPath(new URL('./codexProjectRunner.js',import.meta.url)),promptArg,...(sessionId?[sessionId]:[])]};
  };
  return {apiVersion:1,async prepare({instructions},signal){
   return prepare(instructions,signal);
  },async prepareResume({instructions,sessionId},signal){
   return prepare(instructions,signal,sessionId);
- },async resolveNativeResumeCwd({cwd,sessionId},signal,readLaunchEnvironment){
-  if(!cwd.includes('__') || /[^\x20-\x7e]/.test(cwd))return cwd;
-  try{await stat(cwd);return cwd}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error}
-  // Older non-UTF-8 tmux clients rendered each Han character as two underscore columns.
-  // Read the exact saved root from a known-good cwd. The runner checks it again before resume.
+ },async resolveAdoptionCwd({sessionId},signal,readLaunchEnvironment){
   const env=await codexLaunchEnvironment(readLaunchEnvironment);
   const {threadCwd}=await readCodexProbe(env.HOME,signal,{sessionId,env,directoryOnly:true});
-  if(!threadCwd || threadCwd===cwd || threadCwd.replace(/\p{Unified_Ideograph}/gu,'__')!==cwd
-   || await realpath(threadCwd)!==threadCwd || !(await stat(threadCwd)).isDirectory())throw new CodexProbeError('thread-identity');
+  if(!threadCwd || await realpath(threadCwd)!==threadCwd || !(await stat(threadCwd)).isDirectory())throw new CodexProbeError('thread-identity');
   await access(threadCwd,constants.R_OK|constants.X_OK);
   signal.throwIfAborted();
   return threadCwd;
  },async verifyStopRecovery({cwd,sessionId},signal,readLaunchEnvironment){
   const env=await codexLaunchEnvironment(readLaunchEnvironment);
   await readCodexDeveloperInstructions(cwd,signal,{sessionId,env});
- },async prepareNativeResume({sessionId},signal){
-  return prepare(null,signal,sessionId);
  }};
 }
 
 // This runs inside the owned carrier: native config probe and final children inherit exactly the same
 // tmux environment and project cwd, including the user's existing PATH / HOME / CODEX_HOME.
-export async function runProjectCodex(instructions:string | null,{
+export async function runProjectCodex(instructions:string,{
  onStage,readInstructions=readCodexDeveloperInstructions,run=runManagedCodexProcess,cwd=process.cwd(),signal=new AbortController().signal,sessionId,
 }:{onStage?:(stage:ManagedCodexStage)=>void;readInstructions?:typeof readCodexDeveloperInstructions;run?:typeof runManagedCodexProcess;cwd?:string;signal?:AbortSignal;sessionId?:string}={}) {
- if((instructions===null && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
+ if((!instructions && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
  const baseline=sessionId ? await readInstructions(cwd,signal,{sessionId}) : await readInstructions(cwd,signal);signal.throwIfAborted();
  const args = sessionId ? ['resume', sessionId] : [];
  const options={cwd,signal,...(onStage?{onStage}:{})};
- if(instructions===null)return run(args,options);
+ if(!instructions)return run(args,options);
  const combined=baseline ? `${baseline}\n\n${instructions}` : instructions;
  return run(args,{...options,appServerArgs:['-c',`developer_instructions=${tomlInstructionString(combined)}`]});
 }

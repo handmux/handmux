@@ -22,10 +22,11 @@ async function fixture() {
  return {runtime,project,role,carrier,prepare,deps,setObserved:(value:any)=>{observed=value},service:createProjectAgentLaunchService(deps)};
 }
 describe('project Agent launch',()=>{
- it('repairs a legacy adopted Codex path on resume and only updates the saved cwd after verified association',async()=>{
+ it.each(['____-JDQ','existing'])('normalizes a legacy adoption once before a standard resume from %s',async saved=>{
   const f=await fixture();
   try {
-   const home=f.project.rootPath, cwd=join(home,'健康-JDQ'), legacy=join(home,'____-JDQ');
+   const home=f.project.rootPath, cwd=join(home,'健康-JDQ'), legacy=join(home,saved);
+   if(saved==='existing')await mkdir(legacy);
    const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
    await mkdir(cwd);
    await writeFile(join(home,'codex'),`#!${process.execPath}
@@ -48,11 +49,33 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
    const service=createProjectAgentLaunchService({...f.deps,launchFor:createCodexCliLaunch,currentRun:()=>live?lease:null});
    const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'resume',mode:'resume',expectedOperationId:'old'});
    expect(state.status).toBe('starting');
-   expect(f.carrier.create).toHaveBeenCalledWith(expect.objectContaining({cwd}),expect.objectContaining({args:[expect.any(String),'--native-resume',sessionId]}),expect.any(Function));
-   expect(record().nativeSession).toEqual(nativeSession);
+   expect(f.carrier.create).toHaveBeenCalledWith(expect.objectContaining({cwd}),expect.objectContaining({args:[expect.any(String),'',sessionId]}),expect.any(Function));
+   expect(record().nativeSession).toMatchObject({sessionId,cwd,instructions:''});
+   expect(record().nativeSession).not.toHaveProperty('nativeInstructions');
+   expect(record()).not.toHaveProperty('nativeInstructions');
    live=true;
    await service.rememberSession(lease,new AbortController().signal);
-   expect(record().nativeSession).toMatchObject({sessionId,cwd,nativeInstructions:true});
+   expect(record().nativeSession).toMatchObject({sessionId,cwd,instructions:''});
+   f.setObserved({kind:'missing'});live=false;
+   await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'again',mode:'resume',expectedOperationId:state.operationId});
+   expect(f.carrier.readLaunchEnvironment).toHaveBeenCalledTimes(1);
+   expect(f.carrier.create).toHaveBeenCalledTimes(2);
+  }finally{await f.runtime.close()}
+ });
+ it('normalizes an earlier fallback session without replacing the newer project launch directory',async()=>{
+  const f=await fixture();try{
+   const db=f.runtime.requireDatabase();
+   const cwd=f.project.rootPath;
+   const nativeSession={agentId:'codex',sessionId:'old',operationId:'prior',runId:'run',cwd:'/wrong',instructions:'',nativeInstructions:true};
+   db.prepare('INSERT INTO project_agent_launches(role_id,operation_id,record_json) VALUES(?,?,?)').run(f.role.id,'current',
+    JSON.stringify({roleId:f.role.id,projectId:f.project.id,agentId:'codex',operationId:'current',phase:'prepared',roleVersion:1,cwd,instructions:'new',nativeSession}));
+   db.exec(`CREATE TRIGGER protect_current BEFORE UPDATE ON project_agent_launches
+    WHEN NEW.operation_id='current' AND (NEW.record_json ->> 'cwd' <> OLD.record_json ->> 'cwd' OR NEW.record_json ->> 'instructions' <> 'new')
+    BEGIN SELECT RAISE(ABORT,'changed unrelated launch'); END`);
+   const prepareResume=vi.fn(async()=>({executable:'/resume',args:[]}));
+   const service=createProjectAgentLaunchService({...f.deps,launchFor:()=>({...f.deps.launchFor(),prepareResume,resolveAdoptionCwd:async()=>'/correct'})});
+   await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'resume',mode:'resume',expectedOperationId:'current'});
+   expect(prepareResume).toHaveBeenCalledWith({sessionId:'old',instructions:'',cwd:'/correct'},expect.any(AbortSignal));
   }finally{await f.runtime.close()}
  });
  it('persists intent before side effects and converges concurrent devices and restart',async()=>{
@@ -362,18 +385,39 @@ describe('stop a project Agent while keeping its conversation',()=>{
   const prepareResume=vi.fn(async()=>({executable:'/resume',args:[]}));
   const verifyForegroundProcess=vi.fn(async()=>true);
   const verifyStopRecovery=vi.fn(async()=>{});
+  const resolveAdoptionCwd=vi.fn(async()=>join(f.project.rootPath,'健康-JDQ'));
   const release=vi.fn();
   const conversation={pauseSessionDelivery:vi.fn(async()=>release)};
-  const deps={...f.deps,conversation,verifyForegroundProcess,currentRun:()=>lease,launchFor:()=>({...f.deps.launchFor(),prepareResume,verifyStopRecovery})};
+  const deps={...f.deps,conversation,verifyForegroundProcess,currentRun:()=>lease,launchFor:()=>({...f.deps.launchFor(),prepareResume,verifyStopRecovery,resolveAdoptionCwd})};
   const service=createProjectAgentLaunchService(deps);
   const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'initial'});
   const choice={expectedVersion:1,expectedOperationId:state.operationId,expectedRunId:lease.ref.runId};
   const stop=()=>service.stop(f.project.id,f.role.id,choice);
   const restart=(requestId='restart')=>service.restart(f.project.id,f.role.id,{...choice,requestId});
   const read=()=>service.read(f.project.id,f.role.id);
-  return {...f,service,deps,state,choice,stop,restart,read,prepareResume,verifyForegroundProcess,verifyStopRecovery,release,
+  return {...f,service,deps,state,choice,stop,restart,read,prepareResume,verifyForegroundProcess,verifyStopRecovery,resolveAdoptionCwd,release,
    replace:(sessionId='thread-new')=>{lease={...lease,ref:{...lease.ref,runId:'run-new',sessionId}}}};
  }
+ it('keeps a legacy adoption running on a failed handoff and verifies the corrected directory before restart',async()=>{
+  const f=await running();try{
+   const db=f.runtime.requireDatabase();
+   db.prepare("UPDATE project_agent_launches SET record_json=json_set(record_json,'$.nativeInstructions',json('true'),'$.cwd','/wrong','$.nativeSession.cwd','/wrong')").run();
+   const record=()=>db.prepare('SELECT record_json FROM project_agent_launches').get()!.record_json;
+   const before=record();
+   f.resolveAdoptionCwd.mockRejectedValueOnce(new Error('unknown'));
+   await expect(f.stop()).rejects.toMatchObject({code:'PROJECT_AGENT_RECOVERY_UNVERIFIED'});
+   expect(record()).toBe(before);
+   expect(f.carrier.destroy).not.toHaveBeenCalled();
+   f.carrier.destroy.mockImplementation(async(_intent,check)=>{
+    await check();f.setObserved({kind:'missing'});return {kind:'missing'};
+   });
+   await f.restart();
+   const cwd=join(f.project.rootPath,'健康-JDQ');
+   expect(f.resolveAdoptionCwd).toHaveBeenCalledTimes(2);
+   expect(f.verifyStopRecovery).toHaveBeenCalledWith({cwd,sessionId:'thread-one'},expect.any(AbortSignal),f.carrier.readLaunchEnvironment);
+   expect(f.prepareResume).toHaveBeenCalledWith({cwd,sessionId:'thread-one',instructions:''},expect.any(AbortSignal));
+  }finally{await f.runtime.close()}
+ });
  it('restarts once under the same role lock, even when tmux reuses the old pane number',async()=>{
   const f=await running();try{
    const lock=vi.spyOn(f.deps.lock,'withLock');
