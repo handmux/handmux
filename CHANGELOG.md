@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.38.3] - 2026-12-14
+
 ### Added
 
 - 设置的「关于」分组新增「诊断信息」，可查看并复制版本、浏览器环境、功能检测结果和最近的异常摘要，方便在手机上反馈问题。诊断信息不会自动上传。
