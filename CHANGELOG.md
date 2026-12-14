@@ -4,10 +4,6 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
-### Fixed
-
-- 修复部分浏览器限制 UUID 接口时，发送消息、托管项目资源、启动 Agent 或执行任务可能失败的问题。
-
 ## [0.38.3] - 2026-12-14
 
 ### Added
@@ -16,6 +12,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复部分浏览器限制 UUID 接口时，发送消息、托管项目资源、启动 Agent 或执行任务可能失败的问题。
 - 修复浏览器限制访问剪贴板接口时，未尝试备用复制方式的问题。
 - 修复恢复项目 Codex 会话后再次提示“暂时无法确认运行状态”的问题。原进程和会话仍可核验时，自动修复旧版本保存的错误关联。
 - 修复通过局域网 HTTP 等方式访问时，在项目中点击「新建终端」没有反应的问题。

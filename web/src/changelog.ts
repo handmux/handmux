@@ -32,6 +32,7 @@ export const CHANGELOG: ChangelogEntry[] = [
         '修复重新打开 Codex 长对话时，已回答的问题重复出现在底部的问题。',
         '修复通过局域网 HTTP 访问时点击「新建终端」无反应的问题。',
         '浏览器限制剪贴板访问时，自动尝试备用复制方式。',
+        '修复浏览器限制 UUID 接口时，发送消息、托管项目资源、启动 Agent 或执行任务可能失败的问题。',
       ],
       en: [
         'View and copy versions, browser capabilities and recent error summaries in Settings → About → Diagnostics. Nothing is uploaded automatically.',
@@ -39,6 +40,7 @@ export const CHANGELOG: ChangelogEntry[] = [
         'Answered questions no longer appear twice when you reopen a long Codex conversation.',
         'Fixed New Terminal when accessing a project over HTTP on your local network.',
         'Handmux tries another copy method when the browser blocks clipboard access.',
+        'Fixed failures when sending messages, adding existing resources to projects, starting Agents or running tasks in browsers that restrict UUID access.',
       ],
     },
   },
