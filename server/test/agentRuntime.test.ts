@@ -608,7 +608,7 @@ describe('AgentRuntime composition root', () => {
       }) },
       stateDirectory: directory(), authToken: AUTH_TOKEN,
       adapterFactories: factories,
-      conversationStartupBlockReason: 'legacy Codex migration conflict',
+      conversationDispatchFences: { codex: 'legacy Codex migration conflict' },
     });
     runtimes.push(runtime);
     const leases = Object.fromEntries(await Promise.all(ids.map(async (id, index) => [
@@ -1305,6 +1305,7 @@ describe('AgentRuntime composition root', () => {
               wait: vi.fn(async () => {}),
             }),
             start: () => inbox.start(),
+            onDiscovery: ({ panes }) => inbox.onDiscovery(panes),
           };
         },
       },
@@ -1795,7 +1796,12 @@ describe('AgentRuntime composition root', () => {
         sessionId: 'claude-session', transcriptPath: null, agent: 'claude',
       })),
     };
+    let managed = false;
+    let wake!: () => void;
     const codexApp = {
+      start(listener: () => void) { wake = listener; },
+      close: vi.fn(),
+      hasSocketCandidate: () => managed,
       discover: vi.fn(async () => ({ managed: true, threadId: 'codex-thread' })),
       inboxStates: vi.fn(async () => ({
         '%2': { kind: codexKind, msg: codexKind, ts: codexKind === 'working' ? 10 : 20, threadId: 'codex-thread' },
@@ -1824,6 +1830,10 @@ describe('AgentRuntime composition root', () => {
     });
     runtimes.push(runtime);
     await runtime.start();
+    await new Promise(resolve => setTimeout(resolve, 550));
+    expect(codexApp.inboxStates).not.toHaveBeenCalled();
+    managed = true;
+    wake();
     await vi.waitFor(() => expect(runtime.inbox.read().records).toEqual(expect.arrayContaining([
       expect.objectContaining({ run: expect.objectContaining({ agentId: 'codex', sessionId: 'codex-thread' }), state: 'working' }),
     ])), { timeout: 2_000 });
@@ -1842,6 +1852,11 @@ describe('AgentRuntime composition root', () => {
     ])), { timeout: 2_000 });
     expect(list).toHaveBeenCalledTimes(reads);
     expect(codexApp.inboxStates).toHaveBeenLastCalledWith([expect.objectContaining({ id: '%2' })]);
+    managed = false;
+    wake();
+    await vi.waitFor(() => expect(runtime.inbox.read().records).toEqual([]));
+    await runtime.close();
+    expect(codexApp.close).toHaveBeenCalledOnce();
   });
 
   it('replaces a Pi run once for an idempotent native session generation', async () => {

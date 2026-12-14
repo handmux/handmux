@@ -44,6 +44,16 @@ describe('useAgentIntegrations', () => {
     expect(result.current.items[0]).toMatchObject({ name: 'claude', status: 'ready' });
   });
 
+  it('preserves the registration when the enable result only carries status', async () => {
+    const item = { name: 'future', label:'Future Tool', managed:true, status:'not-enabled' as const };
+    vi.mocked(readAgentIntegrations).mockResolvedValueOnce([item]);
+    vi.mocked(enableAgentIntegration).mockResolvedValueOnce({name:'future',status:'ready',changed:true});
+    const { result } = renderHook(() => useAgentIntegrations());
+    await waitFor(() => expect(result.current.items).toEqual([item]));
+    await act(async () => result.current.enable('future'));
+    expect(result.current.items[0]).toMatchObject({...item,status:'ready'});
+  });
+
   it('uses a valid non-ready mutation result without reporting a transport error', async () => {
     vi.mocked(readAgentIntegrations).mockResolvedValue(disabled);
     vi.mocked(enableAgentIntegration).mockResolvedValue({

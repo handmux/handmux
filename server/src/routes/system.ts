@@ -6,12 +6,15 @@ import type {ProjectAgentLaunchService} from '../projectTask/agentLaunch.js';
 import express from 'express';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sharedObservation } from '../sharedObservation.js';
+import { TMUX_DISCOVERY_MS, type TmuxPaneSnapshot } from '../tmux/paneSnapshot.js';
 import { isSessionId } from '../tmux/commands.js';
 import { asrConfig } from '../asr/config.js';
 import { voiceProviderRegistry } from '../asr/providerRegistry.js';
 import { hooksStatus, installHooks } from '../cli/claudeHooks.js';
 import {
-  agentIntegrationStatus,
+  listAgentIntegrations,
+  managedIntegration,
   defaultAgentIntegrationContext,
   enableAgentIntegration,
 } from '../cli/agentIntegration.js';
@@ -24,13 +27,14 @@ import type { AgentRuntime } from '../agent-runtime/runtime.js';
 import type { LivePane } from '../agent-runtime/adapter.js';
 import type { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import type { ShortcutConfig } from '../shortcutConfig.js';
-import type { AgentIntegrationContext, AgentName } from '../cli/agentIntegration.js';
+import type { AgentIntegrationContext } from '../cli/agentIntegration.js';
 import type { FillerFilterLevel } from '../asr/providerRegistry.js';
 import type { TerminalBackends } from '../terminalBackends.js';
 import { RELEASE_VERSION } from '../version.js';
 
 type TakeoverCommands = Parameters<typeof takeoverOrphan>[0]['commands'];
 interface LivePaneCommands {
+  paneSnapshot?: TmuxPaneSnapshot;
   listLivePanes?(): Promise<Array<{
     id: string; cmd: string; tty: string; session: string; window: string; windowName: string;
   }>>;
@@ -64,17 +68,6 @@ const errorMessage = (error: unknown): string => error instanceof Error ? error.
 const here = dirname(fileURLToPath(import.meta.url));
 const HOOKS_SRC = resolvePath(here, '../../hooks'); // server/hooks (bundled scripts)
 const PI_ENTRY = resolvePath(here, '../../connectors/pi/index.js');
-// Every Agent the phone may manage here. The Web client keeps its own mirrored name list
-// (web/src/agentIntegrationApi.ts `NAMES`): adding one here without adding it there is invisible to the
-// user in the best case, and a client that insists on a FIXED set breaks its whole panel in the worst — it
-// must tolerate whatever subset this list reports. Keep the two in step, and keep the client's check
-// "whatever known rows are present", never a count.
-// `codex` is listed to be SHOWN, not managed: it has nothing to install (Handmux drives it through its own
-// App Server), so its row is read-only — 已接入 / 未安装 and no action. It therefore stays out of the
-// enableable set below, and this endpoint never becomes the thing that writes ~/.codex.
-const WEB_AGENT_INTEGRATIONS = ['claude', 'pi', 'codebuddy', 'codex'] as const satisfies readonly AgentName[];
-// Which listed Agents the Web surface may actually install/repair. Codex is absent on purpose.
-const WEB_ENABLEABLE_INTEGRATIONS = ['claude', 'pi', 'codebuddy'] as const;
 const FILLER_FILTER_LEVELS = ['low', 'medium', 'high'] as const satisfies readonly FillerFilterLevel[];
 
 const requestFillerFilter = (value: unknown): FillerFilterLevel | null => {
@@ -163,28 +156,16 @@ export function systemRoutes({
     } catch (e) { return res.status(500).json({ ok: false, error: String(e) }); }
   });
 
-  // User-facing Agent integration management. The shared CLI service owns all provider-specific status,
-  // ownership, repair, and install behavior; Web only exposes Claude Code and Pi as product concepts.
   r.get('/agent-integrations', (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      return res.json({
-        integrations: WEB_AGENT_INTEGRATIONS.map((name) => {
-          const status = agentIntegrationStatus(name, integrationContext);
-          return {
-            name,
-            status,
-            ...(name === 'claude' && status === 'not-enabled'
-              && hooksStatus(integrationContext.home) === 'no-claude'
-              ? { reason: 'initialize-first' as const } : {}),
-          };
-        }),
-      });
-    } catch (error) { return next(error); }
+    try { return res.json({ integrations:listAgentIntegrations(integrationContext) }); }
+    catch (error) { return next(error); }
   });
 
   r.post('/agent-integrations/:name/enable', (req: Request, res: Response, next: NextFunction) => {
-    const name = WEB_ENABLEABLE_INTEGRATIONS.find((candidate) => candidate === req.params.name);
-    if (!name) return res.status(404).json({ error: 'agent integration not found' });
+    const {name} = req.params;
+    if (typeof name !== 'string' || !managedIntegration(name)) {
+      return res.status(404).json({ error: 'agent integration not found' });
+    }
     try { return res.json(enableAgentIntegration(name, integrationContext)); }
     catch (error) { return next(error); }
   });
@@ -336,11 +317,16 @@ export function systemRoutes({
     } catch (e) { return next(e); }
   });
 
-  // Orphan Claude sessions: `claude` processes running on this host but NOT inside a tmux pane, so
-  // handmux can't steer them. Surfaced at the bottom of the Inbox with a "takeover" (spawn
-  // `claude --resume` in tmux). Best-effort process scan (see orphans.js); never throws.
+  // Only drawer reads share results. Takeover and its pre-kill check bypass both snapshots.
+  const orphanDisplay = sharedObservation(() => scanOrphans({
+    ...orphanScanOpts,
+    ...(agentRuntime?.livePanes ? { listManagedPanes: () => agentRuntime.livePanes!('roster') } : {}),
+    ...(commands.paneSnapshot ? {
+      tmuxMembership: () => commands.paneSnapshot!.rows(['pane_tty', 'pane_pid']).catch(() => []),
+    } : {}),
+  }), TMUX_DISCOVERY_MS);
   r.get('/orphans', async (_req: Request, res: Response, next: NextFunction) => {
-    try { return res.json(await scanOrphans(orphanScanOpts)); } catch (e) { return next(e); }
+    try { return res.json(await orphanDisplay.read()); } catch (e) { return next(e); }
   });
 
   // Take over an orphan: spawn `claude --resume <sessionId>` in tmux and (default) SIGTERM the original.
@@ -358,6 +344,7 @@ export function systemRoutes({
         { commands, scanOpts: orphanScanOpts },
         { pid, sessionId, target: t, kill: kill !== false },
       );
+      orphanDisplay.invalidate();
       if (out.error) return res.status(out.status ?? 500).json({ error: out.error });
       return res.json(out);
     } catch (e) { return next(e); }

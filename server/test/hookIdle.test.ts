@@ -58,3 +58,43 @@ it('shares the runtime poll across idle hook connectors, refreshing immediately 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('does not add idle timers or per-shell probes to the Runtime heartbeat', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hook-beat-'));
+  vi.useFakeTimers();
+  const listLivePanes = vi.fn(async () => Array.from({ length: 20 }, (_, i) => ({
+    id: '%' + i, cmd: 'zsh', tty: '/dev/ttys' + i, session: 'main', window: '@1', windowName: 'shell',
+  })));
+  const panes = new TmuxAgentPaneSource({ commands: { listLivePanes }, pollMs: 3000 });
+  const inspectForeground = vi.fn(async () => null);
+  const inspectForegroundGroup = vi.fn(async () => []);
+  const connectors = [ClaudeHookBridgeConnector, CodeBuddyHookBridgeConnector].map((Connector, index) =>
+    new Connector({
+      panes, process: { inspectForeground, inspectForegroundGroup },
+      socketPath: path.join(root, 'bridge'), credentialFile: path.join(root, 'credential'),
+      stateDirectory: path.join(root, 'client' + index), hookStateFile: path.join(root, 'state' + index),
+      eventDirectory: path.join(root, 'events' + index),
+    }));
+  const stat = vi.spyOn(fs, 'statSync');
+  const unsubscribe = panes.subscribe(snapshot => {
+    for (const connector of connectors) {
+      connector.onDiscovery({ panes: snapshot, candidates: new Map(), unknown: new Set() });
+    }
+  });
+  try {
+    const before = vi.getTimerCount();
+    for (const connector of connectors) connector.start('runtime');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(listLivePanes).toHaveBeenCalledTimes(4);
+    expect(inspectForeground).not.toHaveBeenCalled();
+    expect(inspectForegroundGroup).not.toHaveBeenCalled();
+    expect(stat.mock.calls.filter(([file]) => String(file).startsWith(root))).toHaveLength(16);
+    expect(vi.getTimerCount()).toBe(before);
+  } finally {
+    stat.mockRestore();
+    unsubscribe();
+    await Promise.all(connectors.map(connector => connector.close()));
+    vi.useRealTimers();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

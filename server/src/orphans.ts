@@ -64,6 +64,8 @@ interface ScanOptions {
   sessionsDir?: string;
   /** Additional tmux server sockets whose panes should count as managed too. */
   tmuxSockets?: readonly string[];
+  // Display only. Takeover always obtains fresh membership independently.
+  tmuxMembership?: () => Promise<readonly [string, string][]>;
   listManagedPanes?: () => Promise<readonly { tty?: string; foregroundPid?: number }[]>;
   [key: string]: unknown;
 }
@@ -209,21 +211,27 @@ export async function takeoverOrphan(
 // server, which pin the dir off the resolved $HOME).
 export async function scanOrphans({
   run = defaultRun, home = os.homedir(), busyMs = 8000, now = Date.now, agents = AGENTS,
-  tmuxSockets = [], listManagedPanes, ...dirOverrides
+  tmuxSockets = [], listManagedPanes, tmuxMembership, ...dirOverrides
 }: ScanOptions = {}): Promise<OrphanScanResult[]> {
+  if (!agents.length) return [];
   const tmuxArgs = ['list-panes', '-a', '-F', tmuxFormat(['pane_tty', 'pane_pid'])];
   const extraSockets = [...new Set(tmuxSockets.filter((socket): socket is string => (
     typeof socket === 'string' && socket.length > 0
   )))];
-  const [managedPanes, psOut, ...tmuxOutputs] = await Promise.all([
+  const [managedPanes, psOut, membershipRows, ...tmuxOutputs] = await Promise.all([
     listManagedPanes?.().catch(() => []) ?? [],
     run('ps', ['-Ao', 'pid=,ppid=,stat=,etime=,tty=,args=']),
-    run('tmux', tmuxArgs),
+    tmuxMembership?.(),
+    ...(tmuxMembership ? [] : [run('tmux', tmuxArgs)]),
     ...extraSockets.map((socket) => run('tmux', ['-S', socket, ...tmuxArgs])),
   ]);
   // Each tmux invocation may end with a newline. Parse outputs separately so joining them cannot
   // manufacture an empty row that the q-escaped parser would reject.
   const membership = { ttys: new Set<string>(), pids: new Set<number>() };
+  for (const [tty, pid] of membershipRows ?? []) {
+    if (tty) membership.ttys.add(normTty(tty));
+    if (Number(pid) > 0) membership.pids.add(Number(pid));
+  }
   for (const output of tmuxOutputs) {
     const part = parsePaneMembership(output);
     for (const tty of part.ttys) membership.ttys.add(tty);

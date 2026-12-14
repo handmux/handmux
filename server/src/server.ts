@@ -13,9 +13,6 @@ import { loadUploadExts } from './uploadTypes.js';
 import { createClaudeEvents } from './claudeEvents.js';
 import { createCodebuddyEvents } from './codebuddyEvents.js';
 import { logDetail } from './logDetail.js';
-import { syncHooks } from './cli/claudeHooks.js';
-import { syncHooks as syncCodebuddyHooks } from './cli/codebuddyHooks.js';
-import { syncPiExtension } from './cli/piExtension.js';
 import { removeLegacyCodexHooks } from './cli/legacyCodexHooks.js';
 import {
   agentRuntimeDirectoryPath,
@@ -87,7 +84,7 @@ import { ApiAccountService, apiAccountsPath } from './apiAccounts.js';
 import { ClaudeHookBridgeConnector } from '../connectors/claude/index.js';
 import { CodeBuddyHookBridgeConnector } from '../connectors/codebuddy/index.js';
 import { SERVER_VERSION, SERVER_VERSION_HEADER } from './version.js';
-import { defaultAgentIntegrationContext } from './cli/agentIntegration.js';
+import { defaultAgentIntegrationContext, syncAgentIntegrations } from './cli/agentIntegration.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -207,7 +204,7 @@ const workspace = createWorkspaceRuntime({
   home,
 });
 
-// Reconciliation uses a shared pane roster. The legacy Hook sources still inspect tmux.
+// All adapters observe the shared Runtime roster. Hook files can wake a fresh tmux check.
 const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: TMUX_DISCOVERY_MS });
 const agentPanes = createRexAgentPaneSource({
   tmux: tmuxAgentPanes, socket: cfg.terminalBackends.rex === true ? rexSocket : undefined, agentIds: ['codex'],
@@ -243,7 +240,6 @@ async function listManagedRexCodexPanes(paneId?: string): Promise<string[]> {
 
 // Claude states come from Hooks; Codex states come only from App Server. Both feed the same inbox and
 // workspace checkpointer, but no Codex Hook state is accepted as a fallback.
-let events: ReturnType<typeof createClaudeEvents> | null = null;
 codexApp = createCodexAppServer({
   home: agentHome,
   listRexPanes: listManagedRexCodexPanes,
@@ -253,21 +249,11 @@ codexApp = createCodexAppServer({
   },
   // Conversation Core is the only queue owner. The legacy file is migrated above and retained as a backup.
   outboxStore: null,
-  onStateChange: () => {
-    if (!events) return;
-    events.getStates().then(() => workspace.requestReconcile()).catch(() => {});
-  },
+  onStateChange: workspace.requestReconcile,
 });
-// Legacy Hook watching still drives workspace reconciliation and compatibility reads. Canonical Agent
-// notifications are delivered below from Inbox Core, so this reader no longer owns Web Push side effects.
-events = createClaudeEvents({ commands, codexApp, file: stateFile, onStateChange: workspace.requestReconcile });
-events.start();
-try {
-  codexApp.start();
-  health.set('codex', 'ready');
-} catch {
-  health.set('codex', 'degraded', 'codex-start-failed');
-}
+// Only used for pre-baseline compatibility reads and native session evidence.
+// The Hook connector owns the file watcher and notifies the workspace directly.
+const events = createClaudeEvents({ commands, codexApp, file: stateFile });
 // CodeBuddy's state file is read by the Inbox Connector below AND by the conversation lens's pane → session
 // bind, so it is resolved once here, above both.
 // A refused send is the hardest report to act on: the user sees "终端有未确认的草稿" over an editor they
@@ -310,14 +296,30 @@ async function verifyRexForeground(pane: string, expected: ForegroundProcessIden
   }
 }
 
+const socketPath = path.join(agentRuntimeDirectory, 'bridge', 'agent.sock');
+const hookOptions = (id: string, file: string) => ({
+  socketPath,
+  credentialFile: path.join(agentRuntimeDirectory, 'bridge-credential.json'),
+  stateDirectory: path.join(agentRuntimeDirectory, 'connectors', id),
+  hookStateFile: file,
+  eventDirectory: `${file}.events`,
+  onStateChange: workspace.requestReconcile,
+  panes: tmuxAgentPanes,
+  process: agentProcess,
+  logger: (message: string, error?: unknown) => console.warn(`[handmux] ${message}${logDetail(error)}`),
+});
+
 const agentRuntime = createBuiltinAgentRuntime({
+  socketPath,
+  claudeConnector: new ClaudeHookBridgeConnector({ ...hookOptions('claude', stateFile), nativeTail: events.nativeTail }),
+  codebuddyConnector: new CodeBuddyHookBridgeConnector(hookOptions('codebuddy', codebuddyStateFile)),
   onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
   home: agentHome,
   panes: agentPanes,
   process: agentProcess,
   stateDirectory: agentRuntimeDirectory,
   conversationRestartReceipts: codexRestartReceipts,
-  ...(conversationStartupBlockReason === undefined ? {} : { conversationStartupBlockReason }),
+  ...(conversationStartupBlockReason === undefined ? {} : { conversationDispatchFences: { codex: conversationStartupBlockReason } }),
   claudeEvents: events,
   claudeProjectsRoot: path.join(agentHome, '.claude', 'projects'),
   codebuddyProjectsRoot,
@@ -434,36 +436,6 @@ const agentRuntime = createBuiltinAgentRuntime({
     ), pane, threadId);
   },
 });
-const claudeInboxBridge = new ClaudeHookBridgeConnector({
-  nativeTail: events.nativeTail,
-  socketPath: agentRuntime.socketPath,
-  credentialFile: path.join(agentRuntimeDirectory, 'bridge-credential.json'),
-  stateDirectory: path.join(agentRuntimeDirectory, 'connectors', 'claude'),
-  hookStateFile: stateFile,
-  eventDirectory: `${stateFile}.events`,
-  panes: tmuxAgentPanes,
-  process: agentProcess,
-  logger: (message, error) => {
-    const detail = logDetail(error);
-    console.warn(`[handmux] ${message}${detail}`);
-  },
-});
-// CodeBuddy drives the same Hook pipeline into its own state file. Its out-of-band reconciliation — the
-// transcript read that closes a gate no Hook closes — is CodeBuddy's own (see connectors/codebuddy and
-// agents/codebuddyNativeTail.ts); the connector supplies it, so nothing is configured here.
-const codebuddyInboxBridge = new CodeBuddyHookBridgeConnector({
-  socketPath: agentRuntime.socketPath,
-  credentialFile: path.join(agentRuntimeDirectory, 'bridge-credential.json'),
-  stateDirectory: path.join(agentRuntimeDirectory, 'connectors', 'codebuddy'),
-  hookStateFile: codebuddyStateFile,
-  eventDirectory: `${codebuddyStateFile}.events`,
-  panes: tmuxAgentPanes,
-  process: agentProcess,
-  logger: (message, error) => {
-    const detail = logDetail(error);
-    console.warn(`[handmux] ${message}${detail}`);
-  },
-});
 const projectAgentLaunch = createProjectAgentLaunchService({
     conversation: agentRuntime.conversation,
     onProcessHandoff: (paneId,result)=>console.info('[handmux] Project Agent process handoff',paneId,result),
@@ -490,40 +462,29 @@ const inboxPush = new InboxPushProjection({
   },
 });
 inboxPush.start();
-agentRuntime.start().catch((error) => {
+agentRuntime.start().then(() => {
+  const ready = agentRuntime.health().some(entry =>
+    entry.adapterId === 'codex' && !entry.capability && entry.availability === 'ready');
+  if (ready) health.set('codex', 'ready');
+  else health.set('codex', 'degraded', 'codex-start-failed');
+}).catch((error) => {
+  health.set('codex', 'degraded', 'codex-start-failed');
   const detail = error instanceof Error ? error.stack ?? error.message : String(error);
   console.warn(`[handmux] Agent Runtime unavailable\n${detail}`);
   for (const entry of agentRuntime.health()) {
     console.warn(`[handmux] Agent Runtime adapter ${entry.adapterId}: ${entry.availability}${entry.message ? ` — ${entry.message}` : ''}`);
   }
 });
-claudeInboxBridge.start();
-codebuddyInboxBridge.start();
 workspace.start().catch(() => {});
 
-// Keep an already-opted-in user's Claude hooks in step with this handmux version on restart: newly-added
-// lifecycle events (e.g. SessionStart, which rebinds the 对话 lens after /clear) and a refreshed
-// handmux-write.cjs land via `./deploy.sh` alone — no phone re-enable. A strict no-op unless our hooks are
-// already installed; best-effort and must never block or crash startup (pure fs, no subprocess).
-try {
-  syncHooks(agentHome, {
-    srcDir: path.resolve(here, '../hooks'),
-    stateFile,
-  });
-} catch { /* best effort — hook sync never fails startup */ }
-// The same roll-forward for an already-opted-in CodeBuddy: newly-added lifecycle events and a refreshed
-// notify script land via a plain restart. A strict no-op unless its hooks are installed.
-try {
-  syncCodebuddyHooks(agentHome, {
-    srcDir: path.resolve(here, '../hooks'),
-    stateFile: codebuddyStateFile,
-  });
-} catch { /* best effort — hook sync never fails startup */ }
-// Keep an explicitly installed Pi wrapper pointed at this package version (notably across Homebrew
-// Cellar upgrades). Absent or foreign extensions are untouched; this never opts a user in silently.
-try {
-  syncPiExtension(home, { entryFile: path.resolve(here, '../connectors/pi/index.js') });
-} catch { /* best effort — Pi integration never fails startup */ }
+const agentIntegrationContext = defaultAgentIntegrationContext({
+  home: agentHome,
+  piEntryFile: path.resolve(here, '../connectors/pi/index.js'),
+  hooksSrcDir: path.resolve(here, '../hooks'),
+  claudeStateFile: stateFile,
+  codebuddyStateFile,
+});
+syncAgentIntegrations(agentIntegrationContext, home);
 // Versions before App Server support installed a marked Handmux block under ~/.codex. Remove only that
 // exact legacy block and Handmux-owned files; all user Codex configuration and third-party hooks remain.
 try { removeLegacyCodexHooks(home); } catch { /* best effort — migration never fails startup */ }
@@ -581,13 +542,7 @@ app.use('/api', createApiRouter({
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
   agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
   terminalBackends,
-  agentIntegrationContext: defaultAgentIntegrationContext({
-    home: agentHome,
-    piEntryFile: path.resolve(here, '../connectors/pi/index.js'),
-    hooksSrcDir: path.resolve(here, '../hooks'),
-    claudeStateFile: stateFile,
-    codebuddyStateFile,
-  }),
+  agentIntegrationContext,
 }));
 app.use('/preview', preview.router);
 app.use(preview.refererFallback);
@@ -660,11 +615,8 @@ const shutdown = createGracefulShutdown({ events, workspace, browser: browserWor
 const handleSignal = () => {
   deviceAccess.close();
   terminalStream.close();
-  codexApp.close();
   inboxPush.close();
   Promise.all([
-    claudeInboxBridge.close(),
-    codebuddyInboxBridge.close(),
     authControl.close().then(() => { auth.close(); }).finally(() => projectTask.close()),
     agentRuntime.close(),
     shutdown(),

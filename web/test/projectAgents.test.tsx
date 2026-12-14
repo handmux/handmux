@@ -13,7 +13,7 @@ vi.mock('../src/projectTask/api.js',()=>({createProjectAgent:vi.fn(),getProjectA
 const project={id:'p1',name:'Project',rootPath:'/repo',description:'',version:1,archivedAt:null,createdAt:'now',updatedAt:'now',repositoryRoot:null,defaultAgent:null,executionMode:'project-root'} as Project;
 const role={id:'r1',projectId:'p1',name:'Dev',agentId:'pi',responsibilities:'Build it',version:1,createdAt:'now',updatedAt:'now'} as ProjectAgentRole;
 const capabilities={inbox:false,conversation:false,interaction:false,subscriptionUsage:false};
-const catalog=[{id:'pi',label:'Pi',capabilities},{id:'new-provider',label:'New Provider',capabilities}];
+const catalog=[{id:'pi',label:'Pi',capabilities:{...capabilities,cliLaunch:false}},{id:'new-provider',label:'New Provider',capabilities:{...capabilities,cliLaunch:true}}];
 const deferred=<T,>()=>{let resolve!:(x:T)=>void;let reject!:(e:Error)=>void;return {promise:new Promise<T>((a,b)=>{resolve=a;reject=b;}),resolve,reject};};
 afterEach(cleanup);
 beforeEach(()=>{vi.clearAllMocks();vi.mocked(getAgentCatalog).mockResolvedValue(catalog);vi.mocked(listProjectAgents).mockResolvedValue([]);});
@@ -63,12 +63,29 @@ describe('Project Agent configuration',()=>{
   expect(styles).toMatch(/\.bind-session-sheet \.settings-close\s*\{[^}]*justify-self:\s*end/);
   if(!initialRole){
    fireEvent.change(name(),{target:{value:'New role'}});
-   fireEvent.click(screen.getByRole('button',{name:'Agent 类型'}));fireEvent.click(screen.getByRole('option',{name:'Pi'}));
+   fireEvent.click(screen.getByRole('button',{name:'Agent 类型'}));fireEvent.click(screen.getByRole('option',{name:'New Provider'}));
   }
   save();expect(dialog.getAttribute('aria-busy')).toBe('true');expect((close as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(close);expect(onClose).not.toHaveBeenCalled();
   await act(async()=>pending.reject(new Error('Please retry')));
   expect((close as HTMLButtonElement).disabled).toBe(false);fireEvent.click(close);expect(onClose).toHaveBeenCalledOnce();
+ });
+ it('only offers launchable types to new roles and never reassigns existing non-launchable roles',async()=>{
+  vi.mocked(getAgentCatalog).mockResolvedValueOnce([...catalog,{id:'unknown',label:'Unknown',capabilities}]);
+  const view=render(<ProjectAgentSheet project={project} role={null} onClose={()=>{}} onSaved={()=>{}}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Agent 类型'}));
+  expect(screen.queryByRole('option',{name:'Pi'})).toBeNull();
+  expect(screen.queryByRole('option',{name:'Unknown'})).toBeNull();
+  expect(screen.getByRole('option',{name:'New Provider'})).toBeTruthy();
+  view.unmount();
+  vi.mocked(getAgentCatalog).mockResolvedValueOnce([catalog[0]!]);
+  vi.mocked(updateProjectAgent).mockResolvedValueOnce(role);
+  render(<ProjectAgentSheet project={project} role={role} onClose={()=>{}} onSaved={()=>{}}/>);
+  expect((await screen.findByRole('button',{name:'Agent 类型'})).textContent).toContain('Pi');
+  expect(screen.getByText('此 Agent 类型暂不支持从项目启动。')).toBeTruthy();
+  fireEvent.change(name(),{target:{value:'Updated'}});
+  await act(async()=>save());
+  expect(updateProjectAgent).toHaveBeenCalledWith('p1','r1',expect.objectContaining({name:'Updated',agentId:'pi'}));
  });
  it('requires explicit name/type and creates configuration from catalog with plain responsibilities',async()=>{
   const onSaved=vi.fn();vi.mocked(createProjectAgent).mockResolvedValue(role);
@@ -86,7 +103,7 @@ describe('Project Agent configuration',()=>{
   render(<ProjectAgentSheet project={project} role={null} onClose={()=>{}} onSaved={()=>{}}/>);
   fireEvent.change(name(),{target:{value:'Draft'}});await screen.findByText('Catalog offline; retry');
   fireEvent.click(screen.getByRole('button',{name:'重试'}));await waitFor(()=>expect(screen.queryByText('Catalog offline; retry')).toBeNull());
-  fireEvent.click(screen.getByRole('button',{name:'Agent 类型'}));fireEvent.click(screen.getByRole('option',{name:'Pi'}));
+  fireEvent.click(screen.getByRole('button',{name:'Agent 类型'}));fireEvent.click(screen.getByRole('option',{name:'New Provider'}));
   const button=screen.getByRole('button',{name:'保存'});fireEvent.click(button);fireEvent.click(button);expect(createProjectAgent).toHaveBeenCalledTimes(1);
   await act(async()=>pending.reject(new Error('Disk full; retry')));expect(name().value).toBe('Draft');expect(screen.getByRole('alert').textContent).toContain('Disk full');
  });

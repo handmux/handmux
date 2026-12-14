@@ -2,7 +2,7 @@
 // (connectors/hookBridge.ts); this module is the Claude PROFILE — the product facts only Claude can answer:
 // which records carry its marking, how a pane proves it is still running Claude, how a `src`+payload maps
 // to an Inbox state, and the out-of-band native Tail reconciliation Claude has and CodeBuddy does not.
-import { classifyClaude } from '../../src/agents/claude.js';
+import { claude, classifyClaude } from '../../src/agents/claude.js';
 import { ClaudeNativeTailReader } from '../../src/agents/claudeNativeTail.js';
 import { HookBridgeConnector, projectHookInbox } from '../hookBridge.js';
 import type {
@@ -36,6 +36,7 @@ function looksLikeClaude(pane: LivePane, foreground: ForegroundProcessIdentity):
 function claudeProfile(nativeTail: ClaudeNativeTailReader) {
   return {
     agentId: 'claude',
+    process: claude.process,
     label: 'Claude',
     attachmentPrefix: 'claude-hook',
     eventPrefix: 'claude-hook',
@@ -43,6 +44,7 @@ function claudeProfile(nativeTail: ClaudeNativeTailReader) {
     matchesAgentPane: looksLikeClaude,
     project: projectClaudeHookInbox,
     nativeTail,
+    observeWorking: true,
   };
 }
 

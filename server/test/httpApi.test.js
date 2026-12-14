@@ -1570,12 +1570,12 @@ describe('Agent integration API', () => {
     const { app, home } = integrationFixture(new Set(['claude', 'pi', 'codebuddy']), true, true);
     const initial = await auth(request(app).get('/api/agent-integrations')).expect(200);
     expect(initial.body.integrations).toEqual([
-      { name: 'claude', status: 'not-enabled' },
-      { name: 'pi', status: 'not-enabled' },
-      { name: 'codebuddy', status: 'not-enabled' },
+      { name: 'claude', label: 'Claude Code', managed: true, status: 'not-enabled' },
+      { name: 'pi', label: 'Pi', managed: true, status: 'not-enabled' },
+      { name: 'codebuddy', label: 'CodeBuddy', managed: true, status: 'not-enabled' },
       // Codex is listed to be SEEN, not enabled: it has nothing to install (Handmux drives it through its
       // own App Server), so its row is whatever PATH says and carries no action.
-      { name: 'codex', status: 'not-installed' },
+      { name: 'codex', label: 'Codex CLI', managed: false, status: 'not-installed' },
     ]);
 
     await auth(request(app).post('/api/agent-integrations/claude/enable')).expect(200, {
@@ -1598,7 +1598,7 @@ describe('Agent integration API', () => {
   it('shows Codex read-only: PATH decides its row, and it stays unmanageable', async () => {
     const { app, home } = integrationFixture(new Set(['claude', 'pi', 'codebuddy', 'codex']), true, true);
     const listed = await auth(request(app).get('/api/agent-integrations')).expect(200);
-    expect(listed.body.integrations).toContainEqual({ name: 'codex', status: 'ready' });
+    expect(listed.body.integrations).toContainEqual({ name: 'codex', label: 'Codex CLI', managed: false, status: 'ready' });
 
     // Listed to be SEEN, not managed: no installer runs, no ~/.codex is created or touched.
     await auth(request(app).post('/api/agent-integrations/codex/enable')).expect(404);
@@ -1612,7 +1612,7 @@ describe('Agent integration API', () => {
     installPiExtension(home, { entryFile: oldEntry });
 
     const before = await auth(request(app).get('/api/agent-integrations')).expect(200);
-    expect(before.body.integrations).toContainEqual({ name: 'pi', status: 'needs-repair' });
+    expect(before.body.integrations).toContainEqual({ name: 'pi', label: 'Pi', managed: true, status: 'needs-repair' });
     await auth(request(app).post('/api/agent-integrations/pi/enable')).expect(200, {
       name: 'pi', status: 'ready', changed: true,
     });
@@ -1620,11 +1620,20 @@ describe('Agent integration API', () => {
     expect(context.executableAvailable('pi')).toBe(true);
   });
 
+  it('shares the first-run check with every Hook installer', async () => {
+    const { app, home } = integrationFixture();
+    const status = await auth(request(app).get('/api/agent-integrations')).expect(200);
+    expect(status.body.integrations).toContainEqual({
+      name:'codebuddy', label:'CodeBuddy', managed:true, status:'not-enabled', reason:'initialize-first',
+    });
+    expect(fs.existsSync(path.join(home, '.codebuddy'))).toBe(false);
+  });
+
   it('requires Claude Code first-run initialization before offering Web enable', async () => {
     const { app, home } = integrationFixture(new Set(['claude', 'pi']), false);
     const status = await auth(request(app).get('/api/agent-integrations')).expect(200);
     expect(status.body.integrations).toContainEqual({
-      name: 'claude', status: 'not-enabled', reason: 'initialize-first',
+      name: 'claude', label: 'Claude Code', managed: true, status: 'not-enabled', reason: 'initialize-first',
     });
     await auth(request(app).post('/api/agent-integrations/claude/enable')).expect(200, {
       name: 'claude', status: 'not-enabled', changed: false,
@@ -1636,17 +1645,17 @@ describe('Agent integration API', () => {
     const missing = integrationFixture(new Set());
     const unavailable = await auth(request(missing.app).get('/api/agent-integrations')).expect(200);
     expect(unavailable.body.integrations).toEqual([
-      { name: 'claude', status: 'not-installed' },
-      { name: 'pi', status: 'not-installed' },
-      { name: 'codebuddy', status: 'not-installed' },
-      { name: 'codex', status: 'not-installed' },
+      { name: 'claude', label: 'Claude Code', managed: true, status: 'not-installed' },
+      { name: 'pi', label: 'Pi', managed: true, status: 'not-installed' },
+      { name: 'codebuddy', label: 'CodeBuddy', managed: true, status: 'not-installed' },
+      { name: 'codex', label: 'Codex CLI', managed: false, status: 'not-installed' },
     ]);
 
     const conflict = integrationFixture();
     fs.mkdirSync(path.dirname(piExtensionFile(conflict.home)), { recursive: true });
     fs.writeFileSync(piExtensionFile(conflict.home), '// user-owned Pi configuration\n');
     const status = await auth(request(conflict.app).get('/api/agent-integrations')).expect(200);
-    expect(status.body.integrations).toContainEqual({ name: 'pi', status: 'conflict' });
+    expect(status.body.integrations).toContainEqual({ name: 'pi', label: 'Pi', managed: true, status: 'conflict' });
     await auth(request(conflict.app).post('/api/agent-integrations/pi/enable')).expect(200, {
       name: 'pi', status: 'conflict', changed: false,
     });

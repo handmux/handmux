@@ -1,6 +1,7 @@
 import { publicQuestionReply, codexAnswerInput, codexAnswerEntries, currentCodexQuestion, codexQuestions, questionMessageId } from './agents/codexAsyncQuestions.js';
 import type { CodexAnswerEntry, CodexAnswerGuard, CodexQuestion } from './agents/codexAsyncQuestions.js';
 import fs from 'node:fs';
+import { watchPath } from './agent-runtime/pathWake.js';
 import { createHash } from 'node:crypto';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +31,6 @@ import type {
 } from './codexStreamProtocol.js';
 
 const RPC_TIMEOUT_MS = 8_000;
-const SOCKET_SCAN_MS = 2_000;
 const READ_ONLY_RPCS = new Set([
   'initialize', 'model/list', 'thread/goal/get', 'thread/loaded/list', 'thread/read', 'thread/turns/list',
 ]);
@@ -412,7 +412,6 @@ export interface NormalizedUserInput {
   questions: NormalizedQuestion[];
 }
 
-interface ScanTimer { unref?(): void }
 
 export interface CodexInteractionSnapshot {
   cursor: number;
@@ -475,9 +474,6 @@ interface CodexAppServerOptions {
   rexSocketIdentity?: (socketPath: string) => string | null;
   now?: () => number;
   onStateChange?: (pane: string) => unknown;
-  scanIntervalMs?: number;
-  setTimer?: (callback: () => void, delay: number) => ScanTimer;
-  clearTimer?: (timer: ScanTimer) => void;
   outboxStore?: {
     read?: () => unknown;
     readStrict?: () => unknown;
@@ -3438,9 +3434,6 @@ export function createCodexAppServer({
   rexSocketIdentity = readRexSocketIdentity,
   now = () => Date.now(),
   onStateChange = () => {},
-  scanIntervalMs = SOCKET_SCAN_MS,
-  setTimer = (callback, delay) => setInterval(callback, delay),
-  clearTimer = (timer) => clearInterval(timer as NodeJS.Timeout),
   outboxStore = null,
   rpcTimeoutMs = RPC_TIMEOUT_MS,
 }: CodexAppServerOptions = {}) {
@@ -3725,7 +3718,6 @@ export function createCodexAppServer({
     return operation;
   }
   let queueSequence = 0;
-  let scanTimer: ScanTimer | null = null;
   let started = false;
   let lifecycle = 0;
   const rexProbes = new Map<string | undefined, Promise<Map<string, string | null>>>();
@@ -3873,17 +3865,47 @@ export function createCodexAppServer({
     return { client, threadId };
   }
 
+  const dir = codexAppSocketPath('%0', home).replace(/\/0\.sock$/, '');
+  let sockets: ReturnType<typeof watchPath> | undefined;
+  let socketNames: Set<string> | undefined;
+  let onSocketsChanged: (() => void) | undefined;
+  let pendingScan: Promise<void> | undefined;
+  let changed = false;
+
+  // A single trailing scan covers a burst of socket replacements during an RPC.
+  function refreshSockets(): Promise<void> {
+    if (!started) return Promise.resolve();
+    if (pendingScan) return pendingScan;
+    const generation = lifecycle;
+    pendingScan = (async () => {
+      do {
+        changed = false;
+        sockets?.refresh();
+        await scan();
+      } while (generation === lifecycle && changed);
+    })().finally(() => {
+      if (generation === lifecycle) pendingScan = undefined;
+    });
+    return pendingScan;
+  }
+
+  function tmuxCandidates(names: string[]) {
+    return new Set(names.filter(name => /^\d+\.sock$/.test(name)).map(name => '%' + name.slice(0, -5)));
+  }
+
   async function scan(): Promise<void> {
-    const dir = codexAppSocketPath('%0', home).replace(/\/0\.sock$/, '');
     let names: string[] = [];
     let listingFailed = false;
     try { names = readdir(dir); } catch (error) {
       listingFailed = (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
     }
-    const tmux = names.filter((name) => /^\d+\.sock$/.test(name)).map((name) => {
-      const pane = `%${name.slice(0, -5)}`;
-      return observe(pane).catch(() => {});
-    });
+    // Directory contents only schedule observations. Sends still verify the live endpoint.
+    const next = listingFailed ? undefined : new Set(names);
+    if (!isDeepStrictEqual(socketNames, next)) {
+      socketNames = next;
+      onSocketsChanged?.();
+    }
+    const tmux = [...tmuxCandidates(names)].map(pane => observe(pane).catch(() => {}));
     // Still verify (and retire) existing connections after their last socket disappears.
     const hasRex = listingFailed || names.some(name => /^r-[a-f0-9]{24}\.sock$/.test(name))
       || [...connections.values()].some(client => client.rexSocketIdentity !== undefined);
@@ -4555,19 +4577,38 @@ export function createCodexAppServer({
       client.answerInput(threadId, requestId, answers);
       return { ok: true };
     },
-    start() {
+    managedTmuxCandidates() {
+      try { return tmuxCandidates(readdir(dir)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set<string>();
+        throw error;
+      }
+    },
+    refreshSockets,
+    hasSocketCandidate(pane: string) {
+      if (!socketNames) return true;
+      const file = codexAppSocketPath(pane, home);
+      return socketNames.has(file.slice(file.lastIndexOf('/') + 1));
+    },
+    start(wake?: () => void) {
       if (started) return;
       started = true;
-      scan().catch(() => {});
-      scanTimer = setTimer(() => scan().catch(() => {}), scanIntervalMs);
-      scanTimer?.unref?.();
+      onSocketsChanged = wake;
+      sockets = watchPath(dir, () => {
+        changed = true;
+        void refreshSockets().catch(() => {});
+      }, true);
+      void refreshSockets().catch(() => {});
     },
     close() {
       started = false;
       lifecycle += 1;
       rexProbes.clear();
-      if (scanTimer) clearTimer(scanTimer);
-      scanTimer = null;
+      sockets?.close();
+      sockets = undefined;
+      socketNames = undefined;
+      onSocketsChanged = undefined;
+      pendingScan = undefined;
       for (const client of connections.values()) client.close();
       connections.clear();
       for (const queue of queues.values()) {

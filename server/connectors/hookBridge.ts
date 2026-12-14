@@ -30,11 +30,14 @@ import type {
   HookProcessFingerprint,
 } from '../src/agents/hookEvents.js';
 import type {
+  AgentProcessIdentity,
   ForegroundProcessIdentity,
   LivePane,
   ProcessContext,
   ReadonlyPaneSource,
 } from '../src/agent-runtime/adapter.js';
+import { watchPath } from '../src/agent-runtime/pathWake.js';
+import type { AgentDiscoveryRound } from '../src/agent-runtime/runtime.js';
 import type { AgentAttachmentCandidate } from '../src/agent-runtime/run.js';
 
 export interface HookInboxProjection {
@@ -69,6 +72,7 @@ export interface HookBridgeNativeTail {
 
 export interface HookBridgeProfile {
   agentId: string;
+  process: AgentProcessIdentity;
   label: string;
   attachmentPrefix: string;
   // The event-ID prefix the SHARED writer stamps on this Agent's durable spool records. It is NOT always the
@@ -87,6 +91,8 @@ export interface HookBridgeProfile {
     context: ProcessContext,
   ): Promise<ForegroundProcessIdentity | null>;
   nativeTail?: HookBridgeNativeTail;
+  // Some providers report completion only via the terminal or native activity registry.
+  observeWorking?: boolean;
 }
 
 interface HookPaneSource extends ReadonlyPaneSource {
@@ -102,6 +108,7 @@ export interface HookBridgeConnectorOptions {
   eventDirectory: string;
   panes: HookPaneSource;
   process: ProcessContext;
+  onStateChange?: () => void;
   pollMs?: number;
   retryDelayMs?: number;
   maxRetryDelayMs?: number;
@@ -287,6 +294,13 @@ export class HookBridgeConnector {
   readonly #panes: HookPaneSource;
   #lastRevision = '/'; // Both Hook paths absent. A pre-existing spool also needs a fresh roster.
   #lastPanes: readonly LivePane[] | undefined;
+  readonly #onStateChange: (() => void) | undefined;
+  readonly #watches: ReturnType<typeof watchPath>[] = [];
+  #wakeTimer: NodeJS.Timeout | undefined;
+  #nextRound: AgentDiscoveryRound | undefined;
+  #working = false;
+  #again = false;
+  #observeNative = false;
   readonly #process: ProcessContext;
   readonly #pollMs: number;
   readonly #spoolMaxFiles: number;
@@ -306,6 +320,7 @@ export class HookBridgeConnector {
   #timer: NodeJS.Timeout | undefined;
   #tail: Promise<void> = Promise.resolve();
   #started = false;
+  #managed = false;
   #closed = false;
 
   constructor({
@@ -317,6 +332,7 @@ export class HookBridgeConnector {
     eventDirectory,
     panes,
     process,
+    onStateChange,
     pollMs = 250,
     retryDelayMs = 100,
     maxRetryDelayMs = 5_000,
@@ -343,6 +359,7 @@ export class HookBridgeConnector {
     this.#panes = panes;
     this.#process = process;
     this.#pollMs = pollMs;
+    this.#onStateChange = onStateChange;
     this.#retryDelayMs = retryDelayMs;
     this.#maxRetryDelayMs = maxRetryDelayMs;
     this.#spoolMaxFiles = spoolMaxFiles;
@@ -351,10 +368,31 @@ export class HookBridgeConnector {
     this.#createClient = createClient;
   }
 
-  start(): void {
+  start(mode: 'runtime' | 'standalone' = 'standalone'): void {
     if (this.#closed) throw new Error(`${this.#profile.label} Hook Bridge Connector is closed`);
     if (this.#started) return;
     this.#started = true;
+    this.#managed = mode === 'runtime';
+    if (!this.#managed) { this.#poll(); return; }
+    const wake = () => {
+      if (this.#closed || this.#wakeTimer) return;
+      // Atomic state and durable writes commonly arrive in one burst.
+      this.#wakeTimer = setTimeout(() => {
+        this.#wakeTimer = undefined;
+        this.#poll();
+      }, 15);
+      this.#wakeTimer.unref();
+    };
+    this.#watches.push(
+      watchPath(this.#hookStateFile, wake),
+      watchPath(this.#eventDirectory, wake, true),
+    );
+  }
+
+  onDiscovery(round: AgentDiscoveryRound): void {
+    if (this.#closed) return;
+    for (const watcher of this.#watches) watcher.refresh();
+    this.#nextRound = round;
     this.#poll();
   }
 
@@ -362,8 +400,8 @@ export class HookBridgeConnector {
     return this.#enqueue(false);
   }
 
-  #enqueue(background: boolean): Promise<void> {
-    const pending = this.#tail.then(() => this.#reconcile(background));
+  #enqueue(background: boolean, round?: AgentDiscoveryRound): Promise<void> {
+    const pending = this.#tail.then(() => this.#reconcile(background, round));
     this.#tail = pending.catch((error) => {
       this.#logger(`${this.#profile.label} Hook Bridge reconciliation failed`, error);
     });
@@ -373,12 +411,15 @@ export class HookBridgeConnector {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#profile.nativeTail?.clear();
+    for (const watcher of this.#watches) watcher.close();
+    if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
+    this.#nextRound = undefined;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
     for (const tracked of this.#clients.values()) tracked.client.close();
     this.#clients.clear();
     await this.#tail.catch(() => {});
+    this.#profile.nativeTail?.clear();
     for (const tracked of this.#clients.values()) tracked.client.close();
     this.#clients.clear();
     await Promise.allSettled([...this.#pendingAcks.values()].map((pending) => pending.promise));
@@ -386,8 +427,23 @@ export class HookBridgeConnector {
 
   #poll(): void {
     if (this.#closed) return;
-    void this.#enqueue(true).catch(() => {}).finally(() => {
+    if (this.#working) { this.#again = true; return; }
+    this.#working = true;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = undefined;
+    const round = this.#nextRound;
+    this.#nextRound = undefined;
+    void this.#enqueue(true, round).catch(() => {}).finally(() => {
+      this.#working = false;
       if (this.#closed) return;
+      if (this.#again) {
+        this.#again = false;
+        this.#poll();
+        return;
+      }
+      // Production has a shared discovery heartbeat. Only native changes without a
+      // Hook (e.g. answering an approval) or outstanding work need a faster retry.
+      if (this.#managed && !this.#observeNative && !this.#pendingAcks.size) return;
       this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
       this.#timer.unref?.();
     });
@@ -439,22 +495,43 @@ export class HookBridgeConnector {
       : this.#process.inspectForeground(pane);
   }
 
-  async #reconcile(background: boolean): Promise<void> {
+  async #reconcile(background: boolean, round?: AgentDiscoveryRound): Promise<void> {
     if (this.#closed) return;
     const profile = this.#profile;
     // Hook writers atomically replace the state and spool files. Wake immediately on a change,
     // otherwise let both providers follow the same tmux poll, even without a running tmux server.
     const revision = () => fileRevision(this.#hookStateFile) + '/' + fileRevision(this.#eventDirectory);
-    const observed = this.#panes.inboxPanes ? revision() : undefined;
-    const refresh = !background || (observed !== undefined && observed !== this.#lastRevision);
-    if (observed !== undefined) this.#lastRevision = observed;
+    const observed = this.#managed || this.#panes.inboxPanes ? revision() : undefined;
+    const changed = observed !== undefined && observed !== this.#lastRevision;
+    const refresh = !background || changed;
+    if (changed) {
+      const stateChanged = observed.split('/')[0] !== this.#lastRevision.split('/')[0];
+      this.#lastRevision = observed;
+      if (stateChanged) this.#onStateChange?.();
+    }
+    if (this.#managed && !refresh && !this.#clients.size && !this.#pendingAcks.size
+      && !round?.candidates.size && observed === '/') return;
     let panes: readonly LivePane[];
     try {
-      panes = await (this.#panes.inboxPanes?.(refresh) ?? this.#panes.list());
+      panes = (!refresh && round?.panes) || await (this.#panes.inboxPanes?.(refresh) ?? this.#panes.list());
     } catch { return; }
+    if (this.#closed) return;
     const unchanged = !refresh && observed !== undefined && panes === this.#lastPanes;
     if (unchanged && !this.#clients.size && !this.#pendingAcks.size) return;
     const paneMap = new Map(panes.map((pane) => [pane.paneId, pane]));
+    const probes = new Map<number, Promise<ForegroundProcessIdentity | null>>();
+    if (round && !refresh) {
+      for (const process of round.candidates.values()) probes.set(process.pid, Promise.resolve(process));
+    }
+    const probe = this.#process.inspectProcess;
+    const inspectProcess = probe && ((pid: number) => {
+      let pending = probes.get(pid);
+      if (!pending) {
+        pending = probe(pid);
+        probes.set(pid, pending);
+      }
+      return pending;
+    });
     const identities = new Map<string, Promise<ForegroundProcessIdentity | null>>();
     const identity = (pane: LivePane): Promise<ForegroundProcessIdentity | null> => {
       let pending = identities.get(pane.paneId);
@@ -483,6 +560,7 @@ export class HookBridgeConnector {
     const state = readHookStateRows(this.#hookStateFile, (agent) => profile.acceptsAgent(agent));
     // Never compare a newly arrived event with an older pane/TTY observation.
     if (observed !== undefined && observed !== revision()) return;
+    let observeNative = false;
     for (const [paneId, pending] of this.#pendingAcks) {
       const pane = paneMap.get(paneId);
       const latest = state.get(paneId);
@@ -491,7 +569,7 @@ export class HookBridgeConnector {
       const replacedSession = anchor && latestSession && pending.sessionId && latestSession !== pending.sessionId;
       const generationMoved = !!anchor && !matchesHookProcess(anchor, pending.process);
       if (replacedSession || !pane || generationMoved
-        || !await recordStillOwnsPane(anchor, pane, this.#process.inspectProcess, () => identity(pane))) {
+        || !await recordStillOwnsPane(anchor, pane, inspectProcess, () => identity(pane))) {
         pending.client.close();
       }
     }
@@ -507,7 +585,7 @@ export class HookBridgeConnector {
       if (event.type !== 'gap') continue;
       const pane = paneMap.get(event.paneId);
       if (!pane) continue;
-      if (!await recordStillOwnsPane(event.process, pane, this.#process.inspectProcess, () => identity(pane))) {
+      if (!await recordStillOwnsPane(event.process, pane, inspectProcess, () => identity(pane))) {
         this.#logger(`Discarding stale ${profile.label} Hook event after pane process replacement`, {
           eventId: event.eventId,
           paneId: event.paneId,
@@ -537,7 +615,7 @@ export class HookBridgeConnector {
       // Same rule as the published events: the row's own fingerprint decides, and a row is only skipped when
       // that fingerprint is positively a different process generation. Skipping it because a foreground scan
       // disagreed is what made a live pane's state vanish.
-      if (!await recordStillOwnsPane(row.process, pane, this.#process.inspectProcess, () => identity(pane))) continue;
+      if (!await recordStillOwnsPane(row.process, pane, inspectProcess, () => identity(pane))) continue;
       const foreground = row.process ?? (await identity(pane));
       if (!foreground) continue;
       if (!row.process && !profile.matchesAgentPane(pane, foreground)) continue;
@@ -564,6 +642,9 @@ export class HookBridgeConnector {
           } };
         } else if (native?.status === 'unknown') projection.snapshot = { availability: 'unavailable' };
       }
+      const current = projection.snapshot.current as { state?: string } | undefined;
+      if (current?.state === 'waiting' || (profile.observeWorking && current?.state === 'working')
+        || projection.snapshot.availability === 'unavailable') observeNative = true;
       const snapshot = gaps.has(paneId) && projection.snapshot.availability !== 'unavailable' ? {
         ...projection.snapshot,
         availability: 'degraded',
@@ -581,11 +662,24 @@ export class HookBridgeConnector {
     profile.nativeTail?.retain(currentNativeSessions);
 
     const liveAgentPanes = new Set(currentStatePanes);
-    for (const pane of panes) {
+    // Only Runtime nominates neutral candidates in production. File notifications process
+    // explicit records but cannot evict an unrelated client or start another discovery scan.
+    const discoveryPanes = round?.panes ?? (this.#managed ? [] : panes);
+    if (this.#managed) {
+      for (const paneId of this.#clients.keys()) {
+        if (paneMap.has(paneId) && (!round || round.unknown.has(paneId))) liveAgentPanes.add(paneId);
+      }
+    }
+    for (const pane of discoveryPanes) {
       if (currentStatePanes.has(pane.paneId)) continue;
       if (unchanged && !this.#clients.has(pane.paneId)) continue;
-      const foreground = await identity(pane);
-      if (!foreground || !profile.matchesAgentPane(pane, foreground)) continue;
+      const fresh = paneMap.get(pane.paneId);
+      if (!fresh || fresh.tty !== pane.tty || fresh.currentCommand !== pane.currentCommand) continue;
+      if (!round && !profile.process.commands.includes(pane.currentCommand)
+        && !profile.process.ambiguousCommands?.includes(pane.currentCommand)
+        && !profile.process.ambiguousCommand?.(pane.currentCommand)) continue;
+      const foreground = round ? round.candidates.get(pane.paneId) : await identity(pane);
+      if (!foreground || (!round && !profile.matchesAgentPane(pane, foreground))) continue;
       liveAgentPanes.add(pane.paneId);
       if (this.#pendingAcks.has(pane.paneId)) continue;
       const gap = gaps.get(pane.paneId)?.event;
@@ -613,7 +707,7 @@ export class HookBridgeConnector {
       // A disconnected/rejected pane must not suspend the shared poller or another pane's events.
       // Keep one acknowledgement in flight per pane to retain its lifecycle ordering.
       if (this.#pendingAcks.has(event.paneId)) continue;
-      if (!await recordStillOwnsPane(event.process, pane, this.#process.inspectProcess, () => identity(pane))) {
+      if (!await recordStillOwnsPane(event.process, pane, inspectProcess, () => identity(pane))) {
         this.#logger(`Discarding stale ${profile.label} Hook event after pane process replacement`, {
           eventId: event.eventId,
           paneId: event.paneId,
@@ -629,6 +723,7 @@ export class HookBridgeConnector {
       // Retain that session's source and original durable payload for a legitimate future resume.
       if (latest?.process && matchesHookProcess(latest.process, foreground)
         && latestSession && sessionId && latestSession !== sessionId) continue;
+      liveAgentPanes.add(event.paneId);
       const client = this.#client(event.paneId, sessionId, foreground);
       if (event.type === 'gap' && persistedSnapshots.get(event.paneId) !== true) continue;
       if (event.type === 'gap' && gap && this.#confirmedGaps.has(gap.key)) continue;
@@ -667,7 +762,8 @@ export class HookBridgeConnector {
       tracked.client.close();
       this.#clients.delete(paneId);
     }
-    if (observed !== undefined) this.#lastPanes = panes;
+    this.#observeNative = observeNative;
+    if (observed !== undefined && !round) this.#lastPanes = panes;
   }
 
   #client(

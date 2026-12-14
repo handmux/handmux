@@ -4067,15 +4067,17 @@ export default function App() {
   const discoverRecoveredRun = useCallback(async (
     paneId: string,
     sessionId: string,
+    agentId: string,
   ): Promise<AgentRunRef | null> => {
     const next = await getAgentDiscovery();
     setAgentDiscovery(next);
-    return next.runs.find((candidate) => candidate.agentId === 'codex'
+    return next.runs.find((candidate) => candidate.agentId === agentId
       && candidate.paneId === paneId && candidate.sessionId === sessionId) ?? null;
   }, []);
   const conversationRecovery = useConversationActivationRecovery(
     projectLiveReady ? currentPaneId : null,
-    projectLiveReady && lens === 'chat' && isAgentConversationEnabled('codex'),
+    projectLiveReady && lens === 'chat' && agentDiscovery?.descriptors.some(descriptor =>
+      descriptor.capabilities.conversationActivation === true && isAgentConversationEnabled(descriptor.id)) === true,
     discoverRecoveredRun,
     onAuthFail,
   );

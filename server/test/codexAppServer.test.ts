@@ -480,7 +480,6 @@ describe('Codex App Server Rex bindings', () => {
         if (state === 'missing') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
         return [];
       },
-      setTimer: () => ({ unref() {} }), clearTimer: () => {},
     });
     try {
       app.start();
@@ -496,7 +495,6 @@ describe('Codex App Server Rex bindings', () => {
     const app = createCodexAppServer({
       home: '/home/test', exists: () => true, readdir: () => [], listRexPanes,
       rexSocketIdentity: () => 'same-socket', connect: () => (proxy = fakeProxy()).ws,
-      setTimer: () => ({ unref() {} }), clearTimer: () => {},
     });
     try {
       app.start();
@@ -520,7 +518,6 @@ describe('Codex App Server Rex bindings', () => {
       listRexPanes: async () => [pane],
       rexSocketIdentity: () => 'socket-1',
       connect: (socketPath) => { paths.push(socketPath); return fakeProxy().ws; },
-      setTimer: () => ({ unref() {} }), clearTimer: () => {},
     });
     try {
       app.start();
@@ -5243,7 +5240,6 @@ describe('Codex App Server client', () => {
     const proxy = fakeProxy({ status: { type: 'active', activeFlags: ['waitingOnApproval'] } });
     const app = createCodexAppServer({
       home: '/home/test', exists: () => true, readdir: () => ['1.sock'], connect: () => proxy.ws,
-      setTimer: () => ({ unref() {} }), clearTimer: () => {},
     });
     app.start();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -5252,25 +5248,39 @@ describe('Codex App Server client', () => {
     app.close();
   });
 
+  it('observes a late socket directory and releases its watcher on close', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'hm-sockets-'));
+    const connect = vi.fn(() => fakeProxy().ws);
+    const app = createCodexAppServer({ home, connect });
+    try {
+      app.start();
+      await app.refreshSockets();
+      const file = codexAppSocketPath('%1', home);
+      mkdirSync(path.dirname(file), { recursive: true });
+      await writeFile(file, '');
+      await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+      app.close();
+      await writeFile(codexAppSocketPath('%2', home), '');
+      await app.refreshSockets();
+      expect(connect).toHaveBeenCalledOnce();
+    } finally {
+      app.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('treats a Codex socket first discovered after startup as a no-replay baseline', async () => {
     let sockets: string[] = [];
-    const scanTimer: { run?: () => Promise<void> } = {};
     let proxy: ReturnType<typeof fakeProxy> | null = null;
     const app = createCodexAppServer({
       home: '/home/test', exists: () => true, readdir: () => sockets,
       connect: () => { proxy ||= fakeProxy(); return proxy.ws; },
-      setTimer: (callback) => {
-        scanTimer.run = async () => callback();
-        return { unref() {} };
-      }, clearTimer: () => {},
     });
     app.start();
-    await Promise.resolve();
-    await Promise.resolve();
+    await app.refreshSockets();
 
     sockets = ['1.sock'];
-    if (!scanTimer.run) throw new Error('scan timer was not installed');
-    await scanTimer.run();
+    await app.refreshSockets();
     const state = (await app.inboxStates([{ id: '%1' }]))['%1'];
 
     expect(state).toMatchObject({ kind: 'done', suppressPush: true });
@@ -5332,7 +5342,6 @@ describe('Codex App Server client', () => {
     const proxy = fakeProxy({ resumeThread: () => completed });
     const app = createCodexAppServer({
       home: '/home/test', exists: () => true, readdir: () => ['1.sock'], connect: () => proxy.ws,
-      setTimer: () => ({ unref() {} }), clearTimer: () => {},
     });
     app.start();
     await new Promise((resolve) => setTimeout(resolve, 0));

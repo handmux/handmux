@@ -71,7 +71,6 @@ import type {
   AgentSessionRef,
   ScopedAgentRunController,
 } from './run.js';
-import type { CodexRestartReceiptStore } from '../agents/codexRestartReceipt.js';
 
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 5_000;
 // Pane navigation tolerates a short stale window; send/control paths do not use this projection.
@@ -148,7 +147,22 @@ export interface AgentRuntimeCapabilityContext extends AgentAdapterContext {
   pauseSessionDelivery(session: AgentSessionRef): Promise<() => void>;
 }
 
+// Observation only. Attachment and every operation still authorize against live evidence.
+export interface AgentDiscoveryRound {
+  panes: readonly LivePane[];
+  candidates: ReadonlyMap<string, ForegroundProcessIdentity>;
+  unknown: ReadonlySet<string>;
+}
+
+interface DiscoveryRoster {
+  panes: readonly LivePane[];
+  at: number;
+  candidates: Map<string, Map<string, ForegroundProcessIdentity>>;
+  unknown: Set<string>;
+}
+
 export interface AgentRuntimeAdapterBinding {
+  onDiscovery?(round: AgentDiscoveryRound): void;
   cliLaunch?: AgentCliLaunchAdapterV1;
   inbox?: true;
   conversation?: AgentConversationAdapterV1;
@@ -221,9 +235,9 @@ export interface AgentRuntimeOptions {
   newBridgeConnectionId?: () => string;
   newBridgeAuthToken?: () => string;
   /** Fail closed without quarantining state when a prerequisite migration could not be verified. */
-  conversationStartupBlockReason?: string;
+  conversationDispatchFences?: Readonly<Record<string, string>>;
   /** Loaded before Runtime construction so pending restarts fence queue dispatch from the first send. */
-  conversationRestartReceipts?: CodexRestartReceiptStore;
+  conversationRestartReceipts?: { isPending(agentId: string, sessionId: string): boolean };
   /** Lifecycle persistence only; implementations must recheck this signal immediately before writing. */
   onSessionAssociated?: (lease: AgentRunLease, signal: AbortSignal) => Promise<void>;
 }
@@ -431,7 +445,7 @@ export class AgentRuntime {
   readonly #transport: LocalAgentBridgeTransportServer;
   #unsubscribePanes: (() => void) | undefined;
   #pendingReconcile: PendingReconcile | undefined;
-  #inboxRoster: { panes: readonly LivePane[]; at: number } | undefined;
+  #inboxRoster: DiscoveryRoster | undefined;
   #reconcileDrain: Promise<void> | undefined;
   #startPromise: Promise<void> | undefined;
   #started = false;
@@ -454,7 +468,7 @@ export class AgentRuntime {
     newRunId,
     newBridgeConnectionId,
     newBridgeAuthToken = () => crypto.randomBytes(32).toString('base64url'),
-    conversationStartupBlockReason,
+    conversationDispatchFences = {},
     conversationRestartReceipts,
     onSessionAssociated,
   }: AgentRuntimeOptions) {
@@ -541,6 +555,7 @@ export class AgentRuntime {
         if (!binding || typeof binding !== 'object'
           || (binding.inbox !== undefined && binding.inbox !== true)
           || (binding.start !== undefined && typeof binding.start !== 'function')
+          || (binding.onDiscovery !== undefined && typeof binding.onDiscovery !== 'function')
           || (binding.onBridgeConnected !== undefined
             && typeof binding.onBridgeConnected !== 'function')) {
           throw new Error('factory returned an invalid binding');
@@ -694,9 +709,7 @@ export class AgentRuntime {
           && this.runs.resolve(ref) === run;
       },
       store: new FileConversationStateStore(conversationStateFile),
-      ...(conversationStartupBlockReason === undefined ? {} : {
-        dispatchFences: { codex: conversationStartupBlockReason },
-      }),
+      dispatchFences: conversationDispatchFences,
       ...(conversationRestartReceipts === undefined ? {} : {
         isSessionRestartPending: (session) => conversationRestartReceipts.isPending(
           session.agentId, session.sessionId,
@@ -749,10 +762,11 @@ export class AgentRuntime {
         }, recurring), 20_000, 'Scheduled message delivery');
       },
     }) : null;
-    if (this.conversation && conversationStartupBlockReason && conversations.codex) {
-      this.#report('codex', {
+    for (const [agentId, message] of Object.entries(conversationDispatchFences)) {
+      if (!this.conversation || !conversations[agentId]) continue;
+      this.#report(agentId, {
         capability: 'conversationDispatch', availability: 'unavailable',
-        message: conversationStartupBlockReason,
+        message,
       });
     }
     this.conversationActivation = Object.keys(conversationActivations).length
@@ -997,6 +1011,7 @@ export class AgentRuntime {
       }
       if (this.#closed) throw new Error('AgentRuntime is closed');
       this.#started = true;
+      if (this.#inboxRoster) this.#publishDiscovery(this.#inboxRoster);
       this.#scheduleMessagesPoll();
     } catch (error) {
       unsubscribe?.();
@@ -1288,9 +1303,12 @@ export class AgentRuntime {
       if (!pending) return;
       this.#pendingReconcile = undefined;
       try {
-        const at = performance.now();
-        await this.#reconcile(pending.snapshot);
-        this.#inboxRoster = { panes: pending.snapshot, at };
+        const roster: DiscoveryRoster = {
+          panes: pending.snapshot, at: performance.now(), candidates: new Map(), unknown: new Set(),
+        };
+        await this.#reconcile(roster);
+        this.#inboxRoster = roster;
+        if (this.#started && !this.#closed) this.#publishDiscovery(roster);
         pending.waiters.forEach((waiter) => waiter.resolve());
       } catch (error) {
         pending.waiters.forEach((waiter) => waiter.reject(error));
@@ -1525,7 +1543,30 @@ export class AgentRuntime {
     } catch { return 'unknown'; }
   }
 
-  async #reconcile(snapshot: readonly LivePane[]): Promise<void> {
+  #publishDiscovery(roster: DiscoveryRoster): void {
+    for (const id of this.#startedBindings) {
+      const binding = this.#bindings.get(id);
+      if (!binding?.onDiscovery) continue;
+      try {
+        binding.onDiscovery({
+          panes: structuredClone(roster.panes.filter(pane => pane.agentIds?.includes(id) ?? true)),
+          candidates: structuredClone(roster.candidates.get(id) ?? new Map()),
+          unknown: new Set(roster.unknown),
+        });
+      } catch (error) {
+        this.#logger.warn('Agent discovery listener failed', { adapterId: id, error: String(error) });
+      }
+    }
+  }
+
+  async #reconcile(roster: DiscoveryRoster): Promise<void> {
+    const snapshot = roster.panes;
+    const remember = (adapterId: string, paneId: string, process: ForegroundProcessIdentity): void => {
+      if (!this.#bindings.get(adapterId)?.onDiscovery) return;
+      let candidates = roster.candidates.get(adapterId);
+      if (!candidates) roster.candidates.set(adapterId, candidates = new Map());
+      candidates.set(paneId, process);
+    };
     const panes = new Map(snapshot.map((pane) => [pane.paneId, pane]));
     // Pane presence, independent of Agent/process or session name, owns scheduled-data lifetime.
     const scheduledPaneIds = this.scheduledMessages?.paneIds();
@@ -1553,6 +1594,10 @@ export class AgentRuntime {
       if (tracked.lease.signal.aborted || this.runs.resolve(tracked.lease.ref) !== tracked.lease) continue;
       const pane = panes.get(tracked.lease.ref.paneId);
       const verdict = pane ? await this.#verifyTracked(tracked, pane) : 'invalid';
+      if (verdict === 'unknown') roster.unknown.add(tracked.lease.ref.paneId);
+      if (verdict === 'valid' && tracked.candidate.process.startedAt !== undefined) {
+        remember(tracked.adapter.id, tracked.lease.ref.paneId, tracked.candidate.process);
+      }
       // Consume the retry before launching it. Other panes never wait for a metadata write.
       if (verdict === 'valid' && tracked.associationRetries && !this.#closed) {
         const remaining = tracked.associationRetries - 1;
@@ -1567,13 +1612,16 @@ export class AgentRuntime {
       !this.#lifecycles.get(adapter.id)?.abort.signal.aborted
     ));
     for (const pane of panes.values()) {
+      if (pane.availability === 'unknown') roster.unknown.add(pane.paneId);
       if (this.#closed || pane.availability === 'unknown' || this.runs.currentForPane(pane.paneId)) continue;
       const context = this.#processContext(pane);
       const adapters = activeAdapters.filter(adapter => pane.agentIds?.includes(adapter.id) ?? true);
       const identity = await resolveAgentIdentity(pane, adapters, context, {
         verifyTimeoutMs: this.#verifyTimeoutMs,
       });
-      if (identity.kind !== 'matched' || identity.adapter.process.runtimeAttach !== true) continue;
+      if (identity.kind === 'unknown') roster.unknown.add(pane.paneId);
+      if (identity.kind !== 'matched') continue;
+      if (!identity.adapter.process.runtimeAttach && !this.#bindings.get(identity.adapter.id)?.onDiscovery) continue;
       let foreground: ForegroundProcessIdentity | null;
       try {
         // Exact command matches skip Adapter verification, so bound this probe at its own use site.
@@ -1582,10 +1630,15 @@ export class AgentRuntime {
         foreground = identity.process ?? await lifecycleWithin(
           context.inspectForeground(pane), this.#verifyTimeoutMs, 'Agent process discovery',
         );
-      } catch { continue; }
+      } catch { roster.unknown.add(pane.paneId); continue; }
       // A PID without its start time is not a process generation. Do not publish a lease that
       // destructive capabilities must permanently reject; the next pane poll retries the probe.
-      if (!foreground || foreground.startedAt === undefined || !(foreground.tty ?? pane.tty)) continue;
+      if (!foreground || foreground.startedAt === undefined || !(foreground.tty ?? pane.tty)) {
+        roster.unknown.add(pane.paneId);
+        continue;
+      }
+      remember(identity.adapter.id, pane.paneId, foreground);
+      if (!identity.adapter.process.runtimeAttach) continue;
       try {
         await this.#controllers.get(identity.adapter.id)!.attach(
           processAttachmentCandidate(identity.adapter, pane, foreground),

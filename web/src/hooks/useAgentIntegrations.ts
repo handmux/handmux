@@ -60,7 +60,11 @@ export function useAgentIntegrations({ enabled = true }: { enabled?: boolean } =
     try {
       const next = await enableAgentIntegration(name);
       if (!mounted.current) return;
-      setItems((current) => current.map((item) => item.name === name ? next : item));
+      setItems((current) => current.map((item) => {
+        if (item.name !== name) return item;
+        const { reason: _oldReason, ...descriptor } = item;
+        return { ...descriptor, ...next };
+      }));
       setStatus('ready');
     } catch {
       if (!mounted.current) return;

@@ -37,20 +37,26 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved, resp
     if(confirmAdoption)return;
     let current = true;
     setCatalogLoading(true); setCatalogError('');
-    void getAgentCatalog().then(rows => { if (current) { setCatalog(rows); if (!rows.length) setCatalogError(t('project.agent.noTypes')); } })
+    void getAgentCatalog().then(rows => {
+      if (!current) return;
+      setCatalog(rows);
+      if (!role && !rows.some(row => row.capabilities.cliLaunch)) setCatalogError(t('project.agent.noTypes'));
+    })
       .catch(cause => { if (current) setCatalogError(message(cause)); })
       .finally(() => { if (current) setCatalogLoading(false); });
     return () => { current = false; };
-  }, [retry,confirmAdoption]);
+  }, [retry,confirmAdoption,role?.id]);
   const close = () => { if (!busyRef.current) onClose(); };
   useBackButton(true, () => {
     if (restoringHistory.current) { restoringHistory.current = false; return; }
     if (busyRef.current) { restoringHistory.current = true; window.history.forward(); return; }
     onClose();
   });
-  const unavailable = !!agentId && !catalog.some(row => row.id === agentId);
+  // A saved or adopted role can remain editable even without a launch binding.
+  const selected = catalog.find(row => row.id === agentId);
+  const unavailable = !!agentId && !selected;
   const valid = !!name.trim() && name.trim().length <= 120 && !!agentId
-    && (catalog.some(row => row.id === agentId) || agentId === role?.agentId);
+    && (selected?.capabilities.cliLaunch === true || agentId === role?.agentId);
   const submit = async () => {
     if (busyRef.current || !valid) return;
     busyRef.current = true; setBusy(true); setError('');
@@ -78,7 +84,8 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved, resp
   };
   const options = [
     {value:'', label:t('project.agent.chooseType')},
-    ...catalog.map(row => ({value:row.id, label:row.label})),
+    ...catalog.filter(row => row.capabilities.cliLaunch || row.id === role?.agentId)
+      .map(row => ({value:row.id, label:row.label})),
     ...(unavailable ? [{value:agentId, label:`${agentId} · ${t('project.agent.unavailableType')}`}] : []),
   ];
   return <>
@@ -97,6 +104,7 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved, resp
           {catalogLoading ? <div className="settings-hint" role="status">{t('common.loading')}</div> : <>
             {catalogError && <div className="workspace-load-error" role="alert"><span>{catalogError}</span><button type="button" disabled={busy} onClick={()=>setRetry(value=>value+1)}>{t('common.retry')}</button></div>}
             {(!catalogError || role) && <Dropdown disabled={busy} value={agentId} options={options} onChange={setAgentId} ariaLabel={t('project.agent.type')}/>}
+            {selected && !selected.capabilities.cliLaunch && <div className="settings-hint">{t('project.agent.unsupported')}</div>}
             {unavailable && <div className="settings-hint">{t('project.agent.unavailableHint')}</div>}
           </>}
         </div>}

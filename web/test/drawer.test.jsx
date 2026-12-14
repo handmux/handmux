@@ -19,7 +19,7 @@ vi.mock('../src/api.js', () => ({
     { session: { id: '$1', name: 'main' }, windows: [] },
     { session: { id: '$2', name: 'server' }, windows: [] },
   ]),
-  getAgentCatalog: vi.fn(async () => [{id:'pi',label:'Pi',capabilities:{inbox:false,conversation:false,interaction:false,subscriptionUsage:false}}]),
+  getAgentCatalog: vi.fn(async () => [{id:'future',label:'Future',capabilities:{cliLaunch:true,inbox:false,conversation:false,interaction:false,subscriptionUsage:false}}]),
   getPanes: vi.fn(async () => []),
 }));
 
@@ -1301,7 +1301,7 @@ describe('project persistent Agent rows',()=>{
   expect(onManageProjectAgent).toHaveBeenCalledWith(project,role,[role],[]);expect(onSelectProjectAgent).toHaveBeenCalledTimes(1);expect(onSelectSession).not.toHaveBeenCalled();
  });
  it('uses the terminal plus button style, preserves collapse and creates then reveals the saved role',async()=>{
-  listProjects.mockResolvedValue([project]);localStorage.setItem('handmux.drawer.expanded-projects',JSON.stringify({p1:false}));createProjectAgent.mockResolvedValue(role);
+  listProjects.mockResolvedValue([project]);localStorage.setItem('handmux.drawer.expanded-projects',JSON.stringify({p1:false}));createProjectAgent.mockResolvedValue({...role,agentId:'future'});
   await render({rootView:'project'});const section=container.querySelector('[data-project-id="p1"]');const plus=section.querySelector('.session-section-new');expect(plus).not.toBeNull();
   await act(async()=>plus.click());expect(section.querySelector('.session-section-title').getAttribute('aria-expanded')).toBe('false');
   fireEvent.change(container.querySelector('#project-agent-name'),{target:{value:'研发'}});await act(async()=>container.querySelector('[aria-label="Agent 类型"]').click());

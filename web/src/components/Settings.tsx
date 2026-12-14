@@ -22,7 +22,6 @@ import type { SnapshotInterval, TerminalTransport } from '../terminalTransport.j
 import type { ConversationFontSize, VoiceFillerFilterLevel } from '../storage.js';
 import type { AgentIntegrationsController } from '../hooks/useAgentIntegrations.js';
 import type {
-  AgentIntegrationName,
   AgentIntegrationSnapshot,
 } from '../agentIntegrationApi.js';
 
@@ -511,15 +510,14 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   const protectionReason = protectionCode === 'live-corrupt' || protectionCode === 'live-unavailable'
     || protectionCode === 'writer-locked'
     ? protectionCode : 'unknown';
-  const integrationItems: readonly (AgentIntegrationSnapshot | {
-    name: AgentIntegrationName;
-    status: null;
-  })[] = agentIntegrations?.items.length ? agentIntegrations.items : [
-    { name: 'claude', status: null }, { name: 'pi', status: null }, { name: 'codebuddy', status: null },
-    { name: 'codex', status: null },
-  ];
-  const integrationLabel = (name: AgentIntegrationName): string =>
-    t(`settings.agent_integration_${name}`);
+  const integrationItems = agentIntegrations?.items ?? [];
+  const integrationLabel = (item: AgentIntegrationSnapshot): string => {
+    if (item.label) return item.label;
+    // Older servers returned only the integration ID.
+    const key = `settings.agent_integration_${item.name}`;
+    const label = t(key);
+    return label === key ? item.name : label;
+  };
   const integrationFooter = agentIntegrations ? (
     <>
       {agentIntegrations.error?.kind === 'load' && <div>
@@ -534,24 +532,22 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
       </div>}
       {agentIntegrations.items.filter((item) => item.status === 'conflict').map((item) => (
         <div key={`conflict:${item.name}`}>
-          {t('settings.agent_integration_conflict_hint', { agent: integrationLabel(item.name) })}{' '}
+          {t('settings.agent_integration_conflict_hint', { agent: integrationLabel(item) })}{' '}
           <code>handmux agent status {item.name}</code>
         </div>
       ))}
       {agentIntegrations.items.filter((item) => item.status === 'not-installed').map((item) => (
         <div key={`missing:${item.name}`}>{t('settings.agent_integration_not_installed_hint', {
-          agent: integrationLabel(item.name),
+          agent: integrationLabel(item),
         })}</div>
       ))}
-      {/* Codex is the one row with nothing to install, so it has no action — say why, but only once it is
-          actually there to be used (an uninstalled Codex already has its own hint above). */}
-      {agentIntegrations.items.filter((item) => item.name === 'codex' && item.status === 'ready').map(() => (
-        <div key="codex:builtin">{t('settings.agent_integration_codex_builtin_hint')}</div>
+      {integrationItems.filter(item => item.managed === false && item.status === 'ready').map(item => (
+        <div key={`builtin:${item.name}`}>{t('settings.agent_integration_builtin_hint', {agent:integrationLabel(item)})}</div>
       ))}
       {agentIntegrations.items.filter((item) => item.reason === 'initialize-first').map((item) => (
         <div key={`initialize:${item.name}`}>
           {t('settings.agent_integration_initialize_first_hint', {
-            agent: integrationLabel(item.name),
+            agent: integrationLabel(item),
           })}
         </div>
       ))}
@@ -612,13 +608,17 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
       </SettingsGroup>
 
       <SettingsGroup title={t('settings.group_agent_integration')} footer={integrationFooter}>
+        {!integrationItems.length && agentIntegrations?.status !== 'error' &&
+          <div className="settings-page-row" role="status">
+            {t(agentIntegrations?.status === 'ready' ? 'settings.agent_integration_empty' : 'settings.agent_integration_loading')}
+          </div>}
         {integrationItems.map((item) => {
-          const action = item.status === 'not-enabled' && item.reason !== 'initialize-first'
+          const action = item.managed === false || item.reason === 'initialize-first' ? undefined
+            : item.status === 'not-enabled'
             ? t('settings.agent_integration_enable')
             : item.status === 'needs-repair' ? t('settings.agent_integration_repair') : undefined;
-          return <AgentIntegrationRow key={item.name} label={integrationLabel(item.name)}
-            status={item.status === null ? t('settings.agent_integration_loading')
-              : t(`settings.agent_integration_status_${item.status.replace('-', '_')}`)}
+          return <AgentIntegrationRow key={item.name} label={integrationLabel(item)}
+            status={t(`settings.agent_integration_status_${item.status.replace('-', '_')}`)}
             {...(action ? { action } : {})} busy={agentIntegrations?.busy === item.name}
             disabled={Boolean(agentIntegrations?.busy)}
             onAction={() => { if (agentIntegrations) void agentIntegrations.enable(item.name); }} />;

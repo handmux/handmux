@@ -1,3 +1,5 @@
+import type { LivePane } from './adapter.js';
+import type { HookBridgeConnector } from '../../connectors/hookBridge.js';
 import {createCodexCliLaunch} from '../agents/codexCliLaunch.js';
 import { createClaudeCliLaunch } from '../agents/claude.js';
 import { createCodeBuddyCliLaunch } from '../agents/codebuddy.js';
@@ -45,6 +47,7 @@ import {
   AgentRuntime,
 } from './runtime.js';
 import type {
+  AgentRuntimeAdapterBinding,
   AgentRuntimeAdapterFactory,
   AgentRuntimeOptions,
 } from './runtime.js';
@@ -55,11 +58,19 @@ export type CodexRuntimeApp =
   & Parameters<typeof createCodexInteractionAdapter>[0]
   & Parameters<typeof createCodexSessionControlAdapter>[0]
   & Parameters<typeof createCodexConversationControls>[0]
-  & Parameters<typeof createCodexNativeInboxSource>[0];
+  & Parameters<typeof createCodexNativeInboxSource>[0]
+  & {
+    start?(wake: () => void): void;
+    close?(): void;
+    refreshSockets?(): Promise<void>;
+    hasSocketCandidate?(pane: string): boolean;
+  };
 
 export interface BuiltinAgentRuntimeOptions
   extends Omit<AgentRuntimeOptions, 'adapters' | 'adapterFactories'> {
   home?: string;
+  claudeConnector?: HookBridgeConnector;
+  codebuddyConnector?: HookBridgeConnector;
   codebuddyEvents?: Partial<NonNullable<Parameters<typeof createCodeBuddyConversationAdapter>[0]>['sessions']>
     & {
       paneKind?(paneId: string, process?: { pid: number; startedAt?: number }, sessionId?: string): string | null;
@@ -184,10 +195,31 @@ export function createCodexConversationActivityReader(
   };
 }
 
+function hookLifecycle(
+  inbox: BridgeInboxCoordinator,
+  connector?: HookBridgeConnector,
+): Pick<AgentRuntimeAdapterBinding, 'start' | 'onDiscovery' | 'onBridgeConnected'> {
+  return {
+    ...(connector ? { onDiscovery: round => connector.onDiscovery(round) } : {}),
+    start: () => {
+      inbox.start();
+      try { connector?.start('runtime'); }
+      catch (error) { inbox.close(); throw error; }
+      return async () => {
+        try { await connector?.close(); }
+        finally { inbox.close(); }
+      };
+    },
+    onBridgeConnected: lease => inbox.bind(lease).then(() => undefined),
+  };
+}
+
 // Built-in wiring is deliberately static and product-owned. This is not a plugin loader: Agent identity
 // still comes only from BUILTIN_AGENT_ADAPTERS, while factories close over local provider clients/Bridge.
 export function createBuiltinAgentRuntime({
   home,
+  claudeConnector,
+  codebuddyConnector,
   codebuddyEvents,
   codebuddyConversationControl,
   codebuddyInteractionControl,
@@ -246,11 +278,7 @@ export function createBuiltinAgentRuntime({
         }),
         subscriptionUsage,
         subscriptionUsageLegacy: subscriptionUsage,
-        start: () => {
-          inbox.start();
-          return () => inbox.close();
-        },
-        onBridgeConnected: (lease) => inbox.bind(lease).then(() => undefined),
+        ...hookLifecycle(inbox, claudeConnector),
       };
     },
     pi: (context) => {
@@ -310,11 +338,7 @@ export function createBuiltinAgentRuntime({
             }),
           ),
         }),
-        start: () => {
-          inbox.start();
-          return () => inbox.close();
-        },
-        onBridgeConnected: (lease) => inbox.bind(lease).then(() => undefined),
+        ...hookLifecycle(inbox, codebuddyConnector),
       };
     },
     codex: (context) => {
@@ -361,13 +385,14 @@ export function createBuiltinAgentRuntime({
         })
         : undefined;
       const codexInboxSource = createCodexNativeInboxSource(codexApp);
+      const hasSource = (pane: LivePane) => context.currentRunForPane(pane.paneId)?.ref.agentId === 'codex'
+        && (codexApp.hasSocketCandidate?.(pane.paneId) ?? true);
       const inbox = new NativeInboxCoordinator({
         agentId: 'codex', sourceId: 'codex.app-server', context,
         source: {
           async read(panes) {
             // Runtime discovers and verifies new runs independently of the Inbox.
-            const snapshot = await codexInboxSource.read(panes.filter(pane =>
-              context.currentRunForPane(pane.paneId)?.ref.agentId === 'codex'));
+            const snapshot = await codexInboxSource.read(panes.filter(hasSource));
             if (conversationRestart) {
               for (const row of snapshot.rows) {
                 const run = context.currentRunForPane(row.paneId);
@@ -402,7 +427,21 @@ export function createBuiltinAgentRuntime({
         ...(sessionControl === undefined ? {} : { sessionControl }),
         subscriptionUsage,
         subscriptionUsageLegacy: subscriptionUsage,
-        start: () => inbox.start(),
+        start() {
+          codexApp.start?.(() => {
+            const panes = context.inboxPanes?.();
+            if (panes) inbox.onDiscovery(panes.filter(hasSource));
+          });
+          const stop = inbox.start();
+          return async () => {
+            codexApp.close?.();
+            await stop();
+          };
+        },
+        onDiscovery({ panes }) {
+          void codexApp.refreshSockets?.().catch(() => {});
+          inbox.onDiscovery(panes.filter(hasSource));
+        },
       };
     },
   };

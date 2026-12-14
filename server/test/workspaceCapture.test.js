@@ -77,6 +77,20 @@ describe('canonical workspace capture', () => {
     ]);
   });
 
+  it('skips absent drivers and unrelated panes, and preserves a checkpoint on uncertain discovery', async () => {
+    const discover = vi.fn(async () => ({ managed: null }));
+    const managedTmuxCandidates = vi.fn(() => new Set(['%2']));
+    const options = {
+      tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => topology },
+      stateFile: '/state.json', environment, readFile: async () => '{}',
+      codexApp: { discover, managedTmuxCandidates },
+    };
+    expect((await captureWorkspace({ ...options, agents: [] })).status).toBe('ok');
+    expect(managedTmuxCandidates).not.toHaveBeenCalled();
+    expect((await captureWorkspace({ ...options, agents })).status).toBe('unknown');
+    expect(discover.mock.calls).toEqual([['%2']]);
+  });
+
   it('captures managed Codex identity from App Server instead of legacy Hook rows', async () => {
     const discover = vi.fn(async (pane) => pane === '%2'
       ? { managed: true, threadId: UUID.codex }

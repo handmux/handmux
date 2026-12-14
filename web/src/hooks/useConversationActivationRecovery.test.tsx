@@ -149,7 +149,7 @@ describe('useConversationActivationRecovery', () => {
     expect(recoverConversationActivation).toHaveBeenCalledWith(
       '%1', receipt.operationId, expect.any(AbortSignal),
     );
-    expect(discover).toHaveBeenCalledWith('%1', recovery.sessionId);
+    expect(discover).toHaveBeenCalledWith('%1', recovery.sessionId, 'codex');
     expect(result.current).toMatchObject({ status: 'ready', receipt: null });
   });
 

@@ -80,6 +80,32 @@ describe('Settings catalog-driven Conversation views', () => {
     expect(row.querySelector('input[type="checkbox"]')).not.toBeNull();
   });
 
+  it('distinguishes loading, failed and empty integration lists without inventing Agent rows', async () => {
+    for (const status of ['loading','error','ready']) {
+      await render({ agentIntegrations:integrationController([],{
+        status, error:status === 'error' ? {kind:'load'} : null,
+      }), conversationAgents:[] });
+      expect(container.querySelectorAll('.settings-agent-integration-row')).toHaveLength(0);
+      expect(container.textContent.includes('正在检查…')).toBe(status === 'loading');
+      expect(container.querySelector('.settings-page-inline-action') !== null).toBe(status === 'error');
+      expect(container.textContent.includes('暂无 Agent 集成。')).toBe(status === 'ready');
+    }
+  });
+
+  it('uses supplied integration labels and offers actions only for managed integrations', async () => {
+    const agentIntegrations=integrationController([
+      {name:'future',label:'Future Tool',managed:true,status:'needs-repair'},
+      {name:'passive',label:'Passive Tool',managed:false,status:'not-enabled'},
+    ]);
+    await render({agentIntegrations,conversationAgents:[]});
+    expect(container.textContent).toContain('Future Tool');
+    expect(container.textContent).toContain('Passive Tool');
+    const actions=container.querySelectorAll('.settings-agent-integration-action');
+    expect(actions).toHaveLength(1);
+    await click(actions[0]);
+    expect(agentIntegrations.enable).toHaveBeenCalledWith('future');
+  });
+
   it('shows only Claude Code and Pi and enables a disabled integration', async () => {
     const agentIntegrations = integrationController([
       { name: 'claude', status: 'ready' },

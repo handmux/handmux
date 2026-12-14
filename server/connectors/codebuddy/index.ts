@@ -4,7 +4,7 @@
 // Claude, so the only CodeBuddy-specific pieces are the record marking, the pane-process anchor, and the
 // `src`+payload classification (src/codebuddyEvents.ts).
 import { acceptsCodeBuddyAgent, classifyCodeBuddy } from '../../src/codebuddyEvents.js';
-import { isCodeBuddyCommandLine, verifyCodeBuddyProcess } from '../../src/agents/codebuddy.js';
+import { codebuddy, isCodeBuddyCommandLine, verifyCodeBuddyProcess } from '../../src/agents/codebuddy.js';
 import { CodeBuddyNativeTailReader } from '../../src/agents/codebuddyNativeTail.js';
 import { HookBridgeConnector, projectHookInbox } from '../hookBridge.js';
 import type {
@@ -65,6 +65,7 @@ export class CodeBuddyHookBridgeConnector extends HookBridgeConnector {
       ...options,
       profile: {
         agentId: 'codebuddy',
+        process: codebuddy.process,
         label: 'CodeBuddy',
         attachmentPrefix: 'codebuddy-hook',
         eventPrefix: 'codebuddy-hook',

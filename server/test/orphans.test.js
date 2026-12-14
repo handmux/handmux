@@ -129,6 +129,18 @@ describe('resolveSession', () => {
 });
 
 describe('scanOrphans (injected run)', () => {
+  it('uses the shared tmux membership for display and skips scans without drivers', async () => {
+    const calls = [];
+    const run = async cmd => { calls.push(cmd); return cmd === 'ps' ? PS : ''; };
+    expect(await scanOrphans({ agents: [], run })).toEqual([]);
+    expect(calls).toEqual([]);
+    const rows = await scanOrphans({
+      run, tmuxMembership: async () => [['/dev/ttys010', '1'], ['', '10357'], ['/dev/ttys036', '0']],
+    });
+    expect(rows).toEqual([]);
+    expect(calls).toEqual(['ps']);
+  });
+
   it('wires ps+tmux+lsof+jsonl into one orphan row', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orph2-'));
     const projectsDir = path.join(home, 'projects');

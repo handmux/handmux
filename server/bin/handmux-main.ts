@@ -64,6 +64,9 @@ import {
 } from '../src/cli/agentLauncher.js';
 import {
   AGENT_NAMES,
+  agentIntegrationInfo,
+  managedIntegration,
+  listAgentIntegrations,
   agentIntegrationStatus,
   agentName,
   defaultAgentIntegrationContext,
@@ -759,14 +762,15 @@ function stateText(status: AgentIntegrationStatus): string {
   return t(`agent.state.${status}`);
 }
 
-function printAgentStatus(name: AgentName, status: AgentIntegrationStatus, hint = true): void {
-  const detail = name === 'codex' && status === 'ready' ? t('agent.builtIn') : '';
+function printAgentStatus(
+  {name, status, label, managed, reason}: ReturnType<typeof agentIntegrationInfo>,
+  hint = true,
+): void {
+  const detail = !managed && status === 'ready' ? t('agent.builtIn') : '';
   console.log(t('agent.status', { name, status: stateText(status), detail }));
   if (!hint || status === 'ready') return;
   if (status === 'not-installed') console.log(t('agent.hint.install', { name }));
-  else if (name === 'claude' && status === 'not-enabled' && hooksStatus(HOME) === 'no-claude') {
-    console.log(t('agent.hint.initializeClaude'));
-  }
+  else if (reason === 'initialize-first') console.log(t('agent.hint.initialize', { name, label }));
   else if (status === 'conflict') console.log(t('agent.hint.conflict', { name }));
   else console.log(t('agent.hint.enable', { name }));
 }
@@ -774,16 +778,16 @@ function printAgentStatus(name: AgentName, status: AgentIntegrationStatus, hint 
 function reportAgentResult(result: AgentIntegrationResult, action: 'enable' | 'disable'): number {
   const { name, status } = result;
   if (action === 'enable') {
-    if (status !== 'ready') { printAgentStatus(name, status); return 1; }
-    if (name === 'codex') console.log(t('agent.codexBuiltIn'));
+    if (status !== 'ready') { printAgentStatus({ ...agentIntegrationInfo(name, agentContext()), status }); return 1; }
+    if (!managedIntegration(name)) console.log(t('agent.builtinReady', { name }));
     else console.log(t(result.changed ? 'agent.enabled' : 'agent.alreadyReady', { name }));
     return 0;
   }
-  if (name === 'codex') {
-    console.error(t('agent.codexDisable'));
+  if (!managedIntegration(name)) {
+    console.error(t('agent.builtinDisable', { name }));
     return 1;
   }
-  if (status === 'conflict') { printAgentStatus(name, status); return 1; }
+  if (status === 'conflict') { printAgentStatus({ ...agentIntegrationInfo(name, agentContext()), status }); return 1; }
   console.log(t(result.changed ? 'agent.disabled' : 'agent.alreadyDisabled', { name }));
   return 0;
 }
@@ -813,17 +817,15 @@ async function agentCmd(): Promise<void> {
   const action = args[0] ?? 'list';
   if (action === 'list' && args.length <= 1) {
     const context = agentContext();
-    for (const name of AGENT_NAMES) {
-      printAgentStatus(name, agentIntegrationStatus(name, context), false);
-    }
+    for (const info of listAgentIntegrations(context)) printAgentStatus(info, false);
     return; // Optional/unconfigured Agents never make the directory listing fail.
   }
   if (action === 'status' && args.length === 2) {
     const name = agentName(args[1]);
     if (!name) { console.error(t('agent.unknown', { name: args[1] })); process.exitCode = 2; return; }
-    const status = agentIntegrationStatus(name, agentContext());
-    printAgentStatus(name, status);
-    process.exitCode = status === 'ready' ? 0 : 1;
+    const info = agentIntegrationInfo(name, agentContext());
+    printAgentStatus(info);
+    process.exitCode = info.status === 'ready' ? 0 : 1;
     return;
   }
   if ((action === 'enable' || action === 'disable') && args.length === 2) {
@@ -832,7 +834,7 @@ async function agentCmd(): Promise<void> {
     process.exitCode = await runAgentAction(action, name);
     return;
   }
-  console.error(t('agent.usage'));
+  console.error(t('agent.usage', { names: AGENT_NAMES.join('|') }));
   process.exitCode = 2;
 }
 
@@ -852,7 +854,7 @@ async function hooksCmd(): Promise<void> {
     const context = { ...agentContext(), executableAvailable: () => true };
     try {
       const result = enableAgentIntegration('claude', context);
-      if (result.status !== 'ready') { printAgentStatus('claude', result.status); process.exitCode = 1; return; }
+      if (result.status !== 'ready') { printAgentStatus({ ...agentIntegrationInfo('claude', context), status: result.status }); process.exitCode = 1; return; }
       console.log(t('hooks.installedClaude'));
       console.log(t('hooks.installedHint'));
       if (process.stdin.isTTY) await maybeOfferStatusLine();

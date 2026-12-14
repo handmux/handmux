@@ -1,6 +1,6 @@
 import { requestJson } from './apiRequest.js';
 
-export type AgentIntegrationName = 'claude' | 'pi' | 'codebuddy' | 'codex';
+export type AgentIntegrationName = string;
 export type AgentIntegrationStatus =
   | 'ready'
   | 'not-installed'
@@ -10,6 +10,8 @@ export type AgentIntegrationStatus =
 
 export interface AgentIntegrationSnapshot {
   name: AgentIntegrationName;
+  label?: string;
+  managed?: boolean;
   status: AgentIntegrationStatus;
   reason?: 'initialize-first';
 }
@@ -18,7 +20,7 @@ export interface AgentIntegrationEnableResult extends AgentIntegrationSnapshot {
   changed: boolean;
 }
 
-const NAMES = new Set<AgentIntegrationName>(['claude', 'pi', 'codebuddy', 'codex']);
+const AGENT_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const STATUSES = new Set<AgentIntegrationStatus>([
   'ready', 'not-installed', 'not-enabled', 'needs-repair', 'conflict',
 ]);
@@ -30,11 +32,15 @@ const recordOf = (value: unknown): Record<string, unknown> | null => (
 
 function snapshotOf(value: unknown): AgentIntegrationSnapshot | null {
   const item = recordOf(value);
-  if (!item || typeof item.name !== 'string' || !NAMES.has(item.name as AgentIntegrationName)
+  if (!item || typeof item.name !== 'string' || !AGENT_ID.test(item.name)
+    || (item.label !== undefined && (typeof item.label !== 'string' || !item.label.trim()))
+    || (item.managed !== undefined && typeof item.managed !== 'boolean')
     || typeof item.status !== 'string'
     || !STATUSES.has(item.status as AgentIntegrationStatus)) return null;
   return {
-    name: item.name as AgentIntegrationName,
+    name: item.name,
+    ...(item.label !== undefined ? { label: item.label } : {}),
+    ...(item.managed !== undefined ? { managed: item.managed } : {}),
     status: item.status as AgentIntegrationStatus,
     ...(item.reason === 'initialize-first' ? { reason: item.reason } : {}),
   };
@@ -43,22 +49,19 @@ function snapshotOf(value: unknown): AgentIntegrationSnapshot | null {
 export function parseAgentIntegrations(value: unknown): AgentIntegrationSnapshot[] | null {
   const response = recordOf(value);
   if (!Array.isArray(response?.integrations)) return null;
-  // A newer Server may add more Agents. Older Web clients keep managing their known rows instead of
-  // rejecting the entire response, while malformed or duplicate known rows still fail closed.
-  const known = response.integrations.filter((value) => {
-    const item = recordOf(value);
-    return typeof item?.name === 'string' && NAMES.has(item.name as AgentIntegrationName);
-  });
-  const items = known.map(snapshotOf);
-  if (items.some((item) => item === null)) return null;
-  const snapshots = items as AgentIntegrationSnapshot[];
-  // Keep whichever known rows the Server reports, as long as they are well formed and unique. A fixed
-  // count/set here is what made the whole panel unreadable the day the product grew a third Agent: the
-  // Server answered perfectly well and the client rejected the response. Manage what is reported; a row
-  // the Server does not send is simply not shown.
-  if (snapshots.length === 0) return null;
-  if (new Set(snapshots.map((item) => item.name)).size !== snapshots.length) return null;
-  return snapshots;
+  const snapshots: AgentIntegrationSnapshot[] = [];
+  const names = new Set<string>();
+  for (const raw of response.integrations) {
+    // A future status can be skipped without hiding other usable integrations.
+    const row = recordOf(raw);
+    if (!row || typeof row.name !== 'string' || names.has(row.name)) return null;
+    names.add(row.name);
+    if (typeof row.status === 'string' && !STATUSES.has(row.status as AgentIntegrationStatus)) continue;
+    const item = snapshotOf(row);
+    if (!item) return null;
+    snapshots.push(item);
+  }
+  return snapshots.length || !response.integrations.length ? snapshots : null;
 }
 
 function parseEnableResult(value: unknown): AgentIntegrationEnableResult | null {

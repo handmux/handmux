@@ -1,24 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { homedir } from 'node:os';
-import {
-  installPiExtension,
-  PiExtensionInstallError,
-  piExtensionStatus,
-  uninstallPiExtension,
-} from './piExtension.js';
-import { hooksHealthStatus, hooksStatus, installHooks, uninstallHooks } from './claudeHooks.js';
+import { BUILTIN_AGENT_ADAPTER_VALIDATION, getAgentAdapter } from '../agents/index.js';
+import type { BuiltinAgentAdapter } from '../agents/index.js';
 import { codebuddyStatePath } from './state.js';
-import {
-  hooksHealthStatus as codebuddyHooksHealthStatus,
-  hooksStatus as codebuddyHooksStatus,
-  installHooks as installCodebuddyHooks,
-  uninstallHooks as uninstallCodebuddyHooks,
-} from './codebuddyHooks.js';
-import { statusLineStatus, uninstallStatusLine } from './statusLine.js';
 
-export const AGENT_NAMES = ['codex', 'pi', 'claude', 'codebuddy'] as const;
-export type AgentName = typeof AGENT_NAMES[number];
+const adapters: readonly BuiltinAgentAdapter[] = BUILTIN_AGENT_ADAPTER_VALIDATION.available;
+export const AGENT_NAMES = adapters.filter(adapter => adapter.integration).map(adapter => adapter.id);
+export type AgentName = string;
 export type AgentIntegrationStatus =
   | 'ready'
   | 'not-installed'
@@ -43,10 +32,14 @@ export interface AgentIntegrationResult {
   changed: boolean;
 }
 
-const AGENT_NAME_SET: ReadonlySet<string> = new Set(AGENT_NAMES);
-
 export function agentName(value: unknown): AgentName | null {
-  return typeof value === 'string' && AGENT_NAME_SET.has(value) ? value as AgentName : null;
+  const adapter = getAgentAdapter(value);
+  return adapter?.integration ? adapter.id : null;
+}
+
+export function managedIntegration(value: unknown): boolean {
+  const integration = getAgentAdapter(value)?.integration;
+  return !!integration && integration !== 'builtin';
 }
 
 // Resolve from PATH without running the Agent. This keeps `agent status/list` read-only and avoids startup
@@ -96,107 +89,57 @@ export function defaultAgentIntegrationContext({
   };
 }
 
-export function agentIntegrationStatus(
-  name: AgentName,
-  context: AgentIntegrationContext,
-): AgentIntegrationStatus {
-  if (!context.executableAvailable(name)) return 'not-installed';
-  if (name === 'codex') return 'ready';
-  if (name === 'claude') {
-    // PATH determines whether Claude Code itself is installed. Its first run creates ~/.claude; until then
-    // the Agent exists but the integration is not enableable, and installHooks must still never create it.
-    const status = hooksHealthStatus(context.home);
-    if (status === 'no-claude') return 'not-enabled';
-    if (status === 'stale') return 'needs-repair';
-    return status === 'installed' ? 'ready' : 'not-enabled';
-  }
-  if (name === 'codebuddy') {
-    // Same rule as Claude: PATH decides whether CodeBuddy exists, but its first run creates ~/.codebuddy.
-    // Until that directory exists the integration is not enableable, and installHooks must never create it.
-    const status = codebuddyHooksHealthStatus(context.home);
-    if (status === 'no-codebuddy') return 'not-enabled';
-    if (status === 'stale') return 'needs-repair';
-    return status === 'installed' ? 'ready' : 'not-enabled';
-  }
-  let status: ReturnType<typeof piExtensionStatus>;
-  try { status = piExtensionStatus(context.home, { entryFile: context.piEntryFile }); }
-  catch { return 'needs-repair'; }
-  if (status === 'installed') return 'ready';
-  if (status === 'stale') return 'needs-repair';
-  if (status === 'conflict') return 'conflict';
-  return 'not-enabled';
+function inspect(adapter: BuiltinAgentAdapter, context: AgentIntegrationContext) {
+  const {id:name, label, integration} = adapter;
+  if (!integration) throw new Error('Unknown Agent integration');
+  const health = !context.executableAvailable(name) ? {status:'not-installed' as const}
+    : integration === 'builtin' ? {status:'ready' as const}
+    : integration.inspect(context);
+  return {name, label, managed:integration !== 'builtin', ...health};
 }
 
-// Setup may offer Claude integration only after Claude itself has initialized ~/.claude. An executable on
-// PATH without that directory is `not-enabled` for status purposes, but is not yet safely enableable.
+export function listAgentIntegrations(context: AgentIntegrationContext, registry = adapters) {
+  return registry.filter(adapter => adapter.integration).map(adapter => inspect(adapter, context))
+    .sort((left, right) => Number(right.managed) - Number(left.managed));
+}
+
+// Refresh already-owned files on restart, even with a restricted PATH. No implicit enable.
+export function syncAgentIntegrations(context: AgentIntegrationContext, localHome = context.home): void {
+  for (const {integration} of adapters) {
+    if (!integration || integration === 'builtin') continue;
+    try { integration.sync?.(context, localHome); }
+    catch { /* each integration is best-effort and independent at startup */ }
+  }
+}
+
+export function agentIntegrationInfo(name: AgentName, context: AgentIntegrationContext) {
+  const adapter = getAgentAdapter(name);
+  if (!adapter) throw new Error('Unknown Agent integration');
+  return inspect(adapter, context);
+}
+
+export function agentIntegrationStatus(name: AgentName, context: AgentIntegrationContext): AgentIntegrationStatus {
+  return agentIntegrationInfo(name, context).status;
+}
+
 export function shouldOfferClaudeIntegration(context: AgentIntegrationContext): boolean {
-  return agentIntegrationStatus('claude', context) === 'not-enabled'
-    && hooksStatus(context.home) === 'absent';
+  const info = agentIntegrationInfo('claude', context);
+  return info.status === 'not-enabled' && !info.reason;
 }
 
-export function enableAgentIntegration(
-  name: AgentName,
-  context: AgentIntegrationContext,
-): AgentIntegrationResult {
-  const before = agentIntegrationStatus(name, context);
-  if (before === 'not-installed' || before === 'conflict') {
-    return { name, status: before, changed: false };
+export function enableAgentIntegration(name: AgentName, context: AgentIntegrationContext): AgentIntegrationResult {
+  const integration = getAgentAdapter(name)?.integration;
+  if (!integration) throw new Error('Unknown Agent integration');
+  const {status, reason} = agentIntegrationInfo(name, context);
+  if (integration === 'builtin' || status === 'not-installed' || status === 'conflict' || reason) {
+    return {name, status, changed:false};
   }
-  if (name === 'codex') return { name, status: 'ready', changed: false };
-  if (name === 'claude') {
-    const installed = installHooks(context.home, {
-      srcDir: context.hooksSrcDir,
-      stateFile: context.claudeStateFile,
-    });
-    const status = agentIntegrationStatus(name, context);
-    return { name, status, changed: installed.status === 'installed' && before !== 'ready' };
-  }
-  if (name === 'codebuddy') {
-    // The same script bundle and the same state-file contract as Claude, deployed into ~/.codebuddy/hooks.
-    const installed = installCodebuddyHooks(context.home, {
-      srcDir: context.hooksSrcDir,
-      stateFile: context.codebuddyStateFile ?? codebuddyStatePath(context.home),
-    });
-    const status = agentIntegrationStatus(name, context);
-    return { name, status, changed: installed.status === 'installed' && before !== 'ready' };
-  }
-  try {
-    const result = installPiExtension(context.home, { entryFile: context.piEntryFile });
-    return { name, status: 'ready', changed: result.changed };
-  } catch (error) {
-    if (error instanceof PiExtensionInstallError && error.code === 'conflict') {
-      return { name, status: 'conflict', changed: false };
-    }
-    throw error;
-  }
+  return {name, ...integration.enable(context, status)};
 }
 
-export function disableAgentIntegration(
-  name: AgentName,
-  context: AgentIntegrationContext,
-): AgentIntegrationResult {
-  if (name === 'codex') return { name, status: 'ready', changed: false };
-  if (name === 'claude') {
-    const changed = hooksStatus(context.home) === 'installed'
-      || statusLineStatus(context.home) === 'ours';
-    uninstallHooks(context.home);
-    uninstallStatusLine(context.home);
-    return { name, status: 'not-enabled', changed };
-  }
-  if (name === 'codebuddy') {
-    // CodeBuddy has no statusLine equivalent, so only its own hooks are removed — never another product's
-    // config, and never ~/.codebuddy itself.
-    const changed = codebuddyHooksStatus(context.home) === 'installed';
-    uninstallCodebuddyHooks(context.home);
-    return { name, status: 'not-enabled', changed };
-  }
-  try {
-    const result = uninstallPiExtension(context.home);
-    return { name, status: 'not-enabled', changed: result.changed };
-  } catch (error) {
-    if (error instanceof PiExtensionInstallError && error.code === 'conflict') {
-      return { name, status: 'conflict', changed: false };
-    }
-    throw error;
-  }
+export function disableAgentIntegration(name: AgentName, context: AgentIntegrationContext): AgentIntegrationResult {
+  const integration = getAgentAdapter(name)?.integration;
+  if (!integration) throw new Error('Unknown Agent integration');
+  if (integration === 'builtin') return {name, status:'ready', changed:false};
+  return {name, ...integration.disable(context)};
 }

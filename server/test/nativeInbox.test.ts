@@ -60,13 +60,38 @@ async function setup(
     },
   })));
   return {
-    runs, inbox, coordinator, health: context.health,
+    panes, runs, inbox, coordinator, health: context.health,
     setSnapshot(value: NativeInboxSnapshot) { snapshot = value; },
     setNow(value: number) { now = value; },
   };
 }
 
 describe('NativeInboxCoordinator', () => {
+  it('drains the last removal, sleeps, and wakes on a new discovery without a browser', async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async (): Promise<NativeInboxSnapshot> => ({ availability: 'ready', rows: [] }));
+      const h = await setup({ availability: 'ready', rows: [] }, { source: { read } });
+      const close = h.coordinator.start();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(read).toHaveBeenCalledOnce();
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(read).toHaveBeenCalledTimes(3);
+      const saved = h.panes.splice(0);
+      h.coordinator.onDiscovery([]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(read).toHaveBeenLastCalledWith([]);
+      h.panes.push(...saved);
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(5);
+      await close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('accepts replay of a baseline after a live transition and updates subsequent panes', async () => {
     const done = { paneId: '%1', cursor: 'done', state: 'done' as const, message: 'Finished', eventId: 'done' };
     const working = { paneId: '%2', cursor: 'working-2', state: 'working' as const };

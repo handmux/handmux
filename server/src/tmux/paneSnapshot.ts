@@ -1,3 +1,4 @@
+import { sharedObservation } from '../sharedObservation.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { parseTmuxRows, tmuxFormat } from './format.js';
 
@@ -20,25 +21,12 @@ type Projection<T extends readonly string[]> = { -readonly [K in keyof T]: strin
 export type TmuxPaneSnapshot = ReturnType<typeof createTmuxPaneSnapshot>;
 
 export function createTmuxPaneSnapshot(run: (args: string[]) => Promise<string>) {
-  let current: { at: number; pending: boolean; result: Promise<string[][]> } | undefined;
-
-  function read(refresh: boolean) {
-    const at = performance.now();
-    if (current && (current.pending || (!refresh && at - current.at < TMUX_DISCOVERY_MS))) return current.result;
-    const result = run(['list-panes', '-a', '-F', format])
-      .then(output => parseTmuxRows(output, columns.length, 'pane snapshot'));
-    current = { at, pending: true, result };
-    // Invalidated or failed reads must never replace a newer generation.
-    result.then(() => {
-      if (current?.result === result) current.pending = false;
-    }, () => {
-      if (current?.result === result) current = undefined;
-    });
-    return result;
-  }
+  const observation = sharedObservation(() =>
+    run(['list-panes', '-a', '-F', format])
+      .then(output => parseTmuxRows(output, columns.length, 'pane snapshot')), TMUX_DISCOVERY_MS);
 
   return {
-    invalidate() { current = undefined; },
+    invalidate: observation.invalidate,
     async rows<const T extends readonly string[]>(fields: T, refresh = false): Promise<Projection<T>[]> {
       assertRequestAuthority();
       const indexes = fields.map(field => {
@@ -46,7 +34,7 @@ export function createTmuxPaneSnapshot(run: (args: string[]) => Promise<string>)
         if (index < 0) throw new Error('Unsupported tmux pane snapshot field: ' + field);
         return index;
       });
-      const rows = await read(refresh);
+      const rows = await observation.read(refresh);
       return rows.map(row => indexes.map(index => row[index]!) as Projection<T>);
     },
   };

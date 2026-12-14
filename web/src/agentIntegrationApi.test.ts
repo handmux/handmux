@@ -45,7 +45,15 @@ describe('parseAgentIntegrations', () => {
       .toEqual([{ name: 'claude', status: 'ready' }]);
   });
 
-  it('ignores Agents it does not know while keeping every known row', () => {
+  it('accepts a new managed provider or an explicitly empty catalog', () => {
+    const item = { name: 'future-agent', label: 'Future', status:'not-enabled', managed:true };
+    expect(parseAgentIntegrations({ integrations: [item] })).toEqual([item]);
+    expect(parseAgentIntegrations({ integrations: [] })).toEqual([]);
+    expect(parseAgentIntegrations({ integrations: [{ ...item, managed:'true' }] })).toBeNull();
+    expect(parseAgentIntegrations({ integrations: [{ ...item, name:'../path' }] })).toBeNull();
+  });
+
+  it('ignores unsupported statuses while keeping every usable row', () => {
     expect(parseAgentIntegrations({ integrations: [
       { name: 'claude', status: 'ready' },
       { name: 'codex', status: 'ready' },
@@ -58,15 +66,17 @@ describe('parseAgentIntegrations', () => {
     ]);
   });
 
-  it('fails closed for duplicates, an empty list, and unknown known-Agent states', () => {
+  it('fails closed for duplicates and responses with only unsupported statuses', () => {
     expect(parseAgentIntegrations({ integrations: [
       { name: 'pi', status: 'ready' },
       { name: 'pi', status: 'not-enabled' },
     ] })).toBeNull();
-    expect(parseAgentIntegrations({ integrations: [] })).toBeNull();
     expect(parseAgentIntegrations({ integrations: [
       { name: 'claude', status: 'installed' },
-      { name: 'pi', status: 'ready' },
+    ] })).toBeNull();
+    expect(parseAgentIntegrations({ integrations: [
+      { name: 'future', status: 'unsupported' },
+      { name: 'future', status: 'ready' },
     ] })).toBeNull();
   });
 });

@@ -6,15 +6,20 @@ import { describe, expect, it } from 'vitest';
 import { installPiExtension, piExtensionFile } from '../src/cli/piExtension.js';
 import { hooksStatus } from '../src/cli/claudeHooks.js';
 import {
+  AGENT_NAMES,
+  agentName,
+  listAgentIntegrations,
+  syncAgentIntegrations,
   defaultAgentIntegrationContext,
   shouldOfferClaudeIntegration,
 } from '../src/cli/agentIntegration.js';
+import { BUILTIN_AGENT_ADAPTER_VALIDATION } from '../src/agents/index.js';
 import { tmpHome } from './tmphome.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.resolve(here, '../bin/handmux.js');
 
-function fakeAgent(home: string, name: 'pi' | 'claude' | 'codex'): void {
+function fakeAgent(home: string, name: 'pi' | 'claude' | 'codex' | 'codebuddy'): void {
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(
@@ -59,6 +64,47 @@ function run(home: string, ...args: string[]) {
 }
 
 describe('handmux agent management command', () => {
+  it('projects only declared integrations and supports an additional adapter without a CLI name list', () => {
+    const processOnly = {adapterApiVersion:1 as const, id:'process-only', label:'Process', process:{commands:['demo']}, capabilities:{}};
+    const integrated = {...processOnly,id:'future',label:'Future Tool',integration:'builtin' as const};
+    const context = defaultAgentIntegrationContext({
+      home:tmpHome('hm-future-'),piEntryFile:'/unused/pi.js',hooksSrcDir:'/unused/hooks',claudeStateFile:'/unused/state',
+    });
+    context.executableAvailable = command => command === 'future';
+    expect(listAgentIntegrations(context, [processOnly])).toEqual([]);
+    expect(listAgentIntegrations(context, [integrated, processOnly])).toEqual([
+      { name:'future',label:'Future Tool',managed:false,status:'ready' },
+    ]);
+    expect(AGENT_NAMES).toEqual(BUILTIN_AGENT_ADAPTER_VALIDATION.available.filter(adapter => 'integration' in adapter).map(adapter => adapter.id));
+    expect(agentName('future')).toBeNull();
+  });
+
+  it('refreshes an owned local wrapper offline without opting in a shared home or invoking any CLI', () => {
+    const shared = tmpHome('hm-agent-shared-');
+    const local = tmpHome('hm-agent-local-');
+    const old = path.join(local, 'old.js');
+    const current = path.join(local, 'current.js');
+    fs.writeFileSync(old, 'export default function old() {}');
+    fs.writeFileSync(current, 'export default function current() {}');
+    installPiExtension(local, { entryFile: old });
+    const context = defaultAgentIntegrationContext({
+      home: shared, piEntryFile: current, hooksSrcDir: '/unused/hooks', claudeStateFile: '/unused/state',
+    });
+    context.executableAvailable = () => { throw new Error('Startup should not check the PATH'); };
+    syncAgentIntegrations(context, local);
+    expect(fs.readFileSync(piExtensionFile(local), 'utf8')).toContain('current.js');
+    expect(fs.readdirSync(shared)).toEqual([]);
+  });
+
+  it('guides an uninitialized CodeBuddy without creating settings or deploying scripts', () => {
+    const home = tmpHome('hm-agent-codebuddy-uninitialized-');
+    fakeAgent(home, 'codebuddy');
+    const result = run(home, 'agent', 'enable', 'codebuddy');
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Run CodeBuddy once to initialize ~/.codebuddy');
+    expect(fs.existsSync(path.join(home, '.codebuddy'))).toBe(false);
+  });
+
   it('lists every built-in Agent and always exits zero', () => {
     const home = tmpHome('hm-agent-');
     const implicit = run(home, 'agent');

@@ -40,6 +40,7 @@ export interface TmuxCaptureAdapter {
   captureTopology(): Promise<CapturedTopology | { status: 'unknown'; error?: unknown }>;
 }
 export interface CodexDiscovery {
+  managedTmuxCandidates?(): ReadonlySet<string>;
   discover(paneId: string): Promise<{ managed?: boolean | null; threadId?: unknown } | null | undefined>;
 }
 
@@ -106,19 +107,17 @@ export async function readManagedCodexBindings(topology: CapturedTopology, {
   access?: Access;
   stat?: Stat;
 } = {}): Promise<BindingMap> {
-  if (typeof codexApp?.discover !== 'function') return new Map();
-  const panes = topologyPanes(topology);
+  const driver = agents.find((agent) => agent.id === 'codex');
+  if (!driver?.sessions || typeof codexApp?.discover !== 'function') return new Map();
+  // A fresh socket inventory also covers startup before Runtime has attached any runs.
+  const candidates = codexApp.managedTmuxCandidates?.();
+  const panes = topologyPanes(topology).filter(pane => !candidates || candidates.has(pane.runtimeId));
   const discovered = new Map<string, string | null>(await Promise.all(panes.map(async (pane): Promise<[string, string | null]> => {
-    try {
-      const state = await codexApp.discover(pane.runtimeId);
-      return [pane.runtimeId, state?.managed && typeof state.threadId === 'string' ? state.threadId : null];
-    } catch {
-      return [pane.runtimeId, null];
-    }
+    const state = await codexApp.discover(pane.runtimeId);
+    if (state?.managed == null) throw new Error('Managed session discovery unavailable');
+    return [pane.runtimeId, state.managed && typeof state.threadId === 'string' ? state.threadId : null];
   })));
 
-  const driver = agents.find((agent) => agent.id === 'codex');
-  if (!driver) return new Map();
   const bindings: BindingMap = new Map();
   for (const pane of panes) {
     const sessionId = discovered.get(pane.runtimeId);

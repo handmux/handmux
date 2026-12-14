@@ -101,6 +101,9 @@ export class NativeInboxCoordinator {
   #timer: NodeJS.Timeout | undefined;
   #tail: Promise<void> = Promise.resolve();
   #started = false;
+  #active = false;
+  #polling = false;
+  #dirty = false;
   #closed = false;
   #baselineReady = false;
   #availability: InboxAvailability | undefined;
@@ -130,6 +133,18 @@ export class NativeInboxCoordinator {
     return () => this.close();
   }
 
+  // Discovery owns liveness. Drain the last removal even if it races a pending read.
+  onDiscovery(panes: readonly LivePane[]): void {
+    if (!this.#started || this.#closed) return;
+    const active = panes.some(pane =>
+      this.#context.currentRunForPane(pane.paneId)?.ref.agentId === this.#agentId);
+    if (active === this.#active && (this.#baselineReady || this.#polling)) return;
+    this.#active = active;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#poll();
+  }
+
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
@@ -147,13 +162,22 @@ export class NativeInboxCoordinator {
 
   #poll(): void {
     if (this.#closed) return;
+    if (this.#polling) { this.#dirty = true; return; }
+    this.#polling = true;
     void this.reconcile().catch((error) => {
       this.#context.health.report({
         capability: 'inbox', availability: 'degraded',
         message: error instanceof Error ? error.message : String(error),
       });
     }).finally(() => {
+      this.#polling = false;
       if (this.#closed) return;
+      if (this.#dirty) {
+        this.#dirty = false;
+        this.#poll();
+        return;
+      }
+      if (!this.#active) return;
       this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
       this.#timer.unref?.();
     });

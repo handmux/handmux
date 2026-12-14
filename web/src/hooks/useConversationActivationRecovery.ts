@@ -6,6 +6,7 @@ import {
 import type { ConversationActivationRecoveryReceipt } from '../agentConversationActivationApi.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { UnauthorizedError } from '../apiErrors.js';
+import { activationRecoveryAgentId } from '../agents/activationRecovery.js';
 import { backoffDelay } from '../backoff.js';
 
 const DISCOVERY_ATTEMPTS = 75;
@@ -30,7 +31,7 @@ export interface ConversationActivationRecoveryController {
 export function useConversationActivationRecovery(
   paneId: string | null,
   enabled: boolean,
-  discover: (paneId: string, sessionId: string) => Promise<AgentRunRef | null>,
+  discover: (paneId: string, sessionId: string, agentId: string) => Promise<AgentRunRef | null>,
   onAuthFail?: () => void,
 ): ConversationActivationRecoveryController {
   const [status, setStatus] = useState<ConversationActivationRecoveryController['status']>('idle');
@@ -113,10 +114,12 @@ export function useConversationActivationRecovery(
     setReceipt({ ...current, phase: 'resuming', canResume: false });
     setStatus('recovering');
     try {
+      const agentId = activationRecoveryAgentId(current.recovery);
+      if (!agentId) throw new Error('Unknown recovery owner');
       const recovery = await recoverConversationActivation(
         activePane, current.operationId, controller.signal,
       );
-      if (recovery.sessionId !== current.recovery.sessionId
+      if (activationRecoveryAgentId(recovery) !== agentId || recovery.sessionId !== current.recovery.sessionId
         || recovery.command !== current.recovery.command) {
         throw new Error('Conversation recovery identity changed');
       }
@@ -124,9 +127,9 @@ export function useConversationActivationRecovery(
       setStatus('waiting');
       for (let attempt = 0; attempt < DISCOVERY_ATTEMPTS; attempt += 1) {
         if (controller.signal.aborted) return;
-        const discovered = await discoverRef.current(activePane, current.recovery.sessionId);
+        const discovered = await discoverRef.current(activePane, current.recovery.sessionId, agentId);
         if (generation.current !== requestGeneration) return;
-        if (discovered?.agentId === 'codex' && discovered.paneId === activePane
+        if (discovered?.agentId === agentId && discovered.paneId === activePane
           && discovered.sessionId === current.recovery.sessionId) {
           setReceipt(null);
           setStatus('ready');

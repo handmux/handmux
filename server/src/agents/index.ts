@@ -1,5 +1,7 @@
 // The single built-in Agent registry. Runtime consumes the root AgentAdapter contract; legacy
 // orphan/transcript code sees a filtered projection of the same objects until those services migrate.
+import { claudeInstaller, codebuddyInstaller, piInstaller } from '../cli/agentInstallers.js';
+import type { AgentInstaller } from '../cli/agentInstallers.js';
 import { claude } from './claude.js';
 import { codebuddy } from './codebuddy.js';
 import { codex } from './codex.js';
@@ -34,7 +36,17 @@ export interface AgentDriver extends AgentAdapter {
   };
 }
 
-export const BUILTIN_AGENT_ADAPTERS: readonly AgentAdapter[] = [claude, codex, piAgentAdapter, codebuddy];
+// Installation is a local composition concern, independent of Runtime capabilities.
+export interface BuiltinAgentAdapter extends AgentAdapter {
+  integration?: AgentInstaller | 'builtin';
+}
+
+export const BUILTIN_AGENT_ADAPTERS: readonly BuiltinAgentAdapter[] = [
+  { ...claude, integration: claudeInstaller },
+  { ...codex, integration: 'builtin' },
+  { ...piAgentAdapter, integration: piInstaller },
+  { ...codebuddy, integration: codebuddyInstaller },
+];
 
 export const BUILTIN_AGENT_ADAPTER_VALIDATION = validateAgentAdapters(BUILTIN_AGENT_ADAPTERS);
 
@@ -57,7 +69,7 @@ const BY_ID = new Map<string, AgentDriver>(AGENTS.map((agent) => [agent.id, agen
 const ADAPTER_BY_ID = new Map(BUILTIN_AGENT_ADAPTER_VALIDATION.available
   .map((adapter) => [adapter.id, adapter] as const));
 
-export function getAgentAdapter(id: unknown): AgentAdapter | null {
+export function getAgentAdapter(id: unknown): BuiltinAgentAdapter | null {
   return typeof id === 'string' ? ADAPTER_BY_ID.get(id) ?? null : null;
 }
 
