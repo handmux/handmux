@@ -62,7 +62,7 @@ export type CodexRuntimeApp =
   & {
     start?(wake: () => void): void;
     close?(): void;
-    refreshSockets?(): Promise<void>;
+    refreshSockets?(roster: readonly LivePane[]): Promise<void>;
     hasSocketCandidate?(pane: string): boolean;
   };
 
@@ -439,7 +439,7 @@ export function createBuiltinAgentRuntime({
           };
         },
         onDiscovery({ panes }) {
-          void codexApp.refreshSockets?.().catch(() => {});
+          void codexApp.refreshSockets?.(panes).catch(() => {});
           inbox.onDiscovery(panes.filter(hasSource));
         },
       };

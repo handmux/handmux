@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { tmpHome } from './tmphome.js';
 import request from 'supertest';
 import express from 'express';
+import * as tmuxCommands from '../src/tmux/commands.js';
 import * as agentScan from '../src/agents/scanUtils.js';
 import { expressAuth } from '../src/auth.js';
 import { createApiRouter } from '../src/httpApi.js';
@@ -1672,20 +1673,47 @@ describe('Agent integration API', () => {
 
 describe('orphans routes', () => {
   const app = appWith(baseCommands);
-  let run;
-
+  let run, tmux;
   beforeEach(() => {
+    tmux = vi.spyOn(tmuxCommands, 'runTmux').mockResolvedValue('/dev/ttys011|4201');
     // Keep the scan and takeover logic real while supplying a fixed host process list.
     run = vi.spyOn(agentScan, 'defaultRun').mockImplementation(async (command) => (
       command === 'ps' ? '4717 4200 S+ 01:00 ttys010 claude' : ''
     ));
   });
 
-  afterEach(() => run.mockRestore());
+  afterEach(() => { run.mockRestore(); tmux.mockRestore(); });
 
   it('GET /api/orphans returns an array', async () => {
     const res = await auth(request(app).get('/api/orphans')).expect(200);
     expect(res.body).toEqual([expect.objectContaining({ pid: 4717 })]);
+  });
+
+  it('hides failed membership, retries it, shares healthy drawer reads and fails closed before takeover', async () => {
+    const rows = vi.fn().mockRejectedValueOnce(new Error('Permission denied'))
+      .mockRejectedValueOnce(new Error('no server running on /tmp/tmux-501/default'))
+      .mockResolvedValue([]);
+    const additionalManagedPanes = vi.fn().mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('Rex unavailable')).mockResolvedValue([]);
+    const commands = { ...baseCommands, paneSnapshot: { rows }, newSession: vi.fn() };
+    const host = express();
+    host.use('/api', createApiRouter({ token: 'good', commands, additionalManagedPanes }));
+    const read = () => auth(request(host).get('/api/orphans')).expect(200);
+    expect((await read()).body).toEqual([]);
+    expect((await read()).body).toEqual([]);
+    const displays = await Promise.all([read(), read(), read()]);
+    for (const response of displays) expect(response.body).toMatchObject([{ pid: 4717 }]);
+    expect(rows).toHaveBeenCalledTimes(3);
+    expect(tmux).not.toHaveBeenCalled();
+    const takeover = () => auth(request(host).post('/api/orphans/takeover'))
+      .send({ pid: 4717, sessionId: '4442e3d0-8d46-4cce-9822-b86558f69922' });
+    tmux.mockRejectedValueOnce(new Error('error connecting to /tmp/tmux-501/default (Permission denied)'));
+    await takeover().expect(503);
+    additionalManagedPanes.mockRejectedValueOnce(new Error('Rex unavailable'));
+    await takeover().expect(503);
+    expect(additionalManagedPanes.mock.calls.map(([mode]) => mode)).toEqual(['roster', 'roster', 'roster', 'fresh', 'fresh']);
+    expect(tmux).toHaveBeenCalledTimes(2);
+    expect(commands.newSession).not.toHaveBeenCalled();
   });
 
   it('GET /api/orphans requires auth', async () => {

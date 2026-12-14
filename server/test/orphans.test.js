@@ -141,6 +141,21 @@ describe('scanOrphans (injected run)', () => {
     expect(calls).toEqual(['ps']);
   });
 
+  it('requires positive process and terminal evidence, including every configured backend', async () => {
+    const fail = async () => { throw new Error('unavailable'); };
+    const run = async cmd => cmd === 'ps' ? PS : cmd === 'tmux' ? PANES : '';
+    await expect(scanOrphans({ run, listManagedPanes: fail })).rejects.toThrow();
+    await expect(scanOrphans({ run, listManagedPanes: async () => [{ availability: 'unknown' }] })).rejects.toThrow();
+    await expect(scanOrphans({ run: async cmd => cmd === 'ps' ? '' : PANES })).rejects.toThrow();
+    await expect(scanOrphans({ run, tmuxMembership: fail })).rejects.toThrow();
+    await expect(scanOrphans({ run: async (cmd, args) => args.includes('-S') ? fail() : run(cmd),
+      tmuxSockets: ['/other'] })).rejects.toThrow();
+    const absent = async () => { throw new Error('no server running on /tmp/tmux-501/default'); };
+    expect((await scanOrphans({ run, tmuxMembership: absent })).map(row => row.pid)).toEqual([4717, 10368, 5572]);
+    expect((await scanOrphans({ run: async cmd => cmd === 'tmux' ? absent() : run(cmd) }))
+      .map(row => row.pid)).toEqual([4717, 10368, 5572]);
+  });
+
   it('wires ps+tmux+lsof+jsonl into one orphan row', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'orph2-'));
     const projectsDir = path.join(home, 'projects');
@@ -218,6 +233,37 @@ describe('takeoverOrphan', () => {
       listPanes: async () => [{ id: '%9', command: paneCmds[Math.min(poll++, paneCmds.length - 1)] }],
     };
   }
+
+  it('never launches or kills without a fresh complete scan, even when display evidence is supplied', async () => {
+    const created = [], killed = [];
+    const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-takeover-'));
+    try {
+      seed(projectsDir, orphan.cwd, UUID, { lastUser: 'hello', mtime: 2_000_000 });
+      let verified = false, reads = 0;
+      const options = {
+        commands: fakeCommands({ paneCmds: ['claude'], created }),
+        scanOpts: {
+          projectsDir,
+          tmuxMembership: async () => { throw new Error('stale display accessed'); },
+          run: async command => command === 'tmux' ? PANES : command === 'ps' ? PS : 'n' + orphan.cwd,
+          listManagedPanes: async () => {
+            reads++;
+            if (!verified) throw new Error('unavailable');
+            verified = false;
+            return [];
+          },
+        },
+        delay: nap, killProc: pid => killed.push(pid),
+      };
+      await expect(takeoverOrphan(options, orphan)).resolves.toMatchObject({ status: 503 });
+      expect(created).toEqual([]);
+      verified = true;
+      await expect(takeoverOrphan(options, orphan)).resolves.toMatchObject({ killed: false, agentUp: true });
+      expect(created).toHaveLength(1);
+      expect(reads).toBe(3);
+      expect(killed).toEqual([]);
+    } finally { fs.rmSync(projectsDir, { recursive: true, force: true }); }
+  });
 
   it('spawns a new session, confirms claude up, then SIGTERMs the original', async () => {
     const killed = [];

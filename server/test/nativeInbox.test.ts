@@ -60,13 +60,32 @@ async function setup(
     },
   })));
   return {
-    panes, runs, inbox, coordinator, health: context.health,
+    panes, context, runs, inbox, coordinator, health: context.health,
     setSnapshot(value: NativeInboxSnapshot) { snapshot = value; },
     setNow(value: number) { now = value; },
   };
 }
 
 describe('NativeInboxCoordinator', () => {
+  it('suspends retries until discovery returns after losing the terminal backend', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = await setup({ availability: 'ready', rows: [] });
+      const list = vi.spyOn(h.context.panes, 'list');
+      h.coordinator.start();
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(1);
+      list.mockClear().mockRejectedValueOnce(new Error('no server running'));
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(list).toHaveBeenCalledOnce();
+      expect(h.inbox.read().availability.claude?.availability).toBe('unavailable');
+      h.coordinator.onDiscovery(h.panes);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.inbox.read().availability.claude?.availability).toBe('ready');
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('drains the last removal, sleeps, and wakes on a new discovery without a browser', async () => {
     vi.useFakeTimers();
     try {

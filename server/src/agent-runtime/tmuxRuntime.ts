@@ -49,6 +49,9 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
   #timer: NodeJS.Timeout | undefined;
   #polling = false;
   #observation: Promise<readonly LivePane[]> | undefined;
+  // The last publication is only for reporting loss. A Hook can request a newer
+  // read between ticks, including a failed read that never reached subscribers.
+  #published: readonly LivePane[] | undefined;
 
   constructor({ commands, pollMs = 1_000 }: TmuxAgentPaneSourceOptions) {
     if (!commands || typeof commands.listLivePanes !== 'function'
@@ -85,6 +88,7 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
         clearInterval(this.#timer);
         this.#timer = undefined;
         this.#observation = undefined;
+        this.#published = undefined;
       }
     };
   }
@@ -94,7 +98,18 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
     this.#polling = true;
     void (async () => {
       let snapshot: readonly LivePane[];
-      try { snapshot = await this.inboxPanes(true); } catch { return; }
+      try {
+        snapshot = await this.inboxPanes(true);
+        if (!this.#listeners.size) return;
+        this.#published = snapshot;
+      } catch {
+        // A second backend can still publish its own updates. Do not let those
+        // make the last successful tmux observation look current during an outage.
+        const known = this.#published;
+        this.#published = undefined;
+        if (!known?.length) return;
+        snapshot = known.map(value => ({ ...value, availability: 'unknown' }));
+      }
       for (const listener of this.#listeners) listener(structuredClone(snapshot));
     })().finally(() => {
       this.#polling = false;

@@ -5040,7 +5040,7 @@ export default function App() {
     if (displayWorkspace && projectReadIssues.discovery && projectReadIssues.discovery.owner === projectReadOwnerKey) {
       addProjectFailure('discovery', projectReadIssues.discovery.message, ownedProjectRetry(retryProjectDiscovery));
     }
-    if (displayWorkspace && projectReadIssues.topology && projectReadIssues.topology.owner === projectReadOwnerKey) {
+    if (displayWorkspace && projectReadIssues.topology && projectReadIssues.topology.owner === projectSelectionOwnerKey) {
       addProjectFailure('topology', projectReadIssues.topology.message, retryProjectTopology);
     }
     if (!agentsNeedRecovery && (projectRoleState?.error || projectRoleState?.loading)) {
@@ -5129,40 +5129,45 @@ export default function App() {
   useEffect(() => {
     topologyPollKeyRef.current = null;
   }, [current?.window?.id, current?.session?.id]);
+  const fetchCurrentTopology = async (periodic: boolean) => {
+    const windowId = current?.window?.id;
+    const sessionId = current?.session?.id;
+    if (!windowId || !sessionId) return null;
+    const navigationEpoch=sessionSelectionRef.current;
+    let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
+    // Entry, foreground wakes and explicit retries must not join an older read.
+    const poll = periodic && (!current.session.projectOwned || projectTopologyHealthy);
+    const readPanes = (shared: boolean): Promise<HostPane[]> => {
+      identityDiscovery = undefined;
+      return getPanes(windowId, {
+        ...(shared ? { poll: true } : { fresh: true }),
+        onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; },
+      });
+    };
+    const geometryRevision = windowGeometryRevisionRef.current.get(windowId) ?? 0;
+    const windowGeometryRevisions = new Map(windowGeometryRevisionRef.current);
+    const pending = paneRequestsRef.current.get(windowId);
+    const prefetched = pending ? null : prefetchedPanesRef.current.get(windowId);
+    if (prefetched) prefetchedPanesRef.current.delete(windowId);
+    let panes:HostPane[];let windows:HostWindow[]|null;
+    try {
+      panes = pending ? await pending : (prefetched || await readPanes(poll));
+      if(navigationEpoch!==sessionSelectionRef.current)return null;
+      // Structural switches must get identity on this first tick, not five seconds later.
+      if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes(false);
+      if(navigationEpoch!==sessionSelectionRef.current)return null;
+      const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
+      const firstPoll = topologyPollKeyRef.current !== pollKey;
+      if (firstPoll) topologyPollKeyRef.current = pollKey;
+      windows = firstPoll ? null : current?.session.projectOwned
+        ? await (poll ? getWindows(sessionId, { poll }) : getWindows(sessionId))
+        : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
+    }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
+    return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
+  };
   usePollingLoop({
-    fetch: async () => {
-      const windowId = current?.window?.id;
-      const sessionId = current?.session?.id;
-      if (!windowId || !sessionId) return null;
-      const navigationEpoch=sessionSelectionRef.current;
-      let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
-      // A retry after a topology failure must verify the target directly.
-      const poll = !current?.session.projectOwned || projectTopologyHealthy;
-      const readPanes = (): Promise<HostPane[]> => {
-        identityDiscovery = undefined;
-        return getPanes(windowId, {poll, onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; }});
-      };
-      const geometryRevision = windowGeometryRevisionRef.current.get(windowId) ?? 0;
-      const windowGeometryRevisions = new Map(windowGeometryRevisionRef.current);
-      const pending = paneRequestsRef.current.get(windowId);
-      const prefetched = pending ? null : prefetchedPanesRef.current.get(windowId);
-      if (prefetched) prefetchedPanesRef.current.delete(windowId);
-      let panes:HostPane[];let windows:HostWindow[]|null;
-      try {
-        panes = pending ? await pending : (prefetched || await readPanes());
-        if(navigationEpoch!==sessionSelectionRef.current)return null;
-        // Structural switches must get identity on this first tick, not five seconds later.
-        if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes();
-        if(navigationEpoch!==sessionSelectionRef.current)return null;
-        const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
-        const firstPoll = topologyPollKeyRef.current !== pollKey;
-        if (firstPoll) topologyPollKeyRef.current = pollKey;
-        windows = firstPoll ? null : current?.session.projectOwned
-          ? await (poll ? getWindows(sessionId, { poll }) : getWindows(sessionId))
-          : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
-      }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
-      return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
-    },
+    fetch: () => fetchCurrentTopology(false),
+    fetchInterval: () => fetchCurrentTopology(true),
     apply: (fresh) => {
       if (!fresh || fresh.navigationEpoch!==sessionSelectionRef.current) return;
       // A pre-mutation poll can finish after the fresh resize readback. Do not let its old

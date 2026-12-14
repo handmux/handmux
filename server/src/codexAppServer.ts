@@ -17,6 +17,7 @@ import { reconcileCodexRolloutMessages } from './codexConversationProjection.js'
 import { codexAppSocketPath } from './cli/codexManaged.js';
 import { assertRequestAuthority } from './requestAuthority.js';
 import { parseRexPaneAddress } from './terminalBackends.js';
+import type { LivePane as RuntimePane } from './agent-runtime/adapter.js';
 import type { AgentRunLease } from './agent-runtime/run.js';
 import { isCodexSyntheticUserText } from './codexTranscriptParse.js';
 import type { CodexTranscriptMessage } from './codexTranscriptParse.js';
@@ -469,7 +470,8 @@ interface CodexAppServerOptions {
   readdir?: (path: fs.PathLike) => string[];
   // Only addresses whose current foreground Codex is verified to use its pane-owned socket.
   // A failed backend probe must reject so it cannot be mistaken for a native or retired pane.
-  listRexPanes?: (paneId?: string) => Promise<readonly string[]>;
+  listRexPanes?: (paneId?: string, roster?: readonly RuntimePane[]) =>
+    Promise<readonly string[] | { panes: readonly string[]; unknown: readonly string[] }>;
   verifyRexRun?: (paneId: string, process: NonNullable<AgentRunLease['process']>) => Promise<boolean>;
   rexSocketIdentity?: (socketPath: string) => string | null;
   now?: () => number;
@@ -3730,12 +3732,14 @@ export function createCodexAppServer({
     client.close();
   }
 
-  function refreshRexPanes(scope?: string): Promise<Map<string, string | null>> {
+  function refreshRexPanes(scope?: string, roster?: readonly RuntimePane[]): Promise<Map<string, string | null>> {
     if (!listRexPanes) return Promise.reject(new Error('Rex pane verification is unavailable'));
     const pending = rexProbes.get(scope);
     if (pending) return pending;
     const generation = lifecycle;
-    const probe = Promise.resolve().then(() => listRexPanes(scope)).then((panes) => {
+    const probe = Promise.resolve().then(() => roster ? listRexPanes(scope, roster) : listRexPanes(scope)).then((result) => {
+      const panes = 'panes' in result ? result.panes : result;
+      const unknown = new Set('unknown' in result ? result.unknown.map(id => codexAppSocketPath(id, home)) : []);
       if (generation !== lifecycle) throw new Error('Codex App Server observation was closed');
       const bySocket = new Map<string, string | null>();
       for (const pane of panes) {
@@ -3747,6 +3751,8 @@ export function createCodexAppServer({
       const scopedSocket = scope === undefined ? null : codexAppSocketPath(scope, home);
       for (const client of connections.values()) {
         const owner = bySocket.get(client.socketPath);
+        // A partial roster can establish a new owner but cannot revoke an unseen one.
+        if (owner === undefined && unknown.has(client.socketPath)) continue;
         const inScope = scope === undefined || client.pane === scope
           || (client.socketPath === scopedSocket && owner === scope);
         if (inScope && client.rexSocketIdentity !== undefined && owner !== client.pane) {
@@ -3873,7 +3879,7 @@ export function createCodexAppServer({
   let changed = false;
 
   // A single trailing scan covers a burst of socket replacements during an RPC.
-  function refreshSockets(): Promise<void> {
+  function refreshSockets(roster?: readonly RuntimePane[]): Promise<void> {
     if (!started) return Promise.resolve();
     if (pendingScan) return pendingScan;
     const generation = lifecycle;
@@ -3881,7 +3887,8 @@ export function createCodexAppServer({
       do {
         changed = false;
         sockets?.refresh();
-        await scan();
+        await scan(roster);
+        roster = undefined;
       } while (generation === lifecycle && changed);
     })().finally(() => {
       if (generation === lifecycle) pendingScan = undefined;
@@ -3893,7 +3900,19 @@ export function createCodexAppServer({
     return new Set(names.filter(name => /^\d+\.sock$/.test(name)).map(name => '%' + name.slice(0, -5)));
   }
 
-  async function scan(): Promise<void> {
+  // An established subscription stays live until its endpoint or location changes.
+  // A new binding still needs full process verification. Never authorize a write here.
+  function rexSubscriptionsCurrent(roster: readonly RuntimePane[], names: string[]): boolean {
+    const paths = new Set(names.filter(name => /^r-[a-f0-9]{24}\.sock$/.test(name)));
+    const subscribed = [...connections.values()].filter(client => client.rexSocketIdentity !== undefined);
+    if (subscribed.length !== paths.size) return false;
+    const locations = new Set(roster.map(pane => pane.paneId));
+    return subscribed.every(client => !client.closed && !client.baseline && locations.has(client.pane)
+      && paths.has(client.socketPath.slice(client.socketPath.lastIndexOf('/') + 1))
+      && rexSocketIdentity(client.socketPath) === client.rexSocketIdentity);
+  }
+
+  async function scan(roster?: readonly RuntimePane[]): Promise<void> {
     let names: string[] = [];
     let listingFailed = false;
     try { names = readdir(dir); } catch (error) {
@@ -3909,7 +3928,8 @@ export function createCodexAppServer({
     // Still verify (and retire) existing connections after their last socket disappears.
     const hasRex = listingFailed || names.some(name => /^r-[a-f0-9]{24}\.sock$/.test(name))
       || [...connections.values()].some(client => client.rexSocketIdentity !== undefined);
-    const rex = listRexPanes && hasRex ? refreshRexPanes().then(async (panes) => {
+    const verify = hasRex && (!roster || listingFailed || !rexSubscriptionsCurrent(roster, names));
+    const rex = listRexPanes && verify ? refreshRexPanes(undefined, roster).then(async (panes) => {
       if (!started) return;
       await Promise.all([...panes].map(async ([socketPath, pane]) => {
         if (!pane) return;

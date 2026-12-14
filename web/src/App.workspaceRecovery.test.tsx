@@ -1570,6 +1570,33 @@ describe('App automatic navigation identities', () => {
     api.getSessionTopology.mockResolvedValue([{session,windows}]);
   };
 
+  it('uses fresh identity after a structural selection and a foreground wake, sharing only timer reads', async () => {
+    configure();
+    let stale = true;
+    const selectedRead = () => api.getPanes.mock.calls.filter(([id, options]) =>
+      id === '@2' && options?.onReadStart).at(-1)?.[1];
+    api.getPanes.mockImplementation(async (id, options) => {
+      if (id !== '@2') return [{...firstPane, agent: null}];
+      if (options?.identity === false) return [{...otherPane, agentIdentityPending: true}];
+      if (options?.poll && stale) return [{...otherPane, id: '%old', agent: null}];
+      return [{...otherPane, agent: null}];
+    });
+    const view = await renderApp();
+    expect(api.getPanes).toHaveBeenCalledWith('@1', expect.objectContaining({fresh: true}));
+    fireEvent.click(requiredElement(view.container, '[data-win="@2"]'));
+    await flush();
+    expect(terminalProps().pane).toBe('%2');
+    expect(selectedRead()).toMatchObject({fresh: true});
+    stale = false;
+    await flush(5_000);
+    expect(selectedRead()).toMatchObject({poll: true});
+    stale = true;
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await flush();
+    expect(terminalProps().pane).toBe('%2');
+    expect(selectedRead()).toMatchObject({fresh: true});
+  });
+
   it.each([null,'codex','future-agent'])('shows an unclicked window identity %s without delaying the terminal', async agent => {
     configure();
     const background = deferred();
@@ -4615,6 +4642,7 @@ describe('project role Window prepare and atomic publication',()=>{
   api.getPanes.mockReturnValue(enrichment.promise);
   act(()=>f.select('tab'));await act(async()=>{f.runtime.resolve(f.runtimeB);f.topology.resolve([{session:f.sessionB,windows:[win]}])});await flush();
   expect(windowBarProps().currentWindowId).toBe(f.roleB.id);expect(requiredElement(f.view.container,'.cc-text')).toBeTruthy();
+  if(hint==='pending')expect(api.getPanes).toHaveBeenCalledWith(f.winB.id,expect.objectContaining({fresh:true}));
   expect(conversation.controller!.descriptor).toBeNull();
   const filePicker = vi.spyOn(requiredElement<HTMLInputElement>(f.view.container, 'input[type="file"].browse-file-input'), 'click');
   fireEvent.click(requiredElement(f.view.container, '.cc-attach'));
@@ -5464,6 +5492,23 @@ describe('project ordinary terminal composition',()=>{
   projectTerminalApi.getProjectTerminal.mockResolvedValue(next);
   fireEvent.click(within(toast).getByRole('button',{name:'重试'}));await flush();await flush();
   expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
+ });
+
+ it('bypasses shared project topology on explicit retry and returns to periodic sharing', async () => {
+  const f = await terminalFixture();
+  api.getPanes.mockRejectedValueOnce(new Error('topology unavailable'));
+  await flush(5_000);
+  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({poll: true}));
+  await flush();
+  const notice = requiredElement(f.view.container, '.doc-toast');
+  expect(notice.textContent).toContain('无法读取项目窗口');
+  fireEvent.click(within(notice).getByRole('button', {name: '重试'}));
+  await flush();
+  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({fresh: true}));
+  expect(api.getWindows).toHaveBeenLastCalledWith(f.session.id);
+  await flush(5_000);
+  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({poll: true}));
+  expect(api.getWindows).toHaveBeenLastCalledWith(f.session.id, {poll: true});
  });
 
  it('shows one transient workspace notice while repeated terminal and project list reads fail',async()=>{

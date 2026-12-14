@@ -1,3 +1,4 @@
+import type { LivePane } from './agent-runtime/adapter.js';
 import {createProjectTerminalRuntime} from './projectTask/terminalRuntime.js';
 import {createProjectTerminalTmux} from './projectTask/terminalTmux.js';
 import { createProjectAgentLaunchService } from './projectTask/agentLaunch.js';
@@ -227,15 +228,25 @@ async function verifyManagedRexCodexPane(socket: string, pane: string, anchor?: 
   return verified.every(Boolean);
 }
 
-async function listManagedRexCodexPanes(paneId?: string): Promise<string[]> {
+async function listManagedRexCodexPanes(
+  paneId?: string, roster?: readonly LivePane[],
+) {
   const socket = rexSocket();
   if (!socket) return [];
-  const candidates = paneId ? [paneId] : (await agentPanes.listRexPanes())
-    .filter(pane => pane.availability !== 'unknown' && parseRexPaneAddress(pane.paneId) !== null
-      && fs.existsSync(codexAppSocketPath(pane.paneId, agentHome)))
-    .map(pane => pane.paneId);
-  const verified = await Promise.all(candidates.map(async id => await verifyManagedRexCodexPane(socket, id) ? id : null));
-  return verified.filter((pane): pane is string => pane !== null);
+  // A scoped check authorizes one operation and must propagate any failure.
+  if (paneId) return await verifyManagedRexCodexPane(socket, paneId) ? [paneId] : [];
+  const panes: string[] = [];
+  const unknown: string[] = [];
+  await Promise.all((roster ?? await agentPanes.listRexPanes()).map(async pane => {
+    const id = pane.paneId;
+    if (!parseRexPaneAddress(id)) return;
+    if (pane.availability === 'unknown') { unknown.push(id); return; }
+    if (!fs.existsSync(codexAppSocketPath(id, agentHome))) return;
+    try {
+      if (await verifyManagedRexCodexPane(socket, id)) panes.push(id);
+    } catch { unknown.push(id); }
+  }));
+  return { panes, unknown };
 }
 
 // Claude states come from Hooks; Codex states come only from App Server. Both feed the same inbox and
@@ -539,6 +550,11 @@ app.use(healthRoutes({
 app.use(browserWorker.publicHandler);
 app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(), browserWorker.apiHandler);
 app.use('/api', createApiRouter({
+  async additionalManagedPanes(mode) {
+    const panes = await agentPanes.listRexPanes(mode);
+    if (!agentPanes.isRexRosterComplete()) throw new Error('Incomplete terminal membership');
+    return panes;
+  },
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
   agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
   terminalBackends,

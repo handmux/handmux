@@ -136,7 +136,7 @@ export class NativeInboxCoordinator {
   // Discovery owns liveness. Drain the last removal even if it races a pending read.
   onDiscovery(panes: readonly LivePane[]): void {
     if (!this.#started || this.#closed) return;
-    const active = panes.some(pane =>
+    const active = panes.some(pane => pane.availability !== 'unknown' &&
       this.#context.currentRunForPane(pane.paneId)?.ref.agentId === this.#agentId);
     if (active === this.#active && (this.#baselineReady || this.#polling)) return;
     this.#active = active;
@@ -177,7 +177,9 @@ export class NativeInboxCoordinator {
         this.#poll();
         return;
       }
-      if (!this.#active) return;
+      // Failed inventories cannot prove exit. Preserve the lease and wait for
+      // shared discovery to recover instead of probing a missing backend at 2 Hz.
+      if (!this.#active || this.#availability === 'unavailable') return;
       this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
       this.#timer.unref?.();
     });

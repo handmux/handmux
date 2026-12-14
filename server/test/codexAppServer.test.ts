@@ -510,6 +510,51 @@ describe('Codex App Server Rex bindings', () => {
     } finally { app.close(); }
   });
 
+  it('reuses the discovered Rex location until its address changes, while writes still verify', async () => {
+    let location = pane;
+    const listRexPanes = vi.fn(async () => [location]);
+    const socket = path.basename(codexAppSocketPath(pane, '/home/test'));
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, readdir: () => [socket], listRexPanes,
+      rexSocketIdentity: () => 'current', connect: () => fakeProxy().ws,
+    });
+    const roster = () => [{ paneId: location, sessionName: 'rex', windowId: 'window',
+      windowName: 'main', currentCommand: 'codex' }];
+    try {
+      app.start();
+      await app.refreshSockets();
+      expect(listRexPanes).toHaveBeenCalledWith(undefined);
+      listRexPanes.mockClear();
+      await app.refreshSockets(roster());
+      await app.refreshSockets(roster());
+      expect(listRexPanes).not.toHaveBeenCalled();
+      location = movedPane;
+      await app.refreshSockets(roster());
+      expect(listRexPanes).toHaveBeenCalledWith(undefined, roster());
+      await expect(app.send(pane, 'thread-1', 'stale')).rejects.toThrow();
+      expect(listRexPanes).toHaveBeenCalledWith(pane);
+    } finally { app.close(); }
+  });
+
+  it('preserves an unseen subscription when the next Rex inventory is partial', async () => {
+    const socket = path.basename(codexAppSocketPath(pane, '/home/test'));
+    let partial = false;
+    const connect = vi.fn(() => fakeProxy().ws);
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, readdir: () => [socket],
+      listRexPanes: async () => partial ? { panes: [], unknown: [pane] } : [pane],
+      rexSocketIdentity: () => 'current', connect,
+    });
+    try {
+      app.start();
+      await app.refreshSockets();
+      partial = true;
+      await app.refreshSockets();
+      expect((await app.inboxStates([{ id: pane }]))[pane]).toMatchObject({ threadId: 'thread-1' });
+      expect(connect).toHaveBeenCalledOnce();
+    } finally { app.close(); }
+  });
+
   it('scans only the verified Rex addresses alongside legacy tmux sockets', async () => {
     const paths: string[] = [];
     const app = createCodexAppServer({

@@ -73,6 +73,7 @@ export interface CreateApiRouterOptions {
   workspace?: WorkspaceService | null;
   apiErrors?: ApiErrorOptions;
   agentRuntime?: AgentRuntime | null;
+  additionalManagedPanes?: Parameters<typeof systemRoutes>[0]['additionalManagedPanes'];
   projectTask?: ProjectTaskRuntime | null;
   projectTaskExecution?:ProjectTaskExecutionService;
   projectAgentLaunch?: ProjectAgentLaunchService | null;
@@ -99,6 +100,7 @@ export function createApiRouter({
   previewDomain,
   workspace,
   agentRuntime,
+  additionalManagedPanes,
   projectTask,
   projectTaskExecution,
   projectAgentLaunch,
@@ -151,6 +153,7 @@ export function createApiRouter({
     agentIdentity: agentRuntime ?? legacyAgentIdentity,
     uploadExts, maxUploadBytes, asrEnv, shortcuts, home, stateFile,
     ...(agentRuntime !== undefined ? { agentRuntime } : {}),
+    ...(additionalManagedPanes ? { additionalManagedPanes } : {}),
     ...(projectAgentLaunch !== undefined ? { projectAgentLaunch } : {}),
     ...(projectTerminals !== undefined ? {projectTerminals} : {}),
     ...(previews !== undefined ? { previews } : {}),

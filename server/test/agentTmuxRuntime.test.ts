@@ -43,13 +43,35 @@ describe('Tmux Agent Runtime context', () => {
     const unsubscribe = source.subscribe((snapshot) => snapshots.push(snapshot));
     await vi.waitFor(() => expect(snapshots).toHaveLength(1));
     await vi.waitFor(() => expect(listLivePanes).toHaveBeenCalledTimes(4));
-    await vi.waitFor(() => expect(snapshots).toHaveLength(3));
+    await vi.waitFor(() => expect(snapshots).toHaveLength(4));
     expect(snapshots).toEqual([
       [expect.objectContaining({ paneId: '%1', currentCommand: 'pi', tty: '/dev/ttys001' })],
+      [expect.objectContaining({ paneId: '%1', currentCommand: 'pi', tty: '/dev/ttys001', availability: 'unknown' })],
       [expect.objectContaining({ paneId: '%1', currentCommand: 'pi', tty: '/dev/ttys001' })],
       [expect.objectContaining({ paneId: '%1', currentCommand: 'zsh', tty: '/dev/ttys001' })],
     ]);
     unsubscribe();
+  });
+
+  it('publishes loss once even if a Hook was first to see the failed read', async () => {
+    vi.useFakeTimers();
+    const listLivePanes = vi.fn().mockResolvedValueOnce([live()]).mockRejectedValue(new Error('offline'));
+    const source = new TmuxAgentPaneSource({ commands: { listLivePanes }, pollMs: 100 });
+    const listener = vi.fn();
+    const stop = source.subscribe(listener);
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(source.inboxPanes(true)).rejects.toThrow('offline');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenLastCalledWith([expect.objectContaining({ paneId: '%1', availability: 'unknown' })]);
+      listLivePanes.mockResolvedValue([live()]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listener.mock.calls.at(-1)?.[0][0].availability).toBeUndefined();
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
   });
 
   it('distinguishes a successful final-pane empty snapshot from command and connection failures', async () => {

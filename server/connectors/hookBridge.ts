@@ -300,7 +300,7 @@ export class HookBridgeConnector {
   #nextRound: AgentDiscoveryRound | undefined;
   #working = false;
   #again = false;
-  #observeNative = false;
+  #needsFastPoll = false;
   readonly #process: ProcessContext;
   readonly #pollMs: number;
   readonly #spoolMaxFiles: number;
@@ -443,7 +443,7 @@ export class HookBridgeConnector {
       }
       // Production has a shared discovery heartbeat. Only native changes without a
       // Hook (e.g. answering an approval) or outstanding work need a faster retry.
-      if (this.#managed && !this.#observeNative && !this.#pendingAcks.size) return;
+      if (this.#managed && !this.#needsFastPoll) return;
       this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
       this.#timer.unref?.();
     });
@@ -497,6 +497,9 @@ export class HookBridgeConnector {
 
   async #reconcile(background: boolean, round?: AgentDiscoveryRound): Promise<void> {
     if (this.#closed) return;
+    // Only a successful observation renews the fast timer. During a tmux outage
+    // keep the clients and ACKs intact until discovery or a Hook wakes us again.
+    this.#needsFastPoll = false;
     const profile = this.#profile;
     // Hook writers atomically replace the state and spool files. Wake immediately on a change,
     // otherwise let both providers follow the same tmux poll, even without a running tmux server.
@@ -516,6 +519,8 @@ export class HookBridgeConnector {
       panes = (!refresh && round?.panes) || await (this.#panes.inboxPanes?.(refresh) ?? this.#panes.list());
     } catch { return; }
     if (this.#closed) return;
+    // A lost tmux inventory retains old identities solely for continuity.
+    if (panes.some(pane => pane.availability === 'unknown')) return;
     const unchanged = !refresh && observed !== undefined && panes === this.#lastPanes;
     if (unchanged && !this.#clients.size && !this.#pendingAcks.size) return;
     const paneMap = new Map(panes.map((pane) => [pane.paneId, pane]));
@@ -762,7 +767,7 @@ export class HookBridgeConnector {
       tracked.client.close();
       this.#clients.delete(paneId);
     }
-    this.#observeNative = observeNative;
+    this.#needsFastPoll = observeNative || this.#pendingAcks.size > 0;
     if (observed !== undefined && !round) this.#lastPanes = panes;
   }
 

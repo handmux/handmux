@@ -18,8 +18,8 @@
 import os from 'node:os';
 import path from 'node:path';
 import { AGENTS, getAgent } from './agents/index.js';
-import { isSessionId } from './tmux/commands.js';
-import { tmuxFormat } from './tmux/format.js';
+import { isSessionId, runTmux } from './tmux/commands.js';
+import { isTmuxServerAbsent, tmuxFormat } from './tmux/format.js';
 import {
   defaultRun, parseAgentProcs, parsePaneMembership, findOrphans,
   takeoverSessionName, sanitizeSessionName, freeSessionName, isShell, lsofCwd, isSessionUuid, normTty,
@@ -66,7 +66,7 @@ interface ScanOptions {
   tmuxSockets?: readonly string[];
   // Display only. Takeover always obtains fresh membership independently.
   tmuxMembership?: () => Promise<readonly [string, string][]>;
-  listManagedPanes?: () => Promise<readonly { tty?: string; foregroundPid?: number }[]>;
+  listManagedPanes?: () => Promise<readonly { tty?: string; foregroundPid?: number; availability?: 'unknown' }[]>;
   [key: string]: unknown;
 }
 type ScanFunction = (options?: ScanOptions) => Promise<OrphanCandidate[]>;
@@ -146,7 +146,14 @@ export async function takeoverOrphan(
   // Both agents use UUID session ids; validate up front (takeover types the id into a shell via send-keys).
   if (!isSessionUuid(sessionId)) return { error: 'bad session id', status: 400 };
 
-  const o = (await scanFn(scanOpts)).find((x) => x.pid === pid);
+  const { tmuxMembership: _displayOnly, ...fresh } = scanOpts;
+  const scan = async () => {
+    try { return await scanFn(fresh); }
+    catch { return null; }
+  };
+  const before = await scan();
+  if (!before) return { error: 'Cannot verify terminal membership. Try again.', status: 503 };
+  const o = before.find((x) => x.pid === pid);
   if (!o) return { error: 'gone', status: 409 };            // no longer a live orphan
   if (o.sessionId !== sessionId) return { error: 'session changed', status: 409 };
   if (!o.cwd) return { error: 'no cwd', status: 409 };
@@ -198,19 +205,32 @@ export async function takeoverOrphan(
 
   let killed = false;
   if (kill && up) {
-    const still = (await scanFn(scanOpts)).find((x) => x.pid === pid && x.sessionId === sessionId);
+    const still = (await scan())?.find((x) => x.pid === pid && x.sessionId === sessionId);
     if (still) { try { killProc(pid, 'SIGTERM'); killed = true; } catch { /* already exited */ } }
   }
   // claudeUp kept in the response for back-compat with the existing web client; agentUp is the neutral name.
   return { session: sid, name, window: wid, pane, agentUp: up, claudeUp: up, killed, agent: agent.id };
 }
 
-// Scan the host for orphan agent sessions across every registered driver. Best-effort: any failing
-// sub-command degrades to fewer/no results rather than throwing. `projectsDir`/`sessionsDir` override a
+// The general process helper flattens command errors to empty output. For membership,
+// only a positive "no server" response is equivalent to an empty tmux inventory.
+async function tmuxEvidence<T>(read: () => Promise<T>, absent: T): Promise<T> {
+  try { return await read(); }
+  catch (error) {
+    if (error instanceof Error && isTmuxServerAbsent(error.message)) return absent;
+    throw error;
+  }
+}
+
+const runOrphanCommand: RunCommand = (cmd, args) =>
+  cmd === 'tmux' ? runTmux(args) : defaultRun(cmd, args);
+
+// Empty process evidence or partial membership must fail the entire observation.
+// `projectsDir`/`sessionsDir` override a
 // specific agent's session dir (each driver declares which option key it reads — used by tests and the
 // server, which pin the dir off the resolved $HOME).
 export async function scanOrphans({
-  run = defaultRun, home = os.homedir(), busyMs = 8000, now = Date.now, agents = AGENTS,
+  run = runOrphanCommand, home = os.homedir(), busyMs = 8000, now = Date.now, agents = AGENTS,
   tmuxSockets = [], listManagedPanes, tmuxMembership, ...dirOverrides
 }: ScanOptions = {}): Promise<OrphanScanResult[]> {
   if (!agents.length) return [];
@@ -219,12 +239,15 @@ export async function scanOrphans({
     typeof socket === 'string' && socket.length > 0
   )))];
   const [managedPanes, psOut, membershipRows, ...tmuxOutputs] = await Promise.all([
-    listManagedPanes?.().catch(() => []) ?? [],
+    listManagedPanes?.() ?? [],
     run('ps', ['-Ao', 'pid=,ppid=,stat=,etime=,tty=,args=']),
-    tmuxMembership?.(),
-    ...(tmuxMembership ? [] : [run('tmux', tmuxArgs)]),
-    ...extraSockets.map((socket) => run('tmux', ['-S', socket, ...tmuxArgs])),
+    tmuxMembership ? tmuxEvidence(tmuxMembership, []) : [],
+    ...(tmuxMembership ? [] : [tmuxEvidence(() => run('tmux', tmuxArgs), '')]),
+    ...extraSockets.map((socket) => tmuxEvidence(() => run('tmux', ['-S', socket, ...tmuxArgs]), '')),
   ]);
+  if (!psOut.trim() || managedPanes.some(pane => pane.availability === 'unknown')) {
+    throw new Error('Incomplete terminal membership');
+  }
   // Each tmux invocation may end with a newline. Parse outputs separately so joining them cannot
   // manufacture an empty row that the q-escaped parser would reject.
   const membership = { ttys: new Set<string>(), pids: new Set<number>() };

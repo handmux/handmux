@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { LocalConnectorBridgeClient } from '../connectors/bridgeClient.js';
 import { ClaudeHookBridgeConnector } from '../connectors/claude/index.js';
 import { CodeBuddyHookBridgeConnector } from '../connectors/codebuddy/index.js';
 import { TmuxAgentPaneSource } from '../src/agent-runtime/tmuxRuntime.js';
@@ -94,6 +95,74 @@ it('does not add idle timers or per-shell probes to the Runtime heartbeat', asyn
     stat.mockRestore();
     unsubscribe();
     await Promise.all(connectors.map(connector => connector.close()));
+    vi.useRealTimers();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('pauses fast Hook checks on a failed tmux observation without dropping a pending ACK', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hook-outage-'));
+  const hookStateFile = path.join(root, 'state');
+  const eventDirectory = path.join(root, 'events');
+  const file = path.join(eventDirectory, 'event-1-100.json');
+  const process = { pid: 100, startedAt: 1000, tty: '/dev/ttys1' };
+  const row = { sequence: 1, src: 'prompt', process, payload: { session_id: 'test', prompt: 'work' } };
+  fs.mkdirSync(eventDirectory);
+  fs.writeFileSync(hookStateFile, JSON.stringify({ '%1': { ...row, ts: 10 } }));
+  fs.writeFileSync(file, JSON.stringify({
+    ...row, version: 1, type: 'event', eventId: 'claude-hook-1', paneId: '%1',
+    sessionId: 'test', sourceOccurredAt: 10,
+  }));
+  vi.useFakeTimers();
+  const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('unavailable'); });
+  let online = true;
+  const panes = new TmuxAgentPaneSource({ pollMs: 3000, commands: {
+    async listLivePanes() {
+      if (!online) throw new Error('no server running');
+      return [{ id: '%1', cmd: 'claude', tty: process.tty, session: 'main', window: '@1', windowName: 'agent' }];
+    },
+  } });
+  const observe = vi.spyOn(panes, 'inboxPanes');
+  let acknowledge!: () => void;
+  const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+  const closed = vi.fn();
+  const connector = new ClaudeHookBridgeConnector({
+    panes, process: { inspectForeground: async () => process, inspectProcess: async () => process },
+    socketPath: path.join(root, 'bridge'), credentialFile: path.join(root, 'credential'),
+    stateDirectory: path.join(root, 'client'), hookStateFile, eventDirectory,
+    createClient(options) {
+      const client = new LocalConnectorBridgeClient(options);
+      vi.spyOn(client, 'start').mockImplementation(() => {});
+      vi.spyOn(client, 'close').mockImplementation(closed);
+      vi.spyOn(client, 'resumePersistedDurable').mockReturnValue(ack);
+      return client;
+    },
+  });
+  connector.start('runtime');
+  const unsubscribe = panes.subscribe(snapshot => connector.onDiscovery({
+    panes: snapshot, candidates: new Map([['%1', process]]), unknown: new Set(),
+  }));
+  try {
+    await vi.advanceTimersByTimeAsync(500);
+    expect(observe).toHaveBeenCalledWith(false);
+    online = false;
+    await vi.advanceTimersByTimeAsync(3000);
+    observe.mockClear();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(observe).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+    expect(fs.existsSync(file)).toBe(true);
+    online = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(observe).toHaveBeenCalledWith(false);
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fs.existsSync(file)).toBe(false);
+  } finally {
+    acknowledge();
+    unsubscribe();
+    await connector.close();
+    watch.mockRestore();
     vi.useRealTimers();
     fs.rmSync(root, { recursive: true, force: true });
   }

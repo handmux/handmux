@@ -49,6 +49,7 @@ interface SystemRouteOptions {
   projectTerminals?:ProjectTerminalRuntime|null;
   agentRuntime?: (Pick<AgentRuntime, 'activeRuns' | 'inbox' | 'deprecatedSubscriptionUsage'>
     & Partial<Pick<AgentRuntime, 'livePanes'>>) | null;
+  additionalManagedPanes?(mode: 'roster' | 'fresh'): Promise<readonly LivePane[]>;
   asrEnv: NodeJS.ProcessEnv;
   shortcuts: unknown;
   shortcutState?: { value: ShortcutConfig };
@@ -78,7 +79,7 @@ const requestFillerFilter = (value: unknown): FillerFilterLevel | null => {
 
 export function systemRoutes({
   commands, claudeEvents, agentRuntime, projectAgentLaunch, projectTerminals, asrEnv, shortcuts, home, stateFile, previewDomain,
-  agentIntegrationContext, shortcutState, terminalBackends,
+  agentIntegrationContext, shortcutState, terminalBackends, additionalManagedPanes,
 }: SystemRouteOptions): Router {
   const r = express.Router();
   const activeShortcuts = shortcutState ?? { value: normalizeShortcuts(shortcuts) };
@@ -88,10 +89,11 @@ export function systemRoutes({
     hooksSrcDir: HOOKS_SRC,
     claudeStateFile: stateFile,
   });
-  const orphanScanOpts = {
+  const orphanScanOpts = (mode: 'fresh' | 'roster') => ({
     projectsDir: defaultProjectsDir(home),
-    ...(agentRuntime?.livePanes ? { listManagedPanes: () => agentRuntime.livePanes!() } : {}),
-  };
+    ...(additionalManagedPanes ? { listManagedPanes: () => additionalManagedPanes(mode) }
+      : agentRuntime?.livePanes ? { listManagedPanes: () => agentRuntime.livePanes!(mode === 'roster' ? mode : undefined) } : {}),
+  });
 
   // --- Capabilities probe ---------------------------------------------------------------------
   // Optional integrations are configured per-install (open-source installs ship without keys), so the
@@ -319,14 +321,14 @@ export function systemRoutes({
 
   // Only drawer reads share results. Takeover and its pre-kill check bypass both snapshots.
   const orphanDisplay = sharedObservation(() => scanOrphans({
-    ...orphanScanOpts,
-    ...(agentRuntime?.livePanes ? { listManagedPanes: () => agentRuntime.livePanes!('roster') } : {}),
+    ...orphanScanOpts('roster'),
     ...(commands.paneSnapshot ? {
-      tmuxMembership: () => commands.paneSnapshot!.rows(['pane_tty', 'pane_pid']).catch(() => []),
+      tmuxMembership: () => commands.paneSnapshot!.rows(['pane_tty', 'pane_pid']),
     } : {}),
   }), TMUX_DISCOVERY_MS);
-  r.get('/orphans', async (_req: Request, res: Response, next: NextFunction) => {
-    try { return res.json(await orphanDisplay.read()); } catch (e) { return next(e); }
+  r.get('/orphans', async (_req: Request, res: Response) => {
+    // Empty the drawer on failure, but never cache the failed observation.
+    return res.json(await orphanDisplay.read().catch(() => []));
   });
 
   // Take over an orphan: spawn `claude --resume <sessionId>` in tmux and (default) SIGTERM the original.
@@ -341,7 +343,7 @@ export function systemRoutes({
       ? { mode: 'window' as const, session: target.session } : { mode: 'new' as const };
     try {
       const out = await takeoverOrphan(
-        { commands, scanOpts: orphanScanOpts },
+        { commands, scanOpts: orphanScanOpts('fresh') },
         { pid, sessionId, target: t, kill: kill !== false },
       );
       orphanDisplay.invalidate();

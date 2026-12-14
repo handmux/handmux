@@ -1,3 +1,4 @@
+import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { executablePath, stripDeletedMarker } from '../agents/processIdentity.js';
@@ -210,7 +211,7 @@ function unavailable(pane: LivePane): LivePane {
   return { ...pane, availability: 'unknown' };
 }
 
-async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[], run: RunCommand): Promise<LivePane[]> {
+async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[], run: RunCommand) {
   const roster = await terminal.sessions();
   const lifetime = discoveryLifetime();
   const previousById = new Map(previous.map(pane => [pane.paneId, pane]));
@@ -225,7 +226,7 @@ async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[],
   }));
   const locations = sessions.flatMap(session => session.locations ?? []);
   const rows = await localTerminalProcesses(locations.flatMap(({ report }) => report ? nativeChildPids(report) : []), run);
-  const verified = await Promise.all(locations.map(async location => {
+  const verified: LivePane[] = await Promise.all(locations.map(async location => {
     const { report } = location;
     const prior = previousById.get(rexPaneId(location.target));
     const unknown = () => prior ? unavailable(prior) : unverifiedPane(location);
@@ -233,12 +234,19 @@ async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[],
     try { return (await verifyProcess(location, report, rows, run))?.pane ?? unknown(); }
     catch { return unknown(); }
   }));
-  return [...verified, ...sessions.flatMap(session => session.preserved ?? [])];
+  // A failed first read of a session has no previous panes to mark unknown.
+  const complete = sessions.every(session => session.locations !== undefined)
+    && verified.every(pane => pane.availability !== 'unknown');
+  return { complete, panes: [...verified, ...sessions.flatMap(session => session.preserved ?? [])] };
 }
 
 export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBounded, pollMs = 1_000 }: {
   tmux: ReadonlyPaneSource; socket: (() => string | undefined) | undefined; agentIds?: readonly string[]; run?: RunCommand; pollMs?: number;
-}): ReadonlyPaneSource & { listRexPanes(): Promise<readonly LivePane[]> } {
+}): ReadonlyPaneSource & {
+  listRexPanes(mode?: 'roster' | 'fresh'): Promise<readonly LivePane[]>;
+  isRexRosterComplete(): boolean;
+} {
+  let complete = !socket;
   const listeners = new Set<(snapshot: readonly LivePane[]) => void>();
   let tmuxSnapshot: readonly LivePane[] = [];
   let rexPanes: readonly LivePane[] = [];
@@ -256,11 +264,21 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
   };
   const refreshRex = (): Promise<void> => {
     rexPending ??= (async () => {
+      if (!socket) return;
+      let path: string | undefined;
       try {
-        const path = socket?.();
-        const panes = path ? await rexSnapshot(createRexTerminal(path), rexPanes, run) : rexPanes.map(unavailable);
-        rexPanes = agentIds === undefined ? panes : panes.map(pane => ({ ...pane, agentIds: [...agentIds] }));
-      } catch { rexPanes = rexPanes.map(unavailable); }
+        path = socket();
+        if (!path) throw new Error('Rex endpoint unavailable');
+        const result = await rexSnapshot(createRexTerminal(path), rexPanes, run);
+        complete = result.complete;
+        rexPanes = agentIds === undefined ? result.panes : result.panes.map(pane => ({ ...pane, agentIds: [...agentIds] }));
+      } catch {
+        // No socket and no previous members means Rex has not started on this host.
+        // A broken connection, unreadable socket or stale membership cannot prove absence.
+        complete = !!path && !rexPanes.length && await lstat(path).then(() => false,
+          (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+        rexPanes = rexPanes.map(unavailable);
+      }
     })().finally(() => { rexPending = undefined; });
     return rexPending;
   };
@@ -271,8 +289,11 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
     });
   };
   return {
-    async listRexPanes() {
-      await refreshRex();
+    isRexRosterComplete: () => complete,
+    async listRexPanes(mode) {
+      // An in-flight display read can predate a takeover or the newly launched process.
+      if (mode === 'fresh' && rexPending) await rexPending;
+      await (mode === 'roster' && timer ? rexPending : refreshRex());
       return structuredClone(rexPanes);
     },
     async list(mode) {

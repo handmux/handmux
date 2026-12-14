@@ -469,6 +469,34 @@ describe('shared terminal routes', () => {
     await expect(source.list()).resolves.toEqual([legacy, expect.objectContaining({ paneId: nextId, foregroundPid })]);
   });
 
+  it('distinguishes absent Rex from incomplete rosters, including a failed first session', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex({ management: true, terminalProcess: processFixture });
+    const failed = await startRex({ attachError: true });
+    let socket = fixture.path + '.missing';
+    const source = createRexAgentPaneSource({ socket: () => socket, run: localProcessFixture(), pollMs: 60_000,
+      tmux: { list: async () => [], subscribe: () => () => {} } });
+    expect(await source.listRexPanes()).toEqual([]);
+    expect(source.isRexRosterComplete()).toBe(true);
+    socket = failed.path;
+    await source.listRexPanes();
+    expect(source.isRexRosterComplete()).toBe(false);
+    socket = fixture.path;
+    const stop = source.subscribe(vi.fn());
+    try {
+      expect(await source.listRexPanes('roster')).toHaveLength(1);
+      expect(source.isRexRosterComplete()).toBe(true);
+      fixture.breakRoster();
+      expect(await source.listRexPanes('roster')).toHaveLength(1);
+      expect(source.isRexRosterComplete()).toBe(true);
+      expect(await source.listRexPanes('fresh')).toMatchObject([{ availability: 'unknown' }]);
+      expect(source.isRexRosterComplete()).toBe(false);
+      socket += '.missing';
+      await source.listRexPanes('fresh');
+      expect(source.isRexRosterComplete()).toBe(false);
+    } finally { stop(); }
+  });
+
   it('shares one control connection per Rex session and reuses subscribed rosters only for presentation', async () => {
     const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
     const report = vi.fn(processFixture);
