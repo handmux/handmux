@@ -16,6 +16,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 ### Changed
 
 - 合并项目、收件箱和终端列表的重复查询，减少同时打开多个 Agent 或多台设备时启动的 tmux 进程。Rex 按会话合并 Agent 发现查询，操作前仍实时核验目标。
+- 多台设备同时查看同一项目时，共享同一轮终端状态查询。已连接的 Codex 通过事件更新收件箱，退出后遗留的连接文件不再触发持续重试。
 - Claude、CodeBuddy 和 Codex 按运行状态和事件唤醒后台检查，减少空闲时的文件和进程查询。终端状态无法确认时暂停接管。
 - 项目新建角色只列出可启动的 Agent，保留已有角色配置。设置页与命令行共用集成状态，首次使用时提示所需的初始化步骤。
 
