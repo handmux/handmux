@@ -6,6 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复旧版接管的 Codex 会话因中文工作目录被记录为下划线而无法恢复的问题。
 - 修复 tmux 3.8 下已退出的项目 Agent 无法恢复、已停止的项目终端无法关闭的问题。
 
 ## [0.38.1] - 2026-12-14

@@ -1,18 +1,26 @@
 import {createOwnedProjectTmux} from './ownedProjectTmux.js';
 import {createPaneAdoption,originalPaneObservation} from './adoptPane.js';
+import {isTmuxServerAbsent} from '../tmux/format.js';
 import type {ProjectAgentCarrier} from '../projectTask/agentLaunch.js';
 import type {ProjectAgentLaunchIntent} from '../projectTask/agentLaunchStore.js';
 export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):ProjectAgentCarrier {
  const shared=createOwnedProjectTmux(run,'HANDMUX_PROJECT_ROLE','hm-a-');
  const owned=(intent:ProjectAgentLaunchIntent)=>({...intent,identityId:intent.roleId,source:intent.adoption?.operationId===intent.operationId ? intent.adoption.source : undefined});
  return {
-  async readLaunchEnvironment(keys){
+  async readLaunchEnvironment(keys,options){
    // A detached new-session inherits global values, with update-environment overrides
    // from this tmux client. Read only the names requested by the provider.
-   const updated=(await run(['show-options','-gv','update-environment'])).trim().split(/\s+/);
+   if(keys.some(key=>!/^[A-Z_][A-Z0-9_]*$/.test(key)))throw Error('Invalid launch environment name');
+   let updated:string[];
+   try{updated=(await run(['show-options','-gv','update-environment'])).trim().split(/\s+/);}
+   catch(error){
+    // A new tmux server starts with its client's environment. Never assume this for stop checks.
+    const stderr=error instanceof Error && 'stderr' in error ? error.stderr : undefined;
+    if(!options?.allowAbsentServer || !(error instanceof Error) || !isTmuxServerAbsent(String(stderr || error.message)))throw error;
+    return Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+   }
    const env:NodeJS.ProcessEnv={};
    for(const key of keys){
-    if(!/^[A-Z_][A-Z0-9_]*$/.test(key))throw Error('Invalid launch environment name');
     // tmux spawn gives an unattached new-session client its own PATH after
     // merging global/session variables, even when update-environment omits PATH.
     if((key==='PATH' && process.env.PATH!==undefined) || updated.includes(key)){

@@ -1,12 +1,50 @@
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {expect,it,vi} from 'vitest';
+import {tmpHome} from './tmphome.js';
 import {createCodexCliLaunch,readCodexDeveloperInstructions,tomlInstructionString,runProjectCodex} from '../src/agents/codexCliLaunch.js';
+
+it('leaves valid or unrelated adopted paths alone and never probes on errors other than ENOENT',async()=>{
+ const resolve=createCodexCliLaunch().resolveNativeResumeCwd!;
+ const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
+ const signal=new AbortController().signal,read=vi.fn(async()=>({}));
+ const home=tmpHome('hm-native-');
+ const original=join(home,'____-JDQ');
+ mkdirSync(original);
+ for(const cwd of [original,join(home,'missing-JDQ'),join(home,'健康-____-JDQ')]){
+  expect(await resolve({cwd,sessionId},signal,read)).toBe(cwd);
+ }
+ const file=join(home,'file');
+ writeFileSync(file,'test');
+ await expect(resolve({cwd:join(file,'____-JDQ'),sessionId},signal,read)).rejects.toMatchObject({code:'ENOTDIR'});
+ expect(read).not.toHaveBeenCalled();
+});
+
+it.each(['wrong-id','subagent','wrong-width','different-parent','missing','file','symlink'])('rejects unsafe adopted cwd repair: %s',async(mode)=>{
+ const home=realpathSync(tmpHome('hm-native-'));
+ const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
+ const cwd=join(home,'____-JDQ');
+ const candidate=join(home,mode==='different-parent'?'other':'',mode==='wrong-width'?'健-JDQ':'健康-JDQ');
+ if(mode==='file')writeFileSync(candidate,'test');
+ else if(mode==='symlink')symlinkSync(home,candidate);
+ else if(mode!=='missing')mkdirSync(candidate,{recursive:true});
+ const thread={id:mode==='wrong-id'?'other':sessionId,sessionId,cwd:candidate,threadSource:'user',ephemeral:false,
+  parentThreadId:mode==='subagent'?'parent':null};
+ writeFileSync(join(home,'codex'),`#!${process.execPath}
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+ const {id}=JSON.parse(line);
+ if(id)console.log(JSON.stringify({id,result:{thread:${JSON.stringify(thread)}}}));
+});`,{mode:0o700});
+ const resolve=createCodexCliLaunch().resolveNativeResumeCwd!;
+ const result=resolve({cwd,sessionId},new AbortController().signal,async()=>({HOME:home,PATH:home}));
+ if(mode==='missing')await expect(result).rejects.toMatchObject({code:'ENOENT'});
+ else await expect(result).rejects.toMatchObject({stage:'thread-identity'});
+});
 
 it('resumes an adopted thread by its exact ID without supplying project instructions', async () => {
   const sessionId = '925aaabf-e71f-41c5-8d4c-6d26a0765b86';

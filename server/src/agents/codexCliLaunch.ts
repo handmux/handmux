@@ -2,7 +2,8 @@ import {runManagedCodexProcess,type ManagedCodexStage} from '../cli/codexManaged
 import {StringDecoder} from 'node:string_decoder';
 import {spawn as spawnChild} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import type {AgentCliLaunchAdapterV1} from '../agent-runtime/cliLaunch.js';
+import {access,constants,realpath,stat} from 'node:fs/promises';
+import type {AgentCliLaunchAdapterV1,ReadLaunchEnvironment} from '../agent-runtime/cliLaunch.js';
 import {isSessionUuid} from './scanUtils.js';
 import {isCodexRootThread} from './codexEmptyRoot.js';
 
@@ -15,19 +16,23 @@ export class CodexProbeError extends Error {
  }
 }
 
+interface ProbeOptions {spawn?:typeof spawnChild;timeoutMs?:number;sessionId?:string;env?:NodeJS.ProcessEnv}
 /** Read effective native config in the project cwd without mutating it or creating a thread/turn. */
-export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
- spawn=spawnChild,timeoutMs=8_000,sessionId,env=process.env,
-}:{spawn?:typeof spawnChild;timeoutMs?:number;sessionId?:string;env?:NodeJS.ProcessEnv}={}):Promise<string|null>{
+export async function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,options:ProbeOptions={}):Promise<string|null>{
+ return (await readCodexProbe(cwd,signal,options)).instructions;
+}
+function readCodexProbe(cwd:string,signal:AbortSignal,{
+ spawn=spawnChild,timeoutMs=8_000,sessionId,env=process.env,directoryOnly=false,
+}:ProbeOptions & {directoryOnly?:boolean}):Promise<{instructions:string|null;threadCwd?:string}>{
  return new Promise((resolve,reject)=>{
   if(signal.aborted){reject(new Error('Launch cancelled'));return}
   if(sessionId!==undefined && !isSessionUuid(sessionId)){reject(new Error('Invalid native session'));return}
   let settled=false;let buffer='';const decoder=new StringDecoder('utf8');let child:ReturnType<typeof spawnChild>;
   let baseline:string|null=null;let readingThread=false;
-  const finish=(error:Error|null,value:string|null=null)=>{
+  const finish=(error:Error|null,threadCwd?:string)=>{
    if(settled)return;settled=true;clearTimeout(timer);signal.removeEventListener('abort',cancel);
    // The short-lived probe owns no TUI. Only kill the process this call created.
-   const complete=()=>{if(error)reject(error);else resolve(value)};
+   const complete=()=>{if(error)reject(error);else resolve({instructions:baseline,...(threadCwd?{threadCwd}:{})})};
    if(!child || child.exitCode!==null || child.signalCode!==null){complete();return}
    const cleanupTimer=setTimeout(()=>{try{child.kill('SIGKILL')}catch{};complete()},250);
    child.once('exit',()=>{clearTimeout(cleanupTimer);complete()});
@@ -39,6 +44,7 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
   signal.addEventListener('abort',cancel,{once:true});
   try{child=spawn('codex',['app-server'],{cwd,env,stdio:['pipe','pipe','ignore']})}catch(error){finish(new CodexProbeError('probe-spawn',error));return}
   const send=(value:unknown)=>child.stdin?.write(JSON.stringify(value)+'\n');
+  const readThread=()=>{readingThread=true;send({id:3,method:'thread/read',params:{threadId:sessionId,includeTurns:false}})};
   child.on('error',error=>readingThread?readFailed():finish(new CodexProbeError('probe-spawn',error)));
   child.on('exit',readFailed);
   child.stdin?.on('error',readFailed);
@@ -51,18 +57,18 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
     const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);let message:Record<string,unknown>;
     try{const parsed:unknown=JSON.parse(line);if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){readFailed();return}message=parsed as Record<string,unknown>}catch{readFailed();return}
     if(message.id===1){if(message.error){readFailed();return}
-     send({method:'initialized',params:{}});send({id:2,method:'config/read',params:{cwd,includeLayers:false}});
+     send({method:'initialized',params:{}});
+     if(directoryOnly)readThread();else send({id:2,method:'config/read',params:{cwd,includeLayers:false}});
     }else if(message.id===2){
      const result=message.result as {config?:{developer_instructions?:unknown}}|undefined;
      const config=result?.config;const instructions=config?.developer_instructions;
      if(message.error || !config || typeof config!=='object' || Array.isArray(config) || (instructions!==undefined && instructions!==null && typeof instructions!=='string')){readFailed();return}
      baseline=typeof instructions==='string'?instructions:null;
-     if(sessionId){readingThread=true;send({id:3,method:'thread/read',params:{threadId:sessionId,includeTurns:false}});}
-     else finish(null,baseline);
-    }else if(message.id===3 && sessionId){
+     if(sessionId)readThread();else finish(null);
+    }else if(message.id===3 && sessionId && readingThread){
      const result=message.result as {thread?:unknown}|undefined;
-     if(message.error || !isCodexRootThread(result?.thread,sessionId,cwd)){finish(new CodexProbeError(message.error?'thread-read':'thread-identity'));return}
-     finish(null,baseline);
+     if(message.error || !isCodexRootThread(result?.thread,sessionId,directoryOnly?undefined:cwd)){finish(new CodexProbeError(message.error?'thread-read':'thread-identity'));return}
+     finish(null,result.thread.cwd);
     }
    }
   });
@@ -70,6 +76,12 @@ export function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,{
  });
 }
 export const NATIVE_RESUME_ARG = '--native-resume';
+
+async function codexLaunchEnvironment(read:ReadLaunchEnvironment){
+ const paths=await read(['HOME','CODEX_HOME','CODEX_SQLITE_HOME','PATH']);
+ if(!paths.HOME || !paths.PATH)throw new Error('Native conversation environment unavailable');
+ return {...process.env,...paths,HOME:paths.HOME};
+}
 
 export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
  const prepare=(instructions:string | null,signal:AbortSignal,sessionId?:string)=>{
@@ -82,10 +94,21 @@ export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
   return prepare(instructions,signal);
  },async prepareResume({instructions,sessionId},signal){
   return prepare(instructions,signal,sessionId);
+ },async resolveNativeResumeCwd({cwd,sessionId},signal,readLaunchEnvironment){
+  if(!cwd.includes('__') || /[^\x20-\x7e]/.test(cwd))return cwd;
+  try{await stat(cwd);return cwd}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error}
+  // Older non-UTF-8 tmux clients rendered each Han character as two underscore columns.
+  // Read the exact saved root from a known-good cwd. The runner checks it again before resume.
+  const env=await codexLaunchEnvironment(readLaunchEnvironment);
+  const {threadCwd}=await readCodexProbe(env.HOME,signal,{sessionId,env,directoryOnly:true});
+  if(!threadCwd || threadCwd===cwd || threadCwd.replace(/\p{Unified_Ideograph}/gu,'__')!==cwd
+   || await realpath(threadCwd)!==threadCwd || !(await stat(threadCwd)).isDirectory())throw new CodexProbeError('thread-identity');
+  await access(threadCwd,constants.R_OK|constants.X_OK);
+  signal.throwIfAborted();
+  return threadCwd;
  },async verifyStopRecovery({cwd,sessionId},signal,readLaunchEnvironment){
-  const paths=await readLaunchEnvironment(['HOME','CODEX_HOME','CODEX_SQLITE_HOME','PATH']);
-  if(!paths.HOME || !paths.PATH)throw new Error('Native conversation environment unavailable');
-  await readCodexDeveloperInstructions(cwd,signal,{sessionId,env:{...process.env,...paths}});
+  const env=await codexLaunchEnvironment(readLaunchEnvironment);
+  await readCodexDeveloperInstructions(cwd,signal,{sessionId,env});
  },async prepareNativeResume({sessionId},signal){
   return prepare(null,signal,sessionId);
  }};

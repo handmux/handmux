@@ -139,6 +139,15 @@ it('gets the next detached launch environment from named variables only',async()
  const env=await createOwnedAgentTmux(run).readLaunchEnvironment!(['HOME','PATH','CODEX_HOME']);
  expect(env).toEqual({HOME:'/tmux/home',PATH:process.env.PATH,CODEX_HOME:undefined});
 });
+it('uses the client environment only for a confirmed absent server on a new launch',async()=>{
+ const run=vi.fn(async()=>{throw Error('no server running on /tmp/example\n')});
+ const read=createOwnedAgentTmux(run).readLaunchEnvironment!;
+ await expect(read(['HOME'])).rejects.toThrow('no server running');
+ expect(await read(['HOME','PATH'],{allowAbsentServer:true})).toEqual({HOME:process.env.HOME,PATH:process.env.PATH});
+ await expect(read(['bad-name'],{allowAbsentServer:true})).rejects.toThrow('Invalid launch');
+ run.mockRejectedValueOnce(Error('permission denied'));
+ await expect(read(['HOME'],{allowAbsentServer:true})).rejects.toThrow('permission denied');
+});
 it('rejects unverified environment reads and ambiguous update patterns',async()=>{
  for(const setting of ['H*','DISPLAY']){
   const run=async(args:string[])=>{if(args[0]==='show-options')return setting+'\n';

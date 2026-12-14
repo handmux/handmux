@@ -524,11 +524,20 @@ export function createProjectAgentLaunchService(options: {
      ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
     store().put(intent,previous?.operationId??null);
     let prepared:PreparedAgentLaunch;
-    try{prepared=recovery
+    const signal=new AbortController().signal;
+    try{
+     if(recovery?.nativeInstructions && launch.resolveNativeResumeCwd && options.carrier.readLaunchEnvironment){
+      const read=options.carrier.readLaunchEnvironment;
+      intent.cwd=await launch.resolveNativeResumeCwd({cwd:intent.cwd,sessionId:recovery.sessionId},signal,keys=>read(keys,{allowAbsentServer:true}));
+      assertRequestAuthority();
+     }
+     prepared=recovery
      ? recovery.nativeInstructions
-       ? await launch.prepareNativeResume!({cwd:intent.cwd,sessionId:recovery.sessionId},new AbortController().signal)
-       : await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},new AbortController().signal)
-     : await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},new AbortController().signal)}catch{
+       ? await launch.prepareNativeResume!({cwd:intent.cwd,sessionId:recovery.sessionId},signal)
+       : await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},signal)
+     : await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},signal);
+    }catch{
+     assertRequestAuthority();
      return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
     }
     assertRequestAuthority();const fresh=await config(projectId,roleId);assertRequestAuthority();

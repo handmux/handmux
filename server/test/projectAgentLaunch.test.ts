@@ -1,4 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createCodexCliLaunch } from '../src/agents/codexCliLaunch.js';
 import { createProjectTaskRuntime } from '../src/projectTask/runtime.js';
 import { createProjectAgentLaunchService } from '../src/projectTask/agentLaunch.js';
 import { InboxService } from '../src/agent-runtime/inbox.js';
@@ -19,6 +22,39 @@ async function fixture() {
  return {runtime,project,role,carrier,prepare,deps,setObserved:(value:any)=>{observed=value},service:createProjectAgentLaunchService(deps)};
 }
 describe('project Agent launch',()=>{
+ it('repairs a legacy adopted Codex path on resume and only updates the saved cwd after verified association',async()=>{
+  const f=await fixture();
+  try {
+   const home=f.project.rootPath, cwd=join(home,'健康-JDQ'), legacy=join(home,'____-JDQ');
+   const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
+   await mkdir(cwd);
+   await writeFile(join(home,'codex'),`#!${process.execPath}
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+ const {method,id,params}=JSON.parse(line);
+ if(!id)return;
+ if(method==='initialize')return console.log(JSON.stringify({id,result:{}}));
+ if(method!=='thread/read'||params.threadId!=='${sessionId}'||params.includeTurns!==false)process.exit(1);
+ const thread={id:params.threadId,sessionId:params.threadId,cwd:process.env.HOME+'/健康-JDQ',threadSource:'user',ephemeral:false};
+ console.log(JSON.stringify({id,result:{thread}}));
+});`,{mode:0o700});
+   f.carrier.readLaunchEnvironment.mockResolvedValue({HOME:home,PATH:home});
+   const db=f.runtime.requireDatabase();
+   const nativeSession={cwd:legacy,nativeInstructions:true,sessionId,operationId:'old',runId:'old-run',agentId:'codex',instructions:''};
+   db.prepare('INSERT INTO project_agent_launches(role_id,operation_id,record_json) VALUES(?,?,?)').run(f.role.id,'old',
+    JSON.stringify({...nativeSession,roleId:f.role.id,projectId:f.project.id,phase:'prepared',roleVersion:1,projectRoot:home,nativeSession}));
+   const record=()=>JSON.parse(String(db.prepare('SELECT record_json FROM project_agent_launches').get()!.record_json));
+   const lease={ref:{agentId:'codex',sessionId,paneId:'%1',runId:'new-run'},process:{pid:1,startedAt:1,tty:'tty1'},signal:new AbortController().signal};
+   let live=false;
+   const service=createProjectAgentLaunchService({...f.deps,launchFor:createCodexCliLaunch,currentRun:()=>live?lease:null});
+   const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'resume',mode:'resume',expectedOperationId:'old'});
+   expect(state.status).toBe('starting');
+   expect(f.carrier.create).toHaveBeenCalledWith(expect.objectContaining({cwd}),expect.objectContaining({args:[expect.any(String),'--native-resume',sessionId]}),expect.any(Function));
+   expect(record().nativeSession).toEqual(nativeSession);
+   live=true;
+   await service.rememberSession(lease,new AbortController().signal);
+   expect(record().nativeSession).toMatchObject({sessionId,cwd,nativeInstructions:true});
+  }finally{await f.runtime.close()}
+ });
  it('persists intent before side effects and converges concurrent devices and restart',async()=>{
   const f=await fixture();try{
    f.prepare.mockImplementationOnce(async()=>{expect(f.runtime.requireDatabase().prepare('SELECT count(*) AS n FROM project_agent_launches').get()?.n).toBe(1);return {executable:'/runner',args:[]}});
