@@ -291,6 +291,37 @@ it('allows retry for proven pre-create failures and keeps dead owned carriers in
   f.setObserved({kind:'owned',target:state.target,dead:true});expect(await f.service.read(f.project.id,f.role.id)).toMatchObject({status:'interrupted',canStart:true,target:state.target});
  }finally{await f.runtime.close()}
 });
+it('reads subscribed Agent carriers in one scan across projects and keeps each role paired with its observation',async()=>{
+ const f=await fixture();try{
+  const store=f.runtime.requireStore();
+  const other=await store.createProject({name:'Other',rootPath:tmpHome('hm-other-')});
+  const second=await store.createProjectAgent(f.project.id,{name:'Tester',agentId:'codex'});
+  const third=await store.createProjectAgent(other.id,{name:'Reviewer',agentId:'codex'});
+  for(const role of [f.role,second,third]) {
+   f.setObserved({kind:'missing'});
+   await f.service.start(role.projectId,role.id,{expectedVersion:1,requestId:role.id});
+  }
+  f.carrier.read.mockClear();
+  f.carrier.readMany.mockImplementationOnce(async intents=>intents.map((intent:any)=>intent.roleId===second.id
+   ? {kind:'mismatch'} : {kind:'owned',target:{sessionName:intent.sessionName,paneId:intent.roleId===third.id?'%3':'%1'}}));
+  const ids=[f.project.id,other.id];
+  expect(await f.service.roster([])).toEqual([]);
+  const roster=await f.service.roster(ids);
+  expect(f.carrier.readMany).toHaveBeenCalledWith(expect.any(Array),false,true);
+  expect(f.carrier.readMany).toHaveBeenCalledTimes(1);
+  expect(f.carrier.readMany.mock.calls[0]![0]).toHaveLength(3);
+  expect(f.carrier.read).not.toHaveBeenCalled();
+  expect(roster).toHaveLength(2);
+  expect(roster.find(row=>row.paneId==='%3')?.projectAgent).toMatchObject({projectName:'Other',roleId:third.id});
+  expect(roster.find(row=>row.paneId==='%1')?.projectAgent).toMatchObject({projectName:'Project',roleId:f.role.id});
+  f.carrier.readMany.mockRejectedValueOnce(Error('unavailable'));
+  expect(await f.service.roster(ids)).toEqual([]);
+  expect(f.carrier.read).not.toHaveBeenCalled();
+  const {readMany,...single}=f.carrier;
+  expect(await createProjectAgentLaunchService({...f.deps,carrier:single}).roster([other.id])).toHaveLength(1);
+  expect(f.carrier.read).toHaveBeenCalledTimes(1);
+ }finally{await f.runtime.close()}
+});
 it('includes only owned carriers from subscribed projects in the shared inbox roster',async()=>{
  const f=await fixture();try{
   await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'a'});

@@ -24,6 +24,7 @@ import {
   codexOutboxPath,
 } from './cli/state.js';
 import * as commands from './tmux/commands.js';
+import { terminalLayout } from './tmux/terminalLayout.js';
 import {defaultDocs} from './docs.js';
 import * as push from './push.js';
 import * as notifications from './notifications.js';
@@ -97,7 +98,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cfg = loadConfig();
 // Linux can provide the private runtime directory only after the user logs in.
 const rexSocket = () => resolveRexSocket(cfg.terminalBackends);
-const terminalBackends = createTerminalBackends(commands, rexSocket);
+const terminalBackends = createTerminalBackends(commands, rexSocket, () => terminalLayout(commands.paneSnapshot));
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();
@@ -471,11 +472,11 @@ const projectAgentLaunch = createProjectAgentLaunchService({
       if(pids)for(const row of group)pids.add(row.pid);
       return group.some(row=>row.pid===identity.pid && row.startedAt===identity.startedAt && row.tty===identity.tty);
     },
-    runtime: projectTask, carrier: createOwnedAgentTmux(commands.runTmux), lock: workspaceLock,
+    runtime: projectTask, carrier: createOwnedAgentTmux(commands.runTmux, commands.paneSnapshot), lock: workspaceLock,
     launchFor: id => agentRuntime.cliLaunchFor(id), currentRun: pane => agentRuntime.runs.currentForPane(pane),
   });
 const projectTaskExecution=createProjectTaskExecutionService({runtime:projectTask,agentLaunch:projectAgentLaunch,agentRuntime});
-const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,currentRun:pane=>agentRuntime.runs.currentForPane(pane),carrier:createProjectTerminalTmux(commands.runTmux),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
+const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,currentRun:pane=>agentRuntime.runs.currentForPane(pane),carrier:createProjectTerminalTmux(commands.runTmux, undefined, undefined, commands.paneSnapshot),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
 const inboxPush = new InboxPushProjection({
   inbox: agentRuntime.inbox,
   runs: agentRuntime.runs,
@@ -645,6 +646,7 @@ const server = app.listen(cfg.port, cfg.host, () => {
   console.log(`[handmux] listening on http://${cfg.host}:${cfg.port} (serving ${staticDir}) · version ${SERVER_VERSION ?? 'unknown'}`);
 });
 const terminalStream = createTerminalStream({ token, commands,
+  onTopologyChange: () => commands.paneSnapshot.invalidate(),
   terminalBackends,
   deviceAuth: { service: auth, resolveOrigin: resolveAuthOrigin },
 });

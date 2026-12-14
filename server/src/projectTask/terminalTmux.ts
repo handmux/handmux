@@ -1,3 +1,4 @@
+import type { TmuxPaneSnapshot } from '../tmux/paneSnapshot.js';
 import { basename } from 'node:path';
 import { defaultRun, isForegroundProcess, isShell, normTty, parseTtyProcessRows, TTY_PROCESS_FORMAT } from '../agents/scanUtils.js';
 import type { RunCommand, TtyProcessRow } from '../agents/scanUtils.js';
@@ -27,14 +28,14 @@ function foregroundStatus(rows: readonly TtyProcessRow[], tty: string, runnerPid
     return undefined;
 }
 
-export function createProjectTerminalTmux(run: (args: string[]) => Promise<string>, command = runPaneCommand, runProcess: RunCommand = defaultRun): ProjectTerminalCarrier {
-    const shared = createOwnedProjectTmux(run, 'HANDMUX_PROJECT_TERMINAL', 'hm-t-');
+export function createProjectTerminalTmux(run: (args: string[]) => Promise<string>, command = runPaneCommand, runProcess: RunCommand = defaultRun, snapshot?: TmuxPaneSnapshot): ProjectTerminalCarrier {
+    const shared = createOwnedProjectTmux(run, 'HANDMUX_PROJECT_TERMINAL', 'hm-t-', snapshot);
     const owned = (intent: ProjectTerminalIntent) => ({ ...intent, identityId: intent.terminal.id, projectId: intent.terminal.projectId, source: intent.adoption?.source });
     return {
         adoption: createPaneAdoption(run, shared, owned),
         read: async intent => originalPaneObservation(intent.adoption?.source, await shared.read(owned(intent))),
-        async readMany(intents, includeResourceStatus) {
-            const observations = (await shared.readMany(intents.map(owned), includeResourceStatus))
+        async readMany(intents, includeResourceStatus, roster) {
+            const observations = (await shared.readMany(intents.map(owned), includeResourceStatus, roster))
                 .map((obs, i) => originalPaneObservation(intents[i]?.adoption?.source, obs));
             if (!includeResourceStatus) return observations;
             const ttys = new Set(observations.flatMap(obs => obs.kind === 'owned' && !obs.dead ? [normTty(obs.paneTty)] : []));

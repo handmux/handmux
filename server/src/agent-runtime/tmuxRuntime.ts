@@ -20,7 +20,7 @@ interface TmuxLivePane {
 }
 
 export interface AgentTmuxCommands {
-  listLivePanes(): Promise<TmuxLivePane[]>;
+  listLivePanes(mode?: 'roster' | 'refresh'): Promise<TmuxLivePane[]>;
 }
 
 export interface TmuxAgentPaneSourceOptions {
@@ -59,15 +59,15 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
     this.#pollMs = pollMs;
   }
 
-  async list(): Promise<readonly LivePane[]> {
-    return (await this.#commands.listLivePanes()).map(pane);
+  async list(mode?: 'roster'): Promise<readonly LivePane[]> {
+    return (await this.#commands.listLivePanes(mode)).map(pane);
   }
 
   // Share only the background roster. A failed poll stays failed until the next observation.
   // Direct list() calls (including lease checks and commands) always read tmux themselves.
   inboxPanes(refresh: boolean): Promise<readonly LivePane[]> {
     if (!this.#listeners.size) return this.list();
-    if (refresh || !this.#observation) this.#observation = this.list();
+    if (refresh || !this.#observation) this.#observation = this.#commands.listLivePanes('refresh').then(values => values.map(pane));
     return this.#observation;
   }
 

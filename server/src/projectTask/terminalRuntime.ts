@@ -30,7 +30,7 @@ export type ProjectTerminalObservation = CarrierObservation & {
 export interface ProjectTerminalCarrier {
     adoption?: PaneAdoption<ProjectTerminalIntent>;
     read(intent: ProjectTerminalIntent): Promise<CarrierObservation>;
-    readMany(intents: ProjectTerminalIntent[], includeResourceStatus?: boolean): Promise<ProjectTerminalObservation[]>;
+    readMany(intents: ProjectTerminalIntent[], includeResourceStatus?: boolean, roster?: boolean): Promise<ProjectTerminalObservation[]>;
     create(intent: ProjectTerminalIntent, beforeCreate: () => Promise<void>): Promise<CarrierObservation>;
     destroy(intent: ProjectTerminalIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
     rename(intent: ProjectTerminalIntent, name: string, beforeWrite: () => Promise<void>): Promise<void>;
@@ -139,15 +139,15 @@ export function createProjectTerminalRuntime(options: {
                     terminalName: string;
                 };
             }> = [];
-            for (const project of (await options.runtime.requireStore().listProjects({ archived: false })).filter(row => projectIds.includes(row.id))) {
-                const intents = store().list(project.id);
-                const observations = await options.carrier.readMany(intents);
-                for (let i = 0; i < intents.length; i++) {
-                    const intent = intents[i]!, observed = observations[i];
-                    if (observed?.kind !== 'owned' || observed.dead)
-                        continue;
-                    result.push({ paneId: observed.target.paneId, sessionName: observed.target.sessionName, projectTerminal: { projectId: project.id, terminalId: intent.terminal.id, projectName: project.name, terminalName: intent.terminal.name } });
-                }
+            const projects = await options.runtime.requireStore().listProjects({ archived: false });
+            const entries = projects.filter(project => projectIds.includes(project.id))
+                .flatMap(project => store().list(project.id).map(intent => ({ project, intent })));
+            if (!entries.length) return result;
+            const observations = await options.carrier.readMany(entries.map(entry => entry.intent), false, true);
+            for (const [index, { project, intent }] of entries.entries()) {
+                const observed = observations[index];
+                if (observed?.kind !== 'owned' || observed.dead) continue;
+                result.push({ paneId: observed.target.paneId, sessionName: observed.target.sessionName, projectTerminal: { projectId: project.id, terminalId: intent.terminal.id, projectName: project.name, terminalName: intent.terminal.name } });
             }
             return result;
         },

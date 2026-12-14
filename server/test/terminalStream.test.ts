@@ -122,6 +122,19 @@ describe('terminal stream probe', () => {
 });
 
 describe('PaneControlStream', () => {
+  it('invalidates shared layout only for unsolicited tmux topology changes', () => {
+    const child = new FakeChild();
+    const onTopologyChange = vi.fn();
+    const stream = new PaneControlStream({
+      ws: fakeSocket(), pane: '%7', session: 'work', spawnControl: () => child, onTopologyChange,
+    });
+    child.lines('%session-changed $1 work', '%layout-change @1 layout', '%sessions-changed');
+    expect(onTopologyChange).toHaveBeenCalledTimes(3);
+    child.lines('%output %7 %window-add @2', '%begin 2 2 1', '%window-close @1', '%end 2 2 1');
+    expect(onTopologyChange).toHaveBeenCalledTimes(3);
+    stream.close();
+  });
+
   it('uses locale-independent pane-info fields in tmux control mode', async () => {
     const child = new FakeChild();
     const stream = new PaneControlStream({

@@ -1,3 +1,4 @@
+import type { TmuxPaneSnapshot } from '../tmux/paneSnapshot.js';
 import { stat } from 'node:fs/promises';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { AgentLaunchNotCreatedError } from './cliLaunch.js';
@@ -25,14 +26,16 @@ function validTarget(target: OwnedAgentTarget, sessionName: string): boolean {
         && Number.isSafeInteger(target.runnerPid) && (target.runnerPid ?? 0) > 0;
 }
 /** Shared carrier facts, independent of Agent lifecycle or the process running in a shell. */
-export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-') {
-    async function readMany(intents: readonly OwnedProjectIntent[], includeActivity = false): Promise<TmuxObservation[]> {
+export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-', snapshot?: TmuxPaneSnapshot) {
+    async function readMany(intents: readonly OwnedProjectIntent[], includeActivity = false, roster = false): Promise<TmuxObservation[]> {
         if (!intents.length)
             return [];
         try {
             const fields = ['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id', 'pane_dead', 'pane_pid', 'session_windows', 'window_panes', 'window_linked', 'HANDMUX_PROJECT_OWNER', identityKey, 'HANDMUX_PROJECT_OPERATION'];
             if (includeActivity) fields.push('window_activity', 'pane_tty');
-            const rows = parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'owned carrier');
+            const rows = roster && snapshot && !includeActivity
+                ? await snapshot.rows(fields)
+                : parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'owned carrier');
             return intents.map(intent => {
                 const matches = rows.filter(row => row[3] === intent.sessionName);
                 if (!matches.length) {

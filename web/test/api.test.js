@@ -158,6 +158,14 @@ describe('api request timeout', () => {
     ]);
   });
 
+  it('keeps a polling snapshot separate from an action reading the active pane', async () => {
+    const fetch = vi.fn(async () => jsonRes(200, []));
+    vi.stubGlobal('fetch', fetch);
+    await Promise.all([getPanes('@1', { poll: true }), getPanes('@1'), getPanes('@1', { fresh: true })]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls.map(([url]) => String(url).includes('poll=1'))).toEqual([true, false, false]);
+  });
+
   it('can bypass an older in-flight pane lookup after a pane mutation', async () => {
     const resolvers = [];
     const fetch = vi.fn(() => new Promise((resolve) => { resolvers.push(resolve); }));

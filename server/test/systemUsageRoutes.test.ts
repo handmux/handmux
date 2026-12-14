@@ -45,3 +45,17 @@ it('includes terminal-owned Agent states only through the subscribed stable proj
  await request(value).get('/states?sessions=&projects=').expect(200,{});
  const response=await request(value).get('/states?sessions=&projects=p').expect(200);expect(response.body['%1']).toMatchObject({projectTerminal,agent:'pi'});expect(response.body['%1'].projectAgent).toBeUndefined();
 });
+
+it('does not annotate a reused pane ID with the previous session’s project', async () => {
+  const value = express();
+  const state = { session: 'new', window: '@1', kind: 'working', agent: 'pi' };
+  const old = { paneId: '%1', sessionName: 'previous' };
+  value.use(systemRoutes({
+    commands: {} as never,
+    claudeEvents: { getStates: async () => ({ '%1': state }) },
+    projectAgentLaunch: { roster: async () => [{ ...old, projectAgent: { roleId: 'a' } }] } as never,
+    projectTerminals: { roster: async () => [{ ...old, projectTerminal: { terminalId: 't' } }] } as never,
+    asrEnv: {}, shortcuts: DEFAULT_SHORTCUTS, home: '/tmp/project-terminal-system', stateFile: '/tmp/state',
+  }));
+  await request(value).get('/states?sessions=new&projects=p').expect(200, { '%1': state });
+});

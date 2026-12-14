@@ -296,8 +296,8 @@ export function systemRoutes({
       const annotate = (states: unknown) => {
         if(!isRecord(states)) return states;
         return Object.fromEntries(Object.entries(states).map(([pane,state])=>{
-          const role=roles.find(role=>role.paneId===pane);
-          const terminal=terminals.find(terminal=>terminal.paneId===pane);
+          const role=roles.find(role=>role.paneId===pane && isRecord(state) && state.session===role.sessionName);
+          const terminal=terminals.find(terminal=>terminal.paneId===pane && isRecord(state) && state.session===terminal.sessionName);
           return [pane,isRecord(state)?{...state,...(role?{projectAgent:role.projectAgent}:{}),...(terminal?{projectTerminal:terminal.projectTerminal}:{})}:state];
         }));
       };
@@ -309,7 +309,7 @@ export function systemRoutes({
       if (coreReady) {
         let panes: readonly LivePane[] = [];
         try {
-          if (agentRuntime?.livePanes) panes = await agentRuntime.livePanes();
+          if (agentRuntime?.livePanes) panes = await agentRuntime.livePanes('roster');
           else if (commands.listLivePanes) panes = (await commands.listLivePanes()).map((pane) => ({
             paneId: pane.id,
             sessionName: pane.session,

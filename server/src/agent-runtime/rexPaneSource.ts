@@ -272,19 +272,21 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
     });
   };
   return {
-    async list() {
-      if (!socket) return tmux.list();
+    async list(mode) {
+      if (!socket) return tmux.list(mode);
       const refresh = refreshRex();
-      try { tmuxSnapshot = await tmux.list(); }
+      let panes: readonly LivePane[];
+      try { panes = await tmux.list(mode); }
       catch (error) {
         if (!(error instanceof Error) || !isTmuxServerAbsent(error.message)) throw error;
         await refresh;
         if (!rexPanes.length) throw error;
         // No tmux server is normal on a Rex-only host, but cannot prove prior panes were deleted.
-        tmuxSnapshot = tmuxSnapshot.map(unavailable);
+        panes = tmuxSnapshot.map(unavailable);
       }
+      if (!mode) tmuxSnapshot = panes;
       await refresh;
-      return structuredClone(snapshot());
+      return structuredClone([...panes, ...rexPanes]);
     },
     async isPaneMissing(paneId: string): Promise<boolean> {
       const target = parseRexPaneAddress(paneId);

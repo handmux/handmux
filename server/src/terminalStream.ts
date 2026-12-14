@@ -68,6 +68,7 @@ interface PaneControlStreamOptions {
   pane: string;
   session: string;
   spawnControl?: SpawnControl;
+  onTopologyChange?: () => void;
 }
 interface TerminalCommands { paneSession(pane: string): Promise<string> }
 interface TerminalStreamOptions {
@@ -75,6 +76,7 @@ interface TerminalStreamOptions {
   commands: TerminalCommands;
   terminalBackends?: Pick<TerminalBackends, 'rexStream'>;
   spawnControl?: SpawnControl;
+  onTopologyChange?: () => void;
   deviceAuth?: {
     service: DeviceAccessService;
     resolveOrigin(req: IncomingMessage): string | null;
@@ -123,6 +125,12 @@ function parsePaneInfo(infoLines: ControlLines): PaneInfoValues {
   return values as PaneInfoValues;
 }
 
+const topologyEvents = new Set([
+  '%layout-change', '%window-add', '%window-close', '%window-renamed', '%window-pane-changed',
+  '%unlinked-window-add', '%unlinked-window-close', '%unlinked-window-renamed',
+  '%session-changed', '%sessions-changed', '%session-renamed', '%session-window-changed',
+]);
+
 export class PaneControlStream {
   readonly ws: TerminalSocket;
   readonly pane: string;
@@ -141,8 +149,11 @@ export class PaneControlStream {
   rejectAttached!: (reason?: unknown) => void;
   lastError?: string;
 
-  constructor({ ws, pane, session, spawnControl = defaultSpawnControl }: PaneControlStreamOptions) {
+  private readonly onTopologyChange: (() => void) | undefined;
+
+  constructor({ ws, pane, session, onTopologyChange, spawnControl = defaultSpawnControl }: PaneControlStreamOptions) {
     this.ws = ws;
+    this.onTopologyChange = onTopologyChange;
     this.pane = pane;
     this.buffer = Buffer.alloc(0);
     this.waiters = [];
@@ -235,7 +246,11 @@ export class PaneControlStream {
       this.response.lines.push(Buffer.from(line));
       return;
     }
-    if (line.subarray(0, 17).toString('ascii') === '%session-changed ') {
+    // Only unsolicited control notifications describe topology. Pane bytes and
+    // command responses can contain the same text and must not trigger a refresh.
+    const event = line.subarray(0, 40).toString('ascii').split(' ', 1)[0];
+    if (event && topologyEvents.has(event)) this.onTopologyChange?.();
+    if (event === '%session-changed') {
       clearTimeout(this.startTimer);
       this.resolveAttached();
     }
@@ -456,6 +471,7 @@ export function createTerminalStream({
   commands,
   terminalBackends,
   spawnControl,
+  onTopologyChange,
   deviceAuth,
 }: TerminalStreamOptions): {
   onUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
@@ -556,6 +572,7 @@ export function createTerminalStream({
           if (ws.readyState !== 1 || !stillAuthorized()) return;
           stream = new PaneControlStream({
             ws, pane: tmuxPane, session: setupSession,
+            ...(onTopologyChange ? { onTopologyChange } : {}),
             ...(spawnControl ? { spawnControl } : {}),
           });
         } else return;

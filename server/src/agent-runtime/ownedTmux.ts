@@ -1,10 +1,11 @@
+import type { TmuxPaneSnapshot } from '../tmux/paneSnapshot.js';
 import {createOwnedProjectTmux} from './ownedProjectTmux.js';
 import {createPaneAdoption,originalPaneObservation} from './adoptPane.js';
 import {isTmuxServerAbsent} from '../tmux/format.js';
 import type {ProjectAgentCarrier} from '../projectTask/agentLaunch.js';
 import type {ProjectAgentLaunchIntent} from '../projectTask/agentLaunchStore.js';
-export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):ProjectAgentCarrier {
- const shared=createOwnedProjectTmux(run,'HANDMUX_PROJECT_ROLE','hm-a-');
+export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapshot?:TmuxPaneSnapshot):ProjectAgentCarrier {
+ const shared=createOwnedProjectTmux(run,'HANDMUX_PROJECT_ROLE','hm-a-',snapshot);
  const owned=(intent:ProjectAgentLaunchIntent)=>({...intent,identityId:intent.roleId,source:intent.adoption?.operationId===intent.operationId ? intent.adoption.source : undefined});
  return {
   async readLaunchEnvironment(keys,options){
@@ -43,9 +44,9 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>):Proje
    return env;
   },
   read:async (intent,includeActivity)=>originalPaneObservation(owned(intent).source,await shared.read(owned(intent),includeActivity)),
-  readMany:async (intents,includeActivity)=>{
+  readMany:async (intents,includeActivity,roster)=>{
    const carriers=intents.map(owned);
-   return (await shared.readMany(carriers,includeActivity)).map((observed,index)=>originalPaneObservation(carriers[index]?.source,observed));
+   return (await shared.readMany(carriers,includeActivity,roster)).map((observed,index)=>originalPaneObservation(carriers[index]?.source,observed));
   },
   adoption:createPaneAdoption(run,shared,owned),
   destroy:(intent,before,liveOnly)=>shared.destroy(owned(intent),before,liveOnly),create:(intent,launch,before)=>shared.create(owned(intent),before,launch),

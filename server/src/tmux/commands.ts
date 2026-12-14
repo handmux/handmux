@@ -1,4 +1,5 @@
 import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js';
+import { createTmuxPaneSnapshot } from './paneSnapshot.js';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { parseTmuxRows, tmuxFormat } from './format.js';
@@ -75,13 +76,31 @@ export const isValidStartupCmd = (value: unknown): value is string =>
     return code >= 0x20 && code !== 0x7f;
   });
 
+// One stalled client must not pin every reader. Only the snapshot's read-only
+// tmux child has a hard deadline, before the next background discovery tick.
+export const paneSnapshot = createTmuxPaneSnapshot(args => execTmux(args, { timeout: 2_500, killSignal: 'SIGKILL' }));
+// Guarded project operations (if-shell) may swap, destroy or rename a carrier.
+const topologyWrites = new Set([
+  'new-session', 'new-window', 'split-window', 'kill-session', 'kill-window', 'kill-pane',
+  'rename-session', 'rename-window', 'swap-window', 'swap-pane', 'select-layout', 'set-window-option',
+  'resize-window', 'resize-pane', 'break-pane', 'join-pane', 'move-window', 'link-window', 'unlink-window',
+  'select-window', 'select-pane', 'if-shell',
+]);
+
 // The API consumes UTF-8 even when launchd or systemd supplies no locale to the tmux client.
 export function runTmux(args: string[]): Promise<string> {
+  return execTmux(args);
+}
+
+function execTmux(args: string[], limits?: { timeout: number; killSignal: NodeJS.Signals }): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     assertRequestAuthority();
-    execFile('tmux', ['-u', ...args], { maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile('tmux', ['-u', ...args], { maxBuffer: 32 * 1024 * 1024, ...limits }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr?.toString() || err.message));
-      else resolve(stdout.toString());
+      else {
+        if (topologyWrites.has(args[0]!)) paneSnapshot.invalidate();
+        resolve(stdout.toString());
+      }
     });
   });
 }
@@ -115,19 +134,26 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
   return row;
 };
 
+export function sessionsFromRows(
+  rows: [string, string, string, string, string, string, string][],
+  releasedCarriers?: ReleasedProjectCarriers,
+): TmuxSession[] {
+  const claims = rows.flatMap(([sessionId, , roleId, terminalId, agentProject, operationId, terminalProject]) => {
+    const projectId = terminalId ? terminalProject : agentProject;
+    return (!!roleId !== !!terminalId) && projectId && operationId ? [{sessionId,projectId,roleId,terminalId,operationId}] : [];
+  });
+  const released = claims.length ? releasedCarriers?.(claims) : undefined;
+  return rows.map(([id, name, role, terminal]) => ({
+    id, name, ...((role || terminal) && !released?.has(id) ? {projectOwned:true} : {}),
+  }));
+}
+
 export async function listSessions(releasedCarriers?: ReleasedProjectCarriers, run = runTmux): Promise<TmuxSession[]> {
   try {
     const fields = ['session_id', 'session_name', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL',
       'HANDMUX_AGENT_PROJECT', 'HANDMUX_PROJECT_OPERATION', 'HANDMUX_TERMINAL_PROJECT'];
     const rows = parseTmuxRows(await run(['list-sessions', '-F', tmuxFormat(fields)]), 7, 'session');
-    const claims = rows.flatMap(([sessionId, , roleId, terminalId, agentProject, operationId, terminalProject]) => {
-      const projectId = terminalId ? terminalProject : agentProject;
-      return (!!roleId !== !!terminalId) && projectId && operationId ? [{sessionId,projectId,roleId,terminalId,operationId}] : [];
-    });
-    const released = claims.length ? releasedCarriers?.(claims) : undefined;
-    return rows.map(([id, name, role, terminal]) => ({
-      id, name, ...((role || terminal) && !released?.has(id) ? {projectOwned:true} : {}),
-    }));
+    return sessionsFromRows(rows, releasedCarriers);
   } catch (error) {
     // tmux exits non-zero with "no server running" or "no sessions" when nothing is up yet.
     const msg = error instanceof Error ? error.message : '';
@@ -180,13 +206,13 @@ export async function listPaneIds(target?: string): Promise<string[]> {
 // getStates uses this to (a) catch "pane alive but Claude exited" (cmd flips from 'claude' back to the
 // shell — a hard kill / crash / Ctrl-C-out fires no SessionEnd yet the shell keeps the pane, so it
 // still EXISTS) and (b) resolve each recorded pane to its session/window for the inbox roster without a
-// per-pane display-message. The hook only records the pane id; location comes from here, always fresh.
-export async function listLivePanes(): Promise<LiveTmuxPane[]> {
-  return parseTmuxRows(await runTmux(['list-panes', '-a', '-F',
-    tmuxFormat(['pane_id', 'pane_current_command', 'pane_tty', 'session_name', 'window_id', 'window_name'])]), 6, 'live pane')
-    .map(([id, cmd, tty, session, window, windowName]) => {
-      return { id, cmd, tty, session, window, windowName };
-    });
+// per-pane display-message. Only explicit roster projections may use a recent result.
+export async function listLivePanes(mode?: 'roster' | 'refresh'): Promise<LiveTmuxPane[]> {
+  const fields = ['pane_id', 'pane_current_command', 'pane_tty', 'session_name', 'window_id', 'window_name'] as const;
+  const rows = mode
+    ? await paneSnapshot.rows(fields, mode === 'refresh')
+    : parseTmuxRows(await runTmux(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'live pane');
+  return rows.map(([id, cmd, tty, session, window, windowName]) => ({ id, cmd, tty, session, window, windowName }));
 }
 
 // -N preserves trailing whitespace. Without it, capture-pane trims trailing cells at each line

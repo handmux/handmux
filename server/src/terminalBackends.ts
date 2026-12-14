@@ -250,7 +250,9 @@ const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
   binding: `rex:${session}`, capabilities: REX_TERMINAL_CAPABILITIES,
 });
 
-export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() => string | undefined)) {
+type Layout = ReturnType<typeof import('./tmux/terminalLayout.js').terminalLayout>;
+export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() => string | undefined),
+  readLayout: () => Layout = async () => commands) {
   const rexAtCurrentSocket = () => {
     const socket = typeof rexSocket === 'function' ? rexSocket() : rexSocket;
     return socket ? createRexTerminal(socket) : undefined;
@@ -307,15 +309,15 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       throw error;
     }
   };
-  const sessions = async (released?: ReleasedProjectCarriers): Promise<TerminalSession[]> => {
-    const [tmuxSessions, roster] = await Promise.all([commands.listSessions(released), probeRex()]);
+  const sessions = async (released?: ReleasedProjectCarriers, layout = readLayout()): Promise<TerminalSession[]> => {
+    const [tmuxSessions, roster] = await Promise.all([layout.then(view => view.listSessions(released)), probeRex()]);
     const rexSessions = roster?.sessions.map(({ id, name }) =>
       rexSession({ instance: roster.instance, session: id }, name)) ?? [];
     return [...tmuxSessions, ...rexSessions];
   };
-  const topologyWindows = async (id: string) => {
+  const topologyWindows = async (id: string, view: Awaited<Layout>) => {
     const target = rexResource(id);
-    if (target?.kind !== 's') return commands.listWindows(id);
+    if (target?.kind !== 's') return view.listWindows(id);
     try { return await rexWindows(target); }
     catch (error) {
       if (error instanceof RexTerminalError) return [];
@@ -476,17 +478,22 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     },
     sessions,
     async topology(targetIds: ReadonlySet<string> | null, released?: ReleasedProjectCarriers) {
-      const roster = await sessions(released);
+      const layout = readLayout();
+      const roster = await sessions(released, layout);
+      const view = await layout;
       const selected = (id: string) => targetIds === null || targetIds.has(id);
       const legacySessions = roster.filter(session => isSessionId(session.id) && selected(session.id));
       const [legacyPanes, windowRows] = await Promise.all([
-        Promise.all(legacySessions.map(session => commands.listAllPanes(session.id))),
-        Promise.all(roster.map(session => selected(session.id) ? topologyWindows(session.id) : Promise.resolve([] as TmuxWindow[]))),
+        Promise.all(legacySessions.map(session => view.listAllPanes(session.id))),
+        Promise.all(roster.map(session => selected(session.id) ? topologyWindows(session.id, view) : Promise.resolve([] as TmuxWindow[]))),
       ]);
       // tmux may link one window into several sessions. Resolve pane lists by its native window id.
       const panesByWindow = new Map<string, Array<Omit<TmuxPane, 'tty'>>>();
+      const seen = new Set<string>();
       for (const panes of legacyPanes) {
         for (const { windowId, tty: _tty, ...pane } of panes) {
+          if (seen.has(pane.id)) continue;
+          seen.add(pane.id);
           const group = panesByWindow.get(windowId) || [];
           group.push(pane);
           panesByWindow.set(windowId, group);
@@ -499,13 +506,13 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
         })),
       }));
     },
-    async windows(id: string) {
+    async windows(id: string, poll = false) {
       const target = rexResource(id);
-      if (target?.kind !== 's') return commands.listWindows(id);
+      if (target?.kind !== 's') return poll ? (await readLayout()).listWindows(id) : commands.listWindows(id);
       return (await rexWindows(target)).map(({ paneList: _panes, ...window }) => window);
     },
-    async panes(id: string) {
-      if (isWindowId(id)) return { panes: await commands.listPanes(id), identify: true as const };
+    async panes(id: string, poll = false) {
+      if (isWindowId(id)) return { panes: await (poll ? await readLayout() : commands).listPanes(id), identify: true as const };
       const target = rexResource(id);
       if (target?.kind !== 'w') throw missingWindow();
       const window = rexWindow(target, await requireRex().windowPanes(target));

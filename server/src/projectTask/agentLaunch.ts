@@ -17,7 +17,7 @@ export interface ProjectAgentCarrier {
  adoption?: PaneAdoption<ProjectAgentLaunchIntent>;
  readLaunchEnvironment?: ReadLaunchEnvironment;
  read(intent: ProjectAgentLaunchIntent, includeActivity?: boolean): Promise<CarrierObservation>;
- readMany?(intents: readonly ProjectAgentLaunchIntent[], includeActivity?: boolean): Promise<CarrierObservation[]>;
+ readMany?(intents: readonly ProjectAgentLaunchIntent[], includeActivity?: boolean, roster?: boolean): Promise<CarrierObservation[]>;
  destroy(intent: ProjectAgentLaunchIntent, beforeDestroy: () => Promise<void>, liveOnly?:boolean): Promise<CarrierObservation>;
  create(intent: ProjectAgentLaunchIntent, launch: PreparedAgentLaunch, beforeCreate?: () => Promise<void>): Promise<CarrierObservation>;
 }
@@ -353,14 +353,21 @@ export function createProjectAgentLaunchService(options: {
    const result: Array<{paneId:string;sessionName:string;projectAgent:{projectId:string;roleId:string;projectName:string;roleName:string}}> = [];
    const source=options.runtime.requireStore();
    const projects=await source.listProjects({archived:false});
+   const entries: Array<{intent:ProjectAgentLaunchIntent;projectAgent:typeof result[number]['projectAgent']}> = [];
    for(const project of projects.filter(project=>projectIds.includes(project.id))) {
     const roles=await source.listProjectAgents(project.id);
     for(const role of roles) {
      const intent=store().get(role.id);if(!intent)continue;
-     const state=await reconcile(intent,false);if(!state.target)continue;
-     result.push({paneId:state.target.paneId,sessionName:state.target.sessionName,
-      projectAgent:{projectId:project.id,roleId:role.id,projectName:project.name,roleName:role.name}});
+     entries.push({intent,projectAgent:{projectId:project.id,roleId:role.id,projectName:project.name,roleName:role.name}});
     }
+   }
+   if(!entries.length)return result;
+   const observations=await options.carrier.readMany?.(entries.map(entry=>entry.intent), false, true).catch(()=>[]);
+   for(const [index,{intent,projectAgent}] of entries.entries()) {
+    // Only carriers without a batch API need individual reads. A missing batch row is unverified.
+    const observed=observations ? observations[index] ?? {kind:'unknown' as const} : undefined;
+    const state=await reconcile(intent,false,observed);if(!state.target)continue;
+    result.push({paneId:state.target.paneId,sessionName:state.target.sessionName,projectAgent});
    }
    return result;
   },

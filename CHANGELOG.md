@@ -13,6 +13,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 - 修复 Git 面板点开未跟踪目录或文件时显示“无差异”的问题。目录可逐层展开，文本文件可以直接预览新增内容。
 
+### Changed
+
+- 合并项目、收件箱和终端列表的重复查询，减少同时打开多个 Agent 或多台设备时启动的 tmux 进程。
+
 ## [0.38.3] - 2026-12-14
 
 ### Added

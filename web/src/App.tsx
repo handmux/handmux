@@ -5134,9 +5134,11 @@ export default function App() {
       if (!windowId || !sessionId) return null;
       const navigationEpoch=sessionSelectionRef.current;
       let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
+      // A retry after a topology failure must verify the target directly.
+      const poll = !current?.session.projectOwned || projectTopologyHealthy;
       const readPanes = (): Promise<HostPane[]> => {
         identityDiscovery = undefined;
-        return getPanes(windowId, {onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; }});
+        return getPanes(windowId, {poll, onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; }});
       };
       const geometryRevision = windowGeometryRevisionRef.current.get(windowId) ?? 0;
       const windowGeometryRevisions = new Map(windowGeometryRevisionRef.current);
@@ -5153,7 +5155,8 @@ export default function App() {
         const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
         const firstPoll = topologyPollKeyRef.current !== pollKey;
         if (firstPoll) topologyPollKeyRef.current = pollKey;
-        windows = firstPoll ? null : current?.session.projectOwned ? await getWindows(sessionId)
+        windows = firstPoll ? null : current?.session.projectOwned
+          ? await (poll ? getWindows(sessionId, { poll }) : getWindows(sessionId))
           : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
       }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
       return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };

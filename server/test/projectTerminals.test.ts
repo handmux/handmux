@@ -271,6 +271,23 @@ it('rechecks archive and request authority before shell creation and each comman
  await expect(f.service.create(f.project.id,{requestId:'one'})).rejects.toMatchObject({code:'PROJECT_NOT_FOUND'});
  }finally{await f.runtime.close()}
 });
+it('reads subscribed terminals in one scan across projects and omits dead panes',async()=>{
+ const f=await fixture();try{
+  const other=await f.runtime.requireStore().createProject({name:'Other',rootPath:tmpHome('hm-other-')});
+  await f.service.create(f.project.id,{requestId:'one',name:'debug'});
+  f.setObserved({kind:'missing'});
+  const second=await f.service.create(other.id,{requestId:'two',name:'build'});
+  f.carrier.readMany.mockImplementationOnce(async intents=>intents.map(intent=>({
+   kind:'owned',target:intent.target,dead:intent.terminal.projectId===f.project.id,
+  })));
+  expect(await f.service.roster([])).toEqual([]);
+  const roster=await f.service.roster([f.project.id,other.id]);
+  expect(f.carrier.readMany).toHaveBeenCalledWith(expect.any(Array),false,true);
+  expect(f.carrier.readMany).toHaveBeenCalledTimes(1);
+  expect(f.carrier.readMany.mock.calls[0]![0]).toHaveLength(2);
+  expect(roster).toMatchObject([{projectTerminal:{projectName:'Other',terminalId:second.terminal.id}}]);
+ }finally{await f.runtime.close()}
+});
 it('maps notifications and device project rosters only through exact current terminal ownership',async()=>{
  const f=await fixture();try{const first=await f.service.create(f.project.id,{requestId:'one',name:'debug'});
  const identity={projectId:f.project.id,terminalId:first.terminal.id,projectName:'Project',terminalName:'debug'};

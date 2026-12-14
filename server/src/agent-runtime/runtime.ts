@@ -871,8 +871,8 @@ export class AgentRuntime {
     return [...this.#health.values()].map((entry) => structuredClone(entry));
   }
 
-  livePanes(): Promise<readonly LivePane[]> {
-    return this.#panes.list();
+  livePanes(mode?: 'roster'): Promise<readonly LivePane[]> {
+    return this.#panes.list(mode);
   }
 
   activeRuns(): AgentRunRef[] {
