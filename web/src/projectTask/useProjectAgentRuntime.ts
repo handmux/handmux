@@ -1,3 +1,4 @@
+import { createRequestId } from '../requestId.js';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {getProject,getProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgents} from './api.js';
 import type {Project,ProjectAgentRole,ProjectAgentRuntimeState} from './contracts.js';
@@ -98,7 +99,7 @@ export function useProjectAgentRuntime() {
    setRuntime(pending);
   }
   try{
-   const requestId=globalThis.crypto?.randomUUID?.() ?? `role-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+   const requestId=createRequestId('role');
    const state=mode==='restart'
     ? await restartProjectAgent(selected.projectId,selected.roleId,{expectedVersion:role.version,requestId,
       expectedOperationId:runtime.operationId!,expectedRunId:runtime.run!.runId})

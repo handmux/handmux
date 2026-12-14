@@ -6,6 +6,26 @@ beforeEach(() => {
 });
 
 describe('Conversation draft persistence', () => {
+  it('keeps a retry ID but gives a new send a distinct ID even with a frozen clock and random source', async () => {
+    const store = await import('./conversationDraftStore.js');
+    vi.stubGlobal('crypto', {});
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      const send = () => store.beginConversationDraftSend('future-agent', 'session-1', 'same message', false);
+      const first = send();
+      expect(send().id).toBe(first.id);
+      store.settleConversationDraftSend('future-agent', 'session-1', first.id, true);
+      const second = send();
+      expect(second.id).toMatch(/^agent-send-/);
+      expect(second.id).not.toBe(first.id);
+    } finally {
+      clock.mockRestore();
+      random.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps the submitted body and request ID together across reload and restores editable text on refusal', async () => {
     const store = await import('./conversationDraftStore.js');
     const pending = store.beginConversationDraftSend('future-agent', 'session-1', ' original message ', false, 'window-at-send');

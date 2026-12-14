@@ -1,3 +1,4 @@
+import { createRequestId } from '../requestId.js';
 import { questionSubmissionId } from '../agentConversationTypes.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -305,11 +306,6 @@ const FOREGROUND_RECONNECT_NOTICE_DELAY_MS = 5_000;
 
 function message(error: unknown): string {
   return error instanceof Error && error.message ? error.message : 'Agent Conversation unavailable';
-}
-
-function requestId(): string {
-  return globalThis.crypto?.randomUUID?.()
-    ?? `agent-send-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function sessionOperationKey(agentId: string, sessionId: string): string {
@@ -969,7 +965,7 @@ export function useAgentConversation(
         sessionId: run.sessionId,
         text: value,
         delivery: 'prompt' as const,
-        clientRequestId: options.questionId ? questionSubmissionId(options.questionId) : pending?.id ?? requestId(),
+        clientRequestId: options.questionId ? questionSubmissionId(options.questionId) : pending?.id ?? createRequestId('agent-send'),
         createdAt: pending?.startedAt ?? Date.now(),
         ...(retryWindow ? { retryWindow } : {}),
         ...(options.questionId ? { questionId: options.questionId } : {}),
@@ -1094,7 +1090,7 @@ export function useAgentConversation(
     anchor: { viewId: string; afterItemId?: string };
   } => {
     const clientRequestId = queueSubmissionId(item);
-    const actionId = requestId();
+    const actionId = createRequestId('agent-send');
     const baseRevision = item.revision ?? 0;
     const baselineSlots = projectionRef.current.slots;
     const afterItemId = [...baselineSlots].reverse()

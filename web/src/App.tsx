@@ -1,3 +1,4 @@
+import { createRequestId } from './requestId.js';
 import { useProjectDirectoryTool } from './projectTask/useProjectDirectoryTool.js';
 import {useProjectTerminals} from './projectTask/useProjectTerminals.js';
 import {useProjectTerminalRuntime} from './projectTask/useProjectTerminalRuntime.js';
@@ -2661,7 +2662,7 @@ export default function App() {
   };
   const openProjectAdoption = (project: Project, kind:'agent'|'terminal'): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    const target = {id: globalThis.crypto?.randomUUID?.() ?? `adoption-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind, project, navigationEpoch: sessionSelectionRef.current,
+    const target = {id: createRequestId('adoption'), kind, project, navigationEpoch: sessionSelectionRef.current,
       bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0, account: projectAdoptionContextRef.current.account};
     projectAdoptionRef.current = target; setProjectAdoption(target); setProjectAddTarget(null);
   };
@@ -2729,7 +2730,7 @@ export default function App() {
   };
   const openNewProjectTerminal = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    setProjectNewTerminal({project, requestId: `terminal-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    setProjectNewTerminal({project, requestId: createRequestId('terminal'),
       navigationEpoch: sessionSelectionRef.current,
       bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0});
     setProjectAddTarget(null);

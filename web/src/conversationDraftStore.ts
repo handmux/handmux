@@ -1,3 +1,5 @@
+import { createRequestId } from './requestId.js';
+
 const MAX_SESSION_DRAFTS = 20;
 const DRAFT_STORAGE_KEY = 'tw_agent_conversation_drafts_v1';
 const SUBMISSION_RETENTION_MS = 24 * 60 * 60 * 1_000;
@@ -95,7 +97,7 @@ export function beginConversationDraftSend(agentId: string, sessionId: string, t
     || text.trim() === (draft.pending.shortcut ?? draft.text).trim())) return draft.pending;
   const startedAt = Date.now();
   const pending = {
-    id: globalThis.crypto?.randomUUID?.() ?? `agent-send-${startedAt.toString(36)}-${Math.random().toString(36).slice(2)}`,
+    id: createRequestId('agent-send'),
     startedAt,
     ...(retryWindow ? { retryWindow } : {}),
     ...(preserveDraft ? { shortcut: text } : {}),

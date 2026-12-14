@@ -5845,8 +5845,9 @@ describe('project existing Agent adoption composition',()=>{
   expect(screen.getByRole('button',{name:'接管已有终端'})).toBeTruthy();expect(screen.queryByRole('button',{name:'接管已有 Agent'})).toBeNull();
   fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));await flush();expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();
  });
- it('opens and selects an existing Agent on LAN HTTP without crypto.randomUUID',async()=>{
-  vi.stubGlobal('crypto',{});await fixture();fireEvent.click(within(screen.getByRole('region',{name:'desktop'})).getByRole('button',{name:/New Provider.*分屏 1/}));await flush();
+ it.each(['missing', 'blocked getter'])('opens and selects an existing Agent without crypto.randomUUID (%s)',async mode=>{
+  vi.stubGlobal('crypto',mode === 'missing' ? {} : { get randomUUID() { throw new Error('randomUUID blocked'); } });
+  await fixture();fireEvent.click(within(screen.getByRole('region',{name:'desktop'})).getByRole('button',{name:/New Provider.*分屏 1/}));await flush();
   expect(projectRoleApi.adoptProjectAgent).toHaveBeenCalledWith('adoption-project',expect.objectContaining({requestId:expect.stringMatching(/^adopt-/)}));
  });
  it('records a late successful adoption after Back without changing the visible role',async()=>{

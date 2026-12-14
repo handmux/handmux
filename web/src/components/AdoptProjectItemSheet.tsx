@@ -1,3 +1,4 @@
+import { createRequestId } from '../requestId.js';
 import {useEffect, useId, useRef, useState} from 'react';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
 import {useBackButton} from '../hooks/useBackButton.js';
@@ -94,7 +95,7 @@ export default function AdoptProjectItemSheet(props: Props) {
     if (!current.live || current.busy) return;
     const owns = () => current.live && current === owner.current;
     const key = JSON.stringify([candidate.paneId, 'runId' in candidate ? candidate.runId : null, candidate.sourceToken]);
-    const requestId = current.requests.get(key) ?? (globalThis.crypto?.randomUUID?.() ?? `adopt-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const requestId = current.requests.get(key) ?? createRequestId('adopt');
     current.requests.set(key, requestId);
     current.busy = true; setBusy(true); setFailure(null);
     try {

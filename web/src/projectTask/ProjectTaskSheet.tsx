@@ -1,3 +1,4 @@
+import { createRequestId } from '../requestId.js';
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {t} from '../i18n';
 import {useHistoryLayer} from '../hooks/useBackButton.js';
@@ -167,7 +168,7 @@ export default function ProjectTaskSheet({projectId, taskId, roles, rolesError, 
     if (!task) return;
     viewAfterStart.current=value==='start' || value==='continue';
     if((value==='start' || value==='continue') && (!startRequest.current || startRequest.current.kind!==value || (task.execution && ['rejected','canceled'].includes(task.execution.phase) && startRequest.current.executionId!==task.execution.id))) {
-      startRequest.current={kind:value,id:globalThis.crypto?.randomUUID?.() ?? `task-${Date.now()}-${Math.random().toString(36).slice(2)}`,...(task.execution?{executionId:task.execution.id}:{})};
+      startRequest.current={kind:value,id:createRequestId('task'),...(task.execution?{executionId:task.execution.id}:{})};
     }
     void perform(async()=>{
       const saved=await applyProjectTaskAction(projectId,task.id,value,task.version,

@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复部分浏览器限制 UUID 接口时，发送消息、托管项目资源、启动 Agent 或执行任务可能失败的问题。
+
 ## [0.38.3] - 2026-12-14
 
 ### Added
