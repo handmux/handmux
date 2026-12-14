@@ -99,7 +99,6 @@ export default defineConfig({
     host: true,
     port: devWebPort, // 开发前端(vite dev)监听端口；API 端口可由 HANDMUX_DEV_API_PORT 覆盖
     proxy: {
-      // 只指向开发后端而非生产；dev.sh 会注入 9998，单独运行 Vite 时默认 9999。
       // 用 127.0.0.1(而非 localhost)强制 IPv4,避免 localhost 先解析到 ::1 与后端绑定的
       // 0.0.0.0(IPv4) 不匹配导致代理 ECONNREFUSED。
       // 开发 API 只监听 loopback。重写 Origin 让后端的 origin protection 把代理请求视为

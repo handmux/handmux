@@ -101,11 +101,6 @@ const terminalBackends = createTerminalBackends(commands, rexSocket, () => termi
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();
-// The development profile isolates Handmux's own state, but Agent transcripts and live conversation
-// identities are user-wide data. Production keeps the historical HOME-based paths unchanged.
-const agentHome = process.env.HANDMUX_DEV_MODE === '1' && process.env.HANDMUX_SHARED_HOME
-  ? path.resolve(process.env.HANDMUX_SHARED_HOME)
-  : home;
 
 const apiAccounts = new ApiAccountService({ file: apiAccountsPath(home) });
 const previewDomain = process.env.HANDMUX_PREVIEW_DOMAIN || null;
@@ -210,13 +205,13 @@ const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: TMUX_DISCOVER
 const agentPanes = createRexAgentPaneSource({
   tmux: tmuxAgentPanes, socket: cfg.terminalBackends.rex === true ? rexSocket : undefined, agentIds: ['codex'],
 });
-const agentProcess = createLocalAgentProcessContext({ selectForeground: selectManagedCodexForeground(agentHome) });
+const agentProcess = createLocalAgentProcessContext({ selectForeground: selectManagedCodexForeground(home) });
 
 async function verifyManagedRexCodexPane(socket: string, pane: string, anchor?: NonNullable<AgentRunLease['process']>) {
   const current = await verifyRexAgentPane(socket, pane);
   if (!current) return false;
   const group = await agentProcess.inspectForegroundGroupFresh?.(current.pane) ?? [];
-  const family = verifyManagedCodexProcessFamily(group, codexAppSocketPath(pane, agentHome));
+  const family = verifyManagedCodexProcessFamily(group, codexAppSocketPath(pane, home));
   if (!family) return false;
   const members = [family.tui, family.appServer];
   if (anchor && (anchor.startedAt === undefined || !anchor.tty || !members.some(member => (
@@ -241,7 +236,7 @@ async function listManagedRexCodexPanes(
     const id = pane.paneId;
     if (!parseRexPaneAddress(id)) return;
     if (pane.availability === 'unknown') { unknown.push(id); return; }
-    if (!fs.existsSync(codexAppSocketPath(id, agentHome))) return;
+    if (!fs.existsSync(codexAppSocketPath(id, home))) return;
     try {
       if (await verifyManagedRexCodexPane(socket, id)) panes.push(id);
     } catch { unknown.push(id); }
@@ -252,7 +247,7 @@ async function listManagedRexCodexPanes(
 // Claude states come from Hooks; Codex states come only from App Server. Both feed the same inbox and
 // workspace checkpointer, but no Codex Hook state is accepted as a fallback.
 codexApp = createCodexAppServer({
-  home: agentHome,
+  home,
   listRexPanes: listManagedRexCodexPanes,
   async verifyRexRun(pane, process) {
     const socket = rexSocket();
@@ -280,7 +275,7 @@ function reportUnreadableEditor(label: string, paneId: string, detail: string): 
 }
 
 const codebuddyStateFile = process.env.CODEBUDDY_STATE_FILE || codebuddyStatePath(home);
-const codebuddyProjectsRoot = path.join(agentHome, '.codebuddy', 'projects');
+const codebuddyProjectsRoot = path.join(home, '.codebuddy', 'projects');
 const codebuddyEvents = createCodebuddyEvents({ stateFile: codebuddyStateFile, projectsRoot: codebuddyProjectsRoot });
 
 const rexPaneControl = {
@@ -325,17 +320,17 @@ const agentRuntime = createBuiltinAgentRuntime({
   claudeConnector: new ClaudeHookBridgeConnector({ ...hookOptions('claude', stateFile), nativeTail: events.nativeTail }),
   codebuddyConnector: new CodeBuddyHookBridgeConnector(hookOptions('codebuddy', codebuddyStateFile)),
   onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
-  home: agentHome,
+  home,
   panes: agentPanes,
   process: agentProcess,
   stateDirectory: agentRuntimeDirectory,
   conversationRestartReceipts: codexRestartReceipts,
   ...(conversationStartupBlockReason === undefined ? {} : { conversationDispatchFences: { codex: conversationStartupBlockReason } }),
   claudeEvents: events,
-  claudeProjectsRoot: path.join(agentHome, '.claude', 'projects'),
+  claudeProjectsRoot: path.join(home, '.claude', 'projects'),
   codebuddyProjectsRoot,
-  codexSessionsRoot: path.join(agentHome, '.codex', 'sessions'),
-  piSessionsRoot: path.join(agentHome, '.pi', 'agent', 'sessions'),
+  codexSessionsRoot: path.join(home, '.codex', 'sessions'),
+  piSessionsRoot: path.join(home, '.pi', 'agent', 'sessions'),
   codebuddyEvents,
   codebuddyConversationControl: {
     sendPrompt: (paneId, text, guard) => sendCodeBuddyPanePrompt(
@@ -384,9 +379,9 @@ const agentRuntime = createBuiltinAgentRuntime({
       const environment = await workspaceTmux.observeEnvironment();
       return environment.status === 'present' ? environment.tmuxServerId : null;
     },
-    inspectOpenSession: (pid) => inspectCodexOpenRootSession(pid, codexSessionsDir(agentHome)),
+    inspectOpenSession: (pid) => inspectCodexOpenRootSession(pid, codexSessionsDir(home)),
     inspectEmptySession: (id) => {
-      const codexHome = process.env.CODEX_HOME || path.join(agentHome, '.codex');
+      const codexHome = process.env.CODEX_HOME || path.join(home, '.codex');
       return inspectSharedCodexEmptyRoot(path.join(codexHome, 'app-server-control', 'app-server-control.sock'),
         id, path.join(codexHome, 'sessions'));
     },
@@ -489,7 +484,7 @@ agentRuntime.start().then(() => {
 workspace.start().catch(() => {});
 
 const agentIntegrationContext = defaultAgentIntegrationContext({
-  home: agentHome,
+  home,
   piEntryFile: path.resolve(here, '../connectors/pi/index.js'),
   hooksSrcDir: path.resolve(here, '../hooks'),
   claudeStateFile: stateFile,

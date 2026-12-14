@@ -8,16 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { pocketHome, logPath } from './state.js';
 import { ensurePrivateDirectorySync } from '../privateStateStore.js';
 
-// Development launchers set these names explicitly so installing or removing `hm service`
-// can never touch the production autostart entry. The normal `handmux` command keeps the
-// long-standing production names even if an unrelated shell variable happens to be present.
-const isDevelopment = process.env.HANDMUX_DEV_MODE === '1';
-export const LABEL = isDevelopment
-  ? (process.env.HANDMUX_SERVICE_LABEL || 'com.handmux.dev')
-  : 'com.handmux.agent';
-export const UNIT = isDevelopment
-  ? (process.env.HANDMUX_SERVICE_UNIT || 'handmux-dev.service')
-  : 'handmux.service';
+export const LABEL = 'com.handmux.agent';
+export const UNIT = 'handmux.service';
 
 export interface ServiceExecResult {
   status: number | null;

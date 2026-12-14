@@ -104,12 +104,8 @@ const ownerPidOf = (error: unknown): number | null => {
 };
 const stringFlag = (value: unknown): string | null => typeof value === 'string' && value ? value : null;
 
-// A restricted development shell may not permit `ps`. The dev profile has its own HOME, port and tmux
-// socket, so its state file is a sufficient lifecycle anchor when the process-table backstop is unavailable.
-// Production keeps the strict scan failure because it must never risk starting a duplicate supervisor.
 function scanCurrentSupervisors(): ReturnType<typeof scanSupervisorPids> {
-  const result = scanSupervisorPids({ home: HOME });
-  return result.ok || process.env.HANDMUX_DEV_MODE !== '1' ? result : { ok: true, pids: [] };
+  return scanSupervisorPids({ home: HOME });
 }
 
 // Agent launchers own every token after their built-in slug. Run this before Handmux parseArgs, locale and
@@ -306,28 +302,6 @@ function currentVersion(): string {
 // restart a running instance; on success we refresh the update cache so the "upgrade available" notice
 // clears, and remind them to `handmux restart` to actually run the new code.
 function updateCmd(): void {
-  if (process.env.HANDMUX_DEV_MODE === '1') {
-    const source = process.env.HANDMUX_DEV_SOURCE;
-    if (!source) {
-      console.error('development update source is not configured; run ./dev.sh deploy');
-      process.exitCode = 1;
-      return;
-    }
-    console.log('Updating the development package from the source checkout…');
-    const serverDir = path.join(source, 'server');
-    const bundle = spawnSync('npm', ['run', 'bundle'], { cwd: serverDir, stdio: 'inherit' });
-    const build = bundle.status === 0
-      ? spawnSync('npm', ['run', 'build:server'], { cwd: serverDir, stdio: 'inherit' })
-      : bundle;
-    if (build.status !== 0) {
-      console.error('✗ Development update failed.');
-      process.exitCode = 1;
-      return;
-    }
-    console.log('✓ Development package updated.');
-    console.log('  run `hm restart` to run the new version.');
-    return;
-  }
   if (isBrewInstall(SELF_REAL)) { console.log(t('update.brew')); return; }
   console.log(t('update.running'));
   const r = spawnSync('npm', ['install', '-g', `${PKG_NAME}@latest`], { stdio: 'inherit' });
@@ -341,12 +315,10 @@ function updateCmd(): void {
   }
 }
 
-// launchd/systemd do not inherit the shell variables used by an isolated `hm` profile. Persist only
-// path-like runtime settings (never tokens or credentials) so a development service starts in the same
-// HOME/tmux/workspace as the command that installed it.
+// Persist only runtime paths for launchd/systemd, never tokens or credentials.
 function serviceEnvironment(): Record<string, string> {
   const values: Record<string, string> = { HOME };
-  for (const key of ['TMUX_TMPDIR', 'CODEX_HOME', 'HANDMUX_EXTRA_ROOTS', 'HANDMUX_DEV_MODE', 'HANDMUX_DEV_SOURCE', 'HANDMUX_SHARED_HOME']) {
+  for (const key of ['TMUX_TMPDIR', 'CODEX_HOME', 'HANDMUX_EXTRA_ROOTS']) {
     const value = process.env[key];
     if (value) values[key] = value;
   }
