@@ -19,6 +19,30 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.38.3',
+    date: '2026-12-14',
+    highlight: {
+      zh: '修复 Codex 会话恢复问题，新增浏览器诊断信息',
+      en: 'Codex session recovery fixes and browser diagnostics',
+    },
+    items: {
+      zh: [
+        '在「设置 → 关于 → 诊断信息」查看并复制版本、浏览器功能和近期异常摘要。诊断信息不会自动上传。',
+        '修复项目 Codex 会话恢复后提示「暂时无法确认运行状态」的问题，能核实原进程和会话时自动修复旧关联。',
+        '修复重新打开 Codex 长对话时，已回答的问题重复出现在底部的问题。',
+        '修复通过局域网 HTTP 访问时点击「新建终端」无反应的问题。',
+        '浏览器限制剪贴板访问时，自动尝试备用复制方式。',
+      ],
+      en: [
+        'View and copy versions, browser capabilities and recent error summaries in Settings → About → Diagnostics. Nothing is uploaded automatically.',
+        'Fixed unknown status after resuming Codex project sessions. Older links are repaired when the original processes and conversation can be verified.',
+        'Answered questions no longer appear twice when you reopen a long Codex conversation.',
+        'Fixed New Terminal when accessing a project over HTTP on your local network.',
+        'Handmux tries another copy method when the browser blocks clipboard access.',
+      ],
+    },
+  },
+  {
     version: '0.38.2',
     date: '2026-12-14',
     highlight: {
