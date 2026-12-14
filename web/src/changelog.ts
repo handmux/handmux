@@ -19,6 +19,26 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.38.1',
+    date: '2026-12-14',
+    highlight: {
+      zh: '降低多窗格待机开销，修复 tmux 中文显示',
+      en: 'Lower idle overhead and corrected Chinese text in tmux',
+    },
+    items: {
+      zh: [
+        '多窗格待机时减少后台进程创建和重复扫描。',
+        '修复部分环境下 tmux 会话名、窗口名和路径中的中文显示为下划线的问题。',
+        '项目里的 Codex 启动或恢复检查失败时，终端会标明失败环节。',
+      ],
+      en: [
+        'Idle panes share checks to reduce background processes and repeated scans.',
+        'Fixed Chinese characters appearing as underscores in tmux session names, window names and paths on some systems.',
+        'The terminal now identifies which check failed when starting or resuming Codex in a project.',
+      ],
+    },
+  },
+  {
     version: '0.38.0',
     date: '2026-12-14',
     highlight: {
