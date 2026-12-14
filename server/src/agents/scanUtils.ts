@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { parseTmuxRows } from '../tmux/format.js';
+import { nativeProcessQuery } from './localProcess.js';
 
 export type RunCommand = (command: string, args: string[]) => Promise<string>;
 export interface AgentProcessMatcher { id: string; procMatch: RegExp }
@@ -37,14 +38,19 @@ const isRecord = (value: unknown): value is JsonRecord => value !== null && type
 
 // Tolerant promisified execFile: resolves '' on any error (no server, missing binary, non-zero exit).
 // Detection is best-effort and must never throw the whole request.
-export function defaultRun(cmd: string, args: string[]): Promise<string> {
+export async function defaultRun(cmd: string, args: string[], env = process.env, timeout = 0): Promise<string> {
+  if (cmd === 'ps' || cmd === 'lsof') {
+    // An empty native result is authoritative. Only unsupported queries use the CLI.
+    const result = await nativeProcessQuery(cmd, args);
+    if (result !== undefined) return result;
+  }
   return new Promise<string>((resolve) => {
     // These commands are parsed as machine output. Inherited locales can translate fields such as
     // macOS `ps lstart` (for example Chinese weekday/month names), making otherwise stable output
     // unparsable and leaving safety-critical process identities incomplete.
     execFile(cmd, args, {
       maxBuffer: 8 * 1024 * 1024,
-      env: { ...process.env, LC_ALL: 'C' },
+      timeout, env: { ...env, LC_ALL: 'C' },
     }, (err, stdout) => {
       resolve(err ? '' : String(stdout));
     });

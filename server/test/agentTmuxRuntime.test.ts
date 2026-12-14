@@ -84,6 +84,21 @@ describe('Tmux Agent Runtime context', () => {
     });
   });
 
+  it('batches serial Linux pane observations but scopes fresh checks to one terminal', async () => {
+    const run = vi.fn(async (command: string, args: string[]) => {
+      if (command === 'lsof') return 'n/bin/node';
+      if (args[0] === '-p') return 'Wed Aug 12 04:00:00 2026';
+      return '101 1 S+ 00:05 pts/1 node\n102 1 S+ 00:05 pts/2 node';
+    });
+    const context = createLocalAgentProcessContext({ run, batchTerminals: true });
+    const pane = { paneId: '%1', sessionName: 's', windowId: '@1', windowName: 'w', currentCommand: 'node', tty: '/dev/pts/1' };
+    expect((await context.inspectForegroundGroup!(pane)).map(row => row.pid)).toEqual([101]);
+    expect((await context.inspectForegroundGroup!({ ...pane, tty: '/dev/pts/2' })).map(row => row.pid)).toEqual([102]);
+    expect((await context.inspectForegroundGroupFresh!(pane)).map(row => row.pid)).toEqual([101]);
+    expect(run.mock.calls.filter(([,args]) => args[0] === '-Ao')).toHaveLength(1);
+    expect(run.mock.calls.filter(([,args]) => args[0] === '-t').map(([,args]) => args[1])).toEqual(['pts/1']);
+  });
+
   it('shares short-lived process evidence across foreground and group probes', async () => {
     const run = vi.fn(async (command: string, args: string[]) => {
       if (command === 'ps') {

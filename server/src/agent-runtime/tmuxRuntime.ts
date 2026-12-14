@@ -48,6 +48,7 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
   readonly #listeners = new Set<(snapshot: readonly LivePane[]) => void>();
   #timer: NodeJS.Timeout | undefined;
   #polling = false;
+  #observation: Promise<readonly LivePane[]> | undefined;
 
   constructor({ commands, pollMs = 1_000 }: TmuxAgentPaneSourceOptions) {
     if (!commands || typeof commands.listLivePanes !== 'function'
@@ -60,6 +61,14 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
 
   async list(): Promise<readonly LivePane[]> {
     return (await this.#commands.listLivePanes()).map(pane);
+  }
+
+  // Share only the background roster. A failed poll stays failed until the next observation.
+  // Direct list() calls (including lease checks and commands) always read tmux themselves.
+  inboxPanes(refresh: boolean): Promise<readonly LivePane[]> {
+    if (!this.#listeners.size) return this.list();
+    if (refresh || !this.#observation) this.#observation = this.list();
+    return this.#observation;
   }
 
   subscribe(listener: (snapshot: readonly LivePane[]) => void): () => void {
@@ -75,6 +84,7 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
       if (!this.#listeners.size && this.#timer) {
         clearInterval(this.#timer);
         this.#timer = undefined;
+        this.#observation = undefined;
       }
     };
   }
@@ -84,7 +94,7 @@ export class TmuxAgentPaneSource implements ReadonlyPaneSource {
     this.#polling = true;
     void (async () => {
       let snapshot: readonly LivePane[];
-      try { snapshot = await this.list(); } catch { return; }
+      try { snapshot = await this.inboxPanes(true); } catch { return; }
       for (const listener of this.#listeners) listener(structuredClone(snapshot));
     })().finally(() => {
       this.#polling = false;
@@ -208,8 +218,10 @@ export async function waitForPaneProcessesToExit(pids: ReadonlySet<number>): Pro
 
 export function createLocalAgentProcessContext({
   run = defaultRun,
+  batchTerminals = run === defaultRun && process.platform === 'linux',
 }: {
   run?: RunCommand;
+  batchTerminals?: boolean;
 } = {}): ProcessContext {
   const rowsCache = new Map<string, ForegroundRowsCache>();
   const executableCache = new Map<string, { value: string; expiresAt: number }>();
@@ -236,38 +248,41 @@ export function createLocalAgentProcessContext({
     startedAtInFlight.set(pid, entry);
     return promise;
   };
-  // One `ps` read, shared by both evidence methods below. The full-system scan is only the fallback for a
-  // platform whose targeted query returns nothing; rows are always re-filtered to the pane's own tty.
+  // Linux walks /proc even for a single tty. Share one walk across serial background
+  // probes. Fresh operation checks bypass this cache and request only their own tty.
   const foregroundGroup = async (
     pane: Pick<LivePane,'tty'>,
     fresh = false,
   ): Promise<{ tty: string; rows: TtyProcessRow[] }> => {
     const tty = normTty(pane.tty);
     if (!tty) return { tty: '', rows: [] };
-    const cached = fresh ? undefined : rowsCache.get(tty);
+    const batch = batchTerminals && !fresh;
+    const key = batch ? '' : tty;
+    const select = (rows: TtyProcessRow[]) => ({ tty, rows: rows.filter(row => row.tty === tty) });
+    const cached = fresh ? undefined : rowsCache.get(key);
     const now = Date.now();
-    if (!fresh && cached?.rows && cached.expiresAt > now) return { tty, rows: cached.rows };
-    if (!fresh && cached?.promise && cached.expiresAt > now) return { tty, rows: await cached.promise };
+    if (cached?.rows && cached.expiresAt > now) return select(cached.rows);
+    if (cached?.promise && cached.expiresAt > now) return select(await cached.promise);
     const promise = (async (): Promise<TtyProcessRow[]> => {
-      let output = await run('ps', ['-t', tty, '-o', TTY_PROCESS_FORMAT]);
+      let output = batch ? '' : await run('ps', ['-t', tty, '-o', TTY_PROCESS_FORMAT]);
       if (!String(output).trim()) output = await run('ps', ['-Ao', TTY_PROCESS_FORMAT]);
-      return parseTtyProcessRows(output).filter((row) => row.tty === tty && isForegroundProcess(row));
+      return parseTtyProcessRows(output).filter(isForegroundProcess);
     })();
-    if (fresh) return { tty, rows: await promise };
+    if (fresh) return select(await promise);
     const entry: ForegroundRowsCache = {
       expiresAt: Date.now() + PROCESS_EVIDENCE_INFLIGHT_MS,
       promise,
     };
-    rowsCache.set(tty, entry);
+    rowsCache.set(key, entry);
     try {
       const rows = await promise;
-      if (rowsCache.get(tty) === entry) {
-        rowsCache.set(tty, { rows, expiresAt: Date.now() + PROCESS_EVIDENCE_CACHE_MS });
+      if (rowsCache.get(key) === entry) {
+        rowsCache.set(key, { rows, expiresAt: Date.now() + PROCESS_EVIDENCE_CACHE_MS });
       }
       prune(rowsCache);
-      return { tty, rows };
+      return select(rows);
     } catch (error) {
-      if (rowsCache.get(tty) === entry) rowsCache.delete(tty);
+      if (rowsCache.get(key) === entry) rowsCache.delete(key);
       throw error;
     }
   };

@@ -82,7 +82,7 @@ export function createCodexNativeInboxSource(app: CodexInboxSource): NativeInbox
   const lastRows = new Map<string, NativeInboxRow>();
   return {
     async read(panes: readonly LivePane[]) {
-      const sourcePanes = panes.map((pane) => ({
+      const sourcePanes = panes.filter(pane => pane.availability !== 'unknown').map((pane) => ({
         id: pane.paneId,
         cmd: pane.currentCommand,
         tty: pane.tty ?? '',
@@ -90,8 +90,8 @@ export function createCodexNativeInboxSource(app: CodexInboxSource): NativeInbox
         window: pane.windowId,
         windowName: pane.windowName,
       }));
-      const states = await app.inboxStates(sourcePanes);
-      let degraded = false;
+      const states = sourcePanes.length ? await app.inboxStates(sourcePanes) : {};
+      let degraded = sourcePanes.length !== panes.length;
       const rows = Object.entries(states).flatMap(([paneId, value]) => {
         if (value.unavailable) degraded = true;
         const sessionId = typeof value.threadId === 'string' && value.threadId
@@ -107,6 +107,7 @@ export function createCodexNativeInboxSource(app: CodexInboxSource): NativeInbox
         return projected ? [projected] : [];
       });
       const present = new Set(Object.keys(states));
+      for (const pane of panes) if (pane.availability === 'unknown') present.add(pane.paneId);
       for (const paneId of lastRows.keys()) if (!present.has(paneId)) lastRows.delete(paneId);
       return {
         availability: degraded ? 'degraded' as const : 'ready' as const,

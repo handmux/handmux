@@ -49,6 +49,14 @@ try {
   if (actualVersion !== expectedVersion) {
     throw new Error(`packed CLI version mismatch: expected ${expectedVersion}, received ${actualVersion}`);
   }
+  // A missing optional native binary must not silently pass release smoke on supported Macs.
+  if (process.platform === 'darwin') {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { nativeProcessQuery } from './dist/src/agents/localProcess.js';
+      const result = await nativeProcessQuery('ps', ['-p', String(process.pid), '-o', 'lstart=']);
+      if (!Number.isFinite(Date.parse(result))) throw new Error('packed macOS process probe unavailable');
+    `], { cwd: installed, stdio: 'inherit' });
+  }
   console.log(`[pack-smoke] handmux@${actualVersion} install and CLI startup passed`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

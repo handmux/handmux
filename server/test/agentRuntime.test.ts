@@ -117,6 +117,58 @@ function runtimeWithAllStateFiles(stateDirectory: string, logger?: AdapterLogger
 }
 
 describe('AgentRuntime composition root', () => {
+  it.each([false, true])('keeps maintenance alive and only rescans without schedules for pending delivery (%s)', async pending => {
+    const panes = new TestPanes([]);
+    const list = vi.spyOn(panes, 'list');
+    const runtime = new AgentRuntime({
+      adapters: [adapter('test', { conversation: { apiVersion: 1 } })], panes,
+      process: { inspectForeground: async () => null },
+      stateDirectory: directory(), authToken: AUTH_TOKEN,
+      adapterFactories: { test: () => ({ conversation: inertConversation }) },
+    });
+    runtimes.push(runtime);
+    const maintenance = vi.fn(async () => {});
+    runtime.conversationMaintenance = maintenance;
+    if (pending) vi.spyOn(runtime.conversation!, 'pendingScheduledSessions')
+      .mockReturnValue([{ agentId: 'test', sessionId: 'queued-before-schedule-deletion' }]);
+    await runtime.start();
+    await vi.waitFor(() => expect(maintenance).toHaveBeenCalledOnce());
+    expect(list).toHaveBeenCalledTimes(pending ? 2 : 1);
+  });
+
+  it('shares a reconciled pane roster only for Inbox and falls back to fresh reads on stale topology', async () => {
+    const panes = new TestPanes([pane('sh')]);
+    const list = vi.spyOn(panes, 'list');
+    const read = vi.fn(async (_panes: readonly LivePane[]) => ({ availability: 'ready' as const, rows: [] }));
+    let inbox!: NativeInboxCoordinator;
+    const runtime = new AgentRuntime({
+      adapters: [adapter('test', { inbox: { apiVersion: 1 } })], panes,
+      process: { inspectForeground: async () => null },
+      stateDirectory: directory(), authToken: AUTH_TOKEN,
+      adapterFactories: { test: context => {
+        inbox = new NativeInboxCoordinator({ agentId: 'test', sourceId: 'test', context, source: { read } });
+        return { inbox: true };
+      } },
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+    await inbox.reconcile();
+    expect(read).toHaveBeenLastCalledWith([pane('sh')]);
+    expect(list).toHaveBeenCalledOnce();
+    panes.emit([]);
+    await vi.waitFor(async () => {
+      await inbox.reconcile();
+      expect(read).toHaveBeenLastCalledWith([]);
+    });
+    expect(list).toHaveBeenCalledOnce();
+    panes.snapshot = [pane('zsh')];
+    await expect(runtime.livePanes()).resolves.toEqual([pane('zsh')]);
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_000);
+    await inbox.reconcile();
+    expect(read).toHaveBeenLastCalledWith([pane('zsh')]);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
   it('does not read providers without schedules and discovers a sessionless target offline when scheduled', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const discover = vi.fn(async (target: { agentId: string; paneId?: string; runId?: string; sessionId?: string }) => ({
@@ -1736,6 +1788,7 @@ describe('AgentRuntime composition root', () => {
         ...pane('codex'), paneId: '%2', windowId: '@2', tty: '/dev/ttys002', foregroundPid: 202,
       },
     ]);
+    const list = vi.spyOn(panes, 'list');
     let codexKind: 'working' | 'done' = 'working';
     const claudeEvents = {
       paneSession: vi.fn(() => ({
@@ -1782,10 +1835,13 @@ describe('AgentRuntime composition root', () => {
     ]));
     expect(run).toBe(1);
 
+    const reads = list.mock.calls.length;
     codexKind = 'done';
     await vi.waitFor(() => expect(runtime.inbox.read().terminalNotifications).toEqual(expect.arrayContaining([
       expect.objectContaining({ agentId: 'codex', state: 'done' }),
     ])), { timeout: 2_000 });
+    expect(list).toHaveBeenCalledTimes(reads);
+    expect(codexApp.inboxStates).toHaveBeenLastCalledWith([expect.objectContaining({ id: '%2' })]);
   });
 
   it('replaces a Pi run once for an idempotent native session generation', async () => {

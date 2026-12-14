@@ -8,6 +8,19 @@ const pane: LivePane = {
 };
 
 describe('native Inbox provider sources', () => {
+  it('skips unknown panes without reading a possibly replaced socket or forgetting the last trusted state', async () => {
+    const inboxStates = vi.fn()
+      .mockResolvedValueOnce({ '%1': { kind: 'working', threadId: 'original' } })
+      .mockResolvedValueOnce({ '%2': { kind: 'working', threadId: 'other' } })
+      .mockResolvedValueOnce({ '%1': { kind: 'idle', threadId: 'original' } });
+    const source = createCodexNativeInboxSource({ inboxStates });
+    const initial = await source.read([pane]);
+    const partial = await source.read([{ ...pane, availability: 'unknown' }, { ...pane, paneId: '%2' }]);
+    expect(inboxStates).toHaveBeenLastCalledWith([expect.objectContaining({ id: '%2' })]);
+    expect(partial).toMatchObject({ availability: 'degraded', rows: [{ paneId: '%2' }] });
+    expect(await source.read([pane])).toEqual(initial);
+  });
+
   it('projects Codex App Server state and reports per-pane reconnect degradation', async () => {
     const inboxStates = vi.fn(async () => ({
       '%1': {

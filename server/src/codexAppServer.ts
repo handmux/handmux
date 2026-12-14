@@ -3876,12 +3876,18 @@ export function createCodexAppServer({
   async function scan(): Promise<void> {
     const dir = codexAppSocketPath('%0', home).replace(/\/0\.sock$/, '');
     let names: string[] = [];
-    try { names = readdir(dir); } catch { /* Rex discovery does not depend on directory enumeration */ }
+    let listingFailed = false;
+    try { names = readdir(dir); } catch (error) {
+      listingFailed = (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+    }
     const tmux = names.filter((name) => /^\d+\.sock$/.test(name)).map((name) => {
       const pane = `%${name.slice(0, -5)}`;
       return observe(pane).catch(() => {});
     });
-    const rex = listRexPanes ? refreshRexPanes().then(async (panes) => {
+    // Still verify (and retire) existing connections after their last socket disappears.
+    const hasRex = listingFailed || names.some(name => /^r-[a-f0-9]{24}\.sock$/.test(name))
+      || [...connections.values()].some(client => client.rexSocketIdentity !== undefined);
+    const rex = listRexPanes && hasRex ? refreshRexPanes().then(async (panes) => {
       if (!started) return;
       await Promise.all([...panes].map(async ([socketPath, pane]) => {
         if (!pane) return;
@@ -4061,6 +4067,15 @@ export function createCodexAppServer({
       await Promise.all(livePanes.map(async (pane) => {
         if (!exists(codexAppSocketPath(pane.id, home))) return;
         try {
+          // The active observer already receives thread events. Reading that projection must
+          // neither rediscover every process nor wake its queue. Writes still verify the binding.
+          const current = connections.get(pane.id);
+          if (started && current && !current.closed && !current.baseline && current.currentThreadId
+            && current.subscribed.has(current.currentThreadId)
+            && (current.rexSocketIdentity === undefined || current.rexSocketIdentity === rexSocketIdentity(current.socketPath))) {
+            out[pane.id] = { ...current.takeInbox(), threadId: current.currentThreadId };
+            return;
+          }
           const observed = await observe(pane.id);
           out[pane.id] = observed
             ? { ...observed.client.takeInbox(), threadId: observed.threadId }

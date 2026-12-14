@@ -365,7 +365,9 @@ export function createBuiltinAgentRuntime({
         agentId: 'codex', sourceId: 'codex.app-server', context,
         source: {
           async read(panes) {
-            const snapshot = await codexInboxSource.read(panes);
+            // Runtime discovers and verifies new runs independently of the Inbox.
+            const snapshot = await codexInboxSource.read(panes.filter(pane =>
+              context.currentRunForPane(pane.paneId)?.ref.agentId === 'codex'));
             if (conversationRestart) {
               for (const row of snapshot.rows) {
                 const run = context.currentRunForPane(row.paneId);

@@ -231,7 +231,8 @@ async function listManagedRexCodexPanes(paneId?: string): Promise<string[]> {
   const socket = rexSocket();
   if (!socket) return [];
   const candidates = paneId ? [paneId] : (await agentPanes.list())
-    .filter(pane => pane.availability !== 'unknown' && parseRexPaneAddress(pane.paneId) !== null)
+    .filter(pane => pane.availability !== 'unknown' && parseRexPaneAddress(pane.paneId) !== null
+      && fs.existsSync(codexAppSocketPath(pane.paneId, agentHome)))
     .map(pane => pane.paneId);
   const verified = await Promise.all(candidates.map(async id => await verifyManagedRexCodexPane(socket, id) ? id : null));
   return verified.filter((pane): pane is string => pane !== null);
@@ -658,6 +659,7 @@ const handleSignal = () => {
   inboxPush.close();
   Promise.all([
     claudeInboxBridge.close(),
+    codebuddyInboxBridge.close(),
     authControl.close().then(() => { auth.close(); }).finally(() => projectTask.close()),
     agentRuntime.close(),
     shutdown(),

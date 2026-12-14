@@ -68,7 +68,18 @@ describe('createBootIdentityProvider', () => {
     const exec = vi.fn(async () => ({ stdout: '  54B3288F-F346-4849-B503-EB5A1D433DBB\n' }));
     const provider = createBootIdentityProvider({ platform: 'darwin', exec });
     await expect(provider()).resolves.toBe('darwin:54b3288f-f346-4849-b503-eb5a1d433dbb');
+    await expect(provider()).resolves.toBe('darwin:54b3288f-f346-4849-b503-eb5a1d433dbb');
+    expect(exec).toHaveBeenCalledTimes(1);
     expect(exec).toHaveBeenCalledWith('sysctl', ['-n', 'kern.bootsessionuuid']);
+  });
+
+  it('retries a failed boot UUID lookup before reusing it', async () => {
+    const exec = vi.fn().mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue({ stdout: '54b3288f-f346-4849-b503-eb5a1d433dbb' });
+    const provider = createBootIdentityProvider({ platform: 'darwin', exec });
+    expect(await provider()).toBeNull();
+    expect(await provider()).toBe('darwin:54b3288f-f346-4849-b503-eb5a1d433dbb');
+    expect(exec).toHaveBeenCalledTimes(2);
   });
 
   it.each(['', '1788200735', '{ sec = 1788200735, usec = 0 }', 'not-a-uuid'])(

@@ -66,6 +66,8 @@ export function createBootIdentityProvider({
   readFile = fsp.readFile as ReadFile,
   exec = execFileAsync as ExecFile,
 }: { platform?: string; readFile?: ReadFile; exec?: ExecFile } = {}): () => Promise<string | null> {
+  // A live server cannot span macOS boots. Retry failures, but query a valid UUID only once.
+  let macBootId: string | undefined;
   return async (): Promise<string | null> => {
     try {
       if (platform === 'linux') {
@@ -73,8 +75,11 @@ export function createBootIdentityProvider({
         return identity || null;
       }
       if (platform === 'darwin') {
+        if (macBootId) return macBootId;
         const identity = String((await exec('sysctl', ['-n', 'kern.bootsessionuuid'])).stdout).trim();
-        return UUID.test(identity) ? `darwin:${identity.toLowerCase()}` : null;
+        if (!UUID.test(identity)) return null;
+        macBootId = `darwin:${identity.toLowerCase()}`;
+        return macBootId;
       }
       return null;
     } catch {

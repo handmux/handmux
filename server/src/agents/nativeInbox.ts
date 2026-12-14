@@ -164,7 +164,7 @@ export class NativeInboxCoordinator {
     let panes: readonly LivePane[];
     let snapshot: NativeInboxSnapshot;
     try {
-      panes = await this.#context.panes.list();
+      panes = this.#context.inboxPanes?.() ?? await this.#context.panes.list();
       snapshot = await this.#source.read(panes);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -207,7 +207,8 @@ export class NativeInboxCoordinator {
       topologyChanged = true;
     }
     for (const [paneId] of [...this.#tracked]) {
-      if (rows.has(paneId)) continue;
+      // A temporarily unverifiable pane cannot contribute new rows or prove the old one is gone.
+      if (rows.has(paneId) || paneMap.get(paneId)?.availability === 'unknown') continue;
       this.#tracked.delete(paneId);
       topologyChanged = true;
     }

@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process';
 import { basename, isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { executablePath, stripDeletedMarker } from '../agents/processIdentity.js';
-import { isForegroundProcess, normTty, parseTtyProcessRows, TTY_PROCESS_FORMAT } from '../agents/scanUtils.js';
+import { defaultRun, isForegroundProcess, normTty, parseTtyProcessRows, TTY_PROCESS_FORMAT } from '../agents/scanUtils.js';
 import type { RunCommand, TtyProcessRow } from '../agents/scanUtils.js';
 import { configPath } from '../cli/state.js';
 import { PrivateStateStore } from '../privateStateStore.js';
@@ -26,10 +25,8 @@ const DISCOVERY_TIME_MS = 1_000;
 const LOCAL_PROCESS_FORMAT = `uid=,${TTY_PROCESS_FORMAT}`;
 const MACOS_LOGIN = '/usr/bin/login';
 
-const runBounded = (command: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> => new Promise(resolve => {
-  execFile(command, args, { env: { ...env, LC_ALL: 'C' }, maxBuffer: 8 * 1024 * 1024,
-    timeout: DISCOVERY_TIME_MS }, (error, stdout) => resolve(error ? '' : stdout));
-});
+const runBounded = (command: string, args: string[], env = process.env): Promise<string> =>
+  defaultRun(command, args, env, DISCOVERY_TIME_MS);
 
 function processTable(output: string): ReadonlyMap<number, LocalProcessRow> {
   const rows = new Map<number, LocalProcessRow>();
@@ -46,9 +43,8 @@ async function localTerminalProcesses(pids: number[], run: RunCommand): Promise<
   // On macOS a multi-PID ps query scans the whole process table. Single-PID queries are targeted.
   const candidates = await Promise.all([...new Set(pids)].map(async pid =>
     normTty(await run('ps', ['-p', String(pid), '-o', 'tty=']))));
-  const groups = await Promise.all([...new Set(candidates.filter(Boolean))].map(tty =>
-    run('ps', ['-t', tty, '-o', LOCAL_PROCESS_FORMAT])));
-  return processTable(groups.join('\n'));
+  const ttys = [...new Set(candidates.filter(Boolean))];
+  return processTable(ttys.length ? await run('ps', ['-t', ttys.join(','), '-o', LOCAL_PROCESS_FORMAT]) : '');
 }
 
 const nativeChildPids = ({ child, foreground }: TerminalProcess): number[] =>

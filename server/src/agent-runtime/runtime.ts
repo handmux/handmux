@@ -76,6 +76,8 @@ import type { CodexRestartReceiptStore } from '../agents/codexRestartReceipt.js'
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 5_000;
 // Pane navigation tolerates a short stale window; send/control paths do not use this projection.
 const PANE_IDENTITY_CACHE_MS = 2_000;
+// Allow one missed 3s topology poll. A stalled subscription cannot pin an old roster forever.
+const INBOX_ROSTER_MAX_AGE_MS = 6_000;
 const MAX_PANE_IDENTITY_CACHE = 512;
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,1024}$/;
 
@@ -138,6 +140,8 @@ interface PendingReconcile {
 
 export interface AgentRuntimeCapabilityContext extends AgentAdapterContext {
   inbox: InboxOrderedProjector;
+  /** Read-only projection, never an authority for commands or process ownership. */
+  inboxPanes?(): readonly LivePane[] | undefined;
   process: ProcessContext;
   currentRunForPane(paneId: string): AgentRunLease | null;
   pauseSessionDelivery(session: AgentSessionRef): Promise<() => void>;
@@ -426,6 +430,7 @@ export class AgentRuntime {
   readonly #transport: LocalAgentBridgeTransportServer;
   #unsubscribePanes: (() => void) | undefined;
   #pendingReconcile: PendingReconcile | undefined;
+  #inboxRoster: { panes: readonly LivePane[]; at: number } | undefined;
   #reconcileDrain: Promise<void> | undefined;
   #startPromise: Promise<void> | undefined;
   #started = false;
@@ -1085,9 +1090,14 @@ export class AgentRuntime {
     if (this.#closed || !this.scheduledMessages) return;
     const operation = (async () => {
       try {
+        const scheduled = this.scheduledMessages!;
+        // Cleanup still runs on topology changes. A deleted schedule may have queued work left.
+        if (!scheduled.paneIds().size && !this.conversation?.pendingScheduledSessions().length) {
+          await this.conversationMaintenance?.();
+          return;
+        }
         const panes = await this.#panes.list();
         await this.#waitForReconcile(panes);
-        const scheduled = this.scheduledMessages!;
         const targets = scheduled.activeTargets();
         const panesById = new Map(panes.map(pane => [pane.paneId, pane]));
         const moves = scheduledRexMoves(panesById, scheduled.targets());
@@ -1194,6 +1204,11 @@ export class AgentRuntime {
       runs: this.runs,
       runControl: this.#controllers.get(adapter.id)!,
       panes: this.#panes,
+      inboxPanes: () => {
+        const roster = this.#inboxRoster;
+        if (!roster || performance.now() - roster.at >= INBOX_ROSTER_MAX_AGE_MS) return undefined;
+        return structuredClone(roster.panes);
+      },
       process: this.#process,
       currentRunForPane: (paneId: string) => this.runs.currentForPane(paneId),
       pauseSessionDelivery: async (session: AgentSessionRef) => {
@@ -1272,7 +1287,9 @@ export class AgentRuntime {
       if (!pending) return;
       this.#pendingReconcile = undefined;
       try {
+        const at = performance.now();
         await this.#reconcile(pending.snapshot);
+        this.#inboxRoster = { panes: pending.snapshot, at };
         pending.waiters.forEach((waiter) => waiter.resolve());
       } catch (error) {
         pending.waiters.forEach((waiter) => waiter.reject(error));

@@ -89,6 +89,10 @@ export interface HookBridgeProfile {
   nativeTail?: HookBridgeNativeTail;
 }
 
+interface HookPaneSource extends ReadonlyPaneSource {
+  inboxPanes?(refresh: boolean): Promise<readonly LivePane[]>;
+}
+
 export interface HookBridgeConnectorOptions {
   profile: HookBridgeProfile;
   socketPath: string;
@@ -96,7 +100,7 @@ export interface HookBridgeConnectorOptions {
   stateDirectory: string;
   hookStateFile: string;
   eventDirectory: string;
-  panes: ReadonlyPaneSource;
+  panes: HookPaneSource;
   process: ProcessContext;
   pollMs?: number;
   retryDelayMs?: number;
@@ -110,6 +114,13 @@ export interface HookBridgeConnectorOptions {
 
 const DEFAULT_SPOOL_MAX_FILES = 2_000;
 const DEFAULT_SPOOL_RETENTION_MS = 24 * 60 * 60_000;
+
+function fileRevision(file: string): string {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.ino}:${stat.ctimeNs}`;
+  } catch { return ''; }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -273,7 +284,9 @@ export class HookBridgeConnector {
   readonly #stateDirectory: string;
   readonly #hookStateFile: string;
   readonly #eventDirectory: string;
-  readonly #panes: ReadonlyPaneSource;
+  readonly #panes: HookPaneSource;
+  #lastRevision = '/'; // Both Hook paths absent. A pre-existing spool also needs a fresh roster.
+  #lastPanes: readonly LivePane[] | undefined;
   readonly #process: ProcessContext;
   readonly #pollMs: number;
   readonly #spoolMaxFiles: number;
@@ -346,7 +359,11 @@ export class HookBridgeConnector {
   }
 
   reconcile(): Promise<void> {
-    const pending = this.#tail.then(() => this.#reconcile());
+    return this.#enqueue(false);
+  }
+
+  #enqueue(background: boolean): Promise<void> {
+    const pending = this.#tail.then(() => this.#reconcile(background));
     this.#tail = pending.catch((error) => {
       this.#logger(`${this.#profile.label} Hook Bridge reconciliation failed`, error);
     });
@@ -369,7 +386,7 @@ export class HookBridgeConnector {
 
   #poll(): void {
     if (this.#closed) return;
-    void this.reconcile().catch(() => {}).finally(() => {
+    void this.#enqueue(true).catch(() => {}).finally(() => {
       if (this.#closed) return;
       this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
       this.#timer.unref?.();
@@ -422,11 +439,21 @@ export class HookBridgeConnector {
       : this.#process.inspectForeground(pane);
   }
 
-  async #reconcile(): Promise<void> {
+  async #reconcile(background: boolean): Promise<void> {
     if (this.#closed) return;
     const profile = this.#profile;
+    // Hook writers atomically replace the state and spool files. Wake immediately on a change,
+    // otherwise let both providers follow the same tmux poll, even without a running tmux server.
+    const revision = () => fileRevision(this.#hookStateFile) + '/' + fileRevision(this.#eventDirectory);
+    const observed = this.#panes.inboxPanes ? revision() : undefined;
+    const refresh = !background || (observed !== undefined && observed !== this.#lastRevision);
+    if (observed !== undefined) this.#lastRevision = observed;
     let panes: readonly LivePane[];
-    try { panes = await this.#panes.list(); } catch { return; }
+    try {
+      panes = await (this.#panes.inboxPanes?.(refresh) ?? this.#panes.list());
+    } catch { return; }
+    const unchanged = !refresh && observed !== undefined && panes === this.#lastPanes;
+    if (unchanged && !this.#clients.size && !this.#pendingAcks.size) return;
     const paneMap = new Map(panes.map((pane) => [pane.paneId, pane]));
     const identities = new Map<string, Promise<ForegroundProcessIdentity | null>>();
     const identity = (pane: LivePane): Promise<ForegroundProcessIdentity | null> => {
@@ -454,6 +481,8 @@ export class HookBridgeConnector {
     }
 
     const state = readHookStateRows(this.#hookStateFile, (agent) => profile.acceptsAgent(agent));
+    // Never compare a newly arrived event with an older pane/TTY observation.
+    if (observed !== undefined && observed !== revision()) return;
     for (const [paneId, pending] of this.#pendingAcks) {
       const pane = paneMap.get(paneId);
       const latest = state.get(paneId);
@@ -554,6 +583,7 @@ export class HookBridgeConnector {
     const liveAgentPanes = new Set(currentStatePanes);
     for (const pane of panes) {
       if (currentStatePanes.has(pane.paneId)) continue;
+      if (unchanged && !this.#clients.has(pane.paneId)) continue;
       const foreground = await identity(pane);
       if (!foreground || !profile.matchesAgentPane(pane, foreground)) continue;
       liveAgentPanes.add(pane.paneId);
@@ -637,6 +667,7 @@ export class HookBridgeConnector {
       tracked.client.close();
       this.#clients.delete(paneId);
     }
+    if (observed !== undefined) this.#lastPanes = panes;
   }
 
   #client(

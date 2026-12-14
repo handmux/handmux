@@ -472,6 +472,46 @@ describe('Codex App Server Rex bindings', () => {
   const pane = 'rex:p:rex-test-1:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222:33333333-3333-3333-3333-333333333333';
   const movedPane = pane.replace('22222222', '44444444');
 
+  it.each(['empty', 'missing'])('skips background Rex discovery for an %s socket directory', async (state) => {
+    const listRexPanes = vi.fn(async () => []);
+    const app = createCodexAppServer({
+      home: '/home/test', listRexPanes,
+      readdir: () => {
+        if (state === 'missing') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return [];
+      },
+      setTimer: () => ({ unref() {} }), clearTimer: () => {},
+    });
+    try {
+      app.start();
+      await Promise.resolve();
+      expect(listRexPanes).not.toHaveBeenCalled();
+    } finally { app.close(); }
+  });
+
+  it('reads a subscribed inbox without re-probing every pane and still checks before sending', async () => {
+    let owner = [pane];
+    const listRexPanes = vi.fn(async () => owner);
+    let proxy!: ReturnType<typeof fakeProxy>;
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, readdir: () => [], listRexPanes,
+      rexSocketIdentity: () => 'same-socket', connect: () => (proxy = fakeProxy()).ws,
+      setTimer: () => ({ unref() {} }), clearTimer: () => {},
+    });
+    try {
+      app.start();
+      await app.discover(pane);
+      listRexPanes.mockClear();
+      const inbox = await app.inboxStates([{ id: pane }]);
+      expect(inbox[pane]).toMatchObject({ threadId: 'thread-1' });
+      expect(listRexPanes).not.toHaveBeenCalled();
+      owner = [];
+      await expect(app.send(pane, 'thread-1', 'stale')).rejects.toThrow();
+      expect(listRexPanes).toHaveBeenCalled();
+      expect(proxy.sent.some(item => item.method === 'turn/start')).toBe(false);
+    } finally { app.close(); }
+  });
+
   it('scans only the verified Rex addresses alongside legacy tmux sockets', async () => {
     const paths: string[] = [];
     const app = createCodexAppServer({
