@@ -76,3 +76,21 @@ it('submits one project restart against the selected role, operation and live ru
  expect(fetch).toHaveBeenCalledOnce();
  expect(fetch).toHaveBeenCalledWith('/api/projects/p%20%2F/agents/r%20%2F/restart',expect.objectContaining({method:'POST',body:JSON.stringify(input)}));
 });
+
+it('keeps an unchanged verified Agent across key reordering and confirms every identity or status change directly',async()=>{
+ const state={status:'running' as const,agentId:'pi',roleVersion:1,canStart:false,continuity:'existing' as const,
+  operationId:'launch',run:{agentId:'pi',paneId:'%1',sessionId:'s',runId:'r'},
+  target:{sessionId:'$1',sessionName:'s',windowId:'@1',paneId:'%1'}};
+ let observed:unknown={...state,run:Object.fromEntries(Object.entries(state.run).reverse())};
+ const fetch=vi.fn(async(url:string)=>({ok:true,status:200,json:async()=>url.endsWith('?poll=1')?observed:state}));
+ vi.stubGlobal('fetch',fetch);
+ expect(await getProjectAgentRuntime('p','r',state)).toBe(state);
+ expect(fetch).toHaveBeenCalledTimes(1);
+ for(const change of [{run:{...state.run,runId:'new'}},{target:{...state.target,paneId:'%2'}},
+  {operationId:'other'},{status:'stopped'},{status:'unavailable'},{canStop:true}]) {
+  fetch.mockClear();
+  observed={...state,...change};
+  expect(await getProjectAgentRuntime('p','r',state)).toEqual(state);
+  expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/agents/r/runtime?poll=1','/api/projects/p/agents/r/runtime']);
+ }
+});

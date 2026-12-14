@@ -1,4 +1,5 @@
 import { createRequestId } from '../requestId.js';
+import { usePollingLoop } from '../hooks/usePollingLoop.js';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {getProject,getProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgents} from './api.js';
 import type {Project,ProjectAgentRole,ProjectAgentRuntimeState} from './contracts.js';
@@ -38,16 +39,18 @@ export function useProjectAgentRuntime() {
   setLaunchStartedAt(null);setLoading(!!next && !initial);
   if(remember)persistSelection(next);
  },[]);
- const refresh=useCallback(async()=>{
+ const reading=useRef(0);
+ const refresh=useCallback(async(previous?:ProjectAgentRuntimeState)=>{
   const selected=current.current;if(!selected || busy.current || held.current)return;
   const epoch=generation.current;const seq=++request.current;
+  reading.current=seq;
   let failed=false;
   const active=()=>!failed && epoch===generation.current && seq===request.current;
   try{
    if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setError(null);setReadFailed(false);}return;}
    const [p,r,state]=await Promise.all([
     getProject(selected.projectId),getProjectAgent(selected.projectId,selected.roleId),
-    getProjectAgentRuntime(selected.projectId,selected.roleId).then(state=>{
+    getProjectAgentRuntime(selected.projectId,selected.roleId,previous).then(state=>{
      // Runtime validates the project/role itself. Its verified carrier can open
      // while display metadata is still loading, under the same request owner.
      if(active()){
@@ -77,14 +80,19 @@ export function useProjectAgentRuntime() {
     }catch{if(epoch===generation.current && seq===request.current){setError(t('project.agent.runtimeReadFailed'));setReadFailed(true);}}
    }else {setError(t('project.agent.runtimeReadFailed'));setReadFailed(true);}
   }
-  finally{if(epoch===generation.current && seq===request.current)setLoading(false)}
+  finally{
+   if(reading.current===seq)reading.current=0;
+   if(epoch===generation.current && seq===request.current)setLoading(false);
+  }
  },[change,isRemoved]);
- useEffect(()=>{
-  if(!selection)return;
-  let cancelled=false;let timer:ReturnType<typeof setTimeout>;
-  const poll=async()=>{await refresh();if(!cancelled && selection.roleId)timer=setTimeout(()=>void poll(),2000)};void poll();
-  return()=>{cancelled=true;clearTimeout(timer)};
- },[selection,refresh]);
+ usePollingLoop({
+  fetch: refresh, apply: () => {},
+  fetchInterval: async () => {
+   if(reading.current)return;
+   await refresh(verified && !error && !starting && runtime ? runtime : undefined);
+  },
+  intervalMs: 2_000, enabled: !!selection, repeat: !!selection?.roleId, deps: [selection],
+ });
  useEffect(()=>()=>{generation.current++;request.current++},[]);
  const launch=useCallback(async(role:ProjectAgentRole,runtime:ProjectAgentRuntimeState,mode:'new'|'resume'|'restart',guardOperation=false)=>{
   const selected=current.current;

@@ -1,3 +1,4 @@
+import { usePollingLoop } from '../hooks/usePollingLoop.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../apiErrors.js';
 import { getProject, getProjectTerminal } from './api.js';
@@ -42,14 +43,16 @@ export function useProjectTerminalRuntime() {
     } catch { /* optional navigation preference */ }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const reading = useRef(0);
+  const refresh = useCallback(async (previous?: ProjectTerminalSnapshot) => {
     const selected = current.current;
     if (!selected || held.current) return;
     const epoch = owner.current;
     const sequence = ++request.current;
+    reading.current = sequence;
     try {
       const [snapshot, project] = await Promise.all([
-        getProjectTerminal(selected.projectId, selected.terminalId),
+        getProjectTerminal(selected.projectId, selected.terminalId, previous),
         getProject(selected.projectId),
       ]);
       if (epoch !== owner.current || sequence !== request.current) return;
@@ -66,23 +69,19 @@ export function useProjectTerminalRuntime() {
       }
       setVerified(false);
       setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (reading.current === sequence) reading.current = 0;
     }
   }, [clear]);
 
-  useEffect(() => {
-    if (!selection) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      await refresh();
-      if (!cancelled) timer = setTimeout(() => void poll(), 2000);
-    };
-    void poll();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [selection, refresh]);
+  usePollingLoop({
+    fetch: refresh, apply: () => {},
+    fetchInterval: async () => {
+      if (reading.current) return;
+      await refresh(verified && !error && snapshot ? snapshot : undefined);
+    },
+    intervalMs: 2_000, enabled: !!selection, deps: [selection],
+  });
 
   useEffect(() => subscribeProjectTerminals(change => {
     if (change.kind === 'removed') {

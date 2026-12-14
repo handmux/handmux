@@ -25,7 +25,7 @@ function inventory(args: readonly string[], owner = 'owner') {
   const format = args.at(-1)!;
   const row = (values: Record<string, string>) => format.replace(/#\{q:(\w+)\}/g, (_, key: string) => values[key] ?? '');
   const base = {
-    pid: '10', start_time: '100', window_panes: '1', session_windows: '1', window_linked: '0', pane_dead: '0',
+    pid: '10', start_time: '100', window_activity: '1712345678', window_panes: '1', session_windows: '1', window_linked: '0', pane_dead: '0',
     HANDMUX_PROJECT_OWNER: owner, HANDMUX_PROJECT_OPERATION: 'operation',
   };
   return [
@@ -65,6 +65,30 @@ it('serves both project rosters and Agent discovery from one scan but verifies o
   } finally { unsubscribe(); }
 });
 
+it('shares project activity and timed reads across devices but verifies active requests independently', async () => {
+  let owner = 'owner';
+  execute.mockImplementation(args => inventory(args, owner));
+  const agents = createOwnedAgentTmux(commands.runTmux, commands.paneSnapshot);
+  const terminals = createProjectTerminalTmux(commands.runTmux, undefined, undefined, commands.paneSnapshot);
+  const base = { ownerToken: 'owner', operationId: 'operation', phase: 'dispatched' as const, requestId: 'r', cwd: '/tmp' };
+  const agent: ProjectAgentLaunchIntent = { ...base, sessionName: 'hm-a-operation', roleId: 'agent', agentId: 'any', roleVersion: 1, instructions: '' };
+  const terminal: ProjectTerminalIntent = { ...base, sessionName: 'hm-t-operation', cmd: '', cmdPhase: 'complete',
+    terminal: { id: 'terminal', name: 'shell', projectId: 'p', description: '', cwd: '/tmp', version: 1, createdAt: '', updatedAt: '' } };
+  const display = () => Promise.all([agents.readMany!([agent], true, true), terminals.readMany([terminal], true, true)]);
+  for (const device of await Promise.all([display(), display()])) {
+    expect(device).toMatchObject([[{ kind: 'owned', activityAt: 1712345678000 }], [{ kind: 'owned', activityAt: 1712345678000 }]]);
+  }
+  await display();
+  expect(execute).toHaveBeenCalledTimes(1);
+  owner = 'replaced';
+  expect(await agents.readMany!([agent], false, true)).toMatchObject([{ kind: 'owned' }]);
+  expect(await terminals.readMany([terminal], false, true)).toMatchObject([{ kind: 'owned' }]);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(await agents.read(agent)).toEqual({ kind: 'mismatch' });
+  expect(await terminals.read(terminal)).toEqual({ kind: 'mismatch' });
+  expect(execute).toHaveBeenCalledTimes(3);
+});
+
 it('expires with a monotonic clock, invalidates on structural changes and checks every reader', async () => {
   const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
   execute.mockImplementation(args => args.includes('list-panes') ? inventory(args) : '');
@@ -80,7 +104,10 @@ it('expires with a monotonic clock, invalidates on structural changes and checks
   await commands.runTmux(['rename-window', '-t', '@1', 'new']);
   await rows(['pane_id']);
   expect(execute).toHaveBeenCalledTimes(4);
-  clock.mockReturnValue(2_001);
+  clock.mockReturnValue(2_900);
+  await rows(['pane_id']);
+  expect(execute).toHaveBeenCalledTimes(4);
+  clock.mockReturnValue(3_001);
   await rows(['pane_id']);
   expect(execute).toHaveBeenCalledTimes(5);
 });

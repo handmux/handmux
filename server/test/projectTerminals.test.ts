@@ -34,6 +34,15 @@ it('creates and reconnects an independent project terminal through the authentic
   expect(again.body.terminal.id).toBe(first.body.terminal.id);expect(carrier.create).toHaveBeenCalledTimes(1);
   const list=await request(app()).get(url).set('Authorization','Bearer good').expect(200);
   expect(list.body).toEqual([first.body]);
+  carrier.read.mockClear();
+  await request(app()).get('/api/projects/'+project.id+'/resource-status?poll=1').set('Authorization','Bearer good').expect(200);
+  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),true,true);
+  const detail=url+'/'+first.body.terminal.id;
+  await request(app()).get(detail+'?poll=1').set('Authorization','Bearer good').expect(200);
+  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),false,true);
+  expect(carrier.read).not.toHaveBeenCalled();
+  await request(app()).get(detail).set('Authorization','Bearer good').expect(200);
+  expect(carrier.read).toHaveBeenCalledTimes(1);
   expect(await runtime.requireStore().listProjectAgents(project.id)).toEqual([]);
  } finally {await runtime.close()}
 });

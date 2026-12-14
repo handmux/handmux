@@ -24,6 +24,7 @@ import {
   codexOutboxPath,
 } from './cli/state.js';
 import * as commands from './tmux/commands.js';
+import { TMUX_DISCOVERY_MS } from './tmux/paneSnapshot.js';
 import { terminalLayout } from './tmux/terminalLayout.js';
 import {defaultDocs} from './docs.js';
 import * as push from './push.js';
@@ -207,7 +208,7 @@ const workspace = createWorkspaceRuntime({
 });
 
 // Reconciliation uses a shared pane roster. The legacy Hook sources still inspect tmux.
-const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: 3_000 });
+const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: TMUX_DISCOVERY_MS });
 const agentPanes = createRexAgentPaneSource({
   tmux: tmuxAgentPanes, socket: cfg.terminalBackends.rex === true ? rexSocket : undefined, agentIds: ['codex'],
 });
@@ -232,7 +233,7 @@ async function verifyManagedRexCodexPane(socket: string, pane: string, anchor?: 
 async function listManagedRexCodexPanes(paneId?: string): Promise<string[]> {
   const socket = rexSocket();
   if (!socket) return [];
-  const candidates = paneId ? [paneId] : (await agentPanes.list())
+  const candidates = paneId ? [paneId] : (await agentPanes.listRexPanes())
     .filter(pane => pane.availability !== 'unknown' && parseRexPaneAddress(pane.paneId) !== null
       && fs.existsSync(codexAppSocketPath(pane.paneId, agentHome)))
     .map(pane => pane.paneId);

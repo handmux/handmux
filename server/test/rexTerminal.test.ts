@@ -196,6 +196,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
   let rosterMalformed = malformedRoster;
   let revision = 0;
   let controlConnections = 0;
+  const controlMethods: string[] = [];
   const announceView = () => {
     revision += 1;
     const event = { type: 'event', seq: revision, payload: { type: 'session_event', payload: {
@@ -215,6 +216,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
         return;
       }
       const { method, id, payload } = message;
+      controlMethods.push(method);
       const reply = (value: unknown) => socket.send(JSON.stringify({ type: 'response', id, payload: value }));
       switch (method) {
         case 'server.status': return reply({ instance_id: epoch, host_id: host });
@@ -380,7 +382,7 @@ async function startRex({ inspect, writeGate, modes, attachError, invalidWelcome
     if (!runtimeDirectory) rmSync(directory, { recursive: true, force: true });
   });
   return {
-    api: app(path, inspect, resolveCwd), path, nativeData, operations, setWindows: (windows: ReturnType<typeof mixedWindows>) => { managedWindows = windows; }, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView, startupCalls,
+    api: app(path, inspect, resolveCwd), path, controlMethods, nativeData, operations, setWindows: (windows: ReturnType<typeof mixedWindows>) => { managedWindows = windows; }, controlClients: sockets.clients, controlConnections: () => controlConnections, writes, creates, announceView, startupCalls,
     movePane: () => { activeWindow = 'window:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
     movePaneToOtherSession: () => { movedToOtherSession = true; sharedName = undefined; createdName = 'moved'; },
     replacePane: () => { activeBlock = 'block:ab39f690-43db-4cbe-a0a4-f8a7472b6fba'; announceView(); },
@@ -465,6 +467,79 @@ describe('shared terminal routes', () => {
     fixture.restart();
     const nextId = backendsModule.rexPaneId({ ...target, instance: 'different-server-instance' });
     await expect(source.list()).resolves.toEqual([legacy, expect.objectContaining({ paneId: nextId, foregroundPid })]);
+  });
+
+  it('shares one control connection per Rex session and reuses subscribed rosters only for presentation', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const report = vi.fn(processFixture);
+    const fixture = await startRex({ management: true, terminalProcess: report });
+    const windows = mixedWindows();
+    windows[0]!.layers[0]!.blocks.push(shell(createdBlock));
+    fixture.setWindows(windows);
+    const list = vi.fn(async () => []);
+    const source = createRexAgentPaneSource({ socket: () => fixture.path, run: localProcessFixture(), pollMs: 60_000,
+      tmux: { list, subscribe: () => () => {} } });
+    const stop = source.subscribe(vi.fn());
+    try {
+      const first = await source.list('roster');
+      expect(first).toHaveLength(2);
+      await expect(source.list('roster')).resolves.toEqual(first);
+      expect(report).toHaveBeenCalledTimes(2);
+      expect(fixture.controlConnections()).toBe(2);
+      list.mockClear();
+      await expect(source.listRexPanes()).resolves.toEqual(first);
+      expect(list).not.toHaveBeenCalled();
+      expect(fixture.controlConnections()).toBe(4);
+      fixture.restart();
+      expect((await source.list())[0]!.paneId).not.toBe(first[0]!.paneId);
+      expect(fixture.controlConnections()).toBe(6);
+    } finally { stop(); }
+    await source.list('roster');
+    expect(fixture.controlConnections()).toBe(8);
+  });
+
+  it('discards process evidence for a pane moved during discovery and keeps its sibling', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex({ management: true, terminalProcess: () => {
+      fixture.setWindows(mixedWindows());
+      return processFixture();
+    } });
+    const windows = mixedWindows();
+    windows[0]!.layers[0]!.blocks.unshift(shell(createdBlock));
+    fixture.setWindows(windows);
+    const source = createRexAgentPaneSource({ socket: () => fixture.path, run: localProcessFixture(),
+      tmux: { list: async () => [], subscribe: () => () => {} } });
+    await expect(source.list()).resolves.toEqual([
+      expect.objectContaining({ availability: 'unknown' }), expect.objectContaining({ foregroundPid }),
+    ]);
+  });
+
+  it('reaches healthy siblings after four stalled panes with one Rex session connection and one process RPC per pane', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const report = vi.fn<() => unknown>(processFixture);
+    let replyLate!: () => void;
+    report.mockReturnValueOnce(new Promise(resolve => { replyLate = () => resolve({}); }));
+    for (let i = 1; i < 4; i++) report.mockReturnValueOnce(new Promise(() => {}));
+    report.mockImplementationOnce(() => {
+      // Deliver the expired first reply before the fifth, healthy reply on the same socket.
+      replyLate();
+      return processFixture();
+    });
+    const fixture = await startRex({ management: true, terminalProcess: report });
+    const windows = mixedWindows();
+    for (let i = 1; i < 20; i++) {
+      windows[0]!.layers[0]!.blocks.push(shell(createdBlock.slice(0, -2) + String(i).padStart(2, '0')));
+    }
+    fixture.setWindows(windows);
+    const source = createRexAgentPaneSource({ socket: () => fixture.path, run: localProcessFixture(),
+      tmux: { list: async () => [], subscribe: () => () => {} } });
+    const panes = await source.list();
+    expect(panes.map(pane => pane.foregroundPid)).toEqual([...Array(4).fill(undefined), ...Array(16).fill(foregroundPid)]);
+    expect(fixture.controlConnections()).toBe(2);
+    expect(fixture.controlMethods).toEqual([
+      'server.status', 'session.list', 'server.status', 'session.attach',
+      ...Array(20).fill('com.superlogical.terminal.process'), 'session.view',
+    ]);
   });
 
   it('lists Rex when tmux has no sessions without treating tmux errors as proof of deletion', async () => {

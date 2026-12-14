@@ -48,3 +48,44 @@ it('updates saved project metadata without changing terminal authority or accept
  act(()=>hook.result.current.recordProject({...original,name:'Saved',version:2}));expect(hook.result.current.snapshot).toBe(snapshot);expect(hook.result.current.verified).toBe(verified);
  await act(async()=>{resolve(original);await read});expect(hook.result.current.project?.name).toBe('Saved');
 });
+
+it('marks only timed reads for sharing, pauses while hidden and wakes with a direct verification', async () => {
+ vi.useFakeTimers();
+ const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+ try {
+  const {result}=renderHook(()=>useProjectTerminalRuntime());
+  await act(async()=>result.current.select(project,first));
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',undefined);
+  await act(async()=>vi.advanceTimersByTimeAsync(2000));
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',first);
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await act(async()=>vi.advanceTimersByTimeAsync(6000));
+  expect(api.getProjectTerminal).toHaveBeenCalledTimes(2);
+  hidden.mockReturnValue(false);
+  await act(async()=>{document.dispatchEvent(new Event('visibilitychange'))});
+  expect(api.getProjectTerminal).toHaveBeenCalledTimes(3);
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',undefined);
+  await act(async()=>result.current.refresh());
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',undefined);
+ }finally{hidden.mockRestore();vi.useRealTimers()}
+});
+
+it('keeps a slow manual retry after a failed terminal read across timer ticks',async()=>{
+ vi.useFakeTimers();
+ try{
+  api.getProjectTerminal.mockRejectedValueOnce(Error('offline'));
+  const {result}=renderHook(()=>useProjectTerminalRuntime());
+  await act(async()=>result.current.select(project,first));
+  expect(result.current.verified).toBe(false);
+  let resolve!:(value:typeof first)=>void;
+  api.getProjectTerminal.mockReturnValueOnce(new Promise(r=>{resolve=r}));
+  let read!:Promise<void>;
+  act(()=>{read=result.current.refresh()});
+  await act(async()=>vi.advanceTimersByTimeAsync(4000));
+  expect(api.getProjectTerminal).toHaveBeenCalledTimes(2);
+  await act(async()=>{resolve(first);await read});
+  expect(result.current.verified).toBe(true);
+  expect(result.current.error).toBeNull();
+ }finally{vi.useRealTimers()}
+});

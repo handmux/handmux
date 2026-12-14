@@ -3078,6 +3078,23 @@ describe('App workspace recovery', () => {
     expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(true);
   });
 
+  it('scans for unmanaged Agents only while the drawer is open', async () => {
+    localStorage.setItem('tw_bound', JSON.stringify(['current']));
+    api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
+    api.getWindows.mockResolvedValue([{ id: '@7', name: 'main', active: true, panes: 1 }]);
+    api.getPanes.mockResolvedValue([{ id: '%7', active: true, width: 80, height: 24, command: 'bash', cwd: '/' }]);
+    const { container } = await renderApp();
+    await flush(15000);
+    expect(api.getOrphans).not.toHaveBeenCalled();
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalled();
+    fireEvent.click(requiredElement(container, '.hamburger'));
+    await flush();
+    expect(api.getOrphans).toHaveBeenCalledOnce();
+    fireEvent.click(requiredElement(container, '.drawer-backdrop'));
+    await flush(15000);
+    expect(api.getOrphans).toHaveBeenCalledOnce();
+  });
+
   it('shows only a Drawer card when tmux already has a live session', async () => {
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());

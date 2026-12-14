@@ -33,7 +33,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
         try {
             const fields = ['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id', 'pane_dead', 'pane_pid', 'session_windows', 'window_panes', 'window_linked', 'HANDMUX_PROJECT_OWNER', identityKey, 'HANDMUX_PROJECT_OPERATION'];
             if (includeActivity) fields.push('window_activity', 'pane_tty');
-            const rows = roster && snapshot && !includeActivity
+            const rows = roster && snapshot
                 ? await snapshot.rows(fields)
                 : parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'owned carrier');
             return intents.map(intent => {

@@ -15,6 +15,8 @@ import type { PaneGridDividerState, PaneGridResize, PaneGridRestore, PaneResizeA
 const TERMINAL = 'com.superlogical.terminal';
 const API_REVISION = 31;
 const DISCOVERY_TIMEOUT_MS = 1_000;
+const PANE_PROCESS_TIMEOUT_MS = 250;
+const SESSION_VIEW_RESERVE_MS = 100;
 const WINDOW_NAMES_TIMEOUT_MS = 250;
 const PANE_SIZES_TIMEOUT_MS = 250;
 const PANE_SIZE_OWNER_LABELS_TIMEOUT_MS = 250;
@@ -50,7 +52,7 @@ const gridPartial = () => new RexTerminalError(409, 'REX_GRID_PARTIAL', 'The Rex
 const sameRatio = (first: number, second: number) => Math.abs(first - second) < 1e-9;
 const invalidResponse = () => new RexTerminalError(502, 'REX_INVALID_RESPONSE', 'Rex Server returned an invalid terminal response');
 
-type Call = (method: string, payload?: Record<string, unknown>, beforeSend?: () => void) => Promise<Record<string, unknown>>;
+type Call = (method: string, payload?: Record<string, unknown>, beforeSend?: () => void, readTimeoutMs?: number) => Promise<Record<string, unknown>>;
 export interface RexRequestLifetime { signal: AbortSignal; assertActive(): void }
 interface RexCreateAttempt { idempotencyKey: string; sending(): void; settled(): void }
 interface RexControlConnection {
@@ -112,8 +114,11 @@ async function withControl<T>(
       else pending?.(invalidResponse());
     }
   });
-  const receive = () => new Promise<Record<string, unknown>>((resolve, reject) => {
+  const receive = (readTimeoutMs?: number) => new Promise<Record<string, unknown>>((resolve, reject) => {
+    // A slow discovery read can be skipped. Late replies cannot match the next request id.
+    const deadline = readTimeoutMs && setTimeout(() => pending?.(unavailable()), readTimeoutMs);
     pending = (error, value) => {
+      if (deadline) clearTimeout(deadline);
       pending = undefined;
       if (error) reject(error);
       else resolve(value!);
@@ -127,13 +132,13 @@ async function withControl<T>(
     socket.once('open', () => send({ type: 'hello', api_revision: API_REVISION,
       client: { kind: 'agent', platform: process.platform === 'darwin' ? 'macos' : 'linux', name: 'Handmux' } }));
     await welcome;
-    return await operation((method, payload = {}, beforeSend) => {
+    return await operation((method, payload = {}, beforeSend, readTimeoutMs) => {
       lifetime?.assertActive();
       assertRequestAuthority();
       if (socket.readyState !== WebSocket.OPEN) throw unavailable();
       beforeSend?.();
       expectedId = String(++id);
-      const response = receive();
+      const response = receive(readTimeoutMs);
       send({ type: 'request', id: expectedId, method, payload });
       return response;
     }, { signal: stopped.signal, live: () => clearTimeout(timer), observe: listener => { observer = listener; }, fail });
@@ -300,7 +305,7 @@ async function readRexClientLabels(call: Call, connection: RexControlConnection,
 }
 
 function terminalCall(call: Call, { session, block }: RexPaneTarget): Call {
-  return (method, args = {}, beforeSend) => call(`${TERMINAL}.${method}`, { session_id: session, block_id: block, args }, beforeSend);
+  return (method, args = {}, beforeSend, readTimeoutMs) => call(`${TERMINAL}.${method}`, { session_id: session, block_id: block, args }, beforeSend, readTimeoutMs);
 }
 
 async function terminalCwd(terminal: Call): Promise<string> {
@@ -320,6 +325,11 @@ function readProcessEntry(value: unknown): RexProcessEntry | null {
     pid: entry.pid, uid: entry.user_id,
     ...(typeof entry.path === 'string' && isAbsolute(entry.path) ? { executable: entry.path } : {}),
   };
+}
+
+async function readTerminalProcess(terminal: Call, readTimeoutMs?: number) {
+  const process = await terminal('process', {}, undefined, readTimeoutMs);
+  return { child: readProcessEntry(process.child), foreground: readProcessEntry(process.foreground) };
 }
 
 const shellLayout = (cwd: string) => ({ block: { flavor: `${TERMINAL}.shell`, options: { cwd } } });
@@ -977,10 +987,40 @@ export function createRexTerminal(socket: string) {
     }, lifetime, DISCOVERY_TIMEOUT_MS),
     process: (target: RexPaneTarget, lifetime?: RexRequestLifetime) => withControl(socket, async (call) => {
       const { terminal, verifyWindow } = await openPane(call, target);
-      const process = await terminal('process');
+      const process = await readTerminalProcess(terminal);
       await verifyWindow(true);
-      return { child: readProcessEntry(process.child), foreground: readProcessEntry(process.foreground) };
+      return process;
     }, lifetime, DISCOVERY_TIMEOUT_MS),
+    sessionProcesses: (session: RexSessionTarget, lifetime: RexRequestLifetime & { deadline: number }) =>
+      withControl(socket, async (call, connection) => {
+        const { host } = await readInstance(call, session.instance);
+        const windows = await readWindows(call, session.session, host);
+        const targets = windows.flatMap(window => window.panes.filter(pane => pane.renderable).map(pane => ({
+          target: { ...session, window: window.id, block: pane.id }, windowName: window.name,
+        })));
+        // Share remaining time fairly, reserving the final view that validates all process reports.
+        const reports = [];
+        for (const location of targets) {
+          const remaining = lifetime.deadline - performance.now() - SESSION_VIEW_RESERVE_MS;
+          const share = Math.floor(remaining / (targets.length - reports.length));
+          const report = share <= 0 ? null : await readTerminalProcess(
+            terminalCall(call, location.target), Math.min(share, PANE_PROCESS_TIMEOUT_MS),
+          ).catch(error => {
+            if (connection.signal.aborted || !(error instanceof RexTerminalError)) throw error;
+            return null;
+          });
+          reports.push({ ...location, report });
+        }
+        if (reports.length) {
+          const view = await readWindows(call, session.session, host, true);
+          const placements = new Map(view.flatMap(window => window.panes.filter(pane => pane.renderable)
+            .map(pane => [pane.id, window.id] as const)));
+          for (const entry of reports) {
+            if (placements.get(entry.target.block) !== entry.target.window) entry.report = null;
+          }
+        }
+        return reports;
+      }, lifetime, DISCOVERY_TIMEOUT_MS),
     prepareStartupTheme: (target: RexPaneTarget, lifetime: RexRequestLifetime) => prepareRexStartupTheme(socket, target, lifetime),
     input: (target: RexPaneTarget, input: RexInput, lifetime: RexRequestLifetime,
       verifyProcess?: () => Promise<void>, beforeSend?: () => void) => withControl(socket, async (call) => {

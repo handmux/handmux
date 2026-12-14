@@ -15,7 +15,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
-- 合并项目、收件箱和终端列表的重复查询，减少同时打开多个 Agent 或多台设备时启动的 tmux 进程。
+- 合并项目、收件箱和终端列表的重复查询，减少同时打开多个 Agent 或多台设备时启动的 tmux 进程。Rex 按会话合并 Agent 发现查询，操作前仍实时核验目标。
 
 ## [0.38.3] - 2026-12-14
 

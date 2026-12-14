@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react';
 
 export interface PollingLoopOptions<T> {
   fetch: () => Promise<T>;
+  // Only timer ticks use this alternative. Entry, explicit wakes and recovery remain immediate.
+  fetchInterval?: () => Promise<T>;
   apply: (result: T) => void;
   onError?: (error: unknown) => void;
   intervalMs: number;
@@ -25,6 +27,7 @@ export interface PollingLoopOptions<T> {
 // loop and supplies bounded follow-up delays; restarts and repeated wake events never refill them.
 export function usePollingLoop<T>({
   fetch,
+  fetchInterval,
   apply,
   onError,
   intervalMs,
@@ -38,9 +41,11 @@ export function usePollingLoop<T>({
   repeat = true,
 }: PollingLoopOptions<T>): void {
   const fetchRef = useRef(fetch);
+  const intervalRef = useRef(fetchInterval);
   const applyRef = useRef(apply);
   const errorRef = useRef(onError);
   fetchRef.current = fetch;
+  intervalRef.current = fetchInterval;
   applyRef.current = apply;
   errorRef.current = onError;
   // Consume an operation key once, independently of cadence/dependency or visibility restarts.
@@ -57,10 +62,10 @@ export function usePollingLoop<T>({
     let hiddenObserved = document.hidden;
     let wakePending = false;
     let legacyBurstRemaining = !progressive && burstKey != null ? burstCount : 0;
-    const tick = async (myRequestEpoch: number): Promise<void> => {
+    const tick = async (myRequestEpoch: number, periodic: boolean): Promise<void> => {
       if (document.hidden) return;
       try {
-        const r = await fetchRef.current();
+        const r = await (periodic && intervalRef.current ? intervalRef.current : fetchRef.current)();
         if (!cancelled && myRequestEpoch === requestEpoch) applyRef.current(r);
       } catch (error) {
         // Most polling surfaces intentionally keep the last good state. Callers that need to explain a
@@ -76,28 +81,29 @@ export function usePollingLoop<T>({
       const burst = burstRef.current;
       return burst.index < burst.delays.length ? burst.delays[burst.index++]! : intervalMs;
     };
-    const loop = async (): Promise<void> => {
+    const loop = async (periodic = false): Promise<void> => {
       if (cancelled || document.hidden) return;
       if (inFlight) { repollAfterFlight = true; return; }
       inFlight = true;
       const myRequestEpoch = ++requestEpoch;
-      await tick(myRequestEpoch);
+      await tick(myRequestEpoch, periodic);
       // Returning from a long mobile background invalidates the request that was suspended there and
       // starts a fresh one. Its eventual result must neither apply stale state nor disturb the new loop.
       if (myRequestEpoch !== requestEpoch) return;
       inFlight = false;
       if (cancelled || document.hidden) return;
       if (!repeat) { wakePending = false; return; }
-      const delay = repollAfterFlight ? 0 : nextDelay();
+      const regular = !repollAfterFlight;
+      const delay = regular ? nextDelay() : 0;
       repollAfterFlight = false;
-      timer = setTimeout(() => { wakePending = false; void loop(); }, delay);
+      timer = setTimeout(() => { wakePending = false; void loop(regular); }, delay);
     };
     requestBurstRef.current = (wake = true) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       if (!wake) {
         repollAfterFlight = false;
-        if (!inFlight && !document.hidden) timer = setTimeout(() => { wakePending = false; void loop(); }, intervalMs);
+        if (!inFlight && !document.hidden) timer = setTimeout(() => { wakePending = false; void loop(true); }, intervalMs);
         return;
       }
       void loop(); // In-flight operations coalesce into one follow-up, without parallel reads.

@@ -127,3 +127,43 @@ it('serializes restart and drops a late response after leaving the role',async()
  await act(async()=>pending.resolve({...state,operationId:'next'}));
  expect(result.current.runtime).toBeNull();expect(result.current.starting).toBe(false);
 });
+
+it('marks only timed reads for sharing, pauses while hidden and wakes with a direct verification', async () => {
+ vi.useFakeTimers();
+ const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
+ try {
+  const {result}=renderHook(()=>useProjectAgentRuntime());
+  await act(async()=>result.current.select(project as any,role as any));
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',undefined);
+  await act(async()=>vi.advanceTimersByTimeAsync(2000));
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',stopped);
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await act(async()=>vi.advanceTimersByTimeAsync(6000));
+  expect(api.getProjectAgentRuntime).toHaveBeenCalledTimes(2);
+  hidden.mockReturnValue(false);
+  await act(async()=>{document.dispatchEvent(new Event('visibilitychange'))});
+  expect(api.getProjectAgentRuntime).toHaveBeenCalledTimes(3);
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',undefined);
+  await act(async()=>result.current.refresh());
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',undefined);
+ }finally{hidden.mockRestore();vi.useRealTimers()}
+});
+
+it.each([false,true])('does not supersede a slow explicit runtime refresh, failed first read=%s',async failed=>{
+ vi.useFakeTimers();
+ try{
+  if(failed)vi.mocked(api.getProjectAgentRuntime).mockRejectedValueOnce(Error('offline'));
+  const {result}=renderHook(()=>useProjectAgentRuntime());
+  await act(async()=>result.current.select(project as any,role as any));
+  expect(result.current.verified).toBe(!failed);
+  const pending=deferred();
+  vi.mocked(api.getProjectAgentRuntime).mockReturnValueOnce(pending.promise);
+  let read!:Promise<void>;
+  act(()=>{read=result.current.refresh()});
+  await act(async()=>vi.advanceTimersByTimeAsync(4000));
+  expect(api.getProjectAgentRuntime).toHaveBeenCalledTimes(2);
+  await act(async()=>{pending.resolve({...stopped,status:'running'});await read});
+  expect(result.current.runtime?.status).toBe('running');
+ }finally{vi.useRealTimers()}
+});

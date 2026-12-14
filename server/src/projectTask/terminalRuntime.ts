@@ -72,7 +72,14 @@ export function createProjectTerminalRuntime(options: {
             return { ...base, runtime: { ...base.runtime, status: 'exited' } };
         return { ...base, runtime: { ...base.runtime, status: 'unavailable', error: observed.kind === 'mismatch' ? 'identity-mismatch' : 'terminal-unknown' } };
     }
-    async function read(projectId: string, id: string) { await active(projectId); const intent = requireIntent(projectId, id); return snapshot(intent, await options.carrier.read(intent)); }
+    async function read(projectId: string, id: string, poll = false) {
+        await active(projectId);
+        const intent = requireIntent(projectId, id);
+        const observed = poll
+            ? (await options.carrier.readMany([intent], false, true))[0] ?? { kind: 'unknown' as const }
+            : await options.carrier.read(intent);
+        return snapshot(intent, observed);
+    }
     async function finishCreation(intent: ProjectTerminalIntent, observed: CarrierObservation, source: 'created' | 'recovered'): Promise<ProjectTerminalSnapshot> {
         const projectId = intent.terminal.projectId;
         assertRequestAuthority();
@@ -223,10 +230,10 @@ export function createProjectTerminalRuntime(options: {
             });
         },
         async list(projectId: string) { await active(projectId); const intents = store().list(projectId); const observed = await options.carrier.readMany(intents); return intents.map((intent, i) => snapshot(intent, observed[i] ?? { kind: 'unknown' })); },
-        async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox): Promise<Record<string, ProjectResourceStatus>> {
+        async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, poll = false): Promise<Record<string, ProjectResourceStatus>> {
             await active(projectId);
             const intents = store().list(projectId);
-            const observations = await options.carrier.readMany(intents, true);
+            const observations = await options.carrier.readMany(intents, true, poll);
             return Object.fromEntries(intents.map((intent, index): [string, ProjectResourceStatus] => {
                 const observed = observations[index];
                 const id = intent.terminal.id;

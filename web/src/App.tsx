@@ -5241,13 +5241,12 @@ export default function App() {
     if (m > 0) { setInboxReadTs(m); setReadTs(m); }
   }, [states, readTs]);
 
-  // Poll orphan claude sessions for the inbox footer. Slower cadence than /states (a ps+lsof scan is
-  // heavier and orphans change rarely), paused while the tab is hidden.
+  // Only the drawer displays unmanaged Agents. Opening it starts an immediate scan.
   usePollingLoop({
     fetch: getOrphans,
     apply: (o) => setOrphans(Array.isArray(o) ? o : []),
     intervalMs: 15000,
-    enabled: !needToken,
+    enabled: !needToken && drawerOpen,
   });
 
   if (needToken) {

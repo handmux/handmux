@@ -155,7 +155,14 @@ it('reads project resource status in a batch without changing the role list or p
   f.carrier.read.mockClear();
   await get(statusPath).expect(200,{agents:{[f.role.id]:{status:'running',activityAt}},terminals:{}});
   expect(f.carrier.read).not.toHaveBeenCalled();
-  expect(f.carrier.readMany).toHaveBeenLastCalledWith([expect.objectContaining({roleId:f.role.id})],true);
+  expect(f.carrier.readMany).toHaveBeenLastCalledWith([expect.objectContaining({roleId:f.role.id})],true,false);
+  await get(statusPath+'?poll=1').expect(200);
+  expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),true,true);
+  await get(agentsPath+'/'+f.role.id+'/runtime?poll=1').expect(200);
+  expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),false,true);
+  expect(f.carrier.read).not.toHaveBeenCalled();
+  await get(agentsPath+'/'+f.role.id+'/runtime').expect(200);
+  expect(f.carrier.read).toHaveBeenCalledTimes(1);
   const persisted=()=>f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches').get();
   const prior=persisted();
   f.setObserved({kind:'mismatch'});

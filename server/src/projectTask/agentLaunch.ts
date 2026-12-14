@@ -375,19 +375,22 @@ export function createProjectAgentLaunchService(options: {
   async withDeliveryTarget<T>(projectId:string,roleId:string,fn:(target:ProjectAgentDeliveryTarget|null)=>Promise<T>):Promise<T>{
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>fn(await deliveryTarget(projectId,roleId))));
   },
-  async read(projectId:string,roleId:string):Promise<ProjectAgentRuntimeState>{
+  async read(projectId:string,roleId:string,poll=false):Promise<ProjectAgentRuntimeState>{
    const {role}=await config(projectId,roleId);const intent=store().get(roleId);
    if(intent){
     if(pending.has(roleId) && intent.phase==='prepared')return {status:'starting',canStart:false,operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'new'};
-    return nextLaunchEligibility(await reconcile(intent,false),role,intent);
+    const observed=poll && options.carrier.readMany
+     ? (await options.carrier.readMany([intent],false,true).catch(()=>[]))[0] ?? {kind:'unknown' as const}
+     : undefined;
+    return nextLaunchEligibility(await reconcile(intent,false,observed),role,intent);
    }
    const supported=!!options.launchFor(role.agentId);
    return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
   },
-  async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox): Promise<Record<string, ProjectResourceStatus>> {
+  async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, poll = false): Promise<Record<string, ProjectResourceStatus>> {
    const roles = await options.runtime.requireStore().listProjectAgents(projectId);
    const intents = store().list(projectId);
-   const observation = await options.carrier.readMany?.(intents, true).catch(() => []) ?? [];
+   const observation = await options.carrier.readMany?.(intents, true, poll).catch(() => []) ?? [];
    const byRole = new Map(intents.map((intent, index) => [intent.roleId, { intent, observed: observation[index] }]));
    const rows = await Promise.all(roles.map(async (role): Promise<[string, ProjectResourceStatus]> => {
     const carrier = byRole.get(role.id);

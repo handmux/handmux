@@ -37,3 +37,15 @@ it('rejects malformed terminal targets and does not replay a lost creation respo
  const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>({...snapshot,runtime:{...snapshot.runtime,target:{paneId:'%1'}}})}).mockRejectedValueOnce(Error('response lost'));vi.stubGlobal('fetch',fetch);
  await expect(getProjectTerminal('p','t')).rejects.toThrow('Invalid Project Terminal target');await expect(createProjectTerminal('p',{requestId:'one'})).rejects.toThrow();expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it('keeps verified dead terminals and requires a fresh read before restoring input',async()=>{
+ const dead={terminal,runtime:{...snapshot.runtime,status:'dead' as const}};
+ const fetch=vi.fn().mockResolvedValueOnce({ok:true,status:200,json:async()=>dead})
+  .mockResolvedValueOnce({ok:true,status:200,json:async()=>snapshot})
+  .mockRejectedValueOnce(Error('offline'));
+ vi.stubGlobal('fetch',fetch);
+ expect(await getProjectTerminal('p','t',dead)).toBe(dead);
+ expect(fetch).toHaveBeenCalledTimes(1);
+ await expect(getProjectTerminal('p','t',dead)).rejects.toThrow();
+ expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/terminals/t?poll=1','/api/projects/p/terminals/t?poll=1','/api/projects/p/terminals/t']);
+});

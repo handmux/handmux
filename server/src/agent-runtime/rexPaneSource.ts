@@ -164,9 +164,10 @@ function resolveLaunchSocket({ env, home }: LaunchContext): string | undefined {
   return resolveRexSocket(backends, { env, home });
 }
 
-function discoveryLifetime(): RexRequestLifetime {
+function discoveryLifetime() {
+  const deadline = performance.now() + DISCOVERY_TIME_MS;
   const signal = AbortSignal.timeout(DISCOVERY_TIME_MS);
-  return { signal, assertActive: () => signal.throwIfAborted() };
+  return { deadline, signal, assertActive: () => signal.throwIfAborted() };
 }
 
 async function locatePanes(terminal: RexTerminal, instance: string, session: string, sessionLabel: string,
@@ -214,22 +215,20 @@ async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[],
   const lifetime = discoveryLifetime();
   const previousById = new Map(previous.map(pane => [pane.paneId, pane]));
   const sessions = await Promise.all(roster.sessions.map(async session => {
-    try { return { locations: await locatePanes(terminal, roster.instance, session.id, session.name, lifetime) }; }
-    catch {
+    try {
+      const reports = await terminal.sessionProcesses({ instance: roster.instance, session: session.id }, lifetime);
+      return { locations: reports.map(entry => ({ ...entry, sessionLabel: session.name })) };
+    } catch {
       const id = rexSessionId({ instance: roster.instance, session: session.id });
       return { preserved: previous.filter(pane => pane.sessionId === id).map(unavailable) };
     }
   }));
   const locations = sessions.flatMap(session => session.locations ?? []);
-  const native = await Promise.all(locations.map(async location => {
-    try { return await terminal.process(location.target, lifetime); }
-    catch { return null; }
-  }));
-  const rows = await localTerminalProcesses(native.flatMap(process => process ? nativeChildPids(process) : []), run);
-  const verified = await Promise.all(locations.map(async (location, index) => {
+  const rows = await localTerminalProcesses(locations.flatMap(({ report }) => report ? nativeChildPids(report) : []), run);
+  const verified = await Promise.all(locations.map(async location => {
+    const { report } = location;
     const prior = previousById.get(rexPaneId(location.target));
     const unknown = () => prior ? unavailable(prior) : unverifiedPane(location);
-    const report = native[index];
     if (!report) return unknown();
     try { return (await verifyProcess(location, report, rows, run))?.pane ?? unknown(); }
     catch { return unknown(); }
@@ -239,7 +238,7 @@ async function rexSnapshot(terminal: RexTerminal, previous: readonly LivePane[],
 
 export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBounded, pollMs = 1_000 }: {
   tmux: ReadonlyPaneSource; socket: (() => string | undefined) | undefined; agentIds?: readonly string[]; run?: RunCommand; pollMs?: number;
-}): ReadonlyPaneSource {
+}): ReadonlyPaneSource & { listRexPanes(): Promise<readonly LivePane[]> } {
   const listeners = new Set<(snapshot: readonly LivePane[]) => void>();
   let tmuxSnapshot: readonly LivePane[] = [];
   let rexPanes: readonly LivePane[] = [];
@@ -272,9 +271,13 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
     });
   };
   return {
+    async listRexPanes() {
+      await refreshRex();
+      return structuredClone(rexPanes);
+    },
     async list(mode) {
       if (!socket) return tmux.list(mode);
-      const refresh = refreshRex();
+      const refresh = mode === 'roster' && timer ? rexPending : refreshRex();
       let panes: readonly LivePane[];
       try { panes = await tmux.list(mode); }
       catch (error) {
