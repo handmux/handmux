@@ -89,6 +89,80 @@ it('shares project activity and timed reads across devices but verifies active r
   expect(execute).toHaveBeenCalledTimes(3);
 });
 
+function terminalPollFixture() {
+  const run = vi.fn(async (args: string[]) => {
+    const row = (id: number) => args.at(-1)!.replace(/#\{q:(\w+)\}/g, (_, field: string) => ({
+      pid: '10', start_time: '100', window_activity: '1712345678', window_panes: '1', session_windows: '1',
+      session_id: '$' + id, session_name: 'hm-t-' + id, window_id: '@' + id, pane_id: '%' + id,
+      pane_tty: '/dev/ttys00' + id, pane_pid: String(40 + id), pane_dead: '0', window_linked: '0',
+      HANDMUX_PROJECT_OWNER: 'owner', HANDMUX_PROJECT_OPERATION: 'operation', HANDMUX_PROJECT_TERMINAL: 'terminal' + id,
+    } as Record<string, string>)[field] ?? '');
+    return [row(1), row(2)].join('\n');
+  });
+  const snapshot = createTmuxPaneSnapshot(run);
+  const idle = '41 1 Ss+ 00:01 ttys001 -zsh\n42 1 Ss+ 00:01 ttys002 -zsh';
+  const busy = idle + '\n53 41 S+ 00:01 ttys001 sleep 30';
+  const probe = vi.fn(async (_cmd: string, _args: string[]) => idle);
+  const carrier = createProjectTerminalTmux(run, undefined, probe, snapshot);
+  const intent = (id: number): ProjectTerminalIntent => ({
+    ownerToken: 'owner', operationId: 'operation', sessionName: 'hm-t-' + id, phase: 'observed', requestId: 'r', cwd: '/tmp',
+    cmd: '', cmdPhase: 'complete',
+    terminal: { id: 'terminal' + id, name: 'shell', projectId: 'p', description: '', cwd: '/tmp', version: 1, createdAt: '', updatedAt: '' },
+  });
+  const read = (ids = [1, 2], poll = true) => carrier.readMany(ids.map(intent), true, poll);
+  return { snapshot, probe, read, busy, idle, carrier, intent };
+}
+
+it('shares verified foreground status only within a single timed inventory, retaining batched reads', async () => {
+  const { snapshot, probe, read, busy } = terminalPollFixture();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1);
+  const reads = await Promise.all([read(), read([2, 1]), read([1])]);
+  expect(reads[0]).toMatchObject([{ foregroundStatus: 'idle' }, { foregroundStatus: 'idle' }]);
+  expect(probe).toHaveBeenCalledOnce();
+  expect(probe.mock.calls[0]![1]).toContain('ttys001,ttys002');
+  probe.mockResolvedValue(busy);
+  expect(await read([1])).toMatchObject([{ foregroundStatus: 'idle' }]);
+  expect(probe).toHaveBeenCalledOnce();
+  expect(await read([1], false)).toMatchObject([{ foregroundStatus: 'running' }]);
+  expect(probe).toHaveBeenCalledTimes(2);
+  await snapshot.rows(['pane_id'], true);
+  expect(await read([1])).toMatchObject([{ foregroundStatus: 'running' }]);
+  clock.mockReturnValue(3_002);
+  await read();
+  expect(probe).toHaveBeenCalledTimes(4);
+});
+
+it('checks authority and ownership for each caller before reusing a foreground result', async () => {
+  const { read, carrier, intent, probe } = terminalPollFixture();
+  expect((await read([1]))[0]!.foregroundStatus).toBe('idle');
+  const denied = await withRequestAuthority(() => { throw Error('revoked'); }, () => read([1]));
+  expect(denied).toEqual([{ kind: 'unknown' }]);
+  const mismatched = await carrier.readMany([{ ...intent(1), ownerToken: 'another' }], true, true);
+  expect(mismatched).toEqual([{ kind: 'mismatch' }]);
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it('retries failed or partial foreground reads and ignores a late prior generation', async () => {
+  const { snapshot, probe, read, idle, busy } = terminalPollFixture();
+  probe.mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce('').mockResolvedValueOnce(idle.split('\n')[0]!);
+  for (let i = 0; i < 2; i++) expect((await read())[0]!.foregroundStatus).toBeUndefined();
+  expect((await read())[1]!.foregroundStatus).toBeUndefined();
+  expect((await read())[1]!.foregroundStatus).toBe('idle');
+  expect(probe.mock.calls[3]![1]).toContain('ttys002');
+  snapshot.invalidate();
+  let finish!: (data: string) => void;
+  probe.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+  const late = read([1]);
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  snapshot.invalidate();
+  probe.mockResolvedValue(busy);
+  expect((await read([1]))[0]!.foregroundStatus).toBe('running');
+  finish(idle);
+  await late;
+  expect((await read([1]))[0]!.foregroundStatus).toBe('running');
+  expect(probe).toHaveBeenCalledTimes(6);
+});
+
 it('expires with a monotonic clock, invalidates on structural changes and checks every reader', async () => {
   const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
   execute.mockImplementation(args => args.includes('list-panes') ? inventory(args) : '');

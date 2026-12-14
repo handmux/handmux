@@ -23,19 +23,29 @@ export type TmuxPaneSnapshot = ReturnType<typeof createTmuxPaneSnapshot>;
 export function createTmuxPaneSnapshot(run: (args: string[]) => Promise<string>) {
   const observation = sharedObservation(() =>
     run(['list-panes', '-a', '-F', format])
-      .then(output => parseTmuxRows(output, columns.length, 'pane snapshot')), TMUX_DISCOVERY_MS);
+      .then(output => ({
+        generation: Object.freeze({}),
+        rows: parseTmuxRows(output, columns.length, 'pane snapshot'),
+      })), TMUX_DISCOVERY_MS);
+
+  // Consumers can key derived display data by this opaque token. Capture it
+  // alongside the projection so invalidation during an await cannot mislabel it.
+  async function project<const T extends readonly string[]>(fields: T, refresh = false) {
+    assertRequestAuthority();
+    const indexes = fields.map(field => {
+      const index = columns.indexOf(field);
+      if (index < 0) throw new Error('Unsupported tmux pane snapshot field: ' + field);
+      return index;
+    });
+    const { generation, rows } = await observation.read(refresh);
+    return { generation, rows: rows.map(row => indexes.map(index => row[index]!) as Projection<T>) };
+  }
 
   return {
     invalidate: observation.invalidate,
+    project,
     async rows<const T extends readonly string[]>(fields: T, refresh = false): Promise<Projection<T>[]> {
-      assertRequestAuthority();
-      const indexes = fields.map(field => {
-        const index = columns.indexOf(field);
-        if (index < 0) throw new Error('Unsupported tmux pane snapshot field: ' + field);
-        return index;
-      });
-      const rows = await observation.read(refresh);
-      return rows.map(row => indexes.map(index => row[index]!) as Projection<T>);
+      return (await project(fields, refresh)).rows;
     },
   };
 }

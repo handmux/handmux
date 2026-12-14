@@ -30,27 +30,47 @@ function foregroundStatus(rows: readonly TtyProcessRow[], tty: string, runnerPid
 
 export function createProjectTerminalTmux(run: (args: string[]) => Promise<string>, command = runPaneCommand, runProcess: RunCommand = defaultRun, snapshot?: TmuxPaneSnapshot): ProjectTerminalCarrier {
     const shared = createOwnedProjectTmux(run, 'HANDMUX_PROJECT_TERMINAL', 'hm-t-', snapshot);
+    // Only a shared display projection has a generation. No command lines or
+    // process identities survive the probe, just one status per verified pane.
+    type Status = ReturnType<typeof foregroundStatus>;
+    type StatusBatch = Map<string, Promise<Status>>;
+    const batches = new WeakMap<object, StatusBatch>();
+
     const owned = (intent: ProjectTerminalIntent) => ({ ...intent, identityId: intent.terminal.id, projectId: intent.terminal.projectId, source: intent.adoption?.source });
     return {
         adoption: createPaneAdoption(run, shared, owned),
         read: async intent => originalPaneObservation(intent.adoption?.source, await shared.read(owned(intent))),
         async readMany(intents, includeResourceStatus, roster) {
-            const observations = (await shared.readMany(intents.map(owned), includeResourceStatus, roster))
-                .map((obs, i) => originalPaneObservation(intents[i]?.adoption?.source, obs));
+            const { observations: batch, generation } = await shared.readMany(intents.map(owned), includeResourceStatus, roster);
+            const observations = batch.map((obs, i) => originalPaneObservation(intents[i]?.adoption?.source, obs));
             if (!includeResourceStatus) return observations;
-            const ttys = new Set(observations.flatMap(obs => obs.kind === 'owned' && !obs.dead ? [normTty(obs.paneTty)] : []));
-            ttys.delete('');
-            if (!ttys.size) return observations;
 
-            // Read every live, owned pane in one snapshot; Agent process identity probes inspect individual processes.
-            let output: string;
-            try { output = await runProcess('ps', ['-ww', '-t', [...ttys].join(','), '-o', TTY_PROCESS_FORMAT]); }
-            catch { return observations; }
-            if (!output.trim()) return observations;
-            const rows = parseTtyProcessRows(output);
-            return observations.map(obs => obs.kind === 'owned' && !obs.dead
-                ? { ...obs, foregroundStatus: foregroundStatus(rows, normTty(obs.paneTty), obs.target.runnerPid) }
-                : obs);
+            const statuses: StatusBatch = (generation && batches.get(generation)) ?? new Map();
+            if (generation) batches.set(generation, statuses);
+            const missing = observations.flatMap(obs => {
+                if (obs.kind !== 'owned' || obs.dead || statuses.has(obs.target.paneId)) return [];
+                const tty = normTty(obs.paneTty);
+                return tty ? [{ tty, paneId: obs.target.paneId, runnerPid: obs.target.runnerPid }] : [];
+            });
+            if (missing.length) {
+                const ttys = new Set(missing.map(pane => pane.tty));
+                const rows = (async () => {
+                    const output = await runProcess('ps', ['-ww', '-t', [...ttys].join(','), '-o', TTY_PROCESS_FORMAT]);
+                    return parseTtyProcessRows(output);
+                })().catch(() => []);
+                for (const { paneId, tty, runnerPid } of missing) {
+                    statuses.set(paneId, rows.then(list => {
+                        const status = foregroundStatus(list, tty, runnerPid);
+                        if (!status) statuses.delete(paneId);
+                        return status;
+                    }));
+                }
+            }
+            return Promise.all(observations.map(async obs => {
+                if (obs.kind !== 'owned' || obs.dead) return obs;
+                const status = await statuses.get(obs.target.paneId);
+                return status ? { ...obs, foregroundStatus: status } : obs;
+            }));
         },
         create: (intent, before) => shared.create(owned(intent), before, undefined, intent.terminal.name),
         destroy: (intent, before) => shared.destroy(owned(intent), before), rename: (intent, name, before) => shared.rename(owned(intent), name, before),
