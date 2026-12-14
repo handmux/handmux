@@ -28,12 +28,13 @@ export function clipboardImages(data: DataTransfer | null): File[] {
 
 export async function copyText(text: string): Promise<boolean> {
   if (!text) return false;
-  if (window.isSecureContext && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
+  try {
+    const clipboard = window.isSecureContext ? navigator.clipboard : undefined;
+    if (clipboard?.writeText) {
+      await clipboard.writeText(text);
       return true;
-    } catch { /* fall through to the LAN HTTP-compatible path */ }
-  }
+    }
+  } catch { /* Accessing the clipboard itself can throw SecurityError. */ }
   if (typeof document.execCommand !== 'function') return false;
   const textarea = document.createElement('textarea');
   textarea.value = text;
