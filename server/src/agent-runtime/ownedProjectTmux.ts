@@ -18,9 +18,15 @@ const safe = (value: string) => /^[a-zA-Z0-9-]+$/.test(value);
 const positiveInteger = (value: string) => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
 const validEpoch = (value: string) => value.split(':').length === 2 && value.split(':').every(positiveInteger);
 const validId = (value: string, prefix: string) => value.startsWith(prefix) && /^\d+$/.test(value.slice(1)) && Number.isSafeInteger(Number(value.slice(1)));
+type TmuxObservation = CarrierObservation & { deadWithoutPid?: true };
+function validTarget(target: OwnedAgentTarget, sessionName: string): boolean {
+    return validEpoch(target.epoch) && target.sessionName === sessionName
+        && validId(target.sessionId, '$') && validId(target.windowId, '@') && validId(target.paneId, '%')
+        && Number.isSafeInteger(target.runnerPid) && (target.runnerPid ?? 0) > 0;
+}
 /** Shared carrier facts, independent of Agent lifecycle or the process running in a shell. */
 export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-') {
-    async function readMany(intents: readonly OwnedProjectIntent[], includeActivity = false): Promise<CarrierObservation[]> {
+    async function readMany(intents: readonly OwnedProjectIntent[], includeActivity = false): Promise<TmuxObservation[]> {
         if (!intents.length)
             return [];
         try {
@@ -32,9 +38,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
                 if (!matches.length) {
                     if (intent.target && rows.length) {
                         const target = intent.target;
-                        if (!validEpoch(target.epoch) || target.sessionName !== intent.sessionName
-                            || !validId(target.sessionId, '$') || !validId(target.windowId, '@') || !validId(target.paneId, '%')
-                            || !Number.isSafeInteger(target.runnerPid) || !target.runnerPid || target.runnerPid <= 0)
+                        if (!validTarget(target, intent.sessionName))
                             return { kind: 'unknown' };
                         const epoch = `${rows[0]![0]}:${rows[0]![1]}`;
                         if (!validEpoch(epoch) || rows.some(row => `${row[0]}:${row[1]}` !== epoch))
@@ -51,15 +55,21 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
                 if (matches.length !== 1)
                     return { kind: 'mismatch' };
                 const [serverPid, start, sessionId, sessionName, windowId, paneId, dead, pid, windows, panes, linked, owner, identity, operation, activity, paneTty] = matches[0]!;
-                if (!/^\d+$/.test(serverPid!) || !/^\d+$/.test(start!) || !/^\$\d+$/.test(sessionId!) || !/^@\d+$/.test(windowId!) || !/^%\d+$/.test(paneId!) || !/^\d+$/.test(pid!))
+                // tmux 3.8 clears pane_pid after exit. Keep the previously verified target only
+                // for this exact retained pane. An empty PID can never establish a new target.
+                const deadWithoutPid = dead === '1' && pid === '';
+                if (deadWithoutPid && (!intent.target || !validTarget(intent.target, intent.sessionName)))
+                    return { kind: 'unknown' };
+                if (!/^\d+$/.test(serverPid!) || !/^\d+$/.test(start!) || !/^\$\d+$/.test(sessionId!) || !/^@\d+$/.test(windowId!) || !/^%\d+$/.test(paneId!) || (!deadWithoutPid && !positiveInteger(pid!)))
                     return { kind: 'unknown' };
                 if (windows !== '1' || panes !== '1' || linked !== '0' || owner !== intent.ownerToken || identity !== intent.identityId || operation !== intent.operationId)
                     return { kind: 'mismatch' };
-                const target = { epoch: `${serverPid}:${start}`, sessionId: sessionId!, sessionName: sessionName!, windowId: windowId!, paneId: paneId!, runnerPid: Number(pid) };
+                const target = { epoch: `${serverPid}:${start}`, sessionId: sessionId!, sessionName: sessionName!, windowId: windowId!, paneId: paneId!, runnerPid: deadWithoutPid ? intent.target!.runnerPid! : Number(pid) };
                 if (intent.target && (['epoch', 'sessionId', 'sessionName', 'windowId', 'paneId', 'runnerPid'] as const).some(key => intent.target![key] !== target[key]))
                     return { kind: 'mismatch' };
                 const activityAt = activity && positiveInteger(activity) ? Number(activity) * 1000 : 0;
                 return { kind: 'owned', target, dead: dead === '1',
+                    ...(deadWithoutPid ? { deadWithoutPid: true as const } : {}),
                     ...(Number.isSafeInteger(activityAt) && activityAt ? { activityAt } : {}), ...(paneTty ? { paneTty } : {}) };
             });
         }
@@ -70,14 +80,16 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             return intents.map(() => ({ kind: missing ? 'missing' : 'unknown' }));
         }
     }
-    const read = async (intent: OwnedProjectIntent, includeActivity = false): Promise<CarrierObservation> => (await readMany([intent], includeActivity))[0] ?? { kind: 'unknown' };
-    function guard(intent: OwnedProjectIntent, target: OwnedAgentTarget): string {
+    const read = async (intent: OwnedProjectIntent, includeActivity = false): Promise<TmuxObservation> => (await readMany([intent], includeActivity))[0] ?? { kind: 'unknown' };
+    function guard(intent: OwnedProjectIntent, target: OwnedAgentTarget, deadWithoutPid = false): string {
         if (!safe(intent.ownerToken) || !safe(intent.identityId) || !safe(intent.operationId) || !intent.sessionName.startsWith(prefix) || !/^[\p{L}\p{N}-]+$/u.test(intent.sessionName) || !target.runnerPid)
             throw Error('Owned carrier identity unavailable');
         const facts: Array<[
             string,
             string
-        ]> = [['pid', target.epoch.split(':')[0]!], ['start_time', target.epoch.split(':')[1]!], ['session_id', target.sessionId], ['session_name', intent.sessionName], ['window_id', target.windowId], ['pane_id', target.paneId], ['pane_pid', String(target.runnerPid)], ['session_windows', '1'], ['window_panes', '1'], ['window_linked', '0'], ['HANDMUX_PROJECT_OWNER', intent.ownerToken], [identityKey, intent.identityId], ['HANDMUX_PROJECT_OPERATION', intent.operationId]];
+        ]> = [['pid', target.epoch.split(':')[0]!], ['start_time', target.epoch.split(':')[1]!], ['session_id', target.sessionId], ['session_name', intent.sessionName], ['window_id', target.windowId], ['pane_id', target.paneId], ['session_windows', '1'], ['window_panes', '1'], ['window_linked', '0'], ['HANDMUX_PROJECT_OWNER', intent.ownerToken], [identityKey, intent.identityId], ['HANDMUX_PROJECT_OPERATION', intent.operationId]];
+        if (deadWithoutPid) facts.push(['pane_dead', '1'], ['pane_pid', '']);
+        else facts.push(['pane_pid', String(target.runnerPid)]);
         return facts.map(([key, value]) => `#{==:#{${key}},${value}}`).reduce((left, right) => `#{&&:${left},${right}}`);
     }
     async function exact(intent: OwnedProjectIntent, beforeWrite: () => Promise<void>, allowDead = false) {
@@ -119,7 +131,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             assertRequestAuthority();
             if (observation.kind !== 'owned' || (liveOnly && observation.dead))
                 return observation;
-            const identity = guard(intent, observation.target);
+            const identity = guard(intent, observation.target, observation.deadWithoutPid);
             const condition = liveOnly ? `#{&&:${identity},#{==:#{pane_dead},0}}` : identity;
             await beforeDestroy();
             assertRequestAuthority();
@@ -135,7 +147,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
         async rename(intent: OwnedProjectIntent, name: string, beforeWrite: () => Promise<void>) {
             const observation = await exact(intent, beforeWrite, true);
             if (!/^[A-Za-z0-9-]{1,16}$/.test(name)) throw Error('Invalid window name');
-            const result = await run(['if-shell', '-F', '-t', observation.target.paneId, guard(intent, observation.target), `rename-window -t ${observation.target.windowId} ${name}`, 'display-message -p handmux-owned-identity-mismatch']);
+            const result = await run(['if-shell', '-F', '-t', observation.target.paneId, guard(intent, observation.target, observation.deadWithoutPid), `rename-window -t ${observation.target.windowId} ${name}`, 'display-message -p handmux-owned-identity-mismatch']);
             if (result.includes('handmux-owned-identity-mismatch'))
                 throw Error('Owned carrier identity changed');
             await exact(intent, beforeWrite, true);

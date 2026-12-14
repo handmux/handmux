@@ -60,6 +60,22 @@ it('restores only the trusted native session in a new owned carrier after the ol
  }finally{await f.runtime.close()}
 });
 
+it('resumes the saved conversation in a fresh carrier when tmux 3.8 clears the dead pane PID',async()=>{
+ const f=await fixture();try{
+  const first=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+  const original=f.record();
+  f.replace(f.rows().replace('|0|20|','|1||'),'12:100');
+  expect(await f.service.read(f.project.id,f.role.id)).toMatchObject({
+   status:'interrupted',carrierDead:true,canResume:true,target:first.target,
+  });
+  expect(f.record()).toEqual(original);
+  const resumed=await f.service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'resume',mode:'resume',expectedOperationId:first.operationId});
+  expect(resumed).toMatchObject({status:'starting',target:{paneId:'%2'}});
+  expect(f.prepareResume).toHaveBeenCalledWith(expect.objectContaining({sessionId:'trusted-native'}),expect.any(AbortSignal));
+  expect(f.run.mock.calls.map(([args])=>args[0]).filter(command=>command!=='list-panes')).toEqual(['new-session','new-session']);
+ }finally{await f.runtime.close()}
+});
+
 it.each(['new','delete','resume'] as const)('pins the first owned dead carrier and permits %s after an epoch change',async(action)=>{
  const f=await fixture(action==='resume');try{
   if(action==='resume'){

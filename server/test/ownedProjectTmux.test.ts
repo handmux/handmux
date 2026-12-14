@@ -47,6 +47,53 @@ it('does not claim a rename succeeded when tmux rejected the final atomic guard'
 });
 
 const observedIntent:ProjectAgentLaunchIntent={...intent,phase:'observed',target:{epoch:'12:100',sessionId:'$1',sessionName:'hm-a-operation',windowId:'@1',paneId:'%1',runnerPid:20}};
+const deadRow='12|100|$1|hm-a-operation|@1|%1|1||1|1|0|secret|role|operation';
+it.each([
+ ['unobserved',intent,deadRow,'unknown'],
+ ['incomplete target',{...observedIntent,target:{...observedIntent.target!,runnerPid:0}},deadRow,'unknown'],
+ ['live pane',observedIntent,deadRow.replace('|1||','|0||'),'unknown'],
+ ['invalid PID',observedIntent,deadRow.replace('|1||','|1|-1|'),'unknown'],
+ ['different PID',observedIntent,deadRow.replace('|1||','|1|21|'),'mismatch'],
+ ['different epoch',observedIntent,deadRow.replace('12|100','15|100'),'mismatch'],
+ ['different pane',observedIntent,deadRow.replace('%1','%2'),'mismatch'],
+ ['different owner',observedIntent,deadRow.replace('secret','other'),'mismatch'],
+ ['different operation',observedIntent,deadRow.replace('role|operation','role|other'),'mismatch'],
+] as const)('does not authorize a dead pane with an absent or mismatched PID: %s',async(_case,record,row,kind)=>{
+ const run=vi.fn(async(_args:string[])=>row);
+ const carrier=createOwnedAgentTmux(run);
+ expect(await carrier.destroy(record,async()=>{throw Error('must not mutate')})).toEqual({kind});
+ expect(run.mock.calls.every(([args])=>args[0]==='list-panes')).toBe(true);
+});
+it('checks dead state and missing PID atomically without granting live stop authority',async()=>{
+ let row=deadRow;
+ const run=vi.fn(async(args:string[])=>{
+  if(args[0]==='list-panes')return row;
+  expect(args[0]).toBe('if-shell');
+  expect(args[4]).toContain('#{==:#{pane_dead},1}');
+  expect(args[4]).toContain('#{==:#{pane_pid},}');
+  expect(args[4]).toContain('#{==:#{HANDMUX_PROJECT_OWNER},secret}');
+  expect(args[4]).toContain('#{==:#{HANDMUX_PROJECT_ROLE},role}');
+  expect(args[4]).toContain('#{==:#{HANDMUX_PROJECT_OPERATION},operation}');
+  expect(args[5]).toBe('kill-session -t $1');
+  row='';return '';
+ });
+ const carrier=createOwnedAgentTmux(run);
+ expect(await carrier.destroy(observedIntent,async()=>{throw Error('must not stop')},true)).toMatchObject({kind:'owned',dead:true});
+ expect(run).toHaveBeenCalledTimes(1);
+ expect(await carrier.destroy(observedIntent,async()=>{})).toEqual({kind:'missing'});
+});
+it('permits guarded rename of a retained project terminal but still denies command writes',async()=>{
+ const {createProjectTerminalTmux}=await import('../src/projectTask/terminalTmux.js');
+ const row=deadRow.replace('hm-a-','hm-t-');
+ const run=vi.fn(async(args:string[])=>args[0]==='list-panes'?row:'0');
+ const record:any={...observedIntent,terminal:{id:'role'},sessionName:'hm-t-operation',target:{...observedIntent.target!,sessionName:'hm-t-operation'}};
+ const carrier=createProjectTerminalTmux(run,async(_pane,_cmd,before)=>{await before?.();throw Error('must not write')});
+ await carrier.rename(record,'renamed',async()=>{});
+ const guard=run.mock.calls.find(([args])=>args[0]==='if-shell')![0][4];
+ expect(guard).toContain('#{==:#{pane_dead},1}');
+ expect(guard).toContain('#{==:#{pane_pid},}');
+ await expect(carrier.command(record,'echo hi',async()=>{})).rejects.toThrow('identity changed');
+});
 it.each([
  ['new IDs','30|200|$9|unrelated|@9|%9|0|90|1|1|0|other|other-role|other-operation'],
  ['reused IDs','30|200|$1|unrelated|@1|%1|0|20|1|1|0|other|other-role|other-operation'],
