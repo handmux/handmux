@@ -22,7 +22,13 @@ describe('workspace recovery on the current host', () => {
   let backgrounds = [];
 
   async function runTmux(args) {
-    return execFile('tmux', ['-L', socket, ...args], { env: process.env });
+    // A new tmux server inherits its first client's environment, even on a separate socket.
+    // Only the explicit new-session -e options below should mark a project session.
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('HANDMUX_')) delete env[key];
+    }
+    return execFile('tmux', ['-L', socket, ...args], { env });
   }
 
   async function endGeneration() {
