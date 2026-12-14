@@ -257,6 +257,21 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
   margin: 7px 16px 0; color: rgba(235,235,245,.42); font-size: 12.5px; line-height: 1.45;
 }
 .settings-detail-note { margin-top: 9px; }
+.settings-diagnostics .settings-page-group:first-of-type { margin-top: 22px; }
+.settings-diagnostics .settings-page-row-label { overflow-wrap: anywhere; }
+.settings-diagnostics .settings-page-row-trailing { max-width: 55%; min-width: 0; }
+.settings-diagnostics .settings-page-row-value {
+  max-width: none; white-space: normal; text-align: right; overflow-wrap: anywhere;
+}
+.diagnostics-error, .diagnostics-manual textarea {
+  white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text;
+  color: rgba(235,235,245,.72); font: 13px/1.5 ui-monospace, monospace;
+}
+.diagnostics-manual { display: block; margin-top: 14px; font-size: 14px; line-height: 1.4; }
+.diagnostics-manual textarea {
+  display: block; margin-top: 8px; width: 100%; padding: 12px;
+  font-size: 16px; background: #232427; border: none; border-radius: 13px;
+}
 .settings-page-inline-action {
   min-height: 40px; margin: 5px -8px -5px; padding: 0 8px;
   border: none; background: transparent; color: var(--blue); font: inherit; font-weight: 600;

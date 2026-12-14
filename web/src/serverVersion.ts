@@ -7,7 +7,7 @@ export const SERVER_VERSION_EVENT = 'handmux:server-version';
 
 // Vite injects this from server/package.json. The changelog fallback keeps source-level test/dev
 // environments usable when the module is evaluated without the Vite define.
-const CLIENT_VERSION = typeof __HANDMUX_CLIENT_VERSION__ === 'string'
+export const CLIENT_VERSION = typeof __HANDMUX_CLIENT_VERSION__ === 'string'
   ? __HANDMUX_CLIENT_VERSION__ : LATEST_RELEASE;
 
 let reloadRequired = false;

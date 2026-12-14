@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { installDiagnostics } from './diagnostics.js';
 import App from './App.jsx';
 import AuthBootstrap from './components/AuthBootstrap.js';
 import ErrorBoundary from './components/ErrorBoundary.js';
@@ -10,6 +11,8 @@ declare global {
     __hideBootSplash?: () => void;
   }
 }
+
+installDiagnostics();
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing application root');

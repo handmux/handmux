@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- 设置的「关于」分组新增「诊断信息」，可查看并复制版本、浏览器环境、功能检测结果和最近的异常摘要，方便在手机上反馈问题。诊断信息不会自动上传。
+
 ### Fixed
 
 - 修复恢复项目 Codex 会话后再次提示“暂时无法确认运行状态”的问题。原进程和会话仍可核验时，自动修复旧版本保存的错误关联。

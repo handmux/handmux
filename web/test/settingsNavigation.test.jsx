@@ -8,6 +8,12 @@ vi.mock('../src/push.js', () => ({
 }));
 
 import Settings from '../src/components/Settings.jsx';
+import { collectDiagnostics } from '../src/diagnostics.js';
+import { copyText } from '../src/clipboard.js';
+import { CLIENT_VERSION } from '../src/serverVersion.js';
+
+vi.mock('../src/diagnostics.js', () => ({ collectDiagnostics: vi.fn() }));
+vi.mock('../src/clipboard.js', () => ({ copyText: vi.fn() }));
 
 let container;
 let root;
@@ -30,6 +36,57 @@ const row = (label) => [...container.querySelectorAll('.settings-page-row')]
   .find((item) => item.querySelector('.settings-page-row-label')?.textContent === label);
 
 describe('Settings full-screen navigation', () => {
+  it('checks the environment on entry, copies the visible snapshot and refreshes on reentry', async () => {
+    const report = {
+      os: 'Android 14', browser: 'Via 5.2', engine: 'Chromium 120.0', screen: '390 × 844',
+      standalone: false, secure: true, uuid: 'missing', websocket: true, clipboard: true,
+      storage: false, errors: ['2026-12-14T09:00:00Z TypeError\n12:34'],
+    };
+    collectDiagnostics.mockReturnValueOnce(report).mockReturnValueOnce({ ...report, errors: [], uuid: 'ok' });
+    copyText.mockResolvedValueOnce(true);
+    act(() => root.render(<Settings open onClose={vi.fn()} termRef={termRef} updateInfo={{ current: '0.38.2' }} />));
+    expect(collectDiagnostics).not.toHaveBeenCalled();
+    const body = container.querySelector('.settings-page-body');
+    body.scrollTop = 680;
+    act(() => row('诊断信息').click());
+    expect(body.scrollTop).toBe(0);
+    expect(container.querySelector('h1').textContent).toBe('诊断信息');
+    expect(row('crypto.randomUUID').textContent).toContain('不可用');
+    expect(container.textContent).toContain(report.errors[0]);
+    await act(async () => row('复制诊断信息').click());
+    const [text] = copyText.mock.calls[0];
+    for (const value of [CLIENT_VERSION, '0.38.2', ...report.errors, report.os, report.browser, report.engine, report.screen]) {
+      expect(text).toContain(value);
+    }
+    expect(container.textContent).toContain('已复制');
+    expect(collectDiagnostics).toHaveBeenCalledOnce();
+    act(() => container.querySelector('.settings-page-back').click());
+    expect(body.scrollTop).toBe(680);
+    act(() => row('诊断信息').click());
+    expect(row('crypto.randomUUID').textContent).toBe('crypto.randomUUID可用');
+    expect(container.textContent).toContain('暂未记录到异常');
+    expect(container.textContent).not.toContain('已复制');
+  });
+
+  it('provides selectable diagnostics when automatic copying fails and excludes untrusted server text', async () => {
+    collectDiagnostics.mockReturnValueOnce({
+      os: 'Android', browser: 'Chrome', engine: 'Chromium', screen: '360 × 740',
+      standalone: true, secure: false, uuid: 'failed', websocket: true, clipboard: false,
+      storage: true, errors: [],
+    });
+    copyText.mockResolvedValueOnce(false);
+    act(() => root.render(<Settings open onClose={vi.fn()} termRef={termRef}
+      updateInfo={{current: '1.0.0 /secret/path'}} />));
+    act(() => row('诊断信息').click());
+    await act(async () => row('复制诊断信息').click());
+    const manual = container.querySelector('textarea');
+    expect(manual.readOnly).toBe(true);
+    expect(manual.value).toBe(copyText.mock.calls[0][0]);
+    expect(manual.value).not.toContain('secret');
+    expect(manual.value).toContain('调用失败');
+    expect(manual.value).toContain('PWA');
+  });
+
   it('uses a full-screen grouped page instead of the centered settings modal', () => {
     act(() => root.render(<Settings open onClose={() => {}} termRef={termRef} />));
     expect(container.querySelector('.settings-page')).toBeTruthy();

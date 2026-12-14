@@ -9,6 +9,9 @@ import {
   VOICE_FILLER_FILTER_LEVELS,
 } from '../storage.js';
 import { t, getLangCode, setLang, AVAILABLE } from '../i18n';
+import { copyText } from '../clipboard.js';
+import { collectDiagnostics } from '../diagnostics.js';
+import { CLIENT_VERSION } from '../serverVersion.js';
 import { SNAPSHOT_INTERVALS } from '../terminalTransport.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { CheckIcon, ChevronDownIcon } from './icons.jsx';
@@ -23,7 +26,7 @@ import type {
   AgentIntegrationSnapshot,
 } from '../agentIntegrationApi.js';
 
-type DetailPage = 'language' | 'terminalFont' | 'conversationFont'
+type DetailPage = 'language' | 'terminalFont' | 'conversationFont' | 'diagnostics'
   | 'keyboard' | 'transport' | 'tone' | 'feedback' | 'script' | 'devices' | 'deviceHistory';
 type SettingsPage = 'root' | DetailPage;
 type ChatTone = 'dusk' | 'ink' | 'light';
@@ -96,6 +99,7 @@ const DETAIL_TITLE: Record<DetailPage, string> = {
   transport: 'settings.terminal_transport',
   tone: 'settings.chat_tone',
   feedback: 'settings.feedback',
+  diagnostics: 'diagnostics.title',
   script: 'settings.script_push',
   devices: 'devices.title',
   deviceHistory: 'devices.historyTitle',
@@ -157,6 +161,66 @@ function SettingsValueRow({ label, value, dot = false }: {
         <span className="settings-page-row-value">{value}</span>
         {dot && <span className="settings-page-dot" aria-hidden="true" />}
       </span>
+    </div>
+  );
+}
+
+function DiagnosticsPage({ serverVersion }: { serverVersion: string | null | undefined }) {
+  const [snapshot] = useState(collectDiagnostics);
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle');
+  const availability = (ok: boolean) => t(ok ? 'diagnostics.available' : 'diagnostics.unavailable');
+  const basic = [
+    [t('diagnostics.client'), CLIENT_VERSION ?? '—'],
+    [t('diagnostics.server'), typeof serverVersion === 'string' && /^\d+\.\d+\.\d+$/.test(serverVersion) ? serverVersion : '—'],
+    [t('diagnostics.os'), snapshot.os],
+    [t('diagnostics.browser'), snapshot.browser],
+    [t('diagnostics.engine'), snapshot.engine],
+    [t('diagnostics.screen'), snapshot.screen],
+    [t('diagnostics.mode'), snapshot.standalone ? 'PWA' : t('diagnostics.tab')],
+  ] as const;
+  const checks = [
+    [t('diagnostics.secure'), t(snapshot.secure ? 'diagnostics.yes' : 'diagnostics.no')],
+    ['crypto.randomUUID', snapshot.uuid === 'failed' ? t('diagnostics.failed') : availability(snapshot.uuid === 'ok')],
+    ['WebSocket', availability(snapshot.websocket)],
+    [t('diagnostics.clipboard'), availability(snapshot.clipboard)],
+    [t('diagnostics.storage'), availability(snapshot.storage)],
+  ] as const;
+  const errors = snapshot.errors.length ? snapshot.errors : [t('diagnostics.empty')];
+  const report = [
+    'Handmux', ...[...basic, ...checks].map(([label, value]) => `${label}: ${value}`),
+    '', t('diagnostics.errors'), ...errors,
+  ].join('\n');
+  const copy = async () => {
+    setCopyState('copying');
+    try {
+      setCopyState(await copyText(report) ? 'copied' : 'manual');
+    } catch {
+      setCopyState('manual');
+    }
+  };
+  return (
+    <div className="settings-diagnostics">
+      <div className="settings-page-list">
+        <button type="button" className="settings-page-row settings-page-text-action"
+          disabled={copyState === 'copying'} onClick={copy}>
+          <span className="settings-page-row-label">{t('diagnostics.copy')}</span>
+          <span role="status">{copyState === 'copied' && t('common.copied')}</span>
+        </button>
+      </div>
+      <p className="settings-detail-note">{t('diagnostics.privacy')}</p>
+      {copyState === 'manual' && <label className="diagnostics-manual">
+        <span role="status">{t('diagnostics.manual')}</span>
+        <textarea readOnly rows={6} value={report} onFocus={event => event.currentTarget.select()} />
+      </label>}
+      <SettingsGroup title={t('diagnostics.basic')}>
+        {basic.map(([label, value]) => <SettingsValueRow key={label} label={label} value={value} />)}
+      </SettingsGroup>
+      <SettingsGroup title={t('diagnostics.checks')}>
+        {checks.map(([label, value]) => <SettingsValueRow key={label} label={label} value={value} />)}
+      </SettingsGroup>
+      <SettingsGroup title={t('diagnostics.errors')}>
+        {errors.map((error, index) => <div key={index} className="settings-page-row diagnostics-error">{error}</div>)}
+      </SettingsGroup>
     </div>
   );
 }
@@ -345,6 +409,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
 
   useLayoutEffect(() => {
     if (open && page === 'root' && bodyRef.current) bodyRef.current.scrollTop = rootScrollRef.current;
+    if (open && page === 'diagnostics' && bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [open, page]);
 
   if (!open) return null;
@@ -590,6 +655,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
         <SettingsValueRow label={t('settings.version')}
           value={updateInfo?.current ? `v${updateInfo.current}` : '—'} dot={!!updateInfo?.updateAvailable} />
         <SettingsNavRow label={t('settings.view_changelog')} dot={changelogUnread} onClick={onOpenChangelog} />
+        <SettingsNavRow label={t('diagnostics.title')} onClick={() => openPage('diagnostics')} />
         <SettingsNavRow label={t('settings.feedback')} onClick={() => openPage('feedback')} />
         <button type="button" className="settings-page-row settings-page-danger-action" onClick={onLogout}>
           <span className="settings-page-row-label">{t('drawer.logout')}</span>
@@ -602,6 +668,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   );
 
   const detailContent: Record<DetailPage, ReactNode> = {
+    diagnostics: <DiagnosticsPage serverVersion={updateInfo?.current} />,
     language: (
       <SettingsChoiceGroup label={t('settings.language')} value={getLangCode()} onChange={setLang}
         options={AVAILABLE.map((language) => ({ value: language.code, label: language.label }))} />
