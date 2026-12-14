@@ -115,6 +115,7 @@ interface TrackedRun {
   lease: AgentRunLease;
   candidate: AgentAttachmentCandidate;
   bridgeGenerationId?: string;
+  associationRetries?: number;
 }
 
 interface AdapterLifecycle {
@@ -1358,7 +1359,7 @@ export class AgentRuntime {
     return lease;
   }
 
-  async #sessionAssociated(lease: AgentRunLease): Promise<void> {
+  async #sessionAssociated(lease: AgentRunLease, retries = 2): Promise<void> {
     if (!this.#onSessionAssociated || !lease.ref.sessionId || !this.runs.isLive(lease)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1370,6 +1371,8 @@ export class AgentRuntime {
         }, 2_000); }),
       ]);
     } catch {
+      const tracked = this.#tracked.get(lease.ref.runId);
+      if (tracked?.lease === lease && retries > 0) tracked.associationRetries = retries;
       try { this.#logger.warn('Agent session recovery metadata could not be saved'); } catch { /* isolate diagnostics */ }
     } finally { clearTimeout(timer); controller.abort(); }
   }
@@ -1550,6 +1553,12 @@ export class AgentRuntime {
       if (tracked.lease.signal.aborted || this.runs.resolve(tracked.lease.ref) !== tracked.lease) continue;
       const pane = panes.get(tracked.lease.ref.paneId);
       const verdict = pane ? await this.#verifyTracked(tracked, pane) : 'invalid';
+      // Consume the retry before launching it. Other panes never wait for a metadata write.
+      if (verdict === 'valid' && tracked.associationRetries && !this.#closed) {
+        const remaining = tracked.associationRetries - 1;
+        delete tracked.associationRetries;
+        void this.#sessionAssociated(tracked.lease, remaining);
+      }
       if (verdict === 'invalid' && this.runs.resolve(tracked.lease.ref) === tracked.lease) {
         await this.runs.revokePane(tracked.lease.ref.paneId, pane ? 'process_exit' : 'pane_detached');
       }

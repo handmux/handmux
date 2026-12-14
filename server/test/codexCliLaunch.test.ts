@@ -121,3 +121,29 @@ input.on('line', line => {
   expect(result.stderr).not.toContain(home);
  } finally {rmSync(home,{recursive:true,force:true})}
 });
+
+it('requires a matching project process family and independent resume evidence for lost associations', async () => {
+ const home='/home/test',paneId='%21',tty='/dev/ttys028';
+ const sessionId='925aaabf-e71f-41c5-8d4c-6d26a0765b86';
+ const socket='unix://'+home+'/.handmux/codex-app/21.sock';
+ const runner=fileURLToPath(new URL('../src/agents/codexProjectRunner.js',import.meta.url));
+ const wrapper={pid:14475,ppid:4160,tty,startedAt:100,executable:'/bin/node',commandLine:'node '+runner+'  '+sessionId};
+ const previous={...wrapper,pid:14508,ppid:14475,executable:'/bin/codex',commandLine:'codex app-server --listen '+socket};
+ const current={...previous,pid:14513,commandLine:'codex --remote '+socket+' --cd /work resume '+sessionId};
+ const input={paneId,sessionId,runnerPid:wrapper.pid,previous,current,requireResume:true};
+ const discover=vi.fn(async()=>({managed:true,threadId:sessionId}));
+ const group=vi.fn(async()=>[wrapper,previous,current]);
+ const adapter=createCodexCliLaunch({home,app:{discover},process:{inspectForeground:async()=>null,inspectForegroundGroupFresh:group}});
+ const verify=(args=input)=>adapter.verifyProcessHandoff!(args,new AbortController().signal);
+ expect(await verify()).toBe(true);
+ expect(await verify({...input,previous:{...previous,startedAt:90}})).toBe(false);
+ expect(await verify({...input,current:{...current,pid:9}})).toBe(false);
+ discover.mockResolvedValueOnce({managed:true,threadId:'other'});
+ expect(await verify()).toBe(false);
+ group.mockResolvedValueOnce([{...wrapper,commandLine:'node '+runner+' other'},previous,current]);
+ expect(await verify()).toBe(false);
+ group.mockResolvedValueOnce([wrapper,previous,{...current,commandLine:'codex --remote '+socket}]);
+ expect(await verify()).toBe(false);
+ group.mockResolvedValueOnce([wrapper,previous,{...current,commandLine:'codex --remote '+socket}]);
+ expect(await verify({...input,requireResume:false})).toBe(true);
+});

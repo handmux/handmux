@@ -2119,3 +2119,26 @@ it('publishes cliLaunch only when the canonical declaration and valid binding in
  expect(runtime.capabilities().map(value=>[value.id,value.capabilities.cliLaunch])).toEqual([['launch-agent',true],['unsupported-agent',false],['invalid-launch',false]]);
  expect(runtime.cliLaunchFor('launch-agent')).toBeTruthy();expect(runtime.cliLaunchFor('unsupported-agent')).toBeNull();expect(runtime.cliLaunchFor('missing')).toBeNull();
 });
+
+it.each([true,false])('retries a failed metadata handoff on at most two verified snapshots (recovers=%s)',async recovers=>{
+  const target=pane('test');
+  const panes=new TestPanes([target]);
+  const inspectForeground=vi.fn(async()=>candidate().process);
+  const save=vi.fn(async():Promise<void>=>{if(!recovers)throw new Error('unavailable')});
+  save.mockRejectedValueOnce(new Error('transient'));
+  const runtime=new AgentRuntime({
+    adapters:[{...adapter('test'),process:{commands:['test'],runtimeAttach:true}}],
+    panes,process:{inspectForeground},stateDirectory:directory(),authToken:AUTH_TOKEN,onSessionAssociated:save,
+  });
+  runtimes.push(runtime);
+  await runtime.start();
+  const lease=runtime.runs.currentForPane('%1')!;
+  await runtime.runControlFor('test').associateSession(lease,'thread');
+  expect(save).toHaveBeenCalledOnce();
+  for(let i=0;i<4;i++){
+    const before=inspectForeground.mock.calls.length;
+    panes.emit([target]);
+    await vi.waitFor(()=>expect(inspectForeground.mock.calls.length).toBeGreaterThan(before));
+  }
+  expect(save).toHaveBeenCalledTimes(recovers?2:3);
+});

@@ -46,7 +46,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
    const record=()=>JSON.parse(String(db.prepare('SELECT record_json FROM project_agent_launches').get()!.record_json));
    const lease={ref:{agentId:'codex',sessionId,paneId:'%1',runId:'new-run'},process:{pid:1,startedAt:1,tty:'tty1'},signal:new AbortController().signal};
    let live=false;
-   const service=createProjectAgentLaunchService({...f.deps,launchFor:createCodexCliLaunch,currentRun:()=>live?lease:null});
+   const service=createProjectAgentLaunchService({...f.deps,launchFor:()=>createCodexCliLaunch(),currentRun:()=>live?lease:null});
    const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'resume',mode:'resume',expectedOperationId:'old'});
    expect(state.status).toBe('starting');
    expect(f.carrier.create).toHaveBeenCalledWith(expect.objectContaining({cwd}),expect.objectContaining({args:[expect.any(String),'',sessionId]}),expect.any(Function));
@@ -584,4 +584,64 @@ describe('stop a project Agent while keeping its conversation',()=>{
    expect(f.carrier.create).toHaveBeenCalledTimes(1);
   }finally{await f.runtime.close()}
  });
+});
+
+describe('project process handoff after rediscovery', () => {
+ it.each(['saved','lost','wrong-thread','not-resume','changed-carrier','cancelled','unverified','adopted','revoked-before-lock','changed-operation'])(
+  'checks the old process and current owner before rebinding (%s)', async variant => {
+   const f=await fixture();
+   try {
+    const process={pid:14508,startedAt:1797224632000,tty:'/dev/ttys028'};
+    const ref={agentId:'codex',paneId:'%1',runId:'first',sessionId:'thread'};
+    let lease={ref,process,signal:new AbortController().signal};
+    const abort=new AbortController();
+    const verifyProcessHandoff=vi.fn(async()=>{
+     if(variant==='changed-operation')db.prepare("UPDATE project_agent_launches SET operation_id='other',record_json=json_set(record_json,'$.operationId','other')").run();
+     if(variant==='changed-carrier')f.setObserved({kind:'mismatch'});
+     if(variant==='cancelled')abort.abort();
+     return variant!=='unverified';
+    });
+    const service=createProjectAgentLaunchService({...f.deps,currentRun:()=>lease,
+     verifyForegroundProcess:async()=>true,
+     launchFor:()=>({apiVersion:1,prepare:f.prepare,prepareResume:f.prepare,verifyStopRecovery:async()=>{},verifyProcessHandoff})});
+    const state=await service.start(f.project.id,f.role.id,{expectedVersion:1,requestId:'first'});
+    const db=f.runtime.requireDatabase();
+    const record=()=>JSON.parse(String(db.prepare('SELECT record_json FROM project_agent_launches').get()!.record_json));
+    const intent=record();
+    expect(intent.nativeSession.sessionId).toBe('thread');
+    intent.target.runnerPid=14475;
+    intent.mode=variant==='not-resume'?'new':'resume';
+    if(variant==='adopted')intent.adoption={operationId:intent.operationId};
+    if(variant==='lost'||variant==='not-resume')delete intent.nativeSession;
+    db.prepare('UPDATE project_agent_launches SET record_json=?').run(JSON.stringify(intent));
+    f.setObserved({kind:'owned',target:intent.target,paneTty:process.tty});
+    lease={...lease,ref:{...ref,runId:'second',sessionId:variant==='wrong-thread'?'other':'thread'},process:{...process,pid:14513}};
+    const read=()=>service.read(f.project.id,f.role.id);
+    expect(await read()).toMatchObject({status:'interrupted',error:'identity-mismatch'});
+    expect(record()).toEqual(intent);
+    if(variant==='revoked-before-lock')f.deps.lock.withLock=async(_owner,fn)=>{
+     db.prepare("UPDATE project_agent_launches SET record_json=json_remove(record_json,'$.nativeSession')").run();
+     return fn();
+    };
+    if(variant==='unverified')f.carrier.read.mockResolvedValueOnce({kind:'unknown'});
+    const attempt=service.rememberSession(lease,abort.signal);
+    if(variant==='unverified')await expect(attempt).rejects.toThrow('Cannot verify project process handoff');
+    else await attempt;
+    if(variant==='saved'||variant==='lost'){
+     expect(record()).toMatchObject({process:lease.process,nativeSession:{runId:'second',sessionId:'thread',operationId:state.operationId}});
+     expect(await read()).toMatchObject({status:'running',canStop:true});
+     await service.rememberSession(lease,abort.signal);
+     expect(verifyProcessHandoff).toHaveBeenCalledOnce();
+    }else{
+     expect(record().process).toEqual(process);
+     if(variant==='wrong-thread'||variant==='revoked-before-lock')expect(record().nativeSession).toBeUndefined();
+     if(variant==='revoked-before-lock')expect(verifyProcessHandoff).not.toHaveBeenCalled();
+     expect(await read()).not.toMatchObject({status:'running'});
+     if(variant==='unverified'){
+      f.setObserved({kind:'missing'});
+      expect(await read()).toMatchObject({canResume:false});
+     }
+    }
+   }finally{await f.runtime.close()}
+  });
 });

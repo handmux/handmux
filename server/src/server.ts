@@ -79,6 +79,7 @@ import { inspectCodexOpenRootSession } from './agents/codexOpenSession.js';
 import { inspectSharedCodexEmptyRoot } from './cli/codexPaneRelay.js';
 import { CodexActivationReceiptStore } from './agents/codexActivationReceipt.js';
 import { CodexRestartReceiptStore } from './agents/codexRestartReceipt.js';
+import { selectManagedCodexForeground } from './agents/codexProcessFamily.js';
 import { verifyManagedCodexProcessFamily } from './agents/codexConversationRestart.js';
 import { ApiAccountService, apiAccountsPath } from './apiAccounts.js';
 import { ClaudeHookBridgeConnector } from '../connectors/claude/index.js';
@@ -209,7 +210,7 @@ const tmuxAgentPanes = new TmuxAgentPaneSource({ commands, pollMs: 3_000 });
 const agentPanes = createRexAgentPaneSource({
   tmux: tmuxAgentPanes, socket: cfg.terminalBackends.rex === true ? rexSocket : undefined, agentIds: ['codex'],
 });
-const agentProcess = createLocalAgentProcessContext();
+const agentProcess = createLocalAgentProcessContext({ selectForeground: selectManagedCodexForeground(agentHome) });
 
 async function verifyManagedRexCodexPane(socket: string, pane: string, anchor?: NonNullable<AgentRunLease['process']>) {
   const current = await verifyRexAgentPane(socket, pane);
@@ -463,6 +464,7 @@ const codebuddyInboxBridge = new CodeBuddyHookBridgeConnector({
 });
 const projectAgentLaunch = createProjectAgentLaunchService({
     conversation: agentRuntime.conversation,
+    onProcessHandoff: (paneId,result)=>console.info('[handmux] Project Agent process handoff',paneId,result),
     processGeneration: identity=>agentProcess.inspectProcessGenerationFresh!(identity),
     verifyForegroundProcess: async (source,identity,pids) => {
       const group=await agentProcess.inspectForegroundGroupFresh!(source);

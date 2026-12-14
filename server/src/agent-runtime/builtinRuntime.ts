@@ -383,7 +383,7 @@ export function createBuiltinAgentRuntime({
       });
       return {
         inbox: true,
-        cliLaunch: createCodexCliLaunch(),
+        cliLaunch: createCodexCliLaunch({ process: context.process, app: codexApp, home }),
         conversation: createCodexConversationAdapter({
           app: codexApp,
           sessionsRoot: resolvedCodexSessionsRoot,

@@ -6,6 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复恢复项目 Codex 会话后再次提示“暂时无法确认运行状态”的问题。原进程和会话仍可核验时，自动修复旧版本保存的错误关联。
 - 修复通过局域网 HTTP 等方式访问时，在项目中点击「新建终端」没有反应的问题。
 - 修复重新打开 Codex 长对话时，已回答的问题在翻到原始位置前重复显示在对话底部的问题。
 

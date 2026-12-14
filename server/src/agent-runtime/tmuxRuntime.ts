@@ -216,11 +216,19 @@ export async function waitForPaneProcessesToExit(pids: ReadonlySet<number>): Pro
   return false;
 }
 
+// A managed launcher can have several long-lived peers in the foreground group.
+// undefined leaves selection to foregroundLeaf, null means wait for verifiable evidence.
+export type ForegroundSelector = (
+  pane: LivePane, rows: readonly TtyProcessRow[], inspectGroup: () => Promise<readonly ForegroundProcessIdentity[]>,
+) => Promise<ForegroundProcessIdentity | null | undefined>;
+
 export function createLocalAgentProcessContext({
+  selectForeground,
   run = defaultRun,
   batchTerminals = run === defaultRun && process.platform === 'linux',
 }: {
   run?: RunCommand;
+  selectForeground?: ForegroundSelector;
   batchTerminals?: boolean;
 } = {}): ProcessContext {
   const rowsCache = new Map<string, ForegroundRowsCache>();
@@ -287,10 +295,31 @@ export function createLocalAgentProcessContext({
     }
   };
 
+  async function resolveGroup(rows: readonly TtyProcessRow[], pane: Pick<LivePane, 'tty'>) {
+    const value = await Promise.all(rows.map(async (row): Promise<ForegroundProcessIdentity | null> => {
+      const [startedAt, executable] = await Promise.all([
+        processStartedAt(run, row.pid), executablePath(run, row.pid),
+      ]);
+      if (startedAt === undefined || !executable) return null;
+      return {
+        pid: row.pid,
+        ppid: row.ppid,
+        tty: pane.tty ?? `/dev/${row.tty}`,
+        startedAt,
+        executable,
+        ...(row.command ? { commandLine: row.command } : {}),
+      };
+    }));
+    return value.filter((entry): entry is ForegroundProcessIdentity => entry !== null)
+      .map((entry) => ({ ...entry }));
+  }
+
   return {
     async inspectForeground(pane: LivePane): Promise<ForegroundProcessIdentity | null> {
       const { tty, rows } = await foregroundGroup(pane);
       if (!tty) return null;
+      const selected = await selectForeground?.(pane, rows, () => resolveGroup(rows, pane));
+      if (selected !== undefined) return selected;
       const row = foregroundLeaf(rows, tty, pane.currentCommand);
       if (!row) return null;
       const processStart = await startedAt(row.pid);
@@ -320,6 +349,8 @@ export function createLocalAgentProcessContext({
     async inspectForegroundFresh(pane: LivePane): Promise<ForegroundProcessIdentity | null> {
       const { tty, rows } = await foregroundGroup(pane, true);
       if (!tty) return null;
+      const selected = await selectForeground?.(pane, rows, () => resolveGroup(rows, pane));
+      if (selected !== undefined) return selected;
       const row = foregroundLeaf(rows, tty, pane.currentCommand);
       if (!row) return null;
       const processStart = await processStartedAt(run, row.pid);
@@ -358,22 +389,7 @@ export function createLocalAgentProcessContext({
       const tty = normTty(pane.tty);
       if (!tty) return [];
       const { rows } = await foregroundGroup(pane, true);
-      const value = await Promise.all(rows.map(async (row): Promise<ForegroundProcessIdentity | null> => {
-        const [startedAt, executable] = await Promise.all([
-          processStartedAt(run, row.pid), executablePath(run, row.pid),
-        ]);
-        if (startedAt === undefined || !executable) return null;
-        return {
-          pid: row.pid,
-          ppid: row.ppid,
-          tty: pane.tty ?? `/dev/${row.tty}`,
-          startedAt,
-          executable,
-          ...(row.command ? { commandLine: row.command } : {}),
-        };
-      }));
-      return value.filter((entry): entry is ForegroundProcessIdentity => entry !== null)
-        .map((entry) => ({ ...entry }));
+      return resolveGroup(rows, pane);
     },
     // One `ps -p`, and deliberately no executable lookup: a lease only needs to know that the pid it was
     // attached to is still the same process generation.

@@ -1,4 +1,6 @@
-import {runManagedCodexProcess,type ManagedCodexStage} from '../cli/codexManaged.js';
+import type { ProcessContext, ForegroundProcessIdentity } from '../agent-runtime/adapter.js';
+import {verifyProjectCodexProcessFamily} from './codexProcessFamily.js';
+import {codexAppSocketPath,runManagedCodexProcess,type ManagedCodexStage} from '../cli/codexManaged.js';
 import {StringDecoder} from 'node:string_decoder';
 import {spawn as spawnChild} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -82,14 +84,34 @@ async function codexLaunchEnvironment(read:ReadLaunchEnvironment){
  return {...process.env,...paths,HOME:paths.HOME};
 }
 
-export function createCodexCliLaunch():AgentCliLaunchAdapterV1 {
+export function createCodexCliLaunch(runtime?: {
+ process: ProcessContext; home: string | undefined;
+ app: { discover(paneId:string): Promise<{managed?:boolean|null;threadId?:string|null}|null|undefined> };
+}):AgentCliLaunchAdapterV1 {
  const prepare=(instructions:string,signal:AbortSignal,sessionId?:string)=>{
   signal.throwIfAborted();
   if((!instructions && !sessionId) || (sessionId!==undefined && !isSessionUuid(sessionId)))throw new Error('Invalid native session');
   const promptArg = Buffer.from(instructions).toString('base64');
   return {executable:process.execPath,args:[fileURLToPath(new URL('./codexProjectRunner.js',import.meta.url)),promptArg,...(sessionId?[sessionId]:[])]};
  };
- return {apiVersion:1,async prepare({instructions},signal){
+ return {apiVersion:1,
+ async verifyProcessHandoff({paneId,runnerPid,previous,current,sessionId,requireResume},signal){
+  if(!runtime?.process.inspectForegroundGroupFresh || !previous.tty || previous.tty!==current.tty
+   || !previous.startedAt || !current.startedAt || !isSessionUuid(sessionId))return false;
+  const live=await runtime.app.discover(paneId);
+  if(signal.aborted || !live?.managed || live.threadId!==sessionId)return false;
+  const group=await runtime.process.inspectForegroundGroupFresh({tty:previous.tty});
+  const family=verifyProjectCodexProcessFamily(group,codexAppSocketPath(paneId,runtime.home),runnerPid);
+  const matches=(row:ForegroundProcessIdentity,expected:typeof previous)=>
+   row.pid===expected.pid && row.startedAt===expected.startedAt && row.tty===expected.tty;
+  // Legacy foreground discovery could select a Codex binary, never a Node relay.
+  if(signal.aborted || !family || !/(?:^|\/)codex(?:\.exe)?$/i.test(family.appServer.executable ?? '')
+   || !matches(family.appServer,previous) || !matches(family.tui,current))return false;
+  // With no saved thread, both the fixed runner and its TUI must corroborate the resume.
+  return !requireResume || (family.wrapper.commandLine?.trim().split(/\s+/).at(-1)===sessionId
+   && family.tui.commandLine?.trim().split(/\s+/).slice(-2).join(' ')==='resume '+sessionId);
+ },
+ async prepare({instructions},signal){
   return prepare(instructions,signal);
  },async prepareResume({instructions,sessionId},signal){
   return prepare(instructions,signal,sessionId);

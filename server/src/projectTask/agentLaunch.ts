@@ -40,16 +40,22 @@ export function createProjectAgentLaunchService(options: {
  launchFor(agentId: string): AgentCliLaunchAdapterV1 | null;
  currentRun(paneId: string): AgentRunLease | null;
  processGeneration?: ProbeGeneration;
+ onProcessHandoff?:(paneId:string,result:'unverified'|'repaired'|'superseded')=>void;
  verifyForegroundProcess?:(source:Pick<AdoptionSource,'tty'>,process:NonNullable<AgentRunLease['process']>,pids?:Set<number>)=>Promise<boolean>;
  conversation?:Pick<ConversationService,'pauseSessionDelivery'>|null;
 }) {
  const store=()=>createProjectAgentLaunchStore(options.runtime.requireDatabase(),()=>options.runtime.successfulWrite());
  const pending=new Map<string,Promise<unknown>>();
- // Within this service process, failed metadata writes block the old persisted recovery authority.
- const failedRevocations=new Set<string>();
+ // Failed metadata writes and unverified handoffs cannot authorize recovery.
+ const blockedRecovery=new Set<string>();
  const sameProcess=(a:AgentRunLease['process'],b:AgentRunLease['process'])=>!!a && !!b
   && a.pid===b.pid && a.startedAt===b.startedAt && a.tty===b.tty;
- const sessionForResume=(intent:ProjectAgentLaunchIntent)=>failedRevocations.has(intent.operationId) ? undefined : intent.nativeSession;
+ // Compare the evidence again after waiting for the role lock and after asynchronous verification.
+ const sameHandoffSource=(a:ProjectAgentLaunchIntent,b:ProjectAgentLaunchIntent)=>
+  a.ownerToken===b.ownerToken && a.mode===b.mode && sameProcess(a.process,b.process)
+  && JSON.stringify(a.target)===JSON.stringify(b.target)
+  && JSON.stringify(a.nativeSession)===JSON.stringify(b.nativeSession);
+ const sessionForResume=(intent:ProjectAgentLaunchIntent)=>blockedRecovery.has(intent.operationId) ? undefined : intent.nativeSession;
  // A restarted tmux server can reuse the old pane number before Runtime retires its lease.
  const previousRun=(intent:ProjectAgentLaunchIntent,ref:AgentRunRef)=>!!intent.expectedSession && intent.nativeSession?.runId===ref.runId;
  const acceptsSession=(intent:ProjectAgentLaunchIntent,ref:AgentRunRef)=>!previousRun(intent,ref) &&
@@ -57,7 +63,7 @@ export function createProjectAgentLaunchService(options: {
   && !(intent.excludedSession?.agentId===ref.agentId && intent.excludedSession.sessionId===ref.sessionId);
  // Call only with a fresh owned live target while holding role serial + workspace lock. This
  // synchronous handoff also covers associations whose callback timed out behind POST start.
- function persistSession(intent:ProjectAgentLaunchIntent,target:OwnedAgentTarget,lease:AgentRunLease,signal?:AbortSignal):boolean {
+ function persistSession(intent:ProjectAgentLaunchIntent,target:OwnedAgentTarget,lease:AgentRunLease,signal?:AbortSignal,verifiedHandoff=false):boolean {
   const ref={...lease.ref},process=lease.process && {...lease.process};
   const current=()=>!signal?.aborted && !lease.signal.aborted && options.currentRun(target.paneId)===lease
    && ref.paneId===target.paneId && lease.ref.runId===ref.runId && lease.ref.agentId===ref.agentId
@@ -65,16 +71,19 @@ export function createProjectAgentLaunchService(options: {
   if(!ref.sessionId || !process || !current())return false;
   const latest=store().get(intent.roleId);
   if(!latest || latest.operationId!==intent.operationId || latest.agentId!==ref.agentId
-   || (latest.process && !sameProcess(latest.process,process)) || !acceptsSession(latest,ref))return false;
-  if(latest.nativeSession?.operationId===intent.operationId && latest.nativeSession.runId===ref.runId
+   || !acceptsSession(latest,ref))return false;
+  if(verifiedHandoff){
+   if(!sameHandoffSource(latest,intent))return false;
+  }else if(latest.process && !sameProcess(latest.process,process))return false;
+  if(!verifiedHandoff && latest.nativeSession?.operationId===intent.operationId && latest.nativeSession.runId===ref.runId
    && latest.nativeSession.sessionId===ref.sessionId)return true;
   const {expectedSession:_,excludedSession:__,...confirmed}=latest;
   const next={...confirmed,phase:'observed' as const,target,process,
    nativeSession:{agentId:ref.agentId,sessionId:ref.sessionId,runId:ref.runId,operationId:intent.operationId,cwd:intent.cwd,instructions:intent.instructions,...(intent.nativeInstructions?{nativeInstructions:true as const}:{})}};
   // No await between the final cancellation/current-generation check and synchronous SQLite CAS.
   if(!current())return false;
-  try{store().put(next,intent.operationId);failedRevocations.delete(intent.operationId)}
-  catch(error){failedRevocations.add(intent.operationId);throw error}
+  try{store().put(next,intent.operationId);blockedRecovery.delete(intent.operationId)}
+  catch(error){blockedRecovery.add(intent.operationId);throw error}
   return true;
  }
  async function serial<T>(id: string, fn:()=>Promise<T>): Promise<T> {
@@ -253,6 +262,7 @@ export function createProjectAgentLaunchService(options: {
     && lease.ref.runId===ref.runId && lease.ref.agentId===ref.agentId && lease.ref.sessionId===ref.sessionId
     && sameProcess(lease.process,process);
    if(!ref.sessionId || !process || !current())return;
+   const sessionId=ref.sessionId;
    const intents=store().list().filter(intent=>intent.agentId===ref.agentId
     && (intent.target?.paneId===ref.paneId || (!intent.target && intent.phase==='dispatched')));
    // A newer authoritative association must not leave the previous native session eligible if
@@ -274,8 +284,14 @@ export function createProjectAgentLaunchService(options: {
       const observed=await options.carrier.read(intent);
       if(!current() || observed.kind!=='owned' || observed.dead || observed.target.paneId!==ref.paneId)continue;
      }
+     // Fence recovery while a possible same-session handoff is checked under the lock.
+     // Keep the original evidence so a verified repair can replace it in one write.
+     if(saved.sessionId===sessionId && saved.agentId===ref.agentId && options.launchFor(ref.agentId)?.verifyProcessHandoff){
+      blockedRecovery.add(intent.operationId);
+      continue;
+     }
      try{store().revokeNativeSession(intent.roleId,intent.operationId,saved)}
-     catch(error){failedRevocations.add(intent.operationId);throw error}
+     catch(error){blockedRecovery.add(intent.operationId);throw error}
     }
    }
    for(const captured of intents)await serial(captured.roleId,()=>options.lock.withLock({operationId:`project-agent-${captured.roleId}`},async()=>{
@@ -284,10 +300,40 @@ export function createProjectAgentLaunchService(options: {
     if(!intent || intent.operationId!==captured.operationId || intent.agentId!==ref.agentId)return;
     const {project}=await config(captured.projectId,captured.roleId);
     if(!current() || project.rootPath!==(intent.projectRoot??intent.cwd))return;
-    const observed=await options.carrier.read(intent);
+    const previous=intent.process;
+    if(!previous || sameProcess(previous,process)){
+     const observed=await options.carrier.read(intent);
+     if(current() && observed.kind==='owned' && !observed.dead && observed.target.paneId===ref.paneId)
+      persistSession(intent,observed.target,lease,signal);
+     return;
+    }
+    const verify=options.launchFor(intent.agentId)?.verifyProcessHandoff;
+    const saved=intent.nativeSession;
+    if(!sameHandoffSource(intent,captured))return;
+    if(!verify || intent.phase!=='observed' || intent.adoption?.operationId===intent.operationId
+     || !intent.target?.runnerPid || !process.tty
+     || (saved ? saved.operationId!==intent.operationId || saved.agentId!==ref.agentId || saved.sessionId!==sessionId
+               : intent.mode!=='resume')
+     || !acceptsSession(intent,ref))return;
+    const observed=await options.carrier.read(intent,true);
+    if(observed.kind==='unknown')throw new Error('Cannot verify project carrier');
     if(!current() || observed.kind!=='owned' || observed.dead || observed.target.paneId!==ref.paneId
-      || (intent.process && !sameProcess(intent.process,process)))return;
-    persistSession(intent,observed.target,lease,signal);
+     || observed.paneTty!==process.tty)return;
+    // The first carrier probe may have been inconclusive before we acquired the lock.
+    if(saved)blockedRecovery.add(intent.operationId);
+    const verified=await verify({paneId:ref.paneId,runnerPid:intent.target.runnerPid,
+     previous,current:process,sessionId,requireResume:!saved},signal);
+    if(!current())return;
+    if(!verified){
+     options.onProcessHandoff?.(ref.paneId,'unverified');
+     throw new Error('Cannot verify project process handoff');
+    }
+    const fresh=await options.carrier.read(intent,true);
+    if(fresh.kind==='unknown')throw new Error('Cannot recheck project carrier');
+    if(!current() || fresh.kind!=='owned' || fresh.dead || fresh.paneTty!==process.tty
+     || fresh.target.paneId!==ref.paneId)return;
+    const repaired=persistSession(intent,fresh.target,lease,signal,true);
+    options.onProcessHandoff?.(ref.paneId,repaired?'repaired':'superseded');
    }));
   },
   // undefined = ordinary terminal; null = known role whose current ownership cannot authorize delivery.
@@ -556,7 +602,7 @@ export function createProjectAgentLaunchService(options: {
      ...(missingWorkspaceTargets.length ? { missingWorkspaceTargets } : {}),
      ...(previous && observedLaunch(previous) ? { previouslyStarted: true } : {}),
      projectRoot:project.rootPath,
-     ...(previous?.nativeSession && !failedRevocations.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
+     ...(previous?.nativeSession && !blockedRecovery.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
      ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),
      ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
     store().put(intent,previous?.operationId??null);
