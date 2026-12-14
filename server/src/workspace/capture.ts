@@ -92,7 +92,8 @@ function topologyPanes(topology: CapturedTopology): WorkspacePane[] {
   return topology.windows.flatMap((window) => window.panes);
 }
 
-export async function readManagedCodexBindings(topology: CapturedTopology, {
+async function addManagedCodexBindings(topology: CapturedTopology, bindings: BindingMap, {
+  previous,
   codexApp,
   codexSessions = codexSessionsDir(),
   agents = AGENTS,
@@ -100,25 +101,38 @@ export async function readManagedCodexBindings(topology: CapturedTopology, {
   access = fsp.access,
   stat = fsp.stat,
 }: {
+  previous?: WorkspaceSnapshot;
   codexApp?: CodexDiscovery;
   codexSessions?: string;
   agents?: readonly AgentDriver[];
   findRollout?: (sessionsDir: string, sessionId: string) => Promise<string | null>;
   access?: Access;
   stat?: Stat;
-} = {}): Promise<BindingMap> {
+} = {}): Promise<void> {
   const driver = agents.find((agent) => agent.id === 'codex');
-  if (!driver?.sessions || typeof codexApp?.discover !== 'function') return new Map();
+  if (!driver?.sessions || typeof codexApp?.discover !== 'function') return;
   // A fresh socket inventory also covers startup before Runtime has attached any runs.
   const candidates = codexApp.managedTmuxCandidates?.();
   const panes = topologyPanes(topology).filter(pane => !candidates || candidates.has(pane.runtimeId));
   // Socket names are hints. A disconnected App Server cannot invalidate the
   // tmux topology or the independent observations for other panes.
   const observations = await Promise.allSettled(panes.map(async pane => codexApp.discover(pane.runtimeId)));
-  const bindings: BindingMap = new Map();
+  let prior: Map<string, WorkspacePane> | undefined;
   for (const [index, pane] of panes.entries()) {
     const observation = observations[index];
     const state = observation?.status === 'fulfilled' ? observation.value : undefined;
+    // Only an inconclusive read can inherit a recovery hint from the same
+    // tmux generation. Never override a current binding from another Agent.
+    if (state?.managed == null && previous && !bindings.has(pane.runtimeId)) {
+      prior ??= new Map(previous.windows.flatMap(w => w.panes.map(p => [p.id, p] as const)));
+      const old = prior.get(pane.id);
+      const agent = old?.agent;
+      if (old?.runtimeId === pane.runtimeId && agent?.id === 'codex'
+        && typeof agent.sessionId === 'string' && driver.sessions.isId(agent.sessionId)
+        && typeof agent.transcriptPath === 'string' && agent.transcriptPath) {
+        bindings.set(pane.runtimeId, { id: 'codex', sessionId: agent.sessionId, transcriptPath: agent.transcriptPath });
+      }
+    }
     if (!state?.managed) continue;
     const sessionId = state.threadId;
     if (typeof sessionId !== 'string' || !driver.sessions?.isId(sessionId)) continue;
@@ -131,7 +145,6 @@ export async function readManagedCodexBindings(topology: CapturedTopology, {
     } catch { continue; }
     bindings.set(pane.runtimeId, { id: 'codex', sessionId, transcriptPath });
   }
-  return bindings;
 }
 
 export function attachBindings<T extends { windows: WorkspaceWindow[] }>(
@@ -160,6 +173,7 @@ export async function captureWorkspace({
   tmux,
   stateFile,
   environment,
+  previous,
   agents = AGENTS,
   readFile = fsp.readFile,
   access = fsp.access,
@@ -173,6 +187,7 @@ export async function captureWorkspace({
   tmux: TmuxCaptureAdapter;
   stateFile: string;
   environment: WorkspaceEnvironment;
+  previous?: WorkspaceSnapshot;
   agents?: readonly AgentDriver[];
   readFile?: ReadFile;
   access?: Access;
@@ -193,11 +208,14 @@ export async function captureWorkspace({
     if (privateSessions === null) return { status: 'changed-during-capture' };
     const topology = privateSessions ? omitWorkspaceSessions(captured, privateSessions) : captured;
     const bindings = await readAgentBindings(stateFile, agents, readFile, access, stat);
-    const managedCodex = await readManagedCodexBindings(topology, {
+    const sameServer = previous && environment.tmuxServerId
+      && previous.environment.tmuxServerId === environment.tmuxServerId
+      && previous.environment.bootIdentity === environment.bootIdentity;
+    await addManagedCodexBindings(topology, bindings, {
+      ...(sameServer ? { previous } : {}),
       ...(codexApp ? { codexApp } : {}), codexSessions, agents,
       findRollout: findCodexRollout, access, stat,
     });
-    for (const [pane, binding] of managedCodex) bindings.set(pane, binding);
     const after = await tmux.topologyFingerprint();
     if (isUnknownFingerprint(after)) return { status: 'unknown' };
     if (before !== after) return { status: 'changed-during-capture' };

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCheckpointer, createGracefulShutdown } from '../src/workspace/checkpointer.js';
+import { createCheckpointer, createGracefulShutdown, createWorkspaceBackground } from '../src/workspace/checkpointer.js';
 
 const oldEnvironment = { id: 'env-old', bootIdentity: 'boot-old', tmuxServerId: 'tmux-old' };
 const newEnvironment = { id: 'env-new', bootIdentity: 'boot-new', tmuxServerId: 'tmux-new' };
@@ -40,6 +40,49 @@ function deps(overrides = {}) {
 }
 
 describe('workspace checkpointer', () => {
+  it.each([
+    ['disconnected', {}, true],
+    ['rejected', { throws: true }, true],
+    ['unmanaged', { managed: false }, false],
+    ['no thread', { managed: true }, false],
+    ['socket gone', { missing: true }, false],
+    ['different logical pane', { id: 'p-b' }, false],
+    ['different runtime pane', { runtimeId: '%2' }, false],
+    ['different tmux server', { tmuxServerId: 'replacement' }, false],
+    ['different boot', { bootIdentity: 'replacement' }, false],
+    ['different agent', { agentId: 'claude' }, false],
+  ])('scopes the last confirmed Codex recovery binding when %s', async (_, scenario, keep) => {
+    const old = snapshot(newEnvironment);
+    const agent = { id: scenario.agentId ?? 'codex', sessionId: '10000000-0000-4000-8000-000000000002', transcriptPath: '/saved.jsonl' };
+    old.windows[0].panes[0].agent = agent;
+    const env = { ...newEnvironment, tmuxServerId: scenario.tmuxServerId ?? newEnvironment.tmuxServerId,
+      bootIdentity: scenario.bootIdentity ?? newEnvironment.bootIdentity };
+    const current = snapshot(env);
+    const pane = current.windows[0].panes[0];
+    pane.id = current.active.paneId = current.windows[0].activePaneId = scenario.id ?? pane.id;
+    pane.runtimeId = scenario.runtimeId ?? pane.runtimeId;
+    pane.cwd = '/changed';
+    const store = { readLive: async () => ({ status: 'ok', value: old }),
+      writeLive: vi.fn(), archiveEnvironment: async () => ({ status: 'ok' }) };
+    const background = createWorkspaceBackground({
+      store, lock: deps().lock, stateFile: '/dev/null',
+      observeEnvironment: async () => ({ status: 'present', ...env }),
+      tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => current },
+      getCodexApp: () => ({
+        managedTmuxCandidates: () => new Set(scenario.missing ? [] : [pane.runtimeId]),
+        discover: async () => {
+          if (scenario.throws) throw new Error('disconnected');
+          return { managed: scenario.managed ?? null, threadId: null };
+        },
+      }),
+    });
+    expect((await background.reconcile('timer')).status).toBe('written');
+    expect(store.writeLive.mock.calls[0][0].windows[0].panes[0]).toMatchObject({
+      cwd: '/changed', agent: keep ? agent : null,
+    });
+    expect(background.health().status).toBe('ready');
+  });
+
   it('starts with an immediate reconcile and a 60 second interval', async () => {
     const d = deps({ capture: vi.fn(async () => ({ status: 'unknown' })) });
     const checkpointer = createCheckpointer(d);
@@ -186,7 +229,8 @@ describe('workspace checkpointer', () => {
     await checkpointer.reconcile('timer');
     await checkpointer.reconcile('timer');
 
-    expect(capture).toHaveBeenCalledWith(newEnvironment);
+    expect(capture).toHaveBeenNthCalledWith(1, newEnvironment, undefined);
+    expect(capture).toHaveBeenNthCalledWith(2, newEnvironment, live.value);
     expect(store.writeLive).toHaveBeenCalledTimes(1);
     expect(live.value.environment).toEqual(newEnvironment);
     expect(live.value.environment).not.toHaveProperty('status');

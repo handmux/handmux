@@ -19,6 +19,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 - Claude、CodeBuddy 和 Codex 按运行状态和事件唤醒后台检查，减少空闲时的文件和进程查询。终端状态无法确认时暂停接管。
 - 项目新建角色只列出可启动的 Agent，保留已有角色配置。设置页与命令行共用集成状态，首次使用时提示所需的初始化步骤。
 
+### Fixed
+
+- 单个 Codex 暂时连不上时，其他窗格仍能保存工作区快照。如果 tmux 实例和窗格身份都没变，会保留该窗格上次确认的 Codex 对话，供工作区恢复时使用。
+
 ## [0.38.3] - 2026-12-14
 
 ### Added

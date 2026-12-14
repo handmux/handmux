@@ -38,7 +38,7 @@ export interface CheckpointerOptions {
   store: CheckpointerStore;
   observeEnvironment(): Promise<ObservedEnvironment | null | undefined>;
   lock: WriterLock;
-  capture(environment: EnvironmentIdentity): Promise<WorkspaceCaptureResult>;
+  capture(environment: EnvironmentIdentity, previous?: WorkspaceSnapshot): Promise<WorkspaceCaptureResult>;
   setInterval?: SetTimer;
   clearInterval?: ClearTimer;
   setTimeout?: SetTimer;
@@ -97,7 +97,7 @@ async function reconcileOnce(
     }
 
     const current = 'current' in change ? change.current : observed;
-    const captured = await deps.capture(snapshotEnvironment(current));
+    const captured = await deps.capture(snapshotEnvironment(current), live.status === 'ok' ? live.value : undefined);
     if (captured.status === 'changed-during-capture') {
       deps.scheduleRetry?.();
       return captured;
@@ -293,10 +293,11 @@ export function createWorkspaceBackground({
     observeEnvironment,
     lock,
     now,
-    capture: (environment) => {
+    capture: (environment, previous) => {
       const codexApp = getCodexApp();
       return captureWorkspace({
         tmux, stateFile, environment,
+        ...(previous ? { previous } : {}),
         ...(codexApp ? { codexApp } : {}),
         ...(codexSessions ? { codexSessions } : {}),
         ...(projectCarriers ? { projectCarriers } : {}),

@@ -92,7 +92,12 @@ describe('canonical workspace capture', () => {
   });
 
   it('saves the other panes when an App Server disconnects or a leftover socket refuses a connection', async () => {
+    const previous = { ...structuredClone(topology), environment };
+    for (const pane of previous.windows[0].panes) {
+      pane.agent = { id: 'codex', sessionId: UUID.codex, transcriptPath: '/old.jsonl' };
+    }
     const result = await captureWorkspace({
+      previous,
       tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => topology },
       stateFile: '/state.json', environment, agents,
       readFile: async () => JSON.stringify({
@@ -111,7 +116,9 @@ describe('canonical workspace capture', () => {
     });
     expect(result.status).toBe('ok');
     expect(result.snapshot.windows[0].panes.map(p => p.agent?.id ?? null))
-      .toEqual(['claude', null, 'codex', null, null, null]);
+      .toEqual(['claude', 'codex', 'codex', null, null, null]);
+    expect(result.snapshot.windows[0].panes.map(p => p.agent?.transcriptPath ?? null))
+      .toEqual(['/claude.jsonl', '/old.jsonl', '/codex.jsonl', null, null, null]);
   });
 
   it('captures managed Codex identity from App Server instead of legacy Hook rows', async () => {
