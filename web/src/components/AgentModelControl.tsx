@@ -84,14 +84,22 @@ export default function AgentModelControl({
             <header className="agent-model-head">
               <strong>{t('chat.config.title')}</strong>
               <button type="button" className={control.status === 'loading' ? 'is-refreshing' : ''}
-                aria-label={t('chat.config.refresh')} disabled={control.saving || (control.status === 'idle' && !snapshot)}
+                aria-label={t('chat.config.refresh')} disabled={control.saving || control.status === 'loading' || (control.status === 'idle' && !snapshot)}
                 onClick={() => {
                   if (control.status === 'idle') setUnavailable(true);
                   else { setUnavailable(false); void control.refresh(); }
                 }}><RefreshIcon /></button>
             </header>
             <div className="agent-model-body">
-              <div className="agent-model-section">
+              {snapshot?.currentOnly ? (
+                <div className="agent-model-section">
+                  <strong>{[selectedModel?.label, snapshot.selected.effort, selectedTier?.label ?? selectedTier?.id]
+                    .filter(Boolean).join(' · ')}</strong>
+                  {!control.error && <div className="agent-model-state" role="status">
+                    {t(control.status === 'loading' ? 'chat.config.loading' : 'chat.config.currentOnly')}
+                  </div>}
+                </div>
+              ) : <div className="agent-model-section">
                 <div className="agent-model-label">{t('chat.config.model')}</div>
                 {!snapshot && (control.status === 'idle' || control.status === 'loading')
                   && <div className="agent-model-state">{t('chat.config.loading')}</div>}
@@ -109,12 +117,12 @@ export default function AgentModelControl({
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
               {(control.error || unavailable) && <div className="agent-model-error" role="status">
                 {t('chat.config.unavailable')}
               </div>}
             </div>
-            {snapshot && <footer className="agent-model-footer">
+            {snapshot && !snapshot.currentOnly && <footer className="agent-model-footer">
               <div className="agent-model-section">
                 <div className="agent-model-label">{t('chat.config.effort')}</div>
                 <div className="agent-model-effort-list">

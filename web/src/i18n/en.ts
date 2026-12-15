@@ -725,6 +725,7 @@ export default {
 'chat.config.fast': 'Fast',
 'chat.config.fastHint': 'Use the faster service offered by this model',
 'chat.config.loading': 'Loading available models…',
+'chat.config.currentOnly': 'Refresh to see other models and options.',
 'chat.config.empty': 'No models are available',
 'chat.config.chooseModel': 'Choose an available model first',
 'chat.config.loadFailed': 'Could not load the model list',

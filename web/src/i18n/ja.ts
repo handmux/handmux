@@ -1,5 +1,6 @@
 // 日本語 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+'chat.config.currentOnly': '更新すると他のモデルと設定を確認できます。',
 "scheduled.expired": "期限切れ",
 "scheduled.resumeExpired": "再開（期限切れ）",
 "scheduled.pausedReference": "--",

@@ -265,6 +265,7 @@ interface ThreadState {
   revision: number;
   eventRevision: number;
   settingsRevision: number;
+  settingChangedAt: Map<string, number>;
   readRevision: number;
   historyRevision?: number;
   historyMetadata?: CodexConversationHistoryMetadata | null;
@@ -364,6 +365,7 @@ interface CodexAppConnectionOptions {
   now?: () => number;
   baseline?: boolean;
   onStateChange?: (pane: string) => unknown;
+  onModelChange?: (client: CodexAppConnection, threadId: string) => void;
   onTmuxBindingChange?: () => void;
   onClose?: (connection: CodexAppConnection) => void;
   onThreadBind?: (connection: CodexAppConnection, threadId: string) => void | Promise<void>;
@@ -1203,6 +1205,7 @@ class CodexAppConnection {
   readonly now: () => number;
   baseline: boolean;
   readonly onStateChange: (pane: string) => unknown;
+  private readonly onModelChange: CodexAppConnectionOptions['onModelChange'];
   private readonly onTmuxBindingChange: () => void;
   readonly queueStore: Map<string, QueueState>;
   readonly submissionStore: Map<string, InternalSubmissionReceipt>;
@@ -1236,7 +1239,7 @@ class CodexAppConnection {
   constructor({
     pane, socketPath, rexSocketIdentity, verifyBinding, connect = connectUnixWebSocket, timeoutMs = RPC_TIMEOUT_MS,
     now = () => Date.now(), baseline = true, onStateChange = () => {}, onClose = () => {},
-    onThreadBind = () => {}, onTmuxBindingChange = () => {},
+    onThreadBind = () => {}, onModelChange, onTmuxBindingChange = () => {},
     queueStore = new Map(), submissionStore = new Map(), nextQueueId = () => `${Date.now()}`,
     persistOutbox = () => {}, streamEventStore = new Map(),
   }: CodexAppConnectionOptions) {
@@ -1252,6 +1255,7 @@ class CodexAppConnection {
     this.now = now;
     this.baseline = baseline;
     this.onStateChange = onStateChange;
+    this.onModelChange = onModelChange;
     this.onTmuxBindingChange = onTmuxBindingChange;
     this.queueStore = queueStore;
     this.submissionStore = submissionStore;
@@ -1546,11 +1550,9 @@ class CodexAppConnection {
     } else if (message.method === 'thread/goal/cleared') {
       this.applyGoalSnapshot(params.threadId, null, params.turnId, { emitClear: true });
     } else if (message.method === 'thread/settings/updated') {
-      const state = this.state(params.threadId);
-      state.settings = params.threadSettings
-        ? { ...(state.settings || {}), ...params.threadSettings }
-        : state.settings;
-      state.settingsRevision += 1;
+      if (params.threadSettings) {
+        this.setSettings(params.threadId, { ...this.state(params.threadId).settings, ...params.threadSettings });
+      }
     } else if (message.method === 'thread/tokenUsage/updated') {
       this.state(params.threadId).contextUsage = contextUsageFromNotification(params.tokenUsage);
     } else if (message.method === 'thread/compacted') {
@@ -1616,7 +1618,7 @@ class CodexAppConnection {
 
   state(threadId: string): ThreadState {
     if (!this.threadState.has(threadId)) this.threadState.set(threadId, {
-      revision: 0, eventRevision: 0, settingsRevision: 0, readRevision: -1,
+      revision: 0, eventRevision: 0, settingsRevision: 0, settingChangedAt: new Map(), readRevision: -1,
       thread: null, status: null, activeTurnId: null, settings: null,
       activePrompt: '', contextUsage: null, lastTurn: null, loadedOnly: false, liveItemIds: new Map(),
       completedAgentItemIds: new Set(), plans: new Map(), goal: undefined,
@@ -2643,6 +2645,19 @@ class CodexAppConnection {
     return { editing: false };
   }
 
+  setSettings(threadId: string, next: AppSettings) {
+    const state = this.state(threadId);
+    const previous = state.settings;
+    state.settings = next;
+    state.settingsRevision += 1;
+    for (const key of Object.keys(next)) {
+      if (previous?.[key] !== next[key]) state.settingChangedAt.set(key, state.settingsRevision);
+    }
+    if (['model', 'modelProvider', 'effort', 'serviceTier'].some((key) => previous?.[key] !== next[key])) {
+      this.onModelChange?.(this, threadId);
+    }
+  }
+
   isCurrentThread(threadId: string | null | undefined): boolean {
     return !!threadId && this.currentThreadId === threadId;
   }
@@ -3151,9 +3166,9 @@ class CodexAppConnection {
       this.releaseDeliveryHistoryGuardIfSettled(threadId);
       state.loadedOnly = false;
       const resumedSettings = settingsFromResume(result);
-      state.settings = state.settingsRevision === requestedSettingsRevision
+      this.setSettings(threadId, state.settingsRevision === requestedSettingsRevision
         ? resumedSettings
-        : { ...resumedSettings, ...(state.settings || {}) };
+        : { ...resumedSettings, ...(state.settings || {}) });
       if (state.eventRevision === requestedEventRevision) {
         state.thread = resumedThread || null;
         state.readRevision = state.revision;
@@ -3465,6 +3480,7 @@ export function createCodexAppServer({
   rpcTimeoutMs = RPC_TIMEOUT_MS,
 }: CodexAppServerOptions = {}) {
   const connections = new Map<string, CodexAppConnection>();
+  const modelListeners = new Set<{ pane: string; threadId: string; notify: () => void }>();
   const queues = new Map<string, QueueState>();
   const submissions = new Map<string, InternalSubmissionReceipt>();
   const streamEvents = new Map<string, StreamJournal>();
@@ -3824,6 +3840,13 @@ export function createCodexAppServer({
     if (!current || current.closed) {
       current = new CodexAppConnection({
         pane, socketPath, connect, now, baseline: true, timeoutMs: rpcTimeoutMs,
+        onModelChange(client, threadId) {
+          if (connections.get(pane) !== client || client.closed || !client.isCurrentThread(threadId)) return;
+          for (const listener of modelListeners) {
+            if (listener.pane !== pane || listener.threadId !== threadId) continue;
+            try { listener.notify(); } catch { /* isolate observers */ }
+          }
+        },
         onStateChange(id) {
           observer?.inboxChanged();
           return onStateChange(id);
@@ -4525,6 +4548,11 @@ export function createCodexAppServer({
       client.bump(threadId);
       return result;
     },
+    subscribeModelChanges(pane: string, threadId: string, notify: () => void) {
+      const listener = { pane, threadId, notify };
+      modelListeners.add(listener);
+      return () => { modelListeners.delete(listener); };
+    },
     async models(pane: string, threadId: string, binding?: CodexRunBinding) {
       const client = await clientForOperation(pane, binding);
       if (!client) throw new Error('Codex session is not managed by Handmux');
@@ -4635,9 +4663,12 @@ export function createCodexAppServer({
       await client.assertCurrentThread(threadId);
       const state = await client.ensureThread(threadId);
       client.requireCurrentThread(threadId);
+      const requestedRevision = state.settingsRevision;
       await client.rpc('thread/settings/update', { threadId, ...updates }, binding);
-      state.settings = { ...(state.settings || {}), ...updates };
-      state.settingsRevision += 1;
+      // Live edits may change only one field, even changing it back before the RPC acknowledges.
+      const pending = Object.fromEntries(Object.entries(updates)
+        .filter(([key]) => (state.settingChangedAt.get(key) ?? 0) <= requestedRevision));
+      client.setSettings(threadId, { ...state.settings, ...pending });
       client.bump(threadId);
       return state.settings;
     },
@@ -4718,6 +4749,7 @@ export function createCodexAppServer({
       pendingScan = undefined;
       for (const client of connections.values()) client.close();
       connections.clear();
+      modelListeners.clear();
       for (const queue of queues.values()) {
         if (queue.editTimer) clearTimeout(queue.editTimer);
       }

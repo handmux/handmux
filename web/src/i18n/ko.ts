@@ -1,5 +1,6 @@
 // 한국어 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+'chat.config.currentOnly': '새로고침하면 다른 모델과 옵션을 볼 수 있습니다.',
 "scheduled.expired": "만료됨",
 "scheduled.resumeExpired": "재개 (만료됨)",
 "scheduled.pausedReference": "--",

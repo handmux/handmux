@@ -4935,7 +4935,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   padding: 5px 7px 4px 11px; border-bottom: 1px solid var(--ct-line); font-size: 13px;
 }
 .agent-model-head button {
-  width: 32px; height: 32px; display: grid; place-items: center;
+  width: 44px; height: 44px; display: grid; place-items: center;
   border: 0; border-radius: 9px; background: transparent; color: var(--ct-muted);
 }
 .agent-model-head button svg { width: 16px; height: 16px; }
@@ -4972,6 +4972,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .agent-model-tier-row .cmd-switch-track { border-radius: 13px; }
 .agent-model-tier-row .cmd-switch-knob { width: 22px; height: 22px; }
 .agent-model-tier-row .cmd-switch input:checked ~ .cmd-switch-knob { transform: translateX(17px); }
+.agent-model-section > strong { overflow-wrap: anywhere; }
 .agent-model-section { flex: none; display: flex; flex-direction: column; gap: 4px; }
 .agent-model-label {
   padding: 0 3px; color: var(--ct-muted); font-size: 10px; font-weight: 700;

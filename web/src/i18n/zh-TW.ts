@@ -1,5 +1,6 @@
 // 繁體中文 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+'chat.config.currentOnly': '重新整理後可查看其他模型和選項。',
 "scheduled.expired": "已過期",
 "scheduled.resumeExpired": "恢復（已過期）",
 "scheduled.pausedReference": "--",

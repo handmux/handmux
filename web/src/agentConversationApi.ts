@@ -44,6 +44,7 @@ export interface AgentConversationStreamOptions {
   expectedViewId?: string;
   readyTimeoutMs?: number;
   silenceTimeoutMs?: number;
+  onModelChanged?: () => void;
   onReady?: (checkpoint: ConversationCheckpoint) => void | Promise<void>;
   onEvent?: (event: ConversationEvent) => void | Promise<void>;
 }
@@ -487,6 +488,7 @@ export async function streamAgentConversation(
     expectedViewId,
     readyTimeoutMs,
     silenceTimeoutMs,
+    onModelChanged,
     onReady,
     onEvent,
   }: AgentConversationStreamOptions = {},
@@ -502,6 +504,7 @@ export async function streamAgentConversation(
     agentId: run.agentId, paneId: run.paneId, runId: run.runId,
     ...(run.sessionId ? { sessionId: run.sessionId } : {}),
     ...(expectedViewId ? { expectedViewId } : {}),
+    ...(onModelChanged ? { modelChanges: '1' } : {}),
   });
   const path = `/api/agents/conversation/live?${query}`;
   try {
@@ -557,6 +560,10 @@ export async function streamAgentConversation(
             if (!checkpoint) throw new Error('Agent Conversation stream returned an invalid checkpoint');
             ready = true;
             await onReady?.(checkpoint);
+            continue;
+          }
+          if (ready && envelope?.type === 'model.changed') {
+            onModelChanged?.();
             continue;
           }
           if (envelope?.type === 'event') {

@@ -4501,6 +4501,63 @@ describe('Codex App Server client', () => {
     app.close();
   });
 
+  it('signals only changes to current model settings without a new connection or catalog RPC', async () => {
+    const proxy = fakeProxy();
+    const connect = vi.fn(() => proxy.ws);
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect });
+    const adapter = createCodexSessionControlAdapter(app);
+    const controller = new AbortController();
+    const run = { ref: { agentId: 'codex', paneId: '%1', runId: 'run', sessionId: 'thread-1' },
+      signal: controller.signal };
+    const changed = vi.fn();
+    adapter.subscribeModelChanges!(run, () => { throw new Error('closed observer'); });
+    const unsubscribe = adapter.subscribeModelChanges!(run, changed);
+    expect(connect).not.toHaveBeenCalled();
+    await adapter.readModelControl(run);
+    expect(changed).toHaveBeenCalledTimes(1);
+    changed.mockClear();
+    const push = (threadId: string, threadSettings: object) => proxy.push({
+      jsonrpc: '2.0', method: 'thread/settings/updated', params: { threadId, threadSettings },
+    });
+    push('thread-2', { model: 'other' });
+    push('thread-1', { approvalPolicy: 'on-request' });
+    push('thread-1', { model: 'external', effort: 'low' });
+    push('thread-1', { effort: 'low' });
+    await expect(adapter.readModelControl(run)).resolves.toMatchObject({
+      selected: { model: 'external', effort: 'low' },
+    });
+    expect(changed).toHaveBeenCalledTimes(1);
+    await adapter.updateModelControl!(run, { effort: 'high' });
+    expect(changed).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    push('thread-1', { effort: 'low' });
+    await Promise.resolve();
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(proxy.sent.some(({ method }) => method === 'model/list')).toBe(false);
+    app.close();
+  });
+
+  it.each(['low', 'high'])('preserves a newer live %s effort when a settings update is acknowledged', async (effort) => {
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    const send = proxy.ws.send.bind(proxy.ws);
+    proxy.ws.send = (data: string) => {
+      if ((JSON.parse(data) as TestRpcMessage).method === 'thread/settings/update') {
+        proxy.push({ jsonrpc: '2.0', method: 'thread/settings/updated', params: {
+          threadId: 'thread-1', threadSettings: { effort: 'low' },
+        } });
+        proxy.push({ jsonrpc: '2.0', method: 'thread/settings/updated', params: {
+          threadId: 'thread-1', threadSettings: { effort },
+        } });
+      }
+      send(data);
+    };
+    await expect(app.updateSettings('%1', 'thread-1', { effort: 'medium', model: 'next' }))
+      .resolves.toMatchObject({ effort, model: 'next' });
+    app.close();
+  });
+
   it('lists official models and updates thread settings on the current thread', async () => {
     const proxy = fakeProxy();
     const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });

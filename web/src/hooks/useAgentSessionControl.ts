@@ -34,7 +34,7 @@ export function useAgentSessionControl(
   target: AgentRunRef | null,
   onAuthFail?: () => void,
   displayIdentity?: Pick<AgentRunRef, 'agentId' | 'paneId' | 'sessionId'> | null,
-): AgentSessionControlController {
+): AgentSessionControlController & { onModelChanged(target: AgentRunRef): void } {
   const displayCleared = displayIdentity === null;
   const run = displayIdentity === undefined || (displayIdentity
     && target?.agentId === displayIdentity.agentId && target.paneId === displayIdentity.paneId
@@ -51,6 +51,8 @@ export function useAgentSessionControl(
   const snapshotsRef = useRef(snapshots);
   snapshotsRef.current = snapshots;
   const savingRef = useRef(false);
+  const reading = useRef(false);
+  const changePending = useRef(false);
   const runRef = useRef(run);
   const lastSettledRun = useRef<AgentRunRef | null>(null);
   const authRef = useRef(onAuthFail);
@@ -58,6 +60,7 @@ export function useAgentSessionControl(
   authRef.current = onAuthFail;
 
   const clearSnapshots = useCallback((): void => {
+    changePending.current = false;
     lastSettledRun.current = null;
     snapshotsRef.current = new Map();
     setSnapshots(snapshotsRef.current);
@@ -68,6 +71,8 @@ export function useAgentSessionControl(
     if (!active || savingRef.current) return;
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
+    reading.current = true;
+    changePending.current = false;
     setError(null);
     if (!silent) setStatus('loading');
     try {
@@ -85,14 +90,29 @@ export function useAgentSessionControl(
       }
       setError(message());
       setStatus('error');
+    } finally {
+      if (generation.current === requestGeneration && operation.current === requestOperation
+        && isCurrentRun(runRef.current, active)) {
+        reading.current = false;
+        if (changePending.current) void load(false, true);
+      }
     }
   }, [clearSnapshots]);
+
+  // One trailing read covers a burst without interrupting a write or explicit catalog refresh.
+  const onModelChanged = useCallback((target: AgentRunRef): void => {
+    if (!isCurrentRun(runRef.current, target)) return;
+    if (reading.current || savingRef.current) changePending.current = true;
+    else void load(false, true);
+  }, [load]);
 
   useEffect(() => {
     generation.current += 1;
     operation.current += 1;
     writeToken.current += 1;
     savingRef.current = false;
+    reading.current = false;
+    changePending.current = false;
     const key = run ? cacheKey(run) : null;
     stateRunKey.current = key;
     const cached = key ? snapshotsRef.current.get(key) : undefined;
@@ -115,6 +135,7 @@ export function useAgentSessionControl(
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
     const requestWriteToken = ++writeToken.current;
+    reading.current = false;
     savingRef.current = true;
     setSaving(true);
     setError(null);
@@ -138,9 +159,10 @@ export function useAgentSessionControl(
       if (generation.current === requestGeneration && writeToken.current === requestWriteToken
         && isCurrentRun(runRef.current, active)) {
         setSaving(false);
+        if (changePending.current) void load(false, true);
       }
     }
-  }, [clearSnapshots]);
+  }, [clearSnapshots, load]);
 
   const key = run ? cacheKey(run) : null;
   const current = key ? snapshots.get(key) : undefined;
@@ -158,6 +180,7 @@ export function useAgentSessionControl(
     canRequestUpdate: current?.canUpdate ?? retained?.canUpdate ?? false,
     saving: stateMatchesRun && saving,
     refresh: () => load(true),
+    onModelChanged,
     update,
   };
 }

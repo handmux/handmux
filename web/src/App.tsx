@@ -4219,16 +4219,6 @@ export default function App() {
   }, []);
   const conversationDisplayKey = projectAgent.selection ? projectConversationDisplayKey
     : JSON.stringify([projectTerminal.selection, navigationRevision, projectTerminal.snapshot?.runtime.operationId, displayWorkspace?.paneId]);
-  const genericConversation = useAgentConversation(
-    chatLens && !needToken ? normalizedConversationRun : null,
-    onAuthFail,
-    refreshAgentRun,
-    chatLens && !needToken ? normalizedConversationIdentity : null,
-    !!displayWorkspace && chatLens && !needToken,
-    { key: projectAgent.selection ? projectConversationAccessKey : JSON.stringify([conversationDisplayKey, terminalTarget,
-      currentAgentRun?.runId, currentAgentRun?.sessionId]), displayKey: conversationDisplayKey, allowed: conversationAccessReady },
-    captureControlsReadback,
-  );
   const conversationDisplayIdentity = !needToken && chatLens ? normalizedConversationIdentity : null;
   const conversationControlCapabilities = currentAgentDescriptor?.capabilities;
   // Project roles own their launch and recovery. A replacement pane cannot use the shell restart receipt.
@@ -4266,6 +4256,17 @@ export default function App() {
   const modelDisplayIdentity = !currentAgentDescriptor || conversationControlCapabilities?.sessionControl === true
     ? conversationDisplayIdentity : null;
   const agentSessionControl = useAgentSessionControl(sessionControlRun, onAuthFail, modelDisplayIdentity);
+  const genericConversation = useAgentConversation(
+    chatLens && !needToken ? normalizedConversationRun : null,
+    onAuthFail,
+    refreshAgentRun,
+    chatLens && !needToken ? normalizedConversationIdentity : null,
+    !!displayWorkspace && chatLens && !needToken,
+    { key: projectAgent.selection ? projectConversationAccessKey : JSON.stringify([conversationDisplayKey, terminalTarget,
+      currentAgentRun?.runId, currentAgentRun?.sessionId]), displayKey: conversationDisplayKey, allowed: conversationAccessReady },
+    captureControlsReadback,
+    agentSessionControl.onModelChanged,
+  );
   const conversationSendable = canSendConversation((genericConversation.displayDescriptor ?? genericConversation.descriptor)?.capabilities);
   const conversationControlsEnabled = !!conversationControlCapabilities && [
     conversationControlCapabilities.conversationGoal,

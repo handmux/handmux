@@ -16,6 +16,11 @@ describe('parseAgentModelControl', () => {
     expect(parseAgentModelControl(snapshot())).toMatchObject(snapshot());
   });
 
+  it('preserves an explicit current-only snapshot', () => {
+    expect(parseAgentModelControl({ ...snapshot(), currentOnly: true })).toMatchObject({ currentOnly: true });
+    expect(parseAgentModelControl(snapshot())).not.toHaveProperty('currentOnly');
+  });
+
   it('fails closed for duplicate identities and foreign defaults', () => {
     const duplicateModels = snapshot();
     duplicateModels.models.push(structuredClone(duplicateModels.models[0]!));
@@ -36,10 +41,13 @@ describe('parseAgentModelControl', () => {
 
   it('bounds collection counts and text fields', () => {
     const tooManyModels = snapshot();
-    tooManyModels.models = Array.from({ length: 257 }, (_, index) => ({
+    tooManyModels.models = Array.from({ length: 1_001 }, (_, index) => ({
       ...structuredClone(tooManyModels.models[0]!), id: `model-${index}`,
     }));
+    tooManyModels.selected.model = 'model-0';
     expect(parseAgentModelControl(tooManyModels)).toBeNull();
+    tooManyModels.models.pop();
+    expect(parseAgentModelControl(tooManyModels)?.models).toHaveLength(1_000);
 
     const tooManyEfforts = snapshot();
     tooManyEfforts.models[0]!.efforts = Array.from({ length: 33 }, (_, index) => ({
@@ -48,7 +56,7 @@ describe('parseAgentModelControl', () => {
     expect(parseAgentModelControl(tooManyEfforts)).toBeNull();
 
     const oversized = snapshot();
-    oversized.models[0]!.label = 'x'.repeat(257);
+    oversized.models[0]!.label = 'x'.repeat(513);
     expect(parseAgentModelControl(oversized)).toBeNull();
   });
 });

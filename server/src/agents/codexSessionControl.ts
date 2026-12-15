@@ -1,3 +1,5 @@
+import { normalizeModelControlSnapshot, SessionControlContractError } from '../agent-runtime/sessionControl.js';
+import type { AgentRunLease } from '../agent-runtime/run.js';
 import type {
   AgentModelControlPatch,
   AgentModelControlSnapshot,
@@ -12,6 +14,7 @@ import type { CodexRunBinding, CodexRunBindingSource } from '../codexAppServer.j
 type JsonRecord = Record<string, unknown>;
 
 export interface CodexSessionControlApp extends CodexRunBindingSource {
+  subscribeModelChanges?(pane: string, threadId: string, notify: () => void): () => void;
   models(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
   status(pane: string, threadId: string, binding?: CodexRunBinding): Promise<unknown>;
   updateSettings(pane: string, threadId: string, updates: JsonRecord, binding?: CodexRunBinding): Promise<unknown>;
@@ -86,22 +89,29 @@ function settingsFrom(value: unknown): JsonRecord {
   return record(root?.settings) ?? root ?? {};
 }
 
-function snapshot(modelsValue: unknown, settingsValue: unknown): AgentModelControlSnapshot {
-  const models = modelOptions(modelsValue);
-  const settings = settingsFrom(settingsValue);
-  const selectedModelId = text(settings.model) ?? null;
-  const selectedModel = models.find((model) => model.id === selectedModelId);
-  const effort = text(settings.effort);
-  const serviceTier = settings.serviceTier === null ? null : text(settings.serviceTier) ?? null;
+function snapshot(catalog: AgentModelOption[] | undefined, settings: JsonRecord): AgentModelControlSnapshot {
+  const models = catalog?.slice() ?? [];
+  const model = text(settings.model) ?? null;
+  const effort = model ? text(settings.effort) ?? null : null;
+  const serviceTier = model ? text(settings.serviceTier) ?? null : null;
+  const currentOnly = !models.length;
+  // Native settings can be newer than the last manual catalog, including custom models.
+  // Extend only this snapshot so moving away from a custom value doesn't advertise it.
+  if (model) {
+    const index = models.findIndex((item) => item.id === model);
+    const selected: AgentModelOption = index < 0
+      ? { id: model, label: model, efforts: [] } : { ...models[index]! };
+    if (effort && !selected.efforts.some((item) => item.id === effort)) {
+      selected.efforts = [...selected.efforts, { id: effort }];
+    }
+    if (serviceTier && !selected.serviceTiers?.some((item) => item.id === serviceTier)) {
+      selected.serviceTiers = [...(selected.serviceTiers ?? []), { id: serviceTier }];
+    }
+    models[index < 0 ? models.length : index] = selected;
+  }
   return {
-    models,
-    selected: {
-      model: selectedModel?.id ?? null,
-      effort: effort && selectedModel?.efforts.some((candidate) => candidate.id === effort)
-        ? effort : null,
-      serviceTier: serviceTier && selectedModel?.serviceTiers?.some((tier) => tier.id === serviceTier)
-        ? serviceTier : null,
-    },
+    ...(currentOnly ? { currentOnly: true } : {}),
+    models, selected: { model, effort, serviceTier },
   };
 }
 
@@ -112,26 +122,51 @@ export function createCodexSessionControlAdapter(
     || typeof app.updateSettings !== 'function') {
     throw new TypeError('Codex Session Control adapter requires App Server model/settings APIs');
   }
+  const catalogs = new WeakMap<AgentRunLease, { provider: string | undefined; models: AgentModelOption[] }>();
   const read = async (
-    pane: string,
+    run: AgentRunLease,
     threadId: string,
     binding?: CodexRunBinding,
+    refresh = false,
   ): Promise<AgentModelControlSnapshot> => {
-    const [models, status] = await Promise.all([
-      app.models(pane, threadId, ...codexBindingArgs(binding)),
-      app.status(pane, threadId, ...codexBindingArgs(binding)),
-    ]);
-    return snapshot(models, status);
+    const args = codexBindingArgs(binding);
+    const pane = run.ref.paneId;
+    // A manual refresh can take seconds. Read the live selection last, even if it changed mid-flight.
+    const settings = async () => {
+      if (run.signal.aborted) throw new Error('Codex run is unavailable');
+      const status = await app.status(pane, threadId, ...args);
+      if (run.signal.aborted) throw new Error('Codex run is unavailable');
+      return settingsFrom(status);
+    };
+    let current = await settings();
+    if (refresh) {
+      const provider = text(current.modelProvider);
+      const models = await app.models(pane, threadId, ...args);
+      current = await settings();
+      if (provider === text(current.modelProvider)) {
+        const catalog = normalizeModelControlSnapshot({
+          models: modelOptions(models), selected: { model: null, effort: null },
+        });
+        if (!catalog) throw new SessionControlContractError('Invalid Codex model catalog', 'contract_violation');
+        catalogs.set(run, { provider, models: catalog.models });
+      }
+    }
+    if (catalogs.get(run)?.provider !== text(current.modelProvider)) catalogs.delete(run);
+    // Extending a full catalog with a newly selected model, effort or tier may exceed contract limits.
+    const result = snapshot(catalogs.get(run)?.models, current);
+    return result.currentOnly || normalizeModelControlSnapshot(result) ? result : snapshot(undefined, current);
   };
   return {
     apiVersion: 1,
+    subscribeModelChanges(run, notify) {
+      const threadId = run.ref.sessionId;
+      if (!threadId || run.signal.aborted || !app.subscribeModelChanges) return () => {};
+      return app.subscribeModelChanges(run.ref.paneId, threadId, notify);
+    },
     async readModelControl(run, options) {
       const threadId = run.ref.sessionId;
       if (!threadId || run.signal.aborted) return null;
-      // Codex App Server's model/list is already a live native read and exposes no stronger refresh
-      // operation. `refresh` therefore has the same semantics instead of being backed by a Web cache.
-      void options?.refresh;
-      return read(run.ref.paneId, threadId, codexRunBinding(run));
+      return read(run, threadId, codexRunBinding(run), options?.refresh);
     },
     async updateModelControl(run, patch: AgentModelControlPatch) {
       const threadId = run.ref.sessionId;
@@ -139,7 +174,7 @@ export function createCodexSessionControlAdapter(
       const binding = captureCodexRunBinding(app, run);
       await app.updateSettings(run.ref.paneId, threadId, { ...patch }, ...codexBindingArgs(binding));
       if (run.signal.aborted) throw new Error('Codex run is unavailable');
-      return read(run.ref.paneId, threadId, binding);
+      return read(run, threadId, binding);
     },
   };
 }

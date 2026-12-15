@@ -17,6 +17,7 @@ import {
   InteractionLiveHub,
   type InteractionLiveSubscription,
 } from '../src/agent-runtime/interactionLiveHub.js';
+import { AgentSessionControlService } from '../src/agent-runtime/sessionControl.js';
 import { AgentResourceService } from '../src/agent-runtime/resources.js';
 import { SubscriptionUsageService } from '../src/agent-runtime/subscriptionUsage.js';
 import { agentRoutes } from '../src/routes/agents.js';
@@ -823,6 +824,42 @@ describe('Agent app facade routes', () => {
     expect(response.text).toContain('"type":"ready"');
     expect(response.text).toContain('"type":"stream.gap"');
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('isolates optional model notifications and closes them with SSE (opt-in %s)', async (optIn) => {
+    const h = runtime();
+    const unsubscribe = vi.fn();
+    let changed: (() => void) | undefined;
+    const subscribeModelChanges = vi.fn((_run, notify) => {
+      changed = notify;
+      return unsubscribe;
+    });
+    const sessionControl = new AgentSessionControlService({ pi: {
+      apiVersion: 1, subscribeModelChanges,
+      readModelControl: async () => ({
+        currentOnly: true, models: [{ id: 'one', label: 'One', efforts: [] }],
+        selected: { model: 'one', effort: null },
+      }),
+    } });
+    h.value.conversation!.open = vi.fn(async (_lease, _request, sink) => {
+      setTimeout(() => {
+        changed?.();
+        void sink({ type: 'stream.gap', sequence: 1, afterSequence: 0 });
+      }, 0);
+      return {
+        checkpoint: { viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 },
+        close: vi.fn(),
+      };
+    });
+    const api = request(app({ ...h.value, sessionControl }));
+    const { body } = await api.get('/agents/session-control/model').query(h.lease.ref).expect(200);
+    expect(body.control.currentOnly).toBe(true);
+    const response = await api.get('/agents/conversation/live')
+      .query({ ...h.lease.ref, ...(optIn ? { modelChanges: '1' } : {}) }).expect(200);
+    expect(response.text.trim().split('\n\n').map((frame: string) => JSON.parse(frame.slice(6)).type))
+      .toEqual(optIn ? ['ready', 'model.changed', 'model.changed', 'event'] : ['ready', 'event']);
+    expect(subscribeModelChanges).toHaveBeenCalledTimes(optIn ? 1 : 0);
+    expect(unsubscribe).toHaveBeenCalledTimes(optIn ? 1 : 0);
   });
 
   it('closes a Conversation subscription created after the HTTP client disconnects', async () => {

@@ -24,6 +24,26 @@ function controller(overrides: Partial<AgentSessionControlController> = {}): Age
 }
 
 describe('AgentModelControl', () => {
+  it('shows the current settings without requesting the catalog until refresh', () => {
+    const control = controller({ modelControl: {
+      canUpdate: true, currentOnly: true,
+      models: [{ id: 'm', label: 'Reasoner', efforts: [{ id: 'high' }], serviceTiers: [{ id: 'priority' }] }],
+      selected: { model: 'm', effort: 'high', serviceTier: 'priority' },
+    } });
+    render(<AgentModelControl control={control} busy={false} />);
+    const trigger = screen.getByRole('button', { name: '设置模型、服务等级和思考强度' });
+    expect(trigger.textContent).toContain('Reasoner');
+    expect(trigger.textContent).toContain('high');
+    fireEvent.click(trigger);
+    expect(screen.getByText('刷新后可查看其他模型和选项。')).toBeTruthy();
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(control.refresh).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }));
+    expect(control.refresh).toHaveBeenCalledOnce();
+    expect(control.update).not.toHaveBeenCalled();
+  });
+
   it('has one provider-neutral JSX contract and keeps the existing model/effort interaction', async () => {
     const control = controller();
     const { container } = render(<AgentModelControl control={control} busy={false} />);

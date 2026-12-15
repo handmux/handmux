@@ -44,6 +44,26 @@ afterEach(() => {
 });
 
 describe('useAgentConversation', () => {
+  it('forwards model changes only for the active stream run', async () => {
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    vi.mocked(discoverAgentConversation).mockResolvedValueOnce({
+      session: run, run, viewId: 'view', historyVersion: 'v1', capabilities: { history: true, live: 'delta' },
+    });
+    vi.mocked(streamAgentConversation).mockImplementationOnce(async (_run, options) => {
+      await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve()));
+    });
+    const changed = vi.fn();
+    const { unmount } = renderHook(() => useAgentConversation(run, undefined, undefined, run, true,
+      undefined, undefined, changed));
+    await waitFor(() => expect(streamAgentConversation).toHaveBeenCalledOnce());
+    const options = vi.mocked(streamAgentConversation).mock.calls[0]![1]!;
+    options.onModelChanged!();
+    expect(changed).toHaveBeenCalledWith(run);
+    unmount();
+    options.onModelChanged!();
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it('returns a confirmed revert result after the same displayed session temporarily loses access', async () => {
     const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const viewId = 'view-1';

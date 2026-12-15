@@ -37,6 +37,44 @@ afterEach(() => {
 });
 
 describe('useAgentSessionControl', () => {
+  it.each(['refresh', 'update'])('coalesces notifications during %s into one local read', async operation => {
+    const pending = deferred<AgentModelControlSnapshot>();
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(first).mockResolvedValue(updated);
+    if (operation === 'refresh') read.mockReturnValueOnce(pending.promise);
+    else vi.mocked(updateAgentModelControl).mockReturnValueOnce(pending.promise);
+    const { result } = renderHook(() => useAgentSessionControl(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    let complete!: Promise<void>;
+    act(() => {
+      complete = operation === 'refresh' ? result.current.refresh() : result.current.update({ effort: 'low' });
+      result.current.onModelChanged(run);
+      result.current.onModelChanged(run);
+    });
+    expect(read).toHaveBeenCalledTimes(operation === 'refresh' ? 2 : 1);
+    await act(async () => {
+      pending.resolve(first);
+      await complete;
+    });
+    expect(read).toHaveBeenCalledTimes(operation === 'refresh' ? 3 : 2);
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
+  it('drops pending and late changes for a replaced run', async () => {
+    const pending = deferred<AgentModelControlSnapshot>();
+    const read = vi.mocked(readAgentModelControl).mockReturnValueOnce(pending.promise).mockResolvedValue(updated);
+    const { result, rerender } = renderHook(active => useAgentSessionControl(active), { initialProps: run });
+    act(() => result.current.onModelChanged(run));
+    rerender({ ...run, runId: 'new' });
+    await act(async () => {
+      result.current.onModelChanged(run);
+      pending.resolve(first);
+      await pending.promise;
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
   it('exposes no control for a legacy Connector without affecting the run', async () => {
     vi.mocked(readAgentModelControl).mockResolvedValue(null);
     const { result } = renderHook(() => useAgentSessionControl(run));

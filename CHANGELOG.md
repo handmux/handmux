@@ -13,6 +13,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
+- Codex 会话直接显示当前模型和思考强度，手动刷新时才获取完整模型列表。其他端修改同一会话的设置后，已打开的页面也会同步。
 - 合并项目、收件箱和终端列表的重复查询，减少同时打开多个 Agent 或多台设备时启动的 tmux 进程。Rex 按会话合并查询，刷新时只重新核验对应后端的 Agent。操作前仍实时核验目标。
 - 旧页面和新版页面查看项目或终端布局时，默认共享同一轮 tmux 查询。已连接的 Codex 通过事件更新收件箱，退出后遗留的连接文件不再触发持续重试。
 - Claude、CodeBuddy 和 Codex 按运行状态和事件唤醒后台检查，减少空闲时的文件和进程查询。终端状态无法确认时暂停接管。

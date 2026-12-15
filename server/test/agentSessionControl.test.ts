@@ -75,6 +75,74 @@ describe('Agent Session Control', () => {
     );
   });
 
+  it('reads current Codex settings without fetching a catalog and scopes manual results to the run', async () => {
+    let settings = { model: 'external', effort: 'high', serviceTier: 'custom' };
+    const models = vi.fn(async () => [{ model: 'known', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }]);
+    const adapter = createCodexSessionControlAdapter({
+      models, status: async () => ({ settings }), updateSettings: async () => ({}),
+    });
+    const run = lease();
+    await expect(adapter.readModelControl(run)).resolves.toEqual({
+      currentOnly: true, selected: settings,
+      models: [{ id: 'external', label: 'external', efforts: [{ id: 'high' }], serviceTiers: [{ id: 'custom' }] }],
+    });
+    expect(models).not.toHaveBeenCalled();
+    const refreshed = adapter.readModelControl(run, { refresh: true });
+    settings = { ...settings, model: 'known' };
+    await expect(refreshed).resolves.toMatchObject({
+      selected: settings, models: [{ id: 'known', efforts: [{ id: 'low' }, { id: 'high' }] }],
+    });
+    settings = { ...settings, model: 'outside-catalog' };
+    await expect(adapter.readModelControl(run)).resolves.toMatchObject({
+      selected: settings, models: [{ id: 'known', efforts: [{ id: 'low' }] }, { id: 'outside-catalog' }],
+    });
+    await expect(adapter.readModelControl(lease())).resolves.toMatchObject({ currentOnly: true });
+    expect(models).toHaveBeenCalledTimes(1);
+    models.mockRejectedValueOnce(new Error('offline'));
+    await expect(adapter.readModelControl(run, { refresh: true })).rejects.toThrow('offline');
+    expect((await adapter.readModelControl(run))?.models).toHaveLength(2);
+  });
+
+  it('keeps live settings readable after invalid catalogs or an out-of-catalog selection at capacity', async () => {
+    const models = vi.fn(async () => [{ model: 'same' }, { model: 'same' }]);
+    let model = 'm0';
+    const adapter = createCodexSessionControlAdapter({
+      models, status: async () => ({ model, effort: 'low' }), updateSettings: async () => ({}),
+    });
+    const run = lease();
+    const service = new AgentSessionControlService({ pi: adapter });
+    await expect(service.readModelControl(run, { refresh: true })).rejects.toMatchObject({
+      code: 'contract_violation',
+    });
+    await expect(service.readModelControl(run)).resolves.toMatchObject({
+      currentOnly: true, selected: { model: 'm0', effort: 'low' },
+    });
+    models.mockResolvedValueOnce(Array.from({ length: 1000 }, (_, index) => ({ model: 'm' + index })));
+    expect((await service.readModelControl(run, { refresh: true }))?.models).toHaveLength(1000);
+    model = 'external';
+    await expect(service.readModelControl(run)).resolves.toMatchObject({
+      currentOnly: true, selected: { model: 'external', effort: 'low' },
+    });
+    expect(models).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards Codex catalogs when the native provider changes, including during refresh', async () => {
+    let modelProvider = 'original';
+    const models = vi.fn(async () => [{ model: 'known' }]);
+    const adapter = createCodexSessionControlAdapter({
+      models, status: async () => ({ modelProvider, model: 'active' }), updateSettings: async () => ({}),
+    });
+    const run = lease();
+    await adapter.readModelControl(run, { refresh: true });
+    modelProvider = 'second';
+    await expect(adapter.readModelControl(run)).resolves.toMatchObject({ currentOnly: true });
+    models.mockImplementationOnce(async () => {
+      modelProvider = 'third';
+      return [{ model: 'second-only' }];
+    });
+    await expect(adapter.readModelControl(run, { refresh: true })).resolves.toMatchObject({ currentOnly: true });
+  });
+
   it('maps Codex native model/settings APIs into the provider-neutral contract', async () => {
     const models = vi.fn(async () => [{
       id: 'catalog-id', model: 'gpt-5.6', displayName: 'GPT-5.6', description: 'Frontier',
@@ -103,6 +171,7 @@ describe('Agent Session Control', () => {
       selected: { model: 'gpt-5.6', effort: 'high', serviceTier: 'priority' },
     });
     await adapter.updateModelControl!(run, { effort: 'medium' });
+    expect(models).toHaveBeenCalledTimes(1);
     expect(updateSettings).toHaveBeenCalledWith('%1', 'session-1', { effort: 'medium' });
   });
 });

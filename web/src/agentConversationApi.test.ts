@@ -106,6 +106,24 @@ describe('Agent Conversation app facade client', () => {
     })).rejects.toThrow('invalid receipt');
   });
 
+  it('receives model invalidations outside the ordered conversation event sequence', async () => {
+    const frames = [
+      { type: 'ready', checkpoint: { viewId: 'view', historyVersion: 'v1', streamSequence: 0 } },
+      { type: 'model.changed' },
+      { type: 'event', event: { type: 'stream.gap', sequence: 1, afterSequence: 0 } },
+    ];
+    const fetch = vi.fn(async () => new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+    vi.stubGlobal('fetch', fetch);
+    const order: string[] = [];
+    await streamAgentConversation({ agentId: 'pi', paneId: '%1', runId: 'r1', sessionId: 's1' }, {
+      onReady: () => { order.push('ready'); },
+      onModelChanged: () => { order.push('changed'); },
+      onEvent: event => { order.push(event.type); },
+    });
+    expect(order).toEqual(['ready', 'changed', 'stream.gap']);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('modelChanges=1'), expect.anything());
+  });
+
   it('keeps bearer auth and applies ready before ordered live events', async () => {
     vi.stubGlobal('localStorage', { getItem: () => 'agent-stream-token' });
     const encoder = new TextEncoder();

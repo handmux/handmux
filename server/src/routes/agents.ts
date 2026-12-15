@@ -617,12 +617,14 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
 
   router.get('/agents/conversation/live', async (req, res, next) => {
     let subscription: Awaited<ReturnType<ConversationLiveHub['subscribe']>> | undefined;
+    let unsubscribeModel: (() => void) | undefined;
     let keepalive: NodeJS.Timeout | undefined;
     let closed = false;
     const close = (): void => {
       if (closed) return;
       closed = true;
       if (keepalive) clearInterval(keepalive);
+      unsubscribeModel?.();
       subscription?.close();
     };
     req.once('aborted', close);
@@ -655,6 +657,14 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
       });
       res.flushHeaders();
       res.write(`data: ${JSON.stringify({ type: 'ready', checkpoint: subscription.checkpoint })}\n\n`);
+      if (req.query.modelChanges === '1') {
+        const notify = (): void => {
+          if (!closed && !lease.signal.aborted) res.write('data: {"type":"model.changed"}\n\n');
+        };
+        unsubscribeModel = runtime.sessionControl?.subscribeModelChanges(lease, notify);
+        // Cover changes between the initial read and subscription, including reconnects.
+        if (unsubscribeModel) notify();
+      }
       keepalive = setInterval(() => {
         if (!closed) res.write(`: keepalive ${Date.now()}\n\n`);
       }, 20_000);

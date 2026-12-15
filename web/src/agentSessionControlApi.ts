@@ -23,6 +23,7 @@ export interface AgentModelOption {
 }
 
 export interface AgentModelControlSnapshot {
+  currentOnly?: boolean;
   models: AgentModelOption[];
   canUpdate: boolean;
   selected: {
@@ -65,8 +66,8 @@ function option(value: unknown): AgentModelEffortOption | null {
 
 function model(value: unknown): AgentModelOption | null {
   const item = record(value);
-  const id = text(item?.id);
-  const label = text(item?.label);
+  const id = text(item?.id, 512);
+  const label = text(item?.label, 512);
   if (!id || !label || !Array.isArray(item?.efforts) || item.efforts.length > 32) return null;
   const efforts = item.efforts.map(option);
   if (efforts.some((entry) => entry === null)
@@ -94,13 +95,13 @@ function model(value: unknown): AgentModelOption | null {
 
 export function parseAgentModelControl(value: unknown): AgentModelControlSnapshot | null {
   const root = record(value);
-  if (!root || !Array.isArray(root.models) || root.models.length > 256
+  if (!root || !Array.isArray(root.models) || root.models.length > 1_000
     || typeof root.canUpdate !== 'boolean') return null;
   const models = root.models.map(model);
   const selected = record(root.selected);
   if (models.some((entry) => entry === null) || !selected
     || !unique(models as AgentModelOption[])) return null;
-  const selectedModel = selected.model === null ? null : text(selected.model);
+  const selectedModel = selected.model === null ? null : text(selected.model, 512);
   const selectedEffort = selected.effort === null ? null : text(selected.effort);
   const selectedTier = selected.serviceTier === undefined ? undefined
     : selected.serviceTier === null ? null : text(selected.serviceTier);
@@ -115,6 +116,7 @@ export function parseAgentModelControl(value: unknown): AgentModelControlSnapsho
   return {
     models: models as AgentModelOption[],
     canUpdate: root.canUpdate,
+    ...(root.currentOnly === true ? { currentOnly: true } : {}),
     selected: {
       model: selectedModel,
       effort: selectedEffort,

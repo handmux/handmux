@@ -28,6 +28,7 @@ export interface AgentModelControlSelection {
 }
 
 export interface AgentModelControlSnapshot {
+  currentOnly?: boolean;
   models: AgentModelOption[];
   selected: AgentModelControlSelection;
 }
@@ -51,6 +52,7 @@ export interface AgentSessionControlAdapterV1 {
     run: AgentRunLease,
     options?: { refresh?: boolean },
   ): Promise<AgentModelControlSnapshot | null>;
+  subscribeModelChanges?(run: AgentRunLease, notify: () => void): () => void;
   updateModelControl?(
     run: AgentRunLease,
     patch: AgentModelControlPatch,
@@ -117,7 +119,7 @@ function normalizeModel(value: AgentModelOption): AgentModelOption | null {
   };
 }
 
-function normalizeSnapshot(value: AgentModelControlSnapshot): AgentModelControlSnapshot | null {
+export function normalizeModelControlSnapshot(value: AgentModelControlSnapshot): AgentModelControlSnapshot | null {
   if (!value || !Array.isArray(value.models) || value.models.length > MAX_MODELS
     || !value.selected || typeof value.selected !== 'object') return null;
   const models = value.models.map(normalizeModel);
@@ -140,6 +142,7 @@ function normalizeSnapshot(value: AgentModelControlSnapshot): AgentModelControlS
     && (!selectedModel
       || !selectedModel.serviceTiers?.some((tier) => tier.id === selected.serviceTier))) return null;
   return {
+    ...(value.currentOnly === true ? { currentOnly: true } : {}),
     models: models as AgentModelOption[],
     selected: {
       model: selected.model === null ? null : selected.model.trim(),
@@ -181,6 +184,27 @@ export class AgentSessionControlService {
     this.#adapters = new Map(entries);
   }
 
+  subscribeModelChanges(run: AgentRunLease, notify: () => void): (() => void) | undefined {
+    const adapter = this.#adapters.get(run.ref.agentId);
+    if (run.signal.aborted || !adapter?.subscribeModelChanges) return;
+    try {
+      const unsubscribe = adapter.subscribeModelChanges(run, notify);
+      if (typeof unsubscribe !== 'function') return;
+      let closed = false;
+      const close = (): void => {
+        if (closed) return;
+        closed = true;
+        run.signal.removeEventListener('abort', close);
+        try { unsubscribe(); } catch { /* optional adapter cleanup */ }
+      };
+      run.signal.addEventListener('abort', close, { once: true });
+      return close;
+    } catch {
+      // A failed optional subscription must not break conversation streaming.
+      return;
+    }
+  }
+
   async readModelControl(
     run: AgentRunLease,
     options: { refresh?: boolean } = {},
@@ -189,7 +213,7 @@ export class AgentSessionControlService {
     if (!adapter) throw new SessionControlContractError('Session Control unsupported', 'unsupported');
     const raw = await adapter.readModelControl(run, { refresh: options.refresh === true });
     if (raw === null) return null;
-    const snapshot = normalizeSnapshot(raw);
+    const snapshot = normalizeModelControlSnapshot(raw);
     if (!snapshot) {
       throw new SessionControlContractError(
         'Session Control adapter returned an invalid snapshot',
@@ -213,7 +237,7 @@ export class AgentSessionControlService {
     }
     const patch = normalizePatch(value);
     if (!patch) throw new SessionControlContractError('Invalid Session Control update', 'invalid_request');
-    const snapshot = normalizeSnapshot(await adapter.updateModelControl(run, patch));
+    const snapshot = normalizeModelControlSnapshot(await adapter.updateModelControl(run, patch));
     if (!snapshot) {
       throw new SessionControlContractError(
         'Session Control adapter returned an invalid snapshot',

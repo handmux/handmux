@@ -378,7 +378,10 @@ export function useAgentConversation(
   pageActive = true,
   access?: { key: string; allowed: boolean; displayKey?: string },
   captureSendReadback?: (target: AgentRunRef) => (() => Promise<void>) | null,
+  onModelChanged?: (target: AgentRunRef) => void,
 ): AgentConversationController {
+  const modelChangedRef = useRef(onModelChanged);
+  modelChangedRef.current = onModelChanged;
   // Display continuity never substitutes for the exact write/submission owner.
   const displayAccessKey = access?.displayKey ?? access?.key;
   const identityAgent = identity?.agentId ?? run?.agentId;
@@ -774,6 +777,9 @@ export function useAgentConversation(
           await streamAgentConversation(run, {
             signal: controller.signal,
             expectedViewId: discovered.viewId,
+            ...(modelChangedRef.current ? {
+              onModelChanged: () => { if (current()) modelChangedRef.current?.(run); },
+            } : {}),
             onReady: async (checkpoint) => {
               if (!current()) return;
               observationViewId = checkpoint.viewId;
