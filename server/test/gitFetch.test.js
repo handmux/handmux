@@ -18,6 +18,11 @@ const read = name => fs.readFile(join(root, name), 'utf8');
 
 beforeEach(async () => {
   root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'hm-remote-')));
+  vi.stubEnv('HOME', join(root, 'home'));
+  vi.stubEnv('XDG_CONFIG_HOME', join(root, 'xdg'));
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
+  vi.stubEnv('SSH_AUTH_SOCK', join(root, 'agent'));
   repo = join(root, 'home', 'project');
   origin = join(root, 'source');
   for (const cwd of [repo, origin]) {
@@ -32,9 +37,10 @@ beforeEach(async () => {
     '#!/bin/sh',
     'dir=$(dirname "$0")',
     'echo "$@" >>"$dir/calls"',
+    'echo "$HOME|$SSH_AUTH_SOCK|$SSH_ASKPASS_REQUIRE" >"$dir/environment"',
     'if test -f "$dir/change"; then git config --file "$dir/home/project/.git/config" remote.origin.url git@example.invalid:new; fi',
     'if test -f "$dir/hang"; then sleep 30; exit 1; fi',
-    'if test -f "$dir/error"; then echo secret >&2; exit 1; fi',
+    'if test -f "$dir/error"; then cat "$dir/error" >&2; exit 1; fi',
     'exec git upload-pack "$dir/source"',
   ].join('\n'), { mode: 0o755 });
   vi.stubEnv('PATH', root + ':' + process.env.PATH);
@@ -157,4 +163,49 @@ it('serializes concurrent worktree fetches, cancels the transport and redacts er
   await fs.writeFile(join(root, 'error'), '');
   await fetchRemote().expect(502, { error: 'fetch failed' });
   expect((await query('branches')).body.remoteBranches).toEqual([]);
+});
+
+it('uses global SSH identity, user configuration and agent with no interactive prompts or repository overrides', async () => {
+  await git(repo, 'config', '--global', 'core.sshCommand', 'ssh -i "$HOME/custom key"');
+  await git(repo, 'config', '--global', 'url.file:///bad.insteadOf', 'git@example.invalid:');
+  await git(repo, 'config', 'core.sshCommand', 'false');
+  await fetchRemote().expect(200, { ok: true });
+  const call = await read('calls');
+  expect(call).toContain('-i ' + join(root, 'home', 'custom key'));
+  expect(call).not.toContain('-F /dev/null');
+  expect(call).toContain('StrictHostKeyChecking=yes');
+  expect(call).toContain('BatchMode=yes');
+  expect((await read('environment')).trim()).toBe(join(root, 'home') + '|' + join(root, 'agent') + '|never');
+});
+
+it('uses only trusted HTTPS helpers in the isolated network step and redacts their output', async () => {
+  const realGit = (await exec('which', ['git'])).stdout.trim();
+  await git(repo, 'config', 'remote.origin.url', 'https://example.invalid/project');
+  await git(repo, 'config', '--global', 'credential.https://example.invalid.helper', '!f() { echo global >"$HOME/helper"; echo username=user; echo password=fake; }; f');
+  await git(repo, 'config', 'credential.helper', '!echo unsafe >"$HOME/unsafe"');
+  // Intercept HTTPS fetch before any socket opens. Exercise the real credential machinery.
+  await fs.writeFile(join(root, 'git'), [
+    '#!/bin/sh',
+    'case " $* " in',
+    '  *" fetch "*)',
+    '    printf "protocol=https\\nhost=example.invalid\\n\\n" | "' + realGit + '" credential fill >&2',
+    '    echo "fatal: Authentication failed for secret" >&2; exit 1 ;;',
+    'esac',
+    'exec "' + realGit + '" "$@"',
+  ].join('\n'), { mode: 0o755 });
+  await fetchRemote().expect(502, { error: 'fetch auth' });
+  expect(await read('home/helper')).toBe('global\n');
+  await expect(read('home/unsafe')).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  ['Permission denied (publickey)', 'fetch auth'],
+  ['ssh: Could not resolve hostname', 'fetch network'],
+  ['ERROR: Repository not found.', 'fetch access'],
+  ['The requested URL returned error: 403', 'fetch access'],
+  ['Host key verification failed.', 'fetch host key'],
+  ['Connection timed out', 'fetch timed out'],
+])('maps %s without forwarding raw messages', async (message, error) => {
+  await fs.writeFile(join(root, 'error'), message + ' secret\n');
+  await fetchRemote().expect(error === 'fetch timed out' ? 504 : 502, { error });
 });

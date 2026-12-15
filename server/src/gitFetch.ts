@@ -6,37 +6,88 @@ import type { GitService } from './git.js';
 
 const active = new Set<string>();
 const invalid = (error: string, status = 400) => ({ error, status });
-const ssh = 'ssh -F /dev/null -oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no -oClearAllForwardings=yes -oConnectTimeout=10';
+const sshFlags = '-oBatchMode=yes -oStrictHostKeyChecking=yes -oForwardAgent=no -oClearAllForwardings=yes -oConnectTimeout=10';
 
 interface Options {
   input?: string;
   objects?: string;
-  network?: boolean;
+  auth?: NodeJS.ProcessEnv;
+  readGlobal?: boolean;
   allowMissing?: boolean;
 }
 
-// A separate runner for the confirmed write path. No inherited Git overrides,
-// prompts or helpers. Do not forward stderr (it can contain URLs and credentials).
+// Only classify bounded transport diagnostics. Never expose raw stderr, which
+// can include a URL, a token or credential-helper output.
+class TransportError extends Error {}
+function classify(stderr: string) {
+  if (/host key verification failed|host identification has changed|host key is known/i.test(stderr)) return 'fetch host key';
+  if (/timed out|timeout/i.test(stderr)) return 'fetch timed out';
+  if (/authentication failed|permission denied \(publickey|could not read (username|password)|terminal prompts disabled|invalid username|HTTP Basic: Access denied|error: 401/i.test(stderr)) return 'fetch auth';
+  if (/repository .*not found|repository .*does not exist|access denied|permission .*denied|error: (403|404)/i.test(stderr)) return 'fetch access';
+  if (/could not resolve|failed to connect|connection (refused|reset|closed)|network is unreachable|no route to host|SSL certificate problem/i.test(stderr)) return 'fetch network';
+  return 'fetch failed';
+}
+
+// Read only the user's auth settings inside the isolated bare repo. Do not
+// enable arbitrary global rewrites, includes or hooks during transport.
+async function authentication(temp: string, url: string, signal: AbortSignal) {
+  const https = /^https:/i.test(url);
+  const pattern = https ? '^credential(\\..+)?\\.(helper|username|usehttppath)$' : '^core\\.sshcommand$';
+  const raw = await run(temp, ['config', '--global', '--includes', '-z', '--get-regexp', pattern],
+    signal, { readGlobal: true, allowMissing: true });
+  const env: NodeJS.ProcessEnv = { GIT_ASKPASS: '/usr/bin/false', GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never' };
+  let count = 0;
+  let ssh = 'ssh';
+  for (const record of raw.split('\0')) {
+    const split = record.indexOf('\n');
+    if (split < 0) continue;
+    const key = record.slice(0, split);
+    const value = record.slice(split + 1);
+    if (key === 'core.sshcommand') ssh = value.trim() || 'ssh';
+    else {
+      env['GIT_CONFIG_KEY_' + count] = key;
+      env['GIT_CONFIG_VALUE_' + count++] = value;
+    }
+  }
+  env.GIT_CONFIG_COUNT = String(count);
+  if (!https) {
+    env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+    env.GIT_SSH_VARIANT = 'ssh';
+    // OpenSSH keeps the first value of each option. Preserve the user's identity
+    // arguments while enforcing noninteractive, verified connections.
+    env.GIT_SSH_COMMAND = /^(?:\S*\/)?ssh(?:\s|$)/.test(ssh)
+      ? ssh.replace(/^\S+/, '$& ' + sshFlags) : ssh + ' ' + sshFlags;
+  }
+  return env;
+}
+
 function run(cwd: string, args: string[], signal: AbortSignal | null, options: Options = {}): Promise<string> {
   signal?.throwIfAborted();
   const env = {
-    PATH: process.env.PATH, LC_ALL: 'C', HOME: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1',
-    GIT_ALLOW_PROTOCOL: options.network ? 'https:ssh' : '',
-    GIT_SSH_COMMAND: ssh, GIT_SSH_VARIANT: 'ssh', SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK,
+    PATH: process.env.PATH, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1',
+    HOME: options.auth || options.readGlobal ? process.env.HOME : '/dev/null',
+    XDG_CONFIG_HOME: options.auth || options.readGlobal ? process.env.XDG_CONFIG_HOME : undefined,
+    GIT_CONFIG_GLOBAL: options.readGlobal ? undefined : '/dev/null',
+    GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: options.auth ? 'https:ssh' : '',
+    ...options.auth,
     ...(options.objects && { GIT_OBJECT_DIRECTORY: options.objects }),
   };
   return new Promise((resolve, reject) => {
     const child = spawn('git', [
-      '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'credential.helper=',
+      '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'credential.interactive=false',
       '-c', 'http.followRedirects=false', ...args,
-    ], { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    ], { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     // Git can spawn transport and pack helpers. Cancel the process group, not just Git.
     const stop = () => {
       if (!child.pid) return;
       try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
     };
     signal?.addEventListener('abort', stop, { once: true });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (options.auth) stderr = (stderr + chunk).slice(-8192);
+    });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       output += chunk;
@@ -50,6 +101,7 @@ function run(cwd: string, args: string[], signal: AbortSignal | null, options: O
     child.on('close', code => {
       signal?.removeEventListener('abort', stop);
       if (!brokenPipe && (code === 0 || (options.allowMissing && code === 1))) resolve(output);
+      else if (options.auth) reject(new TransportError(classify(stderr)));
       else reject(new Error('git command failed'));
     });
   });
@@ -128,7 +180,7 @@ async function refresh(cwd: string, common: string, remote: string, url: string,
     await run(temp, [
       'fetch', '--atomic', '--no-tags', '--no-prune', '--no-recurse-submodules',
       '--no-write-fetch-head', '--no-auto-maintenance', '--', url, refspec,
-    ], signal, { objects, network: true });
+    ], signal, { objects, auth: await authentication(temp, url, signal) });
     const after = await run(temp, [...list, prefix], signal, { objects });
     const updates: string[] = [];
     const destinations = new Set<string>(['logs']);
@@ -194,10 +246,11 @@ export function createGitFetch(root: Resolve, resolve: Resolve): GitService['fet
         await refresh(r.real, common, remote, entry.url, entry.refspecs[0]!, signal);
         return { ok: true };
       } finally { active.delete(common); }
-    } catch {
+    } catch (error) {
       if (timeout.aborted) return invalid('fetch timed out', 504);
       if (client?.aborted) return invalid('fetch cancelled', 499);
-      return invalid('fetch failed', 502);
+      const reason = error instanceof TransportError ? error.message : 'fetch failed';
+      return invalid(reason, reason === 'fetch timed out' ? 504 : 502);
     }
   };
 }
