@@ -28,7 +28,8 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
   });
   r.get('/git/status', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const out = await git.status(q(req.query.repo));
+      const directory = q(req.query.directory);
+      const out = directory ? await git.status(q(req.query.repo), directory) : await git.status(q(req.query.repo));
       if ('error' in out) return res.status(out.status).json({ error: out.error });
       return res.json({ changes: out.changes });
     } catch (e) { return next(e); }
@@ -53,9 +54,10 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
         path: q(req.query.path),
         commit: req.query.commit ? q(req.query.commit) : undefined,
         staged: req.query.staged === '1',
+        ...(req.query.untracked === '1' && { untracked: true }),
       });
       if ('error' in out) return res.status(out.status).json({ error: out.error });
-      return res.json({ diff: out.diff, truncated: out.truncated });
+      return res.json(out);
     } catch (e) { return next(e); }
   });
   r.get('/git/commit', async (req: Request, res: Response, next: NextFunction) => {

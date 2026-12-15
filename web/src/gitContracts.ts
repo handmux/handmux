@@ -28,7 +28,10 @@ export interface GitBranch {
   behind: number;
 }
 
+const diffKinds = ['binary', 'empty', 'metadata', 'missing', 'link', 'conflict', 'large'] as const;
+
 export interface GitDiffResponse {
+  kind?: typeof diffKinds[number];
   diff: string;
   truncated: boolean;
 }
@@ -143,7 +146,9 @@ export function parseGitDiff(response: unknown): GitDiffResponse {
   if (!diff || typeof diff.diff !== 'string' || typeof diff.truncated !== 'boolean') {
     return invalid('git/diff');
   }
-  return { diff: diff.diff, truncated: diff.truncated };
+  const kind = diffKinds.find(value => value === diff.kind);
+  if (diff.kind !== undefined && !kind) return invalid('git/diff');
+  return { diff: diff.diff, truncated: diff.truncated, ...(kind && { kind }) };
 }
 
 export function parseGitCommit(response: unknown): GitCommitDetail {

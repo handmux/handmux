@@ -4,6 +4,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { gitRoutes } from '../src/routes/git.js';
 import { createGit } from '../src/git.js';
 
 const run = promisify(execFile);
@@ -191,5 +194,63 @@ describe('commit', () => {
     const out = await git.commit(repo, 'deadbeef');
     expect(out.error).toBe('git error');
     expect(out.status).toBe(500);
+  });
+});
+
+describe('untracked files', () => {
+  let project;
+  const css = 'devtools/console/css/';
+  const path = css + '主题 -> a\n.css';
+  const preview = (path) => git.diff(project, { path, untracked: true });
+
+  beforeAll(async () => {
+    project = join(home, 'untracked');
+    await gitC(home, 'init', '-q', project);
+    await fs.mkdir(join(project, css, 'assets'), { recursive: true });
+    await fs.writeFile(join(project, '.gitignore'), '*.ignored\n');
+    await fs.writeFile(join(project, 'devtools/console/index.html'), '');
+    await gitC(project, 'add', '.');
+    await fs.writeFile(join(project, css, 'secret.ignored'), 'hidden\n');
+    await fs.writeFile(join(project, path), 'body {\n  color: red;\n}');
+    await fs.writeFile(join(project, css, 'assets/example'), 'ok');
+  });
+
+  it('expands exactly one level, respects ignore rules and leaves index intact', async () => {
+    const index = join(project, '.git/index');
+    const before = await fs.readFile(index);
+    expect((await git.status(project)).changes).toContainEqual({ x: '?', y: '?', path: css });
+    expect((await git.status(project, css)).changes.map(c => c.path).sort()).toEqual([css + 'assets/', path].sort());
+    expect((await git.status(project, css + 'assets/')).changes.map(c => c.path)).toEqual([css + 'assets/example']);
+    const result = await preview(path);
+    expect(result.diff).toContain('@@ -0,0 +1,3 @@\n+body {\n+  color: red;\n+}\n');
+    expect(result.diff.match(/^diff --git/gm)).toHaveLength(1);
+    expect(await fs.readFile(index)).toEqual(before);
+  });
+
+  it('exposes only the requested directory, file and reason via the read-only routes', async () => {
+    const app = express().use('/api', gitRoutes({ git }));
+    const status = await request(app).get('/api/git/status').query({ repo: project, directory: css }).expect(200);
+    expect(status.body.changes).toHaveLength(2);
+    const query = path => request(app).get('/api/git/diff').query({ repo: project, path, untracked: 1 }).expect(200);
+    expect((await query(path)).body.diff).toContain('+body {');
+    expect((await query('not-here')).body.kind).toBe('missing');
+  });
+
+  it('does not serve tracked, ignored or stale files, pathspecs or symlink targets', async () => {
+    for (const path of ['.gitignore', css + 'secret.ignored', css + '*', 'missing']) {
+      expect(await preview(path)).toMatchObject({ diff: '', kind: 'missing' });
+    }
+    expect((await preview('../clean/c.txt')).status).toBe(400);
+    expect((await git.status(project, '../clean/')).status).toBe(400);
+    await fs.symlink(clean, join(project, 'other'));
+    expect(await preview('other')).toMatchObject({ diff: '', kind: 'link' });
+    expect((await preview('other/c.txt')).diff || '').toBe('');
+  });
+
+  it('distinguishes non-text and oversized files before first commit', async () => {
+    for (const [kind, content] of [['binary', 'x\0y'], ['empty', ''], ['large', '字'.repeat(180_000)]]) {
+      await fs.writeFile(join(project, kind), content);
+      expect(await preview(kind)).toMatchObject({ diff: '', kind });
+    }
   });
 });
