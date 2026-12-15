@@ -528,7 +528,7 @@ describe('generic Agent Conversation UI', () => {
         canUpdate: true,
         models: [{
           id: 'provider/model', label: 'A very long provider-neutral model name',
-          efforts: [{ id: 'xhigh' }], serviceTiers: [{ id: 'priority', label: 'Fast' }],
+          efforts: [{ id: 'xhigh' }], serviceTiers: [{ id: 'priority', label: 'Fast', fast: true }],
         }],
         selected: { model: 'provider/model', effort: 'xhigh', serviceTier: 'priority' },
       },
