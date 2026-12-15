@@ -715,6 +715,7 @@ export default {
   'chat.stop': '停止',
   'chat.stopTitle': '停止当前任务？',
   'chat.stopBody': '当前正在执行的回合会被中断。',
+'chat.config.openFast': '设置模型、Fast 和思考强度',
 'chat.config.open': '设置模型、服务等级和思考强度',
 'chat.config.title': '模型设置',
 'chat.config.model': '模型',

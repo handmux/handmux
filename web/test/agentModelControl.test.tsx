@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentModelControl from '../src/components/AgentModelControl.js';
-import { readAgentModelControl, type AgentModelControlSnapshot } from '../src/agentSessionControlApi.js';
+import { readAgentModelControl, updateAgentModelControl, type AgentModelControlSnapshot } from '../src/agentSessionControlApi.js';
 import { useAgentSessionControl, type AgentSessionControlController } from '../src/hooks/useAgentSessionControl.js';
 
 vi.mock('../src/agentSessionControlApi.js', () => ({
@@ -183,6 +183,49 @@ describe('AgentModelControl', () => {
     await waitFor(() => expect(control.update).toHaveBeenCalledWith({ serviceTier: 'priority' }));
   });
 
+  it('keeps the trigger and Fast switch in sync after saving, live changes and reopening', async () => {
+    const settings = (serviceTier: string | null) => ({
+      ...full,
+      models: [{ ...full.models[0]!, serviceTierToggleId: 'priority',
+        serviceTiers: [{ id: 'priority', label: 'Fast' }, { id: 'default' }, { id: 'ultrafast' }] }],
+      selected: { ...full.selected, serviceTier },
+    });
+    let active = settings('priority');
+    vi.mocked(readAgentModelControl).mockImplementation(async () => active);
+    vi.mocked(updateAgentModelControl).mockImplementation(async (_, patch) => {
+      active = settings(patch.serviceTier ?? null);
+      return active;
+    });
+    let changed!: () => void;
+    function LiveMenu() {
+      const control = useAgentSessionControl(run);
+      changed = () => control.onModelChanged(run);
+      return <AgentModelControl control={control} busy={false} openRequest={1} />;
+    }
+    const { container } = render(<LiveMenu />);
+    const toggle = await screen.findByRole('checkbox', { name: /Fast/ }) as HTMLInputElement;
+    const trigger = screen.getByRole('button', { name: '设置模型、Fast 和思考强度' });
+    const check = (enabled: boolean) => {
+      expect(toggle.checked).toBe(enabled);
+      expect(trigger.querySelectorAll('.cc-tier-indicator')).toHaveLength(enabled ? 1 : 0);
+      expect(Boolean(trigger.querySelector('.cc-tier-indicator.fast'))).toBe(enabled);
+    };
+    check(true);
+    await act(async () => { fireEvent.click(toggle); });
+    expect(updateAgentModelControl).toHaveBeenCalledWith(run, { serviceTier: null });
+    check(false);
+    for (const id of ['default', 'priority', 'ultrafast', null]) {
+      active = settings(id);
+      await act(async () => changed());
+      check(id === 'priority');
+    }
+    fireEvent.click(container.querySelector('.agent-model-backdrop')!);
+    expect(trigger.querySelector('.cc-tier-indicator')).toBeNull();
+    await act(async () => { fireEvent.click(trigger); });
+    expect(trigger.querySelector('.cc-tier-indicator')).toBeNull();
+    expect(screen.getByText('使用当前模型提供的快速服务')).toBeTruthy();
+  });
+
   it.each([null, 'priority', 'ultrafast'])('shows only the requested Fast switch when %s is active', (selected) => {
     const control = controller();
     const snapshot = control.modelControl!;
@@ -223,9 +266,11 @@ describe('AgentModelControl', () => {
     const model = control.modelControl!.models[0]!;
     model.serviceTiers = [{ id: 'ultrafast' }];
     model.serviceTierToggleId = null;
-    render(<AgentModelControl control={control} busy={false} openRequest={1} />);
+    control.modelControl!.selected.serviceTier = 'ultrafast';
+    const { container } = render(<AgentModelControl control={control} busy={false} openRequest={1} />);
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('radio')).toBeNull();
+    expect(container.querySelector('.cc-tier-indicator')).toBeNull();
   });
 
   it.each(['fast', 'priority'])('restores the Bolt indicator for selected %s tiers', (tierId) => {

@@ -33,7 +33,11 @@ export default function AgentModelControl({
   const availableTiers = selectedModel?.serviceTiers ?? [];
   const toggleId = selectedModel?.serviceTierToggleId;
   const tiers = toggleId === undefined ? availableTiers : availableTiers.filter(tier => tier.id === toggleId);
-  const selectedTier = availableTiers.find((tier) => tier.id === snapshot?.selected.serviceTier) ?? null;
+  // The trigger and switch both reflect only the tiers exposed by this control.
+  const selectedTier = tiers.find((tier) => tier.id === snapshot?.selected.serviceTier);
+  const toggle = tiers.length === 1 ? tiers[0] : undefined;
+  const fastToggle = toggleId && isFastTier(toggle);
+  const hint = toggle?.description || (fastToggle ? t('chat.config.fastHint') : undefined);
   useEffect(() => {
     if (control.status === 'unavailable') setOpen(false);
   }, [control.status]);
@@ -78,7 +82,7 @@ export default function AgentModelControl({
   return (
     <>
       <button type="button" className="cc-ctx cc-config-trigger"
-        aria-label={t('chat.config.open')} onClick={() => setOpen(true)}>
+        aria-label={t(fastToggle ? 'chat.config.openFast' : 'chat.config.open')} onClick={() => setOpen(true)}>
         <span className="cc-ctx-model">{selectedModel?.label || t('chat.config.model')}</span>
         <span className="cc-ctx-pct">{snapshot?.selected.effort || t('chat.config.effort')}</span>
         {selectedTier && <span
@@ -156,22 +160,22 @@ export default function AgentModelControl({
                     && <div className="agent-model-state">{t('chat.config.chooseModel')}</div>}
                 </div>
               </div>
-              {tiers.length === 1 && (
+              {toggle && (
                 <label className="agent-model-tier-row">
                   <span>
                     <strong className={`agent-model-tier-title ${
-                      isFastTier(tiers[0]) ? 'fast' : 'standard'
+                      isFastTier(toggle) ? 'fast' : 'standard'
                     }`}>
-                      {tiers[0]!.label || tiers[0]!.id}
-                      {isFastTier(tiers[0]) ? <BoltIcon /> : <GaugeIcon />}
+                      {toggle.label || toggle.id}
+                      {isFastTier(toggle) ? <BoltIcon /> : <GaugeIcon />}
                     </strong>
-                    {tiers[0]!.description && <small>{tiers[0]!.description}</small>}
+                    {hint && <small>{hint}</small>}
                   </span>
                   <span className="cmd-switch">
-                    <input type="checkbox" checked={snapshot.selected.serviceTier === tiers[0]!.id}
+                    <input type="checkbox" checked={selectedTier === toggle}
                       disabled={control.saving || !canRequestUpdate}
                       onChange={(event) => save({
-                        serviceTier: event.target.checked ? tiers[0]!.id : null,
+                        serviceTier: event.target.checked ? toggle.id : null,
                       })} />
                     <span className="cmd-switch-track" aria-hidden="true" />
                     <span className="cmd-switch-knob" aria-hidden="true" />

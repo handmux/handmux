@@ -18,7 +18,7 @@ const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface Catalog {
   provider: string | undefined;
-  value?: { models: AgentModelOption[]; expiresAt: number };
+  value?: { models: AgentModelOption[]; aliases: Map<string, string | null>; expiresAt: number };
   pending?: Promise<JsonRecord>;
 }
 
@@ -80,13 +80,15 @@ function tierOptions(model: JsonRecord): AgentServiceTierOption[] | undefined {
   return fallback.length ? fallback : undefined;
 }
 
-function modelOptions(value: unknown): AgentModelOption[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((candidate) => {
+function modelOptions(value: unknown) {
+  const aliases = new Map<string, string | null>();
+  const models = (Array.isArray(value) ? value : []).flatMap((candidate) => {
     const item = record(candidate);
     if (!item) return [];
-    const id = text(item.model) ?? text(item.id);
+    const alias = text(item.id);
+    const id = text(item.model) ?? alias;
     if (!id) return [];
+    if (alias && alias !== id) aliases.set(alias, aliases.has(alias) ? null : id);
     const label = text(item.displayName) ?? id;
     const description = text(item.description);
     const efforts = effortOptions(item.supportedReasoningEfforts);
@@ -103,6 +105,9 @@ function modelOptions(value: unknown): AgentModelOption[] {
       ...(serviceTiers === undefined ? {} : { serviceTiers }),
     }];
   });
+  // Native IDs always win. Duplicate aliases remain unresolved rather than picking a model by order.
+  for (const model of models) aliases.delete(model.id);
+  return { models, aliases };
 }
 
 function settingsFrom(value: unknown): JsonRecord {
@@ -112,7 +117,8 @@ function settingsFrom(value: unknown): JsonRecord {
 
 function snapshot(catalog: Catalog['value'], settings: JsonRecord): AgentModelControlSnapshot {
   const models = catalog?.models.slice() ?? [];
-  const model = text(settings.model) ?? null;
+  const reported = text(settings.model);
+  const model = reported ? catalog?.aliases.get(reported) ?? reported : null;
   const effort = model ? text(settings.effort) ?? null : null;
   let serviceTier = model ? text(settings.serviceTier) ?? null : null;
   const currentOnly = !models.length;
@@ -181,12 +187,13 @@ export function createCodexSessionControlAdapter(
         if (catalogs.get(run) === entry) catalogs.delete(run);
         return latest;
       }
+      const options = modelOptions(models);
       const catalog = normalizeModelControlSnapshot({
-        models: modelOptions(models), selected: { model: null, effort: null },
+        models: options.models, selected: { model: null, effort: null },
       });
       if (!catalog) throw new SessionControlContractError('Invalid Codex model catalog', 'contract_violation');
       if (catalog.models.length) {
-        entry.value = { models: catalog.models, expiresAt: Date.now() + CATALOG_TTL_MS };
+        entry.value = { models: catalog.models, aliases: options.aliases, expiresAt: Date.now() + CATALOG_TTL_MS };
       }
       return latest;
     };

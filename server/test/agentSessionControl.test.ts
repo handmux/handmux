@@ -267,6 +267,41 @@ describe('Agent Session Control', () => {
     expect((await adapter.readModelControl(run))?.selected.serviceTier).toBe('flex');
   });
 
+  it('keeps Fast and reasoning options after disabling Fast on a Codex catalog alias', async () => {
+    const settings = { model: 'catalog-id', effort: 'high', serviceTier: 'fast' };
+    const adapter = createCodexSessionControlAdapter({
+      models: async () => [{
+        id: 'catalog-id', model: 'gpt-5.6', serviceTiers: [{ id: 'priority', name: 'Fast' }],
+        supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }],
+      }],
+      status: async () => settings,
+      updateSettings: async (_pane, _threadId, patch) => Object.assign(settings, patch),
+    });
+    const run = lease();
+    const snapshot = await adapter.readModelControl(run, { catalog: true });
+    expect(snapshot?.selected).toEqual({ model: 'gpt-5.6', effort: 'high', serviceTier: 'priority' });
+    const updated = await adapter.updateModelControl!(run, { serviceTier: null });
+    expect(updated.selected).toEqual({ model: 'gpt-5.6', effort: 'high', serviceTier: null });
+    expect(updated.models).toMatchObject([{
+      id: 'gpt-5.6', serviceTierToggleId: 'priority', efforts: [{ id: 'medium' }, { id: 'high' }],
+    }]);
+  });
+
+  it('prefers exact native model IDs and never resolves an ambiguous Codex alias', async () => {
+    let model = 'exact';
+    const adapter = createCodexSessionControlAdapter({
+      models: async () => [
+        { id: 'exact', model: 'other' }, { id: 'catalog', model: 'exact' },
+        { id: 'shared', model: 'one' }, { id: 'shared', model: 'two' },
+      ],
+      status: async () => ({ model }), updateSettings: async () => ({}),
+    });
+    const run = lease();
+    expect((await adapter.readModelControl(run, { catalog: true }))?.selected.model).toBe('exact');
+    model = 'shared';
+    expect((await adapter.readModelControl(run))?.selected.model).toBe('shared');
+  });
+
   it('labels Codex fast tiers without overriding explicit names', async () => {
     const adapter = createCodexSessionControlAdapter({
       models: async () => [

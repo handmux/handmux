@@ -718,6 +718,7 @@ export default {
   'chat.stop': 'Stop',
   'chat.stopTitle': 'Stop the current task?',
   'chat.stopBody': 'The turn currently in progress will be interrupted.',
+'chat.config.openFast': 'Configure model, Fast, and reasoning effort',
 'chat.config.open': 'Configure model, service tier, and reasoning effort',
 'chat.config.title': 'Model settings',
 'chat.config.model': 'Model',
