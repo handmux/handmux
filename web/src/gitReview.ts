@@ -59,3 +59,12 @@ export async function gitWatch(repo: string, path: string, signal?: AbortSignal)
   if (typeof stamp !== 'string' || !stamp) return invalid('watch');
   return stamp;
 }
+
+// Deliberately separate from all read/refresh requests. Only the confirmation
+// action supplies this call, and the server resolves the named remote itself.
+export async function gitFetch(repo: string, remote: string, signal: AbortSignal): Promise<void> {
+  const result = await requestJson('/api/git/fetch', {
+    method: 'POST', body: JSON.stringify({repo, remote, confirmed: true}), signal, timeoutMs: 50_000,
+  });
+  if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) invalid('fetch');
+}

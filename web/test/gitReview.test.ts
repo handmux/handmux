@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { gitBases, gitCompare, gitWatch, gitWorktrees } from '../src/gitReview.js';
+import { gitFetch, gitBases, gitCompare, gitWatch, gitWorktrees } from '../src/gitReview.js';
 import { requestJson } from '../src/apiRequest.js';
 
 vi.mock('../src/apiRequest.js', () => ({ requestJson: vi.fn() }));
@@ -50,4 +50,14 @@ it('watches a literal path with cancellation and validates the stamp', async () 
     '/api/git/watch?' + new URLSearchParams({ repo: path, path: file }), expect.objectContaining({ signal }),
   );
   await expect(gitWatch(path, file)).rejects.toThrow('invalid response');
+});
+
+it('requires a confirmed POST for a single remote and validates the response', async () => {
+  const signal = new AbortController().signal;
+  request.mockResolvedValueOnce({ok:true}).mockResolvedValueOnce({});
+  await gitFetch(path, 'origin', signal);
+  expect(request).toHaveBeenLastCalledWith('/api/git/fetch', expect.objectContaining({
+    method: 'POST', body: JSON.stringify({repo:path,remote:'origin',confirmed:true}),signal,
+  }));
+  await expect(gitFetch(path, 'origin', signal)).rejects.toThrow('invalid response');
 });

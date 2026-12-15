@@ -8,6 +8,7 @@ import { useExitConfirm } from '../src/hooks/useExitConfirm.js';
 import { createRoot } from 'react-dom/client';
 
 vi.mock('../src/gitReview.js', () => ({
+  gitFetch: vi.fn(),
   gitWorktrees: vi.fn(async () => []),
   gitBases: vi.fn(async () => ({refs:[],preferred:null})),
   gitCompare: vi.fn(),
@@ -295,9 +296,9 @@ describe('GitPanel', () => {
     expect(q('.git-work-list .git-clean').textContent).toBe(t('git.cleanTree'));
     await act(async () => q('.git-branch-trigger').click());
     await act(async () => qa('.git-dd-item')[1].click());
-    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'topic'});
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'refs/heads/topic'});
     await act(async () => q('.git-refresh').click());
-    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'topic'});
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'refs/heads/topic'});
     await act(async () => q('.git-branch-trigger').click());
     await act(async () => q('.git-dd-item').click());
     expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20});
@@ -396,6 +397,100 @@ describe('GitPanel', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it('shows the selected local divergence and keeps remote history separate even for identical short names', async () => {
+    const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
+    store = ['/repo'];
+    api.gitBranches.mockResolvedValueOnce({
+      branches:[
+        {name:'main',current:true,upstream:'origin/main',ahead:3,behind:2},
+        {name:'origin/main',current:false},
+        {name:'topic',current:false,upstream:'origin/topic',upstreamGone:true},
+      ],
+      remoteBranches:['origin/main'],remotes:['origin'],
+    });
+    await render({open:true});
+    const trigger = q('.git-branch-trigger');
+    expect(trigger.querySelector('.git-branch-name').textContent).toBe('main');
+    expect(trigger.querySelector('.git-ahead').textContent).toBe('3');
+    expect(trigger.querySelector('.git-behind').textContent).toBe('2');
+    await act(async () => trigger.click());
+    const items = qa('.git-branch-item');
+    expect(items[1].textContent).toContain(t('git.localOnly'));
+    expect(items[2].textContent).toContain(t('git.upstreamGone'));
+    expect(items[2].querySelector('.git-divergence')).toBeNull();
+    await act(async () => items[3].click());
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'refs/remotes/origin/main'});
+    expect(trigger.textContent).toContain(t('git.remote'));
+    expect(trigger.querySelector('.git-divergence')).toBeNull();
+    expect(q('.git-branch-bar-name').textContent).toBe('main');
+    await act(async () => trigger.click());
+    expect(qa('.git-branch-item[aria-pressed=true]')).toHaveLength(1);
+    await act(async () => qa('.git-branch-item')[1].click());
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'refs/heads/origin/main'});
+    expect(review.gitFetch).not.toHaveBeenCalled();
+  });
+
+  it('fetches only after explicit confirmation and refreshes divergence for the selected remote', async () => {
+    const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
+    store = ['/repo'];
+    const listing = behind => ({
+      branches:[{name:'main',current:true,upstream:'mirror/main',ahead:0,behind}],
+      remoteBranches:[], remotes:['mirror','origin'],
+    });
+    api.gitBranches.mockResolvedValueOnce(listing(0)).mockResolvedValueOnce(listing(0)).mockResolvedValueOnce(listing(4));
+    await render({open:true});
+    await act(async () => q('.git-refresh').click());
+    expect(q('.git-branch-trigger .git-divergence')).toBeNull();
+    await act(async () => q('.git-branch-trigger').click());
+    await act(async () => q('.git-fetch').click());
+    expect(q('[role=alertdialog]').textContent).toContain('git fetch');
+    expect(q('#git-fetch-body').textContent).toContain('mirror');
+    expect(q('.git-fetch-path').textContent).toBe('/repo');
+    await back();
+    expect(q('[role=alertdialog]')).toBeNull();
+    expect(q('.git-dd-menu')).not.toBeNull();
+    await act(async () => q('.git-fetch').click());
+    await act(async () => q('.settings-confirm-actions button').click());
+    expect(review.gitFetch).not.toHaveBeenCalled();
+    await act(async () => q('.git-fetch').click());
+    await act(async () => q('.git-fetch-remotes button:last-child').click());
+    expect(q('#git-fetch-body').textContent).toContain('origin');
+    await act(async () => q('.git-fetch-remotes button').click());
+    expect(q('#git-fetch-body').textContent).toContain('mirror');
+    let finish;
+    review.gitFetch.mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
+    const confirm = q('.settings-confirm-actions button:last-child');
+    await act(async () => { confirm.click(); confirm.click(); });
+    expect(review.gitFetch).toHaveBeenCalledTimes(1);
+    expect(review.gitFetch).toHaveBeenCalledWith('/repo','mirror',expect.anything());
+    expect(confirm.disabled).toBe(true);
+    await act(async () => finish());
+    expect(q('[role=alertdialog]')).toBeNull();
+    expect(q('.git-branch-trigger .git-behind').textContent).toBe('4');
+    expect(q('.git-fetch-row [role=status]').textContent).toContain('mirror');
+  });
+
+  it('keeps a failed fetch actionable and aborts an in-flight retry on cancel', async () => {
+    const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
+    store = ['/repo'];
+    api.gitBranches.mockResolvedValueOnce({branches:[],remotes:['origin']});
+    review.gitFetch.mockRejectedValueOnce(new Error('unsupported remote')).mockImplementationOnce(() => new Promise(() => {}));
+    await render({open:true});
+    await act(async () => q('.git-branch-trigger').click());
+    await act(async () => q('.git-fetch').click());
+    await act(async () => q('.settings-confirm-actions button:last-child').click());
+    expect(q('.git-fetch-dialog [role=alert]').textContent).toBe(t('git.fetchUnsupported'));
+    await act(async () => q('.settings-confirm-actions button:last-child').click());
+    const signal = review.gitFetch.mock.calls[1][2];
+    expect(signal.aborted).toBe(false);
+    await act(async () => q('.settings-confirm-actions button').click());
+    expect(signal.aborted).toBe(true);
+    expect(api.gitBranches).toHaveBeenCalledTimes(2);
+  });
+
   it('shows changes and history together with one branch picker', async () => {
     store = ['/home/u/proj'];
     await render({ open: true });
@@ -426,7 +521,7 @@ describe('GitPanel', () => {
     act(() => featureItem.closest('.git-dd-item').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await settle();
     // commits re-fetched for the picked branch via the read-only ref arg (never a checkout)
-    expect(api.gitLog).toHaveBeenCalledWith('/home/u/proj', { ref: 'feature', limit: 20 });
+    expect(api.gitLog).toHaveBeenCalledWith('/home/u/proj', { ref: 'refs/heads/feature', limit: 20 });
     expect(q('.git-branch-bar-name').textContent).toContain('main');
     expect(q('.git-branch-trigger').textContent).toContain('feature');
     expect(q('.git-dd-menu')).toBeNull();                              // menu closes after picking

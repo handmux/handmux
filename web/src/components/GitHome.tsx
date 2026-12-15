@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { gitWorktree, gitBranches, gitLog, gitStats, gitStatus } from '../api.js';
-import { parseGitBranches, parseGitLog, parseGitStats, parseGitSummary, parseGitStatus, type GitBranch, type GitChange, type GitCommitSummary } from '../gitContracts.js';
+import { parseGitBranchList, parseGitLog, parseGitStats, parseGitSummary, parseGitStatus, type GitChange, type GitCommitSummary } from '../gitContracts.js';
 import { gitBases, gitCompare, gitWorktrees, type GitWorktree } from '../gitReview.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { t } from '../i18n';
@@ -8,7 +8,8 @@ import { formatRelativeTime } from '../format.js';
 import { GitChanges, workingEntries } from './GitChanges.js';
 import type { GitEntry } from './GitReader.js';
 import ActionSheet from './ActionSheet.js';
-import { ArrowUpIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, GitIcon } from './icons.jsx';
+import { GitBranches } from './GitBranches.js';
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, GitIcon } from './icons.jsx';
 
 export type GitPage = 'home' | 'compare' | 'local';
 
@@ -24,7 +25,7 @@ interface HomeProps {
   onRead: (repo: string, entries: GitEntry[], index: number) => void;
 }
 
-type Picker = 'trees' | 'history' | 'compare';
+type Picker = 'trees' | 'compare';
 type Bases = Awaited<ReturnType<typeof gitBases>>;
 type Comparison = Awaited<ReturnType<typeof gitCompare>>;
 
@@ -109,7 +110,10 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
   const [summary,setSummary] = useState<Stats | null>(null);
   const comparing = page !== 'home';
   const [changes, setChanges] = useState<GitChange[] | null>(null);
-  const [branches, setBranches] = useState<GitBranch[]>([]);
+  const [branchList, setBranchList] = useState<ReturnType<typeof parseGitBranchList>>({
+    branches: [], remoteBranches: [], remotes: [],
+  });
+  const {branches} = branchList;
   const [branchRevision, setBranchRevision] = useState(-1);
   const [bases, setBases] = useState<Bases | null>(null);
   const [error, setError] = useState(false);
@@ -141,9 +145,9 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
         setSummary(parseGitSummary(response));
       })().catch(() => {});
     }).catch(() => { if (!signal.aborted) { setChanges(null); setSummary(null); setError(true); } });
-    gitBranches(repo).then(parseGitBranches).then(list => {
-      if (!signal.aborted) { setBranches(list); setBranchRevision(revision); }
-    }).catch(() => { if (!signal.aborted) { setBranches([]); setBranchRevision(revision); setError(true); } });
+    gitBranches(repo).then(parseGitBranchList).then(list => {
+      if (!signal.aborted) { setBranchList(list); setBranchRevision(revision); }
+    }).catch(() => { if (!signal.aborted) { setBranchList({ branches: [], remoteBranches: [], remotes: [] }); setBranchRevision(revision); setError(true); } });
     gitBases(repo,signal).then(data => {
       if (signal.aborted) return;
       let saved = '';
@@ -258,9 +262,8 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
         <button className="git-fold" aria-expanded={!folded[1]} onClick={() => toggle(1)}>
           {folded[1] ? <ChevronRightIcon /> : <ChevronDownIcon />}{t('git.commits')}
         </button>
-        <button className="git-action git-branch-trigger" aria-label={t('git.history')} onClick={() => setPicker('history')}>
-          <span>{branch || t('git.currentBranch')}</span><ChevronDownIcon />
-        </button>
+        <GitBranches repo={repo} name={name} selected={branch} {...branchList} onRefresh={refresh}
+          onSelect={ref => { setBranch(ref); onFold([folded[0],false]); }} />
       </div>
       <Commits key={branch} repo={repo} branch={branch} hidden={folded[1]} revision={revision} open={hash => onCommit(repo,hash)} />
     </div>
@@ -276,15 +279,6 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
             </span>}
           </button>
         ))}
-        {picker === 'history' && <>
-          {!current && <button className="git-dd-item" onClick={() => {setBranch('');setPicker(null);onFold([folded[0],false]);}}>HEAD</button>}
-          {branches.map(b => <button key={b.name} className="git-dd-item" aria-pressed={(branch || name) === b.name}
-            onClick={() => {setBranch(b.current ? '' : b.name);setPicker(null);onFold([folded[0],false]);}}>
-            <span className="git-row-path">{b.name}</span>{b.current && t('git.currentBranch')}
-            {b.upstream && <span className="git-branch-up">{b.upstream} {b.upstreamGone ? t('git.upstreamGone') : <><span className="git-ahead"><ArrowUpIcon />{b.ahead}</span> <span className="git-behind"><ArrowUpIcon />{b.behind}</span></>}</span>}
-            {(branch || name) === b.name && <CheckIcon />}
-          </button>)}
-        </>}
         {picker === 'compare' && bases?.refs.map(ref => <button key={ref} className="git-dd-item"
           aria-pressed={target === ref} onClick={() => selectBase(ref)}>{ref}{target === ref && <CheckIcon />}</button>)}
       </div>

@@ -198,3 +198,18 @@ export function parseGitCommit(response: unknown): GitCommitDetail {
   if (commit.merge !== undefined && typeof commit.merge !== 'boolean') return invalid('git/commit');
   return { message: commit.message, files: commit.files.map(parseChange), ...(commit.merge && { merge: true }) };
 }
+
+export function parseGitBranchList(response: unknown) {
+  const names = (field: string): string[] => {
+    const value = recordOf(response)?.[field];
+    // Older servers only returned the local branches.
+    if (value === undefined) return [];
+    if (!Array.isArray(value) || !value.every(item => typeof item === 'string' && item)) return invalid('git/branches');
+    return value;
+  };
+  return {
+    branches: parseGitBranches(response),
+    remoteBranches: names('remoteBranches'),
+    remotes: names('remotes'),
+  };
+}
