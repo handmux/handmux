@@ -1692,6 +1692,7 @@ export default {
   'doc.stopRead': 'Stop reading',
   'doc.rate': 'Speed',
   'doc.fontSmaller': 'Smaller font',
+  'doc.wordWrap': 'Word wrap',
   'doc.fontLarger': 'Larger font',
   'doc.backToReading': 'Back to what is being read',
   'doc.speakFailed': 'Read-aloud could not start — tap play again.',

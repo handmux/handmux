@@ -19,6 +19,7 @@ import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import {
   CheckIcon, CopyIcon, MoreHorizontalIcon, PauseIcon, PencilIcon, PlayIcon, RefreshIcon, SearchIcon, StopIcon, TocIcon,
 } from './icons.jsx';
+import { ReaderWrapButton, useReaderWrap } from './ReaderWrap.js';
 import ImageViewer from './ImageViewer.jsx';
 import DocToc from './DocToc.jsx';
 import type { DocTocItem } from './DocToc.jsx';
@@ -192,6 +193,7 @@ export default function DocView({
   const [reloading, setReloading] = useState(false);
   const [showTop, setShowTop] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const wordWrap = useReaderWrap(type === 'text' ? wrapRef : null);
   const mdRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLPreElement | null>(null);
   const infoRef = useRef<HTMLDivElement | null>(null);
@@ -211,10 +213,19 @@ export default function DocView({
   const scrollToElement = (el: Element | null | undefined, topOffset: number, smooth = true): void => {
     const wrap = wrapRef.current;
     if (!el || !wrap) return;
-    const top = el.getBoundingClientRect().top - wrap.getBoundingClientRect().top + wrap.scrollTop - topOffset;
+    const bounds = el.getBoundingClientRect();
+    const top = bounds.top - wrap.getBoundingClientRect().top + wrap.scrollTop - topOffset;
+    const text = textRef.current;
+    if (text && !wordWrap) {
+      const viewport = text.getBoundingClientRect();
+      if (bounds.left < viewport.left || bounds.right > viewport.right) {
+        text.scrollLeft += bounds.left - viewport.left - 16;
+      }
+    }
     const next = Math.max(0, top);
     scrollGuardUntil.current = Date.now() + FOLLOW_SCROLL_GUARD_MS;
-    wrap.scrollTo({ top: next, behavior: smooth ? 'smooth' : 'auto' });
+    // WebKit can cancel a smooth vertical scroll during horizontal search navigation.
+    wrap.scrollTo({ top: next, behavior: smooth && !(text && !wordWrap) ? 'smooth' : 'auto' });
   };
   useScreenWakeLock(speech.playing && !speech.paused); // screen sleep kills TTS — hold it awake while reading
 
@@ -547,6 +558,7 @@ export default function DocView({
                 <button className="doc-zoom-btn" onClick={() => bump(1)} disabled={fontIdx >= LAST}
                   aria-label={t('doc.fontLarger')}>A+</button>
               </div>
+              {type === 'text' && <ReaderWrapButton enabled={wordWrap} />}
               <button className="doc-zoom-btn doc-zoom-icon" onClick={() => setFindOpen(true)}
                 aria-label={t('doc.find')}><SearchIcon /></button>
             </>}
@@ -638,7 +650,7 @@ export default function DocView({
       )}
 
       {type === 'text' ? (
-        <pre ref={textRef} className="doc-text" style={{ fontSize: `${FONT_SIZES[fontIdx]}px` }}>{content || ''}</pre>
+        <pre ref={textRef} className="doc-text" data-wrap={wordWrap} style={{ fontSize: `${FONT_SIZES[fontIdx]}px` }}>{content || ''}</pre>
       ) : (
         <div ref={mdRef} className="doc-md" style={{ fontSize: `${FONT_SIZES[fontIdx]}px` }}
           onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />

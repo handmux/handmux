@@ -31,6 +31,35 @@ describe('GitReader', () => {
     expect(screen.queryByText(t('git.noDiff'))).toBeNull();
   });
 
+  it('shares wrapping with the nested source reader and preserves the diff and its selection', async () => {
+    localStorage.removeItem('tw_doc_wrap');
+    gitDiff.mockResolvedValueOnce(added);
+    fetchDoc.mockResolvedValueOnce({ name: 'theme.css', type: 'text', content: 'source' });
+    const { container } = render(<GitReader {...props} />);
+    await screen.findByText(/body/);
+    const diff = container.querySelector('.git-reader-content');
+    const toggle = screen.getByRole('button', { name: t('doc.wordWrap') });
+    const row = diff.querySelector('.git-diff-add');
+    fireEvent.click(row.querySelector('.git-reader-gutter'));
+    row.getBoundingClientRect = () => diff.dataset.wrap === 'true'
+      ? {top: -100, bottom: 80, height: 180} : {top: 20, bottom: 40, height: 20};
+    fireEvent.click(toggle);
+    expect(diff.dataset.wrap).toBe('false');
+    expect(diff.scrollTop).toBe(20);
+    expect(row.classList.contains('selected')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: t('common.more') }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByText(t('git.reader.open')));
+    await screen.findByText('source', {}, { timeout: 5000 });
+    const file = container.querySelector('.git-reader-current');
+    expect(file.querySelector('.doc-text').dataset.wrap).toBe('false');
+    fireEvent.click(within(file).getByRole('button', { name: t('doc.wordWrap') }));
+    fireEvent.click(within(file).getByRole('button', { name: t('common.back') }));
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(diff.dataset.wrap).toBe('true');
+    expect(row.classList.contains('selected')).toBe(true);
+    expect(gitDiff).toHaveBeenCalledTimes(1);
+  });
+
   it('offers a retry for failed requests', async () => {
     gitDiff.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(added);
     render(<GitReader {...props} />);

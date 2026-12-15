@@ -115,6 +115,27 @@ describe('DocView', () => {
     expect(container.querySelector('[aria-label="放大字体"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="朗读"]')).toBeNull();
   });
+  it('remembers line wrapping for source text only, without changing the content', async () => {
+    const source = '  ' + 'long'.repeat(100) + '\n  second';
+    const file = { type: 'text', name: 'a.log', content: source };
+    const toggle = () => container.querySelector('.doc-toolbar [aria-label="自动换行"]');
+    await render(file);
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    await click(toggle());
+    expect(container.querySelector('.doc-text').dataset.wrap).toBe('false');
+    expect(container.querySelector('.doc-text').textContent).toBe(source);
+    expect(localStorage.getItem('tw_doc_wrap')).toBe('0');
+    await render({ type: 'markdown', content: '# Title' });
+    expect(toggle()).toBeNull();
+    await render({ type: 'html', content: 'hello' });
+    expect(toggle()).toBeNull();
+    await act(() => root.render(null));
+    await render(file);
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    await click(toggle());
+    expect(container.querySelector('.doc-text').dataset.wrap).toBe('true');
+  });
+
   it('reuses the file info toolbar without Markdown controls for HTML', async () => {
     await render({ type: 'html', name: 'r.html', content: '<h1>hi</h1>' });
     const toolbar = container.querySelector('.doc-html-wrap > .doc-toolbar');
@@ -277,6 +298,23 @@ describe('DocView 查找', () => {
     await click(container.querySelector('[aria-label="在本文中查找"]'));
     await type(container.querySelector('.doc-find-input'), 'line one');
     expect(container.querySelectorAll('.doc-text mark.doc-find-hit').length).toBe(2);
+  });
+
+  it('reveals offscreen text hits by scrolling the unwrapped source, leaving the toolbar fixed', async () => {
+    localStorage.setItem('tw_doc_wrap', '0');
+    await render({ type: 'text', name: 'a.log', content: 'abc' + ' '.repeat(100) + 'abc' });
+    const text = container.querySelector('.doc-text');
+    text.getBoundingClientRect = () => ({ left: 10, right: 300 });
+    await click(container.querySelector('[aria-label="在本文中查找"]'));
+    await type(container.querySelector('.doc-find-input'), 'abc');
+    const marks = text.querySelectorAll('mark');
+    marks[1].getBoundingClientRect = () => ({ left: 800, right: 818, top: 0 });
+    await click(container.querySelector('[aria-label="下一个匹配"]'));
+    expect(text.scrollLeft).toBeGreaterThan(500);
+    expect(container.querySelector('.doc-md-wrap').scrollLeft).toBe(0);
+    marks[0].getBoundingClientRect = () => ({ left: 26 - text.scrollLeft, right: 44 - text.scrollLeft, top: 0 });
+    await click(container.querySelector('[aria-label="上一个匹配"]'));
+    expect(text.scrollLeft).toBe(0);
   });
 
   it('does not damage read-aloud sentence markers', async () => {

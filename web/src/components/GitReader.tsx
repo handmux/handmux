@@ -11,6 +11,7 @@ import { usePollingLoop } from '../hooks/usePollingLoop.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { t } from '../i18n';
 import { DOC_FONT_SIZES, getDiffFontIndex, setDiffFontIndex } from '../storage.js';
+import { ReaderWrapButton, useReaderWrap } from './ReaderWrap.js';
 import ActionSheet, { type ActionSheetAction } from './ActionSheet.js';
 import { CheckIcon, RefreshIcon, CopyIcon, ChevronRightIcon, FileTextIcon, MoreHorizontalIcon } from './icons.js';
 import './GitReader.css';
@@ -90,6 +91,7 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
   const [copied, setCopied] = useState<string>();
   const [manual, setManual] = useState<string>();
   const content = useRef<HTMLDivElement>(null);
+  const wordWrap = useReaderWrap(content);
   const anchor = useRef<number | null>(null);
   const latest = useRef({ onChanged, limit });
   latest.current = { onChanged, limit };
@@ -204,6 +206,7 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
         <button className="doc-zoom-btn" aria-label={t('git.fontLarger')} disabled={font >= DOC_FONT_SIZES.length - 1}
           onClick={() => zoom(1)}>A+</button>
       </div>
+      <ReaderWrapButton enabled={wordWrap} />
       {position ? <button className="doc-zoom-btn doc-zoom-icon git-reader-copy" onClick={position.onClick}
         aria-label={t(copied === 'position' ? 'common.copied' : 'git.reader.position')}>{position.icon}</button>
         : canRead && <button className="doc-zoom-btn doc-zoom-icon" aria-label={t('git.reader.open')}
@@ -211,7 +214,7 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }
       <button className="doc-zoom-btn doc-zoom-icon" aria-label={t('common.more')} aria-haspopup="dialog"
         onClick={() => { setManual(undefined); setMenu(true); }}><MoreHorizontalIcon /></button>
     </div>
-    <div ref={content} className="git-reader-content" style={{ fontSize: DOC_FONT_SIZES[font] }}>
+    <div ref={content} className="git-reader-content" data-wrap={wordWrap} style={{ fontSize: DOC_FONT_SIZES[font] }}>
       {failed && !data ? <div className="git-empty">
         <div>{t('git.reader.error')}</div>
         <button className="fontbtn" onClick={retry}>{t('common.retry')}</button>
@@ -305,7 +308,7 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
       <div className="git-empty">{t('git.reader.' + data.kind)}</div>}
     {!data.kind && !hunks.length && !renamed && !oldMode &&
       <div className="git-empty">{t(entry.untracked ? 'git.reader.missing' : 'git.noDiff')}</div>}
-    {hunks.length > 0 && <div className="git-diff">
+    {hunks.length > 0 && <div className="git-diff"><div className="git-diff-lines">
       {hunks.map((hunk, i) => {
         const count = remaining;
         remaining -= hunk.lines.length;
@@ -331,7 +334,7 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
           })}
         </div>;
       })}
-    </div>}
+    </div></div>}
     {remaining < 0 && <button className="fontbtn git-reader-load" onClick={showMore}>
       {t('git.reader.more')}
     </button>}

@@ -14,6 +14,14 @@ const base = {
   strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
 } satisfies SVGProps<SVGSVGElement>;
 
+export function WrapTextIcon() {
+  return (
+    <svg {...base}>
+      <path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4m3-3-3 3 3 3M3 18h6" />
+    </svg>
+  );
+}
+
 export function FolderIcon() {
   return (
     <svg {...base}>

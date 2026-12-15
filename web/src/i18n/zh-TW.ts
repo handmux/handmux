@@ -735,6 +735,7 @@ export default {
   'doc.stopRead': '停止朗讀',
   'doc.rate': '語速',
   'doc.fontSmaller': '縮小字型',
+  'doc.wordWrap': '自動換行',
   'doc.fontLarger': '放大字型',
   'doc.backToReading': '回到朗讀位置',
   'doc.speakFailed': '朗讀沒能啟動，請再點一次播放',

@@ -725,6 +725,7 @@ export default {
   'doc.stopRead': '読み上げを停止',
   'doc.rate': '読み上げ速度',
   'doc.fontSmaller': 'フォントを縮小',
+  'doc.wordWrap': '行の折り返し',
   'doc.fontLarger': 'フォントを拡大',
   'doc.backToReading': '読み上げ位置に戻る',
   'doc.speakFailed': '読み上げを開始できませんでした。もう一度再生をタップしてください。',

@@ -16,6 +16,18 @@
   display: grid;
   grid-template-columns: repeat(2, var(--diff-line-width, 4ch)) 2ch minmax(0, 1fr);
 }
+/* All hunks share one horizontal scrollbar and full-width line backgrounds. */
+.git-reader-content[data-wrap="false"] .git-diff {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.git-reader-content[data-wrap="false"] .git-diff-lines {
+  width: max-content;
+  min-width: 100%;
+}
+.git-reader-content[data-wrap="false"] .git-diff-line {
+  grid-template-columns: repeat(2, var(--diff-line-width, 4ch)) 2ch minmax(max-content, 1fr);
+}
 .git-reader-content .git-diff-hunk { display: block; padding: 3px 8px; color: #98b8dc; }
 .git-reader-content .git-line-no, .git-reader-content .git-line-mark {
   user-select: none;
@@ -61,6 +73,7 @@
 }
 @media (max-width: 360px) {
   .git-reader-toolbar.doc-toolbar { padding-inline: 6px; }
+  .git-reader-toolbar .git-reader-count { overflow: hidden; text-overflow: ellipsis; }
   .git-reader-count { font-size: 12px; }
 }
 .git-reader-head {

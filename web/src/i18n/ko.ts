@@ -725,6 +725,7 @@ export default {
   'doc.stopRead': '읽기 중지',
   'doc.rate': '읽기 속도',
   'doc.fontSmaller': '글꼴 축소',
+  'doc.wordWrap': '자동 줄 바꿈',
   'doc.fontLarger': '글꼴 확대',
   'doc.backToReading': '읽는 위치로 돌아가기',
   'doc.speakFailed': '읽기를 시작하지 못했습니다. 재생을 다시 눌러 주세요.',
