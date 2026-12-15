@@ -153,6 +153,22 @@ function prepareRevertTest() {
   return { run, descriptor, request, revertMessage, ready, restore, surface, hold, finish };
 }
 
+it('uses the confirmed first prompt at a page boundary immediately without fetching older rows', async () => {
+  const { ready, surface, hold, finish } = prepareRevertTest();
+  const page = { ...ready, hasMore: true, revertMessageIds: new Set(['old-prompt']) };
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const { container, rerender } = render(surface(page));
+    hold(container);
+    expect(screen.getByRole('button', { name: '回退并编辑' })).toBeTruthy();
+    expect(ready.loadOlder).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    rerender(surface({ ...page, hasMore: false, revertMessageIds: new Set() }));
+    expect(screen.queryByRole('button', { name: '回退并编辑' })).toBeNull();
+    expect(screen.getByRole('button', { name: '复制' })).toBeTruthy();
+  } finally { finish(); }
+});
+
 it('keeps the confirmation open during revert and offers a copy if the composer is unavailable', async () => {
   const { run, descriptor, request, revertMessage, ready, restore, surface, hold, finish } = prepareRevertTest();
   const originalClipboard = navigator.clipboard;

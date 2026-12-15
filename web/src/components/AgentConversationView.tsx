@@ -267,6 +267,13 @@ export default function AgentConversationView({
   const selectedRevertMessage = useMemo(() => {
     if (!copy.ui?.rootId) return null;
     const rows = conversation.canonicalItems ?? conversation.items;
+    if (conversation.revertMessageIds) {
+      const row = rows.find(candidate => `${candidate.key}:message` === copy.ui?.rootId);
+      if (!row || row.provisional || row.live || row.outgoing || row.item.kind !== 'message'
+        || row.item.role !== 'user' || !('id' in row.item)) return null;
+      return conversation.revertMessageIds.has(row.item.id) ? row.item.id : null;
+    }
+    // Compatibility with servers that do not send confirmed prompt IDs.
     const turns = new Set<string>();
     for (const row of rows) {
       const item = row.item;
@@ -280,7 +287,7 @@ export default function AgentConversationView({
         && !item.extensions?.['conversation.answeredQuestions']) return item.id;
     }
     return null;
-  }, [conversation.canonicalItems, conversation.items, conversation.hasMore, copy.ui?.rootId]);
+  }, [conversation.canonicalItems, conversation.items, conversation.hasMore, conversation.revertMessageIds, copy.ui?.rootId]);
   const revertHistory = conversation.revertHistory;
   const canRevert = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun?.sessionId && !!conversation.revertMessage
     && conversation.descriptor?.capabilities.revert === true && !!revertHistory && !!selectedRevertMessage

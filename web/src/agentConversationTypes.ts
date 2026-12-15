@@ -154,6 +154,8 @@ export interface ConversationPage {
   viewId: string;
   historyVersion: string;
   items: ConversationItem[];
+  /** Confirmed prompts, including a preceding page boundary resolved by this read. */
+  revertMessageIds?: string[];
   previousCursor?: string;
   hasMore: boolean;
 }

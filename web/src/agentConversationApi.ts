@@ -397,6 +397,9 @@ export async function readAgentConversationPage(
   if (value?.status !== 'ok' || !page || page.sessionId !== sessionId
     || !bounded(page.viewId, 1024) || !bounded(page.historyVersion, 1024)
     || !Array.isArray(page.items) || typeof page.hasMore !== 'boolean'
+    || (page.revertMessageIds !== undefined && (!Array.isArray(page.revertMessageIds)
+      || page.revertMessageIds.length > page.items.length + 1
+      || !page.revertMessageIds.every(id => bounded(id, 256) && ID_RE.test(id))))
     || (page.previousCursor !== undefined && !bounded(page.previousCursor, 1024))) {
     throw new Error('Agent Conversation page returned an invalid response');
   }
@@ -407,6 +410,7 @@ export async function readAgentConversationPage(
     page: {
       sessionId, viewId: page.viewId, historyVersion: page.historyVersion,
       items: items as ConversationItem[], hasMore: page.hasMore,
+      ...(page.revertMessageIds === undefined ? {} : { revertMessageIds: page.revertMessageIds }),
       ...(page.previousCursor === undefined ? {} : { previousCursor: page.previousCursor }),
     },
   };

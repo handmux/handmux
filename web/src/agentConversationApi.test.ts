@@ -262,6 +262,23 @@ describe('Agent Conversation app facade client', () => {
     }));
   });
 
+  it('keeps explicit revert eligibility separate from legacy pages and rejects invalid IDs', async () => {
+    const run = { agentId: 'codex', paneId: '%1', runId: 'run', sessionId: 'session' };
+    const reply = (revertMessageIds?: unknown) => ({
+      status: 200, ok: true, json: async () => ({ status: 'ok', page: {
+        sessionId: 'session', viewId: 'view', historyVersion: 'history', items: [], hasMore: true, revertMessageIds,
+      } }),
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply(['original'])).mockResolvedValueOnce(reply([]))
+      .mockResolvedValueOnce(reply()).mockResolvedValueOnce(reply([null])));
+    const read = () => readAgentConversationPage(run, { limit: 50 });
+    await expect(read()).resolves.toMatchObject({ page: { revertMessageIds: ['original'] } });
+    await expect(read()).resolves.toMatchObject({ page: { revertMessageIds: [] } });
+    const legacy = await read();
+    expect(legacy.status === 'ok' && legacy.page).not.toHaveProperty('revertMessageIds');
+    await expect(read()).rejects.toThrow('invalid response');
+  });
+
   it('accepts a retained compaction summary beyond the short-label limit', async () => {
     const summary = '摘要'.repeat(2_500);
     vi.stubGlobal('fetch', vi.fn(async () => ({

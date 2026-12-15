@@ -64,6 +64,34 @@ describe('useAgentConversation', () => {
     expect(changed).toHaveBeenCalledOnce();
   });
 
+  it('merges confirmed revert IDs across pages and drops obsolete IDs on replacement', async () => {
+    const run = { agentId: 'codex', paneId: '%1', runId: 'run', sessionId: 'session' };
+    const page = { sessionId: run.sessionId, viewId: 'view', historyVersion: 'v1' };
+    const prompt = (id: string) => ({ id, sessionId: run.sessionId, status: 'complete' as const,
+      kind: 'message' as const, role: 'user' as const, content: [{ type: 'text' as const, text: id }] });
+    vi.mocked(discoverAgentConversation).mockResolvedValueOnce({
+      ...page, session: run, run, capabilities: { history: true, live: 'delta', revert: true },
+    });
+    vi.mocked(readAgentConversationPage).mockResolvedValueOnce({ status: 'ok', page: {
+      ...page, items: [prompt('new'), prompt('follow')], revertMessageIds: ['new'], hasMore: true, previousCursor: 'prev',
+    } }).mockResolvedValueOnce({ status: 'ok', page: {
+      ...page, items: [prompt('old')], revertMessageIds: ['old'], hasMore: false,
+    } }).mockResolvedValueOnce({ status: 'ok', page: {
+      ...page, viewId: 'replacement', items: [prompt('new')], revertMessageIds: [], hasMore: false,
+    } });
+    vi.mocked(streamAgentConversation).mockImplementationOnce(async (_run, options) => {
+      await options?.onReady?.({ viewId: 'view', historyVersion: 'v1', streamSequence: 0 });
+      await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve()));
+    });
+    const { result } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.hasMore).toBe(true));
+    expect(result.current.revertMessageIds).toEqual(new Set(['new']));
+    await act(async () => { await result.current.loadOlder(); });
+    expect(result.current.revertMessageIds).toEqual(new Set(['old', 'new']));
+    await act(async () => { await result.current.loadLatest!({ force: true }); });
+    expect(result.current.revertMessageIds).toEqual(new Set());
+  });
+
   it('returns a confirmed revert result after the same displayed session temporarily loses access', async () => {
     const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const viewId = 'view-1';

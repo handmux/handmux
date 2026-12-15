@@ -68,6 +68,7 @@ export interface AgentConversationController {
   /** Identity-scoped continuity for the visible history, independent of current write access. */
   displayDescriptor?: ConversationDescriptor | null;
   canonicalReady?: boolean;
+  revertMessageIds?: ReadonlySet<string>;
   revertHistory?: Omit<ConversationRevertRequest, 'messageId'>;
   revertMessage?(request: ConversationRevertRequest): Promise<ConversationRevertResult | null>;
   items: AgentConversationViewItem[];
@@ -198,8 +199,25 @@ interface PageState {
   viewId: string;
   historyVersion: string;
   historyStartId: string | undefined;
+  revertMessageIds: ReadonlySet<string> | undefined;
   previousCursor?: string;
   hasMore: boolean;
+}
+
+// A refresh replaces eligibility for every item in that page. Keep earlier
+// confirmations only for rows still displayed in the same history view.
+function confirmedPrompts(
+  previous: PageState | null, page: ConversationPage, visible: AgentConversationProjection,
+): ReadonlySet<string> | undefined {
+  if (!page.revertMessageIds) return undefined; // Older servers omit this field.
+  const ids = new Set(page.revertMessageIds);
+  if (previous?.viewId !== page.viewId || !previous.revertMessageIds?.size) return ids;
+  const refreshed = new Set(page.items.map(item => item.id));
+  for (const slot of visible.slots) {
+    const id = slot.durableItem?.id ?? durableItemId(slot.item);
+    if (id && !refreshed.has(id) && previous.revertMessageIds.has(id)) ids.add(id);
+  }
+  return ids;
 }
 
 function historyStartId(projection: AgentConversationProjection): string | undefined {
@@ -514,11 +532,12 @@ export function useAgentConversation(
     }
     const retainCursor = keepsHistoryStart && previousPage?.viewId === value.viewId
       && previousPage.historyStartId === historyStartId(next);
+    const revertMessageIds = confirmedPrompts(previousPage, value, next);
     const nextPage: PageState = retainCursor ? {
-      ...previousPage, historyVersion: value.historyVersion,
+      ...previousPage, historyVersion: value.historyVersion, revertMessageIds,
     } : {
       viewId: value.viewId, historyVersion: value.historyVersion,
-      historyStartId: historyStartId(next), hasMore: value.hasMore,
+      historyStartId: historyStartId(next), hasMore: value.hasMore, revertMessageIds,
       ...(value.previousCursor === undefined ? {} : { previousCursor: value.previousCursor }),
     };
     if (!retainCursor) {
@@ -1633,6 +1652,7 @@ export function useAgentConversation(
         viewId: result.page.viewId,
         historyVersion: latestVersion === requestedPage.historyVersion ? result.page.historyVersion : latestVersion,
         historyStartId: historyStartId(next),
+        revertMessageIds: confirmedPrompts(pageRef.current, result.page, next),
         hasMore: result.page.hasMore,
         ...(result.page.previousCursor === undefined ? {} : { previousCursor: result.page.previousCursor }),
       };
@@ -1717,7 +1737,8 @@ export function useAgentConversation(
       : null,
     canonicalReady: stateMatchesIdentity && canonicalReady,
     ...(activeDescriptor?.capabilities.revert === true && page && run && activeDescriptor.run?.runId === run.runId
-      ? { revertHistory: { viewId: page.viewId, historyVersion: page.historyVersion }, revertMessage } : {}),
+      ? { revertHistory: { viewId: page.viewId, historyVersion: page.historyVersion }, revertMessage,
+        ...(page.revertMessageIds ? { revertMessageIds: page.revertMessageIds } : {}) } : {}),
     items: projectedItems,
     canonicalItems: items,
     hasMore: stateMatchesIdentity && access?.allowed !== false && page?.hasMore === true
