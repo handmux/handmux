@@ -28,12 +28,12 @@ function classify(stderr: string) {
   return 'fetch failed';
 }
 
-// Read only the user's auth settings inside the isolated bare repo. Do not
-// enable arbitrary global rewrites, includes or hooks during transport.
-async function authentication(temp: string, url: string, signal: AbortSignal) {
+// Match includeIf.gitdir in the selected worktree. --global excludes repository
+// settings. Only the isolated transport receives these authentication options.
+async function authentication(cwd: string, url: string, signal: AbortSignal) {
   const https = /^https:/i.test(url);
   const pattern = https ? '^credential(\\..+)?\\.(helper|username|usehttppath)$' : '^core\\.sshcommand$';
-  const raw = await run(temp, ['config', '--global', '--includes', '-z', '--get-regexp', pattern],
+  const raw = await run(cwd, ['config', '--global', '--includes', '-z', '--get-regexp', pattern],
     signal, { readGlobal: true, allowMissing: true });
   const env: NodeJS.ProcessEnv = { GIT_ASKPASS: '/usr/bin/false', GCM_INTERACTIVE: 'never', SSH_ASKPASS_REQUIRE: 'never' };
   let count = 0;
@@ -180,7 +180,7 @@ async function refresh(cwd: string, common: string, remote: string, url: string,
     await run(temp, [
       'fetch', '--atomic', '--no-tags', '--no-prune', '--no-recurse-submodules',
       '--no-write-fetch-head', '--no-auto-maintenance', '--', url, refspec,
-    ], signal, { objects, auth: await authentication(temp, url, signal) });
+    ], signal, { objects, auth: await authentication(cwd, url, signal) });
     const after = await run(temp, [...list, prefix], signal, { objects });
     const updates: string[] = [];
     const destinations = new Set<string>(['logs']);

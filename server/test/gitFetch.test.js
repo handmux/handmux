@@ -178,6 +178,15 @@ it('uses global SSH identity, user configuration and agent with no interactive p
   expect((await read('environment')).trim()).toBe(join(root, 'home') + '|' + join(root, 'agent') + '|never');
 });
 
+it('resolves global includeIf.gitdir for the original repository without applying local SSH commands', async () => {
+  const include = join(root, 'home', 'team.gitconfig');
+  await git(repo, 'config', '--file', include, 'core.sshCommand', 'ssh -i "$HOME/team-key"');
+  await git(repo, 'config', '--global', 'includeIf.gitdir:' + repo + '/.git.path', include);
+  await git(repo, 'config', 'core.sshCommand', 'false');
+  await expect(service.fetch(repo, 'origin', true)).resolves.toEqual({ ok: true });
+  expect(await read('calls')).toContain('-i ' + join(root, 'home', 'team-key'));
+});
+
 it('uses only trusted HTTPS helpers in the isolated network step and redacts their output', async () => {
   const realGit = (await exec('which', ['git'])).stdout.trim();
   await git(repo, 'config', 'remote.origin.url', 'https://example.invalid/project');
