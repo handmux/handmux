@@ -196,7 +196,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
   </span>;
   const localList = changes == null ? !error && <div className="git-loading">{t('common.loading')}</div>
     : changes.length ? <GitChanges repo={repo} entries={workingEntries(changes)} onRead={read} revision={revision} />
-    : <div className="git-empty">{t('git.cleanTree')}</div>;
+    : <div className="git-empty git-clean">{t('git.cleanTree')}</div>;
   const comparisonStats = comparison?.files.length && comparison.files.every(c => c.added != null && c.removed != null)
     ? comparison.files.reduce((sum,c) => ({added:sum.added+c.added!,removed:sum.removed+c.removed!}),{added:0,removed:0}) : null;
 
@@ -243,8 +243,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
         </button>
         {!!bases?.refs.length && <button className="git-action git-compare"
           onClick={() => bases.preferred ? compare(bases.preferred) : setPicker('compare')}>
-          <span>{bases.preferred ? t('git.against',{ref:bases.preferred}) : t('git.compare')}</span>
-          {bases.preferred ? <ChevronRightIcon /> : <ChevronDownIcon />}
+          <span>{t('git.compare')}</span>
         </button>}
       </div>
       <div className={'git-work-list'+(folded[1]?' expanded':'')} hidden={folded[0]}>{localList}</div>

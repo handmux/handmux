@@ -2581,7 +2581,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-sheet [hidden] { display: none; }
 .git-dashboard > :not(.git-work-list, .git-history) { flex: none; }
 .git-work-list { overflow: auto; max-height: 48%; flex-shrink: 0; }
-.git-work-list.expanded { max-height: none; flex: 1 0 52px; }
+.git-work-list.expanded { max-height: none; min-height: 0; flex: 0 1 auto; }
 .git-dashboard .git-history { min-height: 56px; }
 .git-head svg, .git-row svg, .git-band svg, .git-dd-item svg, .git-branch-bar svg {
   width: 16px; height: 16px; flex: none; vertical-align: middle; }
@@ -2641,6 +2641,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
 .git-error { color: var(--red); font-size: 13px; padding: 14px 16px; }
 .git-loading, .git-empty { color: #6b7a89; font-size: 13px; padding: 16px; }
+.git-empty.git-clean { display: grid; place-items: center; min-height: clamp(56px, 10vh, 84px);
+  box-sizing: border-box; padding: 12px; font-size: 12px; color: #8593a2; text-align: center; }
 .git-empty > .fontbtn { margin-top: 12px; }
 .git-empty > .fontbtn, .doc-loading > .fontbtn { min-height: 44px; }
 /* soft, non-error note (e.g. "picked a directory with no git repo") — grey like .git-empty, never red */

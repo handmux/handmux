@@ -1,6 +1,7 @@
 // web/test/gitPanel.test.jsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { t } from '../src/i18n';
 import { formatRelativeTime } from '../src/format.js';
 import { waitFor } from '@testing-library/react';
 import { useExitConfirm } from '../src/hooks/useExitConfirm.js';
@@ -106,6 +107,20 @@ describe('GitPanel', () => {
     expect(api.gitDiff).toHaveBeenLastCalledWith('/repo',expect.objectContaining({staged:true}));
   });
 
+  it('keeps the comparison label fixed and opens the picker when no base is preferred', async () => {
+    const review = await import('../src/gitReview.js');
+    store = ['/repo'];
+    review.gitBases.mockResolvedValueOnce({refs:['new-target'],preferred:null});
+    await render({open:true});
+    await act(async () => qa('.git-fold')[1].click());
+    expect(q('.git-history').hidden).toBe(true);
+    expect(q('.git-work-list').hidden).toBe(false);
+    expect(q('.git-compare').textContent).toBe(t('git.compare'));
+    expect(q('.git-compare svg')).toBeNull();
+    await act(async () => q('.git-compare').click());
+    expect(q('.git-dd-item').textContent).toBe('new-target');
+  });
+
   it('selects a linked worktree for both the list and the pinned comparison, including refresh', async () => {
     const review = await import('../src/gitReview.js');
     const api = await import('../src/api.js');
@@ -126,6 +141,8 @@ describe('GitPanel', () => {
     expect(api.gitStatus).not.toHaveBeenCalledWith('/side');
     expect(api.gitLog).toHaveBeenCalledTimes(1);
     await act(async () => qa('.git-dd-item')[1].click());
+    expect(q('.git-compare').textContent).toBe(t('git.compare'));
+    expect(q('.git-compare svg')).toBeNull();
     await act(async () => q('.git-compare').click());
     expect(review.gitCompare).toHaveBeenCalledWith('/side','origin/main',expect.anything());
     await act(async () => q('.git-refresh').click());
@@ -227,6 +244,7 @@ describe('GitPanel', () => {
     api.gitBranches.mockResolvedValueOnce({branches:[{name:'main',current:true},{name:'topic',current:false}]});
     api.gitStatus.mockResolvedValueOnce({changes:[]}).mockResolvedValueOnce({changes:[]});
     await render({open:true});
+    expect(q('.git-work-list .git-clean').textContent).toBe(t('git.cleanTree'));
     await act(async () => q('.git-branch-trigger').click());
     await act(async () => qa('.git-dd-item')[1].click());
     expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'topic'});
