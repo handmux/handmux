@@ -1057,9 +1057,12 @@ describe('Codex App Server client', () => {
         app, findRollout: async () => originalPath,
       }) } });
       expect((await service.discover(lease.ref))?.capabilities.revert).toBe(true);
-      const before = await service.readPage(lease.ref, { limit: 10 });
+      // The preceding turn is offscreen. Revert must already work before scrolling to it.
+      const before = await service.readPage(lease.ref, { limit: 2 });
       if (before.status !== 'ok') throw new Error('expected original history');
-      expect(before.page.items.map(({ id }) => id)).toEqual(['codex:turn-a:prompt-a', 'codex:turn-b:prompt-b', 'codex:turn-b:steer-b']);
+      expect(before.page.items.map(({ id }) => id)).toEqual(['codex:turn-b:prompt-b', 'codex:turn-b:steer-b']);
+      expect(before.page.hasMore).toBe(true);
+      expect(before.page.revertMessageIds).toEqual(['codex:turn-b:prompt-b']);
       const history = { viewId: before.page.viewId, historyVersion: before.page.historyVersion };
       if (outcome === 'confirmed') {
         await expect(service.revert(lease, { ...history, messageId: 'codex:turn-b:steer-b' }))

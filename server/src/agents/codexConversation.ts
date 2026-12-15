@@ -1067,17 +1067,31 @@ export function createCodexConversationAdapter({
     }
   }
 
+  // The anchor check reuses native pages fetched for the visible window. Keep
+  // these raw pages local to one Core read, never in the session checkpoint.
+  const pageReads = new WeakMap<AbortSignal, {
+    source: CodexNativeHistorySource;
+    pages: Map<string | undefined, CodexConversationHistoryPage>;
+  }>();
   async function* nativeHistoryMessages(
-    sessionId: string, source: CodexNativeHistorySource, cursor?: string,
+    sessionId: string, source: CodexNativeHistorySource, cursor?: string, readSignal?: AbortSignal,
   ): AsyncGenerator<{ message: CodexTranscriptMessage; nativeCursor?: string }> {
     const list = app.listConversationHistoryItems!;
     const seenCursors = new Set<string>();
+    let batch = readSignal && pageReads.get(readSignal);
+    if (readSignal && batch?.source !== source) {
+      batch = { source, pages: new Map() };
+      pageReads.set(readSignal, batch);
+    }
     for (let pages = 0; pages < MAX_NATIVE_HISTORY_PAGES; pages++) {
-      const page = await list(source.pane, sessionId, {
+      readSignal?.throwIfAborted();
+      const page = batch?.pages.get(cursor) ?? await list(source.pane, sessionId, {
         path: source.path, limit: RECENT_HISTORY_ITEMS,
         ...(cursor === undefined ? {} : { cursor }),
       });
+      readSignal?.throwIfAborted();
       if (nativeHistorySources.get(sessionId) !== source) throw new Error('Codex native history changed while paging');
+      if (batch && batch.pages.size < 6) batch.pages.set(cursor, page);
       for (const entry of page.data) {
         for (const message of projectCodexHistoryItem(entry, source.sourceViewId)) {
           if (message.answeredQuestionIds) {
@@ -1197,13 +1211,13 @@ export function createCodexConversationAdapter({
   }
 
   async function readNativeHistoryRows(
-    sessionId: string, source: CodexNativeHistorySource, limit: number, anchor?: PageAnchor,
+    sessionId: string, source: CodexNativeHistorySource, limit: number, anchor?: PageAnchor, readSignal?: AbortSignal,
   ): Promise<CodexNativeHistoryRow[]> {
     const rows: CodexNativeHistoryRow[] = [];
     const seenItems = new Set<string>();
     const suppressedCompactorItems = suppressedCompactorItemsBySession.get(sessionId) ?? new Set<string>();
     let pastAnchor = anchor === undefined;
-    for await (const { message, nativeCursor } of nativeHistoryMessages(sessionId, source, anchor?.precedingId)) {
+    for await (const { message, nativeCursor } of nativeHistoryMessages(sessionId, source, anchor?.precedingId, readSignal)) {
       const hidden = hiddenCompactorId(message, suppressedCompactorItems);
       if (hidden) {
         if (hidden === anchor?.firstId) pastAnchor = true;
@@ -1226,15 +1240,17 @@ export function createCodexConversationAdapter({
   }
 
   async function readNativeHistorySnapshot(
-    session: AgentSessionRef, source: CodexNativeHistorySource, limit = RECENT_HISTORY_ITEMS,
+    session: AgentSessionRef, source: CodexNativeHistorySource, limit = RECENT_HISTORY_ITEMS, readSignal?: AbortSignal,
   ): Promise<CodexDurableSnapshot> {
     let authority = source;
     for (let attempt = 0; attempt < 2; attempt++) {
       let rows: CodexNativeHistoryRow[];
       try {
-        rows = await readNativeHistoryRows(session.sessionId, authority, Math.max(limit, RECENT_HISTORY_ITEMS));
+        rows = await readNativeHistoryRows(session.sessionId, authority, Math.max(limit, RECENT_HISTORY_ITEMS), undefined, readSignal);
       } catch (cause) {
+        readSignal?.throwIfAborted();
         const current = await confirmNativeHistorySource(session.sessionId, authority);
+        readSignal?.throwIfAborted();
         if (current === authority) throw cause;
         authority = current;
         continue;
@@ -1243,6 +1259,7 @@ export function createCodexConversationAdapter({
       const token = createHash('sha256').update(JSON.stringify(items)).digest('hex');
       if (authority.verifiedToken !== token) {
         const current = await confirmNativeHistorySource(session.sessionId, authority);
+        readSignal?.throwIfAborted();
         if (current !== authority) {
           authority = current;
           continue;
@@ -1474,9 +1491,10 @@ export function createCodexConversationAdapter({
     session: AgentSessionRef,
     suppressionProvider?: () => Promise<ReadonlySet<string>>,
     limit?: number,
+    readSignal?: AbortSignal,
   ): Promise<CodexDurableSnapshot> {
     const native = nativeHistorySources.get(session.sessionId);
-    if (native) return readNativeHistorySnapshot(session, native, limit);
+    if (native) return readNativeHistorySnapshot(session, native, limit, readSignal);
     return guardDurableRead(session.sessionId, async () => {
     const cutoff = useRolloutWindows ? await captureDurableCutoff(session.sessionId) : undefined;
     const file = cutoff ? cutoff.file : await findRollout(sessionsRoot, session.sessionId);
@@ -1611,7 +1629,8 @@ export function createCodexConversationAdapter({
       openingSnapshots.delete(session.sessionId);
       opening.release();
     };
-    const snapshot = opening?.snapshot ?? await readDurableSnapshot(session, undefined, request.limit);
+    const snapshot = opening?.snapshot ?? await readDurableSnapshot(session, undefined, request.limit, request.readSignal);
+    request.readSignal?.throwIfAborted();
     const cursor = request.beforeSourceCursor;
     const anchor = cursor === undefined ? undefined : readPageAnchor(cursor);
     const base = {
@@ -1627,12 +1646,15 @@ export function createCodexConversationAdapter({
       let current: CodexNativeHistorySource | undefined = source;
       if (anchor) {
         try {
-          rows = await readNativeHistoryRows(session.sessionId, source, request.limit, anchor);
+          rows = await readNativeHistoryRows(session.sessionId, source, request.limit, anchor, request.readSignal);
         } catch (cause) {
+          request.readSignal?.throwIfAborted();
           const current = await confirmNativeHistorySource(session.sessionId, source);
+          request.readSignal?.throwIfAborted();
           if (current === source) throw cause;
         }
         current = await confirmNativeHistorySource(session.sessionId, source);
+        request.readSignal?.throwIfAborted();
       }
       if (current === source) {
         const visible = rows.slice(0, request.limit);
@@ -1650,7 +1672,9 @@ export function createCodexConversationAdapter({
           };
         }
       }
-      const latest = await readNativeHistorySnapshot(session, current ?? await confirmNativeHistorySource(session.sessionId, source));
+      request.readSignal?.throwIfAborted();
+      current ??= await confirmNativeHistorySource(session.sessionId, source);
+      const latest = await readNativeHistorySnapshot(session, current, undefined, request.readSignal);
       return { ...base, sourceViewId: latest.sourceViewId, sourceHistoryToken: latest.sourceHistoryToken,
         items: [], hasMore: false };
     }
@@ -1667,6 +1691,7 @@ export function createCodexConversationAdapter({
         && cached.cutoff.endExclusive === cutoff.endExclusive && cached.cutoff.mtimeMs === cutoff.mtimeMs
         && sameRollout(cached.cutoff, cutoff);
       const wider = reusable ? await cached.read : await selectWindow(session, cutoff, suppression, request.limit, anchor);
+      request.readSignal?.throwIfAborted();
       const expanded = wider ?? await expandedRollout(session, cutoff, suppression, key);
       items = expanded.items;
       end = pageEnd(expanded, anchor);

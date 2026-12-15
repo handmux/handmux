@@ -32,6 +32,8 @@ export interface ConversationAdapterDescriptor {
 export interface ConversationAdapterPageRequest {
   beforeSourceCursor?: string;
   limit: number;
+  /** Shared by one visible read and its optional, time-limited boundary checks. */
+  readSignal?: AbortSignal;
   /** Destructive actions must bypass the initial stream checkpoint. */
   fresh?: true;
 }
@@ -147,6 +149,8 @@ export interface ConversationPage {
   items: ConversationItem[];
   previousCursor?: string;
   hasMore: boolean;
+  /** Confirmed prompts in this page, plus a newer boundary prompt if now proven. */
+  revertMessageIds?: string[];
 }
 
 export type ConversationPageResult =

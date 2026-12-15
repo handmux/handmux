@@ -28,6 +28,7 @@ function appHarness() {
   let listener: ((event: unknown) => void) | undefined;
   const close = vi.fn();
   const app = {
+    revertConversation: vi.fn(),
     discover: vi.fn(async () => ({ managed: true, threadId: 'thread-1' })),
     conversationHistoryMetadata: vi.fn(async (_pane?: string, _thread?: string, _refresh?: boolean):
       Promise<{ path: string; historyMode: 'paginated' } | null> => null),
@@ -99,6 +100,28 @@ async function setup(
 }
 
 describe('Codex Conversation adapter', () => {
+  it('shares native history reads with revert checks only within the current page request', async () => {
+    const { harness: { app }, lease, service } = await setup();
+    const metadata = { path: '/fixture/replacement.jsonl', historyMode: 'paginated', revert: true } as const;
+    app.conversationHistoryMetadata.mockResolvedValue(metadata);
+    const data = Array.from({ length: 70 }, (_, i) => ({
+      turnId: i < 53 ? 'prior' : 'latest',
+      item: { id: 'msg-' + i, ...([1, 53, 59].includes(i)
+        ? { type: 'userMessage', content: [{ type: 'text', text: 'prompt ' + i }] }
+        : { type: 'agentMessage', text: 'reply ' + i }) },
+    })).reverse();
+    app.listConversationHistoryItems.mockImplementation(async (_pane, _thread, request) => {
+      const start = Number(request?.cursor ?? 0);
+      const end = start + request!.limit;
+      return { data: data.slice(start, end), nextCursor: end < data.length ? String(end) : null };
+    });
+    for (const expectedReads of [2, 4]) {
+      const result = await service.readPage(lease.ref, { limit: 50 });
+      expect(result).toMatchObject({ page: { revertMessageIds: ['codex:latest:msg-53'] } });
+      expect(app.listConversationHistoryItems).toHaveBeenCalledTimes(expectedReads);
+    }
+  });
+
   it('uses the current native history after Codex replaces the rollout for the same thread', async () => {
     const durable: CodexTranscriptMessage[] = ['retained', 'removed'].map((text, i) => ({
       i, id: `codex:${text}:${text}`, type: 'text', role: 'assistant', text, ts: undefined,

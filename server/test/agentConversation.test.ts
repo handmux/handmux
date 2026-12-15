@@ -165,7 +165,102 @@ describe('Conversation message revert', () => {
     await expect(service.revert(lease, request)).resolves.toEqual({ status: 'rejected', reason: 'stale_run' });
   });
 
-  it.each([false, true])('waits for an older page to prove the first user in a split turn (ineligible first user %s)', async (ineligible) => {
+  it('proves the first prompt before delivering a 50-item window without changing the visible page or cursor', async () => {
+    const { runtime, lease } = await liveRun();
+    const h = adapterHarness();
+    const items: ConversationItem[] = Array.from({ length: 70 }, (_, i) => message('answer-' + i));
+    items[1] = { ...message('older'), role: 'user', groupingId: 'turn-A' };
+    items[53] = { ...message('prompt'), role: 'user', groupingId: 'turn-B' };
+    items[59] = { ...message('steer'), role: 'user', groupingId: 'turn-B' };
+    const discover = h.adapter.discoverNative;
+    h.adapter.discoverNative = async target => {
+      const descriptor = await discover(target);
+      if (descriptor?.run) descriptor.capabilities.revert = true;
+      return descriptor;
+    };
+    h.adapter.revertNative = vi.fn(async () => ({ status: 'reverted' as const, text: 'hello' }));
+    const read = h.adapter.readNativePage;
+    h.adapter.readNativePage = async (session, request) => {
+      const end = request.beforeSourceCursor === undefined ? items.length : Number(request.beforeSourceCursor);
+      h.items = items.slice(Math.max(0, end - request.limit), end);
+      if (end > request.limit) h.sourceCursor = String(end - request.limit);
+      else delete h.sourceCursor;
+      return read(session, request);
+    };
+    const service = new ConversationService({ runs: runtime, adapters: { pi: h.adapter } });
+    const result = await service.readPage(lease.ref, { limit: 50 });
+    if (result.status !== 'ok') throw new Error('expected current page');
+    expect(result.page.items).toEqual(items.slice(20));
+    expect(result.page.hasMore).toBe(true);
+    expect(result.page.revertMessageIds).toEqual(['prompt']);
+    expect(h.readRequests).toHaveLength(2);
+    const again = await service.readPage(lease.ref, { limit: 50 });
+    expect(again).toMatchObject({ page: { revertMessageIds: ['prompt'] } });
+    expect(h.readRequests).toHaveLength(3);
+    const older = await service.readPage(lease.ref, { limit: 50, before: result.page.previousCursor! });
+    expect(older).toMatchObject({ page: { items: items.slice(0, 20), hasMore: false, revertMessageIds: ['older'] } });
+    const readOnly = await service.readPage({ agentId: 'pi', sessionId: 'session-1' }, { limit: 50 });
+    expect(readOnly.status === 'ok' && readOnly.page.revertMessageIds).toBeUndefined();
+    expect(h.readRequests).toHaveLength(5);
+  });
+
+  it.each(['failure', 'timeout', 'history', 'view', 'cycle', 'limit', 'ungrouped'])(
+    'keeps history readable when older evidence is inconclusive (%s)', async fault => {
+      const { runtime, lease } = await liveRun();
+      const h = adapterHarness();
+      const discover = h.adapter.discoverNative;
+      h.adapter.discoverNative = async target => {
+        const descriptor = await discover(target);
+        if (descriptor?.run) descriptor.capabilities.revert = true;
+        return descriptor;
+      };
+      h.adapter.revertNative = vi.fn();
+      const prompt: ConversationItem = { ...message('prompt'), role: 'user', groupingId: 'turn-B' };
+      const older: ConversationItem = { ...message('older'), role: 'user', groupingId: 'turn-A' };
+      let resolving = false;
+      let reads = 0;
+      let now = 0;
+      h.adapter.readNativePage = async ({ sessionId }, { beforeSourceCursor, readSignal }) => {
+        const base = { sessionId, sourceViewId: h.sourceViewId, sourceHistoryToken: h.sourceHistoryToken };
+        if (!beforeSourceCursor) return { ...base, items: [prompt], hasMore: true, previousSourceCursor: 'older' };
+        reads++;
+        if (resolving) return { ...base, items: [older], hasMore: false };
+        if (fault === 'timeout') return new Promise<never>((_, reject) => {
+          readSignal!.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+        if (fault === 'failure') throw new Error('unavailable');
+        if (fault === 'history') return { ...base, sourceHistoryToken: 'changed', items: [older], hasMore: false };
+        if (fault === 'view') return { ...base, sourceViewId: 'other', items: [older], hasMore: false };
+        if (fault === 'ungrouped') return { ...base, items: [{ ...message('unknown'), role: 'user' }], hasMore: false };
+        if (reads > 10) throw new Error('unbounded read');
+        return { ...base, items: [message('reply-' + reads)], hasMore: true,
+          previousSourceCursor: fault === 'cycle' ? 'older' : String(reads) };
+      };
+      const service = new ConversationService({ runs: runtime, adapters: { pi: h.adapter }, now: () => now });
+      const result = await service.readPage(lease.ref, { limit: 1 });
+      if (result.status !== 'ok') throw new Error('expected current page');
+      expect(result.page.items).toEqual([prompt]);
+      expect(result.page.revertMessageIds).toEqual([]);
+      expect(reads).toBe(fault === 'limit' ? 4 : 1);
+      const { viewId, historyVersion } = result.page;
+      await expect(service.revert(lease, { viewId, historyVersion, messageId: 'prompt' }))
+        .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
+      expect(h.adapter.revertNative).not.toHaveBeenCalled();
+      resolving = true;
+      if (fault === 'timeout') {
+        await expect(service.readPage(lease.ref, { limit: 1 })).resolves.toMatchObject({ page: { revertMessageIds: [] } });
+        expect(reads).toBe(1);
+        now += 5_000;
+        await expect(service.readPage(lease.ref, { limit: 1 }))
+          .resolves.toMatchObject({ page: { revertMessageIds: ['prompt'] } });
+        expect(reads).toBe(2);
+      }
+      const page = await service.readPage(lease.ref, { limit: 1, before: result.page.previousCursor! });
+      expect(page).toMatchObject({ page: { items: [older], revertMessageIds: ['older', 'prompt'] } });
+    },
+  );
+
+  it.each([false, true])('distinguishes a steer from the first user in a split turn (ineligible first user %s)', async (ineligible) => {
     const { runtime, lease } = await liveRun();
     const h = adapterHarness();
     const discover = h.adapter.discoverNative;
@@ -208,9 +303,7 @@ describe('Conversation message revert', () => {
       .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
     page = await read(page.previousCursor!);
     expect(page.items.map(({ id }) => id)).toEqual(['original-B']);
-    await expect(service.revert(lease, { ...history, messageId: 'original-B' }))
-      .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
-    await read(page.previousCursor!);
+    expect(page.revertMessageIds).toEqual(ineligible ? [] : ['original-B']);
     await expect(service.revert(lease, { ...history, messageId: 'steer-B' }))
       .resolves.toEqual({ status: 'rejected', reason: 'invalid_anchor' });
     expect(h.adapter.revertNative).not.toHaveBeenCalled();

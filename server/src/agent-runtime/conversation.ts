@@ -95,7 +95,9 @@ interface Projection {
   viewId: string;
   historyVersion: string;
   tailItemId?: string;
-  revertAnchors?: Map<string, ConversationRevertAnchor>;
+  // A null entry records a proven follow-up, never a failed or incomplete read.
+  revertAnchors?: Map<string, ConversationRevertAnchor | null>;
+  timedOutBoundary?: { messageId: string; retryAt: number };
 }
 
 interface CursorRecord {
@@ -108,7 +110,7 @@ interface CursorRecord {
 
 interface RevertBoundary {
   groupingId: string;
-  firstUser: ConversationRevertAnchor | null;
+  firstUser: ConversationRevertAnchor;
 }
 
 interface InFlightSend {
@@ -555,8 +557,10 @@ export class ConversationService {
           );
         }
       }
+      const read = descriptor.capabilities.revert ? new AbortController() : undefined;
       const page = this.#page(await adapter.readNativePage(normalizedSession, {
         limit: request.limit,
+        ...(read ? { readSignal: read.signal } : {}),
         ...(cursor ? { beforeSourceCursor: cursor.sourceCursor } : {}),
       }), normalizedSession.agentId, normalizedSession.sessionId, request.limit);
       let projection: Projection;
@@ -612,11 +616,11 @@ export class ConversationService {
           };
         }
       }
-      const revertBoundary = descriptor.capabilities.revert && page.sourceViewId === projection.sourceViewId
+      const revert = read && page.sourceViewId === projection.sourceViewId
         && page.sourceHistoryToken === projection.sourceHistoryToken
-        ? this.#recordRevertAnchors(projection, page, cursor?.revertBoundary) : undefined;
+        ? await this.#recordRevertAnchors(projection, page, read, cursor?.revertBoundary) : undefined;
       const previousCursor = page.previousSourceCursor === undefined
-        ? undefined : this.#wrapCursor(projection, page.previousSourceCursor, revertBoundary);
+        ? undefined : this.#wrapCursor(projection, page.previousSourceCursor, revert?.pending);
       return {
         status: 'ok',
         page: {
@@ -624,6 +628,7 @@ export class ConversationService {
           viewId: projection.viewId,
           historyVersion: projection.historyVersion,
           items: page.items,
+          ...(descriptor.capabilities.revert ? { revertMessageIds: revert?.ids ?? [] } : {}),
           ...(previousCursor === undefined ? {} : { previousCursor }),
           hasMore: page.hasMore,
         },
@@ -1513,7 +1518,55 @@ export class ConversationService {
     };
   }
 
-  #recordRevertAnchors(projection: Projection, page: ConversationAdapterPage, newer?: RevertBoundary): RevertBoundary | undefined {
+  // A page can begin mid-turn. Read only enough history to find an earlier user
+  // prompt or the beginning. Tool output and late replies cannot prove a boundary.
+  async #firstInTurn(
+    projection: Projection, page: ConversationAdapterPage, anchor: ConversationRevertAnchor, read: AbortController,
+  ): Promise<boolean | undefined> {
+    const timeout = projection.timedOutBoundary;
+    if (timeout?.messageId === anchor.messageId && timeout.retryAt > this.#now()) return undefined;
+    const { agentId, sessionId } = projection;
+    const adapter = this.#adapter(agentId);
+    const seen = new Set<string>();
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => {
+        projection.timedOutBoundary = { messageId: anchor.messageId, retryAt: this.#now() + 5_000 };
+        read.abort();
+        resolve(undefined);
+      }, 750);
+      timer.unref();
+    });
+    try {
+      let cursor = page.previousSourceCursor;
+      for (let index = 0; index < 4 && cursor; index++) {
+        seen.add(cursor);
+        const raw = await Promise.race([deadline, adapter.readNativePage({ agentId, sessionId }, {
+          limit: 50, beforeSourceCursor: cursor, readSignal: read.signal,
+        })]);
+        if (!raw) return undefined;
+        const older = this.#page(raw, agentId, sessionId, 50);
+        if (older.sourceViewId !== page.sourceViewId || older.sourceHistoryToken !== page.sourceHistoryToken
+          || !older.items.length || (older.previousSourceCursor && seen.has(older.previousSourceCursor))) return undefined;
+        if (older.items.some(item => item.kind === 'message' && item.role === 'user'
+          && item.groupingId === anchor.groupingId)) return false;
+        for (let i = older.items.length - 1; i >= 0; i--) {
+          const item = older.items[i]!;
+          if (item.kind !== 'message' || item.role !== 'user') continue;
+          return item.groupingId ? true : undefined;
+        }
+        if (!older.hasMore) return true;
+        cursor = older.previousSourceCursor;
+      }
+    } catch {
+      // Optional evidence must not block browsing. The original cursor can still prove it later.
+    } finally { clearTimeout(timer!); }
+    return undefined;
+  }
+
+  async #recordRevertAnchors(
+    projection: Projection, page: ConversationAdapterPage, read: AbortController, newer?: RevertBoundary,
+  ) {
     const firstUsers = new Map<string, ConversationRevertAnchor | null>();
     let ungroupedUser = false;
     for (const item of page.items) {
@@ -1535,14 +1588,30 @@ export class ConversationService {
     }
     const oldest = page.hasMore ? firstUsers.keys().next().value : undefined;
     const anchors = projection.revertAnchors ??= new Map();
+    const ids: string[] = [];
+    let pending: RevertBoundary | undefined;
     for (const [groupingId, anchor] of firstUsers) {
-      if (groupingId !== oldest && anchor) anchors.set(anchor.messageId, anchor);
+      if (!anchor) continue;
+      const known = anchors.get(anchor.messageId);
+      if (groupingId === oldest && known === null) continue;
+      if (groupingId === oldest && (known?.groupingId !== groupingId || known.textHash !== anchor.textHash)) {
+        anchors.delete(anchor.messageId);
+        const first = await this.#firstInTurn(projection, page, anchor, read);
+        if (first === undefined) {
+          pending = { groupingId, firstUser: anchor };
+          continue;
+        }
+        if (!first) {
+          anchors.set(anchor.messageId, null);
+          continue;
+        }
+      }
+      anchors.delete(anchor.messageId);
+      anchors.set(anchor.messageId, anchor);
+      ids.push(anchor.messageId);
     }
     while (anchors.size > 1_000) anchors.delete(anchors.keys().next().value!);
-
-    // Only the order of user prompts proves the turn boundary. Replies/tools from an older turn
-    // can finish late, so the oldest user group stays pending until a preceding prompt or history start.
-    return oldest === undefined ? undefined : { groupingId: oldest, firstUser: firstUsers.get(oldest) ?? null };
+    return { ids, pending };
   }
 
   #wrapCursor(projection: Projection, sourceCursor: string, revertBoundary?: RevertBoundary): string {
