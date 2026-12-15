@@ -5,10 +5,18 @@ import { waitFor } from '@testing-library/react';
 import { useExitConfirm } from '../src/hooks/useExitConfirm.js';
 import { createRoot } from 'react-dom/client';
 
+vi.mock('../src/gitReview.js', () => ({
+  gitWorktrees: vi.fn(async () => []),
+  gitBases: vi.fn(async () => ({refs:[],preferred:null})),
+  gitCompare: vi.fn(),
+}));
+
 vi.mock('../src/api.js', () => ({
   UnauthorizedError: class extends Error {},
   fetchPaneCwd: vi.fn(async () => ({ cwd: '/home/u/proj' })),
+  gitWorktree: vi.fn(async path => ({path})),
   gitRepos: vi.fn(async () => ({ repos: [{ name: 'proj', path: '/home/u/proj', branch: 'main', dirty: false }] })),
+  gitStats: vi.fn(async () => ({stats:[]})),
   gitStatus: vi.fn(async () => ({ changes: [{ x: 'M', y: ' ', path: 'src/a.js' }] })),
   gitLog: vi.fn(async () => ({ commits: [{ hash: 'abc123', short: 'abc123', subject: 'init', author: 'me', relDate: '1d' }] })),
   gitBranches: vi.fn(async () => ({ branches: [{ name: 'main', current: true, upstream: 'origin/main', ahead: 1, behind: 0 }] })),
@@ -60,7 +68,77 @@ const back = async () => {
   await settle();
 };
 
+const showHistory = () => act(async () => qa('.git-segments button')[1].click());
+
 describe('GitPanel', () => {
+  it('expands untracked folders on demand and returns to the open folder', async () => {
+    const api = await import('../src/api.js');
+    store = ['/home/u/proj'];
+    const folder = 'devtools/console/css/';
+    const file = folder + 'theme.css';
+    api.gitStatus.mockResolvedValueOnce({changes:[folder,'devtools/console/js/'].map(path => ({x:'?',y:'?',path}))})
+      .mockResolvedValueOnce({changes:[{x:'?',y:'?',path:file}]});
+    api.gitDiff.mockResolvedValueOnce({diff:'diff --git a/theme.css b/theme.css\n@@ -0,0 +1 @@\n+body {}\n',truncated:false});
+    await render({open:true});
+    await act(async () => q('.git-row').click());
+    expect(api.gitStatus).toHaveBeenLastCalledWith(store[0],folder);
+    expect(api.gitDiff).not.toHaveBeenCalled();
+    await act(async () => qa('.git-row')[1].click());
+    expect(api.gitDiff).toHaveBeenCalledWith(store[0],expect.objectContaining({path:file,untracked:true}));
+    expect(q('.git-diff-add').textContent).toContain('body {}');
+    await back();
+    expect(q('.git-row').getAttribute('aria-expanded')).toBe('true');
+    expect(qa('.git-row')[1].textContent).toContain('theme.css');
+  });
+
+  it('keeps partially staged changes separate with matching line counts', async () => {
+    const api = await import('../src/api.js');
+    store = ['/repo'];
+    api.gitStatus.mockResolvedValueOnce({changes:[{path:'same.ts',x:'M',y:'M'}]});
+    api.gitStats.mockResolvedValueOnce({stats:[{path:'same.ts',added:2,removed:1,stagedAdded:4,stagedRemoved:3}]});
+    await render({open:true});
+    expect(qa('.git-numbers').map(el => el.textContent)).toEqual(['+2 −1','+4 −3']);
+    await act(async () => qa('.git-row')[0].click());
+    expect(api.gitDiff).toHaveBeenLastCalledWith('/repo',expect.objectContaining({unstaged:true}));
+    await act(async () => qa('.git-reader-bar button')[1].click());
+    expect(api.gitDiff).toHaveBeenLastCalledWith('/repo',expect.objectContaining({staged:true}));
+  });
+
+  it('selects a linked worktree for both the list and the pinned comparison, including refresh', async () => {
+    const review = await import('../src/gitReview.js');
+    const api = await import('../src/api.js');
+    store = ['/main'];
+    const trees = ['/main','/side'].map((path,i) => ({path,main:!i,branch:i?'topic':'main',head:'abc',locked:false}));
+    review.gitWorktrees.mockResolvedValueOnce(trees).mockResolvedValueOnce(trees);
+    const bases = {refs:['origin/main'],preferred:'origin/main'};
+    review.gitBases.mockResolvedValueOnce(bases).mockResolvedValueOnce(bases).mockResolvedValueOnce(bases);
+    review.gitCompare.mockResolvedValue({base:'aa',head:'bb',files:[{x:'A',y:'',path:'new.ts'}]});
+    await render({open:true});
+    expect(api.gitStatus).not.toHaveBeenCalledWith('/side');
+    await act(async () => q('.git-trees').click());
+    expect(qa('.git-dd-item')[1].textContent).toContain('/side');
+    await act(async () => qa('.git-dd-item')[1].click());
+    await act(async () => q('.git-compare').click());
+    expect(review.gitCompare).toHaveBeenCalledWith('/side','origin/main',expect.anything());
+    await act(async () => q('.git-refresh').click());
+    expect(review.gitCompare).toHaveBeenCalledTimes(2);
+    await act(async () => q('.git-row').click());
+    expect(api.gitDiff).toHaveBeenCalledWith('/side',expect.objectContaining({path:'new.ts',base:'aa',head:'bb'}));
+  });
+
+  it('shows the live pane worktree and batches large lists', async () => {
+    const api = await import('../src/api.js');
+    store = ['/previous'];
+    api.fetchPaneCwd.mockResolvedValueOnce({cwd:'/active/src'});
+    api.gitWorktree.mockResolvedValueOnce({path:'/active'});
+    api.gitStatus.mockResolvedValueOnce({changes:Array.from({length:105},(_,i)=>({x:'?',y:'?',path:i+'.txt'}))});
+    await render({open:true,pane:'%1'});
+    expect(api.gitStatus).toHaveBeenCalledWith('/active');
+    expect(qa('.git-row')).toHaveLength(100);
+    await act(async () => q('.git-more').click());
+    expect(qa('.git-row')).toHaveLength(105);
+  });
+
   it('stays mounted but not open when closed (so it can slide up)', async () => {
     await render({ open: false });
     const sheet = q('.git-sheet');
@@ -122,7 +200,7 @@ describe('GitPanel', () => {
     store = ['/home/u/proj'];
     await render({ open: true, onClose });
     await settle();
-    // home shows every section at once → open the commit (提交 is expanded) → open a file (2 levels deep)
+    await showHistory();
     act(() => q('.git-commit-row').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await settle();
     expect(q('.git-commit-msg')).not.toBeNull();       // level 1: commit detail
@@ -134,22 +212,22 @@ describe('GitPanel', () => {
     expect(q('.git-diff')).toBeNull();
     expect(q('.git-commit-msg')).not.toBeNull();
     await back();                                      // → home (branch picker visible), panel still open
-    expect(q('.git-branch-trigger')).not.toBeNull();
+    expect(q('.git-segments')).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();
     await back();                                      // → close (return to main page)
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('shows changes and commits together, with the branch picker in the header', async () => {
+  it('keeps the branch history picker on the commits page', async () => {
     store = ['/home/u/proj'];
     await render({ open: true });
     await settle();
     expect(q('.git-branch-bar-name').textContent).toContain('main'); // current branch on the left
-    expect(q('.git-branch-cur-tag')).not.toBeNull();                 // tagged 当前分支 on entry (HEAD)
-    expect(q('.git-branch-trigger')).not.toBeNull();                 // switch-branch dropdown on the right
-    expect(q('.git-row .git-row-path')?.textContent).toContain('src/a.js'); // 变更 row
-    expect(q('.git-commit-row')).not.toBeNull();                    // 提交 row, no tab switch needed
-    // 分支 is a header dropdown, closed by default → open it.
+    expect(q('.git-branch-trigger')).toBeNull();
+    expect(q('.git-row .git-row-path')?.textContent).toContain('src/a.js');
+    expect(q('.git-commit-row')).toBeNull();
+    await showHistory();
+    expect(q('.git-commit-row')).not.toBeNull();
     expect(q('.git-dd-menu')).toBeNull();
     act(() => q('.git-branch-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await settle();
@@ -165,6 +243,7 @@ describe('GitPanel', () => {
     store = ['/home/u/proj'];
     await render({ open: true });
     await settle();
+    await showHistory();
     api.gitLog.mockClear();
     act(() => q('.git-branch-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await settle();
@@ -183,7 +262,8 @@ describe('GitPanel', () => {
     store = ['/home/u/proj'];
     await render({ open: true });
     await settle();
-    expect(q('.git-commit-row')).not.toBeNull();  // commits visible on entry
+    await showHistory();
+    expect(q('.git-commit-row')).not.toBeNull();
     act(() => q('.git-branch-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await settle();
     // default branches = [main(current)] → tap main, the branch already on screen
@@ -207,7 +287,7 @@ describe('GitPanel', () => {
     expect(q('.git-diff')).not.toBeNull();             // detail
     await back();                                      // → home
     expect(q('.git-diff')).toBeNull();
-    expect(q('.git-branch-trigger')).not.toBeNull();
+    expect(q('.git-segments')).not.toBeNull();
     expect(onClose).not.toHaveBeenCalled();            // home-back must NOT close yet
     await back();                                      // → close panel (return to main page)
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -219,13 +299,13 @@ describe('GitPanel', () => {
     await act(async()=>root.render(<Guard/>)); const guardEntry=history.state;
     store=['/home/u/proj'];
     await act(async()=>root.render(<><Guard/><GitPanel key="old" open onClose={()=>{}} windowId="w1"/></>));
-    await settle();act(()=>q('.git-branch-trigger').click());await settle();expect(q('.git-dd-menu')).not.toBeNull();
+    await showHistory();act(()=>q('.git-branch-trigger').click());await settle();expect(q('.git-dd-menu')).not.toBeNull();
     await act(async()=>root.render(<Guard/>));
     await act(async()=>root.render(<><Guard/><GitPanel key="new" open onClose={onClose} windowId="w1"/></>));
     await settle();act(()=>q('.git-row').click());await settle();expect(q('.git-diff')).not.toBeNull();
     // Let asynchronous cleanup finish; no synthetic pop or mocked history is used.
     await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));});
-    await back();expect(q('.git-diff')).toBeNull();expect(q('.git-branch-trigger')).not.toBeNull();expect(onClose).not.toHaveBeenCalled();
+    await back();expect(q('.git-diff')).toBeNull();expect(q('.git-segments')).not.toBeNull();expect(onClose).not.toHaveBeenCalled();
     await back();expect(onClose).toHaveBeenCalledTimes(1);
     await act(async()=>root.render(<Guard/>));await waitFor(()=>expect(history.state).toEqual(guardEntry));
     expect(onHint).not.toHaveBeenCalled();await back();expect(onHint).toHaveBeenCalledWith(true);
@@ -234,7 +314,7 @@ describe('GitPanel', () => {
 
   it('does not commit a delayed custom history push after its owner unmounts', async () => {
     const base=history.state; store=['/home/u/proj'];
-    await render({open:true});await settle();act(()=>q('.git-branch-trigger').click());await settle();
+    await render({open:true});await showHistory();act(()=>q('.git-branch-trigger').click());await settle();
     await act(async()=>root.render(null));
     await render({open:true});
     await act(async()=>root.render(null));
@@ -250,13 +330,14 @@ describe('GitPanel', () => {
     store = ['/home/u/proj'];
     await render({ open: true });
     await settle();
-    expect(api.gitLog).toHaveBeenCalledWith('/home/u/proj', { ref: undefined, limit: 20 });
+    await showHistory();
+    expect(api.gitLog).toHaveBeenCalledWith('/home/u/proj', { limit: 20 });
     expect(q('.git-more')).not.toBeNull();              // "下拉加载更多" footer on a full page
     api.gitLog.mockClear();
     // jsdom has no layout (scrollHeight/clientHeight = 0) → the handler reads "at the bottom".
-    const body = q('.git-section--mid .git-section-body');
+    const body = q('.git-history');
     act(() => body.dispatchEvent(new Event('scroll', { bubbles: true })));
     await settle();
-    expect(api.gitLog).toHaveBeenCalledWith('/home/u/proj', { ref: undefined, limit: 40 });
+    expect(api.gitLog).toHaveBeenCalledWith('/home/u/proj', { limit: 40 });
   });
 });

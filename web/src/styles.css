@@ -2543,7 +2543,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 /* Top row reuses .file-tabs (flex + bottom border); stretch so .file-min's left divider runs full height. */
 /* Same min-height in both modes so the drill header (back + title, no padded tabs) doesn't collapse
    into a thin sliver — it stays the same height as the repo-tab strip on the home page. */
-.git-head { align-items: stretch; min-height: 42px; }
+.git-head { align-items: stretch; min-height: 44px; }
 .git-back { flex: 0 0 auto; width: 40px; align-self: stretch; display: inline-flex; align-items: center; justify-content: center;
   background: transparent; border: none; color: #9fb0c0; font-size: 26px; line-height: 1; }
 .git-drill-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
@@ -2554,63 +2554,41 @@ button.cmd-text { background: none; border: none; text-align: left; }
 /* Repo tabs mirror the file-manager tab strip: flat, flush, active gets the underline; each tab has
    its own ✕ to unbind, and a leading ＋ adds a binding. No edit mode. */
 .git-tabs-scroll { display: flex; align-items: stretch; overflow-x: auto; flex: 1; -webkit-overflow-scrolling: touch; }
-.git-tab-add { flex: 0 0 auto; width: 40px; display: inline-flex; align-items: center; justify-content: center;
+.git-tab-add { flex: 0 0 auto; width: 44px; display: inline-flex; align-items: center; justify-content: center;
   background: transparent; border: none; border-right: 1px solid #1d2630; color: #8fb2dc; font-size: 20px; line-height: 1; }
 .git-tab { flex: 0 0 auto; display: inline-flex; align-items: center; white-space: nowrap; border-right: 1px solid #1d2630; }
 .git-tab.active { background: #0b0f14; box-shadow: inset 0 -2px 0 var(--blue); }
 .git-tab-label { display: inline-flex; align-items: center; padding: 10px 4px 10px 12px; background: transparent; border: none; color: #9fb0c0; font-size: 13px; }
 .git-tab.active .git-tab-label { color: #e6edf3; }
-.git-tab-x { background: transparent; border: none; color: #6b7a89; font-size: 11px; padding: 0 10px 0 4px; align-self: stretch; }
+.git-tab-x { min-width: 44px; background: transparent; border: none; color: #6b7a89; font-size: 11px; padding: 0 10px 0 4px; align-self: stretch; }
 
-/* Branch row — its own line under the header. Left: current branch (⎇ + ahead/behind). Right: a
-   switch-branch dropdown that re-points 提交 (read-only). */
-.git-branch-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 14px;
-  border-bottom: 1px solid #1d2630; background: #0b0f14; font-size: 13px; }
-.git-branch-bar-name { flex: 1; min-width: 0; color: #cfe0f2; font-weight: 600; display: flex; align-items: center;
-  gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-branch-glyph { color: #8fb2dc; }
-.git-branch-cur-tag { flex: 0 0 auto; font-size: 11px; font-weight: 600; color: var(--green);
-  background: rgba(var(--green-rgb),.12); border: 1px solid rgba(var(--green-rgb),.4); border-radius: 999px; padding: 1px 7px; }
-.git-branch-bar-track { flex: 0 0 auto; font-size: 12px; font-variant-numeric: tabular-nums; display: flex; gap: 5px; }
-.git-branch-dd { position: relative; flex: 0 0 auto; }
-.git-branch-trigger { max-width: 46vw; display: flex; align-items: center; gap: 5px;
-  background: #11161d; border: 1px solid #1d2630; border-radius: 8px; color: #9fb0c0; font-size: 12px; padding: 5px 9px; }
-.git-branch-trigger.other { border-color: #2f6fc0; background: #15212f; color: #cfe0f2; }
-.git-branch-trigger-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-branch-caret { flex: 0 0 auto; display: inline-flex; color: #6b7a89; }
-.git-branch-caret svg { width: 13px; height: 13px; }
-
-.git-dd-backdrop { position: fixed; inset: 0; z-index: 40; }
-.git-dd-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 41; min-width: 56vw; max-width: calc(100vw - 24px);
-  max-height: 56vh; overflow: auto; -webkit-overflow-scrolling: touch; background: #0e141b; border: 1px solid #243040;
-  border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,.5); padding: 4px; }
-.git-dd-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: transparent;
-  border: none; color: #e6edf3; padding: 10px 10px; font-size: 13px; border-radius: 7px; }
-.git-dd-item:active { background: #15212f; }
-.git-dd-item.viewing { background: #15212f; box-shadow: inset 3px 0 0 #2f6fc0; }
-.git-dd-item.current .git-row-path { color: #cfe0f2; font-weight: 600; }
-
-/* Two-zone home: 变更 (top) sizes to its content (capped) and scrolls internally; 提交 (mid) absorbs
-   the remaining height and scrolls. Both collapse to a header. */
-.git-section { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid #161d26; }
-.git-section:not(.open) { flex: 0 0 auto; }
-.git-section.open.git-section--top { flex: 0 1 auto; min-height: 25%; max-height: 50%; }
-.git-section.open.git-section--mid { flex: 1 1 0; min-height: 96px; }
-.git-section-head { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
-  background: #0b0f14; border: none; color: #9fb0c0; padding: 10px 14px; font-size: 13px; font-weight: 600; }
-.git-section-head:active { background: #11161d; }
-.git-section-caret { flex: 0 0 auto; display: inline-flex; color: #6b7a89; transition: transform .15s;
-  transform: rotate(-90deg); }
-.git-section.open .git-section-caret { transform: rotate(0deg); }
-.git-section-caret svg { width: 14px; height: 14px; }
-.git-section-title { flex: 0 0 auto; }
-.git-section-sub { flex: 1; min-width: 0; color: #6b7a89; font-weight: 400; font-size: 12px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-section-count { flex: 0 0 auto; margin-left: auto; color: #6b7a89; font-weight: 400;
-  font-size: 12px; font-variant-numeric: tabular-nums; }
-.git-section-sub + .git-section-count { margin-left: 8px; }
-.git-section-body { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
-.git-more { text-align: center; color: #6b7a89; font-size: 12px; padding: 12px; }
+/* Git viewer: a compact branch summary, two pages, contextual bottom pickers. */
+.git-branch-bar, .git-range { display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 13px; }
+.git-branch-bar-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: #cfe0f2; }
+.git-branch-glyph, .git-action { color: #8fbefa; }
+.git-segments { display: flex; background: #1b232e; padding: 3px; margin: 0 12px 6px; border-radius: 11px; }
+.git-segments button, .git-action { border: none; background: transparent; min-height: 44px; min-width: 44px;
+  font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; }
+.git-segments button { flex: 1; color: #a9b9ca; border-radius: 8px; }
+.git-segments button[aria-pressed=true] { color: #fff; background: #354152; font-weight: 600; }
+.git-action:active { opacity: .65; }
+.git-refresh svg { width: 18px; height: 18px; }
+.git-range .git-action { flex-shrink: 1; }
+.git-compare { margin-left: auto; }
+.git-branch-trigger { text-align: left; padding-inline: 16px; }
+.git-group { font-size: 12px; color: #94a6bb; padding: 12px 14px 4px; }
+.git-numbers { font-variant-numeric: tabular-nums; font-size: 12px; }
+.git-sheet .git-row, .git-sheet .git-back { min-height: 44px; }
+.git-sheet .git-row .git-row-path { white-space: normal; overflow-wrap: anywhere; }
+.git-sheet .git-badge-u { color: var(--red); }
+.git-dd-menu { overflow: auto; max-height: 48vh; }
+.git-compare[aria-pressed=true] { font-weight: 600; }
+.git-dd-item { min-height: 44px; display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  background: transparent; border: none; color: inherit; padding: 10px; font-size: 13px; border-radius: 8px; overflow-wrap: anywhere; }
+.git-dd-item:active, .git-dd-item[aria-pressed=true] { background: #1c2d40; }
+.git-dd-item[aria-pressed=true]::after { content: '✓'; margin-left: auto; color: #8fbefa; }
+.git-tree-path { color: #9fb0c0; font-size: 12px; }
+.git-more { width: 100%; text-align: center; }
 
 .git-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
   padding-bottom: var(--kb-inset, 0px); }
@@ -2641,10 +2619,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-commit-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .git-commit-meta { color: #6b7a89; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.git-branch { gap: 8px; }
-.git-branch.current .git-row-path { color: #cfe0f2; font-weight: 600; }
-.git-branch.viewing { background: #11161d; box-shadow: inset 3px 0 0 #2f6fc0; }
-.git-branch-dot { flex: 0 0 auto; width: 12px; text-align: center; color: var(--green); font-size: 11px; }
 .git-branch-up { flex: 0 0 auto; color: #6b7a89; font-size: 11px; font-variant-numeric: tabular-nums; }
 .git-ahead { color: var(--green); }
 .git-behind { color: #f06b6b; }
@@ -2654,12 +2628,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
   border-bottom: 1px solid #161d26; background: #0e131a; }
 
-/* Diff render — monospace, LONG LINES HORIZONTAL-SCROLL (white-space:pre; overflow-x:auto), never wrap. */
-.git-diff-wrap { display: flex; flex-direction: column; }
-/* A−/A+ zoom — sticky to the top-right of the diff scroll area so it stays reachable while scrolling */
-.git-diff-zoom { position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; justify-content: flex-end; padding: 8px 12px; }
 .git-diff-trunc { position: sticky; top: 0; z-index: 1; background: #3a2a12; color: #f0c674; font-size: 12px; padding: 8px 14px; border-bottom: 1px solid #5a4318; }
-.git-diff-fname { padding: 10px 14px 6px; color: #9fb0c0; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .git-diff { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: inherit; line-height: 1.5;
   white-space: pre; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .git-diff-line { padding: 0 14px; min-width: max-content; }

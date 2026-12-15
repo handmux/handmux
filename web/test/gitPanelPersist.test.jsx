@@ -13,7 +13,7 @@ vi.mock('../src/api.js', () => ({
     if (dir === '/home/u/proj/other') return { repos: [{ name: 'other', path: '/home/u/proj/other' }] };
     return { repos: [] };
   }),
-  gitWorktree: vi.fn(),
+  gitWorktree: vi.fn(async () => null),
   gitStatus: vi.fn(async () => ({ changes: [] })),
   gitLog: vi.fn(async () => ({ commits: [] })),
   gitBranches: vi.fn(async () => ({ branches: [{ name: 'main', current: true }] })),
@@ -75,20 +75,21 @@ describe('GitPanel persistence across close→reopen', () => {
     expect(qa('.git-tab-label')).toEqual(['proj']);
   });
 
-  it('retains the Session repository selection and collapsed sections across a project Git visit', async () => {
+  it('retains the Session repository selection and selected page across a project Git visit', async () => {
     addGitRepos('@1', ['/home/u/proj', '/home/u/second']);
     await render({open:true});
     click([...document.querySelectorAll('.git-tab-label')].find(button => button.textContent === 'second'));
-    click(q('.git-section--top .git-section-head'));
+    await settle();
+    click(q('.git-segments button:last-child'));
     await render({open:false});
     const projectDirectory = {owner:'work', path:'/home/u/project-area'};
-    gitWorktree.mockResolvedValue({path:projectDirectory.path});
+    gitWorktree.mockResolvedValueOnce({path:projectDirectory.path});
     await render({open:true, pane:null, windowId:'project-area', projectDirectory});
     expect(q('.git-tab.active').textContent).toContain('project-area');
     await render({open:false});
     await render({open:true});
     expect(q('.git-tab.active').textContent).toContain('second');
-    expect(q('.git-section--top .git-section-head').getAttribute('aria-expanded')).toBe('false');
+    expect(q('.git-segments button:first-child').getAttribute('aria-pressed')).toBe('false');
   });
 
   it('keeps external bindings available without opening them for a project directory with no repositories', async () => {
