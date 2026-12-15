@@ -2607,6 +2607,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-band { padding: 0; background: #111821; }
 .git-action, .git-fold { display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   border: none; background: transparent; min-height: 44px; min-width: 44px; color: #8fbefa; font-size: 13px; }
+.git-head .git-refresh { border-left: 1px solid #1d2630; }
 .git-band > button { padding: 5px 12px; }
 .git-band > .git-action { max-width: 48%; }
 .git-band > .git-action > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
