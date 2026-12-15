@@ -75,7 +75,7 @@ describe('REST API', () => {
     const workspace = { requestReconcile: vi.fn(), confirmEmpty: vi.fn(async () => {}) };
     const app = appWith({
       ...baseCommands,
-      listSessions: vi.fn(async () => []),
+      listSessions: baseCommands.listSessions,
       newSession: vi.fn(async () => '$7'),
       newWindow: vi.fn(async () => '@9'),
       renameSession: vi.fn(async () => {}),
@@ -622,17 +622,41 @@ describe('REST API', () => {
     await auth(request(appWith(baseCommands)).post('/api/scroll')).send({ pane: 'nope', dir: 'up' }).expect(400);
   });
 
+  it('checks the original session against fresh identity and ownership for both legacy and pinned actions', async () => {
+    const original = { id: '$0', name: 'main', logicalId: 'logical', epoch: '1:100' };
+    const commands = { ...baseCommands, killSession: vi.fn(), renameSession: vi.fn() };
+    let live = original;
+    const terminalBackends = createTerminalBackends(commands, undefined, async fresh => ({
+      ...commands, listSessions: async () => [fresh ? live : original],
+    }));
+    const app = express();
+    app.use('/api', createApiRouter({ token: 'good', commands, terminalBackends }));
+    for (const change of [{ name: 'other' }, { id: '$1' }, { epoch: '2:100' }, { logicalId: 'replacement' }, { projectOwned: true }]) {
+      live = { ...original, ...change };
+      for (const expected of [undefined, original]) {
+        await auth(request(app).delete('/api/sessions?session=%240')).send({ expected }).expect(412);
+        await auth(request(app).patch('/api/sessions')).send({ id: '$0', name: 'next', expected }).expect(412);
+      }
+    }
+    live = original;
+    await auth(request(app).delete('/api/sessions?session=%240')).send({ expected: { ...original, name: 'stale' } }).expect(412);
+    expect(commands.killSession).not.toHaveBeenCalled();
+    expect(commands.renameSession).not.toHaveBeenCalled();
+    await auth(request(app).delete('/api/sessions?session=%240')).send({ expected: original }).expect(204);
+    expect(commands.killSession).toHaveBeenCalledWith('$0', original);
+  });
+
   it('PATCH /sessions renames when the new name is valid and free', async () => {
     const cmds = { ...baseCommands, listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }, { id: '$1', name: 'other' }]), renameSession: vi.fn(async () => {}) };
     const res = await auth(request(appWith(cmds)).patch('/api/sessions')).send({ id: '$0', name: 'prod' }).expect(200);
     expect(res.body).toEqual({ id: '$0', name: 'prod' });
-    expect(cmds.renameSession).toHaveBeenCalledWith('$0', 'prod');
+    expect(cmds.renameSession).toHaveBeenCalledWith('$0', 'prod', { id: '$0', name: 'main' });
   });
 
   it('PATCH /sessions allows renaming to the SAME name (the collision check excludes itself)', async () => {
     const cmds = { ...baseCommands, listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }]), renameSession: vi.fn(async () => {}) };
     await auth(request(appWith(cmds)).patch('/api/sessions')).send({ id: '$0', name: 'main' }).expect(200);
-    expect(cmds.renameSession).toHaveBeenCalledWith('$0', 'main');
+    expect(cmds.renameSession).toHaveBeenCalledWith('$0', 'main', { id: '$0', name: 'main' });
   });
 
   it('PATCH /sessions returns 409 when another session already has the name', async () => {

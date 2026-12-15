@@ -13,7 +13,10 @@ const exec = promisify(execFile);
 it('reads sessions, windows, and split panes once and refreshes after an external change', async () => {
   try { await exec('tmux', ['-V']); } catch { return; }
   const dir = await mkdtemp(join(tmpdir(), 'hm-layout-'));
-  const run = async (args: string[]) => (await exec('tmux', ['-S', join(dir, 's'), '-f', '/dev/null', ...args])).stdout;
+  const env = { ...process.env };
+  delete env.HANDMUX_PROJECT_ROLE;
+  delete env.HANDMUX_PROJECT_TERMINAL;
+  const run = async (args: string[]) => (await exec('tmux', ['-S', join(dir, 's'), '-f', '/dev/null', ...args], { env })).stdout;
   try {
     await run(['new-session', '-d', '-s', 'alpha', '-n', 'one', 'sleep 30']);
     await run(['split-window', '-h', '-t', 'alpha', 'sleep 30']);
@@ -30,7 +33,7 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     const backend = createTerminalBackends({ ...commands, listWindows, listPanes }, undefined, () => terminalLayout(snapshot));
     const rows = await backend.topology(new Set(['$0']));
     expect(rows.map(row => row.session)).toEqual((await commands.listSessions(undefined, run))
-      .map(session => ({ ...session, logicalId: session.name === 'alpha' ? logicalId : null })));
+      .map(session => ({ ...session, epoch: expect.stringMatching(/^\d+:\d+$/), logicalId: session.name === 'alpha' ? logicalId : null })));
     expect(rows[1]?.windows).toEqual([]);
     expect(rows[0]?.windows.map(window => window.name)).toEqual(['one', 'two']);
     await backend.windows('$0', true);
@@ -48,6 +51,17 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     expect((await display.listWindows('$0'))[0]?.name).toBe('one');
     expect((await backend.windows('$0'))[0]?.name).toBe('renamed');
     expect(count).toHaveBeenCalledTimes(2);
+    const original = rows[0]!.session;
+    const changed = { ...original, name: 'two words' };
+    await run(['rename-session', '-t', original.id, changed.name]);
+    await expect(commands.changeSession(original.id, original, 'delete', run)).rejects.toThrow();
+    await expect(commands.changeSession(original.id, { ...changed, epoch: '1:1' }, 'delete', run)).rejects.toThrow();
+    await run(['new-session', '-d', '-s', 'alpha', 'sleep 30']);
+    await expect(commands.changeSession(original.id, original, 'delete', run)).rejects.toThrow();
+    await run(['kill-session', '-t', 'alpha']);
+    await commands.changeSession(original.id, changed, { rename: '-next' }, run);
+    await commands.changeSession(original.id, { ...original, name: '-next' }, 'delete', run);
+    expect((await commands.listSessions(undefined, run)).map(session => session.name)).toEqual(['beta']);
   } finally {
     await run(['kill-server']).catch(() => {});
     await rm(dir, { recursive: true, force: true });

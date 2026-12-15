@@ -511,6 +511,9 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       return target?.kind === 'p' ? rexPaneBackend(requireRex(), target) : null;
     },
     sessions,
+    async tmuxSessions(released?: ReleasedProjectCarriers, fresh = false) {
+      return (await readLayout(fresh)).listSessions(released);
+    },
     async topology(targetIds: ReadonlySet<string> | null, released?: ReleasedProjectCarriers, fresh = false) {
       const layout = readLayout(fresh);
       const roster = await sessions(released, layout, fresh);

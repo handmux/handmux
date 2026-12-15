@@ -2540,12 +2540,12 @@ describe('App window switching', () => {
     const rename=deferred();localStorage.setItem('tw_bound',JSON.stringify(['a','b']));
     api.getSessions.mockResolvedValue([a,b]);api.getWindows.mockResolvedValue([w]);api.getPanes.mockResolvedValue([{id:'%1',active:true,width:80,agent:null}]);
     api.renameSession.mockReturnValue(rename.promise);const view=await renderApp();
-    await act(async()=>{roleEntry.drawer!.onRenameSession!('a')});
+    await act(async()=>{roleEntry.drawer!.onRenameSession!(a)});
     fireEvent.change(requiredElement(view.container,'.settings-card .bind-input'),{target:{value:'renamed'}});
     fireEvent.click(requiredElement(view.container,'.settings-card .bind-confirm'));await flush();
     fireEvent.click(requiredElement(view.container,'.settings-card .settings-close'));await flush();
     await act(async()=>{roleEntry.drawer!.onSwitchProject!()});await flush();
-    await act(async()=>{roleEntry.drawer!.onRenameSession!('b')});await flush();
+    await act(async()=>{roleEntry.drawer!.onRenameSession!(b)});await flush();
     await act(async()=>{rename.resolve({})});await flush();
     expect(location.hash.replace(/^#/, '')).toBe('');
     expect(requiredElement<HTMLInputElement>(view.container,'.settings-card .bind-input').value).toBe('b');
@@ -6611,7 +6611,7 @@ it('prefills the Rex display name and preserves its binding, history, and deep l
     api.getSessionTopology.mockResolvedValue([{ session: updated, windows: [mixed, only] }]);
   });
   await renderApp();
-  await act(async () => { await roleEntry.drawer!.onRenameSession!(session.name); });
+  await act(async () => { await roleEntry.drawer!.onRenameSession!(session); });
   const input = requiredElement<HTMLInputElement>(document, '.settings-card .bind-input');
   expect(input.value).toBe('shared');
   fireEvent.change(input, { target: { value: 'renamed' } });

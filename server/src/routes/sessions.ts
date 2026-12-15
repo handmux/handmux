@@ -14,8 +14,8 @@ interface SessionCommands {
   newSession(name: string, cwd?: string | null, command?: string | null): Promise<string>;
   newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null): Promise<string>;
   paneCurrentPath(paneId: string): Promise<string>;
-  renameSession(sessionId: string, name: string): Promise<unknown>;
-  killSession(sessionId: string): Promise<unknown>;
+  renameSession(sessionId: string, name: string, expected?: TmuxSession): Promise<unknown>;
+  killSession(sessionId: string, expected?: TmuxSession): Promise<unknown>;
   renameWindow(windowId: string, name: string): Promise<unknown>;
   swapWindows(firstWindowId: string, secondWindowId: string): Promise<unknown>;
   killWindow(windowId: string): Promise<unknown>;
@@ -140,6 +140,22 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
     } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
+  // Legacy pages submit only the id. Compare their display hint with a new
+  // observation too. Never let the hint alone authorize a mutation.
+  async function sessionForWrite(id: string, expected: unknown) {
+    const released = projectAgentLaunch?.releasedCarriers;
+    const hint = expected === undefined
+      ? (await terminalBackends.tmuxSessions(released)).find(row => row.id === id)
+      : isRecord(expected) ? expected : null;
+    if (!hint || hint.id !== id || hint.projectOwned || typeof hint.name !== 'string') return null;
+    const live = await terminalBackends.tmuxSessions(released, true);
+    const target = live.find(row => row.id === id);
+    if (!target || target.projectOwned || target.name !== hint.name
+      || (hint.epoch !== undefined && hint.epoch !== target.epoch)
+      || (hint.logicalId != null && hint.logicalId !== target.logicalId)) return null;
+    return { target, live };
+  }
+
   r.patch('/sessions', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
     const { id } = body;
@@ -153,10 +169,12 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
       }
       // Block only a collision with a DIFFERENT session — renaming to the current name is a no-op,
       // not a conflict (the user may have opened the modal and kept the name).
-      if ((await commands.listSessions()).some((s) => s.name === name && s.id !== id)) {
+      const verified = await sessionForWrite(id, body.expected);
+      if (!verified) return res.status(412).json({ error: 'session changed' });
+      if (verified.live.some((s) => s.name === name && s.id !== id)) {
         return res.status(409).json({ error: 'exists' });
       }
-      await commands.renameSession(id, name);
+      await commands.renameSession(id, name, verified.target);
       notify('requestReconcile');
       return res.json({ id, name });
     } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
@@ -167,7 +185,9 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
     if (!isTerminalSessionId(session)) return res.status(400).json({ error: 'bad session id' });
     try {
       if (isSessionId(session)) {
-        await commands.killSession(session);
+        const verified = await sessionForWrite(session, requestBody(req).expected);
+        if (!verified) return res.status(412).json({ error: 'session changed' });
+        await commands.killSession(session, verified.target);
         notify('confirmEmpty');
       } else await terminalBackends.closeRexSession(session, res);
       return res.status(204).end();

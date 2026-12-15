@@ -190,8 +190,8 @@ interface DrawerProps {
   onReloadApp?: () => void;
   onNewWindow?: (sessionName: string) => void;
   onManageWindow?: (sessionName: string, window: TmuxWindow, sessionId?: string, windows?: TmuxWindow[]) => void;
-  onRenameSession?: (sessionName: string) => void;
-  onDeleteSession?: (sessionName: string) => void;
+  onRenameSession?: (session: TmuxSession) => void;
+  onDeleteSession?: (session: TmuxSession) => void;
   onMoveSession?: (sessionName: string, direction: 'up' | 'down', neighbor?: string) => void;
   windowOrderVersion?: number;
   revealRevision?: number;
@@ -427,7 +427,10 @@ export default function Drawer({
   const [expandedPreferences, setExpandedPreferences] = useState<Record<string, boolean>>(() => readExpandedSessions(bound));
   const expandedSessions = new Set(bound.filter((name) => expandedPreferences[name] !== false));
   const [pendingWindow, setPendingWindow] = useState<{ sessionName: string; windowId: string } | null>(null);
-  const [menuSession, setMenuSession] = useState<string | null>(null);
+  // Keep the identity shown when the menu opened through the confirmation tap.
+  const [menuTarget, setMenuSession] = useState<{ name: string; session?: TmuxSession } | null>(null);
+  const menuSession = menuTarget?.name;
+  const menuIdentity = menuTarget?.session;
   useBackButton(!!menuSession, () => setMenuSession(null));
   useEffect(() => { if(!open || rootView!=='session')setMenuSession(null); }, [open,rootView]);
   const pendingSelectionRef = useRef<object | null>(null);
@@ -847,6 +850,7 @@ export default function Drawer({
           )));
           const removed = names.filter(name => cached.ids[name] && (ids[name] !== cached.ids[name]
             || cached.sessions[name]?.backend !== sessionsByName[name]?.backend
+            || cached.sessions[name]?.epoch !== sessionsByName[name]?.epoch
             || cached.sessions[name]?.logicalId !== sessionsByName[name]?.logicalId));
           dropSessions(removed);
         }
@@ -1179,7 +1183,8 @@ export default function Drawer({
           {sessionsReady && <div className="session-sections" role="tree" aria-label={t('drawer.sessionWindowTitle')}>
           {visibleBound.map((name) => {
             const session = topologyCache.current.sessions[name];
-            const identity = sessionDirectory[name] ?? session ?? { name };
+            const menuEntry = sessionDirectory[name] ?? session;
+            const identity = menuEntry ?? { name };
             const label = terminalSessionLabel(identity);
             const canManage = terminalSessionCapabilities(identity).manage;
             const outline = hasCurrentRexTopology(name) ? sessionWindows[name] : undefined;
@@ -1199,7 +1204,7 @@ export default function Drawer({
                 type="button"
                 className="session-section-menu"
                 onClick={(event: MouseEvent<HTMLButtonElement>) => {
-                  event.stopPropagation(); setMenuSession(name);
+                  event.stopPropagation(); setMenuSession({ name, ...(menuEntry ? { session: menuEntry } : {}) });
                 }}
                 aria-label={`${label} ${t('common.more')}`}
                 title={t('common.more')}
@@ -1428,8 +1433,8 @@ export default function Drawer({
         open={!!menuSession}
         title={t('app.manageSession')}
         subtitle={menuSession
-          ? (isRexSessionBinding(menuSession) ? terminalSessionLabel(topologyCache.current.sessions[menuSession] ?? { name: menuSession })
-            : [menuSession, topologyCache.current.ids[menuSession]].filter(Boolean).join(' · '))
+          ? (isRexSessionBinding(menuSession) ? terminalSessionLabel(menuIdentity ?? { name: menuSession })
+            : [menuSession, menuIdentity?.id].filter(Boolean).join(' · '))
           : ''}
         onClose={() => setMenuSession(null)}
         actions={menuSession ? [
@@ -1445,9 +1450,9 @@ export default function Drawer({
               onClick: () => { if (nextSession !== undefined) onMoveSession(menuSession, 'down', nextSession); },
             },
           ]] : []),
-          ...(!terminalSessionCapabilities(topologyCache.current.sessions[menuSession] ?? { name: menuSession }).manage ? [] : [{ key: 'rename', icon: <PencilIcon />, label: t('common.rename'), onClick: () => { onRenameSession(menuSession); setMenuSession(null); } }]),
+          ...(!menuIdentity || !terminalSessionCapabilities(menuIdentity).manage ? [] : [{ key: 'rename', icon: <PencilIcon />, label: t('common.rename'), onClick: () => { onRenameSession(menuIdentity); setMenuSession(null); } }]),
           { key: 'unbind', icon: <XIcon />, label: t('drawer.unbind'), onClick: () => { onUnbind(menuSession); setMenuSession(null); } },
-          ...(!terminalSessionCapabilities(topologyCache.current.sessions[menuSession] ?? { name: menuSession }).manage ? [] : [{ key: 'delete', icon: <XIcon />, label: t('app.deleteSession'), danger: true, confirm: true, confirmLabel: t('app.deleteSessionConfirm'), onClick: () => { onDeleteSession(menuSession); setMenuSession(null); } }]),
+          ...(!menuIdentity || !terminalSessionCapabilities(menuIdentity).manage ? [] : [{ key: 'delete', icon: <XIcon />, label: t('app.deleteSession'), danger: true, confirm: true, confirmLabel: t('app.deleteSessionConfirm'), onClick: () => { onDeleteSession(menuIdentity); setMenuSession(null); } }]),
         ] : []}
       />
     </>

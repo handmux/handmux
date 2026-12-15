@@ -252,6 +252,7 @@ interface ProjectAdoptionTarget {
 const validProjectResourceName=(name:string):boolean=>name.length>0&&name.length<=120;
 
 interface RenameTarget {
+  expected?: HostSession;
   kind: 'session' | 'window';
   id: string;
   name: string;
@@ -262,7 +263,7 @@ interface RenameTarget {
 
 function sessionRenameTarget(session: HostSession): RenameTarget {
   return { kind: 'session', id: session.id, name: terminalSessionNameParts(session).name,
-    ...(session.backend ? { backend: session.backend } : {}) };
+    ...(session.backend ? { backend: session.backend } : { expected: session }) };
 }
 
 interface CompletedChatEntryRequest {
@@ -1751,9 +1752,11 @@ export default function App() {
     if (!target) return;
     if (target.kind === 'session') {
       try {
-        await renameSession(target.id, newName);
+        if (target.expected) await renameSession(target.id, newName, target.expected);
+        else await renameSession(target.id, newName);
       } catch (e) {
         if (handledAuth(e)) throw e;
+        if (e instanceof ApiError && e.status === 412) throw new Error(t('app.workspaceSessionGone'));
         if (e instanceof ApiError && e.status === 409 && (target.backend !== 'rex' || e.code === 'REX_SESSION_EXISTS' || e.code === 'REX_SESSION_CREATING')) {
           throw new Error(t('app.nameExists'));
         }
@@ -2113,32 +2116,23 @@ export default function App() {
     openNewWindowTarget({ session, paneId, ...(source?.renderable !== false ? { cwdPaneId: paneId } : {}) });
   }, [openNewWindowTarget]);
 
-  const renameSessionFromDrawer = useCallback(async (name: string): Promise<void> => {
-    try {
-      const session = current?.session.name === name
-        ? current.session
-        : (await getSessions()).find((candidate) => candidate.name === name);
-      if (!session) return;
-      setRenameTarget(sessionRenameTarget(session));
-    } catch (error) {
-      handledAuth(error);
-    }
-  }, [current, handledAuth]);
+  const renameSessionFromDrawer = useCallback((session: HostSession): void => {
+    if (!session.projectOwned) setRenameTarget(sessionRenameTarget(session));
+  }, []);
 
-  const deleteSessionFromDrawer = useCallback(async (name: string): Promise<void> => {
+  const deleteSessionFromDrawer = useCallback(async (session: HostSession): Promise<void> => {
+    if (session.projectOwned) return;
+    const { name } = session;
     try {
-      const session = current?.session.name === name
-        ? current.session
-        : (await getSessions()).find((candidate) => candidate.name === name);
-      if (!session) return;
-      await deleteSession(session.id);
+      await deleteSession(session.id, session.backend === 'rex' ? undefined : session);
       setBound(removeBoundSession(name));
       reportBound();
       setCurrent((existing) => (existing?.session.id === session.id ? null : existing));
     } catch (error) {
-      if (!handledAuth(error)) window.alert(t('app.deleteFailed'));
+      if (!handledAuth(error)) window.alert(t(error instanceof ApiError && error.status === 412
+        ? 'app.workspaceSessionGone' : 'app.deleteFailed'));
     }
-  }, [current, onAuthFail]);
+  }, [handledAuth]);
 
   const moveSessionFromDrawer = useCallback((name: string, direction: 'up' | 'down', neighbor?: string): void => {
     setBound(moveBoundSessionInStorage(name, direction, neighbor));

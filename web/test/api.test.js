@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
+import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, deleteSession, getSessions, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
 import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexGrid } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -364,6 +364,21 @@ describe('api request timeout', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/input', expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ pane: '%1', hex: '611b5b41' }),
+    }));
+  });
+
+  it('carries the original tmux identity through rename and deletion', async () => {
+    const session = { id: '$0', name: 'main', epoch: '10:20', logicalId: 'logical' };
+    const fetchMock = vi.fn(async () => jsonRes(200, [session]));
+    vi.stubGlobal('fetch', fetchMock);
+    const [expected] = await getSessions();
+    await renameSession('$0', 'prod', expected);
+    await deleteSession('$0', expected);
+    expect(fetchMock).toHaveBeenCalledWith('/api/sessions', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ id: '$0', name: 'prod', expected: session }),
+    }));
+    expect(fetchMock).toHaveBeenCalledWith('/api/sessions?session=%240', expect.objectContaining({
+      method: 'DELETE', body: JSON.stringify({ expected: session }),
     }));
   });
 

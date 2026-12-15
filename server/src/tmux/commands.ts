@@ -8,7 +8,7 @@ import { assertRequestAuthority } from '../requestAuthority.js';
 import { sgrMouseReport } from '../terminalBackendProtocol.js';
 import { submitStartupCommand } from '../terminalStartup.js';
 
-export interface TmuxSession { id: string; name: string; logicalId?: string | null; projectOwned?: boolean }
+export interface TmuxSession { id: string; name: string; epoch?: string; logicalId?: string | null; projectOwned?: boolean }
 export interface TmuxWindow {
   id: string;
   name: string;
@@ -138,7 +138,7 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
 };
 
 export function sessionsFromRows(
-  rows: [string, string, string, string, string, string, string, string?][],
+  rows: [string, string, string, string, string, string, string, string?, string?][],
   releasedCarriers?: ReleasedProjectCarriers,
 ): TmuxSession[] {
   const claims = rows.flatMap(([sessionId, , roleId, terminalId, agentProject, operationId, terminalProject]) => {
@@ -146,7 +146,8 @@ export function sessionsFromRows(
     return (!!roleId !== !!terminalId) && projectId && operationId ? [{sessionId,projectId,roleId,terminalId,operationId}] : [];
   });
   const released = claims.length ? releasedCarriers?.(claims) : undefined;
-  return rows.map(([id, name, role, terminal, , , , logicalId]) => ({
+  return rows.map(([id, name, role, terminal, , , , logicalId, epoch]) => ({
+    ...(epoch ? { epoch } : {}),
     ...(logicalId === undefined ? {} : {
       logicalId: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(logicalId) ? logicalId : null,
     }),
@@ -499,8 +500,9 @@ export async function newWindow(
 // rename-session keeps the session's $id — only the name changes. Self-guard the name (exported
 // boundary to tmux; a name with target-syntax chars would create a hard-to-address session). A
 // duplicate name makes tmux error (runTmux rejects); the route pre-checks and returns a clean 409.
-export async function renameSession(id: string, name: string): Promise<void> {
+export async function renameSession(id: string, name: string, expected?: TmuxSession): Promise<void> {
   if (!isValidSessionName(name)) throw new Error(`invalid session name: ${JSON.stringify(name)}`);
+  if (expected) return changeSession(id, expected, { rename: name });
   await runTmux(['rename-session', '-t', id, name]);
 }
 
@@ -547,7 +549,21 @@ export async function killWindow(id: string): Promise<void> {
   await runTmux(['kill-window', '-t', id]);
 }
 
-export async function killSession(id: string): Promise<void> {
+// Resolve the exact original name and compare the server generation and runtime id
+// in the same tmux command as the write. Never interpolate the PC-created name.
+export async function changeSession(id: string, expected: TmuxSession, change: 'delete' | { rename: string }, run = runTmux): Promise<void> {
+  if (!isSessionId(id) || expected.id !== id || expected.projectOwned || !expected.name
+    || !expected.epoch || !/^\d+:\d+$/.test(expected.epoch)
+    || (change !== 'delete' && !isValidSessionName(change.rename))) throw new Error('Invalid session target');
+  const [pid, start] = expected.epoch.split(':');
+  const matches = `#{&&:#{==:#{pid},${pid}},#{&&:#{==:#{start_time},${start}},#{==:#{session_id},${id}}}}`;
+  const command = change === 'delete' ? `kill-session -t '${id}'` : `rename-session -t '${id}' -- ${change.rename}`;
+  const result = await run(['if-shell', '-F', '-t', `=${expected.name}:`, matches, command, 'display-message -p stale']);
+  if (result.trim()) throw new Error('Session target changed');
+}
+
+export async function killSession(id: string, expected?: TmuxSession): Promise<void> {
+  if (expected) return changeSession(id, expected, 'delete');
   await runTmux(['kill-session', '-t', id]);
 }
 

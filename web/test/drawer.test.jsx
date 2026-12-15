@@ -1545,3 +1545,18 @@ describe('Session menu and pending navigation ownership',()=>{
   await act(async()=>{finish(false);await pending});expect(rows[1].hasAttribute('aria-busy')).toBe(false);
  });
 });
+
+it('pins the original session throughout deletion confirmation', async () => {
+  const original = { id: '$1', name: 'main', epoch: '1:20' };
+  const onDeleteSession = vi.fn();
+  getSessions.mockResolvedValue([original]);
+  await render({ onDeleteSession, bound: ['main'] });
+  await vi.waitFor(() => expect(container.querySelector('.session-section-menu')).toBeTruthy());
+  await act(async () => container.querySelector('.session-section-menu').click());
+  await clickAction('删除会话');
+  getSessions.mockResolvedValue([{ ...original, id: '$9' }]);
+  await render({ onDeleteSession, bound: ['main'], windowOrderVersion: 1 });
+  expect(getSessions).toHaveBeenCalledTimes(2);
+  await act(async () => container.querySelector('.sheet-action.armed').click());
+  expect(onDeleteSession).toHaveBeenCalledWith(original);
+});

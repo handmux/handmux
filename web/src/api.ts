@@ -218,6 +218,7 @@ export async function markAgentTerminalNotificationsRead(
 }
 
 export interface TmuxSession extends TerminalSessionIdentity {
+  epoch?: string;
   logicalId?: string | null;
   projectOwned?: boolean;
   id: string;
@@ -265,6 +266,7 @@ function parseSessions(value: unknown): TmuxSession[] {
     if (typeof session?.id !== 'string' || typeof session.name !== 'string') return [];
     if (session.backend === undefined) return [
       { id: session.id, name: session.name, ...(session.projectOwned === true ? { projectOwned: true } : {}),
+        ...(typeof session.epoch === 'string' ? { epoch: session.epoch } : {}),
         ...(session.logicalId !== undefined ? { logicalId: typeof session.logicalId === 'string' ? session.logicalId : null } : {}) },
     ];
     const capabilities = recordOf(session.capabilities);
@@ -513,10 +515,12 @@ export const createWindow = async (
 ): Promise<TmuxLocationResult> => parseTmuxLocation(await req(
   '/api/windows', { method: 'POST', body: JSON.stringify({ session, pane, name, cwd, cmd }) },
 ));
-export const renameSession = (id: string, name: string): Promise<unknown> =>
-  req('/api/sessions', { method: 'PATCH', body: JSON.stringify({ id, name }) });
-export const deleteSession = (id: string): Promise<unknown> =>
-  req(`/api/sessions?session=${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const renameSession = (id: string, name: string, expected?: TmuxSession): Promise<unknown> =>
+  req('/api/sessions', { method: 'PATCH', body: JSON.stringify({ id, name, expected }) });
+export const deleteSession = (id: string, expected?: TmuxSession): Promise<unknown> =>
+  req(`/api/sessions?session=${encodeURIComponent(id)}`, {
+    method: 'DELETE', ...(expected ? { body: JSON.stringify({ expected }) } : {}),
+  });
 export const renameWindow = (id: string, name: string): Promise<unknown> =>
   req('/api/windows', { method: 'PATCH', body: JSON.stringify({ id, name }) });
 export const deleteWindow = (id: string, scope?: 'window' | 'session'): Promise<unknown> =>

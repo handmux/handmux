@@ -13,15 +13,15 @@ export async function terminalLayout(snapshot: TmuxPaneSnapshot) {
     'HANDMUX_PROJECT_TERMINAL', 'HANDMUX_AGENT_PROJECT', 'HANDMUX_PROJECT_OPERATION', 'HANDMUX_TERMINAL_PROJECT',
     'window_id', 'window_name', 'window_active', 'window_panes', 'window_width', 'window_height',
     'pane_id', 'pane_index', 'pane_active', 'pane_width', 'pane_height', 'pane_current_command',
-    'pane_current_path', 'pane_left', 'pane_top', 'pane_tty', '@handmux_session_id']).catch(error => {
+    'pane_current_path', 'pane_left', 'pane_top', 'pane_tty', '@handmux_session_id', 'pid', 'start_time']).catch(error => {
     if (error instanceof Error && isTmuxServerAbsent(error.message)) return [];
     throw error;
   });
   const seen = new Set<string>();
   for (const [session, sessionName, role, terminal, project, operation, terminalProject,
-    window, name, selected, count, cols, lines, id, index, active, width, height, command, cwd, left, top, tty, logicalId] of rows) {
+    window, name, selected, count, cols, lines, id, index, active, width, height, command, cwd, left, top, tty, logicalId, pid, start] of rows) {
     if (!sessions.has(session)) {
-      sessions.set(session, [session, sessionName, role, terminal, project, operation, terminalProject, logicalId]);
+      sessions.set(session, [session, sessionName, role, terminal, project, operation, terminalProject, logicalId, `${pid}:${start}`]);
       windows.set(session, []);
     }
     if (active === '1') windows.get(session)!.push({
