@@ -22,7 +22,7 @@ function controller(overrides: Partial<AgentSessionControlController> = {}): Age
       models: [{
         id: 'provider/reasoner', label: 'Reasoner',
         efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'low',
-        serviceTiers: [{ id: 'priority', label: 'Fast', description: 'Lower latency' }],
+        serviceTiers: [{ id: 'priority', label: 'Fast', fast: true as const, description: 'Lower latency' }],
       }],
       selected: { model: 'provider/reasoner', effort: 'low', serviceTier: null },
     },
@@ -187,7 +187,7 @@ describe('AgentModelControl', () => {
     const settings = (serviceTier: string | null) => ({
       ...full,
       models: [{ ...full.models[0]!, serviceTierToggleId: 'priority',
-        serviceTiers: [{ id: 'priority', label: 'Fast' }, { id: 'default' }, { id: 'ultrafast' }] }],
+        serviceTiers: [{ id: 'priority', label: 'Fast', fast: true as const }, { id: 'default' }, { id: 'ultrafast' }] }],
       selected: { ...full.selected, serviceTier },
     });
     let active = settings('priority');
@@ -248,11 +248,11 @@ describe('AgentModelControl', () => {
       const snapshot = control.modelControl!;
       const model = snapshot.models[0]!;
       model.serviceTierToggleId = from;
-      model.serviceTiers = [{ id: from, label: 'Fast' }];
+      model.serviceTiers = [{ id: from, label: 'Fast', fast: true as const }];
       snapshot.selected.serviceTier = from;
       snapshot.models.push({
         id: 'next', label: 'Next', efforts: model.efforts,
-        serviceTierToggleId: to, serviceTiers: [{ id: to, label: 'Fast' }],
+        serviceTierToggleId: to, serviceTiers: [{ id: to, label: 'Fast', fast: true as const }],
       });
       const { container } = render(<AgentModelControl control={control} busy={false} openRequest={1} />);
       expect(container.querySelector('.cc-tier-indicator.fast')).toBeTruthy();
@@ -273,13 +273,21 @@ describe('AgentModelControl', () => {
     expect(container.querySelector('.cc-tier-indicator')).toBeNull();
   });
 
+  it('does not infer speed from a provider tier name', () => {
+    const control = controller();
+    control.modelControl!.models[0]!.serviceTiers = [{ id: 'priority', label: 'Fast' }];
+    control.modelControl!.selected.serviceTier = 'priority';
+    const { container } = render(<AgentModelControl control={control} busy={false} />);
+    expect(container.querySelector('.cc-tier-indicator.standard')).toBeTruthy();
+  });
+
   it.each(['fast', 'priority'])('restores the Bolt indicator for selected %s tiers', (tierId) => {
     const control = controller({
       modelControl: {
         canUpdate: true,
         models: [{
           id: 'p/m', label: 'A very long provider-neutral model label', efforts: [{ id: 'high' }],
-          serviceTiers: [{ id: tierId, label: 'Fast' }],
+          serviceTiers: [{ id: tierId, label: 'Fast', fast: true as const }],
         }],
         selected: { model: 'p/m', effort: 'high', serviceTier: tierId },
       },
@@ -306,7 +314,7 @@ describe('AgentModelControl', () => {
         models: [{
           id: 'provider/reasoner', label: 'Reasoner',
           efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'low',
-          serviceTiers: [{ id: 'priority', label: 'Fast' }],
+          serviceTiers: [{ id: 'priority', label: 'Fast', fast: true as const }],
         }],
         selected: { model: 'provider/reasoner', effort: 'low', serviceTier: 'priority' },
       },

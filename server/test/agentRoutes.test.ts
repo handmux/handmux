@@ -519,6 +519,13 @@ describe('Agent app facade routes', () => {
       ...h.lease.ref, refresh: 'true',
     }).expect(200, { control });
     expect(readModelControl).toHaveBeenCalledWith(h.lease, { refresh: true });
+    // 0.38.3 clients only issue one read and don't request a catalog on open.
+    await request(app(supported)).get('/agents/session-control/model').query(h.lease.ref).expect(200);
+    expect(readModelControl).toHaveBeenLastCalledWith(h.lease, { refresh: false, catalog: true });
+    await request(app(supported)).get('/agents/session-control/model').query({
+      ...h.lease.ref, catalog: 'false',
+    }).expect(200);
+    expect(readModelControl).toHaveBeenLastCalledWith(h.lease, { refresh: false });
     await request(app(supported)).get('/agents/session-control/model').query({
       ...h.lease.ref, catalog: 'true',
     }).expect(200, { control });

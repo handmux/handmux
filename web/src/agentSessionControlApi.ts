@@ -8,6 +8,7 @@ export interface AgentModelEffortOption {
 }
 
 export interface AgentServiceTierOption {
+  fast?: true;
   id: string;
   label?: string;
   description?: string;
@@ -76,7 +77,10 @@ function model(value: unknown): AgentModelOption | null {
     || !unique(efforts as AgentModelEffortOption[])) return null;
   const serviceTiers = item.serviceTiers === undefined ? undefined
     : Array.isArray(item.serviceTiers) && item.serviceTiers.length <= 16
-      ? item.serviceTiers.map(option) : [null];
+      ? item.serviceTiers.map(value => {
+        const tier = option(value);
+        return tier && record(value)?.fast === true ? { ...tier, fast: true as const } : tier;
+      }) : [null];
   if (serviceTiers?.some((entry) => entry === null)
     || (serviceTiers && !unique(serviceTiers as AgentServiceTierOption[]))) return null;
   const description = text(item.description, 2_048);
@@ -138,7 +142,7 @@ function query(run: AgentRunRef, { refresh, catalog }: { refresh?: boolean; cata
     paneId: run.paneId,
     runId: run.runId,
     ...(run.sessionId === undefined ? {} : { sessionId: run.sessionId }),
-    ...(refresh ? { refresh: 'true' } : catalog ? { catalog: 'true' } : {}),
+    ...(refresh ? { refresh: 'true' } : { catalog: catalog ? 'true' : 'false' }),
   });
   return params.toString();
 }

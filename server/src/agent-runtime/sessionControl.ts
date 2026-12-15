@@ -7,6 +7,7 @@ export interface AgentModelEffortOption {
 }
 
 export interface AgentServiceTierOption {
+  fast?: true;
   id: string;
   label?: string;
   description?: string;
@@ -98,6 +99,7 @@ function normalizeEffort(value: AgentModelEffortOption): AgentModelEffortOption 
 function normalizeTier(value: AgentServiceTierOption): AgentServiceTierOption | null {
   if (!value || !bounded(value.id, 128)) return null;
   return {
+    ...(value.fast === true ? { fast: true } : {}),
     id: value.id.trim(),
     ...(bounded(value.label, 128) ? { label: value.label.trim() } : {}),
     ...(bounded(value.description, 1_024) ? { description: value.description.trim() } : {}),

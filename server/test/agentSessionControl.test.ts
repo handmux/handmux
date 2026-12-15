@@ -314,7 +314,7 @@ describe('Agent Session Control', () => {
     });
     const run = lease();
     expect((await adapter.readModelControl(run))?.models[0]?.serviceTiers)
-      .toEqual([{ id: 'priority', label: 'Fast' }]);
+      .toEqual([{ id: 'priority', label: 'Fast', fast: true }]);
     expect((await adapter.readModelControl(run, { catalog: true }))?.models.map((m) => m.serviceTiers?.[0]?.label))
       .toEqual(['Fast', 'Fast', 'Express']);
   });
@@ -343,7 +343,7 @@ describe('Agent Session Control', () => {
           id: 'high', label: 'high', description: 'More reasoning',
         }],
         defaultEffort: 'medium', serviceTierToggleId: 'priority',
-        serviceTiers: [{ id: 'priority', label: 'Fast', description: 'Low latency' }],
+        serviceTiers: [{ id: 'priority', label: 'Fast', fast: true, description: 'Low latency' }],
       }],
       selected: { model: 'gpt-5.6', effort: 'high', serviceTier: 'priority' },
     });

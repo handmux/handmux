@@ -6,11 +6,6 @@ import type { AgentModelControlPatch, AgentModelOption } from '../agentSessionCo
 import { BoltIcon, ChevronDownIcon, GaugeIcon, RefreshIcon } from './icons.jsx';
 import DiscreteSlider from './DiscreteSlider.jsx';
 
-function isFastTier(tier: { id: string; label?: string } | null | undefined): boolean {
-  const id = tier?.id.toLowerCase();
-  return id === 'fast' || id === 'priority' || tier?.label?.toLowerCase() === 'fast';
-}
-
 export default function AgentModelControl({
   control,
   busy,
@@ -36,7 +31,7 @@ export default function AgentModelControl({
   // The trigger and switch both reflect only the tiers exposed by this control.
   const selectedTier = tiers.find((tier) => tier.id === snapshot?.selected.serviceTier);
   const toggle = tiers.length === 1 ? tiers[0] : undefined;
-  const fastToggle = toggleId && isFastTier(toggle);
+  const fastToggle = toggleId && toggle?.fast;
   const hint = toggle?.description || (fastToggle ? t('chat.config.fastHint') : undefined);
   useEffect(() => {
     if (control.status === 'unavailable') setOpen(false);
@@ -86,9 +81,9 @@ export default function AgentModelControl({
         <span className="cc-ctx-model">{selectedModel?.label || t('chat.config.model')}</span>
         <span className="cc-ctx-pct">{snapshot?.selected.effort || t('chat.config.effort')}</span>
         {selectedTier && <span
-          className={`cc-tier-indicator ${isFastTier(selectedTier) ? 'fast' : 'standard'}`}
+          className={`cc-tier-indicator ${selectedTier.fast ? 'fast' : 'standard'}`}
           aria-hidden="true">
-          {isFastTier(selectedTier) ? <BoltIcon /> : <GaugeIcon />}
+          {selectedTier.fast ? <BoltIcon /> : <GaugeIcon />}
         </span>}
         <ChevronDownIcon />
       </button>
@@ -164,10 +159,10 @@ export default function AgentModelControl({
                 <label className="agent-model-tier-row">
                   <span>
                     <strong className={`agent-model-tier-title ${
-                      isFastTier(toggle) ? 'fast' : 'standard'
+                      toggle.fast ? 'fast' : 'standard'
                     }`}>
                       {toggle.label || toggle.id}
-                      {isFastTier(toggle) ? <BoltIcon /> : <GaugeIcon />}
+                      {toggle.fast ? <BoltIcon /> : <GaugeIcon />}
                     </strong>
                     {hint && <small>{hint}</small>}
                   </span>

@@ -129,7 +129,8 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
       }
       const control = await runtime.sessionControl.readModelControl(lease, {
         refresh: refresh === 'true',
-        ...(catalog === 'true' ? { catalog: true } : {}),
+        // Legacy clients omit catalog and never request it on picker open.
+        ...(refresh !== 'true' && catalog !== 'false' ? { catalog: true } : {}),
       });
       return res.json({ control });
     } catch (error) {

@@ -37,6 +37,22 @@ afterEach(() => {
 });
 
 describe('useAgentSessionControl', () => {
+  it('allows retry after a failed write supersedes a slow refresh', async () => {
+    const pending = deferred<AgentModelControlSnapshot>();
+    vi.mocked(readAgentModelControl).mockResolvedValueOnce(first)
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(updated);
+    vi.mocked(updateAgentModelControl).mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderHook(() => useAgentSessionControl(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    act(() => { void result.current.refresh(); });
+    await act(async () => { await expect(result.current.update({ effort: 'low' })).rejects.toThrow('offline'); });
+    await act(async () => { pending.resolve(updated); await pending.promise; });
+    expect(result.current.status).toBe('error');
+    expect(result.current.modelControl).toEqual(first);
+    await act(async () => result.current.refresh());
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
   it.each(['refresh', 'update'])('coalesces notifications during %s into one local read', async operation => {
     const pending = deferred<AgentModelControlSnapshot>();
     const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(first).mockResolvedValue(updated);

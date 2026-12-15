@@ -163,6 +163,7 @@ export function useAgentSessionControl(
         clearModel();
         authRef.current?.();
       }
+      setStatus('error');
       setError(message());
       throw cause;
     } finally {

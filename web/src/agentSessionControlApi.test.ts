@@ -19,6 +19,14 @@ describe('parseAgentModelControl', () => {
     expect(parseAgentModelControl(snapshot())).toMatchObject(snapshot());
   });
 
+  it('accepts only an explicit true for the Fast indicator', () => {
+    const parse = (fast: unknown) => parseAgentModelControl({
+      ...snapshot(), models: [{ ...snapshot().models[0], serviceTiers: [{ id: 'fast', fast }] }],
+    })?.models[0]?.serviceTiers?.[0];
+    expect(parse(true)?.fast).toBe(true);
+    expect(parse('true')?.fast).toBeUndefined();
+  });
+
   it('keeps a tier switch only when it references an advertised option', () => {
     const withToggle = (serviceTierToggleId: unknown) => parseAgentModelControl({
       ...snapshot(), models: [{ ...snapshot().models[0], serviceTierToggleId }],
@@ -46,7 +54,7 @@ describe('parseAgentModelControl', () => {
     await readAgentModelControl(run, { catalog: true });
     await readAgentModelControl(run, { refresh: true });
     const base = '/api/agents/session-control/model?agentId=test&paneId=%251&runId=r1&sessionId=s1';
-    expect(request.mock.calls.map(([path]) => path)).toEqual([base, base + '&catalog=true', base + '&refresh=true']);
+    expect(request.mock.calls.map(([path]) => path)).toEqual([base + '&catalog=false', base + '&catalog=true', base + '&refresh=true']);
   });
 
   it('fails closed for duplicate identities and foreign defaults', () => {

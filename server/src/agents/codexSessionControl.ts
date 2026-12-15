@@ -94,6 +94,9 @@ function modelOptions(value: unknown) {
     const efforts = effortOptions(item.supportedReasoningEfforts);
     const defaultEffort = text(item.defaultReasoningEffort);
     const serviceTiers = tierOptions(item);
+    const toggle = fastTierId(serviceTiers);
+    const toggleTier = serviceTiers?.find(tier => tier.id === toggle);
+    if (toggleTier) toggleTier.fast = true;
     return [{
       id,
       label,
@@ -101,7 +104,7 @@ function modelOptions(value: unknown) {
       efforts,
       ...(defaultEffort === undefined || !efforts.some((effort) => effort.id === defaultEffort)
         ? {} : { defaultEffort }),
-      serviceTierToggleId: fastTierId(serviceTiers),
+      serviceTierToggleId: toggle,
       ...(serviceTiers === undefined ? {} : { serviceTiers }),
     }];
   });
@@ -137,7 +140,7 @@ function snapshot(catalog: Catalog['value'], settings: JsonRecord): AgentModelCo
       serviceTier = selected.serviceTierToggleId;
     }
     if (serviceTier && !selected.serviceTiers?.some((item) => item.id === serviceTier)) {
-      const tier = { id: serviceTier, ...(isFastTierId(serviceTier) ? { label: 'Fast' } : {}) };
+      const tier: AgentServiceTierOption = { id: serviceTier, ...(isFastTierId(serviceTier) ? { label: 'Fast', fast: true } : {}) };
       selected.serviceTiers = [...(selected.serviceTiers ?? []), tier];
     }
     models[index < 0 ? models.length : index] = selected;
