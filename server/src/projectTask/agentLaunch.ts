@@ -11,7 +11,7 @@ import { assertRequestAuthority } from '../requestAuthority.js';
 import { createProjectAgentLaunchStore } from './agentLaunchStore.js';
 import type { AdoptionSource, OwnedAgentTarget, ProjectAgentLaunchIntent } from './agentLaunchStore.js';
 import type { ProjectTaskRuntime } from './runtime.js';
-import { ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
+import { type ProjectAgentRole, ProjectTaskError, requireExpectedVersion, requireTrimmedString } from './schema.js';
 import { liveResourceStatus, resourceActivityAt, type ProjectResourceStatus, type ReadResourceInbox } from './resourceStatus.js';
 export type CarrierObservation = {kind: 'owned'; target: OwnedAgentTarget; dead?: boolean; activityAt?: number; paneTty?: string} | {kind: 'missing'; reason?: 'epoch-changed'} | {kind: 'unknown'} | {kind: 'mismatch'};
 export interface ProjectAgentCarrier {
@@ -227,6 +227,23 @@ export function createProjectAgentLaunchService(options: {
   return lease && !lease.signal.aborted && lease.ref.agentId===authority.agentId
    && lease.ref.sessionId===authority.nativeSession.sessionId && sameProcess(lease.process,authority.process)?lease:null;
  }
+ async function readSelection(projectId:string,roleId:string,fresh=false) {
+  const {project,role}=await config(projectId,roleId);
+  return {project,role,runtime:await readRoleRuntime(role,fresh)};
+ }
+ async function readRoleRuntime(role:ProjectAgentRole,fresh:boolean):Promise<ProjectAgentRuntimeState>{
+   const roleId=role.id;
+   const intent=store().get(roleId);
+   if(intent){
+    if(pending.has(roleId) && intent.phase==='prepared')return {status:'starting',canStart:false,operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'new'};
+    const observed=!fresh && options.carrier.readMany
+     ? (await options.carrier.readMany([intent]).catch(()=>[]))[0] ?? {kind:'unknown' as const}
+     : undefined;
+    return nextLaunchEligibility(await reconcile(intent,false,observed),role,intent);
+   }
+   const supported=!!options.launchFor(role.agentId);
+   return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
+ }
  return {
   ...createAgentAdoption(options,reconcile),
   async archiveProject(projectId:string,input:{expectedVersion?:unknown},confirmTerminals?:(projectId:string)=>Promise<void>) {
@@ -376,17 +393,9 @@ export function createProjectAgentLaunchService(options: {
   async withDeliveryTarget<T>(projectId:string,roleId:string,fn:(target:ProjectAgentDeliveryTarget|null)=>Promise<T>):Promise<T>{
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>fn(await deliveryTarget(projectId,roleId))));
   },
+  readSelection,
   async read(projectId:string,roleId:string,fresh=false):Promise<ProjectAgentRuntimeState>{
-   const {role}=await config(projectId,roleId);const intent=store().get(roleId);
-   if(intent){
-    if(pending.has(roleId) && intent.phase==='prepared')return {status:'starting',canStart:false,operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'new'};
-    const observed=!fresh && options.carrier.readMany
-     ? (await options.carrier.readMany([intent]).catch(()=>[]))[0] ?? {kind:'unknown' as const}
-     : undefined;
-    return nextLaunchEligibility(await reconcile(intent,false,observed),role,intent);
-   }
-   const supported=!!options.launchFor(role.agentId);
-   return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
+   return (await readSelection(projectId,roleId,fresh)).runtime;
   },
   async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, fresh = false): Promise<Record<string, ProjectResourceStatus>> {
    const roles = await options.runtime.requireStore().listProjectAgents(projectId);

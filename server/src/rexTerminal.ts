@@ -679,7 +679,71 @@ function keyBytes(key: string, applicationCursor: boolean): string {
   return `${meta ? '\x1b' : ''}${value}`;
 }
 
+async function addWindowNames(call: Call, connection: RexControlConnection, target: RexSessionTarget,
+  windows: Array<RexWindows[number] & { autoName?: string }>) {
+  // Foreground names are optional, with one budget shared by the whole window list.
+  const deadline = setTimeout(() => connection.fail(unavailable()), WINDOW_NAMES_TIMEOUT_MS);
+  try {
+    for (const window of windows) {
+      if (connection.signal.aborted) break;
+      if (rexWindowCustomName(window.id.slice(7), window.name)) continue;
+      const pane = window.panes.find(pane => pane.active && pane.renderable);
+      if (!pane) continue;
+      try {
+        const terminal = terminalCall(call, { ...target, window: window.id, block: pane.id });
+        const { foreground } = await terminal('process');
+        const name = nameOf(rexRecord(foreground)?.name).trim();
+        if (name) window.autoName = name;
+      } catch (error) {
+        if (!(error instanceof RexTerminalError)) throw error;
+      }
+    }
+  } finally {
+    clearTimeout(deadline);
+  }
+}
+
 export function createRexTerminal(socket: string) {
+  // One attach pins both the window strip and the selected map. Probe grid sizes only
+  // for the selected window, before optional labels that can exhaust their own budget.
+  const windowLayout = (target: RexWindowTarget, includeWindows: boolean) =>
+    withControl(socket, async (call, connection) => {
+      const { host } = await readInstance(call, target.instance);
+      const windows = await readWindows(call, target.session, host);
+      const window = findWindow(windows, target.window);
+      const panes: Array<typeof window.panes[number] & Partial<ReturnType<typeof readSize>> & {
+        splitSizeOwner?: PaneSplitSizeOwner;
+      }> = window.panes;
+      if (panes.length >= 2) {
+        // Grid sizes decorate one open pane map. Return the outline even if a size probe stalls.
+        const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZES_TIMEOUT_MS);
+        try {
+          for (const pane of panes) {
+            if (connection.signal.aborted) break;
+            if (!pane.renderable) continue;
+            try {
+              const terminal = terminalCall(call, { ...target, block: pane.id });
+              Object.assign(pane, readSize(await terminal('size')));
+            } catch (error) {
+              if (!(error instanceof RexTerminalError)) throw error;
+            }
+          }
+        } finally {
+          clearTimeout(deadline);
+        }
+      }
+      if (window.sizeOwners.size) {
+        const labels = await readRexClientLabels(call, connection, target.session);
+        for (const pane of panes) {
+          const owner = window.sizeOwners.get(pane.id);
+          if (!owner) continue;
+          const label = labels.get(owner.clientId);
+          pane.splitSizeOwner = { dividerIds: owner.dividerIds, ...(label ? { label } : {}) };
+        }
+      }
+      if (includeWindows) await addWindowNames(call, connection, target, windows);
+      return { selected: { ...window, panes }, windows };
+    });
   const manage = <T>(target: RexSessionTarget, lifetime: RexRequestLifetime,
     operation: (request: Call, windows: RexWindows, readView: () => Promise<RexWindows>, call: Call) => Promise<T>) =>
     withControl(socket, async (call) => {
@@ -914,64 +978,12 @@ export function createRexTerminal(socket: string) {
       const windows: Array<RexWindows[number] & { autoName?: string }> = await readWindows(call, target.session, host);
       if (!includeAutoNames) return { windows };
 
-      // Foreground names are optional, with one budget shared by the whole window list.
-      const deadline = setTimeout(() => connection.fail(unavailable()), WINDOW_NAMES_TIMEOUT_MS);
-      try {
-        for (const window of windows) {
-          if (connection.signal.aborted) break;
-          if (rexWindowCustomName(window.id.slice(7), window.name)) continue;
-          const pane = window.panes.find(pane => pane.active && pane.renderable);
-          if (!pane) continue;
-          try {
-            const terminal = terminalCall(call, { ...target, window: window.id, block: pane.id });
-            const { foreground } = await terminal('process');
-            const name = nameOf(rexRecord(foreground)?.name).trim();
-            if (name) window.autoName = name;
-          } catch (error) {
-            if (!(error instanceof RexTerminalError)) throw error;
-          }
-        }
-      } finally {
-        clearTimeout(deadline);
-      }
+      await addWindowNames(call, connection, target, windows);
       lifetime?.assertActive();
       return { windows };
     }, lifetime),
-    windowPanes: (target: RexWindowTarget) => withControl(socket, async (call, connection) => {
-      const { host } = await readInstance(call, target.instance);
-      const window = findWindow(await readWindows(call, target.session, host), target.window);
-      const panes: Array<typeof window.panes[number] & Partial<ReturnType<typeof readSize>> & {
-        splitSizeOwner?: PaneSplitSizeOwner;
-      }> = window.panes;
-      if (panes.length >= 2) {
-        // Grid sizes decorate one open pane map. Return the outline even if a size probe stalls.
-        const deadline = setTimeout(() => connection.fail(unavailable()), PANE_SIZES_TIMEOUT_MS);
-        try {
-          for (const pane of panes) {
-            if (connection.signal.aborted) break;
-            if (!pane.renderable) continue;
-            try {
-              const terminal = terminalCall(call, { ...target, block: pane.id });
-              Object.assign(pane, readSize(await terminal('size')));
-            } catch (error) {
-              if (!(error instanceof RexTerminalError)) throw error;
-            }
-          }
-        } finally {
-          clearTimeout(deadline);
-        }
-      }
-      if (window.sizeOwners.size) {
-        const labels = await readRexClientLabels(call, connection, target.session);
-        for (const pane of panes) {
-          const owner = window.sizeOwners.get(pane.id);
-          if (!owner) continue;
-          const label = labels.get(owner.clientId);
-          pane.splitSizeOwner = { dividerIds: owner.dividerIds, ...(label ? { label } : {}) };
-        }
-      }
-      return { ...window, panes };
-    }),
+    windowPanes: async (target: RexWindowTarget) => (await windowLayout(target, false)).selected,
+    currentLayout: (target: RexWindowTarget) => windowLayout(target, true),
     history: (target: RexPaneTarget, depth: number) => withControl(socket, async (call) => {
       const { terminal } = await openPane(call, target);
       const { width, height } = readSize(await terminal('size'));

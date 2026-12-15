@@ -1232,6 +1232,33 @@ describe('shared terminal routes', () => {
     expect((await getPanes()).body[0]).toMatchObject({ width: 104, height: 31 });
   });
 
+  it('shares one Rex layout read for the selected grid, navigation and foreground labels', async () => {
+    const terminalSize = vi.fn(() => ({ columns: 107, rows: 30 }));
+    const terminalProcess = vi.fn(() => ({ foreground: { name: 'node' } }));
+    const fixture = await startRex({ management: true, terminalSize, terminalProcess });
+    const [shell, ...others] = mixedWindows();
+    fixture.setWindows([{ ...shell!, label: 'Window c6d4b0e0' }, ...others]);
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const wid = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    const params = { window: wid, session: sid, include: 'windows' };
+    const { body } = await fixture.api.get('/api/panes').set(auth).query(params).expect(200);
+    expect(body.panes[0]).toMatchObject({ width: 107, height: 30, layout: rect(0, 0, .6, 1) });
+    expect(body.windows[0]).toMatchObject({ id: wid, autoName: 'node', panes: 3 });
+    expect(body.windows[0]).not.toHaveProperty('paneList');
+    expect(body.windows[1].paneList[0]).toMatchObject({ renderable: false });
+    expect(terminalSize.mock.calls).toEqual([[block]]);
+    expect(terminalProcess).toHaveBeenCalledOnce();
+    expect(fixture.controlConnections()).toBe(1);
+    await fixture.api.get('/api/panes').set(auth).query({ ...params, session: '$1' }).expect(400);
+    const backends = createTerminalBackends(tmux, fixture.path);
+    await Promise.all(Array.from({ length: 6 }, () => backends.currentLayout(sid, wid, false)));
+    expect(fixture.controlConnections()).toBe(2);
+    await Promise.all([backends.currentLayout(sid, wid, false), backends.currentLayout(sid, wid, true)]);
+    expect(fixture.controlConnections()).toBe(4);
+    fixture.restart();
+    await fixture.api.get('/api/panes').set(auth).query(params).expect(409);
+  });
+
   it('returns the Rex pane map when a native size lookup stalls', async () => {
     const terminalSize = vi.fn(() => new Promise<Record<string, unknown>>(() => {}));
     const { api, controlClients } = await startRex({ management: true, terminalSize });

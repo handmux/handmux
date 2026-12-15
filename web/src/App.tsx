@@ -1,3 +1,5 @@
+import { backoffDelay } from './backoff.js';
+import type { ScheduledClock } from './scheduledMessagesPresentation.js';
 import { createRequestId } from './requestId.js';
 import { useProjectDirectoryTool } from './projectTask/useProjectDirectoryTool.js';
 import {useProjectTerminals} from './projectTask/useProjectTerminals.js';
@@ -1080,7 +1082,7 @@ export default function App() {
   };
   const termRef = useRef<TerminalHandle | null>(null);
   const dockRef = useRef<BottomDockHandle | null>(null); // imperative handle into BottomDock — idea panel fills its input box
-  const [scheduledClock, setScheduledClock] = useState<{ key: string; now: number | undefined } | null>(null);
+  const [scheduledClock, setScheduledClock] = useState<ScheduledClock | null>(null);
   const agentComposerRef = useRef<AgentConversationComposerHandle | null>(null);
   const [terminalFocused, setTerminalFocused] = useState(false);
   const terminalFocusedRef = useRef(false);
@@ -1514,6 +1516,7 @@ export default function App() {
   const roleSelectionKey = projectAgent.selection?.roleId ? `${projectAgent.selection.projectId}:${projectAgent.selection.roleId}` : null;
   const roleOpenedRef = useRef<string | null>(null);
   const restartChatOwner = useRef<string | null>(null);
+  const roleOpenFailures = useRef({ key: '', count: 0 });
   const [roleOpenRetry, setRoleOpenRetry] = useState(0);
   // A rejected explicit terminal target leaves the original project selected. Restart only that
   // still-current role's cancelled opening; a late failure must not interrupt a newer navigation.
@@ -1538,10 +1541,28 @@ export default function App() {
     if (roleOpenedRef.current === key) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const retry = () => { if(!cancelled && navigationEpoch===sessionSelectionRef.current && perspectiveRef.current==='project') timer=setTimeout(()=>setRoleOpenRetry(value=>value+1),2000); };
+    const retry = () => {
+      if (cancelled || navigationEpoch !== sessionSelectionRef.current || perspectiveRef.current !== 'project') return;
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', retry, { once: true });
+      } else setRoleOpenRetry(value => value + 1);
+    };
+    const cleanup = () => {
+      cancelled = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', retry);
+    };
+    if (document.hidden) { retry(); return cleanup; }
+    const scheduleRetry = () => {
+      if (cancelled) return;
+      if (roleOpenFailures.current.key !== key) roleOpenFailures.current = { key, count: 0 };
+      const failures = ++roleOpenFailures.current.count;
+      timer = setTimeout(retry, failures === 1 ? 2000 : backoffDelay(failures, { base: 2000 }));
+    };
     void openSession({id:roleTarget.sessionId,name:roleTarget.sessionName},
       {window:roleTarget.windowId,pane:roleTarget.paneId}, {privateTarget: true, isCancelled: () => cancelled || navigationEpoch!==sessionSelectionRef.current || perspectiveRef.current!=='project' || !projectSelectionRef.current})
       .then(opened => { if(opened && !cancelled && navigationEpoch===sessionSelectionRef.current) {
+        roleOpenFailures.current.count = 0;
         roleOpenedRef.current=key;setProjectTopologyHealthy(true);
         const selected = projectSelectionRef.current;
         const owner = selected?.roleId ? projectReadOwner(selected, navigationEpoch) : null;
@@ -1555,7 +1576,7 @@ export default function App() {
         setLensSelection(previous => !returningToChat && previous.paneId === roleTarget.paneId
           ? previous : {paneId:roleTarget.paneId,value});
         if (saved !== value) localStorage.setItem('tw_lens_' + roleTarget.paneId, value);
-      } else retry(); })
+      } else scheduleRetry(); })
       .catch(error => {
         if(cancelled || navigationEpoch!==sessionSelectionRef.current || handledAuth(error))return;
         setProjectOpeningError({
@@ -1566,9 +1587,9 @@ export default function App() {
             setProjectOpeningError(null);setRoleOpenRetry(value=>value+1);
           },
         });
-        retry();
+        scheduleRetry();
       });
-    return () => { cancelled = true; clearTimeout(timer); };
+    return cleanup;
   }, [needToken,roleSelectionKey, projectAgent.runtime?.operationId, roleTarget?.sessionId, roleTarget?.sessionName, roleTarget?.windowId, roleTarget?.paneId, roleOpenRetry, openSession, handledAuth]);
 
   // A phone can keep its React tree alive while the host or tmux restarts. tmux then recreates every
@@ -3998,14 +4019,16 @@ export default function App() {
   const currentPaneCwd = current?.panes?.find((p) => p.id === current.paneId)?.cwd || null;
 
   const refreshAgentRun = useCallback(async (stale: AgentRunRef, isCurrent?: () => boolean): Promise<AgentRunRef | null> => {
-    const next = await getAgentDiscovery();
-    if (isCurrent?.() === false) return null;
-    setAgentDiscovery(next);
-    return next.runs.find((candidate) => (
+    const result = await fetchDiscoverySnapshot();
+    if (isCurrent?.() === false || result.epoch !== sessionSelectionRef.current
+      || result.sequence !== discoveryReadSequence.current) return null;
+    if (!result.snapshot) throw result.error;
+    applyDiscoverySnapshot(result);
+    return result.snapshot.runs.find((candidate) => (
       candidate.agentId === stale.agentId && candidate.paneId === stale.paneId
       && candidate.sessionId === stale.sessionId
     )) ?? null;
-  }, []);
+  }, [fetchDiscoverySnapshot, applyDiscoverySnapshot]);
   const discoverActivatedRun = useCallback(async (stale: AgentRunRef, signal?: AbortSignal): Promise<AgentRunRef | null> => {
     const next = await getAgentDiscovery(signal);
     if (signal?.aborted) return null;
@@ -4901,13 +4924,18 @@ export default function App() {
     if (!windowId || !sessionId) return null;
     const navigationEpoch=sessionSelectionRef.current;
     let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
+    const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
+    const firstPoll = topologyPollKeyRef.current !== pollKey;
+    let strip: HostWindow[] | undefined;
     // Entry, foreground wakes and explicit retries must not join an older read.
-    const readPanes = (fresh: boolean): Promise<HostPane[]> => {
+    const readPanes = async (fresh: boolean): Promise<HostPane[]> => {
       identityDiscovery = undefined;
-      return getPanes(windowId, {
-        fresh,
-        onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; },
-      });
+      const onReadStart = () => { identityDiscovery = navigationDiscoveryRef.current; };
+      if (fresh || firstPoll) return getPanes(windowId, { fresh, onReadStart });
+      const layout = await getPanes(windowId, { fresh, onReadStart, includeWindows: sessionId });
+      if (Array.isArray(layout)) return layout;
+      strip = layout.windows.map(hostWindow);
+      return layout.panes;
     };
     const geometryRevision = windowGeometryRevisionRef.current.get(windowId) ?? 0;
     const windowGeometryRevisions = new Map(windowGeometryRevisionRef.current);
@@ -4921,12 +4949,10 @@ export default function App() {
       // Structural switches must get identity on this first tick, not five seconds later.
       if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes(true);
       if(navigationEpoch!==sessionSelectionRef.current)return null;
-      const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
-      const firstPoll = topologyPollKeyRef.current !== pollKey;
       if (firstPoll) topologyPollKeyRef.current = pollKey;
-      windows = firstPoll ? null : current?.session.projectOwned
+      windows = firstPoll ? null : strip ?? (current?.session.projectOwned
         ? await getWindows(sessionId, { fresh: !periodic })
-        : (await getSessionTopology([sessionId], { fresh: !periodic })).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
+        : (await getSessionTopology([sessionId], { fresh: !periodic })).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null);
     }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
     return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
   };
@@ -5018,7 +5044,7 @@ export default function App() {
     fetch: getOrphans,
     apply: (o) => setOrphans(Array.isArray(o) ? o : []),
     intervalMs: 15000,
-    enabled: !needToken && drawerOpen,
+    enabled: !needToken && drawerOpen && rootView === 'session',
   });
 
   if (needToken) {
@@ -5858,7 +5884,7 @@ export default function App() {
                   followLatestRequest={chatFollowLatest.paneId === displayWorkspace.paneId
                     ? chatFollowLatest.request : 0}
                   conversationFontSize={conversationFontSize}
-                  {...(scheduledClock?.key === JSON.stringify([displayWorkspace.session.name, displayWorkspace.paneId, normalizedConversationIdentity.agentId, normalizedConversationIdentity.sessionId]) && scheduledClock.now !== undefined ? { scheduledServerNow: scheduledClock.now } : {})}
+                  {...(scheduledClock?.key === JSON.stringify([displayWorkspace.session.name, displayWorkspace.paneId, normalizedConversationIdentity.agentId, normalizedConversationIdentity.sessionId]) && scheduledClock.now !== undefined ? { scheduledClock } : {})}
                   {...(projectLiveReady ? {onScheduleRecovery: (recovery: import('./agentConversationTypes.js').ConversationRecovery) => agentComposerRef.current?.openScheduledRecovery({
                     agentId: normalizedConversationIdentity.agentId, sessionId: normalizedConversationIdentity.sessionId,
                     tmuxSession: displayWorkspace.session.name, paneId: displayWorkspace.paneId, recovery,

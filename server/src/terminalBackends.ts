@@ -273,7 +273,24 @@ function rexDisplay(socket: string) {
     sessions: share(() => 'sessions', (_: void) => terminal.sessions()),
     windows: share(rexSessionId, target => terminal.windows(target, undefined, true)),
     panes: share(rexWindowId, terminal.windowPanes),
+    currentLayout: share(rexWindowId, terminal.currentLayout),
   };
+}
+
+function navigationPanes(legacyPanes: Array<Array<TmuxPane & { windowId: string }>>) {
+  // tmux may link one window into several sessions. Resolve pane lists by its native window id.
+  const panesByWindow = new Map<string, Array<Omit<TmuxPane, 'tty'>>>();
+  const seen = new Set<string>();
+  for (const panes of legacyPanes) {
+    for (const { windowId, tty: _tty, ...pane } of panes) {
+      if (seen.has(pane.id)) continue;
+      seen.add(pane.id);
+      const group = panesByWindow.get(windowId) || [];
+      group.push(pane);
+      panesByWindow.set(windowId, group);
+    }
+  }
+  return panesByWindow;
 }
 
 type Layout = ReturnType<typeof import('./tmux/terminalLayout.js').terminalLayout>;
@@ -524,18 +541,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
         Promise.all(legacySessions.map(session => view.listAllPanes(session.id))),
         Promise.all(roster.map(session => selected(session.id) ? topologyWindows(session.id, view, fresh) : Promise.resolve([] as TmuxWindow[]))),
       ]);
-      // tmux may link one window into several sessions. Resolve pane lists by its native window id.
-      const panesByWindow = new Map<string, Array<Omit<TmuxPane, 'tty'>>>();
-      const seen = new Set<string>();
-      for (const panes of legacyPanes) {
-        for (const { windowId, tty: _tty, ...pane } of panes) {
-          if (seen.has(pane.id)) continue;
-          seen.add(pane.id);
-          const group = panesByWindow.get(windowId) || [];
-          group.push(pane);
-          panesByWindow.set(windowId, group);
-        }
-      }
+      const panesByWindow = navigationPanes(legacyPanes);
       return roster.map((session, index) => ({
         session,
         windows: (windowRows[index] ?? []).map(window => ({
@@ -547,6 +553,31 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       const target = rexResource(id);
       if (target?.kind !== 's') return (fresh ? commands : await readLayout()).listWindows(id);
       return (await rexWindows(target, fresh)).map(({ paneList: _panes, ...window }) => window);
+    },
+    async currentLayout(session: string, id: string, fresh: boolean, released?: ReleasedProjectCarriers) {
+      if (isWindowId(id)) {
+        if (!isSessionId(session)) return null;
+        const view = await readLayout(fresh);
+        const windows = await view.listWindows(session);
+        if (!windows.some(window => window.id === id)) return null;
+        // The selected pane list is supplied once, with identity, by the /panes route.
+        // Only ordinary multi-window sessions need navigation hints for other windows.
+        const panes = await view.listPanes(id);
+        if (windows.length === 1 || (await view.listSessions(released)).find(row => row.id === session)?.projectOwned) {
+          return { panes, identify: true as const, windows };
+        }
+        const byWindow = navigationPanes([await view.listAllPanes(session)]);
+        return { panes, identify: true as const, windows: windows.map(window => window.id === id ? window :
+          { ...window, paneList: byWindow.get(window.id) ?? [] }) };
+      }
+      const target = requireResource(id, 'w');
+      assertSameSession(requireResource(session, 's'), target);
+      const layout = await readRex().currentLayout(target, fresh);
+      const windows = layout.windows.map(window => rexWindow(target, window));
+      const selected = windows.find(window => window.id === id);
+      if (!selected) throw missingWindow();
+      return { panes: selected.paneList, identify: false as const,
+        windows: windows.map(({ paneList, ...window }) => window.id === id ? window : { ...window, paneList }) };
     },
     async panes(id: string, fresh = false) {
       if (isWindowId(id)) return { panes: await (fresh ? commands : await readLayout()).listPanes(id), identify: true as const };

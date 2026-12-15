@@ -43,27 +43,23 @@ export function useProjectAgentRuntime() {
  const read=useCallback(async(intent:RuntimeRead<ProjectAgentRuntimeState>)=>{
   const selected=current.current;if(!selected || busy.current || held.current)return;
   const epoch=generation.current;const seq=++request.current;
-  let failed=false;
-  const active=()=>!failed && epoch===generation.current && seq===request.current;
+  const active=()=>epoch===generation.current && seq===request.current;
   try{
    if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setError(null);setReadFailed(false);}return;}
-   const [p,r,state]=await Promise.all([
-    getProject(selected.projectId),getProjectAgent(selected.projectId,selected.roleId),
-    getProjectAgentRuntime(selected.projectId,selected.roleId,intent).then(state=>{
-     // Runtime validates the project/role itself. Its verified carrier can open
-     // while display metadata is still loading, under the same request owner.
-     if(active()){
-      setRuntime(state);setError(state.status==='unavailable' && state.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);setVerified(true);
-      if(launchSettled(state))setLaunchStartedAt(null);
-     }
-     return state;
-    }),
-   ]);
+   const result=await getProjectAgentRuntime(selected.projectId,selected.roleId,intent,'selection');
+   if(!active())return;
+   // Older servers return only the verified carrier. Publish it before the
+   // metadata fallback, so a slow label read cannot block opening the pane.
+   const state='runtime' in result ? result.runtime : result;
+   setRuntime(state);setError(state.status==='unavailable' && state.error!=='launch-unsupported'?t('project.agent.runtimeReadFailed'):null);setVerified(true);
+   if(launchSettled(state))setLaunchStartedAt(null);
+   const [p,r]='runtime' in result ? [result.project,result.role] :
+    await Promise.all([getProject(selected.projectId),getProjectAgent(selected.projectId,selected.roleId)]);
    if(!active())return;
    setReadFailed(state.status==='unavailable' && state.error!=='launch-unsupported');
-   setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setRole(r);
+   setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);
+   setRole(previous=>previous?.id===r.id && previous.version>r.version?previous:r);
   }catch(cause){
-   failed=true;
    if(epoch!==generation.current || seq!==request.current)return;
    setVerified(false);
    if(cause instanceof ApiError && cause.code==='PROJECT_NOT_FOUND'){

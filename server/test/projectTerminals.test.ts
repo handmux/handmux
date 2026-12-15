@@ -52,6 +52,14 @@ it('creates and reconnects an independent project terminal through the authentic
   expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { resourceStatus: true, fresh: true });
   await get(detail+'?fresh=1').expect(200);
   expect(carrier.read).toHaveBeenCalledTimes(1);
+  const projectRead=vi.spyOn(runtime.requireStore(),'getProject');
+  carrier.readMany.mockClear();
+  await request(app()).get(detail+'?include=selection').expect(401);
+  await get(detail+'?include=selection').expect(200,{project,...first.body});
+  expect(projectRead).toHaveBeenCalledTimes(1);
+  expect(carrier.readMany).toHaveBeenCalledTimes(1);
+  await get(detail+'?include=selection&fresh=1').expect(200,{project,...first.body});
+  expect(carrier.read).toHaveBeenCalledTimes(2);
   expect(await runtime.requireStore().listProjectAgents(project.id)).toEqual([]);
  } finally {await runtime.close()}
 });

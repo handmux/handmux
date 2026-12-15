@@ -138,7 +138,13 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
   });
   router.get('/projects/:projectId/terminals',async(req,res,next)=>{try{res.json((await terminalService().list(req.params.projectId,req.query.fresh==='1')).map(publicTerminal));}catch(error){forward(error,next)}});
   router.post('/projects/:projectId/terminals',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','cwd','cmd','requestId']);res.status(201).json(publicTerminal(await terminalService().create(req.params.projectId,body)));}catch(error){forward(error,next)}});
-  router.get('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{res.json(publicTerminal(await terminalService().read(req.params.projectId,req.params.id,req.query.fresh==='1')));}catch(error){forward(error,next)}});
+  router.get('/projects/:projectId/terminals/:id', async (req, res, next) => {
+    try {
+      const selection = await terminalService().readSelection(req.params.projectId, req.params.id, req.query.fresh === '1');
+      const snapshot = publicTerminal(selection);
+      res.json(req.query.include === 'selection' ? { project: selection.project, ...snapshot } : snapshot);
+    } catch (error) { forward(error, next); }
+  });
   router.patch('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','description','expectedVersion']);res.json(await terminalService().rename(req.params.projectId,req.params.id,body));}catch(error){forward(error,next)}});
   router.delete('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['expectedVersion']);await terminalService().close(req.params.projectId,req.params.id,body);res.json({closed:true});}catch(error){forward(error,next)}});
 
@@ -193,7 +199,9 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
   router.get('/projects/:projectId/agents/:id/runtime', async (req, res, next) => {
     try {
       if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable; retry after restarting handmux');
-      res.json(publicAgentRuntime(await agentLaunch.read(req.params.projectId, req.params.id, req.query.fresh === '1')));
+      const { project, role, runtime } = await agentLaunch.readSelection(req.params.projectId, req.params.id, req.query.fresh === '1');
+      const state = publicAgentRuntime(runtime);
+      res.json(req.query.include === 'selection' ? { project, role, runtime: state } : state);
     } catch (error) { forward(error, next); }
   });
   router.post('/projects/:projectId/agents/:id/stop', async (req, res, next) => {

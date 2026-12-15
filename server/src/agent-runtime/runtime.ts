@@ -1,7 +1,7 @@
 import { validCliLaunch } from './cliLaunch.js';
 import type { AgentCliLaunchAdapterV1 } from './cliLaunch.js';
 import { ScheduledMessagesService, FileScheduledStore, ScheduledError } from './scheduledMessages.js';
-import type { ScheduledTarget } from './scheduledMessages.js';
+import type { ScheduledScope, ScheduledTarget } from './scheduledMessages.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { PrivateStateStore } from '../privateStateStore.js';
@@ -1086,6 +1086,17 @@ export class AgentRuntime {
     for(const ended of retired)await this.interaction?.retireRevokedRun(ended);
     return !this.activeRuns().some(run=>run.agentId===ref.agentId && run.sessionId===ref.sessionId)
       && retired.every(ended=>!this.interaction?.hasPendingRun(ended));
+  }
+
+  /** Display invalidation only. Never enumerate panes or use this as authority to schedule/send. */
+  scheduledScope(lease: AgentRunLease): ScheduledScope | undefined {
+    const { paneId } = lease.ref;
+    const roster = this.#inboxRoster;
+    if (!roster || this.runs.resolve(lease.ref) !== lease || roster.unknown.has(paneId)
+      || performance.now() - roster.at[backendOf(paneId)] >= INBOX_ROSTER_MAX_AGE_MS) return;
+    const pane = roster.panes.find(candidate => candidate.paneId === paneId);
+    if (pane?.sessionName && pane.availability !== 'unknown') return { paneId, tmuxSession: pane.sessionName };
+    return undefined;
   }
 
   async scheduledTarget(ref: AgentRunRef): Promise<ScheduledTarget> {

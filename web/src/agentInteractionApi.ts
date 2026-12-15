@@ -1,5 +1,5 @@
 import { requestJson } from './apiRequest.js';
-import { parseSseFrames } from './sse.js';
+import { parseSseFrames, withStreamDeadline } from './sse.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
 import { observeServerResponse } from './serverVersion.js';
 import type { AgentRunRef } from './agentCatalog.js';
@@ -168,6 +168,7 @@ export async function streamAgentInteractions(
   run: AgentRunRef,
   options: {
     signal: AbortSignal;
+    onActivity?: () => void;
     onReady(checkpoint: {
       epoch: string; revision: number; pending: PendingAgentInteraction[];
     }): void;
@@ -178,46 +179,60 @@ export async function streamAgentInteractions(
     agentId: run.agentId, paneId: run.paneId, runId: run.runId,
     ...(run.sessionId ? { sessionId: run.sessionId } : {}),
   });
-  const response = await fetch(`/api/agents/interaction/live?${query}`, {
-    cache: 'no-store', signal: options.signal,
-    headers: authenticationHeaders({ Accept: 'text/event-stream' }),
-    credentials: 'same-origin',
-  });
-  observeServerResponse(response);
-  if (response.status === 401) throw await authenticationError();
-  if (!response.ok || !response.body) throw new Error('Agent Interaction stream unavailable');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (options.signal.aborted) abort();
+  else options.signal.addEventListener('abort', abort, { once: true });
+  let ready = false;
+  const deadline = Date.now() + 20_000;
+  const watch = <T>(request: Promise<T>) => withStreamDeadline(request,
+    ready ? 60_000 : deadline - Date.now(), controller.signal, 'Interaction stream timed out', abort);
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      const frames = parseSseFrames(buffer);
-      buffer = frames.rest;
-      for (const frame of frames.frames) {
-        const envelope = record(JSON.parse(frame) as unknown);
-        if (envelope?.type === 'ready') {
-          const checkpoint = record(envelope.checkpoint);
-          const values = Array.isArray(checkpoint?.pending)
-            ? checkpoint.pending.map(parsePendingAgentInteraction) : [];
-          if (!checkpoint || typeof checkpoint.epoch !== 'string' || !checkpoint.epoch
-            || !Number.isSafeInteger(checkpoint.revision)
-            || values.some((item) => item === null)) throw new Error('Invalid Interaction checkpoint');
-          options.onReady({
-            epoch: checkpoint.epoch,
-            revision: Number(checkpoint.revision), pending: values as PendingAgentInteraction[],
-          });
-        } else if (envelope?.type === 'event') {
-          const parsed = event(envelope.event);
-          if (!parsed) throw new Error('Invalid Interaction event');
-          options.onEvent(parsed);
-        } else if (envelope?.type === 'error') throw new Error('Agent Interaction stream unavailable');
+    const response = await watch(fetch(`/api/agents/interaction/live?${query}`, {
+      cache: 'no-store', signal: controller.signal,
+      headers: authenticationHeaders({ Accept: 'text/event-stream' }),
+      credentials: 'same-origin',
+    }));
+    observeServerResponse(response);
+    if (response.status === 401) throw await authenticationError();
+    if (!response.ok || !response.body) throw new Error('Agent Interaction stream unavailable');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { done, value } = await watch(reader.read());
+        if (value?.length) options.onActivity?.();
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const frames = parseSseFrames(buffer);
+        buffer = frames.rest;
+        for (const frame of frames.frames) {
+          const envelope = record(JSON.parse(frame) as unknown);
+          if (envelope?.type === 'ready') {
+            const checkpoint = record(envelope.checkpoint);
+            const values = Array.isArray(checkpoint?.pending)
+              ? checkpoint.pending.map(parsePendingAgentInteraction) : [];
+            if (!checkpoint || typeof checkpoint.epoch !== 'string' || !checkpoint.epoch
+              || !Number.isSafeInteger(checkpoint.revision)
+              || values.some((item) => item === null)) throw new Error('Invalid Interaction checkpoint');
+            ready = true;
+            options.onReady({
+              epoch: checkpoint.epoch,
+              revision: Number(checkpoint.revision), pending: values as PendingAgentInteraction[],
+            });
+          } else if (envelope?.type === 'event') {
+            const parsed = event(envelope.event);
+            if (!parsed) throw new Error('Invalid Interaction event');
+            options.onEvent(parsed);
+          } else if (envelope?.type === 'error') throw new Error('Agent Interaction stream unavailable');
+        }
+        if (done) return;
       }
-      if (done) return;
+    } finally {
+      try { void reader.cancel().catch(() => {}); } catch { /* already closed */ }
+      try { reader.releaseLock(); } catch { /* already closed */ }
     }
   } finally {
-    try { void reader.cancel().catch(() => {}); } catch { /* already closed */ }
-    try { reader.releaseLock(); } catch { /* already closed */ }
+    options.signal.removeEventListener('abort', abort);
   }
 }

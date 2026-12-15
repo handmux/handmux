@@ -73,13 +73,13 @@ export function createProjectTerminalRuntime(options: {
             return { ...base, runtime: { ...base.runtime, status: 'exited' } };
         return { ...base, runtime: { ...base.runtime, status: 'unavailable', error: observed.kind === 'mismatch' ? 'identity-mismatch' : 'terminal-unknown' } };
     }
-    async function read(projectId: string, id: string, fresh = false) {
-        await active(projectId);
+    async function readSelection(projectId: string, id: string, fresh = false) {
+        const project = await active(projectId);
         const intent = requireIntent(projectId, id);
         const observed = !fresh
             ? (await options.carrier.readMany([intent]))[0] ?? { kind: 'unknown' as const }
             : await options.carrier.read(intent);
-        return snapshot(intent, observed);
+        return {project, ...snapshot(intent, observed)};
     }
     async function finishCreation(intent: ProjectTerminalIntent, observed: CarrierObservation, source: 'created' | 'recovered'): Promise<ProjectTerminalSnapshot> {
         const projectId = intent.terminal.projectId;
@@ -119,7 +119,11 @@ export function createProjectTerminalRuntime(options: {
     }
     return {
         ...createTerminalAdoption(options, active, snapshot),
-        read,
+        readSelection,
+        async read(projectId: string, id: string, fresh = false) {
+            const { terminal, runtime } = await readSelection(projectId, id, fresh);
+            return { terminal, runtime };
+        },
         async notificationLocation(paneId: string, sessionName: string) {
             const intent = store().all().find(row => row.sessionName === sessionName);
             if (!intent)

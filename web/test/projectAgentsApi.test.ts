@@ -119,3 +119,24 @@ it.each(['unavailable','starting','stopped'])('does not force repeated confirmat
  await getProjectAgentRuntime('p','r',{verified:null});
  expect(fetch.mock.calls.map(([url])=>url)).toEqual(Array(2).fill('/api/projects/p/agents/r/runtime'));
 });
+
+it('keeps fresh role metadata together with verified runtime and rejects wrong selections',async()=>{
+ const project={id:role.projectId,name:'Renamed',description:'',rootPath:'/project',createdAt:'now',updatedAt:'now',version:2};
+ const state={status:'running' as const,agentId:'pi',roleVersion:1,canStart:false,continuity:'existing' as const,
+  target:{sessionId:'$1',sessionName:'s',windowId:'@1',paneId:'%1'}};
+ const selection={project,role,runtime:state};
+ const fetch=vi.fn().mockResolvedValueOnce(Response.json(selection))
+  .mockResolvedValueOnce(Response.json({...selection,runtime:{...state,target:{...state.target,paneId:'%2'}}}))
+  .mockResolvedValueOnce(Response.json({...selection,role:{...role,name:'New',version:2}}))
+  .mockResolvedValueOnce(Response.json({...selection,project:{...project,id:'other'},runtime:{...state,status:'stopped'}}))
+  .mockResolvedValueOnce(Response.json(state));
+ vi.stubGlobal('fetch',fetch);
+ const read=()=>getProjectAgentRuntime(project.id,role.id,{verified:state},'selection');
+ expect(await read()).toEqual(selection);
+ expect(fetch).toHaveBeenCalledTimes(1);
+ expect(await read()).toEqual({...selection,role:{...role,name:'New',version:2}});
+ const url='/api/projects/project%20%2F1/agents/role%20%2F1/runtime?include=selection';
+ expect(fetch.mock.calls.map(([path])=>path)).toEqual([url,url,url+'&fresh=1']);
+ await expect(read()).rejects.toThrow('Invalid Agent selection');
+ expect(await read()).toBe(state);
+});

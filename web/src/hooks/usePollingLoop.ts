@@ -60,7 +60,7 @@ export function usePollingLoop<T>({
     let repollAfterFlight = false;
     let requestEpoch = 0;
     let hiddenObserved = document.hidden;
-    let wakePending = false;
+    let lastWake = -Infinity;
     let legacyBurstRemaining = !progressive && burstKey != null ? burstCount : 0;
     const tick = async (myRequestEpoch: number, periodic: boolean): Promise<void> => {
       if (document.hidden) return;
@@ -92,18 +92,18 @@ export function usePollingLoop<T>({
       if (myRequestEpoch !== requestEpoch) return;
       inFlight = false;
       if (cancelled || document.hidden) return;
-      if (!repeat) { wakePending = false; return; }
+      if (!repeat) return;
       const regular = !repollAfterFlight;
       const delay = regular ? nextDelay() : 0;
       repollAfterFlight = false;
-      timer = setTimeout(() => { wakePending = false; void loop(regular); }, delay);
+      timer = setTimeout(() => { void loop(regular); }, delay);
     };
     requestBurstRef.current = (wake = true) => {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       if (!wake) {
         repollAfterFlight = false;
-        if (!inFlight && !document.hidden) timer = setTimeout(() => { wakePending = false; void loop(true); }, intervalMs);
+        if (!inFlight && !document.hidden) timer = setTimeout(() => { void loop(true); }, intervalMs);
         return;
       }
       void loop(); // In-flight operations coalesce into one follow-up, without parallel reads.
@@ -121,14 +121,14 @@ export function usePollingLoop<T>({
       // A fetch suspended by the OS may never settle after a long app switch. Logically abandon it now;
       // the epoch guard above drops its result if it eventually returns, preserving authoritative order.
       abandonInFlight();
-      wakePending = false;
+      lastWake = -Infinity;
     };
     const resume = ({ abandon = false }: { abandon?: boolean } = {}): void => {
       if (cancelled || document.hidden) return;
-      if (progressive && wakePending) return;
-      wakePending = true;
-      // Merge only this synchronous wake batch; a later restore must abandon a frozen request.
-      if (progressive) queueMicrotask(() => { wakePending = false; });
+      // Coalesce a mobile resume burst even when the first read already completed.
+      const now = Date.now();
+      if (now - lastWake < 100) return;
+      lastWake = now;
       if (timer !== null) clearTimeout(timer);
       timer = null;
       if (inFlight) {

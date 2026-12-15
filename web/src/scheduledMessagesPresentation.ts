@@ -1,6 +1,12 @@
 import { t } from './i18n';
 import type { ScheduledRule, ScheduledTask } from './scheduledMessagesApi.js';
 
+export interface ScheduledClock {
+  key: string;
+  now: number | undefined;
+  sampledAt: number;
+}
+
 const calendarFormatters = new Map<string, Intl.DateTimeFormat>();
 
 /** A local calendar value in the server-owned zone; never consult the browser clock or zone. */

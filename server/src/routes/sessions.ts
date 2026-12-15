@@ -245,13 +245,20 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
   r.get('/panes', async (req: Request, res: Response, next: NextFunction) => {
     if (!isTerminalWindowId(req.query.window)) return res.status(400).json({ error: 'bad window id' });
     try {
-      const result = await terminalBackends.panes(req.query.window, req.query.fresh === '1');
-      if (!result.identify) return res.json(result.panes);
+      const session = req.query.include === 'windows' ? req.query.session : undefined;
+      if (req.query.include === 'windows' && !isTerminalSessionId(session)) return res.status(400).json({ error: 'bad session id' });
+      const fresh = req.query.fresh === '1';
+      const result = typeof session === 'string'
+        ? await terminalBackends.currentLayout(session, req.query.window, fresh, projectAgentLaunch?.releasedCarriers)
+        : await terminalBackends.panes(req.query.window, fresh);
+      if (!result) return res.status(404).json({ error: 'window not found' });
+      const send = (panes: unknown[]) => res.json('windows' in result ? { panes, windows: result.windows } : panes);
+      if (!result.identify) return send(result.panes);
       const { panes } = result;
       // Terminal navigation needs fresh topology before optional Agent identity.
       // Pending is explicit: an unqueried identity is neither a shell nor legacy data.
       if (req.query.identity === '0') {
-        return res.json(panes.map(({ tty: _tty, ...pane }) => ({ ...pane, agentIdentityPending: true })));
+        return send(panes.map(({ tty: _tty, ...pane }) => ({ ...pane, agentIdentityPending: true })));
       }
       let agents: Record<string, string | null> = {};
       try {
@@ -269,11 +276,12 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
           ));
         }
       } catch { /* identity is additive */ }
-      return res.json(panes.map(({ tty: _tty, ...pane }) => (
+      return send(panes.map(({ tty: _tty, ...pane }) => (
         Object.hasOwn(agents, pane.id) ? { ...pane, agent: agents[pane.id] } : pane
       )));
     } catch (e) {
       if (replyTerminalError(res, e)) return;
+      if (missingTmuxTarget(e, 'session')) return res.status(404).json({ error: 'session not found' });
       if (missingTmuxTarget(e, 'window')) return res.status(404).json({ error: 'window not found' });
       return next(e);
     }

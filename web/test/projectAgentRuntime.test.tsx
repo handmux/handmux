@@ -134,9 +134,9 @@ it('requests explicit freshness only on deliberate reads, pauses while hidden an
  try {
   const {result}=renderHook(()=>useProjectAgentRuntime());
   await act(async()=>result.current.select(project as any,role as any));
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh','selection');
   await act(async()=>vi.advanceTimersByTimeAsync(2000));
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',{verified:stopped});
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',{verified:stopped},'selection');
   hidden.mockReturnValue(true);
   document.dispatchEvent(new Event('visibilitychange'));
   await act(async()=>vi.advanceTimersByTimeAsync(6000));
@@ -144,9 +144,9 @@ it('requests explicit freshness only on deliberate reads, pauses while hidden an
   hidden.mockReturnValue(false);
   await act(async()=>{document.dispatchEvent(new Event('visibilitychange'))});
   expect(api.getProjectAgentRuntime).toHaveBeenCalledTimes(3);
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh','selection');
   await act(async()=>result.current.refresh());
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh','selection');
  }finally{hidden.mockRestore();vi.useRealTimers()}
 });
 
@@ -180,6 +180,19 @@ it('shares timed reads while the Agent is unavailable and only forces an explici
   expect(vi.mocked(api.getProjectAgentRuntime).mock.calls.map(([, ,read])=>read))
    .toEqual(['fresh',...Array(3).fill({verified:unavailable})]);
   await act(async()=>result.current.refresh());
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh','selection');
  }finally{vi.useRealTimers()}
+});
+
+it('refreshes labels from the same read without rolling back a newer selected role',async()=>{
+ const next={...role,version:2,name:'Renamed'};
+ vi.mocked(api.getProjectAgentRuntime).mockResolvedValueOnce({project,role:next,runtime:stopped} as any)
+  .mockResolvedValueOnce({project,role,runtime:stopped} as any);
+ const {result}=renderHook(()=>useProjectAgentRuntime());
+ await act(async()=>result.current.select(project as any,role as any));
+ expect(result.current.role).toEqual(next);
+ await act(async()=>result.current.refresh());
+ expect(result.current.role).toEqual(next);
+ expect(api.getProjectAgent).not.toHaveBeenCalled();
+ expect(api.getProject).not.toHaveBeenCalled();
 });

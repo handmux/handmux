@@ -178,8 +178,9 @@ describe('AgentRuntime composition root', () => {
     }));
     const definition = adapter('test', { conversation: { apiVersion: 1 } });
     definition.process.runtimeAttach = true;
+    const panes = new TestPanes([pane('test')]);
     const runtime = new AgentRuntime({
-      adapters: [definition], panes: new TestPanes([pane('test')]),
+      adapters: [definition], panes,
       process: { inspectForeground: async () => ({ pid: 101, startedAt: 1000, tty: '/dev/ttys001' }) },
       stateDirectory: directory(), authToken: AUTH_TOKEN,
       adapterFactories: { test: () => ({ conversation: {
@@ -197,6 +198,10 @@ describe('AgentRuntime composition root', () => {
     await vi.waitFor(() => expect(runtime.activeRuns()[0]?.sessionId).toBe('original'), { timeout: 4500 });
     await vi.waitFor(() => expect(runtime.scheduledMessages!.snapshot({ tmuxSession: 'main', paneId: '%1' }).tasks[0]?.lastResult).toBe('submitted'), { timeout: 1500 });
     const lease = runtime.runs.currentForPane('%1')!;
+    const read = vi.spyOn(panes, 'list');
+    expect(runtime.scheduledScope(lease)).toEqual({ tmuxSession: 'main', paneId: '%1' });
+    expect(runtime.scheduledScope({ ...lease, ref: { ...lease.ref, runId: 'expired' } })).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
     expect((await runtime.conversation!.queueSnapshot(lease)).items[0]?.text).toBe('hello');
     expect(discover).toHaveBeenCalled();
   }, 8000);

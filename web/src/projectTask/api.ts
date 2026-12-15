@@ -165,21 +165,45 @@ type ProjectRuntime = ProjectAgentRuntimeState | ProjectTerminalSnapshot;
 function runtimeOf(value: ProjectRuntime) {
   return 'runtime' in value ? value.runtime : value;
 }
-async function readRuntime<T extends ProjectRuntime>(url: string, parse: (value: unknown) => T, read?: RuntimeRead<T>): Promise<T> {
+async function readRuntime<T extends ProjectRuntime, M>(
+  url: string, parse: (row: Record<string, unknown>) => {state: T; metadata?: M},
+  read?: RuntimeRead<T>, include?: 'selection',
+) {
+  const load = async (fresh: boolean) => {
+    const query = new URLSearchParams();
+    if (include) query.set('include', include);
+    if (fresh) query.set('fresh', '1');
+    const row = record(await requestJson(include || fresh ? url + '?' + query : url));
+    return parse(row);
+  };
   if (read !== 'fresh') {
-    const observed = parse(await requestJson(url));
-    if (!read) return observed;
+    const result = await load(false);
+    if (!read) return result;
     const prior = read.verified && runtimeOf(read.verified);
-    const next = runtimeOf(observed);
+    const next = runtimeOf(result.state);
     // Losing or gaining access needs verification, as does terminal exit
     // because it removes the tab on all devices. Labels are display only.
-    if (!prior?.target && !next.target && next.status !== 'exited' && !('run' in next && next.run)) return observed;
-    if (read.verified && sameRecord(prior, next)) return 'runtime' in observed ? observed : read.verified;
+    if (!prior?.target && !next.target && next.status !== 'exited' && !('run' in next && next.run)) return result;
+    if (read.verified && sameRecord(prior, next)) {
+      if (!('runtime' in result.state)) result.state = read.verified;
+      return result;
+    }
   }
-  return parse(await requestJson(url + '?fresh=1'));
+  return load(true);
 }
-export const getProjectAgentRuntime = (projectId: string, roleId: string, read?: RuntimeRead<ReturnType<typeof agentRuntime>>) =>
-  readRuntime(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`, agentRuntime, read);
+type AgentSelection = {project: Project; role: ProjectAgentRole; runtime: ProjectAgentRuntimeState};
+export function getProjectAgentRuntime(projectId: string, roleId: string, read: RuntimeRead<ProjectAgentRuntimeState>, include: 'selection'): Promise<AgentSelection | ProjectAgentRuntimeState>;
+export function getProjectAgentRuntime(projectId: string, roleId: string, read?: RuntimeRead<ProjectAgentRuntimeState>): Promise<ProjectAgentRuntimeState>;
+export async function getProjectAgentRuntime(projectId: string, roleId: string, read?: RuntimeRead<ProjectAgentRuntimeState>, include?: 'selection') {
+  const url = `${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`;
+  const {state, metadata} = await readRuntime(url, row => {
+    if (!include || !('runtime' in row || 'role' in row || 'project' in row)) return {state: agentRuntime(row)};
+    const p = project(row.project), role = projectAgent(row.role);
+    if (p.id !== projectId || role.projectId !== projectId || role.id !== roleId) throw Error('Invalid Agent selection');
+    return {state: agentRuntime(row.runtime), metadata: {project: p, role}};
+  }, read, include);
+  return metadata ? {...metadata, runtime: state} : state;
+}
 export async function getProjectResourceStatus(projectId: string, read?: 'fresh'): Promise<import('./contracts.js').ProjectResourceStatuses> {
   const row = record(await requestJson(`/api/projects/${encodeURIComponent(projectId)}/resource-status${read === 'fresh' ? '?fresh=1' : ''}`));
   return {agents: record(row.agents), terminals: record(row.terminals)} as import('./contracts.js').ProjectResourceStatuses;
@@ -215,8 +239,19 @@ export async function listProjectTerminals(projectId: string, read?: 'fresh') {
   if (!Array.isArray(value)) throw Error('Invalid Project Terminal list');
   return value.map(terminalSnapshot);
 }
-export const getProjectTerminal = (projectId: string, id: string, read?: RuntimeRead<ReturnType<typeof terminalSnapshot>>) =>
-  readRuntime(terminalsPath(projectId, id), terminalSnapshot, read);
+export async function getProjectTerminal(
+  projectId: string, id: string, read?: RuntimeRead<ProjectTerminalSnapshot>, include?: 'selection',
+): Promise<ProjectTerminalSnapshot & {project?: Project}> {
+  const {state, metadata} = await readRuntime(terminalsPath(projectId, id), row => {
+    const state = terminalSnapshot(row);
+    if (!include) return {state};
+    const p = 'project' in row ? project(row.project) : undefined;
+    if ((p && p.id !== projectId) || state.terminal.projectId !== projectId || state.terminal.id !== id)
+      throw Error('Invalid Terminal selection');
+    return {state, metadata: p};
+  }, read, include);
+  return metadata ? {...state, project: metadata} : state;
+}
 export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
 export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number,description?:string){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion,...(description===undefined?{}:{description})})));}
 export async function closeProjectTerminal(projectId:string,id:string,expectedVersion:number){await requestJson(terminalsPath(projectId,id),json('DELETE',{expectedVersion}));}

@@ -50,10 +50,9 @@ export function useProjectTerminalRuntime() {
     const epoch = owner.current;
     const sequence = ++request.current;
     try {
-      const [snapshot, project] = await Promise.all([
-        getProjectTerminal(selected.projectId, selected.terminalId, intent),
-        getProject(selected.projectId),
-      ]);
+      const {project: included, ...snapshot} = await getProjectTerminal(selected.projectId, selected.terminalId, intent, 'selection');
+      if (epoch !== owner.current || sequence !== request.current) return;
+      const project = included ?? await getProject(selected.projectId);
       if (epoch !== owner.current || sequence !== request.current) return;
       setSnapshot(previous => previous && previous.terminal.version > snapshot.terminal.version
         ? {...snapshot, terminal: previous.terminal} : snapshot);

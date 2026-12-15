@@ -1640,15 +1640,18 @@ describe('useAgentConversation', () => {
       await options?.onReady?.({ viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 });
       await new Promise<void>((resolve) => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
     });
-    const refreshRun = vi.fn(async () => fresh);
+    const refreshRun = vi.fn(async (_run: unknown, _current?: () => boolean) => fresh);
     const { result, rerender, unmount } = renderHook(
       ({ run }) => useAgentConversation(run, undefined, refreshRun),
       { initialProps: { run: stale } },
     );
 
-    await waitFor(() => expect(refreshRun).toHaveBeenCalledWith(stale));
+    await waitFor(() => expect(refreshRun).toHaveBeenCalledWith(stale, expect.any(Function)));
+    const isCurrent = refreshRun.mock.calls[0]?.[1];
+    expect(isCurrent?.()).toBe(true);
     expect(result.current.error).toBeNull();
     rerender({ run: fresh });
+    expect(isCurrent?.()).toBe(false);
 
     await waitFor(() => expect(result.current.status).toBe('ready'));
     expect(streamAgentConversation).toHaveBeenCalledWith(stale, expect.any(Object));
@@ -1699,10 +1702,28 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
+  it('backs off repeated stale leases and suspends retries while hidden', async () => {
+    vi.useFakeTimers();
+    try {
+      const run = { agentId: 'example', runId: 'old', sessionId: 'session', paneId: '%5' };
+      vi.mocked(discoverAgentConversation).mockRejectedValue(new ApiError('stale agent run', 409, 'stale agent run'));
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      const refresh = vi.fn(async () => null);
+      const { unmount } = renderHook(() => useAgentConversation(run, undefined, refresh));
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(refresh).toHaveBeenCalledTimes(3);
+      hidden.mockReturnValue(true);
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+      expect(refresh).toHaveBeenCalledTimes(3);
+      unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('silently rebuilds one live epoch after a quick mobile foreground wake', async () => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'codex', sessionId: 'session-1' }, run,
       viewId: 'view-1', historyVersion: 'history-1',
@@ -1740,6 +1761,13 @@ describe('useAgentConversation', () => {
     await waitFor(() => expect(result.current.status).toBe('ready'));
     expect(result.current.items[0]?.item).toMatchObject({ id: 'durable-1' });
 
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(observations).toBe(1);
+    hidden.mockReturnValue(true);
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(result.current.items[0]?.item).toMatchObject({ id: 'durable-1' });
+    hidden.mockReturnValue(false);
     act(() => {
       document.dispatchEvent(new Event('visibilitychange'));
       window.dispatchEvent(new Event('pageshow'));

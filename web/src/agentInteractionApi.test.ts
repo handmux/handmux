@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { parsePendingAgentInteraction } from './agentInteractionApi.js';
+import { describe, expect, it, vi } from 'vitest';
+import { parsePendingAgentInteraction, streamAgentInteractions } from './agentInteractionApi.js';
 
 function form() {
   return {
@@ -41,4 +41,26 @@ describe('parsePendingAgentInteraction', () => {
       ...form(), fields: [{ id: 'field:0', type: 'select', prompt: 'Color' }],
     })).toBeNull();
   });
+});
+
+it('uses interaction heartbeats to detect a silently stalled stream', async () => {
+  vi.useFakeTimers();
+  try {
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { source = controller; } });
+    vi.stubGlobal('fetch', async () => new Response(body));
+    const onReady = vi.fn();
+    const stream = streamAgentInteractions({agentId:'any',paneId:'%1',runId:'r'}, {
+      signal:new AbortController().signal, onReady, onEvent:vi.fn(),
+    });
+    const encoder = new TextEncoder();
+    source.enqueue(encoder.encode('data: {"type":"ready","checkpoint":{"epoch":"a","revision":1,"pending":[]}}\n\n'));
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(onReady).toHaveBeenCalledOnce();
+    source.enqueue(encoder.encode(': keepalive\n\n'));
+    await vi.advanceTimersByTimeAsync(59999);
+    const check = expect(stream).rejects.toThrow(/timed out/);
+    await vi.advanceTimersByTimeAsync(1);
+    await check;
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
 });

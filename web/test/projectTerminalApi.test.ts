@@ -74,3 +74,22 @@ it('requests a fresh terminal list only for batch verification during recovery',
  await listProjectTerminals('p','fresh');
  expect(fetch.mock.calls.map(call=>String(call.at(0)))).toEqual(['/api/projects/p/terminals','/api/projects/p/terminals?fresh=1']);
 });
+
+it('verifies changed selections with fresh metadata and keeps plain terminal responses compatible',async()=>{
+ const project={id:terminal.projectId,name:'Project',description:'',rootPath:'/project',createdAt:'now',updatedAt:'now',version:2};
+ const selection={project,...snapshot};
+ const fetch=vi.fn().mockResolvedValueOnce(Response.json(selection))
+  .mockResolvedValueOnce(Response.json({...selection,runtime:{...snapshot.runtime,status:'exited'}}))
+  .mockResolvedValueOnce(Response.json(selection))
+  .mockResolvedValueOnce(Response.json({...selection,terminal:{...terminal,id:'other'},runtime:{...snapshot.runtime,status:'exited'}}))
+  .mockResolvedValueOnce(Response.json(snapshot));
+ vi.stubGlobal('fetch',fetch);
+ const read=()=>getProjectTerminal(project.id,terminal.id,{verified:{...snapshot,runtime:{...snapshot.runtime,status:'running'}}},'selection');
+ expect(await read()).toEqual(selection);
+ expect(fetch).toHaveBeenCalledTimes(1);
+ expect(await read()).toEqual(selection);
+ const url='/api/projects/p%20%2F/terminals/t%20%2F?include=selection';
+ expect(fetch.mock.calls.map(([path])=>path)).toEqual([url,url,url+'&fresh=1']);
+ await expect(read()).rejects.toThrow('Invalid Terminal selection');
+ expect(await read()).toEqual(snapshot);
+});

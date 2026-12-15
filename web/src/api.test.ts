@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getSessionTopology,
+  getPanes,
   getWorkspaceCheckpoints,
   getWorkspaceProtectionStatus,
   getWorkspaceRestoreOperation,
@@ -17,6 +18,40 @@ const jsonRes = (status: number, body: unknown) => ({
   status,
   ok: status >= 200 && status < 300,
   json: async () => body,
+});
+
+describe('current layout API', () => {
+  it('pins shared layout reads to session and window and isolates fresh action reads', async () => {
+    const panes = [{ id: '%1', agent: 'pi' }];
+    const windows = [{ id: '@1', name: 'current', panes: 1 }];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonRes(200, { panes, windows }))
+      .mockResolvedValueOnce(jsonRes(200, { panes, windows }))
+      .mockResolvedValueOnce(jsonRes(200, panes));
+    vi.stubGlobal('fetch', fetch);
+    const read = () => getPanes('@1', { includeWindows: '$0' });
+    const result = await Promise.all([read(), read(), getPanes('@1', { includeWindows: '$1' }), getPanes('@1', { fresh: true })]);
+    expect(result).toEqual([{ panes, windows }, { panes, windows }, { panes, windows }, panes]);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/panes?window=%401&session=%240&include=windows',
+      '/api/panes?window=%401&session=%241&include=windows',
+      '/api/panes?window=%401&fresh=1',
+    ]);
+  });
+
+  it('accepts legacy pane arrays without treating partial or mismatched layouts as complete', async () => {
+    const panes = [{ id: '%1' }];
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonRes(200, panes))
+      .mockResolvedValueOnce(jsonRes(200, { panes }))
+      .mockResolvedValueOnce(jsonRes(200, { panes, windows: [{ id: '@2' }] }));
+    vi.stubGlobal('fetch', fetch);
+    const read = () => getPanes('@1', { includeWindows: '$0' });
+    await expect(read()).resolves.toEqual(panes);
+    await expect(read()).rejects.toThrow();
+    await expect(read()).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('workspace restore api', () => {

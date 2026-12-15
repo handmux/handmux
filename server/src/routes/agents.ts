@@ -30,7 +30,7 @@ type AgentFacadeRuntime = Pick<
   'capabilities' | 'health' | 'activeRuns' | 'inbox' | 'conversation' | 'interaction'
   | 'conversationActivation' | 'conversationControls' | 'sessionControl' | 'subscriptionUsage'
   | 'conversationRestart' | 'resources' | 'runs'
-> & Partial<Pick<AgentRuntime, 'scheduledMessages' | 'scheduledTarget' | 'interactionLive'>>;
+> & Partial<Pick<AgentRuntime, 'scheduledMessages' | 'scheduledScope' | 'scheduledTarget' | 'interactionLive'>>;
 
 const RESOURCE_ID_RE = /^[a-zA-Z0-9_-]{16,256}$/;
 
@@ -623,6 +623,7 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
 
   router.get('/agents/conversation/live', async (req, res, next) => {
     let subscription: Awaited<ReturnType<ConversationLiveHub['subscribe']>> | undefined;
+    let unsubscribeSchedule: (() => void) | undefined;
     let unsubscribeModel: (() => void) | undefined;
     let keepalive: NodeJS.Timeout | undefined;
     let closed = false;
@@ -630,6 +631,7 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
       if (closed) return;
       closed = true;
       if (keepalive) clearInterval(keepalive);
+      unsubscribeSchedule?.();
       unsubscribeModel?.();
       subscription?.close();
     };
@@ -662,7 +664,21 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
         'X-Accel-Buffering': 'no',
       });
       res.flushHeaders();
-      res.write(`data: ${JSON.stringify({ type: 'ready', checkpoint: subscription.checkpoint })}\n\n`);
+      const scheduleChanges = req.query.scheduleChanges === '1' && runtime.scheduledMessages
+        ? runtime.scheduledScope?.(lease) : undefined;
+      let revision = 0;
+      if (scheduleChanges && runtime.scheduledMessages && !lease.signal.aborted) {
+        const unsubscribe = runtime.scheduledMessages.subscribe(scheduleChanges, () => {
+          if (!closed && !lease.signal.aborted) res.write(`data: ${JSON.stringify({ type: 'scheduled.changed', revision: ++revision })}\n\n`);
+        });
+        lease.signal.addEventListener('abort', unsubscribe, { once: true });
+        unsubscribeSchedule = () => {
+          lease.signal.removeEventListener('abort', unsubscribe);
+          unsubscribe();
+        };
+      }
+      res.write(`data: ${JSON.stringify({ type: 'ready', checkpoint: subscription.checkpoint,
+        ...(unsubscribeSchedule ? { scheduleChanges } : {}) })}\n\n`);
       if (req.query.modelChanges === '1') {
         const notify = (): void => {
           if (!closed && !lease.signal.aborted) res.write('data: {"type":"model.changed"}\n\n');
@@ -672,7 +688,9 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
         if (unsubscribeModel) notify();
       }
       keepalive = setInterval(() => {
-        if (!closed) res.write(`: keepalive ${Date.now()}\n\n`);
+        if (closed) return;
+        if (unsubscribeSchedule) res.write(`data: ${JSON.stringify({ type: 'scheduled.checkpoint', revision })}\n\n`);
+        else res.write(`: keepalive ${Date.now()}\n\n`);
       }, 20_000);
       keepalive.unref?.();
       for await (const event of subscription) {

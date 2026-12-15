@@ -106,6 +106,23 @@ describe('Agent Conversation app facade client', () => {
     })).rejects.toThrow('invalid receipt');
   });
 
+  it('negotiates schedule changes and uses newer checkpoints to detect missed events', async () => {
+    const scheduleChanges = { tmuxSession: 'work', paneId: '%1' };
+    const frames = [
+      { type: 'ready', scheduleChanges, checkpoint: { viewId: 'view', historyVersion: 'v1', streamSequence: 0 } },
+      { type: 'scheduled.changed', revision: 1 },
+      { type: 'scheduled.checkpoint', revision: 1 },
+      { type: 'scheduled.checkpoint', revision: 3 },
+      { type: 'scheduled.changed', revision: 2 },
+    ];
+    const fetch = vi.fn(async () => new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+    vi.stubGlobal('fetch', fetch);
+    const onScheduleChanges = vi.fn();
+    await streamAgentConversation({ agentId: 'pi', paneId: '%1', runId: 'r1', sessionId: 's1' }, { onScheduleChanges });
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('scheduleChanges=1'), expect.anything());
+    expect(onScheduleChanges.mock.calls).toEqual([0, 1, 3].map(revision => [{ ...scheduleChanges, revision }]));
+  });
+
   it('receives model invalidations outside the ordered conversation event sequence', async () => {
     const frames = [
       { type: 'ready', checkpoint: { viewId: 'view', historyVersion: 'v1', streamSequence: 0 } },

@@ -19,3 +19,42 @@ export function parseSseFrames(buffer: unknown): ParsedSseFrames {
   }
   return { frames, rest };
 }
+
+function abortError(): DOMException {
+  return new DOMException('The operation was aborted', 'AbortError');
+}
+
+export function withStreamDeadline<T>(
+  operation: PromiseLike<T>,
+  timeoutMs: number,
+  signal: AbortSignal,
+  timeoutMessage: string,
+  onTimeout: () => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (callback: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      callback();
+    };
+    const onAbort = (): void => finish(() => reject(abortError()));
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error(timeoutMessage)));
+      onTimeout();
+    }, Math.max(0, timeoutMs));
+    signal.addEventListener('abort', onAbort, { once: true });
+    // Observe the operation even when the caller's signal was already aborted; fetch() otherwise rejects
+    // after this wrapper returns and becomes an unhandled promise.
+    Promise.resolve(operation).then(
+      (value) => finish(() => resolve(value)),
+      (cause: unknown) => finish(() => reject(cause)),
+    );
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+  });
+}

@@ -419,30 +419,41 @@ export const getWindowsForSessions = async (sessions: string[]): Promise<Record<
     !!row && typeof row === 'object' && typeof row.session === 'string' && Array.isArray(row.windows)
   )).map((row) => [row.session, parseWindows(row.windows)]));
 };
-const panesInFlight = new Map<string, Promise<TmuxPane[]>>();
+type PaneRead = TmuxPane[] | { panes: TmuxPane[]; windows: TmuxWindow[] };
+const panesInFlight = new Map<string, Promise<PaneRead>>();
 export interface PaneRequestOptions { fresh?: boolean; identity?: boolean; onReadStart?: () => void }
-export const getPanes = (window: string, options: PaneRequestOptions = {}): Promise<TmuxPane[]> => {
-  // A read that follows a pane mutation must not reuse a poll that started
-  // before the mutation completed. Drop only the map entry; the older request
-  // may finish harmlessly while this call obtains the fresh snapshot.
-  const key = `${window}\0${options.identity === false ? 'structure' : 'identity'}`;
+export function getPanes(window: string, options: PaneRequestOptions & { includeWindows: string }): Promise<PaneRead>;
+export function getPanes(window: string, options?: PaneRequestOptions): Promise<TmuxPane[]>;
+export function getPanes(window: string, options: PaneRequestOptions & { includeWindows?: string } = {}): Promise<PaneRead> {
+  // Linked windows can have different strips. A fresh read invalidates all display variants.
+  const prefix = window + '\0';
+  const key = prefix + (options.identity === false ? 'structure' : 'identity') + '\0' + (options.includeWindows ?? '');
   if (options.fresh) {
-    panesInFlight.delete(`${window}\0structure`);
-    panesInFlight.delete(`${window}\0identity`);
+    for (const id of panesInFlight.keys()) if (id.startsWith(prefix)) panesInFlight.delete(id);
   }
-  const existing = options.fresh ? undefined : panesInFlight.get(key);
+  const existing = panesInFlight.get(key);
   if (existing) return existing;
   // Local provenance only: a consumer reusing an older in-flight read must not restamp its origin.
   options.onReadStart?.();
-  let request: Promise<TmuxPane[]>;
-  request = req(`/api/panes?window=${encodeURIComponent(window)}${options.fresh ? '&fresh=1' : ''}${options.identity === false ? '&identity=0' : ''}`, { timeoutMs: 8_000 })
-    .then(parsePanes)
+  const layout = options.includeWindows ? '&session=' + encodeURIComponent(options.includeWindows) + '&include=windows' : '';
+  const request = req(`/api/panes?window=${encodeURIComponent(window)}${options.fresh ? '&fresh=1' : ''}${options.identity === false ? '&identity=0' : ''}${layout}`, { timeoutMs: 8_000 })
+    .then(value => {
+      // Older servers ignore the extension. Only an actual array permits the legacy follow-up.
+      if (!layout || Array.isArray(value)) return parsePanes(value);
+      const result = recordOf(value);
+      if (!Array.isArray(result?.panes) || !Array.isArray(result.windows)) throw new Error('Invalid terminal layout');
+      const panes = parsePanes(result.panes);
+      const windows = parseWindows(result.windows);
+      if (panes.length !== result.panes.length || windows.length !== result.windows.length ||
+          !windows.some(row => row.id === window)) throw new Error('Incomplete terminal layout');
+      return { panes, windows };
+    })
     .finally(() => {
       if (panesInFlight.get(key) === request) panesInFlight.delete(key);
     });
   panesInFlight.set(key, request);
   return request;
-};
+}
 export const getHistory = (
   pane: string,
   lines = 1_500,

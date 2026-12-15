@@ -1,3 +1,4 @@
+import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
 import { questionSubmissionId } from '../agentConversationTypes.js';
 import type { ConversationQuestion, ConversationRevertRequest, ConversationRevertResult } from '../agentConversationTypes.js';
 import type { AgentRunRef } from '../agentCatalog.js';
@@ -136,7 +137,7 @@ export default function AgentConversationView({
   onAddToComposer,
   onRestoreRevertedPrompt,
   onScheduleRecovery,
-  scheduledServerNow,
+  scheduledClock,
   conversationFontSize = 15,
   displayOnly = false,
 }: {
@@ -153,7 +154,7 @@ export default function AgentConversationView({
   onAddToComposer?: (text: string) => void;
   onRestoreRevertedPrompt?: (run: AgentRunRef, text: string) => boolean;
   onScheduleRecovery?: (recovery: ConversationRecovery) => void;
-  scheduledServerNow?: number;
+  scheduledClock?: ScheduledClock;
   conversationFontSize?: number;
   displayOnly?: boolean;
 }) {
@@ -792,7 +793,7 @@ export default function AgentConversationView({
               }) : <ConversationEntry message={message} running={runningTools.has(message)} copyId={key}
                 {...(history.byReply.has(key) ? { onReview: () => showReview({ replyKey: key }) } : {})}
                 fontSize={conversationFontSize}
-                {...(scheduledServerNow === undefined ? {} : { scheduledServerNow })}
+                {...(scheduledClock === undefined ? {} : { scheduledClock })}
                 {...(onScheduleRecovery && conversation.descriptor?.capabilities.sendable ? { onScheduleRecovery } : {})}
                 renderTool={(toolMessage, toolRunning) => toolMessage.tool && (
                   <ToolChip tool={toolMessage.tool} running={toolRunning}

@@ -1,6 +1,6 @@
 import { ApiError, parseApiErrorBody } from './apiErrors.js';
 import { requestJson } from './apiRequest.js';
-import { parseSseFrames } from './sse.js';
+import { parseSseFrames, withStreamDeadline } from './sse.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
 import { observeServerResponse } from './serverVersion.js';
 import type { AgentRunRef } from './agentCatalog.js';
@@ -39,11 +39,19 @@ export interface ConversationCheckpoint {
   streamSequence: number;
 }
 
+export interface ScheduleChanges {
+  paneId: string;
+  tmuxSession: string;
+  revision: number;
+}
+
 export interface AgentConversationStreamOptions {
+  onScheduleChanges?: (changes: ScheduleChanges) => void;
   signal?: AbortSignal;
   expectedViewId?: string;
   readyTimeoutMs?: number;
   silenceTimeoutMs?: number;
+  onActivity?: () => void;
   onModelChanged?: () => void;
   onReady?: (checkpoint: ConversationCheckpoint) => void | Promise<void>;
   onEvent?: (event: ConversationEvent) => void | Promise<void>;
@@ -51,45 +59,6 @@ export interface AgentConversationStreamOptions {
 
 function positiveTimeout(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function abortError(): DOMException {
-  return new DOMException('The operation was aborted', 'AbortError');
-}
-
-function withStreamDeadline<T>(
-  operation: PromiseLike<T>,
-  timeoutMs: number,
-  signal: AbortSignal,
-  timeoutMessage: string,
-  onTimeout: () => void,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const finish = (callback: () => void): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal.removeEventListener('abort', onAbort);
-      callback();
-    };
-    const onAbort = (): void => finish(() => reject(abortError()));
-    const timer = setTimeout(() => {
-      finish(() => reject(new Error(timeoutMessage)));
-      onTimeout();
-    }, Math.max(0, timeoutMs));
-    signal.addEventListener('abort', onAbort, { once: true });
-    // Observe the operation even when the caller's signal was already aborted; fetch() otherwise rejects
-    // after this wrapper returns and becomes an unhandled promise.
-    Promise.resolve(operation).then(
-      (value) => finish(() => resolve(value)),
-      (cause: unknown) => finish(() => reject(cause)),
-    );
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-  });
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -492,6 +461,8 @@ export async function streamAgentConversation(
     expectedViewId,
     readyTimeoutMs,
     silenceTimeoutMs,
+    onActivity,
+    onScheduleChanges,
     onModelChanged,
     onReady,
     onEvent,
@@ -508,6 +479,7 @@ export async function streamAgentConversation(
     agentId: run.agentId, paneId: run.paneId, runId: run.runId,
     ...(run.sessionId ? { sessionId: run.sessionId } : {}),
     ...(expectedViewId ? { expectedViewId } : {}),
+    ...(onScheduleChanges ? { scheduleChanges: '1' } : {}),
     ...(onModelChanged ? { modelChanges: '1' } : {}),
   });
   const path = `/api/agents/conversation/live?${query}`;
@@ -538,6 +510,7 @@ export async function streamAgentConversation(
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let schedule: ScheduleChanges | undefined;
     let ready = false;
     let completed = false;
     try {
@@ -552,6 +525,7 @@ export async function streamAgentConversation(
             : 'Agent Conversation live stream did not become ready',
           abortRequest,
         );
+        if (value?.length) onActivity?.();
         buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
         const parsed = parseSseFrames(buffer);
         buffer = parsed.rest;
@@ -563,7 +537,20 @@ export async function streamAgentConversation(
             const checkpoint = parseCheckpoint(envelope.checkpoint);
             if (!checkpoint) throw new Error('Agent Conversation stream returned an invalid checkpoint');
             ready = true;
+            const scope = record(envelope.scheduleChanges);
+            if (onScheduleChanges && scope?.paneId === run.paneId && bounded(scope.tmuxSession, 256)) {
+              schedule = { paneId: run.paneId, tmuxSession: scope.tmuxSession, revision: 0 };
+              onScheduleChanges(schedule);
+            }
             await onReady?.(checkpoint);
+            continue;
+          }
+          // Side-channel checkpoints cover a missed invalidation without advancing chat ordering.
+          if (ready && (envelope?.type === 'scheduled.changed' || envelope?.type === 'scheduled.checkpoint')) {
+            if (schedule && Number.isSafeInteger(envelope.revision) && Number(envelope.revision) > schedule.revision) {
+              schedule = { ...schedule, revision: Number(envelope.revision) };
+              onScheduleChanges?.(schedule);
+            }
             continue;
           }
           if (ready && envelope?.type === 'model.changed') {

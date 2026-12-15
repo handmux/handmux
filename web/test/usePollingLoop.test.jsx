@@ -142,6 +142,18 @@ describe('usePollingLoop', () => {
     expect(apply).not.toHaveBeenCalledWith(1);
   });
 
+  it('coalesces a mobile wake burst even if a fast read resolves between events', async () => {
+    vi.useFakeTimers();
+    setHidden(false);
+    const fetch = vi.fn().mockResolvedValue(1);
+    render(<Harness fetch={fetch} apply={vi.fn()} intervalMs={1500} enabled />);
+    for (const event of ['pageshow', 'focus', 'online']) {
+      window.dispatchEvent(new Event(event));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['pageshow', 'focus'])(
     'abandons a frozen request when a mobile app returns through %s without visibilitychange',
     async (eventName) => {

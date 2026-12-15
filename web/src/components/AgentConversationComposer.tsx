@@ -1,3 +1,4 @@
+import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
 import type { ConversationRecovery } from '../agentConversationTypes.js';
 import { scheduledRecoveryTime } from '../scheduledMessagesPresentation.js';
 import type { ScheduledMessageInitialDraft } from './ScheduledMessagesSheet.js';
@@ -86,7 +87,7 @@ export interface AgentConversationComposerProps {
   chatTone?: string;
   keyboardInset?: number;
   scheduledRun?: AgentRunRef | null;
-  onScheduledClock?: (clock: { key: string; now: number | undefined }) => void;
+  onScheduledClock?: (clock: ScheduledClock) => void;
   tmuxSession?: string;
   paneId?: string;
 }
@@ -263,8 +264,11 @@ function AgentConversationComposer({
   const displayDescriptor = pendingTarget ? null : conversation.displayDescriptor ?? conversation.descriptor;
   const capabilities = displayDescriptor?.capabilities;
   const canSend = canSendConversation(capabilities);
-  const scheduled = useScheduledMessagesSnapshot(scheduledScope, !!tmuxSession && !!paneId && canSend);
-  useEffect(() => { onScheduledClock?.({ key: scheduledScopeKey, now: scheduled.snapshot?.serverNow }); }, [scheduledScopeKey, scheduled.snapshot?.serverNow, onScheduledClock]);
+  const scheduled = useScheduledMessagesSnapshot(scheduledScope, !!tmuxSession && !!paneId && canSend,
+    conversation.scheduleChanges, scheduledOpen === scheduledScopeKey);
+  useEffect(() => {
+    onScheduledClock?.({ key: scheduledScopeKey, now: scheduled.snapshot?.serverNow, sampledAt: scheduled.sampledAt });
+  }, [scheduledScopeKey, scheduled.snapshot?.serverNow, scheduled.sampledAt, onScheduledClock]);
   const scheduledCount = scheduled.snapshot?.tasks.filter((task) => task.state === 'active' && task.enabled).length ?? 0;
   const scheduledExceptions = (scheduled.snapshot?.exceptions.length ?? 0) > 0;
   const scheduledLabel = [t('scheduled.title'),
@@ -629,7 +633,7 @@ function AgentConversationComposer({
         </OverlayPortal>
       )}
       {scheduledOpen === scheduledScopeKey && canSend && <OverlayPortal chatTone={chatTone} keyboardInset={keyboardInset}>
-        <ScheduledMessagesSheet key={scheduledScopeKey} scope={scheduledScope} run={scheduledRun} controller={scheduled} {...(scheduledSeed ? { initialDraft: scheduledSeed } : {})} onClose={() => setScheduledOpen(null)} />
+        <ScheduledMessagesSheet key={scheduledScopeKey} scope={scheduledScope} run={scheduledRun} controller={{ ...scheduled, snapshot: scheduled.sheetSnapshot }} {...(scheduledSeed ? { initialDraft: scheduledSeed } : {})} onClose={() => setScheduledOpen(null)} />
       </OverlayPortal>}
       {editOpen && <CmdFavEditor variant="chat" presets={(shortcuts || DEFAULT_SERVER_SHORTCUTS).chat}
         onChange={refreshShortcuts} onClose={() => setEditOpen(false)} />}

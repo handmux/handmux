@@ -830,7 +830,7 @@ it.each([true, false])('offers recovery only when this unknown Agent can send (%
   conversation.descriptor!.capabilities = { history: true, live: 'poll', ...(sendable ? { sendable: true as const } : {}) };
   conversation.items = [{ key: 'limit', provisional: false, item: { id: 'limit', sessionId: 'session-1', status: 'complete', kind: 'notice', level: 'warning', message: 'limit warning', recovery: { kind: 'usage_limit', retryAt: 1792543980000 } } }];
   const open = vi.fn();
-  const { container } = render(<AgentConversationView conversation={conversation} onScheduleRecovery={open} scheduledServerNow={1792540000000} />);
+  const { container } = render(<AgentConversationView conversation={conversation} onScheduleRecovery={open} scheduledClock={{ key: 'scope', now: 1792540000000, sampledAt: performance.now() }} />);
   const button = container.querySelector<HTMLButtonElement>('.chat-notice-recovery');
   expect(!!button).toBe(sendable);
   if (button) { fireEvent.click(button); expect(open).toHaveBeenCalledWith({ kind: 'usage_limit', retryAt: 1792543980000 }); }

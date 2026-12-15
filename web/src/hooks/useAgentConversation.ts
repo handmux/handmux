@@ -1,7 +1,10 @@
+import { useStreamEpoch } from './useStreamEpoch.js';
+import { backoffDelay } from '../backoff.js';
 import { createRequestId } from '../requestId.js';
 import { questionSubmissionId } from '../agentConversationTypes.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  type ScheduleChanges,
   discoverAgentConversation,
   downloadAgentConversationResource,
   interruptAgentConversation,
@@ -62,6 +65,7 @@ export interface AgentConversationViewItem {
 }
 
 export interface AgentConversationController {
+  scheduleChanges?: ScheduleChanges;
   status: 'idle' | 'loading' | 'ready' | 'reconnecting' | 'error';
   error: string | null;
   descriptor: ConversationDescriptor | null;
@@ -429,6 +433,7 @@ export function useAgentConversation(
     ? sessionOperationKey(activeIdentity.agentId, activeIdentity.sessionId) : null;
   const activeIdentityKey = activeIdentity
     ? `${activeIdentity.agentId}\0${activeIdentity.paneId}\0${activeIdentity.sessionId}` : null;
+  const [scheduleChanges, setScheduleChanges] = useState<ScheduleChanges>();
   const [projection, setProjection] = useState(emptyAgentConversationProjection);
   const [descriptor, setDescriptor] = useState<ConversationDescriptor | null>(null);
   const [page, setPage] = useState<PageState | null>(null);
@@ -445,7 +450,7 @@ export function useAgentConversation(
   const submissionPageRef = useRef<object | null>(submissionPage);
   const [outgoingPage, setOutgoingPage] = useState(submissionPage);
   submissionPageRef.current = submissionPage;
-  const [foregroundEpoch, setForegroundEpoch] = useState(0);
+  const { epoch: foregroundEpoch, noteActivity } = useStreamEpoch(!!run?.sessionId);
   const projectionRef = useRef(emptyAgentConversationProjection());
   const pageRef = useRef<PageState | null>(null);
   const projectionViewIdRef = useRef<string | null>(null);
@@ -632,31 +637,7 @@ export function useAgentConversation(
   }, []);
 
   useEffect(() => {
-    if (!run?.sessionId) return undefined;
-    let lastWakeAt = 0;
-    const wake = (): void => {
-      if (document.hidden) return;
-      const now = Date.now();
-      // iOS commonly emits visibilitychange, pageshow and focus as one burst. Replacing the frozen
-      // fetch body once is sufficient and avoids three consecutive history reloads.
-      if (now - lastWakeAt < 100) return;
-      lastWakeAt = now;
-      setForegroundEpoch((value) => value + 1);
-    };
-    const onVisibility = (): void => { if (!document.hidden) wake(); };
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pageshow', wake);
-    window.addEventListener('focus', wake);
-    window.addEventListener('online', wake);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pageshow', wake);
-      window.removeEventListener('focus', wake);
-      window.removeEventListener('online', wake);
-    };
-  }, [run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
-
-  useEffect(() => {
+    if (document.hidden) return;
     const generation = ++generationRef.current;
     loadOlderInFlightRef.current = null;
     loadLatestInFlightRef.current = null;
@@ -775,8 +756,11 @@ export function useAgentConversation(
       });
     };
 
+    let failures = 0;
+    const retry = () => waitForRetry(controller.signal, ++failures === 1 ? 1000 : backoffDelay(failures));
     const connect = async (): Promise<void> => {
       while (current()) {
+        const startedAt = Date.now();
         try {
           const discovered = await discoverAgentConversation(run);
           if (!discovered) throw new Error('This Agent has no readable conversation');
@@ -788,6 +772,8 @@ export function useAgentConversation(
             clearReconnectNoticeTimer();
             setStatus('ready');
             setError(null);
+            failures = 0;
+            noteActivity();
             await waitForRetry(controller.signal, 1_500);
             continue;
           }
@@ -796,11 +782,16 @@ export function useAgentConversation(
           await streamAgentConversation(run, {
             signal: controller.signal,
             expectedViewId: discovered.viewId,
+            onActivity: noteActivity,
+            ...(canSendConversation(discovered.capabilities) ? {
+              onScheduleChanges: (changes: ScheduleChanges) => { if (current()) setScheduleChanges(changes); },
+            } : {}),
             ...(modelChangedRef.current ? {
               onModelChanged: () => { if (current()) modelChangedRef.current?.(run); },
             } : {}),
             onReady: async (checkpoint) => {
               if (!current()) return;
+              noteActivity();
               observationViewId = checkpoint.viewId;
               takePendingDeltas();
               // Publish the new observation only when its durable page is ready.
@@ -843,10 +834,12 @@ export function useAgentConversation(
           // A stream gap is terminal and already reconciled above, so resubscribe immediately. Durable
           // history barriers no longer close the observation; a later disconnect is therefore a real
           // transport failure and must take the normal retry backoff instead of spinning here.
-          if (sawTerminalGap) continue;
+          if (sawTerminalGap) { setScheduleChanges(undefined); continue; }
           throw new Error('Agent Conversation live stream disconnected');
         } catch (cause) {
+          if (current()) setScheduleChanges(undefined);
           if (aborted(cause, controller.signal)) return;
+          if (Date.now() - startedAt >= 20_000) failures = 0;
           clearReconnectNoticeTimer();
           if (cause instanceof UnauthorizedError) {
             authRef.current?.();
@@ -856,11 +849,11 @@ export function useAgentConversation(
             // A Server restart creates a fresh run lease for the same still-live Agent process. Refresh
             // immediately instead of retrying this obsolete run until App's five-second catalog poll lands.
             // The session equality guard in recoverRun prevents reconnecting this view to a replacement chat.
-            await recoverRun(run);
+            await recoverRun(run, current);
             if (!current()) return;
             setStatus('reconnecting');
             setError(null);
-            await waitForRetry(controller.signal, 100);
+            await retry();
             continue;
           }
           if (!current()) return;
@@ -875,13 +868,14 @@ export function useAgentConversation(
           // and use the compact reconnect treatment. Transport details stay internal while retrying.
           setStatus(canonicalReadyRef.current ? 'reconnecting' : 'loading');
           setError(null);
-          await waitForRetry(controller.signal);
+          await retry();
         }
       }
     };
     void connect();
     return () => {
       controller.abort();
+      setScheduleChanges(undefined);
       clearReconnectNoticeTimer();
       takePendingDeltas();
     };
@@ -1414,7 +1408,7 @@ export function useAgentConversation(
   }, [observeSubmissionSnapshot, rememberSubmissionReceipts, submissionPage]);
 
   useEffect(() => {
-    if (!pageActive || status !== 'ready' || !activeDescriptor || !run?.sessionId
+    if (document.hidden || !pageActive || status !== 'ready' || !activeDescriptor || !run?.sessionId
       || (activeDescriptor.run && activeDescriptor.run.runId !== run.runId)) return;
     const pending = getConversationDraftEntry(run.agentId, run.sessionId).pending;
     const ids = new Set([...sendAttemptsRef.current.values()].map((attempt) => attempt.clientRequestId));
@@ -1730,6 +1724,7 @@ export function useAgentConversation(
   const displayViewId = projectionViewIdRef.current ?? descriptor?.viewId;
   return {
     status: scopedStatus,
+    ...(stateMatchesIdentity && run && scheduleChanges ? { scheduleChanges } : {}),
     error: stateMatchesIdentity ? error : null,
     descriptor: activeDescriptor,
     displayDescriptor: stateMatchesIdentity && descriptor && displayViewId

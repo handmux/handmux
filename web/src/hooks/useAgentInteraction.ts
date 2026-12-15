@@ -1,3 +1,5 @@
+import { useStreamEpoch } from './useStreamEpoch.js';
+import { backoffDelay } from '../backoff.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { respondAgentInteraction, streamAgentInteractions } from '../agentInteractionApi.js';
 import { UnauthorizedError } from '../apiErrors.js';
@@ -38,7 +40,6 @@ function pendingForDisplay(
 interface Observation {
   binding: AgentRunRef;
   pending: PendingAgentInteraction[] | null;
-  responding: boolean;
   isCurrent(): boolean;
   updatePending(items: PendingAgentInteraction[]): void;
   endAccess(): void;
@@ -59,7 +60,9 @@ export function useAgentInteraction(
     && run.agentId === display.agentId && run.paneId === display.paneId ? run.runId : undefined;
   const binding = useMemo(() => enabled && run && confirmedRunId !== undefined ? { ...run } : null,
     [enabled, display, confirmedRunId]);
+  const { epoch: foregroundEpoch, noteActivity } = useStreamEpoch(!!binding);
   const bindingRef = useRef(binding);
+  const responseRef = useRef<{binding: AgentRunRef; id: string} | null>(null);
   const ownerRef = useRef<Observation | null>(null);
   const authRef = useRef(onAuthFail);
   const [state, setState] = useState<InteractionState>({ ...emptyState, display: null, binding: null });
@@ -69,9 +72,10 @@ export function useAgentInteraction(
   useEffect(() => {
     setState((current) => ({
       ...emptyState, display, binding,
+      respondingId: responseRef.current?.binding === binding ? responseRef.current.id : null,
       pending: pendingForDisplay(current, display, confirmedRunId),
     }));
-    if (!binding) return;
+    if (!binding || document.hidden) return;
     const controller = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     // Revisions restart when the server opens a new observation, even for the same run.
@@ -83,7 +87,7 @@ export function useAgentInteraction(
       clearTimeout(reconnectTimer);
     };
     const owner: Observation = {
-      binding, pending: null, responding: false,
+      binding, pending: null,
       isCurrent: () => ownerRef.current === owner && bindingRef.current === binding,
       updatePending: (pending) => {
         owner.pending = pending;
@@ -96,14 +100,18 @@ export function useAgentInteraction(
       },
     };
     ownerRef.current = owner;
+    let failures = 0;
     const connect = async (): Promise<void> => {
       if (!owner.isCurrent()) return;
       setState((current) => ({ ...current, status: current.status === 'idle' ? 'connecting' : 'reconnecting' }));
+      const startedAt = Date.now();
       try {
         await streamAgentInteractions(binding, {
           signal: controller.signal,
+          onActivity: noteActivity,
           onReady: (checkpoint) => {
             if (!owner.isCurrent()) return;
+            noteActivity();
             if (checkpoint.epoch !== epoch) {
               epoch = checkpoint.epoch;
               revision = -1;
@@ -128,13 +136,16 @@ export function useAgentInteraction(
       } catch (cause) {
         if (!owner.isCurrent()) return;
         if (cause instanceof UnauthorizedError) { owner.endAccess(); return; }
+        // Keep the last presentation, but only a new checkpoint can authorize a response.
+        owner.pending = null;
         setState((current) => ({ ...current, error: 'unavailable', status: 'reconnecting' }));
-        reconnectTimer = setTimeout(() => { void connect(); }, 1_000);
+        if (Date.now() - startedAt >= 20_000) failures = 0;
+        reconnectTimer = setTimeout(() => { void connect(); }, ++failures === 1 ? 1000 : backoffDelay(failures));
       }
     };
     void connect();
     return disconnect;
-  }, [binding, display, confirmedRunId]);
+  }, [binding, display, confirmedRunId, foregroundEpoch, noteActivity]);
 
   const respond = useCallback(async (
     interaction: PendingAgentInteraction,
@@ -144,30 +155,42 @@ export function useAgentInteraction(
     const isTarget = (item: PendingAgentInteraction): boolean => item.runId === interaction.runId
       && item.id === interaction.id && item.resolutionToken === interaction.resolutionToken;
     const current = owner?.pending?.find(isTarget);
-    if (!owner || owner.binding !== binding || !owner.isCurrent() || owner.responding || !current) {
+    if (!owner || owner.binding !== binding || !owner.isCurrent() || responseRef.current?.binding === binding || !current) {
       throw new Error('Interaction is no longer current');
     }
-    owner.responding = true;
+    // A visibility change replaces the observation while the write is still in flight.
+    const attempt = { binding: owner.binding, id: current.id };
+    responseRef.current = attempt;
     setState((state) => ({ ...state, respondingId: current.id, error: null }));
     try {
       const receipt = await respondAgentInteraction(owner.binding, current, value);
-      if (!owner.isCurrent() || !owner.pending) return;
       // Keep a clarification available while another client's response claim is pending.
       if (receipt.status === 'already_resolved' && current.type === 'select'
         && current.intent === 'input_request') return;
       if (receipt.status === 'accepted' || receipt.status === 'already_resolved') {
-        owner.updatePending(owner.pending.filter((item) => !isTarget(item)));
+        const attached = ownerRef.current;
+        if (attached?.binding === binding && attached?.pending && attached.isCurrent()) {
+          attached.updatePending(attached.pending.filter((item) => !isTarget(item)));
+        }
         return;
       }
       throw new Error('interaction_response_rejected');
     } catch (cause) {
-      if (!owner.isCurrent()) return;
-      if (cause instanceof UnauthorizedError) owner.endAccess();
-      else setState((state) => ({ ...state, error: 'response_failed' }));
+      if (bindingRef.current !== binding) return;
+      const attached = ownerRef.current;
+      if (cause instanceof UnauthorizedError) {
+        if (attached?.isCurrent()) attached.endAccess();
+        else authRef.current?.();
+      } else {
+        setState(state => state.binding === binding && state.pending.some(isTarget)
+          ? { ...state, error: 'response_failed' } : state);
+      }
       throw new Error('Agent interaction response failed');
     } finally {
-      owner.responding = false;
-      if (owner.isCurrent()) setState((state) => ({ ...state, respondingId: null }));
+      if (responseRef.current === attempt) {
+        responseRef.current = null;
+        if (bindingRef.current === binding) setState((state) => ({ ...state, respondingId: null }));
+      }
     }
   }, [binding]);
 

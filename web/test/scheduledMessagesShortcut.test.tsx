@@ -113,7 +113,7 @@ it('shares one snapshot owner with the open half-sheet and updates the entry imm
   render(<Composer />); await act(async () => {});
   fireEvent.click(shortcut());
   await screen.findByRole('dialog', { name: t('scheduled.title') });
-  expect(vi.mocked(scheduledRequest).mock.calls.filter((call) => call[2] === 'snapshot')).toHaveLength(1);
+  expect(vi.mocked(scheduledRequest).mock.calls.filter((call) => call[2] === 'snapshot')).toHaveLength(2);
   const portal = document.querySelector<HTMLElement>('.tool-sheet')!.closest<HTMLElement>('.overlay-layer')!;
   expect(portal.dataset.chatTone).toBe('light');
   expect(portal.style.getPropertyValue('--overlay-keyboard-inset')).toBe('250px');
@@ -122,7 +122,7 @@ it('shares one snapshot owner with the open half-sheet and updates the entry imm
   await waitFor(() => expect((screen.getByRole('button', { name: t('scheduled.save') }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: t('scheduled.save') }));
   await waitFor(() => expect(shortcut().querySelector('.scheduled-shortcut-count')?.textContent).toBe('1'));
-  expect(vi.mocked(scheduledRequest).mock.calls.filter((call) => call[2] === 'snapshot')).toHaveLength(2);
+  expect(vi.mocked(scheduledRequest).mock.calls.filter((call) => call[2] === 'snapshot')).toHaveLength(3);
 });
 it('does not poll or show a shortcut for an unsupported Agent', async () => {
   render(<Composer sendable={false} />); await act(async () => {});
@@ -196,7 +196,7 @@ it('keeps pane scope and existing records when the current run is missing or cha
   fireEvent.click(shortcut()); await screen.findByRole('dialog', { name: t('scheduled.title') });
   view.rerender(<Composer paneId="%1" scheduledRun={{ ...run, runId: 'replacement' }} />);
   expect(screen.getByRole('dialog', { name: t('scheduled.title') })).toBeTruthy();
-  expect(vi.mocked(scheduledRequest).mock.calls.filter(call => call[2] === 'snapshot')).toHaveLength(1);
+  expect(vi.mocked(scheduledRequest).mock.calls.filter(call => call[2] === 'snapshot')).toHaveLength(2);
 });
 
 it('opens an unknown Agent notice recovery in the existing composer sheet without replacing its draft or creating a task', async () => {
@@ -205,7 +205,7 @@ it('opens an unknown Agent notice recovery in the existing composer sheet withou
   const handle = createRef<AgentConversationComposerHandle>();
   const recovery = { kind: 'usage_limit' as const, retryAt: now + 9 * 60000 };
   render(<><AgentConversationComposer ref={handle} agentId="new-agent" sessionId="session" tmuxSession="work" paneId="%1" scheduledRun={run} busy={false} conversation={conversation()} />
-    <ConversationEntry scheduledServerNow={now} message={{ type: 'notice', text: 'limit warning https://example.com', recovery }} running={false} copyId="warning" renderTool={() => null} onOpenCompaction={() => {}}
+    <ConversationEntry scheduledClock={{ key: 'scope', now: now, sampledAt: performance.now() }} message={{ type: 'notice', text: 'limit warning https://example.com', recovery }} running={false} copyId="warning" renderTool={() => null} onOpenCompaction={() => {}}
       onScheduleRecovery={value => handle.current?.openScheduledRecovery({ agentId: 'new-agent', sessionId: 'session', tmuxSession: 'work', paneId: '%1', recovery: value })} />
   </>);
   await act(async () => { await Promise.resolve(); });
@@ -262,4 +262,114 @@ it('rejects a retained recovery callback after pane or session changes and when 
     act(() => oldOpen(request));
     expect(screen.queryByRole('dialog', { name: t('scheduled.title') })).toBeNull();
   }
+});
+
+it('stops closed-sheet polling only after stream calibration, recovers a failed read and falls back on disconnect', async () => {
+  vi.useFakeTimers();
+  const scope = { tmuxSession: 'work', paneId: '%1' };
+  const live = { ...scope, revision: 0 };
+  vi.mocked(scheduledRequest).mockResolvedValue(empty).mockRejectedValueOnce(Error('offline'));
+  const initialProps: { changes?: typeof live; open: boolean } = { changes: live, open: false };
+  const view = renderHook(({ changes, open }) =>
+    useScheduledMessagesSnapshot(scope, true, changes, open), { initialProps });
+  const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  await advance(0);
+  expect(view.result.current.error).toBe('offline');
+  await advance(3000);
+  expect(view.result.current.error).toBe('');
+  expect(scheduledRequest).toHaveBeenCalledTimes(2);
+  await advance(30_000);
+  expect(scheduledRequest).toHaveBeenCalledTimes(2);
+  const changed = { ...live, revision: 1 };
+  vi.mocked(scheduledRequest).mockResolvedValueOnce({ ...empty, tasks: [task] });
+  view.rerender({ changes: changed, open: false });
+  await advance(100);
+  expect(view.result.current.snapshot?.tasks).toHaveLength(1);
+  expect(scheduledRequest).toHaveBeenCalledTimes(3);
+  view.rerender({ changes: changed, open: true });
+  expect(view.result.current.sheetSnapshot).toBeNull();
+  await advance(3000);
+  expect(view.result.current.sheetSnapshot).toEqual(empty);
+  expect(scheduledRequest).toHaveBeenCalledTimes(5);
+  view.rerender({ changes: changed, open: false });
+  await advance(6000);
+  expect(scheduledRequest).toHaveBeenCalledTimes(5);
+  view.rerender({ changes: { ...changed, tmuxSession: 'renamed' }, open: false });
+  await advance(3000);
+  expect(scheduledRequest).toHaveBeenCalledTimes(7);
+  view.rerender({ changes: live, open: false });
+  await advance(6000);
+  expect(scheduledRequest).toHaveBeenCalledTimes(8);
+  view.rerender({ open: false });
+  await advance(3000);
+  expect(scheduledRequest).toHaveBeenCalledTimes(10);
+});
+
+it('folds changes during a pending snapshot into a single post-change read', async () => {
+  const scope = { tmuxSession: 'work', paneId: '%1' };
+  const live = { ...scope, revision: 0 };
+  let release!: (value: ScheduledSnapshot) => void;
+  vi.mocked(scheduledRequest).mockResolvedValue({ ...empty, tasks: [task] })
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const view = renderHook(changes => useScheduledMessagesSnapshot(scope, true, changes), { initialProps: live });
+  view.rerender({ ...scope, revision: 1 });
+  view.rerender({ ...scope, revision: 2 });
+  const confirmed = view.result.current.refresh();
+  expect(scheduledRequest).toHaveBeenCalledOnce();
+  await act(async () => { release(empty); await confirmed; });
+  expect(scheduledRequest).toHaveBeenCalledTimes(2);
+  expect(view.result.current.snapshot?.tasks).toHaveLength(1);
+});
+
+it('updates the usage-limit recovery label at the server-clock boundary without network polling', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const recovery = { kind: 'usage_limit' as const, retryAt: now };
+  render(<ConversationEntry scheduledClock={{ key: 'work', now, sampledAt: performance.now() }}
+    message={{ type: 'notice', text: 'limit', recovery }} running={false} copyId="limit"
+    renderTool={() => null} onOpenCompaction={() => {}} onScheduleRecovery={vi.fn()} />);
+  expect(screen.getByRole('button', { name: t('scheduled.continueAfterLimit') })).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(screen.getByRole('button', { name: t('scheduled.scheduleMessage') })).toBeTruthy();
+  expect(scheduledRequest).not.toHaveBeenCalled();
+});
+
+it('waits for a current opening snapshot and never withdraws it from an editor while the stream reconnects', async () => {
+  const live = { ...conversation(), scheduleChanges: { tmuxSession: 'work', paneId: '%1', revision: 0 } };
+  let release!: (value: ScheduledSnapshot) => void;
+  vi.mocked(scheduledRequest).mockResolvedValueOnce(empty)
+    .mockImplementation(async (_scope, _run, action) => action === 'snapshot'
+      ? await new Promise<ScheduledSnapshot>(resolve => { release = resolve; })
+      : { nextAt: now + 7200000, timeZone: 'UTC' });
+  const view = render(<Composer controller={live} />);
+  await act(async () => {});
+  fireEvent.click(shortcut());
+  view.rerender(<Composer />);
+  const add = screen.getByRole<HTMLButtonElement>('button', { name: t('scheduled.add') });
+  expect(add.disabled).toBe(true);
+  await act(async () => { release({ ...empty, serverNow: now + 3600000 }); });
+  expect(add.disabled).toBe(false);
+  fireEvent.click(add);
+  const date = () => screen.getByRole('button', { name: t('scheduled.sendTime') + ' 1' }).textContent;
+  expect(date()).toBe('10/20 17:30');
+  view.rerender(<Composer controller={live} />);
+  expect(date()).toBe('10/20 17:30');
+  expect(screen.getByLabelText(t('scheduled.message'))).toBeTruthy();
+});
+
+it('coalesces synchronous commit invalidations with the writer refresh without delaying the latter', async () => {
+  vi.useFakeTimers();
+  const scope = { tmuxSession: 'work', paneId: '%1' };
+  vi.mocked(scheduledRequest).mockResolvedValue(empty);
+  const view = renderHook(changes => useScheduledMessagesSnapshot(scope, true, changes),
+    { initialProps: { ...scope, revision: 0 } });
+  await act(async () => {});
+  const calls = vi.mocked(scheduledRequest);
+  expect(calls).toHaveBeenCalledOnce();
+  // The transaction emits before HTTP responds. Delivery may also finalize in the same burst.
+  view.rerender({ ...scope, revision: 1 });
+  view.rerender({ ...scope, revision: 2 });
+  await act(async () => { await view.result.current.refresh(); });
+  expect(calls).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(calls).toHaveBeenCalledTimes(2);
 });

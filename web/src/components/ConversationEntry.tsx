@@ -1,6 +1,7 @@
+import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
 import type { ConversationRecovery } from '../agentConversationTypes.js';
 import { scheduledRecoveryTime } from '../scheduledMessagesPresentation.js';
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { renderMarkdown } from '../markdown.js';
 import { useDocCodeCopy } from '../hooks/useDocCodeCopy.js';
 import { t } from '../i18n';
@@ -165,6 +166,19 @@ function ConversationItemStatus({ message, copyId }: { message: TranscriptMessag
   return null;
 }
 
+function RecoveryLabel({ clock, recovery }: { clock: ScheduledClock | undefined; recovery: ConversationRecovery }) {
+  const [, redraw] = useState(0);
+  const deadline = scheduledRecoveryTime(recovery.retryAt, 0);
+  const remaining = deadline !== undefined && clock?.now !== undefined
+    ? deadline - clock.now - (performance.now() - clock.sampledAt) : 0;
+  useEffect(() => {
+    if (remaining <= 0) return;
+    const timer = setTimeout(() => redraw(value => value + 1), Math.min(Math.ceil(remaining), 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [remaining]);
+  return t(remaining > 0 ? 'scheduled.continueAfterLimit' : 'scheduled.scheduleMessage');
+}
+
 export function ConversationEntry({
   message,
   running,
@@ -173,7 +187,7 @@ export function ConversationEntry({
   onOpenCompaction,
   onReview,
   onScheduleRecovery,
-  scheduledServerNow,
+  scheduledClock,
   downloadResource,
   copyId,
   fontSize = 15,
@@ -185,7 +199,7 @@ export function ConversationEntry({
   onOpenCompaction: (message: TranscriptMessage) => void;
   onReview?: () => void;
   onScheduleRecovery?: (recovery: ConversationRecovery) => void;
-  scheduledServerNow?: number;
+  scheduledClock?: ScheduledClock;
   downloadResource?: AgentConversationController['downloadResource'];
   copyId: string;
   fontSize?: number;
@@ -223,7 +237,7 @@ export function ConversationEntry({
     return <div className={message.noticeLevel === 'error' ? 'chat-turn-error' : `chat-turn-notice is-${warning ? 'warning' : 'info'}`} role="status" data-conversation-copy-root data-conversation-copy-id={`${copyId}:notice`}>
         {warning && <span className="chat-turn-warning-icon" aria-hidden="true">!</span>}{message.text}
       {message.recovery?.kind === 'usage_limit' && onScheduleRecovery && <button type="button" className="chat-notice-recovery chat-copy-ignore" onClick={() => onScheduleRecovery(message.recovery!)}>
-        {t((scheduledServerNow === undefined || scheduledRecoveryTime(message.recovery.retryAt, scheduledServerNow) === undefined) ? 'scheduled.scheduleMessage' : 'scheduled.continueAfterLimit')}
+        <RecoveryLabel clock={scheduledClock} recovery={message.recovery} />
       </button>}
     </div>;
   }

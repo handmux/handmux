@@ -29,7 +29,7 @@ function requiredScope(scope: ScheduledScope): ScheduledScope {
     throw new ScheduledError('Choose a tmux session and pane');
   return scope;
 }
-function inScope(target: ScheduledTarget, scope: ScheduledScope) { return target.tmuxSession === scope.tmuxSession && target.paneId === scope.paneId; }
+function inScope(target: ScheduledScope, scope: ScheduledScope) { return target.tmuxSession === scope.tmuxSession && target.paneId === scope.paneId; }
 function sameTarget(first: ScheduledTarget, second: ScheduledTarget): boolean {
   return first.agentId === second.agentId && first.sessionId === second.sessionId && inScope(first, second);
 }
@@ -169,7 +169,7 @@ export class ScheduledMessagesService {
       ...this.#state.exceptions.filter(item => !claimed.has(item.taskId) && sameTarget(item.target, previous)),
     ];
     if (!entries.length) return;
-    this.#transaction(() => {
+    this.#transaction([previous, destination], () => {
       for (const entry of entries) {
         entry.target = structuredClone(destination);
         entry.revision++;
@@ -178,11 +178,16 @@ export class ScheduledMessagesService {
   }
   /** Only call with a successful, complete tmux topology; failed reads are not deletion evidence. */
   reconcilePanes(livePaneIds: ReadonlySet<string>, candidatePaneIds = this.paneIds()): void {
-    const keep = (target: ScheduledTarget) => !candidatePaneIds.has(target.paneId) || livePaneIds.has(target.paneId);
+    const removed: ScheduledScope[] = [];
+    const keep = (target: ScheduledTarget) => {
+      if (!candidatePaneIds.has(target.paneId) || livePaneIds.has(target.paneId)) return true;
+      removed.push(target);
+      return false;
+    };
     const tasks = this.#state.tasks.filter((task) => keep(task.target));
     const exceptions = this.#state.exceptions.filter((item) => keep(item.target));
     if (tasks.length === this.#state.tasks.length && exceptions.length === this.#state.exceptions.length) return;
-    this.#transaction(() => { this.#state.tasks = tasks; this.#state.exceptions = exceptions; });
+    this.#transaction(removed, () => { this.#state.tasks = tasks; this.#state.exceptions = exceptions; });
   }
   snapshot(scope: ScheduledScope) {
     requiredScope(scope); const serverNow = this.#now();
@@ -194,7 +199,30 @@ export class ScheduledMessagesService {
     return structuredClone({ serverNow, timeZone: this.timeZone, tasks, exceptions: this.#state.exceptions.filter(item => inScope(item.target, scope)) });
   }
   preview(raw: unknown, zone = this.timeZone) { const now = this.#now(); const rule = validateRule(raw, zone); validateCutoffLimit(rule, now); return { serverNow: now, timeZone: zone, nextAt: nextOccurrence(rule, zone, now) }; }
-  #transaction<T>(operation: () => T): T { const before = structuredClone(this.#state); try { const result = operation(); this.#store.save(this.#state); return structuredClone(result); } catch (error) { this.#state = before; throw error; } }
+  readonly #listeners = new Set<{ scope: ScheduledScope; notify(): void }>();
+  subscribe(scope: ScheduledScope, notify: () => void): () => void {
+    const listener = { scope: requiredScope(scope), notify };
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+  #transaction<T>(changed: ScheduledScope[], operation: () => T): T {
+    const before = structuredClone(this.#state);
+    let result: T;
+    try {
+      result = structuredClone(operation());
+      this.#store.save(this.#state);
+    } catch (error) {
+      this.#state = before;
+      throw error;
+    }
+    // Commit first. An unavailable client must never affect persistence or delivery.
+    for (const { scope, notify } of this.#listeners) {
+      if (changed.some(target => inScope(target, scope))) {
+        try { notify(); } catch { /* disconnected */ }
+      }
+    }
+    return result;
+  }
   #newTask(target: ScheduledTarget, raw: unknown, zone = this.timeZone): ScheduledTask {
     const value = object(raw); const rule = validateRule(value, zone);
     if (typeof value.text !== 'string' || !value.text.trim() || value.text.length > 256 * 1024) throw new ScheduledError('Message text is required');
@@ -203,10 +231,10 @@ export class ScheduledMessagesService {
     const task: ScheduledTask = { id: randomUUID(), revision: 1, target: structuredClone(target), text: value.text.trim(), rule, timeZone: zone, enabled: true, state: 'active', createdAt: now, cursor: now, nextAt };
     this.#state.tasks.push(task); return task;
   }
-  create(target: ScheduledTarget, raw: unknown) { return this.#transaction(() => this.#newTask(target, raw)); }
+  create(target: ScheduledTarget, raw: unknown) { return this.#transaction([target], () => this.#newTask(target, raw)); }
   #task(scope: ScheduledScope, id: string, revision: number) { requiredScope(scope); const task = this.#state.tasks.find((item) => item.id === id && inScope(item.target, scope)); if (!task) throw new ScheduledError('Scheduled message no longer exists', 'not_found'); if (task.revision !== revision) throw new ScheduledError('Changed on another client. Reload the list.', 'conflict'); return task; }
   update(scope: ScheduledScope, id: string, revision: number, raw: unknown) {
-    return this.#transaction(() => {
+    return this.#transaction([scope], () => {
       const task = this.#task(scope, id, revision); const value = object(raw); const now = this.#now();
       if (task.state !== 'active' || task.claim) throw new ScheduledError('This occurrence is being submitted or has ended', 'conflict');
       if (value.frequency !== undefined) { task.rule = validateRule(value, task.timeZone); validateCutoffLimit(task.rule, now); task.cursor = now; task.nextAt = nextOccurrence(task.rule, task.timeZone, task.cursor); if (task.nextAt === null) throw new ScheduledError('Choose a future scheduled time and cutoff'); }
@@ -216,7 +244,7 @@ export class ScheduledMessagesService {
     });
   }
   terminate(scope: ScheduledScope, id: string, revision: number) {
-    return this.#transaction(() => {
+    return this.#transaction([scope], () => {
       const task = this.#task(scope, id, revision);
       if (task.state !== 'active' || task.claim) throw new ScheduledError('This occurrence is being submitted or has ended. Reload the list.', 'conflict');
       task.state = 'ended'; task.endedReason = 'terminated'; task.endedAt = this.#now();
@@ -227,7 +255,7 @@ export class ScheduledMessagesService {
   trigger(scope: ScheduledScope, id: string, revision: number): Promise<{ status: 'submitted' }> {
     const operation = (async () => {
       if (this.#closed) throw new ScheduledError('Scheduled messages are stopping', 'conflict');
-      const task = this.#transaction(() => {
+      const task = this.#transaction([scope], () => {
         const task = this.#task(scope, id, revision);
         if (task.state !== 'active' || task.claim || task.blocked) throw new ScheduledError('This task is submitting, uncertain or has ended. Reload the list.', 'conflict');
         const at = Math.max(this.#now(), (task.manualCursor ?? -Infinity) + 1);
@@ -247,10 +275,10 @@ export class ScheduledMessagesService {
     void operation.finally(() => { this.#manual.delete(operation); }).catch(() => {});
     return operation;
   }
-  remove(scope: ScheduledScope, id: string, revision: number) { return this.#transaction(() => { const task = this.#task(scope, id, revision); this.#state.tasks = this.#state.tasks.filter((item) => item !== task); return { ok: true }; }); }
+  remove(scope: ScheduledScope, id: string, revision: number) { return this.#transaction([scope], () => { const task = this.#task(scope, id, revision); this.#state.tasks = this.#state.tasks.filter((item) => item !== task); return { ok: true }; }); }
   resolveException(scope: ScheduledScope, id: string, revision: number, raw: unknown) {
     requiredScope(scope);
-    return this.#transaction(() => {
+    return this.#transaction([scope], () => {
       const item = this.#state.exceptions.find((candidate) => candidate.id === id && inScope(candidate.target, scope));
       if (!item || item.revision !== revision) throw new ScheduledError('Exception already changed. Reload the list.', 'conflict');
       const value = object(raw);
@@ -281,7 +309,7 @@ export class ScheduledMessagesService {
         const current = this.#state.tasks.find((item) => item.id === id);
         if (current) task = current;
         if (receipt && ['accepted', 'queued'].includes(receipt.status)) {
-          this.#transaction(() => {
+          this.#transaction([task.target], () => {
             this.#state.exceptions = this.#state.exceptions.filter((item) => item.id !== exceptionId);
             if (!current) return;
             const manual = task.immediateAt === task.blockedAt;
@@ -293,10 +321,10 @@ export class ScheduledMessagesService {
       }
       // Older versions could persist the cutoff itself as the next occurrence. It is not a missed send.
       if (task.state === 'active' && !task.claim && task.rule.frequency !== 'once' && task.nextAt !== null && task.nextAt >= Date.parse(task.rule.endsAt)) {
-        this.#transaction(() => { task.nextAt = null; task.revision++; });
+        this.#transaction([task.target], () => { task.nextAt = null; task.revision++; });
       }
       if (task.state === 'active' && task.rule.frequency !== 'once' && this.#now() >= Date.parse(task.rule.endsAt) && (!task.enabled || task.nextAt === null)) {
-        this.#transaction(() => { task.state = 'ended'; task.nextAt = null; task.endedAt = this.#now(); task.revision++; });
+        this.#transaction([task.target], () => { task.state = 'ended'; task.nextAt = null; task.endedAt = this.#now(); task.revision++; });
       }
       if (task.state !== 'active' || !task.enabled || task.claim || task.nextAt === null) continue;
       const now = this.#now(); if (task.nextAt > now) continue;
@@ -304,7 +332,7 @@ export class ScheduledMessagesService {
         // Each absolute slot is independent: a recovery window may contain several intentional sends.
         while (this.#state.tasks.includes(task) && task.nextAt !== null && task.nextAt <= now && task.enabled && !task.blocked && canSubmit(task.target)) {
           const scheduledAt = task.nextAt;
-          this.#transaction(() => {
+          this.#transaction([task.target], () => {
             task.cursor = scheduledAt; task.lastAt = scheduledAt;
             task.nextAt = nextOccurrence(task.rule, task.timeZone, scheduledAt); task.revision++;
             if (now - scheduledAt > 600000) { this.#exception(task, scheduledAt, 'missed'); task.lastResult = 'missed'; }
@@ -315,11 +343,12 @@ export class ScheduledMessagesService {
           const current = this.#state.tasks.find((item) => item.id === id);
           if (!current) break;
           task = current;
-          this.#transaction(() => {
-            if (task.endedReason === 'terminated') return;
-            if (task.nextAt !== null) task.state = 'active';
-            else { task.state = this.#state.exceptions.some((item) => item.taskId === task.id) ? 'exception' : 'ended'; task.endedAt = this.#now(); }
-          });
+          if (task.endedReason !== 'terminated' && task.nextAt === null) {
+            this.#transaction([task.target], () => {
+              task.state = this.#state.exceptions.some((item) => item.taskId === task.id) ? 'exception' : 'ended';
+              task.endedAt = this.#now();
+            });
+          }
         }
         continue;
       }
@@ -338,7 +367,7 @@ export class ScheduledMessagesService {
       const latest = due.at(-1) ?? range?.through ?? task.nextAt!;
       const cutoff = Date.parse(task.rule.endsAt);
       const cutoffPassed = now >= cutoff;
-      this.#transaction(() => {
+      this.#transaction([task.target], () => {
         if (range) {
           this.#exception(task, range.from, 'missed');
           this.#state.exceptions.find((item) => item.id === `${task.id}:${range!.from}`)!.missedThroughAt = range.through;
@@ -367,7 +396,7 @@ export class ScheduledMessagesService {
       // Core still owns the claimed effect, but a late result must not recreate deleted scheduled data.
       const current = this.#state.tasks.find((item) => item.id === task.id);
       if (!current) return receipt;
-      this.#transaction(() => {
+      this.#transaction([current.target], () => {
         task = current;
         const successful = receipt.status === 'accepted' || receipt.status === 'queued';
         const skipped = !manual && task.rule.frequency !== 'once' && ['duplicate_queued', 'queue_full'].includes(receipt.reason ?? '');

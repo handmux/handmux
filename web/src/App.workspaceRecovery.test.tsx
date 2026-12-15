@@ -379,6 +379,53 @@ const requiredElement = <T extends Element = HTMLElement>(root: ParentNode, sele
   return element;
 };
 
+// Warm up for ten seconds, then count each polling owner for 30 seconds. Stream
+// setup and user operations are excluded, extra metadata reads must stay at zero.
+function steadyReads(scope?: {tmuxSession:string; paneId:string; viewId:string}) {
+  let snapshots=0, streams=0;
+  vi.stubGlobal('fetch', async (path:string) => {
+    if (scope && path.startsWith('/api/agents/conversation/live?') && path.includes('scheduleChanges=1')) {
+      streams++;
+      const {viewId,...scheduleChanges}=scope;
+      const checkpoint={viewId,historyVersion:'1',streamSequence:0};
+      return new Response(new ReadableStream({start(controller){
+        const frame=JSON.stringify({type:'ready',checkpoint,scheduleChanges});
+        controller.enqueue(new TextEncoder().encode('data: '+frame+'\n\n'));
+      }}));
+    }
+    if (path==='/api/agents/scheduled-messages') {
+      snapshots++;
+      return Response.json({serverNow:Date.now(),timeZone:'UTC',tasks:[],exceptions:[]});
+    }
+    throw Error('Unexpected request '+path);
+  });
+  return async (pane:unknown,win:unknown,project?:'agent'|'terminal') => {
+    api.getPanes.mockImplementation(async(_window,options)=>options?.includeWindows
+      ? {panes:[pane],windows:[win]} : [pane]);
+    for(let i=0;i<10;i++) await flush(1000);
+    expect(streams).toBe(scope?1:0);
+    if(scope) expect(snapshots).toBeGreaterThan(0);
+    snapshots=0;
+    const reads=[projectRoleApi.getProjectAgentRuntime,projectTerminalApi.getProjectTerminal,
+      api.getPanes,api.getStates,api.getAgentDiscovery,controlsApi.readConversationControls,
+      api.getWorkspaceProtectionStatus,api.getWindows,api.getSessionTopology,projectRoleApi.getProject,
+      projectRoleApi.getProjectAgent,conversationApi.discoverAgentConversation,conversationApi.readAgentConversationPage];
+    for(const read of reads) read.mockClear();
+    for(let i=0;i<30;i++) await flush(1000);
+    expect(reads.map(read=>read.mock.calls.length)).toEqual([
+      project==='agent'?15:0,project==='terminal'?15:0,6,6,6,scope?6:0,2,0,0,0,0,0,0,
+    ]);
+    expect(snapshots).toBe(0);
+    expect(streams).toBe(scope?1:0);
+    Object.defineProperty(document,'hidden',{value:true,configurable:true});
+    act(()=>{ document.dispatchEvent(new Event('visibilitychange')); });
+    for(const read of reads) read.mockClear();
+    await flush(30000);
+    for(const read of reads) expect(read).not.toHaveBeenCalled();
+    expect(snapshots).toBe(0);
+  };
+}
+
 async function renderApp() {
   const view = render(<App />);
   await flush();
@@ -600,7 +647,7 @@ describe('App established conversation during server restart', () => {
   const descriptors = [{ id: 'codex', label: 'Codex', capabilities: {
     conversation: true, conversationContext: true, conversationRestart: true,
   } }];
-  async function openConversation() {
+  async function openConversation(live=false) {
     localStorage.setItem('tw_bound', JSON.stringify(['project']));
     localStorage.setItem(`tw_lens_${pane.id}`, 'chat');
     api.getSessions.mockResolvedValue([{ id: '$71', name: 'project' }]);
@@ -609,7 +656,7 @@ describe('App established conversation during server restart', () => {
     api.getAgentDiscovery.mockResolvedValue({ descriptors, runs: [run], health: [] });
     conversationApi.discoverAgentConversation.mockImplementation(async (activeRun) => ({
       session: { agentId: activeRun.agentId, sessionId: activeRun.sessionId }, run: activeRun,
-      viewId: activeRun.sessionId, historyVersion: '1', retryWindow: 'established-retry-window', capabilities: { history: true, live: 'poll', send: ['prompt'] },
+      viewId: activeRun.sessionId, historyVersion: '1', retryWindow: 'established-retry-window', capabilities: { history: true, live: live?'delta':'poll', send: ['prompt'] },
     }));
     conversationApi.readAgentConversationPage.mockImplementation(async (activeRun) => ({
       status: 'ok', page: { sessionId: activeRun.sessionId, viewId: activeRun.sessionId,
@@ -621,6 +668,20 @@ describe('App established conversation during server restart', () => {
     expect(controlsInput.enabled).toBe(true);
     return view;
   }
+
+  it.each([true,false])('bounds all steady reads in an ordinary session (chat %s)',async chat=>{
+    const check=steadyReads(chat?{tmuxSession:'project',paneId:pane.id,viewId:run.sessionId}:undefined);
+    const win={id:'@71',name:'main',active:true,panes:1};
+    if(chat) await openConversation(true);
+    else {
+      localStorage.setItem('tw_bound',JSON.stringify(['project']));
+      api.getSessions.mockResolvedValue([{id:'$71',name:'project'}]);
+      api.getWindows.mockResolvedValue([win]);
+      api.getPanes.mockResolvedValue([{...pane,agent:null,command:'bash'}]);
+      await renderApp();
+    }
+    await check(chat?pane:{...pane,agent:null,command:'bash'},win);
+  });
 
   it('discards a temporary unknown on actual window navigation and return while retaining formal history', async () => {
     const view = await openConversation();
@@ -4668,7 +4729,7 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();expect(projectGuideProbe.render).not.toHaveBeenCalled();
  });
 
- async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal',restart?:boolean){
+ async function setup(lensA:'chat'|'terminal',lensB:'chat'|'terminal',restart?:boolean,live=false){
   const project={id:'atomic-project',name:'Atomic project',rootPath:'/project-root'};
   const roleA={id:'atomic-A',projectId:project.id,name:'A',agentId:'codex',responsibilities:'',version:1};
   const roleB={...roleA,id:'atomic-B',name:'B'};
@@ -4691,7 +4752,7 @@ describe('project role Window prepare and atomic publication',()=>{
   api.getSessionTopology.mockImplementation(async(ids:string[])=>ids.includes(sessionB.id)?topology.promise:[{session:sessionA,windows:[winA]}]);
   api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true,...(restart!==undefined?{conversationRestart:true}:{})}}],runs:[runA,runB],health:[]});
   conversationApi.discoverAgentConversation.mockImplementation(async(run)=>({session:{agentId:run.agentId,sessionId:run.sessionId},run,
-   viewId:run.sessionId,historyVersion:'1',capabilities:{history:true,live:'poll',send:['prompt']}}));
+   viewId:run.sessionId,historyVersion:'1',capabilities:{history:true,live:live?'delta':'poll',sendable:true,send:['prompt']}}));
   conversationApi.readAgentConversationPage.mockImplementation(async(target)=>({status:'ok',page:{sessionId:target.sessionId,viewId:target.sessionId,historyVersion:'1',hasMore:false,
    items:[{id:target.sessionId,kind:'message',role:'assistant',content:[{type:'text',text:target.sessionId===runA.sessionId?'Answer A':'Answer B'}]}]}}));
   const sw=new EventTarget();Object.defineProperty(navigator,'serviceWorker',{value:sw,configurable:true});
@@ -4710,24 +4771,61 @@ describe('project role Window prepare and atomic publication',()=>{
   api.getPanes.mockImplementation(terminal.getPanes);
   api.getWindows.mockImplementation(terminal.getWindows);
   projectRoleApi.getProjectAgentRuntime.mockImplementation(agents.getProjectAgentRuntime);
-  const runtime=`/api/projects/${f.project.id}/agents/${f.roleA.id}/runtime`;
+  projectRoleApi.getProject.mockClear();
+  projectRoleApi.getProjectAgent.mockClear();
+  const runtime=`/api/projects/${f.project.id}/agents/${f.roleA.id}/runtime?include=selection`;
   const panes='/api/panes?window=%40101',windows='/api/windows?session=%24101';
   const requests:string[]=[];
   vi.stubGlobal('fetch',async(path:string)=>{
    if(path==='/api/agents/scheduled-messages')return Response.json({serverNow:Date.now(),timeZone:'UTC',tasks:[],exceptions:[]});
    requests.push(path);
-   return Response.json(path.startsWith(runtime)?f.runtimeA:path.startsWith(panes)?[f.paneA]:[f.winA]);
+   const dates = {createdAt:'today',updatedAt:'today'};
+   if (path.startsWith(runtime)) return Response.json({
+    project:{...f.project,...dates,description:'',version:1}, role:{...f.roleA,...dates}, runtime:f.runtimeA,
+   });
+   if (path.includes('include=windows')) return Response.json({panes:[f.paneA],windows:[f.winA]});
+   return Response.json(path.startsWith(panes)?[f.paneA]:[f.winA]);
   });
-  for(let i=0;i<10;i++)await flush(1_000);
+  for(let i=0;i<30;i++)await flush(1_000);
   expect(requests.sort()).toEqual([
-   ...Array(5).fill(runtime),
-   ...Array(2).fill(panes),
-   ...Array(2).fill(windows),
+   ...Array(15).fill(runtime),
+   ...Array(6).fill(panes+'&session=%24101&include=windows'),
   ].sort());
+  expect(projectRoleApi.getProject).not.toHaveBeenCalled();
+  expect(projectRoleApi.getProjectAgent).not.toHaveBeenCalled();
   requests.length=0;
   act(()=>{window.dispatchEvent(new Event('focus'));});
   await flush();
-  expect(requests.sort()).toEqual([runtime+'?fresh=1',panes+'&fresh=1',windows+'&fresh=1'].sort());
+  expect(requests.sort()).toEqual([runtime+'&fresh=1',panes+'&fresh=1',windows+'&fresh=1'].sort());
+ });
+ it('bounds all steady reads in a project Agent conversation',async()=>{
+  const check = steadyReads({tmuxSession:'hm-a-atomic-A',paneId:'%101',viewId:'atomic-session-A'});
+  const f=await setup('chat','terminal',undefined,true);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({project:f.project,role:f.roleA,runtime:f.runtimeA});
+  await check(f.paneA,f.winA,'agent');
+ });
+ it('suspends a failed project opening until the page returns',async()=>{
+  const f=await setup('terminal','terminal');
+  api.getSessionTopology.mockClear().mockRejectedValueOnce(Error('offline'));
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({...f.runtimeA,operationId:'replacement'});
+  await flush(2000);
+  expect(api.getSessionTopology).toHaveBeenCalledOnce();
+  const visibility=(hidden:boolean)=>{
+   Object.defineProperty(document,'hidden',{value:hidden,configurable:true});
+   act(()=>{document.dispatchEvent(new Event('visibilitychange'));});
+  };
+  visibility(true);
+  await flush(30000);
+  expect(api.getSessionTopology).toHaveBeenCalledOnce();
+  visibility(false);
+  await flush();
+  expect(api.getSessionTopology).toHaveBeenCalledTimes(2);
+ });
+ it('does not scan unmanaged sessions in the project drawer',async()=>{
+  const {view}=await setup('terminal','terminal');
+  fireEvent.click(requiredElement(view.container,'.hamburger'));
+  await flush(30000);
+  expect(api.getOrphans).not.toHaveBeenCalled();
  });
  it('leaves runtime polling to the project owner while pane reads fail',async()=>{
   await setup('terminal','terminal');
@@ -5211,7 +5309,7 @@ describe('project ordinary terminal composition',()=>{
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
   expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
  }
- async function terminalFixture(options: {savedChat?: boolean; conversation?: boolean; sessionControl?: boolean;
+ async function terminalFixture(options: {live?: boolean; savedChat?: boolean; conversation?: boolean; sessionControl?: boolean;
    actionControls?: boolean; description?: string} = {}){
   const project={id:'terminal-project',name:'Terminal project',description:options.description??'',rootPath:'/work',version:1} as Project;
   const terminalResource={id:'terminal-debug',projectId:project.id,name:'debug',cwd:'/work',version:1,createdAt:'now',updatedAt:'now'};
@@ -5231,13 +5329,19 @@ describe('project ordinary terminal composition',()=>{
       conversationContext: options.actionControls, conversationPermission: options.actionControls,
       conversationCommands: options.actionControls,
     }}], runs: [run], health: []});
-    conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', retryWindow: 'terminal-retry-window', capabilities: {history: true, live: 'poll', send: ['prompt']}});
+    conversationApi.discoverAgentConversation.mockResolvedValue({session: {agentId: 'pi', sessionId: run.sessionId}, run, viewId: 'terminal-view', historyVersion: '1', retryWindow: 'terminal-retry-window', capabilities: {history: true, live: options.live?'delta':'poll', send: ['prompt']}});
     conversationApi.readAgentConversationPage.mockResolvedValue({status: 'ok', page: {sessionId: run.sessionId, viewId: 'terminal-view', historyVersion: '1', hasMore: false,
       items: [{id: 'terminal-answer', kind: 'message', role: 'assistant', content: [{type: 'text', text: 'Existing terminal conversation'}]}]}});
   }
   Object.defineProperty(navigator,'serviceWorker',{value:new EventTarget(),configurable:true});
   const view=await renderApp();await flush();return {view,project,terminalResource,session,pane,win,snapshot};
  }
+ it('bounds all steady reads in a project terminal conversation',async()=>{
+  const check=steadyReads({tmuxSession:'hm-t-hidden',paneId:'%601',viewId:'terminal-view'});
+  const f=await terminalFixture({conversation:true,savedChat:true,live:true,actionControls:true});
+  projectTerminalApi.getProjectTerminal.mockResolvedValue({...f.snapshot,project:f.project});
+  await check(f.pane,f.win,'terminal');
+ });
  it.each(['terminal', 'agent'] as const)('reuses window width, height and auto size for a project %s', async (kind) => {
   const f = await terminalFixture();
   const role = {id:'role-size',projectId:f.project.id,name:'Builder',agentId:'codex',version:1} as ProjectAgentRole;

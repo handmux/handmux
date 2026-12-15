@@ -308,6 +308,45 @@ describe('AgentInteractionLayer', () => {
     expect(result.current.pending).toEqual([]);
   });
 
+  it.each(['accepted', 'rejected', 'unauthorized'] as const)('keeps an in-flight answer locked across a background reconnect (%s)', async outcome => {
+    const run = { agentId:'example', paneId:'%1', runId:'run-1', sessionId:'s' };
+    const interaction = question();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    let finish!: () => void;
+    vi.mocked(respondAgentInteraction).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'unauthorized' ? reject(new UnauthorizedError()) : resolve({ status:outcome });
+    }));
+    const signals: AbortSignal[] = [];
+    vi.mocked(streamAgentInteractions).mockImplementation(async (_target, {onReady, signal}) => {
+      signals.push(signal);
+      onReady({epoch:'epoch',revision:0,pending:[interaction]});
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once:true}));
+    });
+    try {
+      const auth = vi.fn();
+      const {result} = renderHook(() => useAgentInteraction(run, true, auth));
+      let response!: Promise<void>;
+      act(() => { response = result.current.respond(interaction, {type:'cancel'}); });
+      for (const value of [true, false]) {
+        hidden.mockReturnValue(value);
+        act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      }
+      expect(signals[0]?.aborted).toBe(true);
+      expect(signals).toHaveLength(2);
+      expect(result.current.respondingId).toBe(interaction.id);
+      await expect(result.current.respond(interaction, {type:'cancel'})).rejects.toThrow();
+      await act(async () => {
+        finish();
+        if (outcome === 'accepted') await response;
+        else await expect(response).rejects.toThrow();
+      });
+      expect(auth).toHaveBeenCalledTimes(outcome === 'unauthorized' ? 1 : 0);
+      expect(result.current.pending).toEqual(outcome === 'rejected' ? [interaction] : []);
+      if (outcome === 'rejected') expect(result.current.error).toBe('response_failed');
+      expect(result.current.respondingId).toBeNull();
+    } finally { hidden.mockRestore(); }
+  });
+
   it('ignores a late response after revisiting the same run and clears pending on auth failure', async () => {
     const run = { agentId: 'new-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const interaction = question();

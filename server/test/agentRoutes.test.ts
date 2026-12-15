@@ -876,6 +876,34 @@ describe('Agent app facade routes', () => {
     expect(unsubscribe).toHaveBeenCalledTimes(optIn ? 1 : 0);
   });
 
+  it.each(['legacy', 'unknown', 'confirmed'])('negotiates scope-bound schedule invalidations (%s)', async mode => {
+    const h = runtime();
+    const scope = { tmuxSession: 'work', paneId: '%1' };
+    const service = new ScheduledMessagesService({ store: new MemoryScheduledStore(), timeZone: 'UTC',
+      now: () => Date.parse('2026-10-20T00:00:00Z'), deliver: async () => ({ status: 'queued' }) });
+    const subscribe = vi.spyOn(service, 'subscribe');
+    const scheduledTarget = vi.fn();
+    Object.assign(h.value, { scheduledMessages: service, scheduledTarget,
+      scheduledScope: () => mode === 'unknown' ? undefined : scope });
+    h.value.conversation!.open = vi.fn(async (_lease, _request, sink) => {
+      setTimeout(() => {
+        for (const paneId of ['%1', '%2']) {
+          service.create({ ...scope, paneId, agentId: 'pi', sessionId: 'session-1' },
+            { text: 'private message', frequency: 'once', slots: [{ date: '2026-10-20', time: '00:01' }] });
+        }
+        void sink({ type: 'stream.gap', sequence: 1, afterSequence: 0 });
+      }, 0);
+      return { checkpoint: { viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 }, close: vi.fn() };
+    });
+    const response = await request(app(h.value)).get('/agents/conversation/live')
+      .query({ ...h.lease.ref, ...(mode === 'legacy' ? {} : { scheduleChanges: '1' }) }).expect(200);
+    const frames = response.text.trim().split('\n\n').map((frame: string) => JSON.parse(frame.slice(6)));
+    expect(frames[0].scheduleChanges).toEqual(mode === 'confirmed' ? scope : undefined);
+    expect(frames.slice(1, -1)).toEqual(mode === 'confirmed' ? [{ type: 'scheduled.changed', revision: 1 }] : []);
+    expect(subscribe).toHaveBeenCalledTimes(mode === 'confirmed' ? 1 : 0);
+    expect(scheduledTarget).not.toHaveBeenCalled();
+  });
+
   it('closes a Conversation subscription created after the HTTP client disconnects', async () => {
     const h = runtime();
     h.value.conversation!.open = vi.fn();

@@ -55,9 +55,9 @@ it('requests explicit freshness only on deliberate reads, pauses while hidden an
  try {
   const {result}=renderHook(()=>useProjectTerminalRuntime());
   await act(async()=>result.current.select(project,first));
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh');
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh','selection');
   await act(async()=>vi.advanceTimersByTimeAsync(2000));
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',{verified:first});
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',{verified:first},'selection');
   hidden.mockReturnValue(true);
   document.dispatchEvent(new Event('visibilitychange'));
   await act(async()=>vi.advanceTimersByTimeAsync(6000));
@@ -65,9 +65,9 @@ it('requests explicit freshness only on deliberate reads, pauses while hidden an
   hidden.mockReturnValue(false);
   await act(async()=>{document.dispatchEvent(new Event('visibilitychange'))});
   expect(api.getProjectTerminal).toHaveBeenCalledTimes(3);
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh');
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh','selection');
   await act(async()=>result.current.refresh());
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh');
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh','selection');
  }finally{hidden.mockRestore();vi.useRealTimers()}
 });
 
@@ -88,4 +88,18 @@ it('keeps a slow manual retry after a failed terminal read across timer ticks',a
   expect(result.current.verified).toBe(true);
   expect(result.current.error).toBeNull();
  }finally{vi.useRealTimers()}
+});
+
+it('consumes project and terminal metadata in one read and uses a legacy fallback only when absent',async()=>{
+ const renamed={...project,name:'Renamed',version:2};
+ api.getProjectTerminal.mockResolvedValueOnce({...first,project:renamed});
+ api.getProject.mockResolvedValue({...project,version:1});
+ const {result}=renderHook(()=>useProjectTerminalRuntime());
+ await act(async()=>result.current.select(project,first));
+ expect(result.current.project).toEqual(renamed);
+ expect(result.current.snapshot).toEqual(first);
+ expect(api.getProject).not.toHaveBeenCalled();
+ await act(async()=>result.current.refresh());
+ expect(result.current.project).toEqual(renamed);
+ expect(api.getProject).toHaveBeenCalledTimes(1);
 });

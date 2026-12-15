@@ -71,6 +71,40 @@ describe('REST API', () => {
     expect(live.listWindows).toHaveBeenCalledWith('$0');
   });
 
+  it('reads one tmux layout generation for the selected window and navigation, without probing Rex', async () => {
+    const readSocket = vi.fn();
+    const view = {
+      ...baseCommands,
+      listWindows: async () => [{ id: '@1', name: 'a', panes: 1 }, { id: '@2', name: 'b', panes: 1 }],
+      listPanes: async () => [{ id: '%1', command: 'node', tty: 'private' }],
+      listAllPanes: vi.fn(async () => [{ windowId: '@2', id: '%2', command: 'zsh', tty: 'private' }]),
+    };
+    const readLayout = vi.fn(async () => view);
+    const terminalBackends = createTerminalBackends(baseCommands, readSocket, readLayout);
+    const agentRuntime = { identifyPanes: vi.fn(() => ({ '%1': 'pi' })) };
+    const app = express();
+    app.use('/api', createApiRouter({ token: 'good', commands: baseCommands, terminalBackends, agentRuntime }));
+    const url = '/api/panes?window=@1&session=$0&include=windows';
+    await request(app).get(url).expect(401);
+    const { body } = await auth(request(app).get(url)).expect(200);
+    expect(body).toEqual({
+      panes: [{ id: '%1', command: 'node', agent: 'pi' }],
+      windows: [{ id: '@1', name: 'a', panes: 1 }, { id: '@2', name: 'b', panes: 1, paneList: [{ id: '%2', command: 'zsh' }] }],
+    });
+    expect(readLayout.mock.calls).toEqual([[false]]);
+    expect(readSocket).not.toHaveBeenCalled();
+    expect(agentRuntime.identifyPanes).toHaveBeenCalledWith([expect.objectContaining({ paneId: '%1', tty: 'private' })]);
+    view.listSessions = async () => [{ id: '$0', name: 'role', projectOwned: true }];
+    const project = await auth(request(app).get(url + '&fresh=1&identity=0')).expect(200);
+    expect(project.body.windows).toEqual(await view.listWindows());
+    expect(project.body.panes).toEqual([{ id: '%1', command: 'node', agentIdentityPending: true }]);
+    expect(view.listAllPanes).toHaveBeenCalledOnce();
+    expect(readLayout).toHaveBeenLastCalledWith(true);
+    await auth(request(app).get('/api/panes?window=@1&include=windows')).expect(400);
+    await auth(request(app).get('/api/panes?window=@9&session=$0&include=windows')).expect(404);
+    expect(agentRuntime.identifyPanes).toHaveBeenCalledOnce();
+  });
+
   it('notifies workspace capture after successful mutations, with immediate empty confirmation for window deletion', async () => {
     const workspace = { requestReconcile: vi.fn(), confirmEmpty: vi.fn(async () => {}) };
     const app = appWith({
