@@ -271,9 +271,13 @@ export function workspaceRoutes({ workspace }: WorkspaceRouteOptions): Router {
   r.get('/workspace/restore-plan', asyncHandler(async (req, res) => {
     const id = checkpointId(req.query.checkpoint, 'latest');
     if (!id) return res.status(400).json({ error: 'bad checkpoint id' });
+    const historical = req.query.historical === '1';
+    if (req.query.historical !== undefined && (!historical || id === 'latest')) {
+      return res.status(400).json({ error: 'bad historical checkpoint' });
+    }
     // serverNow, promptEligible, pending recovery state, and mapping are runtime-authored. The route
     // deliberately passes them through without interpreting expiresAt using a client-supplied clock.
-    return res.json(await workspace.getRestorePlan({ checkpointId: id }));
+    return res.json(await workspace.getRestorePlan({ checkpointId: id, ...(historical ? { historical } : {}) }));
   }, { checkpoint: true }));
 
   r.post('/workspace/restore', asyncHandler(async (req, res) => {

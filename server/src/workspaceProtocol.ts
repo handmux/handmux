@@ -1,5 +1,5 @@
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const RESTORE_REQUEST_FIELDS = new Set(['checkpointId', 'sessions']);
+const RESTORE_REQUEST_FIELDS = new Set(['checkpointId', 'sessions', 'historical']);
 
 const PROTECTION_STATUSES = ['protected', 'unprotected', 'degraded'] as const;
 const PLAN_ACTIONS = ['create', 'create-renamed', 'already-present', 'unsupported'] as const;
@@ -16,9 +16,31 @@ export type WorkspaceResultStage = (typeof RESULT_STAGES)[number];
 export interface WorkspaceRestoreRequest {
   checkpointId: string;
   sessions?: string[];
+  historical?: boolean;
+}
+
+export interface WorkspaceCheckpoint {
+  status: 'ok' | 'corrupt' | 'unavailable';
+  id: string | null;
+  capturedAt: string | null;
+  archivedAt: string | null;
+  sessionCount: number;
+  windowCount: number;
+  paneCount: number;
+  agentCount: number;
+  endedReason: string | null;
+  errorCode: string | null;
+}
+
+export interface WorkspaceRecoveryHint {
+  checkpointId: string;
+  promptEligible: boolean;
+  pendingCount: number;
+  mapping?: unknown;
 }
 
 export interface WorkspaceProtectionStatus {
+  recovery?: WorkspaceRecoveryHint | null;
   [key: string]: unknown;
   status?: WorkspaceProtectionStatusName;
   lastSuccessfulCaptureAt?: string | null;
@@ -58,6 +80,7 @@ export interface WorkspacePlanSession {
 export interface WorkspaceRecoveryPlan {
   [key: string]: unknown;
   checkpointId?: string | null;
+  historical?: boolean;
   capturedAt?: string | null;
   changeReason?: string | null;
   serverNow?: string | null;
@@ -85,7 +108,7 @@ export interface WorkspaceRestoreOperation {
   [key: string]: unknown;
   id?: string;
   status?: WorkspaceOperationStatus | null;
-  request?: WorkspaceRestoreRequest & { historical?: boolean };
+  request?: WorkspaceRestoreRequest;
   createdAt?: string | null;
   updatedAt?: string | null;
   startedAt?: string | null;
@@ -143,12 +166,53 @@ export function parseWorkspaceRestoreRequest(
   if (!isWorkspaceSafeId(checkpointId)) return null;
   const parsed: WorkspaceRestoreRequest = { checkpointId };
   if (request.sessions !== undefined) {
-    if (!Array.isArray(request.sessions)
+    if (!Array.isArray(request.sessions) || !request.sessions.length
       || request.sessions.some((name) => typeof name !== 'string' || !name || name.length > 256
         || /[\x00-\x1f\x7f]/.test(name))) return null;
     parsed.sessions = [...request.sessions] as string[];
   }
+  // Historical replay may include previously resolved sessions. Always pin the exact
+  // checkpoint and an explicit selection so a retry cannot silently restore everything.
+  if (request.historical !== undefined) {
+    if (typeof request.historical !== 'boolean') return null;
+    if (request.historical && (checkpointId === 'latest' || !parsed.sessions)) return null;
+    parsed.historical = request.historical;
+  }
   return parsed;
+}
+
+export function parseWorkspaceCheckpoints(value: unknown): WorkspaceCheckpoint[] | null {
+  if (!Array.isArray(value)) return null;
+  const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  return value.map(item => {
+    const row = recordOf(item);
+    const id = isWorkspaceSafeId(row?.id) && row.id !== 'latest' ? row.id : null;
+    return {
+      status: row?.status === 'ok' && id ? 'ok' : row?.status === 'corrupt' ? 'corrupt' : 'unavailable',
+      id,
+      capturedAt: optionalString(row?.capturedAt) ?? null,
+      archivedAt: optionalString(row?.archivedAt) ?? null,
+      sessionCount: count(row?.sessionCount),
+      windowCount: count(row?.windowCount),
+      paneCount: count(row?.paneCount),
+      agentCount: count(row?.agentCount),
+      endedReason: optionalString(row?.endedReason) ?? null,
+      errorCode: optionalString(row?.errorCode) ?? null,
+    };
+  });
+}
+
+function recoveryHint(value: unknown): WorkspaceRecoveryHint | null | undefined {
+  if (value === null) return null;
+  const hint = recordOf(value);
+  if (!hint || !isWorkspaceSafeId(hint.checkpointId) || typeof hint.promptEligible !== 'boolean'
+    || typeof hint.pendingCount !== 'number' || !Number.isSafeInteger(hint.pendingCount) || hint.pendingCount < 0) return undefined;
+  return {
+    checkpointId: hint.checkpointId,
+    promptEligible: hint.promptEligible,
+    pendingCount: hint.pendingCount,
+    ...optionalField('mapping', hint.mapping),
+  };
 }
 
 export function parseWorkspaceProtectionStatus(value: unknown): WorkspaceProtectionStatus | null {
@@ -159,6 +223,7 @@ export function parseWorkspaceProtectionStatus(value: unknown): WorkspaceProtect
     ...optionalField('lastSuccessfulCaptureAt', optionalString(status.lastSuccessfulCaptureAt)),
     ...optionalField('errorCode', optionalString(status.errorCode)),
     ...optionalField('blockedBy', optionalString(status.blockedBy)),
+    ...optionalField('recovery', recoveryHint(status.recovery)),
   };
 }
 
@@ -209,6 +274,7 @@ export function parseWorkspaceRecoveryPlan(value: unknown): WorkspaceRecoveryPla
     ?? (plan.pendingCount === null ? null : undefined);
   return {
     ...optionalField('checkpointId', optionalString(plan.checkpointId)),
+    ...optionalField('historical', typeof plan.historical === 'boolean' ? plan.historical : undefined),
     ...optionalField('capturedAt', optionalString(plan.capturedAt)),
     ...optionalField('changeReason', optionalString(plan.changeReason)),
     ...optionalField('serverNow', optionalString(plan.serverNow)),

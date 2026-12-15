@@ -64,7 +64,7 @@ interface WorkspaceRuntimeOptions {
   access?: ExecutorOptions['access'];
   home?: string;
   restoreGuardAttempts?: number;
-  projectCarriers?: Pick<WorkspaceProjectCarriers, 'checkpointSessionIds'>;
+  projectCarriers?: Pick<WorkspaceProjectCarriers, 'checkpointFilter'>;
 }
 
 const recordOf = (value: unknown): Record<string, unknown> | null => (
@@ -238,10 +238,23 @@ export function createWorkspaceRuntime({
   async function restoreScope(request: RestoreRequest) {
     const { checkpoint, warnings } = await readCheckpoint(store, request.checkpointId);
     const recovery = await readRecovery(store, checkpoint.id, request.historical);
-    const privateSessions = projectCarriers?.checkpointSessionIds(checkpoint);
-    if (!privateSessions?.size) return { checkpoint, warnings, recovery };
+    const scope = recoveryScope(checkpoint, recovery);
+    if (request.historical && request.sessions.length) {
+      // The selection uses source names. A stale or ambiguous selection cannot authorize a different set.
+      const selected = new Set(request.sessions);
+      const matches = scope.checkpoint.sessions.filter(session => selected.has(session.name));
+      if (matches.length !== selected.size || new Set(matches.map(row => row.name)).size !== selected.size) {
+        throw new Error('restore plan no longer matches the selected sessions');
+      }
+    }
+    return { ...scope, warnings };
+  }
+
+  function recoveryScope(checkpoint: WorkspaceCheckpoint, recovery: WorkspaceRecovery | null) {
+    const privateSessions = projectCarriers?.checkpointFilter()(checkpoint);
+    if (!privateSessions?.size) return { checkpoint, recovery };
     return {
-      checkpoint: omitWorkspaceSessions(checkpoint, privateSessions), warnings,
+      checkpoint: omitWorkspaceSessions(checkpoint, privateSessions),
       recovery: recovery && { ...recovery, pendingSessionIds: recovery.pendingSessionIds.filter(id => !privateSessions.has(id)) },
     };
   }
@@ -280,33 +293,49 @@ export function createWorkspaceRuntime({
     throw new Error(`tmux topology changed during restore planning ${restoreGuardAttempts} times; retry restore`);
   }
 
+  async function canPrompt(checkpoint: WorkspaceCheckpoint, recovery: WorkspaceRecovery | null): Promise<boolean> {
+    if (!recovery || recovery.resolvedAt !== null || !recovery.pendingSessionIds.length
+      || !(Date.parse(recovery.expiresAt) > now())) return false;
+    // Numeric macOS boot timestamps could falsely archive a still-running tmux generation.
+    // Suppress the prompt only if the same server is confirmed, never discard the archive.
+    const { bootIdentity, tmuxServerId } = checkpoint.environment;
+    const endedReason = recordOf(checkpoint.environment)?.endedReason;
+    if (endedReason === 'boot-changed' && isLegacyMacBootIdentity(bootIdentity) && tmuxServerId) {
+      try {
+        const observed = await tmux.observeEnvironment?.({ readOnly: true });
+        if (observed?.status === 'present' && observed.tmuxServerId === tmuxServerId) return false;
+      } catch { /* Without continuity evidence, retain the recovery prompt. */ }
+    }
+    return true;
+  }
+
   async function getRestorePlan(request: unknown = {}) {
     await start();
     const state = await planRestore(request);
     const serverNow = new Date(now()).toISOString();
-    let promptEligible = Boolean(
-      !state.request.historical
-      && state.recovery
-      && state.recovery.resolvedAt === null
-      && state.recovery.pendingSessionIds.length > 0
-      && Date.parse(state.recovery.expiresAt) > now(),
-    );
-    // A numeric macOS boot timestamp could have archived this still-running tmux generation.
-    // Suppress only the automatic prompt when a fresh read proves that exact server survived.
-    // Keep both checkpoint and recovery records intact for explicit historical recovery.
-    if (promptEligible && state.plan.changeReason === 'boot-changed'
-      && isLegacyMacBootIdentity(state.checkpoint.environment.bootIdentity)
-      && state.checkpoint.environment.tmuxServerId) {
-      try {
-        const observed = await tmux.observeEnvironment?.({ readOnly: true });
-        if (observed?.status === 'present'
-          && observed.tmuxServerId === state.checkpoint.environment.tmuxServerId) promptEligible = false;
-      } catch { /* Without continuity evidence, retain the recovery prompt. */ }
-    }
-    return Object.freeze({ ...state.plan, mapping: state.recovery?.mapping || null, serverNow, promptEligible });
+    const promptEligible = !state.request.historical && await canPrompt(state.checkpoint, state.recovery);
+    return Object.freeze({
+      ...state.plan,
+      ...(state.request.historical ? { historical: true } : {}),
+      mapping: state.recovery?.mapping || null, serverNow, promptEligible,
+    });
   }
 
-  async function getProtectionStatus(): Promise<{
+  async function getRecoveryHint() {
+    const latest = await store.readLatestCheckpoint();
+    if (latest.status === 'missing') return null;
+    const { checkpoint } = unwrapCheckpoint(latest);
+    const saved = await readRecovery(store, checkpoint.id, false);
+    const recovery = saved?.pendingSessionIds.length ? recoveryScope(checkpoint, saved).recovery : saved;
+    return {
+      checkpointId: checkpoint.id,
+      promptEligible: await canPrompt(checkpoint, recovery),
+      pendingCount: recovery?.pendingSessionIds.length ?? 0,
+      mapping: recovery?.mapping ?? null,
+    };
+  }
+
+  async function readProtectionStatus(): Promise<{
     status: 'protected' | 'unprotected' | 'degraded';
     lastSuccessfulCaptureAt: string | null;
     errorCode: string | null;
@@ -460,8 +489,20 @@ export function createWorkspaceRuntime({
     stop: () => checkpointer.stop(),
     requestReconcile: () => checkpointer.requestReconcile(),
     confirmEmpty: () => checkpointer.confirmEmpty(),
-    listCheckpoints: () => store.listCheckpoints(),
-    getProtectionStatus,
+    async listCheckpoints() {
+      const rows = await store.listCheckpoints();
+      if (!projectCarriers || !rows.some(row => row.status === 'ok')) return rows;
+      const excludedSessions = projectCarriers.checkpointFilter();
+      return rows.map(row => {
+        if (row.status !== 'ok') return row;
+        return { ...row, value: omitWorkspaceSessions(row.value, excludedSessions(row.value)) };
+      });
+    },
+    async getProtectionStatus() {
+      // A failed archive read must not hide protection warnings or report that no checkpoint exists.
+      const [status, recovery] = await Promise.all([readProtectionStatus(), getRecoveryHint().catch(() => undefined)]);
+      return { ...status, ...(recovery === undefined ? {} : { recovery }) };
+    },
     getRestorePlan,
     startRestore: async (request = {}) => operations.start(await resolveOperationRequest(request), ({ operationId, request: normalized, onProgress, onRunning, onTerminal }) => (
       performRestore(operationId, normalized, onProgress, onRunning, onTerminal)

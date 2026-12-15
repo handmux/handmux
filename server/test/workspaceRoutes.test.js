@@ -3,6 +3,8 @@ import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiRouter } from '../src/httpApi.js';
+import { createWorkspaceRuntime } from '../src/workspace/runtime.js';
+import { parseWorkspaceCheckpoints, parseWorkspaceProtectionStatus, parseWorkspaceRecoveryPlan } from '../src/workspaceProtocol.js';
 import { buildRecoveryMapping } from '../src/workspace/mapping.js';
 
 const auth = (call) => call.set('Authorization', 'Bearer good');
@@ -106,8 +108,49 @@ describe('workspace API routes', () => {
     });
   });
 
+  it('serves recovery hints and resolved mappings without reading live tmux or planning a restore', async () => {
+    const captureTopology = vi.fn();
+    const planner = vi.fn();
+    const checkpointFilter = vi.fn(() => () => new Set());
+    const recovery = {
+      checkpointId: 'checkpoint-a', expiresAt: '2026-07-20T03:00:00.000Z',
+      resolvedAt: null, pendingSessionIds: [SESSION_OK], mapping: null,
+    };
+    const store = {
+      readLive: async () => ({ status: 'empty' }),
+      readLatestCheckpoint: vi.fn(async () => ({
+        status: 'ok', value: { id: 'checkpoint-a', environment: { endedReason: 'tmux-changed' } },
+      })),
+      readRecovery: vi.fn(async () => ({ status: 'ok', value: recovery })),
+    };
+    const runtime = createWorkspaceRuntime({
+      store, tmux: { captureTopology }, planner, checkpointer: {}, lock: {}, projectCarriers: { checkpointFilter },
+      now: () => Date.parse('2026-07-20T02:30:00Z'),
+    });
+    const server = makeApp(runtime);
+    const read = async () => parseWorkspaceProtectionStatus(
+      (await auth(request(server).get('/api/workspace/status')).expect(200)).body,
+    );
+    expect(await read()).toMatchObject({
+      status: 'unprotected', recovery: { checkpointId: 'checkpoint-a', promptEligible: true, pendingCount: 1 },
+    });
+    recovery.expiresAt = '2026-07-20T02:00:00Z';
+    expect(await read()).toMatchObject({ recovery: { promptEligible: false, pendingCount: 1 } });
+    checkpointFilter.mockClear();
+    Object.assign(recovery, { resolvedAt: '2026-07-20T02:00:00Z', pendingSessionIds: [], mapping });
+    expect(await read()).toMatchObject({ recovery: { promptEligible: false, pendingCount: 0, mapping } });
+    expect(checkpointFilter).not.toHaveBeenCalled();
+    store.readLatestCheckpoint.mockResolvedValueOnce({ status: 'missing' });
+    expect(await read()).toMatchObject({ recovery: null });
+    store.readRecovery.mockRejectedValueOnce(new Error('read failed'));
+    expect(await read()).toEqual({ status: 'unprotected', lastSuccessfulCaptureAt: null, errorCode: null });
+    expect(captureTopology).not.toHaveBeenCalled();
+    expect(planner).not.toHaveBeenCalled();
+  });
+
   it('projects checkpoint rows to safe diagnostic summaries', async () => {
     const response = await auth(request(app).get('/api/workspace/checkpoints')).expect(200);
+    expect(parseWorkspaceCheckpoints(response.body)).toEqual(response.body);
     expect(response.body).toEqual([
       {
         status: 'ok',
@@ -154,6 +197,29 @@ describe('workspace API routes', () => {
     expect(workspace.getRestorePlan).toHaveBeenCalledWith({ checkpointId: 'checkpoint-2' });
   });
 
+  it('requires a pinned checkpoint and a non-empty selection for historical replay', async () => {
+    const historical = { checkpointId: 'checkpoint-a', historical: true };
+    workspace.getRestorePlan.mockResolvedValueOnce(historical);
+    const preview = await auth(request(app).get('/api/workspace/restore-plan?checkpoint=checkpoint-a&historical=1')).expect(200);
+    expect(workspace.getRestorePlan).toHaveBeenCalledWith(historical);
+    expect(parseWorkspaceRecoveryPlan(preview.body)).toMatchObject(historical);
+    const body = { ...historical, sessions: ['api'] };
+    await auth(request(app).post('/api/workspace/restore')).send(body).expect(202);
+    expect(workspace.startRestore).toHaveBeenCalledWith(body);
+    await auth(request(app).get('/api/workspace/restore-plan?historical=1')).expect(400);
+    await auth(request(app).get('/api/workspace/restore-plan?checkpoint=checkpoint-a&historical=yes')).expect(400);
+    expect(workspace.getRestorePlan).toHaveBeenCalledOnce();
+  });
+
+  it('rejects invalid checkpoint summaries and ignores untrusted recovery hints', () => {
+    expect(parseWorkspaceCheckpoints({})).toBeNull();
+    expect(parseWorkspaceCheckpoints([{ status: 'ok', id: '../private' }]))
+      .toMatchObject([{ status: 'unavailable', id: null }]);
+    expect(parseWorkspaceProtectionStatus({
+      status: 'protected', recovery: { checkpointId: 'cp', pendingCount: -1, promptEligible: true },
+    })).toEqual({ status: 'protected' });
+  });
+
   it('rejects malformed checkpoint ids before calling the runtime', async () => {
     await auth(request(app).get('/api/workspace/restore-plan?checkpoint=../../secret'))
       .expect(400, { error: 'bad checkpoint id' });
@@ -184,6 +250,11 @@ describe('workspace API routes', () => {
       { checkpointId: 'latest', sessions: 'api' },
       { checkpointId: 'latest', sessions: [''] },
       { checkpointId: 'latest', historical: true },
+      { checkpointId: 'latest', sessions: [] },
+      { checkpointId: 'latest', sessions: ['api'], historical: true },
+      { checkpointId: 'checkpoint-a', historical: true },
+      { checkpointId: 'checkpoint-a', sessions: [], historical: true },
+      { checkpointId: 'checkpoint-a', sessions: ['api'], historical: 'true' },
     ]) {
       await auth(request(app).post('/api/workspace/restore')).send(body).expect(400, { error: 'bad request' });
     }

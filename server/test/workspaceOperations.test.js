@@ -299,6 +299,22 @@ function workspaceFixture({ recoveryPending = [LOGICAL.sessionOk, LOGICAL.sessio
 }
 
 describe('workspace runtime orchestration', () => {
+  it('reads project ownership once for a checkpoint listing and refreshes it on the next request', async () => {
+    const { store, checkpoint } = workspaceFixture();
+    store.listCheckpoints.mockResolvedValue(['cp-a', 'cp-b'].map(id => ({
+      id, status: 'ok', value: { ...checkpoint, id },
+    })));
+    const checkpointFilter = vi.fn()
+      .mockReturnValueOnce(() => new Set([LOGICAL.sessionOk]))
+      .mockReturnValueOnce(() => new Set());
+    const runtime = createWorkspaceRuntime({ store, projectCarriers: { checkpointFilter }, tmux: {}, lock: {}, checkpointer: {} });
+    const counts = async () => (await runtime.listCheckpoints()).map(row => row.value.sessions.length);
+    expect(await counts()).toEqual([2, 2]);
+    expect(checkpointFilter).toHaveBeenCalledOnce();
+    expect(await counts()).toEqual([3, 3]);
+    expect(checkpointFilter).toHaveBeenCalledTimes(2);
+  });
+
   it('captures the current topology read-only when building a restore preview', async () => {
     const { store } = workspaceFixture();
     const tmux = { captureTopology: vi.fn(async () => ({ status: 'ok', sessions: [], windows: [] })) };
@@ -790,10 +806,31 @@ describe('workspace runtime orchestration', () => {
       executor, randomUUID: (() => { const values = [...UUIDS]; return () => values.shift(); })(),
     });
 
+    const preview = await runtime.getRestorePlan({ checkpointId: 'cp-a', historical: true });
+    expect(preview).toMatchObject({ historical: true, promptEligible: false, pendingCount: 0 });
+    expect(preview.sessions).toHaveLength(3);
     await runtime.restoreNow({ checkpointId: 'latest' });
     await runtime.restoreNow({ checkpointId: 'cp-a', historical: true });
     expect(executor.mock.calls[0][0].plan.sessions).toEqual([]);
     expect(executor.mock.calls[1][0].plan.sessions).toHaveLength(3);
+  });
+
+  it.each(['missing', 'duplicate'])('rejects a %s historical selection before touching tmux', async reason => {
+    const { store, checkpoint } = workspaceFixture({ recoveryPending: [] });
+    checkpoint.sessions[1].name = reason === 'duplicate' ? 'api' : 'other';
+    const executor = vi.fn();
+    const tmux = { captureTopology: vi.fn() };
+    const runtime = createWorkspaceRuntime({
+      store, tmux, lock: { withLock: async (_owner, fn) => fn() },
+      checkpointer: { reconcile: async () => ({ status: 'unchanged' }) },
+      executor, randomUUID: () => UUIDS[0],
+    });
+    const sessions = reason === 'duplicate' ? ['api'] : ['api', 'fail'];
+    expect(await runtime.restoreNow({ checkpointId: 'cp-a', historical: true, sessions })).toMatchObject({
+      status: 'failed', error: expect.stringMatching(/selected sessions/),
+    });
+    expect(tmux.captureTopology).not.toHaveBeenCalled();
+    expect(executor).not.toHaveBeenCalled();
   });
 
   it('rechecks the restore guard under lock and replans a racing tmux name change before mutation', async () => {
@@ -813,6 +850,7 @@ describe('workspace runtime orchestration', () => {
 
     const operation = await runtime.restoreNow({ checkpointId: 'cp-a', historical: true, sessions: ['api'] });
     expect(operation).toMatchObject({ status: 'succeeded', target: 'api-restored' });
+    expect(executor.mock.calls[0][0].plan.sessions.map(row => row.sourceName)).toEqual(['api']);
     expect(executor).toHaveBeenCalledOnce();
   });
 
@@ -917,6 +955,7 @@ describe('legacy false reboot recovery prompt', () => {
       tmux: { captureTopology: async () => ({ status: 'ok', sessions: [], windows: [] }), observeEnvironment },
       now: () => Date.parse('2026-07-20T02:30:00Z'),
     });
+    expect(await runtime.getProtectionStatus()).toMatchObject({ recovery: { promptEligible } });
     expect(await runtime.getRestorePlan()).toMatchObject({ promptEligible });
     expect({ checkpoint, recovery }).toEqual(before);
     expect(store.resolveSessions).not.toHaveBeenCalled();

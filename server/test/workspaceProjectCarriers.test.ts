@@ -199,6 +199,11 @@ it.each([
         }),
         createCheckpointer: () => ({ stop() {}, requestReconcile() {}, confirmEmpty() {}, async reconcile() { return { status: 'unchanged' }; } }),
       });
+      const [archive] = await workspace.listCheckpoints();
+      expect(archive?.status === 'ok' && archive.value.sessions.map(row => row.name)).toEqual(ordinaryNames);
+      expect(await workspace.getProtectionStatus()).toMatchObject({
+        recovery: { pendingCount: ordinaryNames.length, promptEligible: hasOrdinarySessions },
+      });
       const preview = await workspace.getRestorePlan({ checkpointId: 'latest' });
       expect(preview.sessions.map(row => row.sourceName)).toEqual(ordinaryNames);
       expect(preview).toMatchObject({ pendingCount: ordinaryNames.length, promptEligible: hasOrdinarySessions });
