@@ -1,0 +1,51 @@
+import { requestJson } from './apiRequest.js';
+import { parseGitStatus, type GitChange } from './gitContracts.js';
+
+export interface GitWorktree {
+  path: string;
+  branch: string;
+  head: string;
+  main: boolean;
+  locked: boolean;
+}
+
+function invalid(endpoint: string): never {
+  throw new Error(`git/${endpoint} returned an invalid response`);
+}
+
+async function read(endpoint: string, params: Record<string, string>, signal?: AbortSignal) {
+  const response = await requestJson(`/api/git/${endpoint}?${new URLSearchParams(params)}`, {
+    timeoutMs: 15_000, ...(signal ? { signal } : {}),
+  });
+  if (!response || typeof response !== 'object') return invalid(endpoint);
+  return response as Record<string, unknown>;
+}
+
+export async function gitWorktrees(repo: string, signal?: AbortSignal): Promise<GitWorktree[]> {
+  const { worktrees } = await read('worktrees', { repo }, signal);
+  if (!Array.isArray(worktrees)) return invalid('worktrees');
+  return worktrees.map((item: unknown) => {
+    if (!item || typeof item !== 'object') return invalid('worktrees');
+    const { path, branch, head, main, locked } = item as Record<string, unknown>;
+    if (typeof path !== 'string' || !path || typeof branch !== 'string' || typeof head !== 'string'
+      || typeof main !== 'boolean' || typeof locked !== 'boolean') return invalid('worktrees');
+    return { path, branch, head, main, locked };
+  });
+}
+
+export async function gitBases(repo: string, signal?: AbortSignal): Promise<{ refs: string[]; preferred: string | null }> {
+  const { refs, preferred } = await read('bases', { repo }, signal);
+  if (!Array.isArray(refs) || !refs.every(ref => typeof ref === 'string' && ref)
+    || !(preferred === null || (typeof preferred === 'string' && refs.includes(preferred)))) return invalid('bases');
+  return { refs, preferred };
+}
+
+export async function gitCompare(repo: string, ref: string, signal?: AbortSignal): Promise<{
+  base: string; head: string; files: GitChange[];
+}> {
+  const { base, head, files } = await read('compare', { repo, ref }, signal);
+  const oid = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+  if (typeof base !== 'string' || !oid.test(base) || typeof head !== 'string' || !oid.test(head)
+    || !Array.isArray(files)) return invalid('compare');
+  return { base, head, files: parseGitStatus({ changes: files }) };
+}
