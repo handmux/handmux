@@ -75,12 +75,12 @@ describe('GitPanel persistence across close→reopen', () => {
     expect(qa('.git-tab-label')).toEqual(['proj']);
   });
 
-  it('retains the Session repository selection and selected page across a project Git visit', async () => {
+  it('retains the Session repository selection and folded sections across a project Git visit', async () => {
     addGitRepos('@1', ['/home/u/proj', '/home/u/second']);
     await render({open:true});
     click([...document.querySelectorAll('.git-tab-label')].find(button => button.textContent === 'second'));
     await settle();
-    click(q('.git-segments button:last-child'));
+    click(q('.git-fold'));
     await render({open:false});
     const projectDirectory = {owner:'work', path:'/home/u/project-area'};
     gitWorktree.mockResolvedValueOnce({path:projectDirectory.path});
@@ -89,7 +89,7 @@ describe('GitPanel persistence across close→reopen', () => {
     await render({open:false});
     await render({open:true});
     expect(q('.git-tab.active').textContent).toContain('second');
-    expect(q('.git-segments button:first-child').getAttribute('aria-pressed')).toBe('false');
+    expect(q('.git-fold').getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps external bindings available without opening them for a project directory with no repositories', async () => {

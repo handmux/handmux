@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { gitStatus } from '../api.js';
 import { parseGitStatus } from '../gitContracts.js';
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon } from './icons.js';
 import { t } from '../i18n';
 import type { GitEntry } from './GitReader.js';
 
@@ -36,30 +37,43 @@ type Folder = GitEntry[] | 'pending' | 'error' | 'large';
 type Props = {
   repo: string;
   entries: GitEntry[];
+  revision?: number;
   onRead: (entries: GitEntry[], index: number) => void;
 };
 
-export function GitChanges({repo, entries, onRead}: Props) {
+export function GitChanges({repo, entries, onRead, revision = 0}: Props) {
   const [limits, setLimits] = useState(new Map<string,number>());
   const [folders, setFolders] = useState(new Map<string, Folder>());
   function update(path: string, state?: Folder) {
     setFolders(prev => {
+      if (state && state !== 'pending' && !prev.has(path)) return prev;
       const next = new Map(prev);
       if (state) next.set(path, state);
-      else next.delete(path);
+      else for (const key of next.keys()) if (key.startsWith(path)) next.delete(key);
       return next;
     });
   }
-  async function toggle(path: string) {
+  const generation = useRef(revision);
+  useEffect(() => {
+    if (generation.current === revision) return;
+    generation.current = revision;
+    for (const path of folders.keys()) void load(path);
+  }, [revision]);
+
+  function toggle(path: string) {
     const previous = folders.get(path);
     if (previous === 'pending') return;
     if (Array.isArray(previous)) { update(path); return; }
     update(path, 'pending');
+    void load(path);
+  }
+  async function load(path: string) {
     try {
       const children = parseGitStatus(await gitStatus(repo, path));
       if (children.some(c => !c.path.startsWith(path) || c.path === path || c.x !== '?')) throw Error();
+      if (generation.current !== revision) return;
       update(path, children.map(c => ({...c, untracked: true})));
-    } catch (err) { update(path, (err as {status?:number})?.status === 413 ? 'large' : 'error'); }
+    } catch (err) { if (generation.current === revision) update(path, (err as {status?:number})?.status === 413 ? 'large' : 'error'); }
   }
 
   const files: GitEntry[] = [];
@@ -76,17 +90,18 @@ export function GitChanges({repo, entries, onRead}: Props) {
       const added = entry.staged ? entry.stagedAdded : entry.added;
       const removed = entry.staged ? entry.stagedRemoved : entry.removed;
       return <div key={label + '/' + path}>
-        {!depth && label && (grouped || entry.untracked) && (!i || group(items[i-1]!) !== label) &&
+        {!depth && label && grouped && (!i || group(items[i-1]!) !== label) &&
           <div className="git-group">{t('git.' + label)}</div>}
         <button className="git-row" style={{paddingInlineStart: 14 + Math.min(depth, 5)*14}}
           aria-expanded={directory ? Array.isArray(children) : undefined}
           onClick={() => directory ? void toggle(path) : onRead(files, index)}>
           <span className={'git-badge git-badge-' + (status === '?' ? 'q' : status.toLowerCase())}
-            title={entry.untracked ? t('git.untracked') : undefined}>{status}</span>
+            title={entry.untracked ? t('git.untracked') : undefined}>{directory ? <FolderIcon /> : status}</span>
           <span className="git-row-path" title={path}>{entry.oldPath && entry.oldPath + ' → '}{path.slice(parent.length)}</span>
           {added != null && removed != null && (added > 0 || removed > 0) &&
             <span className="git-numbers"><span className="git-badge-a">+{added}</span> <span className="git-badge-d">−{removed}</span></span>}
-          {directory && (children === 'pending' ? '…' : Array.isArray(children) ? '⌄' : '›')}
+          {entry.untracked && !depth && !grouped && <span className="git-meta">{t('git.untracked')}</span>}
+          <span className="git-chevron">{children === 'pending' ? '…' : Array.isArray(children) ? <ChevronDownIcon /> : <ChevronRightIcon />}</span>
         </button>
         {children === 'large' && <div className="git-notice">{t('git.folderLarge')}</div>}
         {children === 'error' && <button className="fontbtn" onClick={() => void toggle(path)}>{t('git.errReadDir')} · {t('common.retry')}</button>}

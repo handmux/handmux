@@ -5,7 +5,7 @@ import { getGitRepos, addGitRepos, removeGitRepo } from '../storage.js';
 import { GitReader, type GitEntry } from './GitReader.js';
 import { GitChanges } from './GitChanges.js';
 import DirPicker from './DirPicker.jsx';
-import { ChevronDownIcon, GitIcon } from './icons.jsx';
+import { ChevronDownIcon, ChevronRightIcon, GitIcon, XIcon, PlusIcon, RefreshIcon } from './icons.jsx';
 import { t } from '../i18n';
 import { useHistoryLayer } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
@@ -15,15 +15,16 @@ import {
 } from '../gitContracts.js';
 import type { GitCommitDetail } from '../gitContracts.js';
 import type { ProjectToolDirectory } from '../projectTask/useProjectDirectoryTool.js';
-import { GitHome } from './GitHome.js';
+import { GitHome, type GitPage } from './GitHome.js';
 
 type DrillFrame =
+  | { kind: 'compare' | 'local' }
   | { kind: 'diff'; repo: string; entries: GitEntry[]; index: number }
   | { kind: 'commit'; repo: string; hash: string };
 
 interface SessionGitView {
   repo: string | null;
-  history: boolean;
+  folded: [boolean, boolean];
 }
 
 interface DrillData {
@@ -59,7 +60,7 @@ export const basename = (path: string | null | undefined): string => (
 );
 
 export default function GitPanel(props: GitPanelProps) {
-  const sessionView = useRef<SessionGitView>({repo: null, history: false});
+  const sessionView = useRef<SessionGitView>({repo: null, folded: [false, false]});
   const inset = props.inset ?? 0;
   const style: CSSProperties & { '--kb-inset': string } = { '--kb-inset': `${inset}px` };
   // The sheet owns the slide transition. Only the contents (including pending
@@ -96,7 +97,17 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   const projectDirectoryRef = useRef(projectDirectory);
   projectDirectoryRef.current = projectDirectory;
 
-  const [historyTab, setHistoryTab] = useState(!projectDirectory && sessionView.current.history);
+  const [folded, setFolded] = useState<[boolean,boolean]>(projectDirectory ? [false,false] : sessionView.current.folded);
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(() => setRevision(value => value + 1), []);
+  useEffect(() => {
+    if (!open) return;
+    const onVisible = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [open,refresh]);
+  const page: GitPage = stack.some(frame => frame.kind === 'local') ? 'local'
+    : stack.some(frame => frame.kind === 'compare') ? 'compare' : 'home';
   const [data, setData] = useState<DrillData | null>(null); // payload tagged with its viewKey
   const [error, setError] = useState<string | null>(null);
   // A soft, non-error note (grey, not red): e.g. the directory you picked simply has no git repo in it —
@@ -110,7 +121,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
     setActive(null);
     setStack([]);
     setPickOpen(false);
-    setHistoryTab(false);
+    setFolded([false,false]);
     setError(null);
     setNotice(null);
     setProjectReposLoaded(false);
@@ -258,6 +269,8 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   const shown = data && data.key === viewKey ? data.payload : null;
   const drilledIn = !!drill;
   const title = drill?.kind === 'commit' ? t('git.commitDetail')
+    : drill?.kind === 'compare' ? t('git.compare')
+    : drill?.kind === 'local' ? t('git.local')
     : drill?.kind === 'diff' ? basename(drill.entries[drill.index]?.path)
     : '';
   const emptyMessage = !projectDirectory ? 'git.noRepoBound'
@@ -270,20 +283,22 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
       <div className="file-tabs git-head">
         {drilledIn ? (
           <div className="git-drill-head">
-            <button className="git-back" aria-label={t('common.back')} title={t('common.back')} onClick={goBack}>‹</button>
+            <button className="git-back" aria-label={t('common.back')} title={t('common.back')} onClick={goBack}><ChevronRightIcon /></button>
             <span className="git-drill-title"><GitIcon /><span className="git-title-text">{title}</span></span>
           </div>
         ) : (
           <div className="git-tabs-scroll">
-            <button className="git-tab-add" disabled={!!projectDirectory && !projectDirectory.path} aria-label={t('git.bindRepo')} title={t('git.bindRepo')} onClick={openPicker}>＋</button>
+            <button className="git-tab-add" disabled={!!projectDirectory && !projectDirectory.path} aria-label={t('git.bindRepo')} title={t('git.bindRepo')} onClick={openPicker}><PlusIcon /></button>
             {repos.map((p) => (
               <div key={p} className={`git-tab ${p === active ? 'active' : ''}`}>
                 <button className="git-tab-label" title={p} onClick={() => switchRepo(p)}>{basename(p)}</button>
-                <button className="git-tab-x" aria-label={t('common.close')} title={t('common.close')} onClick={() => unbind(p)}>✕</button>
+                <button className="git-tab-x" aria-label={t('common.close')} title={t('common.close')} onClick={() => unbind(p)}><XIcon /></button>
               </div>
             ))}
           </div>
         )}
+        {active && (!drill || drill.kind === 'compare' || drill.kind === 'local') &&
+          <button className="git-action git-refresh" aria-label={t('git.refresh')} onClick={refresh}><RefreshIcon /></button>}
         <button className="file-min" aria-label={t('git.collapse')} title={t('git.collapse')} onClick={() => onClose?.()}><ChevronDownIcon /></button>
       </div>
 
@@ -298,7 +313,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
           </div>
         )}
 
-        {active && drill?.kind === 'diff' && <GitReader repo={drill.repo} entries={drill.entries} index={drill.index}
+        {active && drill?.kind === 'diff' && <GitReader repo={drill.repo} entries={drill.entries} index={drill.index} onChanged={refresh}
           onIndex={index => setStack(prev => [...prev.slice(0,-1), {...drill, index}])} />}
         {repo && commit && !error && <div className="git-scroll" hidden={drill?.kind === 'diff'}>
           {!shown ? <div className="git-loading">{t('common.loading')}</div> :
@@ -309,12 +324,13 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
                 onRead={(entries,index) => pushDrill({kind:'diff',repo,entries,index})} />
             </div>}
         </div>}
-        {open && active && <div className="git-body" style={{paddingBottom:0,display: drilledIn ? 'none' : 'flex'}}>
-          <GitHome key={active} root={active} history={historyTab}
-            onHistory={value => {
-              setHistoryTab(value);
-              if (!projectDirectory) sessionView.current.history = value;
+        {open && active && <div className="git-body" style={{paddingBottom:0,display: drill?.kind === 'diff' || commit ? 'none' : 'flex'}}>
+          <GitHome key={active} root={active} page={page} revision={revision} refresh={refresh}
+            folded={folded} onFold={value => {
+              setFolded(value);
+              if (!projectDirectory) sessionView.current.folded = value;
             }}
+            navigate={kind => pushDrill({kind})}
             onCommit={(repo,hash) => pushDrill({kind:'commit',repo,hash})}
             onRead={(repo,entries,index) => pushDrill({kind:'diff',repo,entries,index})} />
         </div>}
