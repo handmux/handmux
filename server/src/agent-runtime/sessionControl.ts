@@ -29,6 +29,8 @@ export interface AgentModelControlSelection {
 
 export interface AgentModelControlSnapshot {
   currentOnly?: boolean;
+  /** Request the provider catalog through Handmux whenever the picker opens. */
+  catalogOnOpen?: boolean;
   models: AgentModelOption[];
   selected: AgentModelControlSelection;
 }
@@ -148,6 +150,7 @@ export function normalizeModelControlSnapshot(value: AgentModelControlSnapshot):
       || !selectedModel.serviceTiers?.some((tier) => tier.id === selected.serviceTier))) return null;
   return {
     ...(value.currentOnly === true ? { currentOnly: true } : {}),
+    ...(value.catalogOnOpen === true ? { catalogOnOpen: true } : {}),
     models: models as AgentModelOption[],
     selected: {
       model: selected.model === null ? null : selected.model.trim(),

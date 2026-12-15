@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import type { AgentSessionControlController } from '../hooks/useAgentSessionControl.js';
@@ -43,10 +43,15 @@ export default function AgentModelControl({
     setOpen(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, onOpenRequestConsumed]);
-  // A missing catalog can surface after opening, including when the provider changes.
+  // Wait for initial settings, then consume this opening once even across reconnects.
+  const requestedForOpen = useRef(false);
   useLayoutEffect(() => {
-    if (open) void control.loadCatalog?.();
-  }, [open, runId, control.loadCatalog]);
+    if (!open) requestedForOpen.current = false;
+    else if (!requestedForOpen.current && control.loadCatalog) {
+      requestedForOpen.current = true;
+      void control.loadCatalog();
+    }
+  }, [open, control.loadCatalog]);
   if (control.status === 'unavailable') return null;
 
   const save = (patch: AgentModelControlPatch): void => {

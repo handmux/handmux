@@ -14,9 +14,11 @@ import type { CodexRunBinding, CodexRunBindingSource } from '../codexAppServer.j
 
 type JsonRecord = Record<string, unknown>;
 
+const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
+
 interface Catalog {
   provider: string | undefined;
-  models?: AgentModelOption[];
+  value?: { models: AgentModelOption[]; expiresAt: number };
   pending?: Promise<JsonRecord>;
 }
 
@@ -100,8 +102,8 @@ function settingsFrom(value: unknown): JsonRecord {
   return record(root?.settings) ?? root ?? {};
 }
 
-function snapshot(catalog: AgentModelOption[] | undefined, settings: JsonRecord): AgentModelControlSnapshot {
-  const models = catalog?.slice() ?? [];
+function snapshot(catalog: Catalog['value'], settings: JsonRecord): AgentModelControlSnapshot {
+  const models = catalog?.models.slice() ?? [];
   const model = text(settings.model) ?? null;
   const effort = model ? text(settings.effort) ?? null : null;
   const serviceTier = model ? text(settings.serviceTier) ?? null : null;
@@ -122,6 +124,7 @@ function snapshot(catalog: AgentModelOption[] | undefined, settings: JsonRecord)
     models[index < 0 ? models.length : index] = selected;
   }
   const result = {
+    catalogOnOpen: true,
     ...(currentOnly ? { currentOnly: true } : {}),
     models, selected: { model, effort, serviceTier },
   };
@@ -169,15 +172,17 @@ export function createCodexSessionControlAdapter(
         models: modelOptions(models), selected: { model: null, effort: null },
       });
       if (!catalog) throw new SessionControlContractError('Invalid Codex model catalog', 'contract_violation');
-      if (catalog.models.length) entry.models = catalog.models;
+      if (catalog.models.length) {
+        entry.value = { models: catalog.models, expiresAt: Date.now() + CATALOG_TTL_MS };
+      }
       return latest;
     };
     const fetchCatalog = () => entry.pending ??= load().finally(() => { delete entry.pending; });
-    if (options.refresh || (options.catalog && !entry.models)) {
+    if (options.refresh || (options.catalog && (!entry.value || Date.now() >= entry.value.expiresAt))) {
       const latest = await fetchCatalog();
-      return snapshot(catalogs.get(run) === entry ? entry.models : undefined, latest);
+      return snapshot(catalogs.get(run) === entry ? entry.value : undefined, latest);
     }
-    const result = snapshot(entry.models, current);
+    const result = snapshot(entry.value, current);
     if (!cached) void fetchCatalog().catch(() => { /* Retry only when the picker opens. */ });
     return result;
   };

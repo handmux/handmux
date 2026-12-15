@@ -23,76 +23,83 @@ export interface AgentSessionControlController {
 
 type ReadMode = 'current' | 'catalog' | 'refresh';
 
-const message = (): string => 'session_control_unavailable';
+type SessionIdentity = Pick<AgentRunRef, 'agentId' | 'paneId' | 'sessionId'>;
+type DisplayedModel = { owner: AgentRunRef; model: AgentModelControlSnapshot; live: boolean };
 
-function cacheKey(run: AgentRunRef): string {
-  return JSON.stringify([run.agentId, run.paneId, run.runId, run.sessionId ?? null]);
+function sameSession(left: SessionIdentity, right: SessionIdentity): boolean {
+  return left.agentId === right.agentId && left.paneId === right.paneId && left.sessionId === right.sessionId;
 }
 
+const message = (): string => 'session_control_unavailable';
+
 function isCurrentRun(current: AgentRunRef | null, expected: AgentRunRef): boolean {
-  return current !== null && cacheKey(current) === cacheKey(expected);
+  return current !== null && current.runId === expected.runId && sameSession(current, expected);
 }
 
 export function useAgentSessionControl(
   target: AgentRunRef | null,
   onAuthFail?: () => void,
-  displayIdentity?: Pick<AgentRunRef, 'agentId' | 'paneId' | 'sessionId'> | null,
+  displayIdentity?: SessionIdentity | null,
 ): AgentSessionControlController & { onModelChanged(target: AgentRunRef): void } {
-  const displayCleared = displayIdentity === null;
-  const run = displayIdentity === undefined || (displayIdentity
-    && target?.agentId === displayIdentity.agentId && target.paneId === displayIdentity.paneId
-    && target.sessionId === displayIdentity.sessionId) ? target : null;
+  const display = displayIdentity === undefined ? target : displayIdentity;
+  const run = target && display && sameSession(target, display) ? target : null;
   const [status, setStatus] = useState<AgentSessionControlController['status']>('idle');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const generation = useRef(0);
   const operation = useRef(0);
   const writeToken = useRef(0);
-  const stateRunKey = useRef<string | null>(null);
-  // Keep one snapshot per exact run identity; a cached null means this run has no control.
-  const [snapshots, setSnapshots] = useState(() => new Map<string, AgentModelControlSnapshot | null>());
-  const snapshotsRef = useRef(snapshots);
-  snapshotsRef.current = snapshots;
+  const stateRun = useRef<AgentRunRef | null>(null);
+  // Retain only the displayed conversation, read-only while waiting for its live run.
+  const [displayed, setDisplayed] = useState<DisplayedModel | null>(null);
+  const current = displayed?.live && isCurrentRun(run, displayed.owner) ? displayed.model : null;
+  const retained = !current && display?.sessionId && displayed && sameSession(display, displayed.owner)
+    ? displayed.model : null;
+  const currentRef = useRef(current);
+  currentRef.current = current;
   const savingRef = useRef(false);
   const reading = useRef<ReadMode | null>(null);
-  const changePending = useRef(false);
+  const pendingRead = useRef<'catalog' | 'current' | null>(null);
   const runRef = useRef(run);
-  const lastSettledRun = useRef<AgentRunRef | null>(null);
   const authRef = useRef(onAuthFail);
   runRef.current = run;
   authRef.current = onAuthFail;
 
-  const clearSnapshots = useCallback((): void => {
-    changePending.current = false;
-    lastSettledRun.current = null;
-    snapshotsRef.current = new Map();
-    setSnapshots(snapshotsRef.current);
+  const clearModel = useCallback((): void => {
+    pendingRead.current = null;
+    setDisplayed(null);
   }, []);
 
   const load = useCallback(async (mode: ReadMode): Promise<void> => {
     const active = runRef.current;
-    if (!active || savingRef.current) return;
-    if (mode === 'catalog' && (reading.current === 'catalog' || reading.current === 'refresh'
-      || !snapshotsRef.current.get(cacheKey(active))?.currentOnly)) return;
+    if (!active) return;
+    if (mode === 'catalog') {
+      if (reading.current === 'catalog' || reading.current === 'refresh') return;
+      if (!currentRef.current?.catalogOnOpen && !currentRef.current?.currentOnly) return;
+    }
+    if (savingRef.current) {
+      if (mode === 'catalog') pendingRead.current = 'catalog';
+      return;
+    }
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
     reading.current = mode;
-    changePending.current = false;
+    pendingRead.current = null;
     setError(null);
-    if (mode !== 'current') setStatus('loading');
+    if (mode === 'refresh' || (mode === 'catalog' && currentRef.current?.currentOnly)) setStatus('loading');
     try {
       const next = await readAgentModelControl(active,
         mode === 'catalog' ? { catalog: true } : { refresh: mode === 'refresh' });
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
-      setError(next?.currentOnly && mode !== 'current' ? 'catalog_unavailable' : null);
-      setSnapshots(current => new Map(current).set(cacheKey(active), next));
+      setError(mode !== 'current' && next?.currentOnly ? 'catalog_unavailable' : null);
+      setDisplayed(next ? { owner: active, model: next, live: true } : null);
       setStatus(next ? 'ready' : 'unavailable');
     } catch (cause) {
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
       if (cause instanceof UnauthorizedError) {
-        clearSnapshots();
+        clearModel();
         authRef.current?.();
       }
       setError(mode === 'current' ? message() : 'catalog_unavailable');
@@ -101,17 +108,17 @@ export function useAgentSessionControl(
       if (generation.current === requestGeneration && operation.current === requestOperation
         && isCurrentRun(runRef.current, active)) {
         reading.current = null;
-        if (changePending.current) void load('current');
+        if (pendingRead.current) void load(pendingRead.current);
       }
     }
-  }, [clearSnapshots]);
+  }, [clearModel]);
 
   const loadCatalog = useCallback(() => load('catalog'), [load]);
 
   // One trailing read covers a burst without interrupting a write or explicit catalog refresh.
   const onModelChanged = useCallback((target: AgentRunRef): void => {
     if (!isCurrentRun(runRef.current, target)) return;
-    if (reading.current || savingRef.current) changePending.current = true;
+    if (reading.current || savingRef.current) pendingRead.current ??= 'current';
     else void load('current');
   }, [load]);
 
@@ -121,26 +128,21 @@ export function useAgentSessionControl(
     writeToken.current += 1;
     savingRef.current = false;
     reading.current = null;
-    changePending.current = false;
-    const key = run ? cacheKey(run) : null;
-    stateRunKey.current = key;
-    const cached = key ? snapshotsRef.current.get(key) : undefined;
+    pendingRead.current = null;
+    stateRun.current = run;
+    setDisplayed(previous => previous && display?.sessionId && sameSession(display, previous.owner)
+      ? { ...previous, live: false } : null);
     setError(null);
     setSaving(false);
-    if (!run) {
-      if (displayCleared) clearSnapshots();
-      setStatus('idle');
-      return undefined;
-    }
-    setStatus(cached === undefined ? 'loading' : cached ? 'ready' : 'unavailable');
-    void load('current');
+    setStatus(run ? 'loading' : 'idle');
+    if (run) void load('current');
     return () => { generation.current += 1; };
-  }, [run?.agentId, run?.paneId, run?.runId, run?.sessionId, displayCleared, clearSnapshots, load]);
+  }, [run?.runId, display?.agentId, display?.paneId, display?.sessionId, load]);
 
   const update = useCallback(async (patch: AgentModelControlPatch): Promise<void> => {
     const active = runRef.current;
     if (!active || savingRef.current) return;
-    if (!snapshotsRef.current.get(cacheKey(active))?.canUpdate) throw new Error('session_control_read_only');
+    if (!currentRef.current?.canUpdate) throw new Error('session_control_read_only');
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
     const requestWriteToken = ++writeToken.current;
@@ -152,13 +154,13 @@ export function useAgentSessionControl(
       const next = await updateAgentModelControl(active, patch);
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
-      setSnapshots(current => new Map(current).set(cacheKey(active), next));
+      setDisplayed({ owner: active, model: next, live: true });
       setStatus('ready');
     } catch (cause) {
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
       if (cause instanceof UnauthorizedError) {
-        clearSnapshots();
+        clearModel();
         authRef.current?.();
       }
       setError(message());
@@ -168,27 +170,19 @@ export function useAgentSessionControl(
       if (generation.current === requestGeneration && writeToken.current === requestWriteToken
         && isCurrentRun(runRef.current, active)) {
         setSaving(false);
-        if (changePending.current) void load('current');
+        if (pendingRead.current) void load(pendingRead.current);
       }
     }
-  }, [clearSnapshots, load]);
+  }, [clearModel, load]);
 
-  const key = run ? cacheKey(run) : null;
-  const current = key ? snapshots.get(key) : undefined;
-  // The visible conversation can outlive its live run during a reconnect. Its last model is read-only.
-  if (run && current !== undefined) lastSettledRun.current = run;
-  const previous = lastSettledRun.current;
-  const retained = current === undefined && displayIdentity?.sessionId && previous
-    && previous.agentId === displayIdentity.agentId && previous.paneId === displayIdentity.paneId
-    && previous.sessionId === displayIdentity.sessionId ? snapshots.get(cacheKey(previous)) : null;
-  const stateMatchesRun = key !== null && stateRunKey.current === key;
+  const stateMatchesRun = run !== null && isCurrentRun(stateRun.current, run);
   return {
-    status: stateMatchesRun ? status : !key ? 'idle' : current === undefined ? 'loading' : current ? 'ready' : 'unavailable',
+    status: stateMatchesRun ? status : run ? 'loading' : 'idle',
     error: stateMatchesRun ? error : null,
     modelControl: current ?? (retained ? { ...retained, canUpdate: false } : null),
     canRequestUpdate: current?.canUpdate ?? retained?.canUpdate ?? false,
     saving: stateMatchesRun && saving,
-    ...(stateMatchesRun && current?.currentOnly ? { loadCatalog } : {}),
+    ...(stateMatchesRun && current ? { loadCatalog } : {}),
     refresh: () => load('refresh'),
     onModelChanged,
     update,

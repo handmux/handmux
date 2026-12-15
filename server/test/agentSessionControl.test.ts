@@ -91,7 +91,7 @@ describe('Agent Session Control', () => {
     finish([{ model: 'other' }]);
     const [first, second] = await opening;
     expect(first?.models).toHaveLength(2);
-    expect(second).toEqual(first);
+    expect(second?.models).toEqual(first?.models);
     expect(first?.currentOnly).toBeUndefined();
     await open();
     expect(models).toHaveBeenCalledOnce();
@@ -99,6 +99,52 @@ describe('Agent Session Control', () => {
     const refreshed = await service.readModelControl(run, { refresh: true });
     expect(refreshed?.models[0]?.id).toBe('refreshed');
     expect(models).toHaveBeenCalledTimes(2);
+  });
+
+  it('ages a Codex catalog from successful completion and refreshes expired entries only on demand', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      const models = vi.fn(async () => [{ model: 'cached' }]);
+      models.mockImplementationOnce(async () => {
+        clock.mockReturnValue(5000);
+        return [{ model: 'cached' }];
+      });
+      const run = lease();
+      const service = new AgentSessionControlService({ pi: createCodexSessionControlAdapter({
+        models, status: async () => ({ model: 'active' }), updateSettings: async () => ({}),
+      }) });
+      const open = () => service.readModelControl(run, { catalog: true });
+      await expect(service.readModelControl(run)).resolves.toMatchObject({ catalogOnOpen: true, currentOnly: true });
+      expect((await open())?.catalogOnOpen).toBe(true);
+      clock.mockReturnValue(5000 + day - 1);
+      await open();
+      clock.mockReturnValue(5000 + day);
+      expect((await service.readModelControl(run))?.models[0]?.id).toBe('cached');
+      expect(models).toHaveBeenCalledOnce();
+      models.mockRejectedValueOnce(new Error('offline'));
+      await expect(open()).rejects.toThrow('offline');
+      models.mockResolvedValueOnce([]);
+      const stale = await open();
+      expect(stale?.models[0]?.id).toBe('cached');
+      expect(stale?.catalogOnOpen).toBe(true);
+      expect(models).toHaveBeenCalledTimes(3);
+      models.mockResolvedValueOnce([{ model: 'renewed' }]);
+      const refreshed = await Promise.all([open(), open()]);
+      expect(refreshed.map((snapshot) => snapshot?.models[0]?.id)).toEqual(['renewed', 'renewed']);
+      expect(models).toHaveBeenCalledTimes(4);
+      clock.mockReturnValue(6000 + day);
+      await service.readModelControl(run, { refresh: true });
+      expect(models).toHaveBeenCalledTimes(5);
+      clock.mockReturnValue(5000 + 2 * day);
+      await open();
+      expect(models).toHaveBeenCalledTimes(5);
+      clock.mockReturnValue(6000 + 2 * day);
+      await open();
+      expect(models).toHaveBeenCalledTimes(6);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each(['empty', 'error'])('retries an %s prefetch only on menu open', async (outcome) => {
@@ -126,7 +172,7 @@ describe('Agent Session Control', () => {
     });
     const run = lease();
     await expect(adapter.readModelControl(run)).resolves.toEqual({
-      currentOnly: true, selected: settings,
+      catalogOnOpen: true, currentOnly: true, selected: settings,
       models: [{ id: 'external', label: 'external', efforts: [{ id: 'high' }], serviceTiers: [{ id: 'custom' }] }],
     });
     expect(models).toHaveBeenCalledOnce();
@@ -222,6 +268,7 @@ describe('Agent Session Control', () => {
     const run = { ...lease(), ref: { ...lease().ref, agentId: 'codex' } };
 
     await expect(adapter.readModelControl(run, { refresh: true })).resolves.toEqual({
+      catalogOnOpen: true,
       models: [{
         id: 'gpt-5.6', label: 'GPT-5.6', description: 'Frontier',
         efforts: [{ id: 'medium', label: 'medium' }, {
@@ -232,7 +279,7 @@ describe('Agent Session Control', () => {
       }],
       selected: { model: 'gpt-5.6', effort: 'high', serviceTier: 'priority' },
     });
-    await adapter.updateModelControl!(run, { effort: 'medium' });
+    expect((await adapter.updateModelControl!(run, { effort: 'medium' })).catalogOnOpen).toBe(true);
     expect(models).toHaveBeenCalledTimes(1);
     expect(updateSettings).toHaveBeenCalledWith('%1', 'session-1', { effort: 'medium' });
   });

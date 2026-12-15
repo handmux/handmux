@@ -24,6 +24,7 @@ export interface AgentModelOption {
 
 export interface AgentModelControlSnapshot {
   currentOnly?: boolean;
+  catalogOnOpen?: boolean;
   models: AgentModelOption[];
   canUpdate: boolean;
   selected: {
@@ -115,6 +116,7 @@ export function parseAgentModelControl(value: unknown): AgentModelControlSnapsho
     && !active?.serviceTiers?.some((tier) => tier.id === selectedTier)) return null;
   return {
     models: models as AgentModelOption[],
+    ...(root.catalogOnOpen === true ? { catalogOnOpen: true } : {}),
     canUpdate: root.canUpdate,
     ...(root.currentOnly === true ? { currentOnly: true } : {}),
     selected: {

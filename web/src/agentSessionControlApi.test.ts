@@ -24,6 +24,12 @@ describe('parseAgentModelControl', () => {
     expect(parseAgentModelControl(snapshot())).not.toHaveProperty('currentOnly');
   });
 
+  it('accepts only the explicit catalog-on-open flag', () => {
+    expect(parseAgentModelControl({ ...snapshot(), catalogOnOpen: true })?.catalogOnOpen).toBe(true);
+    expect(parseAgentModelControl({ ...snapshot(), catalogOnOpen: 'true' })?.catalogOnOpen).toBeUndefined();
+    expect(parseAgentModelControl(snapshot())?.catalogOnOpen).toBeUndefined();
+  });
+
   it('distinguishes ordinary reads, opening a catalog and forcing a refresh', async () => {
     const run = { agentId: 'test', paneId: '%1', runId: 'r1', sessionId: 's1' };
     const request = vi.mocked(requestJson).mockResolvedValue({ control: snapshot() });

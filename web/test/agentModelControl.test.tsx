@@ -38,7 +38,7 @@ describe('AgentModelControl', () => {
     const control = useAgentSessionControl(run);
     return <AgentModelControl control={control} runId={run.runId} busy={false} openRequest={openRequest} />;
   }
-  const full = controller().modelControl!;
+  const full = { ...controller().modelControl!, catalogOnOpen: true };
   const current = {
     ...full, currentOnly: true,
     selected: { ...full.selected, serviceTier: 'priority' },
@@ -69,10 +69,11 @@ describe('AgentModelControl', () => {
     expect(screen.getByRole('checkbox')).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
     fireEvent.click(container.querySelector('.agent-model-backdrop')!);
-    fireEvent.click(trigger);
+    await act(async () => { fireEvent.click(trigger); });
     expect(screen.getByRole('slider')).toBeTruthy();
     expect(screen.queryByText('正在获取可用模型…')).toBeNull();
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
   });
 
   it('preserves current settings after a catalog failure and forces a refresh on retry', async () => {
@@ -102,26 +103,63 @@ describe('AgentModelControl', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it('joins one catalog load per provider transition while the menu remains open', async () => {
-    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(current)
-      .mockResolvedValueOnce(full).mockResolvedValueOnce(current).mockResolvedValue(current);
+  it('asks the server on each open, never on a live change, and keeps options when a request fails', async () => {
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(full)
+      .mockResolvedValueOnce(full).mockResolvedValueOnce(current)
+      .mockResolvedValueOnce(full).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(full);
     let changed!: () => void;
     function LiveMenu() {
       const control = useAgentSessionControl(run);
       changed = () => control.onModelChanged(run);
-      return <AgentModelControl control={control} busy={false} openRequest={1} />;
+      return <AgentModelControl control={control} busy={false} />;
     }
-    render(<LiveMenu />);
-    expect(await screen.findByRole('slider')).toBeTruthy();
+    const { container } = render(<LiveMenu />);
+    await screen.findByText('Reasoner');
+    const trigger = screen.getByRole('button', { name: '设置模型、服务等级和思考强度' });
+    expect(read).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(trigger); });
     expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
+    await act(async () => changed());
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+    expect(screen.getByText('Reasoner · low · Fast')).toBeTruthy();
     await act(async () => changed());
     expect(read).toHaveBeenCalledTimes(4);
-    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
-    expect(screen.getByText('无法获取模型列表')).toBeTruthy();
-    expect(screen.queryByRole('slider')).toBeNull();
-    await act(async () => changed());
-    expect(read).toHaveBeenCalledTimes(5);
     expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+    fireEvent.click(container.querySelector('.agent-model-backdrop')!);
+    fireEvent.click(trigger);
+    expect(screen.getByRole('slider')).toBeTruthy();
+    expect(screen.queryByText('正在获取可用模型…')).toBeNull();
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
+    expect(await screen.findByText('无法获取模型列表')).toBeTruthy();
+    expect(screen.getByRole('slider')).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(5);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' })); });
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: true });
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(screen.queryByText('无法获取模型列表')).toBeNull();
+  });
+
+  it('does not treat reconnecting with the same open menu as a new catalog request', async () => {
+    const read = vi.mocked(readAgentModelControl).mockResolvedValue(full);
+    function ReconnectingMenu({ online }: { online: boolean }) {
+      const control = useAgentSessionControl(online ? run : null, undefined, run);
+      return <AgentModelControl control={control} runId={online ? run.runId : undefined} busy={false} openRequest={1} />;
+    }
+    const view = render(<ReconnectingMenu online />);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
+    const dialog = screen.getByRole('dialog');
+    view.rerender(<ReconnectingMenu online={false} />);
+    await act(async () => view.rerender(<ReconnectingMenu online />));
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+    fireEvent.click(view.container.querySelector('.agent-model-backdrop')!);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '设置模型、服务等级和思考强度' })); });
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
   });
 
   it('does not requery providers that already supply a complete snapshot', async () => {

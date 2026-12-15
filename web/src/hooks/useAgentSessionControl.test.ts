@@ -92,7 +92,8 @@ describe('useAgentSessionControl', () => {
     rerender({ ...run, runId: 'new' });
     await act(async () => pending.resolve(first));
     expect(read).toHaveBeenCalledTimes(3);
-    expect(result.current.loadCatalog).toBeUndefined();
+    await result.current.loadCatalog?.();
+    expect(read).toHaveBeenCalledTimes(3);
     expect(result.current.modelControl).toEqual(updated);
   });
 
@@ -128,33 +129,38 @@ describe('useAgentSessionControl', () => {
     expect(updateAgentModelControl).not.toHaveBeenCalled();
   });
 
-  it('keeps a cached run visible while a replacement run loads', async () => {
-    const replacementRead = deferred<AgentModelControlSnapshot>();
-    vi.mocked(readAgentModelControl)
-      .mockResolvedValueOnce(first)
-      .mockReturnValueOnce(replacementRead.promise)
-      .mockResolvedValue(first);
-    const { result, rerender } = renderHook(
-      ({ active }) => useAgentSessionControl(active),
-      { initialProps: { active: run } },
-    );
-    await waitFor(() => expect(result.current.status).toBe('ready'));
-
-    rerender({ active: { ...run, runId: 'run-2' } });
-    await waitFor(() => expect(readAgentModelControl).toHaveBeenCalledTimes(2));
+  it('forgets a conversation immediately when visiting another, even before the next read resolves', async () => {
+    const replacement = deferred<AgentModelControlSnapshot>();
+    const back = deferred<AgentModelControlSnapshot>();
+    vi.mocked(readAgentModelControl).mockResolvedValueOnce(first)
+      .mockReturnValueOnce(replacement.promise).mockReturnValueOnce(back.promise);
+    const { result, rerender } = renderHook(active => useAgentSessionControl(active), { initialProps: run });
+    await waitFor(() => expect(result.current.modelControl).toEqual(first));
+    rerender({ ...run, runId: 'run-2', sessionId: 'other' });
+    expect(result.current.modelControl).toBeNull();
+    rerender(run);
+    await act(async () => replacement.resolve(first));
     expect(result.current.status).toBe('loading');
     expect(result.current.modelControl).toBeNull();
-
-    rerender({ active: run });
-    expect(result.current.status).toBe('ready');
-    expect(result.current.modelControl).toEqual(first);
-    await act(async () => {
-      replacementRead.resolve(updated);
-      await replacementRead.promise;
-    });
+    await act(async () => back.resolve(updated));
+    expect(result.current.modelControl).toEqual(updated);
   });
 
-  it('updates the cached snapshot when a background refresh finds a change', async () => {
+  it('clears a disconnected display when navigating elsewhere and back', async () => {
+    vi.mocked(readAgentModelControl).mockResolvedValueOnce(first);
+    const { result, rerender } = renderHook(({ online, display }) =>
+      useAgentSessionControl(online ? run : null, undefined, display),
+    { initialProps: { online: true, display: run } });
+    await waitFor(() => expect(result.current.modelControl).toEqual(first));
+    rerender({ online: false, display: run });
+    expect(result.current.modelControl?.canUpdate).toBe(false);
+    rerender({ online: false, display: { ...run, sessionId: 'other' } });
+    expect(result.current.modelControl).toBeNull();
+    rerender({ online: false, display: run });
+    expect(result.current.modelControl).toBeNull();
+  });
+
+  it('updates the displayed snapshot when a background refresh finds a change', async () => {
     const refreshRead = deferred<AgentModelControlSnapshot>();
     vi.mocked(readAgentModelControl)
       .mockResolvedValueOnce(first)
@@ -173,7 +179,7 @@ describe('useAgentSessionControl', () => {
     expect(result.current.status).toBe('ready');
   });
 
-  it('keeps the cached snapshot when a background refresh fails', async () => {
+  it('keeps the displayed snapshot when a background refresh fails', async () => {
     vi.mocked(readAgentModelControl)
       .mockResolvedValueOnce(first)
       .mockRejectedValueOnce(new Error('temporary failure'));
@@ -227,15 +233,46 @@ describe('useAgentSessionControl', () => {
     expect(readAgentModelControl).toHaveBeenCalledTimes(1);
     expect(updateAgentModelControl).not.toHaveBeenCalled();
 
-    rerender({ active: null, display: { ...run, sessionId: 'session-2' } });
-    expect(result.current.modelControl).toBeNull();
-
     const replacement = { ...run, runId: 'run-2' };
     rerender({ active: replacement, display: replacement });
     expect(result.current.modelControl).toEqual({ ...first, canUpdate: false });
     await expect(result.current.update({ effort: 'high' })).rejects.toThrow('session_control_read_only');
     expect(updateAgentModelControl).not.toHaveBeenCalled();
     await act(async () => { replacementRead.resolve(updated); });
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
+  it('keeps the same run read-only across a reconnect until the server confirms its settings', async () => {
+    const reconnected = deferred<AgentModelControlSnapshot>();
+    vi.mocked(readAgentModelControl).mockResolvedValueOnce(first).mockReturnValueOnce(reconnected.promise);
+    const { result, rerender } = renderHook(online => useAgentSessionControl(online ? run : null, undefined, run),
+      { initialProps: true });
+    await waitFor(() => expect(result.current.modelControl).toEqual(first));
+    rerender(false);
+    rerender(true);
+    expect(result.current.modelControl).toEqual({ ...first, canUpdate: false });
+    await expect(result.current.update({ effort: 'low' })).rejects.toThrow('session_control_read_only');
+    await act(async () => reconnected.resolve(updated));
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
+  it('combines a picker open and live changes during a write into a single catalog read', async () => {
+    const model = { ...first, catalogOnOpen: true };
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(model).mockResolvedValue(updated);
+    const pending = deferred<AgentModelControlSnapshot>();
+    vi.mocked(updateAgentModelControl).mockReturnValueOnce(pending.promise);
+    const { result } = renderHook(() => useAgentSessionControl(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    act(() => {
+      void result.current.update({ effort: 'low' });
+      result.current.onModelChanged(run);
+      void result.current.loadCatalog!();
+      result.current.onModelChanged(run);
+    });
+    expect(read).toHaveBeenCalledOnce();
+    await act(async () => pending.resolve(model));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
     expect(result.current.modelControl).toEqual(updated);
   });
 
