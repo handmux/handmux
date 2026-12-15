@@ -78,7 +78,10 @@ export const isValidStartupCmd = (value: unknown): value is string =>
 
 // One stalled client must not pin every reader. Only the snapshot's read-only
 // tmux child has a hard deadline, before the next background discovery tick.
-export const paneSnapshot = createTmuxPaneSnapshot(args => execTmux(args, { timeout: 2_500, killSignal: 'SIGKILL' }));
+const inventory = createTmuxPaneSnapshot(args => execTmux(args, { timeout: 2_500, killSignal: 'SIGKILL' }));
+// Display consumers cannot invalidate the shared generation or force another scan.
+export const paneSnapshot = Object.freeze({ rows: inventory.rows, project: inventory.project });
+export const invalidatePaneSnapshot = inventory.invalidate;
 // Guarded project operations (if-shell) may swap, destroy or rename a carrier.
 const topologyWrites = new Set([
   'new-session', 'new-window', 'split-window', 'kill-session', 'kill-window', 'kill-pane',
@@ -98,7 +101,7 @@ function execTmux(args: string[], limits?: { timeout: number; killSignal: NodeJS
     execFile('tmux', ['-u', ...args], { maxBuffer: 32 * 1024 * 1024, ...limits }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr?.toString() || err.message));
       else {
-        if (topologyWrites.has(args[0]!)) paneSnapshot.invalidate();
+        if (topologyWrites.has(args[0]!)) invalidatePaneSnapshot();
         resolve(stdout.toString());
       }
     });
@@ -210,7 +213,7 @@ export async function listPaneIds(target?: string): Promise<string[]> {
 export async function listLivePanes(mode?: 'roster' | 'refresh'): Promise<LiveTmuxPane[]> {
   const fields = ['pane_id', 'pane_current_command', 'pane_tty', 'session_name', 'window_id', 'window_name'] as const;
   const rows = mode
-    ? await paneSnapshot.rows(fields, mode === 'refresh')
+    ? await (mode === 'refresh' ? inventory.refreshRows(fields) : paneSnapshot.rows(fields))
     : parseTmuxRows(await runTmux(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'live pane');
   return rows.map(([id, cmd, tty, session, window, windowName]) => ({ id, cmd, tty, session, window, windowName }));
 }

@@ -4437,8 +4437,34 @@ describe('project role Window prepare and atomic publication',()=>{
    else if(entry==='drawer')roleEntry.drawer!.onSelectProjectAgent!(project as Project,roleB as ProjectAgentRole);
    else sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-agent',projectId:project.id,roleId:roleB.id}}));
   };
-  return {view,project,roleA,roleB,paneA,paneB,sessionB,winB,runtime,runtimeA,runtimeB,topology,select};
+  return {view,project,roleA,roleB,paneA,paneB,sessionB,winA,winB,runtime,runtimeA,runtimeB,topology,select};
  }
+ it.each(['chat','terminal'] as const)('shares stable project runtime and layout polls through fetch and revalidates on focus in %s',async lens=>{
+  const f=await setup(lens,'terminal');
+  const terminal=await vi.importActual<typeof import('./api.js')>('./api.js');
+  const agents=await vi.importActual<typeof import('./projectTask/api.js')>('./projectTask/api.js');
+  api.getPanes.mockImplementation(terminal.getPanes);
+  api.getWindows.mockImplementation(terminal.getWindows);
+  projectRoleApi.getProjectAgentRuntime.mockImplementation(agents.getProjectAgentRuntime);
+  const runtime=`/api/projects/${f.project.id}/agents/${f.roleA.id}/runtime`;
+  const panes='/api/panes?window=%40101',windows='/api/windows?session=%24101';
+  const requests:string[]=[];
+  vi.stubGlobal('fetch',async(path:string)=>{
+   if(path==='/api/agents/scheduled-messages')return Response.json({serverNow:Date.now(),timeZone:'UTC',tasks:[],exceptions:[]});
+   requests.push(path);
+   return Response.json(path.startsWith(runtime)?f.runtimeA:path.startsWith(panes)?[f.paneA]:[f.winA]);
+  });
+  for(let i=0;i<10;i++)await flush(1_000);
+  expect(requests.sort()).toEqual([
+   ...Array(5).fill(runtime+'?poll=1'),
+   ...Array(2).fill(panes+'&poll=1'),
+   ...Array(2).fill(windows+'&poll=1'),
+  ].sort());
+  requests.length=0;
+  act(()=>{window.dispatchEvent(new Event('focus'));});
+  await flush();
+  expect(requests.sort()).toEqual([runtime,panes,windows].sort());
+ });
  it('restarts a project role through the existing confirmation and follows the same conversation to its replacement pane',async()=>{
   const f=await setup('chat','terminal',true);
   const pending=deferred<ProjectAgentRuntimeState>();

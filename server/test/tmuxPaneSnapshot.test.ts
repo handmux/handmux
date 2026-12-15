@@ -7,6 +7,8 @@ import type { ProjectTerminalIntent } from '../src/projectTask/terminals.js';
 import { createProjectTerminalTmux } from '../src/projectTask/terminalTmux.js';
 import { withRequestAuthority } from '../src/requestAuthority.js';
 import * as commands from '../src/tmux/commands.js';
+import { createTerminalBackends } from '../src/terminalBackends.js';
+import { terminalLayout } from '../src/tmux/terminalLayout.js';
 import { createTmuxPaneSnapshot } from '../src/tmux/paneSnapshot.js';
 
 const execute = vi.hoisted(() => vi.fn<(args: readonly string[]) => string>());
@@ -16,7 +18,7 @@ vi.mock('node:child_process', async importOriginal => ({
 }));
 
 afterEach(() => {
-  commands.paneSnapshot.invalidate();
+  commands.invalidatePaneSnapshot();
   execute.mockReset();
   vi.restoreAllMocks();
 });
@@ -25,7 +27,7 @@ function inventory(args: readonly string[], owner = 'owner') {
   const format = args.at(-1)!;
   const row = (values: Record<string, string>) => format.replace(/#\{q:(\w+)\}/g, (_, key: string) => values[key] ?? '');
   const base = {
-    pid: '10', start_time: '100', window_activity: '1712345678', window_panes: '1', session_windows: '1', window_linked: '0', pane_dead: '0',
+    pid: '10', start_time: '100', window_activity: '1712345678', pane_active: '1', window_panes: '1', session_windows: '1', window_linked: '0', pane_dead: '0',
     HANDMUX_PROJECT_OWNER: owner, HANDMUX_PROJECT_OPERATION: 'operation',
   };
   return [
@@ -92,7 +94,7 @@ it('shares project activity and timed reads across devices but verifies active r
 function terminalPollFixture() {
   const run = vi.fn(async (args: string[]) => {
     const row = (id: number) => args.at(-1)!.replace(/#\{q:(\w+)\}/g, (_, field: string) => ({
-      pid: '10', start_time: '100', window_activity: '1712345678', window_panes: '1', session_windows: '1',
+      pid: '10', start_time: '100', window_activity: '1712345678', pane_active: '1', window_panes: '1', session_windows: '1',
       session_id: '$' + id, session_name: 'hm-t-' + id, window_id: '@' + id, pane_id: '%' + id,
       pane_tty: '/dev/ttys00' + id, pane_pid: String(40 + id), pane_dead: '0', window_linked: '0',
       HANDMUX_PROJECT_OWNER: 'owner', HANDMUX_PROJECT_OPERATION: 'operation', HANDMUX_PROJECT_TERMINAL: 'terminal' + id,
@@ -125,7 +127,7 @@ it('shares verified foreground status only within a single timed inventory, reta
   expect(probe).toHaveBeenCalledOnce();
   expect(await read([1], false)).toMatchObject([{ foregroundStatus: 'running' }]);
   expect(probe).toHaveBeenCalledTimes(2);
-  await snapshot.rows(['pane_id'], true);
+  await snapshot.refreshRows(['pane_id']);
   expect(await read([1])).toMatchObject([{ foregroundStatus: 'running' }]);
   clock.mockReturnValue(3_002);
   await read();
@@ -218,4 +220,38 @@ it('bounds only the shared child and retries after all waiting readers receive i
   expect(execFile).toHaveBeenLastCalledWith('tmux', expect.any(Array), {
     maxBuffer: 32 * 1024 * 1024,
   }, expect.any(Function));
+});
+
+it('keeps one inventory per generation across mixed, staggered consumers with no display refresh authority', async () => {
+  expect(Object.keys(commands.paneSnapshot).sort()).toEqual(['project', 'rows']);
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  execute.mockImplementation(args => inventory(args));
+  const backend = createTerminalBackends(commands, undefined, () => terminalLayout(commands.paneSnapshot));
+  const agents = createOwnedAgentTmux(commands.runTmux, commands.paneSnapshot);
+  const role: ProjectAgentLaunchIntent = {
+    ownerToken: 'owner', operationId: 'operation', phase: 'dispatched', requestId: 'r', cwd: '/tmp',
+    sessionName: 'hm-a-operation', roleId: 'agent', agentId: 'any', roleVersion: 1, instructions: '',
+  };
+  const display = async () => {
+    const [run, windows, panes, roster, sessions] = await Promise.all([
+      agents.readMany!([role], false, true), backend.windows('$1', true), backend.panes('@1', true),
+      commands.listLivePanes('roster'), backend.sessions(),
+    ]);
+    expect(run[0]?.kind).toBe('owned');
+    expect(windows[0]?.id).toBe('@1');
+    expect(panes.panes[0]?.id).toBe('%1');
+    expect(roster[0]?.id).toBe('%1');
+    expect(sessions).toHaveLength(2);
+  };
+  for (const clients of [1, 3, 12]) {
+    execute.mockClear();
+    await commands.listLivePanes('refresh');
+    await Promise.all(Array.from({ length: clients }, display));
+    clock.mockReturnValue(performance.now() + 2_000);
+    await display();
+    expect(execute).toHaveBeenCalledOnce();
+    await agents.read(role);
+    await display();
+    expect(execute).toHaveBeenCalledTimes(2);
+  }
 });

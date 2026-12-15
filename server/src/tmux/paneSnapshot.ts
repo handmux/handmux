@@ -18,7 +18,7 @@ const format = tmuxFormat(columns);
 // age when the background subscriber is absent or its timer is delayed.
 export const TMUX_DISCOVERY_MS = 3_000;
 type Projection<T extends readonly string[]> = { -readonly [K in keyof T]: string };
-export type TmuxPaneSnapshot = ReturnType<typeof createTmuxPaneSnapshot>;
+export type TmuxPaneSnapshot = Readonly<Pick<ReturnType<typeof createTmuxPaneSnapshot>, 'rows' | 'project'>>;
 
 export function createTmuxPaneSnapshot(run: (args: string[]) => Promise<string>) {
   const observation = sharedObservation(() =>
@@ -30,7 +30,7 @@ export function createTmuxPaneSnapshot(run: (args: string[]) => Promise<string>)
 
   // Consumers can key derived display data by this opaque token. Capture it
   // alongside the projection so invalidation during an await cannot mislabel it.
-  async function project<const T extends readonly string[]>(fields: T, refresh = false) {
+  async function read<const T extends readonly string[]>(fields: T, refresh: boolean) {
     assertRequestAuthority();
     const indexes = fields.map(field => {
       const index = columns.indexOf(field);
@@ -43,9 +43,12 @@ export function createTmuxPaneSnapshot(run: (args: string[]) => Promise<string>)
 
   return {
     invalidate: observation.invalidate,
-    project,
-    async rows<const T extends readonly string[]>(fields: T, refresh = false): Promise<Projection<T>[]> {
-      return (await project(fields, refresh)).rows;
+    project<const T extends readonly string[]>(fields: T) { return read(fields, false); },
+    async rows<const T extends readonly string[]>(fields: T) {
+      return (await read(fields, false)).rows;
+    },
+    async refreshRows<const T extends readonly string[]>(fields: T) {
+      return (await read(fields, true)).rows;
     },
   };
 }

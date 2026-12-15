@@ -609,7 +609,7 @@ const server = app.listen(cfg.port, cfg.host, () => {
   console.log(`[handmux] listening on http://${cfg.host}:${cfg.port} (serving ${staticDir}) · version ${SERVER_VERSION ?? 'unknown'}`);
 });
 const terminalStream = createTerminalStream({ token, commands,
-  onTopologyChange: () => commands.paneSnapshot.invalidate(),
+  onTopologyChange: commands.invalidatePaneSnapshot,
   terminalBackends,
   deviceAuth: { service: auth, resolveOrigin: resolveAuthOrigin },
 });
