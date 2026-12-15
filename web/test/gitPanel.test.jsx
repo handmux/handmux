@@ -444,6 +444,9 @@ describe('GitPanel', () => {
     await act(async () => q('.git-refresh').click());
     expect(q('.git-branch-trigger .git-divergence')).toBeNull();
     await act(async () => q('.git-branch-trigger').click());
+    expect(q('.git-fetch').textContent).toBe('');
+    expect(q('.git-fetch svg')).not.toBeNull();
+    expect(q('.git-fetch').getAttribute('aria-label')).toBe(t('git.fetch'));
     await act(async () => q('.git-fetch').click());
     expect(q('[role=alertdialog]').textContent).toContain('git fetch');
     expect(q('#git-fetch-body').textContent).toContain('mirror');
@@ -470,6 +473,27 @@ describe('GitPanel', () => {
     expect(q('[role=alertdialog]')).toBeNull();
     expect(q('.git-branch-trigger .git-behind').textContent).toBe('4');
     expect(q('.git-fetch-row [role=status]').textContent).toContain('mirror');
+  });
+
+  it('shows a short reason for each fetch error without exposing raw Git output', async () => {
+    const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
+    store = ['/repo'];
+    api.gitBranches.mockResolvedValueOnce({branches:[],remotes:['origin']});
+    await render({open:true});
+    await act(async () => q('.git-branch-trigger').click());
+    await act(async () => q('.git-fetch').click());
+    for (const [reason,key] of [
+      ['fetch auth','git.fetchAuth'], ['fetch network','git.fetchNetwork'],
+      ['fetch access','git.fetchAccess'], ['fetch host key','git.fetchHostKey'],
+      ['fetch timed out','git.fetchTimeout'], ['private details','git.fetchFailed'],
+    ]) {
+      review.gitFetch.mockRejectedValueOnce(new Error(reason));
+      await act(async () => q('.settings-confirm-actions button:last-child').click());
+      expect(q('.git-fetch-dialog [role=alert]').textContent).toBe(t(key));
+    }
+    await back();
+    expect(q('[role=alertdialog]')).toBeNull();
   });
 
   it('keeps a failed fetch actionable and aborts an in-flight retry on cancel', async () => {

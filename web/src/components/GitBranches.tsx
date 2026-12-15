@@ -55,7 +55,8 @@ export function GitBranches({repo,name,selected,branches,remoteBranches,remotes,
     <ActionSheet open={open} title={t('git.history')} onClose={close}>
       {remotes.length > 0 && <div className="git-fetch-row">
         <span className="git-meta" role="status">{updated ? t('git.fetched',{remote:updated}) : t('git.cached')}</span>
-        <button className="git-action git-fetch" onClick={() => { setUpdated(''); setConfirming(true); }}><RefreshIcon />{t('git.fetch')}</button>
+        <button className="git-action git-fetch" aria-label={t('git.fetch')} title={t('git.fetch')}
+          onClick={() => { setUpdated(''); setConfirming(true); }}><RefreshIcon /></button>
       </div>}
       <div className="git-dd-menu">
         <div className="git-group">{t('git.localBranches')}</div>
@@ -87,6 +88,10 @@ export function GitBranches({repo,name,selected,branches,remoteBranches,remotes,
 
 function fetchFailure(reason: unknown) {
   switch (reason instanceof Error ? reason.message : '') {
+    case 'fetch auth': return t('git.fetchAuth');
+    case 'fetch network': return t('git.fetchNetwork');
+    case 'fetch access': return t('git.fetchAccess');
+    case 'fetch host key': return t('git.fetchHostKey');
     case 'fetch busy': return t('git.fetchBusy');
     case 'fetch timed out':
     case '/api/git/fetch -> timeout': return t('git.fetchTimeout');

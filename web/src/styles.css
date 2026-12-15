@@ -2589,7 +2589,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-back svg { transform: rotate(180deg); }
 .git-tab-label { min-height: 44px; }
 .git-tab-x svg, .git-band svg, .git-chevron svg { width: 14px; height: 14px; }
-.git-tab-add svg, .git-refresh svg, .git-back svg { width: 18px; height: 18px; }
+.git-tab-add svg, .git-refresh svg, .git-fetch svg, .git-back svg { width: 18px; height: 18px; }
 .git-chevron, .git-commit-row > svg { color: #718397; align-self: center; }
 .git-branch-bar, .git-band { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 14px; min-height: 44px; font-size: 13px; border: none; border-bottom: 1px solid #1d2630;
