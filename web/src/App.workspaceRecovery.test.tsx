@@ -3375,7 +3375,7 @@ describe('App workspace recovery', () => {
     expect(screen.getByRole('button', { name: '恢复 1 个会话' })).toBeTruthy();
   });
 
-  it.each(['succeeded', 'failed', 'rejected'])('shares opt-out with an earlier status poll in another tab and clears it after %s', async status => {
+  it.each(['succeeded', 'failed', 'rejected', 'lost response'])('honors opt-out until the restore outcome is known after %s', async status => {
     const actual = await vi.importActual<typeof import('./storage.js')>('./storage.js');
     storage.applyWorkspaceRestoreMapping.mockImplementation(actual.applyWorkspaceRestoreMapping);
     const mapping = { id: 'first', checkpointId: 'checkpoint-a', names: { project: 'custom', other: 'other-copy' } };
@@ -3397,11 +3397,16 @@ describe('App workspace recovery', () => {
       actual.applyWorkspaceRestoreMapping(mapping);
       expect(getBoundSessions()).toEqual(['project', 'other', 'other-copy']);
     }
-    if (status === 'rejected') start.reject(new Error('rejected'));
+    if (status === 'rejected') start.reject(new ApiError('rejected', 400));
+    else if (status === 'lost response') start.reject(new Error('timeout'));
     else start.resolve({ operationId: 'operation-a', status: 'pending' });
     await flush();
+    if (status === 'lost response') {
+      actual.applyWorkspaceRestoreMapping(mapping);
+      expect(getBoundSessions()).toEqual(['project', 'other', 'other-copy']);
+    }
     expect(getBoundSessions()).not.toContain('custom');
-    actual.applyWorkspaceRestoreMapping({ ...mapping, id: 'later', names: { project: 'different' } });
+    actual.applyWorkspaceRestoreMapping({ ...mapping, id: 'later', names: { ...mapping.names, project: 'different' } });
     expect(getBoundSessions()).toContain('different');
   });
 

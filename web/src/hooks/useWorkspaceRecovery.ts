@@ -38,7 +38,6 @@ export function useWorkspaceRecovery(
 
   const reset = useCallback(() => {
     generation.current++;
-    submitted.current?.release?.();
     submitted.current = null;
     setOperation(null);
     setPlan(null);
@@ -131,7 +130,9 @@ export function useWorkspaceRecovery(
       setOperation({ id: started.operationId, status: 'pending', progress: { completed: 0, total: sessions.length } });
     } catch (error) {
       if (current !== generation.current || handledAuth(error)) return;
-      submitted.current?.release?.();
+      // A lost response can hide a successful POST. Keep its opt-out until the
+      // corresponding mapping arrives or expires. Only a rejection is final.
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500) submitted.current?.release?.();
       submitted.current = null;
       setOperation({ status: 'failed', errorCode: error instanceof ApiError && error.code === 'workspace_target_unavailable'
         ? error.code : 'restore-failed' });
@@ -168,7 +169,6 @@ export function useWorkspaceRecovery(
     },
     onError(error) {
       if (handledAuth(error) || !(error instanceof ApiError) || error.status < 400 || error.status >= 500) return;
-      submitted.current?.release?.();
       submitted.current = null;
       setOperation({ status: 'failed', errorCode: error.status === 404 ? 'operation-not-found' : 'restore-failed' });
     },

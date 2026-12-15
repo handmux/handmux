@@ -113,11 +113,13 @@ async function addManagedCodexBindings(topology: CapturedTopology, bindings: Bin
   const driver = agents.find((agent) => agent.id === 'codex');
   if (!driver?.sessions || typeof codexApp?.discover !== 'function') return;
   // A fresh socket inventory also covers startup before Runtime has attached any runs.
-  const candidates = codexApp.managedTmuxCandidates?.();
+  let candidates: ReadonlySet<string> | undefined | null;
+  try { candidates = codexApp.managedTmuxCandidates?.(); }
+  catch { candidates = null; } // Unreadable inventory is inconclusive for every pane, not an empty directory.
   const panes = topologyPanes(topology).filter(pane => !candidates || candidates.has(pane.runtimeId));
   // Socket names are hints. A disconnected App Server cannot invalidate the
   // tmux topology or the independent observations for other panes.
-  const observations = await Promise.allSettled(panes.map(async pane => codexApp.discover(pane.runtimeId)));
+  const observations = candidates === null ? [] : await Promise.allSettled(panes.map(async pane => codexApp.discover(pane.runtimeId)));
   let prior: Map<string, WorkspacePane> | undefined;
   for (const [index, pane] of panes.entries()) {
     const observation = observations[index];

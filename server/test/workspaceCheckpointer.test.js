@@ -43,6 +43,8 @@ describe('workspace checkpointer', () => {
   it.each([
     ['disconnected', {}, true],
     ['rejected', { throws: true }, true],
+    ['unreadable socket directory', { unreadable: true }, true],
+    ['unreadable socket directory after a restart', { unreadable: true, tmuxServerId: 'replacement' }, false],
     ['unmanaged', { managed: false }, false],
     ['no thread', { managed: true }, false],
     ['socket gone', { missing: true }, false],
@@ -69,8 +71,12 @@ describe('workspace checkpointer', () => {
       observeEnvironment: async () => ({ status: 'present', ...env }),
       tmux: { captureTopology: async () => current },
       getCodexApp: () => ({
-        managedTmuxCandidates: () => new Set(scenario.missing ? [] : [pane.runtimeId]),
+        managedTmuxCandidates: () => {
+          if (scenario.unreadable) throw new Error('EACCES');
+          return new Set(scenario.missing ? [] : [pane.runtimeId]);
+        },
         discover: async () => {
+          if (scenario.unreadable) return { managed: false };
           if (scenario.throws) throw new Error('disconnected');
           return { managed: scenario.managed ?? null, threadId: null };
         },

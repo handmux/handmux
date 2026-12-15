@@ -16,6 +16,12 @@ function additions() {
 }
 
 describe('workspace recovery mapping validation', () => {
+  it('orders batches even if the server clock moves backwards', () => {
+    const first = buildRecoveryMapping('cp-a', null, [additions()], () => 2_000);
+    const next = buildRecoveryMapping('cp-a', first, [{ ...additions(), names: { b: 'copy' } }], () => 1_000);
+    expect(Date.parse(next.restoredAt)).toBeGreaterThan(Date.parse(first.restoredAt));
+  });
+
   it('derives a stable sha256 id from canonical checkpoint/name/runtime/logical content', () => {
     const first = buildRecoveryMapping('cp-a', null, [additions()], () => 1_000);
     const reordered = additions();

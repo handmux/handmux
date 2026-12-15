@@ -12,6 +12,7 @@ export interface WorkspacePromptState {
 export interface WorkspaceRestoreMapping {
   id?: unknown;
   checkpointId?: unknown;
+  restoredAt?: unknown;
   runtime?: unknown;
   names?: unknown;
 }
@@ -19,6 +20,7 @@ export interface WorkspaceRestoreMapping {
 interface ValidatedWorkspaceRestoreMapping {
   id: string;
   checkpointId?: string;
+  restoredAt?: string;
   runtime: RuntimeMapping;
   names: StringMap;
 }
@@ -71,7 +73,7 @@ const GIT_REPOS_KEY = 'tw_git_repos';          // { [windowId]: absPath[] } —
 const GIT_DIRS_KEY = 'tw_git_dirs';            // { [windowId]: absPath[] } — dirs the user picked repos from (history, newest first) bound git repos per window absolute paths (order = tab order)
 const WORKSPACE_PROMPT_KEY = 'tw_workspace_prompt';
 const WORKSPACE_LAST_MAPPING_KEY = 'tw_workspace_last_mapping';
-const WORKSPACE_APPLIED_MAPPINGS_KEY = 'tw_workspace_applied_mappings';
+const LEGACY_WORKSPACE_MAPPINGS_KEY = 'tw_workspace_applied_mappings';
 const PROJECT_TASK_BETA_KEY = 'hm_project_task_beta';
 const ROOT_VIEW_KEY = 'hm_root_view';
 const LAST_PROJECT_KEY = 'hm_last_project';
@@ -84,7 +86,10 @@ const RUNTIME_ID_PATTERNS: Record<RuntimeKind, RegExp> = {
 const hasOwn = (object: object, key: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(object, key);
 
 function parseStoredJson(key: string): unknown {
-  const raw = localStorage.getItem(key);
+  return parseJson(localStorage.getItem(key));
+}
+
+function parseJson(raw: string | null): unknown {
   if (raw === null) return null;
   try { return JSON.parse(raw) as unknown; }
   catch { return null; }
@@ -246,12 +251,6 @@ export const getWorkspacePromptState = (checkpointId: string | null | undefined)
 export const ignoreWorkspaceCheckpoint = (checkpointId: string) =>
   writeWorkspacePrompt(checkpointId, { ignored: true });
 
-function getAppliedWorkspaceMappings(): string[] {
-  try {
-    return stringList(parseStoredJson(WORKSPACE_APPLIED_MAPPINGS_KEY));
-  } catch { return []; }
-}
-
 function validateWorkspaceMapping(mapping: unknown): ValidatedWorkspaceRestoreMapping | null {
   try {
     if (!isPlainObject(mapping) || typeof mapping.id !== 'string' || !SAFE_MAPPING_ID.test(mapping.id)) return null;
@@ -284,6 +283,8 @@ function validateWorkspaceMapping(mapping: unknown): ValidatedWorkspaceRestoreMa
       && (typeof mapping.checkpointId !== 'string' || !SAFE_MAPPING_ID.test(mapping.checkpointId))) return null;
     return hasEntries ? {
       id: mapping.id, runtime, names, ...(mapping.checkpointId ? { checkpointId: mapping.checkpointId } : {}),
+      ...(typeof mapping.restoredAt === 'string' && Number.isFinite(Date.parse(mapping.restoredAt))
+        ? { restoredAt: mapping.restoredAt } : {}),
     } : null;
   } catch { return null; }
 }
@@ -356,49 +357,60 @@ function remapKnownWorkspaceKeys(runtime: RuntimeMapping, previous?: RuntimeMapp
 // Another tab can see the new mapping before this page receives the POST response.
 // Scope each reservation to one checkpoint and source. Bound its age if the tab dies.
 const optOutKey = (checkpointId: string, source: string) => `tw_workspace_opt_out:${checkpointId}:${source}`;
+function releaseOptOut(key: string, stamp: string): void {
+  if (localStorage.getItem(key) === stamp) localStorage.removeItem(key);
+}
 export function reserveWorkspaceOptOut(checkpointId: string, sources: readonly string[]): () => void {
   const keys = sources.map(source => optOutKey(checkpointId, source));
   const stamp = JSON.stringify({ until: Date.now() + 60 * 60_000, owner: Math.random() });
   for (const key of keys) localStorage.setItem(key, stamp);
-  return () => {
-    for (const key of keys) if (localStorage.getItem(key) === stamp) localStorage.removeItem(key);
-  };
+  return () => keys.forEach(key => releaseOptOut(key, stamp));
 }
 
-// A local restore owns its selected names. Still consume the full mapping so a
-// later status poll cannot undo this device's choice or replay an earlier batch.
+// A local restore owns its selected names. Consume the cumulative mapping once,
+// even if another tab receives it before the submitting tab.
 export function applyWorkspaceRestoreMapping(mapping: unknown, localSelection?: ReadonlySet<string>): boolean {
-  const validated = validateWorkspaceMapping(mapping);
-  if (!validated) return false;
-  const applied = getAppliedWorkspaceMappings();
-  const last = validateWorkspaceMapping(parseStoredJson(WORKSPACE_LAST_MAPPING_KEY));
-  if (applied.includes(validated.id)) {
-    // Older clients recorded only ids. Seed the comparison on the first poll after upgrade.
-    if (!last && validated.checkpointId && applied.at(-1) === validated.id) {
-      localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(validated));
+  const next = validateWorkspaceMapping(mapping);
+  if (!next) return false;
+  const raw = localStorage.getItem(WORKSPACE_LAST_MAPPING_KEY);
+  const last = validateWorkspaceMapping(parseJson(raw));
+  if (last?.id === next.id) return false;
+  if (!last) {
+    // Seed the first full snapshot from a pre-upgrade receipt, without replaying it.
+    const legacy = stringList(parseStoredJson(LEGACY_WORKSPACE_MAPPINGS_KEY));
+    if (legacy.includes(next.id)) {
+      if (legacy.at(-1) === next.id) localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(next));
+      return false;
     }
-    return false;
   }
 
-  const previous = validated.checkpointId && last?.checkpointId === validated.checkpointId ? last : undefined;
-  const names = changedEntries(validated.names, previous?.names);
+  const previous = next.checkpointId && last?.checkpointId === next.checkpointId ? last : undefined;
+  if (previous) {
+    // An older cumulative result cannot remove names, even on clients without timestamps.
+    if (Object.keys(previous.names).some(source => !hasOwn(next.names, source))) return false;
+    if (previous.restoredAt && next.restoredAt && Date.parse(next.restoredAt) < Date.parse(previous.restoredAt)) return false;
+  }
   const bound = getBoundSessions();
   const additions: string[] = [];
-  for (const [source, actual] of Object.entries(names)) {
-    if (localSelection?.has(source) || !bound.includes(source)) continue;
-    if (validated.checkpointId) {
-      const marker = parseStoredJson(optOutKey(validated.checkpointId, source));
-      if (isPlainObject(marker) && typeof marker.until === 'number' && marker.until > Date.now()) continue;
+  const consumed = new Map<string, string>();
+  for (const [source, actual] of Object.entries(changedEntries(next.names, previous?.names))) {
+    if (next.checkpointId) {
+      const key = optOutKey(next.checkpointId, source);
+      const stamp = localStorage.getItem(key);
+      if (stamp) {
+        consumed.set(key, stamp);
+        const marker = parseJson(stamp);
+        if (isPlainObject(marker) && typeof marker.until === 'number' && marker.until > Date.now()) continue;
+      }
     }
-    additions.push(actual);
+    if (!localSelection?.has(source) && bound.includes(source)) additions.push(actual);
   }
-  // The submitting tab records the mapping before removing its reservations.
-  // If it finished between the first read and the marker lookup, it wins.
-  if (additions.length && getAppliedWorkspaceMappings().includes(validated.id)) return false;
-  remapKnownWorkspaceKeys(validated.runtime, previous?.runtime);
+  // A sibling tab may have committed and released its opt-out during the read.
+  if (localStorage.getItem(WORKSPACE_LAST_MAPPING_KEY) !== raw) return false;
+  remapKnownWorkspaceKeys(next.runtime, previous?.runtime);
   for (const name of additions) addBoundSession(name);
-  if (validated.checkpointId) localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(validated));
-  localStorage.setItem(WORKSPACE_APPLIED_MAPPINGS_KEY, JSON.stringify([...applied, validated.id]));
+  localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(next));
+  for (const [key, stamp] of consumed) releaseOptOut(key, stamp);
   return true;
 }
 

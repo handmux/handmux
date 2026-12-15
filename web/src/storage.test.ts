@@ -260,6 +260,21 @@ describe('workspace runtime mapping', () => {
     expect(getBoundSessions()).toEqual(['a', 'b', 'a-restored', 'b-restored']);
   });
 
+  it('ignores an unseen delayed batch after a newer cumulative mapping arrived in another tab', () => {
+    const batch = (n: number) => ({
+      id: 'batch-' + n, checkpointId: 'cp', restoredAt: new Date(n).toISOString(),
+      names: Object.fromEntries(['a', 'b', 'c'].slice(0, n).map(name => [name, name + '-copy'])),
+    });
+    localStorage.setItem('tw_bound', JSON.stringify(['a', 'b', 'c']));
+    expect(applyWorkspaceRestoreMapping(batch(2))).toBe(true);
+    removeBoundSession('b-copy');
+    expect(applyWorkspaceRestoreMapping(batch(1))).toBe(false);
+    expect(applyWorkspaceRestoreMapping({ ...batch(1), names: { a: 'a-copy', b: 'older' } })).toBe(false);
+    expect(applyWorkspaceRestoreMapping(batch(3))).toBe(true);
+    expect(getBoundSessions()).toEqual(['a', 'b', 'c', 'a-copy', 'c-copy']);
+    expect(read('tw_workspace_applied_mappings')).toBeNull();
+  });
+
   it('does not migrate an already restored target when the next batch reuses its runtime id', () => {
     localStorage.setItem('tw_last_session', '$1');
     applyWorkspaceRestoreMapping({ id: 'first', checkpointId: 'cp', runtime: { sessions: { '$1': '$2' } } });

@@ -136,7 +136,8 @@ export function buildRecoveryMapping(
   now: () => number = Date.now,
 ): RecoveryMapping | null {
   const combined = blankMapping(checkpointId);
-  if (previous) merge(combined, validateRecoveryMapping(previous, checkpointId));
+  const prior = previous ? validateRecoveryMapping(previous, checkpointId) : null;
+  if (prior) merge(combined, prior);
   if (!Array.isArray(additions)) fail('additions must be an array');
   for (const addition of additions) {
     if (addition !== null && addition !== undefined) merge(combined, validateAddition(addition, checkpointId));
@@ -145,7 +146,8 @@ export function buildRecoveryMapping(
   const mapping = {
     id: mappingId(combined),
     checkpointId,
-    restoredAt: new Date(now()).toISOString(),
+    // The writer lock serializes batches. Preserve that order across clock corrections.
+    restoredAt: new Date(prior ? Math.max(now(), Date.parse(prior.restoredAt) + 1) : now()).toISOString(),
     names: combined.names,
     runtime: combined.runtime,
     logical: combined.logical,
