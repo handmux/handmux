@@ -144,7 +144,9 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     const env = { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1',
       GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
     return new Promise((resolve, reject) => {
-      const command = ['-C', cwd, '-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false', ...args];
+      // The reader counts context lines by their leading space, even on blank lines.
+      const command = ['-C', cwd, '-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false',
+        '-c', 'diff.suppressBlankEmpty=false', ...args];
       execFile('git', command, { maxBuffer: MAX_BUFFER, timeout: 7000, encoding: 'utf8', env }, (err, stdout) => {
         if (err) reject(err); else resolve(stdout);
       });

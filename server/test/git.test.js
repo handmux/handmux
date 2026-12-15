@@ -307,6 +307,20 @@ describe('file review', () => {
     expect(working.diff).not.toContain('+staged');
   });
 
+  it('keeps the context marker for blank lines so copied line numbers stay exact', async () => {
+    await gitC(project, 'config', 'diff.suppressBlankEmpty', 'true');
+    const file = join(project, 'c.txt');
+    await fs.writeFile(file, 'first\n\nold\n');
+    await gitC(project, 'commit', '-qam', 'before');
+    await fs.writeFile(file, 'first\n\nnew\n');
+    expect((await query('diff', { path: 'c.txt', unstaged: 1 })).diff).toContain(' first\n \n-old\n+new');
+    await gitC(project, 'commit', '-qam', 'after');
+    const [head, base] = (await query('log')).commits;
+    for (const selector of [{ commit: head.hash }, { base: base.hash, head: head.hash }]) {
+      expect((await query('diff', { path: 'c.txt', ...selector })).diff).toContain(' first\n \n-old\n+new');
+    }
+  });
+
   it('keeps both names and metadata for staged and committed renames', async () => {
     await gitC(project, 'mv', 'c.txt', name);
     const rename = { path: name, oldPath: 'c.txt' };
