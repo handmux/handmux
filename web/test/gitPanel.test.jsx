@@ -305,6 +305,27 @@ describe('GitPanel', () => {
     expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20});
   });
 
+  it.each(['timeout', 'missing'])('retries root discovery after %s without reading an unconfirmed ancestor', async outcome => {
+    const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
+    store = ['/one/nested'];
+    if (outcome === 'timeout') api.gitWorktree.mockRejectedValueOnce(new Error('timeout'));
+    else api.gitWorktree.mockResolvedValueOnce(null);
+    await render({open:true});
+    expect(api.gitStatus).not.toHaveBeenCalled();
+    expect(review.gitWorktrees).not.toHaveBeenCalled();
+    api.gitWorktree.mockResolvedValueOnce({path:'/one'});
+    await act(async () => q('.git-error button').click());
+    expect(api.gitWorktree).toHaveBeenCalledTimes(2);
+    expect(q('.git-notice').textContent).toContain('/one');
+    expect(api.gitStatus).not.toHaveBeenCalled();
+    await act(async () => q('.git-notice button').click());
+    expect(api.gitStatus).toHaveBeenCalledWith('/one');
+    await act(async () => q('.git-refresh').click());
+    expect(api.gitWorktree).toHaveBeenCalledTimes(3);
+    expect(api.gitStatus).toHaveBeenCalledTimes(2);
+  });
+
   it('requires confirmation before replacing a nested or retired worktree binding with its parent', async () => {
     const api = await import('../src/api.js');
     const review = await import('../src/gitReview.js');

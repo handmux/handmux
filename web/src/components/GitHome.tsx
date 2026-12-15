@@ -31,6 +31,9 @@ type Bases = Awaited<ReturnType<typeof gitBases>>;
 type Comparison = Awaited<ReturnType<typeof gitCompare>>;
 
 export function GitHome(props: HomeProps) {
+  const {revision} = props;
+  const [failedAt, setFailedAt] = useState(-1);
+  const failed = failedAt === revision;
   const [resolved, setResolved] = useState<string | null>(null);
   const root = resolved === props.root ? resolved : null;
   const [selected, select] = useState('');
@@ -38,16 +41,17 @@ export function GitHome(props: HomeProps) {
   // A legacy subdirectory binding and a retired worktree inside a parent
   // checkout look identical. Never silently redirect the saved tab.
   useEffect(() => {
+    if (root) return;
+    setResolved(null);
     let live = true;
     gitWorktree(props.root).then(tree => {
-      if (live) setResolved(tree?.path || props.root);
-    }).catch(() => { if (live) setResolved(props.root); });
+      if (!live) return;
+      if (tree) setResolved(tree.path);
+      else setFailedAt(revision);
+    }).catch(() => { if (live) setFailedAt(revision); });
     return () => { live = false; };
-  }, [props.root]);
-  const {revision} = props;
+  }, [props.root, root, revision]);
   const [trees, setTrees] = useState<GitWorktree[]>([]);
-  const [failedAt, setFailedAt] = useState(-1);
-  const failed = failedAt === revision;
   const [verified, setVerified] = useState(-1);
   const [lostAt, setLostAt] = useState(-1);
   // Validate the current selection against the returned list even if it
@@ -69,6 +73,9 @@ export function GitHome(props: HomeProps) {
     else if (props.page === 'home' && lostAt !== revision) setLostAt(-1);
   }, [missing, props.page, revision, lostAt]);
 
+  if (!root && failed) return <div className="git-error">
+    {t('git.errReadRepo')} <button className="fontbtn" onClick={props.refresh}>{t('common.retry')}</button>
+  </div>;
   if (resolved && !root) return <div className="git-notice">
     {t('git.replaceBinding')}
     <p className="git-reader-path">{resolved}</p>

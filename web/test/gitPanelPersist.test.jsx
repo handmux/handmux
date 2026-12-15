@@ -13,7 +13,7 @@ vi.mock('../src/api.js', () => ({
     if (dir === '/home/u/proj/other') return { repos: [{ name: 'other', path: '/home/u/proj/other' }] };
     return { repos: [] };
   }),
-  gitWorktree: vi.fn(async () => null),
+  gitWorktree: vi.fn(async path => ({path})),
   gitStatus: vi.fn(async () => ({ changes: [] })),
   gitLog: vi.fn(async () => ({ commits: [] })),
   gitBranches: vi.fn(async () => ({ branches: [{ name: 'main', current: true }] })),
@@ -109,7 +109,7 @@ describe('GitPanel persistence across close→reopen', () => {
 
   it('keeps external bindings available without opening them for a project directory with no repositories', async () => {
     addGitRepos('workspace', ['/home/u/other']);
-    gitWorktree.mockResolvedValue(null);
+    gitWorktree.mockResolvedValueOnce(null);
     const projectDirectory = {owner:'workspace', path:'/home/u/empty'};
     await render({open:true, pane:null, windowId:'workspace', projectDirectory});
     expect(q('.git-empty')).not.toBeNull();
