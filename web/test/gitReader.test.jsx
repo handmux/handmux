@@ -1,17 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { GitReader } from '../src/components/GitReader.jsx';
 import { fetchDoc, gitDiff } from '../src/api.js';
 import { ApiError } from '../src/apiErrors.js';
+import { gitWatch } from '../src/gitReview.js';
 import { copyText } from '../src/clipboard.js';
 import { t } from '../src/i18n';
 
 vi.mock('../src/api.js', () => ({ fetchDoc: vi.fn(), gitDiff: vi.fn() }));
+vi.mock('../src/gitReview.js', () => ({ gitWatch: vi.fn() }));
 vi.mock('../src/clipboard.js', () => ({ copyText: vi.fn() }));
 const entry = { x: '?', y: '?', path: 'devtools/console/css/theme.css', untracked: true };
 const props = { repo: '/project', entries: [entry], index: 0, onIndex: vi.fn() };
 const added = { diff: 'diff --git a/a b/a\n@@ -0,0 +1 @@\n+body {}\n', truncated: false };
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 describe('GitReader', () => {
   it('previews an untracked file as added lines', async () => {
@@ -75,10 +77,10 @@ describe('mobile review', () => {
     const oldSize = container.querySelector('.git-reader-content').style.fontSize;
     fireEvent.click(screen.getByRole('button', { name: t('git.fontLarger') }));
     expect(container.querySelector('.git-reader-content').style.fontSize).not.toEqual(oldSize);
-    fireEvent.click(screen.getByText(t('doc.copyPath')));
+    fireEvent.click(within(screen.getByRole('dialog')).getByText(t('doc.copyPath')));
     await screen.findByText(t('git.reader.manual'));
     expect(copyText).toHaveBeenCalledWith(entry.path);
-    fireEvent.click(screen.getByText(t('git.reader.open')));
+    fireEvent.click(within(screen.getByRole('dialog')).getByText(t('git.reader.open')));
     await screen.findByText('<i>source</i>', {}, { timeout: 5000 });
     expect(fetchDoc).toHaveBeenCalledWith('/project/' + entry.path);
     expect(container.querySelector('iframe')).toBeNull();
@@ -99,7 +101,7 @@ describe('mobile review', () => {
     render(<GitReader {...props} />);
     await screen.findByText(/body/);
     openMenu();
-    fireEvent.click(screen.getByText(t('git.reader.open')));
+    fireEvent.click(within(screen.getByRole('dialog')).getByText(t('git.reader.open')));
     await screen.findByText(t(key));
     fireEvent.click(screen.getByRole('button', { name: t('common.back') }));
     expect(screen.getByText(/body/)).toBeTruthy();
@@ -120,5 +122,137 @@ describe('mobile review', () => {
     expect(container.querySelectorAll('.git-diff-add')).toHaveLength(500);
     fireEvent.click(screen.getByText(t('git.reader.more')));
     expect(container.querySelectorAll('.git-diff-add')).toHaveLength(601);
+  });
+});
+
+describe('review actions', () => {
+  const renamed = { path: 'new.ts', oldPath: 'old.ts', x: 'R', y: ' ' };
+  const patch = { diff: 'diff --git a/old.ts b/new.ts\n@@ -18 +21 @@\n-  old();\n+  new();\n', truncated: false };
+
+  it('exposes path and source, and distinguishes new and deleted locations after a rename', async () => {
+    gitDiff.mockResolvedValueOnce(patch);
+    copyText.mockResolvedValue(true);
+    render(<GitReader {...props} entries={[renamed]} />);
+    const path = await screen.findByText(t('doc.copyPath'));
+    await act(async () => fireEvent.click(path));
+    expect(copyText).toHaveBeenCalledWith('new.ts');
+    expect(screen.getByText(t('git.reader.open'))).toBeTruthy();
+    const deletion = 'old.ts:18 · ' + t('git.reader.old');
+    const gutter = screen.getByRole('button', { name: deletion });
+    fireEvent.click(gutter);
+    expect(gutter.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => fireEvent.click(screen.getByText(t('git.reader.position'))));
+    expect(copyText).toHaveBeenLastCalledWith(deletion);
+    fireEvent.click(screen.getByRole('button', { name: 'new.ts:21' }));
+    expect(gutter.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => fireEvent.click(screen.getByText(t('git.reader.position'))));
+    expect(copyText).toHaveBeenLastCalledWith('new.ts:21');
+    fireEvent.click(screen.getByRole('button', { name: 'new.ts:21' }));
+    expect(screen.getByText(t('doc.copyPath'))).toBeTruthy();
+  });
+
+  it('cancels a scrolling press, copies the exact code and offers manual selection', async () => {
+    gitDiff.mockResolvedValueOnce(patch);
+    copyText.mockResolvedValueOnce(false);
+    const { container } = render(<GitReader {...props} entries={[renamed]} />);
+    await screen.findByText(t('doc.copyPath'));
+    vi.useFakeTimers();
+    const line = container.querySelector('.git-diff-add');
+    fireEvent.pointerDown(line);
+    fireEvent.pointerCancel(line);
+    act(() => vi.advanceTimersByTime(550));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.pointerDown(line);
+    act(() => vi.advanceTimersByTime(550));
+    fireEvent.pointerUp(line);
+    const sheet = within(screen.getByRole('dialog'));
+    await act(async () => fireEvent.click(sheet.getByText(t('git.reader.code'))));
+    expect(copyText).toHaveBeenCalledWith('  new();');
+    expect(sheet.getByRole('textbox').value).toBe('  new();');
+  });
+
+  it('watches only metadata, keeps the snapshot while stale or offline and refreshes on request', async () => {
+    const onChanged = vi.fn();
+    gitDiff.mockResolvedValueOnce({ ...added, stamp: 'A' }).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...added, diff: added.diff.replace('body', 'changed'), stamp: 'B' });
+    gitWatch.mockResolvedValueOnce('A').mockResolvedValue('B');
+    const { container, rerender } = render(<GitReader {...props} onChanged={onChanged} />);
+    const line = await screen.findByRole('button', { name: entry.path + ':1' });
+    fireEvent.click(line);
+    const scroller = container.querySelector('.git-reader-content');
+    scroller.scrollTop = 200;
+    rerender(<GitReader {...props} entries={[{ ...entry }]} onChanged={onChanged} />);
+    expect(gitWatch).toHaveBeenCalledWith('/project', entry.path);
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(gitDiff).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/body/)).toBeTruthy();
+    expect(line.getAttribute('aria-pressed')).toBe('true');
+    expect(scroller.scrollTop).toBe(200);
+    fireEvent.click(screen.getByText(t('git.reader.refresh')));
+    const retry = await screen.findByText(t('git.reader.retry'));
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.getByText(/body/)).toBeTruthy();
+    fireEvent.click(retry);
+    await screen.findByText(/changed/);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(t('git.reader.refresh'))).toBeNull();
+    expect(scroller.scrollTop).toBe(200);
+    expect(screen.queryByText(t('git.reader.code'))).toBeNull();
+  });
+
+  it('polls on a timer and anchors a selected line after an insertion above it', async () => {
+    gitDiff.mockResolvedValueOnce({ ...added, stamp: 'A' })
+      .mockResolvedValueOnce({ ...added, diff: added.diff.replace('+body', '+added\n+body'), stamp: 'B' });
+    gitWatch.mockResolvedValueOnce('A').mockResolvedValue('B');
+    vi.useFakeTimers();
+    let view;
+    await act(async () => { view = render(<GitReader {...props} />); });
+    const scroller = view.container.querySelector('.git-reader-content');
+    scroller.scrollTop = 100;
+    const line = screen.getByRole('button', { name: entry.path + ':1' });
+    fireEvent.click(line);
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 500 });
+    const bounds = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function () {
+      return this.textContent.includes('body') && this.previousElementSibling
+        ? { top: 60, bottom: 80 } : { top: 40, bottom: 60 };
+    });
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(15000));
+      expect(gitDiff).toHaveBeenCalledTimes(1);
+      await act(async () => fireEvent.click(screen.getByText(t('git.reader.refresh'))));
+      const moved = screen.getByRole('button', { name: entry.path + ':2' });
+      expect(moved.getAttribute('aria-pressed')).toBe('true');
+      expect(scroller.scrollTop).toBe(120);
+    } finally { bounds.mockRestore(); }
+  });
+
+  it('distinguishes an unavailable path from a transient watch failure', async () => {
+    gitDiff.mockResolvedValueOnce({ ...added, stamp: 'A' });
+    gitWatch.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new ApiError('missing', 404));
+    render(<GitReader {...props} />);
+    await screen.findByText(/body/);
+    expect(screen.queryByText(t('git.reader.refresh'))).toBeNull();
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(screen.getByText(t('git.reader.refresh'))).toBeTruthy();
+    expect(gitDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a selection that moved past the loaded page', async () => {
+    gitDiff.mockResolvedValueOnce({ ...added, stamp: 'A' })
+      .mockResolvedValueOnce({ ...added, diff: added.diff.replace('+body', '+x\n'.repeat(500) + '+body'), stamp: 'B' });
+    gitWatch.mockResolvedValue('B');
+    render(<GitReader {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: entry.path + ':1' }));
+    fireEvent.click(await screen.findByText(t('git.reader.refresh')));
+    await screen.findByText(t('git.reader.more'));
+    expect(screen.queryByText(t('git.reader.position'))).toBeNull();
+  });
+
+  it.each([{commit: '123'}, {base: 'a', head: 'b'}])('does not poll a history or comparison snapshot %j', async source => {
+    gitDiff.mockResolvedValueOnce({ ...added, stamp: 'A' });
+    render(<GitReader {...props} entries={[{path: 'a.ts', x: 'M', y: ' ', ...source}]} />);
+    await screen.findByText(/body/);
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(gitWatch).not.toHaveBeenCalled();
   });
 });

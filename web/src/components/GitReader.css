@@ -52,7 +52,9 @@
   background: none;
 }
 .git-reader-bar button:disabled, .git-reader-size button:disabled { opacity: .4; }
-.git-reader-bar button:last-child { margin-left: auto; }
+.git-reader-bar button:last-child { display: flex; min-width: 44px; gap: 8px; margin-left: auto; }
+.git-reader-bar button:last-child svg { flex: none; }
+.git-reader-bar > span { flex: none; }
 .git-reader-bar svg { width: 20px; height: 20px; }
 .git-reader-bar button:first-child:not(:only-child) svg { transform: rotate(180deg); }
 .git-reader-size { justify-content: center; }
@@ -68,5 +70,55 @@
 .git-reader-load { display: block; margin: 8px auto; min-height: 44px; }
 
 .git-reader-wide { --diff-line-width: 7ch; }
-.git-reader-bar button:only-child { display: flex; min-width: 0; width: 100%; gap: 8px; }
+.git-reader-bar button:only-child { width: 100%; }
 .git-reader-single { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.git-reader-gutter {
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  font: inherit;
+  padding: 0;
+  border: none;
+  background: none;
+}
+.git-reader-content .git-diff-line.selected {
+  box-shadow: inset 3px 0 var(--blue), inset 0 0 0 100vmax rgba(65, 145, 255, .15);
+}
+.git-reader-content .selected .git-line-no { color: #c8e4ff; }
+@media (pointer: coarse) {
+  .git-reader-content .git-diff-line {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+.git-reader-actions { margin: 12px 14px; border-top: 1px solid #1d2630; }
+.git-reader-actions .git-row { color: var(--blue); min-height: 44px; }
+.git-reader-actions .git-row:disabled { opacity: .45; }
+.git-reader-actions .git-reader-path { padding: 8px 14px; }
+.git-reader-actions svg, .git-reader-refresh svg { width: 18px; height: 18px; }
+.git-reader-refresh {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  border: 0;
+  border-top: 1px solid #1d2630;
+  background: #111e2d;
+  color: var(--blue);
+  font-size: 14px;
+}
+.git-reader-manual {
+  width: 100%;
+  min-height: 80px;
+  padding: 8px;
+  box-sizing: border-box;
+  font-size: 16px;
+  color: inherit;
+  background: transparent;
+  -webkit-user-select: text;
+  user-select: text;
+}
