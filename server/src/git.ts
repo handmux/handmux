@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,7 +9,7 @@ import { createGitReview, parseNumstat, readChangedFiles, type GitReview } from 
 import { defaultExtraRoots } from './docs.js';
 
 // 只读子命令白名单：命令层硬过滤，杜绝任何写操作混入。
-const READONLY = new Set(['rev-parse', 'status', 'log', 'for-each-ref', 'diff', 'show', 'diff-tree', 'ls-files', 'merge-base']);
+const READONLY = new Set(['rev-parse', 'status', 'log', 'for-each-ref', 'diff', 'show', 'diff-tree', 'ls-files', 'merge-base', 'rev-list']);
 const MAX_BUFFER = 8 * 1024 * 1024;
 
 export interface GitError {
@@ -40,6 +41,11 @@ export interface GitChange {
 
 type GitStats = Omit<GitChange, 'x' | 'y' | 'oldPath'>;
 
+interface GitStatistics {
+  stats: GitStats[];
+  summary: { added: number; removed: number } | null;
+}
+
 export interface GitCommitSummary {
   hash: string;
   short: string;
@@ -69,6 +75,7 @@ export interface GitDiffOptions {
 }
 
 interface GitDiffResult {
+  stamp?: string;
   diff: string;
   truncated: boolean;
   kind?: 'binary' | 'empty' | 'metadata' | 'missing' | 'link' | 'conflict' | 'large';
@@ -80,9 +87,10 @@ export interface GitService extends GitReview {
   worktree(rawDir: unknown): Promise<{ worktree: GitWorktree | null } | GitError>;
   detectRepos(rawDir: unknown): Promise<{ repos: GitRepo[] } | GitError>;
   status(rawRepo: unknown, directory?: string): Promise<{ changes: GitChange[] } | GitError>;
-  stats(rawRepo: unknown): Promise<{ stats: GitStats[] } | GitError>;
+  stats(rawRepo: unknown): Promise<GitStatistics | GitError>;
   log(rawRepo: unknown, limit?: unknown, ref?: unknown): Promise<{ commits: GitCommitSummary[] } | GitError>;
   branches(rawRepo: unknown): Promise<{ branches: GitBranch[] } | GitError>;
+  watch(rawRepo: unknown, path: unknown): Promise<{ stamp: string } | GitError>;
   diff(rawRepo: unknown, options?: GitDiffOptions): Promise<GitDiffResult | GitError>;
   commit(rawRepo: unknown, hash: unknown): Promise<{ message: string; merge?: boolean; files: GitChange[] } | GitError>;
 }
@@ -246,21 +254,34 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color', '-M'];
 
   // Statistics are optional and use a separate request, so large diffs cannot delay the list.
-  async function stats(rawRepo: unknown): Promise<{ stats: GitStats[] } | GitError> {
+  async function stats(rawRepo: unknown): Promise<GitStatistics | GitError> {
     const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
     try {
       const args = ['diff', ...diffFlags, '--numstat', '-z'];
-      const [working, staged] = await Promise.all([
-        git(r.real, [...args, '--']).then(parseNumstat),
-        git(r.real, [...args, '--staged', '--']).then(parseNumstat),
+      const [workingRaw, stagedRaw] = await Promise.all([
+        git(r.real, [...args, '--']),
+        git(r.real, [...args, '--staged', '--']),
       ]);
+      const working = parseNumstat(workingRaw);
+      const staged = parseNumstat(stagedRaw);
       const stats = [...new Set([...working.keys(), ...staged.keys()])].map(path => {
         const index = staged.get(path);
         return { path, ...working.get(path),
           ...(index && { stagedAdded: index.added, stagedRemoved: index.removed }) };
       });
-      return { stats };
+      // Index and working changes can undo each other. Reuse a single side only
+      // when the other diff is empty (including binary changes). No untracked reads.
+      const net = !stagedRaw ? working : !workingRaw ? staged
+        : await git(r.real, [...args, 'HEAD', '--']).then(parseNumstat).catch(() => null);
+      const summary = net && { added: 0, removed: 0 };
+      if (net && summary) {
+        for (const counts of net.values()) {
+          summary.added += counts.added;
+          summary.removed += counts.removed;
+        }
+      }
+      return { stats, summary };
     } catch { return { error: 'statistics unavailable', status: 500 }; }
   }
 
@@ -326,6 +347,49 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     return p;
   }
 
+  // Poll only metadata. Avoid reading blobs or invalidating a review just because
+  // another file was staged. Git resolves the right index and HEAD for linked trees.
+  async function fileStamp(root: string, path: string): Promise<{ stamp: string } | GitError> {
+    const parts = path.split('/');
+    const invalid = { error: 'bad path', status: 400 };
+    if (parts.some(part => part.toLowerCase() === '.git')) return invalid;
+    try {
+      let full = root;
+      let state = '';
+      for (const [i, part] of parts.entries()) {
+        full = join(full, part);
+        const st = await fs.lstat(full, { bigint: true }).catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (!st) break;
+        if (i < parts.length - 1) {
+          if (!st.isDirectory()) return invalid; // never follow a symlink parent
+        } else {
+          if (!st.isFile() && !st.isSymbolicLink()) return invalid;
+          state = [st.dev, st.ino, st.mode, st.size, st.mtimeNs, st.ctimeNs].join(':');
+        }
+      }
+      const [index, head] = await Promise.all([
+        git(root, ['ls-files', '--stage', '--others', '--exclude-standard', '-z', '--', path]),
+        git(root, ['rev-parse', '--verify', '-q', 'HEAD']).catch(error => {
+          if (error.code === 1) return ''; // unborn branch
+          throw error;
+        }),
+      ]);
+      // Ignored files and missing paths without an index entry are indistinguishable.
+      return { stamp: createHash('sha256').update(head).update(index).update(index ? state : '').digest('hex') };
+    } catch { return { error: 'file state unavailable', status: 500 }; }
+  }
+
+  async function watch(rawRepo: unknown, path: unknown) {
+    const r = await repoRoot(rawRepo);
+    if ('error' in r) return r;
+    const rel = safeRelPath(path);
+    if (!rel) return { error: 'bad path', status: 400 };
+    return fileStamp(r.real, rel);
+  }
+
   const MAX_DIFF_BYTES = 512 * 1024;
   function cap(text: string): { diff: string; truncated: boolean } {
     if (Buffer.byteLength(text) <= MAX_DIFF_BYTES) return { diff: text, truncated: false };
@@ -386,7 +450,11 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     const rel = safeRelPath(path);
     const previous = oldPath === undefined ? undefined : safeRelPath(oldPath);
     if (!rel || previous === null) return { error: 'bad path', status: 400 };
-    if (untracked) return untrackedDiff(r.real, rel);
+    // Capture before reading so an edit during diff generation is observable on the next poll.
+    const state = untracked || (!commit && base === undefined && head === undefined)
+      ? await fileStamp(r.real, rel) : null;
+    const marker = state && 'stamp' in state ? state : {};
+    if (untracked) return { ...await untrackedDiff(r.real, rel), ...marker };
     try {
       const paths = previous ? [previous, rel] : [rel];
       let args: string[];
@@ -404,7 +472,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
         args = ['diff', ...diffFlags, ...(staged ? ['--staged'] : unstaged ? [] : ['HEAD'])];
       }
       const out = await git(r.real, [...args, '--', ...paths]);
-      const result: GitDiffResult = cap(out);
+      const result: GitDiffResult = { ...cap(out), ...marker };
       if (!out) result.kind = 'missing';
       else if (/^(?:diff --(?:cc|combined) |Unmerged path |\* Unmerged path )/m.test(out)) result.kind = 'conflict';
       else if (/^Binary files /m.test(out)) result.kind = 'binary';
@@ -412,7 +480,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
       return result;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-        return { diff: '', kind: 'large', truncated: false };
+        return { diff: '', kind: 'large', truncated: false, ...marker };
       }
       return { error: 'diff failed', status: 500 };
     }
@@ -429,7 +497,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     } catch { return { error: 'git error', status: 500 }; }
   }
 
-  return { resolveRepo, isRepo, worktree, detectRepos, status, stats, log, branches, diff, commit,
+  return { resolveRepo, isRepo, worktree, detectRepos, status, stats, log, branches, diff, watch, commit,
     ...createGitReview({ git, resolveRepo, root: repoRoot }) };
 }
 

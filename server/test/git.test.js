@@ -279,6 +279,19 @@ describe('file review', () => {
     await gitC(project, 'config', 'user.name', 'T');
   });
 
+  it('counts the net change against HEAD, excluding untracked text and binary content', async () => {
+    const file = join(project, 'c.txt');
+    const original = await fs.readFile(file);
+    await fs.writeFile(file, 'temporary\n');
+    await fs.writeFile(join(project, 'bin'), Buffer.from([0, 1]));
+    await gitC(project, 'add', '.');
+    await fs.writeFile(join(project, 'untracked'), 'hello\n');
+    await fs.writeFile(file, original);
+    expect((await query('stats')).summary).toEqual({ added: 0, removed: 0 });
+    await fs.writeFile(file, 'net\nchange\n');
+    expect((await query('stats')).summary).toEqual({ added: 2, removed: 1 });
+  });
+
   it('separates staged from further modifications in both counts and diff', async () => {
     const file = join(project, 'c.txt');
     await fs.writeFile(file, 'staged\n');

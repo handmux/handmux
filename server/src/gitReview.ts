@@ -55,7 +55,7 @@ interface Tree {
 export interface GitReview {
   worktrees(repo: unknown): Promise<{ worktrees: Tree[] } | GitError>;
   bases(repo: unknown): Promise<{ refs: string[]; preferred: string | null } | GitError>;
-  compare(repo: unknown, ref: unknown): Promise<{ base: string; head: string; files: GitChange[] } | GitError>;
+  compare(repo: unknown, ref: unknown): Promise<{ base: string; head: string; commitCount: number; files: GitChange[] } | GitError>;
 }
 
 const invalid = (error: string): GitError => ({ error, status: 400 });
@@ -148,7 +148,11 @@ export function createGitReview({ git, resolveRepo, root }: Dependencies): GitRe
       const [base, extra] = result.trim().split('\n');
       if (!base) return invalid('no common ancestor');
       if (extra) return invalid('ambiguous base');
-      return { base, head, files: await readChangedFiles(git, r.real, [base, head]) };
+      const [count, files] = await Promise.all([
+        git(r.real, ['rev-list', '--count', `${target}..${head}`, '--']),
+        readChangedFiles(git, r.real, [base, head]),
+      ]);
+      return { base, head, commitCount: Number(count), files };
     } catch { return { error: 'comparison unavailable', status: 500 }; }
   }
 

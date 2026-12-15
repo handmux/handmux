@@ -39,6 +39,7 @@ export interface GitBranch {
 const diffKinds = ['binary', 'empty', 'metadata', 'missing', 'link', 'conflict', 'large'] as const;
 
 export interface GitDiffResponse {
+  stamp?: string;
   kind?: typeof diffKinds[number];
   diff: string;
   truncated: boolean;
@@ -103,6 +104,15 @@ const parseStats = (value: unknown): GitStats => {
 export const parseGitStats = (response: unknown): GitStats[] => (
   parseArray(response, 'stats', 'git/stats', parseStats)
 );
+
+export function parseGitSummary(response: unknown): { added: number; removed: number } | null {
+  const summary = recordOf(response)?.summary;
+  if (summary == null) return null;
+  const { added, removed } = recordOf(summary) ?? {};
+  if (typeof added !== 'number' || !Number.isSafeInteger(added) || added < 0
+    || typeof removed !== 'number' || !Number.isSafeInteger(removed) || removed < 0) return invalid('git/stats');
+  return { added, removed };
+}
 
 const parseChange = (value: unknown): GitChange => {
   const change = recordOf(value);
@@ -175,7 +185,9 @@ export function parseGitDiff(response: unknown): GitDiffResponse {
   }
   const kind = diffKinds.find(value => value === diff.kind);
   if (diff.kind !== undefined && !kind) return invalid('git/diff');
-  return { diff: diff.diff, truncated: diff.truncated, ...(kind && { kind }) };
+  const { stamp } = diff;
+  if (stamp !== undefined && (typeof stamp !== 'string' || !stamp)) return invalid('git/diff');
+  return { diff: diff.diff, truncated: diff.truncated, ...(kind && { kind }), ...(stamp && { stamp }) };
 }
 
 export function parseGitCommit(response: unknown): GitCommitDetail {

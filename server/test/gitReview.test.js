@@ -42,7 +42,7 @@ describe('Git worktree discovery', () => {
     await fs.mkdir(dir, { recursive: true });
     const { body } = await query('worktree', { dir }).expect(200);
     expect(body.worktree.path).toBe(repo);
-    for (const endpoint of ['status', 'stats', 'diff', 'branches', 'log', 'commit', 'worktrees', 'compare', 'bases']) {
+    for (const endpoint of ['status', 'stats', 'watch', 'diff', 'branches', 'log', 'commit', 'worktrees', 'compare', 'bases']) {
       await query(endpoint, { repo: dir }).expect(409);
     }
   });
@@ -127,7 +127,7 @@ describe('Git branch review', () => {
     await fs.writeFile(join(repo, 'file'), 'uncommitted\n');
     const index = await fs.readFile(join(repo, '.git', 'index'));
     const { body } = await query('compare', { ref: 'main' }).expect(200);
-    expect(body).toEqual({ base, head, files: expect.arrayContaining([
+    expect(body).toEqual({ base, head, commitCount: 2, files: expect.arrayContaining([
       { x: 'R', y: '', oldPath, path, added: 0, removed: 0 },
       { x: 'A', y: '', path: 'file', added: 1, removed: 0 },
       { x: 'A', y: '', path: 'binary' },
@@ -135,10 +135,18 @@ describe('Git branch review', () => {
     expect(body.files).toHaveLength(3);
     expect(await fs.readFile(join(repo, '.git', 'index'))).toEqual(index);
     await git('commit', '-qam', 'next version');
-    const diff = (await query('diff', { base, head, path: 'file' }).expect(200)).body.diff;
+    const { diff, stamp } = (await query('diff', { base, head, path: 'file' }).expect(200)).body;
+    expect(stamp).toBeUndefined();
     expect(diff).toContain('+new');
     expect(diff).not.toContain('uncommitted');
     expect(await git('branch', '--show-current')).toBe('feature');
+  });
+
+  it('counts empty commits even if the two trees match', async () => {
+    await git('commit', '--allow-empty', '-qm', 'first');
+    await git('switch', '-qc', 'topic');
+    await git('commit', '--allow-empty', '-qm', 'second');
+    expect((await query('compare', { ref: 'main' }).expect(200)).body).toMatchObject({ commitCount: 1, files: [] });
   });
 
   it('explains unrelated histories rather than returning a misleading clean state', async () => {
@@ -147,5 +155,49 @@ describe('Git branch review', () => {
     await query('compare', { ref: 'main' }).expect(400, { error: 'no commits' });
     await git('commit', '--allow-empty', '-qm', 'other root');
     await query('compare', { ref: 'main' }).expect(400, { error: 'no common ancestor' });
+  });
+});
+
+describe('live Git review', () => {
+  it('detects file, index and HEAD changes without refreshing immutable snapshots', async () => {
+    const path = '目录/new + #1';
+    await fs.mkdir(join(repo, '目录'));
+    const file = join(repo, path);
+    const watch = async () => (await query('watch', { path }).expect(200)).body.stamp;
+    await fs.writeFile(file, 'first\n');
+    const initial = await watch();
+    expect(initial).toMatch(/^[a-f0-9]{64}$/);
+    expect((await query('diff', { path, untracked: 1 }).expect(200)).body.stamp).toEqual(initial);
+    await fs.appendFile(file, 'next\n');
+    const edited = await watch();
+    expect(edited).not.toBe(initial);
+    await git('add', path);
+    const staged = await watch();
+    expect(staged).not.toBe(edited);
+    expect((await query('diff', { path, staged: 1 }).expect(200)).body.stamp).toBe(staged);
+    await fs.writeFile(join(repo, 'other'), 'other');
+    await git('add', 'other');
+    expect(await watch()).toBe(staged);
+    await git('commit', '-qm', 'save');
+    const committed = await watch();
+    expect(committed).not.toBe(staged);
+    const commit = await git('rev-parse', 'HEAD');
+    expect((await query('diff', { path, commit }).expect(200)).body).not.toHaveProperty('stamp');
+    await fs.unlink(file);
+    const removed = await watch();
+    expect(removed).not.toBe(committed);
+    expect((await query('diff', { path, unstaged: 1 }).expect(200)).body.stamp).toBe(removed);
+  });
+
+  it('does not traverse symlink parents or report ignored file edits', async () => {
+    await fs.symlink(root, join(repo, 'link'));
+    for (const path of ['../file', '/tmp/file', 'link/file', '.git/config']) {
+      await query('watch', { path }).expect(400);
+    }
+    await query('watch', { repo: root, path: 'file' }).expect(400);
+    await fs.writeFile(join(repo, '.gitignore'), 'hidden\n');
+    const before = (await query('watch', { path: 'hidden' }).expect(200)).body;
+    await fs.writeFile(join(repo, 'hidden'), 'secret');
+    await query('watch', { path: 'hidden' }).expect(200, before);
   });
 });

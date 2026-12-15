@@ -76,6 +76,13 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
       return res.json({ branches: out.branches });
     } catch (e) { return next(e); }
   });
+  r.get('/git/watch', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const out = await git.watch(q(req.query.repo), q(req.query.path));
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      return res.json(out);
+    } catch (e) { return next(e); }
+  });
   r.get('/git/diff', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const out = await git.diff(q(req.query.repo), {

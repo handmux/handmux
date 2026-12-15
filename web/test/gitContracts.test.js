@@ -7,6 +7,7 @@ import {
   parseGitRepos,
   parseGitStatus,
   parseGitStats,
+  parseGitSummary,
 } from '../src/gitContracts.js';
 
 describe('git runtime contracts', () => {
@@ -29,6 +30,16 @@ describe('git runtime contracts', () => {
     expect(parseGitDiff({ diff: '', kind: 'link', truncated: false }).kind).toBe('link');
     expect(() => parseGitStatus({ changes: [{ ...commit.files[0], added: -1 }] })).toThrow('invalid response');
     expect(() => parseGitDiff({ diff: '', kind: 'maybe', truncated: false })).toThrow('invalid response');
+  });
+
+  it('keeps optional net totals and file stamps separate from legacy responses', () => {
+    const summary = { added: 0, removed: 1 };
+    expect(parseGitSummary({ stats: [] })).toBeNull();
+    expect(parseGitSummary({ summary, stats: [] })).toEqual(summary);
+    expect(() => parseGitSummary({ summary: { added: 1, removed: -2 } })).toThrow('invalid response');
+    const diff = { diff: '', truncated: false, stamp: 'new' };
+    expect(parseGitDiff(diff)).toEqual(diff);
+    expect(() => parseGitDiff({ ...diff, stamp: null })).toThrow('invalid response');
   });
 
   it('rejects malformed nested data instead of leaking it into the view', () => {

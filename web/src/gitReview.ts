@@ -41,11 +41,18 @@ export async function gitBases(repo: string, signal?: AbortSignal): Promise<{ re
 }
 
 export async function gitCompare(repo: string, ref: string, signal?: AbortSignal): Promise<{
-  base: string; head: string; files: GitChange[];
+  base: string; head: string; commitCount: number; files: GitChange[];
 }> {
-  const { base, head, files } = await read('compare', { repo, ref }, signal);
+  const { base, head, commitCount, files } = await read('compare', { repo, ref }, signal);
   const oid = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
   if (typeof base !== 'string' || !oid.test(base) || typeof head !== 'string' || !oid.test(head)
+    || typeof commitCount !== 'number' || !Number.isSafeInteger(commitCount) || commitCount < 0
     || !Array.isArray(files)) return invalid('compare');
-  return { base, head, files: parseGitStatus({ changes: files }) };
+  return { base, head, commitCount, files: parseGitStatus({ changes: files }) };
+}
+
+export async function gitWatch(repo: string, path: string, signal?: AbortSignal): Promise<string> {
+  const { stamp } = await read('watch', { repo, path }, signal);
+  if (typeof stamp !== 'string' || !stamp) return invalid('watch');
+  return stamp;
 }
