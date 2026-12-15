@@ -841,6 +841,9 @@ export const gitStatus = (repo: string, directory?: string): Promise<unknown> =>
   const suffix = directory ? '&directory=' + encodeURIComponent(directory) : '';
   return req(`/api/git/status?repo=${encodeURIComponent(repo)}${suffix}`, { timeoutMs: 8_000 });
 };
+export const gitStats = (repo: string): Promise<unknown> => (
+  req(`/api/git/stats?repo=${encodeURIComponent(repo)}`, { timeoutMs: 8_000 })
+);
 export interface GitLogOptions {
   limit?: number;
   ref?: string;
@@ -858,13 +861,21 @@ export interface GitDiffOptions {
   commit?: string;
   staged?: boolean;
   untracked?: boolean;
+  unstaged?: boolean;
+  oldPath?: string;
+  base?: string;
+  head?: string;
 }
 export const gitDiff = (
   repo: string,
-  { path, commit, staged, untracked }: GitDiffOptions = {},
+  { path, commit, staged, untracked, unstaged, oldPath, base, head }: GitDiffOptions = {},
 ): Promise<unknown> => {
   let url = `/api/git/diff?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path ?? '')}`;
   if (commit) url += `&commit=${encodeURIComponent(commit)}`;
+  if (oldPath) url += '&oldPath=' + encodeURIComponent(oldPath);
+  if (base) url += '&base=' + encodeURIComponent(base);
+  if (head) url += '&head=' + encodeURIComponent(head);
+  if (unstaged) url += '&unstaged=1';
   if (untracked) url += '&untracked=1';
   if (staged) url += '&staged=1';
   return req(url, { timeoutMs: 8_000 });

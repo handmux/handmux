@@ -4,10 +4,11 @@ import { homedir } from 'node:os';
 import { join, basename, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { isUnder } from './docPath.js';
+import { createGitReview, parseNumstat, readChangedFiles, type GitReview } from './gitReview.js';
 import { defaultExtraRoots } from './docs.js';
 
 // 只读子命令白名单：命令层硬过滤，杜绝任何写操作混入。
-const READONLY = new Set(['rev-parse', 'status', 'log', 'for-each-ref', 'diff', 'show', 'diff-tree', 'ls-files']);
+const READONLY = new Set(['rev-parse', 'status', 'log', 'for-each-ref', 'diff', 'show', 'diff-tree', 'ls-files', 'merge-base']);
 const MAX_BUFFER = 8 * 1024 * 1024;
 
 export interface GitError {
@@ -31,7 +32,13 @@ export interface GitChange {
   y: string;
   path: string;
   oldPath?: string;
+  added?: number;
+  removed?: number;
+  stagedAdded?: number;
+  stagedRemoved?: number;
 }
+
+type GitStats = Omit<GitChange, 'x' | 'y' | 'oldPath'>;
 
 export interface GitCommitSummary {
   hash: string;
@@ -55,6 +62,10 @@ export interface GitDiffOptions {
   commit?: unknown;
   staged?: unknown;
   untracked?: unknown;
+  unstaged?: unknown;
+  oldPath?: unknown;
+  base?: unknown;
+  head?: unknown;
 }
 
 interface GitDiffResult {
@@ -63,16 +74,17 @@ interface GitDiffResult {
   kind?: 'binary' | 'empty' | 'metadata' | 'missing' | 'link' | 'conflict' | 'large';
 }
 
-export interface GitService {
+export interface GitService extends GitReview {
   resolveRepo(rawPath: unknown): Promise<{ real: string } | GitError>;
   isRepo(dir: string): Promise<boolean>;
   worktree(rawDir: unknown): Promise<{ worktree: GitWorktree | null } | GitError>;
   detectRepos(rawDir: unknown): Promise<{ repos: GitRepo[] } | GitError>;
   status(rawRepo: unknown, directory?: string): Promise<{ changes: GitChange[] } | GitError>;
+  stats(rawRepo: unknown): Promise<{ stats: GitStats[] } | GitError>;
   log(rawRepo: unknown, limit?: unknown, ref?: unknown): Promise<{ commits: GitCommitSummary[] } | GitError>;
   branches(rawRepo: unknown): Promise<{ branches: GitBranch[] } | GitError>;
   diff(rawRepo: unknown, options?: GitDiffOptions): Promise<GitDiffResult | GitError>;
-  commit(rawRepo: unknown, hash: unknown): Promise<{ message: string; files: GitChange[] } | GitError>;
+  commit(rawRepo: unknown, hash: unknown): Promise<{ message: string; merge?: boolean; files: GitChange[] } | GitError>;
 }
 
 interface CreateGitOptions {
@@ -108,12 +120,16 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
 
   function git(cwd: string, args: readonly string[]): Promise<string> {
     const sub = args[0];
-    if (!sub || !READONLY.has(sub)) return Promise.reject(new Error(`blocked subcommand: ${sub}`));
+    const listingWorktrees = sub === 'worktree' && args[1] === 'list';
+    if (!sub || (!READONLY.has(sub) && !listingWorktrees)) {
+      return Promise.reject(new Error(`blocked subcommand: ${sub}`));
+    }
     // The branch parser matches Git's ahead, behind, and gone markers.
     const env = { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1',
       GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' };
     return new Promise((resolve, reject) => {
-      execFile('git', ['-C', cwd, '-c', 'core.quotepath=false', ...args], { maxBuffer: MAX_BUFFER, timeout: 7000, encoding: 'utf8', env }, (err, stdout) => {
+      const command = ['-C', cwd, '-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false', ...args];
+      execFile('git', command, { maxBuffer: MAX_BUFFER, timeout: 7000, encoding: 'utf8', env }, (err, stdout) => {
         if (err) reject(err); else resolve(stdout);
       });
     });
@@ -136,11 +152,18 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     const r = await resolveRepo(rawDir);
     if ('error' in r) return r;
     try {
-      const path = (await git(r.real, ['rev-parse', '--show-toplevel'])).trim();
-      return path ? { worktree: { path } } : { worktree: null };
+      const path = (await git(r.real, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+      const top = await resolveRepo(path);
+      return 'error' in top ? top : { worktree: { path: top.real } };
     } catch {
       return { worktree: null };
     }
+  }
+
+  async function repoRoot(rawRepo: unknown): Promise<{ real: string } | GitError> {
+    const result = await worktree(rawRepo);
+    if ('error' in result) return result;
+    return result.worktree ? { real: result.worktree.path } : { error: 'not a repo', status: 400 };
   }
 
   // `realDir` is used for git operations; `displayPath` is what we expose (the caller's original path,
@@ -157,7 +180,12 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   async function detectRepos(rawDir: unknown): Promise<{ repos: GitRepo[] } | GitError> {
     const r = await resolveRepo(rawDir);
     if ('error' in r) return r;
-    if (await isRepo(r.real)) return { repos: [await repoMeta(r.real, rawDir as string)] };
+    const top = await worktree(r.real);
+    if ('error' in top) return top;
+    if (top.worktree) {
+      const path = top.worktree.path;
+      return { repos: [await repoMeta(path, path === r.real ? rawDir as string : path)] };
+    }
     const repos: GitRepo[] = [];
     let dirents: Dirent[] = [];
     try { dirents = await fs.readdir(r.real, { withFileTypes: true }); } catch { /* ignore */ }
@@ -172,9 +200,8 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   }
 
   async function status(rawRepo: unknown, directory?: string): Promise<{ changes: GitChange[] } | GitError> {
-    const r = await resolveRepo(rawRepo);
+    const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
-    if (!(await isRepo(r.real))) return { error: 'not a repo', status: 400 };
     try {
       if (directory) {
         if (!directory.endsWith('/') || !safeRelPath(directory.slice(0, -1))) return { error: 'bad path', status: 400 };
@@ -202,6 +229,27 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     } catch { return { error: 'git error', status: 500 }; }
   }
 
+  const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color', '-M'];
+
+  // Statistics are optional and use a separate request, so large diffs cannot delay the list.
+  async function stats(rawRepo: unknown): Promise<{ stats: GitStats[] } | GitError> {
+    const r = await repoRoot(rawRepo);
+    if ('error' in r) return r;
+    try {
+      const args = ['diff', ...diffFlags, '--numstat', '-z'];
+      const [working, staged] = await Promise.all([
+        git(r.real, [...args, '--']).then(parseNumstat),
+        git(r.real, [...args, '--staged', '--']).then(parseNumstat),
+      ]);
+      const stats = [...new Set([...working.keys(), ...staged.keys()])].map(path => {
+        const index = staged.get(path);
+        return { path, ...working.get(path),
+          ...(index && { stagedAdded: index.added, stagedRemoved: index.removed }) };
+      });
+      return { stats };
+    } catch { return { error: 'statistics unavailable', status: 500 }; }
+  }
+
   const SEP = '\x1f';
 
   // 分支 / ref 名校验:挡选项注入(开头 '-')、路径穿越('..')、NUL,并限定到安全字符子集。
@@ -209,19 +257,19 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   function safeRef(ref: unknown): string | null {
     if (typeof ref !== 'string' || !ref) return null;
     if (ref[0] === '-' || ref.includes('..') || ref.includes('\0')) return null;
-    if (!/^[A-Za-z0-9._/-]+$/.test(ref)) return null;
+    if (!/^[\p{L}\p{M}\p{N}._/-]+$/u.test(ref)) return null;
     return ref;
   }
 
   async function log(rawRepo: unknown, limit: unknown = 50, ref?: unknown): Promise<{ commits: GitCommitSummary[] } | GitError> {
-    const r = await resolveRepo(rawRepo);
+    const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
-    if (!(await isRepo(r.real))) return { error: 'not a repo', status: 400 };
     const n = Math.max(1, Math.min(500, Number(limit) || 50));
     const safeR = ref == null || ref === '' ? null : safeRef(ref);
     if (ref && !safeR) return { error: 'bad ref', status: 400 };
     const args = ['log', `-n${n}`, `--pretty=format:%H${SEP}%h${SEP}%s${SEP}%an${SEP}%ar`];
     if (safeR) args.push(safeR); // git log <ref> …(指定分支只读看历史,不动工作树)
+    args.push('--');
     let out = '';
     try { out = await git(r.real, args); }
     catch { return { commits: [] }; } // 空仓库(无提交)/ 无此 ref → 空列表
@@ -233,9 +281,8 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   }
 
   async function branches(rawRepo: unknown): Promise<{ branches: GitBranch[] } | GitError> {
-    const r = await resolveRepo(rawRepo);
+    const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
-    if (!(await isRepo(r.real))) return { error: 'not a repo', status: 400 };
     const fmt = ['%(refname:short)', '%(HEAD)', '%(upstream:short)', '%(upstream:track)'].join(SEP);
     let out: string;
     try { out = await git(r.real, ['for-each-ref', `--format=${fmt}`, 'refs/heads']); }
@@ -297,48 +344,71 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     }
   }
 
-  // diff 语义:仅 path → 工作区 vs HEAD;staged → 暂存区 vs HEAD;commit → 该提交 vs 其父。
-  async function diff(rawRepo: unknown, { path, commit, staged, untracked }: GitDiffOptions = {}): Promise<GitDiffResult | GitError> {
-    const r = await resolveRepo(rawRepo);
+  const hashPattern = /^(?:[0-9a-f]{4,40}|[0-9a-f]{64})$/i;
+  const fullHash = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+  // A merge and its file list are both reviewed against its first parent. Root commits
+  // have no parent and use diff-tree --root, including in SHA-256 repositories.
+  async function commitInfo(cwd: string, hash: string) {
+    const info = await git(cwd, ['show', '-s', '--format=%H %P%x00%B', hash, '--']);
+    const [id, ...parents] = info.slice(0, info.indexOf('\0')).trim().split(' ');
+    if (!id || !fullHash.test(id)) throw new Error('missing commit');
+    const revisions = parents[0] ? [parents[0], id] : [id];
+    return { revisions, message: info.slice(info.indexOf('\0') + 1).trim(), merge: parents.length > 1 };
+  }
+
+  async function diff(rawRepo: unknown, options: GitDiffOptions = {}): Promise<GitDiffResult | GitError> {
+    const { path, commit, staged, unstaged, untracked, oldPath, base, head } = options;
+    const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
-    if (!(await isRepo(r.real))) return { error: 'not a repo', status: 400 };
     const rel = safeRelPath(path);
-    if (!rel) return { error: 'bad path', status: 400 };
+    const previous = oldPath === undefined ? undefined : safeRelPath(oldPath);
+    if (!rel || previous === null) return { error: 'bad path', status: 400 };
     if (untracked) return untrackedDiff(r.real, rel);
-    let args: string[];
-    if (commit) {
-      if (typeof commit !== 'string' || !/^[0-9a-fA-F]{4,40}$/.test(commit)) return { error: 'bad commit', status: 400 };
-      args = ['show', '--format=', commit, '--', rel];
-    } else if (staged) {
-      args = ['diff', '--staged', '--', rel];
-    } else {
-      args = ['diff', 'HEAD', '--', rel];
-    }
-    let out = '';
-    try { out = await git(r.real, args); } catch (e) { return { error: 'diff failed', status: 500 }; }
-    return cap(out);
-  }
-
-  async function commit(rawRepo: unknown, hash: unknown): Promise<{ message: string; files: GitChange[] } | GitError> {
-    const r = await resolveRepo(rawRepo);
-    if ('error' in r) return r;
-    if (!(await isRepo(r.real))) return { error: 'not a repo', status: 400 };
-    if (typeof hash !== 'string' || !/^[0-9a-fA-F]{4,40}$/.test(hash)) return { error: 'bad commit', status: 400 };
-    let message: string;
-    let ns: string;
     try {
-      message = (await git(r.real, ['show', '-s', '--format=%B', hash])).trim();
-      // --root 让首次提交(无父)也能列出文件。
-      ns = await git(r.real, ['diff-tree', '--no-commit-id', '--name-status', '-r', '--root', hash]);
-    } catch { return { error: 'git error', status: 500 }; }
-    const files = ns.split('\n').filter(Boolean).map((line) => {
-      const [code = '', ...rest] = line.split('\t');
-      return { x: code[0] ?? '', y: '', path: rest[rest.length - 1] ?? '' };
-    }).filter((file) => file.path);
-    return { message, files };
+      const paths = previous ? [previous, rel] : [rel];
+      let args: string[];
+      if (base !== undefined || head !== undefined) {
+        if (typeof base !== 'string' || typeof head !== 'string' || !fullHash.test(base) || !fullHash.test(head)) {
+          return { error: 'bad comparison', status: 400 };
+        }
+        args = ['diff', ...diffFlags, base, head];
+      } else if (commit) {
+        if (typeof commit !== 'string' || !hashPattern.test(commit)) return { error: 'bad commit', status: 400 };
+        const { revisions } = await commitInfo(r.real, commit);
+        args = ['diff-tree', '--no-commit-id', '--root', '-r', '-p', ...diffFlags, ...revisions];
+      } else {
+        // Keep legacy path-only requests relative to HEAD; new clients choose the index explicitly.
+        args = ['diff', ...diffFlags, ...(staged ? ['--staged'] : unstaged ? [] : ['HEAD'])];
+      }
+      const out = await git(r.real, [...args, '--', ...paths]);
+      const result: GitDiffResult = cap(out);
+      if (!out) result.kind = 'missing';
+      else if (/^(?:diff --(?:cc|combined) |Unmerged path |\* Unmerged path )/m.test(out)) result.kind = 'conflict';
+      else if (/^Binary files /m.test(out)) result.kind = 'binary';
+      else if (!/^@@ /m.test(out)) result.kind = 'metadata';
+      return result;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        return { diff: '', kind: 'large', truncated: false };
+      }
+      return { error: 'diff failed', status: 500 };
+    }
   }
 
-  return { resolveRepo, isRepo, worktree, detectRepos, status, log, branches, diff, commit };
+  async function commit(rawRepo: unknown, hash: unknown) {
+    const r = await repoRoot(rawRepo);
+    if ('error' in r) return r;
+    if (typeof hash !== 'string' || !hashPattern.test(hash)) return { error: 'bad commit', status: 400 };
+    try {
+      const { revisions, message, merge } = await commitInfo(r.real, hash);
+      const files = await readChangedFiles(git, r.real, revisions);
+      return { message, files, merge };
+    } catch { return { error: 'git error', status: 500 }; }
+  }
+
+  return { resolveRepo, isRepo, worktree, detectRepos, status, stats, log, branches, diff, commit,
+    ...createGitReview({ git, resolveRepo, worktree }) };
 }
 
 export const defaultGit = createGit({ home: homedir(), extraRoots: defaultExtraRoots() });

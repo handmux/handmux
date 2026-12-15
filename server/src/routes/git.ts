@@ -19,6 +19,27 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
       return res.json({ worktree: out.worktree });
     } catch (e) { return next(e); }
   });
+  r.get('/git/worktrees', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const out = await git.worktrees(q(req.query.repo));
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      return res.json(out);
+    } catch (e) { return next(e); }
+  });
+  r.get('/git/bases', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const out = await git.bases(q(req.query.repo));
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      return res.json(out);
+    } catch (e) { return next(e); }
+  });
+  r.get('/git/compare', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const out = await git.compare(q(req.query.repo), q(req.query.ref));
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      return res.json(out);
+    } catch (e) { return next(e); }
+  });
   r.get('/git/repos', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const out = await git.detectRepos(q(req.query.dir));
@@ -32,6 +53,13 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
       const out = directory ? await git.status(q(req.query.repo), directory) : await git.status(q(req.query.repo));
       if ('error' in out) return res.status(out.status).json({ error: out.error });
       return res.json({ changes: out.changes });
+    } catch (e) { return next(e); }
+  });
+  r.get('/git/stats', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const out = await git.stats(q(req.query.repo));
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      return res.json(out);
     } catch (e) { return next(e); }
   });
   r.get('/git/log', async (req: Request, res: Response, next: NextFunction) => {
@@ -54,6 +82,10 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
         path: q(req.query.path),
         commit: req.query.commit ? q(req.query.commit) : undefined,
         staged: req.query.staged === '1',
+        ...(req.query.unstaged === '1' && { unstaged: true }),
+        ...(req.query.oldPath !== undefined && { oldPath: q(req.query.oldPath) }),
+        ...(req.query.base !== undefined && { base: q(req.query.base) }),
+        ...(req.query.head !== undefined && { head: q(req.query.head) }),
         ...(req.query.untracked === '1' && { untracked: true }),
       });
       if ('error' in out) return res.status(out.status).json({ error: out.error });
@@ -64,7 +96,7 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
     try {
       const out = await git.commit(q(req.query.repo), q(req.query.hash));
       if ('error' in out) return res.status(out.status).json({ error: out.error });
-      return res.json({ message: out.message, files: out.files });
+      return res.json(out);
     } catch (e) { return next(e); }
   });
 

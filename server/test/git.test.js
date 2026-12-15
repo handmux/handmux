@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -251,6 +251,89 @@ describe('untracked files', () => {
     for (const [kind, content] of [['binary', 'x\0y'], ['empty', ''], ['large', '字'.repeat(180_000)]]) {
       await fs.writeFile(join(project, kind), content);
       expect(await preview(kind)).toMatchObject({ diff: '', kind });
+    }
+  });
+});
+
+describe('file review', () => {
+  let project;
+  const name = '中 文\t-> 新\nfile';
+  const query = (route, params = {}) => {
+    const app = express().use('/api', gitRoutes({ git }));
+    return request(app).get('/api/git/' + route).query({ repo: project, ...params }).expect(200).then(res => res.body);
+  };
+
+  beforeEach(async () => {
+    project = await fs.mkdtemp(join(home, 'review-'));
+    await gitC(home, 'clone', '-q', clean, project);
+    await gitC(project, 'config', 'user.email', 't@t');
+    await gitC(project, 'config', 'user.name', 'T');
+  });
+
+  it('separates staged from further modifications in both counts and diff', async () => {
+    const file = join(project, 'c.txt');
+    await fs.writeFile(file, 'staged\n');
+    await gitC(project, 'add', '.');
+    await fs.appendFile(file, 'unstaged\n');
+    expect((await query('status')).changes).toEqual([{ x: 'M', y: 'M', path: 'c.txt' }]);
+    expect((await query('stats')).stats).toEqual([{ path: 'c.txt', stagedAdded: 1, stagedRemoved: 1, added: 1, removed: 0 }]);
+    const { diff } = await query('diff', { path: 'c.txt', staged: 1 });
+    expect(diff).toContain('+staged');
+    expect(diff).not.toContain('unstaged');
+    const working = await query('diff', { path: 'c.txt', unstaged: 1 });
+    expect(working.diff).toContain('+unstaged');
+    expect(working.diff).not.toContain('+staged');
+  });
+
+  it('keeps both names and metadata for staged and committed renames', async () => {
+    await gitC(project, 'mv', 'c.txt', name);
+    const rename = { path: name, oldPath: 'c.txt' };
+    expect((await query('status')).changes).toEqual([{ x: 'R', y: '', ...rename }]);
+    expect((await query('diff', { ...rename, staged: 1 })).kind).toBe('metadata');
+    await gitC(project, 'commit', '-qm', 'rename');
+    const hash = (await query('log')).commits[0].hash;
+    expect((await query('commit', { hash })).files).toEqual([{ x: 'R', y: '', ...rename, added: 0, removed: 0 }]);
+    const detail = await query('diff', { ...rename, commit: hash });
+    expect(detail.kind).toBe('metadata');
+    expect(detail.diff).toContain('rename from c.txt');
+    expect((await git.diff(project, { ...rename, oldPath: '../other' })).status).toBe(400);
+    expect((await git.diff(project, { path: name, base: '--help', head: hash })).status).toBe(400);
+  });
+
+  it('reads root and merge commits, including first-parent files, with a Chinese ref', async () => {
+    await gitC(project, 'switch', '-qc', 'feature/查看');
+    await fs.writeFile(join(project, 'side'), 'merged\n');
+    await gitC(project, 'add', '.');
+    await gitC(project, 'commit', '-qm', 'side');
+    await gitC(project, 'switch', '-q', 'main');
+    await gitC(project, 'merge', '-q', '--no-ff', '-m', 'merge', 'feature/查看');
+    expect((await query('log', { ref: 'feature/查看' })).commits[0].subject).toBe('side');
+    const { commits } = await query('log');
+    const hash = commits[0].hash;
+    expect(await query('commit', { hash })).toMatchObject({ merge: true, files: [{ path: 'side' }] });
+    expect((await query('diff', { path: 'side', commit: hash })).diff).toContain('+merged');
+    expect((await query('diff', { path: 'c.txt', commit: commits.at(-1).hash })).diff).toContain('+clean');
+  });
+
+  it('reports executable changes, binary content, literal pathspecs and deleted files', async () => {
+    await gitC(project, 'update-index', '--chmod=+x', 'c.txt');
+    const mode = await query('diff', { path: 'c.txt', staged: 1 });
+    expect(mode.kind).toBe('metadata');
+    expect(mode.diff).toContain('new mode 100755');
+    await fs.writeFile(join(project, 'c.txt'), Buffer.from([65, 0]));
+    expect((await query('diff', { path: 'c.txt', unstaged: 1 })).kind).toBe('binary');
+    expect((await query('diff', { path: '*', unstaged: 1 })).kind).toBe('missing');
+    await fs.unlink(join(project, 'c.txt'));
+    expect((await query('diff', { path: 'c.txt', unstaged: 1 })).diff).toContain('-clean');
+  });
+
+  it('uses the authorized top-level from a subdirectory and never returns a parent outside it', async () => {
+    const nested = join(project, 'nested');
+    await fs.mkdir(nested);
+    expect((await git.detectRepos(nested)).repos[0].path).toBe(await fs.realpath(project));
+    const limited = createGit({ home: nested });
+    for (const lookup of [limited.status, limited.worktree, limited.log, limited.detectRepos]) {
+      expect((await lookup(nested)).error).toBe('outside home');
     }
   });
 });

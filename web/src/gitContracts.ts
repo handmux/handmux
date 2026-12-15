@@ -5,10 +5,18 @@ export interface GitRepo {
   dirty: boolean;
 }
 
-export interface GitChange {
+export interface GitStats {
+  path: string;
+  added?: number;
+  removed?: number;
+  stagedAdded?: number;
+  stagedRemoved?: number;
+}
+
+export interface GitChange extends GitStats {
+  oldPath?: string;
   x: string;
   y: string;
-  path: string;
 }
 
 export interface GitCommitSummary {
@@ -37,6 +45,7 @@ export interface GitDiffResponse {
 }
 
 export interface GitCommitDetail {
+  merge?: boolean;
   message: string;
   files: GitChange[];
 }
@@ -78,13 +87,31 @@ const parseRepo = (value: unknown): GitRepo => {
   };
 };
 
+const parseStats = (value: unknown): GitStats => {
+  const item = recordOf(value);
+  if (!item || typeof item.path !== 'string') return invalid('git/stats');
+  const result: GitStats = { path: item.path };
+  for (const key of ['added', 'removed', 'stagedAdded', 'stagedRemoved'] as const) {
+    const n = item[key];
+    if (n === undefined) continue;
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) return invalid('git/stats');
+    result[key] = n;
+  }
+  return result;
+};
+
+export const parseGitStats = (response: unknown): GitStats[] => (
+  parseArray(response, 'stats', 'git/stats', parseStats)
+);
+
 const parseChange = (value: unknown): GitChange => {
   const change = recordOf(value);
   if (!change
     || typeof change.x !== 'string'
     || typeof change.y !== 'string'
+    || (change.oldPath !== undefined && typeof change.oldPath !== 'string')
     || typeof change.path !== 'string') return invalid('git change');
-  return { x: change.x, y: change.y, path: change.path };
+  return { ...parseStats(change), x: change.x, y: change.y, ...(change.oldPath && { oldPath: change.oldPath }) };
 };
 
 const parseCommitSummary = (value: unknown): GitCommitSummary => {
@@ -156,5 +183,6 @@ export function parseGitCommit(response: unknown): GitCommitDetail {
   if (!commit || typeof commit.message !== 'string' || !Array.isArray(commit.files)) {
     return invalid('git/commit');
   }
-  return { message: commit.message, files: commit.files.map(parseChange) };
+  if (commit.merge !== undefined && typeof commit.merge !== 'boolean') return invalid('git/commit');
+  return { message: commit.message, files: commit.files.map(parseChange), ...(commit.merge && { merge: true }) };
 }

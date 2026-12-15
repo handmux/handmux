@@ -6,6 +6,7 @@ import {
   parseGitLog,
   parseGitRepos,
   parseGitStatus,
+  parseGitStats,
 } from '../src/gitContracts.js';
 
 describe('git runtime contracts', () => {
@@ -18,6 +19,16 @@ describe('git runtime contracts', () => {
     expect(parseGitCommit({ message: 'm', files: [{ x: 'A', y: '', path: 'a.ts' }] }).files[0].path).toBe('a.ts');
     expect(parseGitRepos({ repos: [{ path: '/legacy' }] })[0]).toMatchObject({ branch: 'HEAD', dirty: false });
     expect(parseGitBranches({ branches: [{ name: 'legacy', current: false }] })[0]).toMatchObject({ upstream: null, ahead: 0, behind: 0 });
+  });
+
+  it('keeps review metadata, validates both index and working counts', () => {
+    const stats = { path: 'new', stagedAdded: 2, stagedRemoved: 1, added: 4, removed: 0 };
+    const commit = { message: 'merge', merge: true, files: [{ ...stats, x: 'R', y: '', oldPath: 'old' }] };
+    expect(parseGitStats({ stats: [stats] })).toEqual([stats]);
+    expect(parseGitCommit(commit)).toEqual(commit);
+    expect(parseGitDiff({ diff: '', kind: 'link', truncated: false }).kind).toBe('link');
+    expect(() => parseGitStatus({ changes: [{ ...commit.files[0], added: -1 }] })).toThrow('invalid response');
+    expect(() => parseGitDiff({ diff: '', kind: 'maybe', truncated: false })).toThrow('invalid response');
   });
 
   it('rejects malformed nested data instead of leaking it into the view', () => {
