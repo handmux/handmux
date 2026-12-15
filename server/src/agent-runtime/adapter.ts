@@ -63,7 +63,7 @@ export interface ProcessContext {
 export type PaneBackend = 'tmux' | 'rex';
 
 export interface ReadonlyPaneSource {
-  // Only inbox presentation may reuse a recent observation. Omit for every identity check.
+  // Presentation may reuse a recent roster. Omit when verifying a target for an operation.
   list(mode?: 'roster'): Promise<readonly LivePane[]>;
   // The snapshot is complete. Only the indicated backend was re-observed; omission means both.
   subscribe(listener: (snapshot: readonly LivePane[], refreshed?: PaneBackend) => void): () => void;

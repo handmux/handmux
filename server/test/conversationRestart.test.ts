@@ -248,7 +248,7 @@ function makeHarness(options: {
     events.push(`app-server:${appServerProbeState}`);
     return appServerProbeState;
   });
-  const listPanes = vi.fn(async () => currentPane ? [structuredClone(currentPane)] : []);
+  const listPanes = vi.fn(async (_mode?: 'roster') => currentPane ? [structuredClone(currentPane)] : []);
   const paneEpoch = vi.fn(async () => epoch);
   const run = lease({ ...(options.runProcess ? { process: options.runProcess } : {}),
     ...(options.runRef ? { ref: options.runRef } : {}) });
@@ -320,6 +320,17 @@ describe('Codex conversation restart', () => {
     }
   });
 
+  it('shares the roster for availability but rejects a vanished pane before restart', async () => {
+    const h = makeHarness();
+    h.listPanes.mockImplementation(async mode => mode === 'roster' ? [pane()] : []);
+    await expect(h.service.available(h.run.value)).resolves.toBe(true);
+    expect(h.inspectForegroundFresh).toHaveBeenCalledOnce();
+    expect(h.inspectForegroundGroupFresh).toHaveBeenCalledOnce();
+    await expect(h.service.restart(h.run.value)).rejects.toMatchObject({ code: 'not_started' });
+    expect(h.terminate).not.toHaveBeenCalled();
+    expect(h.runPaneCommand).not.toHaveBeenCalled();
+  });
+
   it('does not publish availability after its lease was revoked during inspection', async () => {
     const h = makeHarness();
     h.inspectForegroundGroupFresh.mockImplementationOnce(async () => {
@@ -387,6 +398,7 @@ describe('Codex conversation restart', () => {
   it('keeps a legacy receipt fenced when its old App Server generation is missing', async () => {
     const h = manuallyRecovered(true);
     await h.controller.reconcileRun(h.run.value);
+    expect(h.listPanes).not.toHaveBeenCalledWith('roster');
     expect(h.receipts.isPending('codex', SESSION_ID)).toBe(true);
     expect(h.released).not.toHaveBeenCalled();
     expect(h.terminate).not.toHaveBeenCalled();
@@ -462,6 +474,7 @@ describe('Codex conversation restart', () => {
     const receipt = await h.service.restart(h.run.value);
 
     expect(receipt.phase).toBe('ready');
+    expect(h.listPanes).not.toHaveBeenCalledWith('roster');
     expect(h.terminate).toHaveBeenCalledOnce();
     expect(h.terminate).toHaveBeenCalledWith(10, 'SIGTERM');
     expect(h.runPaneCommand).toHaveBeenCalledOnce();

@@ -228,8 +228,8 @@ export function createCodexConversationRestartController({
     try { return await process.inspectProcessGenerationFresh!(receipt.process.appServer); }
     catch { return 'unknown' as const; }
   };
-  const paneFor = async (paneId: string): Promise<LivePane | null> => (
-    findCodexLifecyclePane(await panes.list(), paneId)
+  const paneFor = async (paneId: string, mode?: 'roster'): Promise<LivePane | null> => (
+    findCodexLifecyclePane(await panes.list(mode), paneId)
   );
   const freshForeground = async (pane: LivePane): Promise<ForegroundProcessIdentity | null> => (
     process.inspectForegroundFresh!(pane)
@@ -277,8 +277,10 @@ export function createCodexConversationRestartController({
     const family = verifyManagedCodexProcessFamily(group, forSocket);
     return family && (sameIdentity(anchor, family.tui) || sameIdentity(anchor, family.appServer)) ? family : null;
   };
-  const inspectEvidence = async (run: AgentRunLease, requireShell = true): Promise<RestartEvidence> => {
-    const pane = await paneFor(run.ref.paneId);
+  const inspectEvidence = async (
+    run: AgentRunLease, purpose: 'restart' | 'availability' | 'rebind' = 'restart',
+  ): Promise<RestartEvidence> => {
+    const pane = await paneFor(run.ref.paneId, purpose === 'availability' ? 'roster' : undefined);
     if (!pane || pane.paneId !== run.ref.paneId || !normTty(pane.tty)) {
       throw new RestartFault('The original terminal pane is unavailable', 'stale_run');
     }
@@ -304,7 +306,7 @@ export function createCodexConversationRestartController({
       throw new RestartFault('The managed Codex TUI and App Server pair cannot be verified uniquely', 'unavailable');
     }
     const result: RestartEvidence = { ...family, pane, epoch };
-    if (requireShell && parseRexPaneAddress(pane.paneId)) {
+    if (purpose !== 'rebind' && parseRexPaneAddress(pane.paneId)) {
       const shell = await commands.rex?.returnShell(pane.paneId, result.wrapper);
       const returnShell = shell && toStoredGeneration(shell);
       if (!shell || !returnShell || result.wrapper.ppid !== returnShell.pid
@@ -477,13 +479,13 @@ export function createCodexConversationRestartController({
       const pending = receipts.list().filter((receipt) => receipt.phase !== 'ready'
         && receipt.sessionId === run.ref.sessionId && receipt.previousRunId !== run.ref.runId);
       if (!pending.length) return;
-      const evidence = await inspectEvidence(run, false);
+      const evidence = await inspectEvidence(run, 'rebind');
       for (const receipt of pending) {
         // A new runId or vanished pane cannot prove the stopped process family is gone.
         if (!await oldFamilyEnded(receipt)) continue;
         // Reloaded receipts need a release callback to wake Core's normal Queue dispatcher.
         await ensureDeliveryFence(receipt);
-        const current = await inspectEvidence(run, false);
+        const current = await inspectEvidence(run, 'rebind');
         if (!sameRestartEvidence(evidence, current)
           || !stableRun(run, resolveRun) || run.ref.sessionId !== receipt.sessionId) return;
         finalizeReady(receipt);
@@ -495,7 +497,7 @@ export function createCodexConversationRestartController({
       try {
         // Keep carrier recognition at the same provider boundary as the destructive operation.
         // Project fixed runners have no return shell and are intentionally not accepted here.
-        recordInput(run, await inspectEvidence(run));
+        recordInput(run, await inspectEvidence(run, 'availability'));
         return stableRun(run, resolveRun);
       } catch { return false; }
     },
