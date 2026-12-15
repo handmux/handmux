@@ -11,12 +11,14 @@ export interface WorkspacePromptState {
 
 export interface WorkspaceRestoreMapping {
   id?: unknown;
+  checkpointId?: unknown;
   runtime?: unknown;
   names?: unknown;
 }
 
 interface ValidatedWorkspaceRestoreMapping {
   id: string;
+  checkpointId?: string;
   runtime: RuntimeMapping;
   names: StringMap;
 }
@@ -68,6 +70,7 @@ const SECURITY_SEEN_KEY = 'tw_security_seen';
 const GIT_REPOS_KEY = 'tw_git_repos';          // { [windowId]: absPath[] } —
 const GIT_DIRS_KEY = 'tw_git_dirs';            // { [windowId]: absPath[] } — dirs the user picked repos from (history, newest first) bound git repos per window absolute paths (order = tab order)
 const WORKSPACE_PROMPT_KEY = 'tw_workspace_prompt';
+const WORKSPACE_LAST_MAPPING_KEY = 'tw_workspace_last_mapping';
 const WORKSPACE_APPLIED_MAPPINGS_KEY = 'tw_workspace_applied_mappings';
 const PROJECT_TASK_BETA_KEY = 'hm_project_task_beta';
 const ROOT_VIEW_KEY = 'hm_root_view';
@@ -289,7 +292,11 @@ function validateWorkspaceMapping(mapping: unknown): ValidatedWorkspaceRestoreMa
     }
     const hasEntries = Object.keys(names).length > 0
       || Object.values(runtime).some((kind) => Object.keys(kind).length > 0);
-    return hasEntries ? { id: mapping.id, runtime, names } : null;
+    if (mapping.checkpointId !== undefined
+      && (typeof mapping.checkpointId !== 'string' || !SAFE_MAPPING_ID.test(mapping.checkpointId))) return null;
+    return hasEntries ? {
+      id: mapping.id, runtime, names, ...(mapping.checkpointId ? { checkpointId: mapping.checkpointId } : {}),
+    } : null;
   } catch { return null; }
 }
 
@@ -325,8 +332,19 @@ function remapMapKey(key: string, keyMapping: StringMap, valueMapping: StringMap
   if (serialized !== stored.raw) localStorage.setItem(key, serialized);
 }
 
-function remapKnownWorkspaceKeys(runtime: RuntimeMapping): void {
-  const { sessions, windows, panes } = runtime;
+// Each response includes the whole checkpoint. A previous target may now also
+// appear as a source because tmux reuses numeric ids across generations.
+function changedEntries(current: StringMap, previous?: StringMap): StringMap {
+  if (!previous) return current;
+  const targets = new Set(Object.values(previous));
+  return Object.fromEntries(Object.entries(current).filter(([source, target]) =>
+    previous[source] !== target && (!targets.has(source) || previous[source] === source)));
+}
+
+function remapKnownWorkspaceKeys(runtime: RuntimeMapping, previous?: RuntimeMapping): void {
+  const sessions = changedEntries(runtime.sessions, previous?.sessions);
+  const windows = changedEntries(runtime.windows, previous?.windows);
+  const panes = changedEntries(runtime.panes, previous?.panes);
 
   if (Object.keys(sessions).length > 0) {
     const lastSession = localStorage.getItem(LAST_SESSION_KEY);
@@ -334,10 +352,10 @@ function remapKnownWorkspaceKeys(runtime: RuntimeMapping): void {
       const mappedSession = sessions[lastSession];
       if (mappedSession !== undefined) localStorage.setItem(LAST_SESSION_KEY, mappedSession);
     }
-    remapMapKey(WIN_BY_SESSION_KEY, sessions, windows);
+    remapMapKey(WIN_BY_SESSION_KEY, sessions, runtime.windows);
   }
   if (Object.keys(windows).length > 0) {
-    remapMapKey(PANE_BY_WINDOW_KEY, windows, panes);
+    remapMapKey(PANE_BY_WINDOW_KEY, windows, runtime.panes);
     for (const key of [GIT_REPOS_KEY, GIT_DIRS_KEY, BROWSE_DIR_KEY, PREVIEW_DIR_KEY]) {
       remapMapKey(key, windows);
     }
@@ -351,15 +369,25 @@ export function applyWorkspaceRestoreMapping(mapping: unknown): boolean {
   const validated = validateWorkspaceMapping(mapping);
   if (!validated) return false;
   const applied = getAppliedWorkspaceMappings();
-  if (applied.includes(validated.id)) return false;
+  const last = validateWorkspaceMapping(parseStoredJson(WORKSPACE_LAST_MAPPING_KEY));
+  if (applied.includes(validated.id)) {
+    // Older clients recorded only ids. Seed the comparison on the first poll after upgrade.
+    if (!last && validated.checkpointId && applied.at(-1) === validated.id) {
+      localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(validated));
+    }
+    return false;
+  }
 
-  remapKnownWorkspaceKeys(validated.runtime);
-  if (Object.keys(validated.names).length > 0) {
+  const previous = validated.checkpointId && last?.checkpointId === validated.checkpointId ? last : undefined;
+  remapKnownWorkspaceKeys(validated.runtime, previous?.runtime);
+  const names = changedEntries(validated.names, previous?.names);
+  if (Object.keys(names).length > 0) {
     const bound = getBoundSessions();
-    for (const [source, actual] of Object.entries(validated.names)) {
+    for (const [source, actual] of Object.entries(names)) {
       if (bound.includes(source)) addBoundSession(actual);
     }
   }
+  if (validated.checkpointId) localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(validated));
   localStorage.setItem(WORKSPACE_APPLIED_MAPPINGS_KEY, JSON.stringify([...applied, validated.id]));
   return true;
 }

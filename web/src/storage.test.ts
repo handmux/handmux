@@ -220,6 +220,49 @@ describe('workspace runtime mapping', () => {
     expect(read('tw_pane')).toEqual({ '@10': '%10', '@20': '%20' });
   });
 
+  it('does not replay earlier bindings or preferences when the same checkpoint is restored in batches', () => {
+    const first = {
+      id: 'first', checkpointId: 'cp', names: { a: 'a-restored' },
+      runtime: { windows: { '@1': '@9' } },
+    };
+    const combined = {
+      id: 'second', checkpointId: 'cp', names: { ...first.names, b: 'b-restored' },
+      runtime: { windows: { ...first.runtime.windows, '@2': '@10' } },
+    };
+    localStorage.setItem('tw_bound', JSON.stringify(['a', 'b']));
+    localStorage.setItem('tw_browse_dir', JSON.stringify({ '@1': '/a', '@2': '/b' }));
+    expect(applyWorkspaceRestoreMapping(first)).toBe(true);
+    removeRestoredSessionBindings([{ status: 'restored', targetName: 'a-restored' }]);
+    localStorage.setItem('tw_browse_dir', JSON.stringify({ '@1': '/current', '@9': '/a', '@2': '/b' }));
+    expect(applyWorkspaceRestoreMapping(combined)).toBe(true);
+    expect(getBoundSessions()).toEqual(['a', 'b', 'b-restored']);
+    expect(read('tw_browse_dir')).toEqual({ '@1': '/current', '@9': '/a', '@10': '/b' });
+    expect(applyWorkspaceRestoreMapping(first)).toBe(false);
+
+    localStorage.clear();
+    localStorage.setItem('tw_bound', JSON.stringify(['a', 'b']));
+    expect(applyWorkspaceRestoreMapping(combined)).toBe(true);
+    expect(getBoundSessions()).toEqual(['a', 'b', 'a-restored', 'b-restored']);
+  });
+
+  it('does not migrate an already restored target when the next batch reuses its runtime id', () => {
+    localStorage.setItem('tw_last_session', '$1');
+    applyWorkspaceRestoreMapping({ id: 'first', checkpointId: 'cp', runtime: { sessions: { '$1': '$2' } } });
+    applyWorkspaceRestoreMapping({ id: 'next', checkpointId: 'cp', runtime: { sessions: { '$1': '$2', '$2': '$3' } } });
+    expect(localStorage.getItem('tw_last_session')).toBe('$2');
+    applyWorkspaceRestoreMapping({ id: 'another', checkpointId: 'cp2', runtime: { sessions: { '$2': '$3' } } });
+    expect(localStorage.getItem('tw_last_session')).toBe('$3');
+  });
+
+  it('learns an existing mapping id on upgrade without reapplying it and accepts a new target', () => {
+    const first = { id: 'first', checkpointId: 'cp', names: { a: 'a-restored', b: 'b-restored' } };
+    localStorage.setItem('tw_workspace_applied_mappings', JSON.stringify([first.id]));
+    localStorage.setItem('tw_bound', JSON.stringify(['a', 'b']));
+    expect(applyWorkspaceRestoreMapping(first)).toBe(false);
+    expect(applyWorkspaceRestoreMapping({ ...first, id: 'next', names: { ...first.names, b: 'b-restored-2' } })).toBe(true);
+    expect(getBoundSessions()).toEqual(['a', 'b', 'b-restored-2']);
+  });
+
   it('rejects a mapping without a stable id', () => {
     localStorage.setItem('tw_last_session', '$1');
     expect(applyWorkspaceRestoreMapping({ runtime: { sessions: { '$1': '$9' } } })).toBe(false);
