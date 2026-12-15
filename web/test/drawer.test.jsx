@@ -436,6 +436,21 @@ describe('Drawer (bound sessions)', () => {
     expect(row.querySelector('.session-window-pane-inbox-dot.needs')?.getAttribute('aria-label')).toBe('需要你');
   });
 
+  it('reads the selected pane picker live on open and manual retry', async () => {
+    const panes = [{ id: '%1', command: 'node' }, { id: '%2', command: 'zsh' }];
+    persistentTopology([
+      {session:{id:'$1',name:'main'},windows:[{id:'@1',name:'main',panes:2,activePaneId:'%1',paneList:panes}]},
+      {session:{id:'$2',name:'server'},windows:[]},
+    ]);
+    await render({currentSessionName:'main',currentWindowId:'@1',currentPaneId:'%1',currentPanes:panes});
+    await waitForSessions();
+    getPanes.mockClear().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce(panes);
+    await act(async () => { fireEvent.click(container.querySelector('[data-window-id="@1"] .session-window-pane-trigger')); });
+    await act(async () => { fireEvent.click(document.querySelector('.drawer-pane-menu-error button')); });
+    expect(getPanes.mock.calls).toEqual([['@1', {fresh:true}], ['@1', {fresh:true}]]);
+    expect(document.querySelector('.drawer-pane-menu-error')).toBeNull();
+  });
+
   it('updates an open picker from canonical Agent to pending before passive cache synchronization', async () => {
     const initial = [{id:'%1',command:'node',agent:'codex'}, {id:'%2',command:'zsh',agent:null}];
     getSessionTopology.mockResolvedValueOnce([

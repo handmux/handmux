@@ -1,5 +1,5 @@
 import { requestJson } from '../apiRequest.js';
-import type { ProjectAgentCandidate, ProjectAgentDraft, ProjectAgentRole, Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
+import type { ProjectAgentRuntimeState, ProjectTerminalSnapshot, ProjectAgentCandidate, ProjectAgentDraft, ProjectAgentRole, Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Project response');
@@ -160,14 +160,28 @@ function sameRecord(a: unknown, b: unknown): boolean {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key)
     && sameRecord(Reflect.get(a, key), Reflect.get(b, key)));
 }
-async function readRuntime<T>(url: string, parse: (value: unknown) => T, verified?: T): Promise<T> {
-  if (verified && sameRecord(verified, parse(await requestJson(url + '?poll=1')))) return verified;
-  return parse(await requestJson(url));
+export type RuntimeRead<T> = 'fresh' | { verified: T | null };
+type ProjectRuntime = ProjectAgentRuntimeState | ProjectTerminalSnapshot;
+function runtimeOf(value: ProjectRuntime) {
+  return 'runtime' in value ? value.runtime : value;
 }
-export const getProjectAgentRuntime = (projectId: string, roleId: string, verified?: ReturnType<typeof agentRuntime>) =>
-  readRuntime(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`, agentRuntime, verified);
-export async function getProjectResourceStatus(projectId: string, poll = false): Promise<import('./contracts.js').ProjectResourceStatuses> {
-  const row = record(await requestJson(`/api/projects/${encodeURIComponent(projectId)}/resource-status${poll ? '?poll=1' : ''}`));
+async function readRuntime<T extends ProjectRuntime>(url: string, parse: (value: unknown) => T, read?: RuntimeRead<T>): Promise<T> {
+  if (read !== 'fresh') {
+    const observed = parse(await requestJson(url));
+    if (!read) return observed;
+    const prior = read.verified && runtimeOf(read.verified);
+    const next = runtimeOf(observed);
+    // Losing or gaining access needs verification, as does terminal exit
+    // because it removes the tab on all devices. Labels are display only.
+    if (!prior?.target && !next.target && next.status !== 'exited' && !('run' in next && next.run)) return observed;
+    if (read.verified && sameRecord(prior, next)) return 'runtime' in observed ? observed : read.verified;
+  }
+  return parse(await requestJson(url + '?fresh=1'));
+}
+export const getProjectAgentRuntime = (projectId: string, roleId: string, read?: RuntimeRead<ReturnType<typeof agentRuntime>>) =>
+  readRuntime(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/runtime`, agentRuntime, read);
+export async function getProjectResourceStatus(projectId: string, read?: 'fresh'): Promise<import('./contracts.js').ProjectResourceStatuses> {
+  const row = record(await requestJson(`/api/projects/${encodeURIComponent(projectId)}/resource-status${read === 'fresh' ? '?fresh=1' : ''}`));
   return {agents: record(row.agents), terminals: record(row.terminals)} as import('./contracts.js').ProjectResourceStatuses;
 }
 export const startProjectAgent=async(projectId:string,roleId:string,input:{expectedVersion:number;requestId:string;mode?:'new'|'resume';expectedOperationId?:string|null})=>agentRuntime(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(roleId)}/start`,json('POST',input)));
@@ -196,9 +210,13 @@ function terminalSnapshot(value:unknown):import('./contracts.js').ProjectTermina
  return {terminal,runtime:runtime as unknown as import('./contracts.js').ProjectTerminalSnapshot['runtime']};
 }
 const terminalsPath=(projectId:string,id?:string)=>`/api/projects/${encodeURIComponent(projectId)}/terminals${id===undefined?'':'/'+encodeURIComponent(id)}`;
-export async function listProjectTerminals(projectId:string){const value=await requestJson(terminalsPath(projectId));if(!Array.isArray(value))throw Error('Invalid Project Terminal list');return value.map(terminalSnapshot);}
-export const getProjectTerminal = (projectId: string, id: string, verified?: ReturnType<typeof terminalSnapshot>) =>
-  readRuntime(terminalsPath(projectId, id), terminalSnapshot, verified);
+export async function listProjectTerminals(projectId: string, read?: 'fresh') {
+  const value = await requestJson(terminalsPath(projectId) + (read === 'fresh' ? '?fresh=1' : ''));
+  if (!Array.isArray(value)) throw Error('Invalid Project Terminal list');
+  return value.map(terminalSnapshot);
+}
+export const getProjectTerminal = (projectId: string, id: string, read?: RuntimeRead<ReturnType<typeof terminalSnapshot>>) =>
+  readRuntime(terminalsPath(projectId, id), terminalSnapshot, read);
 export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
 export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number,description?:string){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion,...(description===undefined?{}:{description})})));}
 export async function closeProjectTerminal(projectId:string,id:string,expectedVersion:number){await requestJson(terminalsPath(projectId,id),json('DELETE',{expectedVersion}));}

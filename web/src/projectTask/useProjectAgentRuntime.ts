@@ -1,3 +1,4 @@
+import type { RuntimeRead } from './api.js';
 import { createRequestId } from '../requestId.js';
 import { useProjectRuntimeRefresh } from './useProjectRuntimeRefresh.js';
 import {useCallback,useEffect,useRef,useState} from 'react';
@@ -39,7 +40,7 @@ export function useProjectAgentRuntime() {
   setLaunchStartedAt(null);setLoading(!!next && !initial);
   if(remember)persistSelection(next);
  },[]);
- const read=useCallback(async(previous?:ProjectAgentRuntimeState)=>{
+ const read=useCallback(async(intent:RuntimeRead<ProjectAgentRuntimeState>)=>{
   const selected=current.current;if(!selected || busy.current || held.current)return;
   const epoch=generation.current;const seq=++request.current;
   let failed=false;
@@ -48,7 +49,7 @@ export function useProjectAgentRuntime() {
    if(!selected.roleId){const p=await getProject(selected.projectId);if(epoch===generation.current && seq===request.current){setProject(previous=>previous?.id===p.id && previous.version>p.version?previous:p);setError(null);setReadFailed(false);}return;}
    const [p,r,state]=await Promise.all([
     getProject(selected.projectId),getProjectAgent(selected.projectId,selected.roleId),
-    getProjectAgentRuntime(selected.projectId,selected.roleId,previous).then(state=>{
+    getProjectAgentRuntime(selected.projectId,selected.roleId,intent).then(state=>{
      // Runtime validates the project/role itself. Its verified carrier can open
      // while display metadata is still loading, under the same request owner.
      if(active()){
@@ -82,7 +83,7 @@ export function useProjectAgentRuntime() {
    if(epoch===generation.current && seq===request.current)setLoading(false);
   }
  },[change,isRemoved]);
- const refresh=useProjectRuntimeRefresh(selection,read,verified && !error && !starting ? runtime : null,!!selection?.roleId);
+ const refresh=useProjectRuntimeRefresh(selection,read,verified ? runtime : null,!!selection?.roleId);
  useEffect(()=>()=>{generation.current++;request.current++},[]);
  const launch=useCallback(async(role:ProjectAgentRole,runtime:ProjectAgentRuntimeState,mode:'new'|'resume'|'restart',guardOperation=false)=>{
   const selected=current.current;

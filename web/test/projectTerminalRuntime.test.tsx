@@ -49,15 +49,15 @@ it('updates saved project metadata without changing terminal authority or accept
  await act(async()=>{resolve(original);await read});expect(hook.result.current.project?.name).toBe('Saved');
 });
 
-it('marks only timed reads for sharing, pauses while hidden and wakes with a direct verification', async () => {
+it('requests explicit freshness only on deliberate reads, pauses while hidden and wakes with a direct verification', async () => {
  vi.useFakeTimers();
  const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
  try {
   const {result}=renderHook(()=>useProjectTerminalRuntime());
   await act(async()=>result.current.select(project,first));
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',undefined);
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh');
   await act(async()=>vi.advanceTimersByTimeAsync(2000));
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',first);
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',{verified:first});
   hidden.mockReturnValue(true);
   document.dispatchEvent(new Event('visibilitychange'));
   await act(async()=>vi.advanceTimersByTimeAsync(6000));
@@ -65,9 +65,9 @@ it('marks only timed reads for sharing, pauses while hidden and wakes with a dir
   hidden.mockReturnValue(false);
   await act(async()=>{document.dispatchEvent(new Event('visibilitychange'))});
   expect(api.getProjectTerminal).toHaveBeenCalledTimes(3);
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',undefined);
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh');
   await act(async()=>result.current.refresh());
-  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t',undefined);
+  expect(api.getProjectTerminal).toHaveBeenLastCalledWith('p','t','fresh');
  }finally{hidden.mockRestore();vi.useRealTimers()}
 });
 

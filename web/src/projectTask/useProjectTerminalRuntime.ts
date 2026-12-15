@@ -1,3 +1,4 @@
+import type { RuntimeRead } from './api.js';
 import { useProjectRuntimeRefresh } from './useProjectRuntimeRefresh.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../apiErrors.js';
@@ -43,14 +44,14 @@ export function useProjectTerminalRuntime() {
     } catch { /* optional navigation preference */ }
   }, []);
 
-  const read = useCallback(async (previous?: ProjectTerminalSnapshot) => {
+  const read = useCallback(async (intent: RuntimeRead<ProjectTerminalSnapshot>) => {
     const selected = current.current;
     if (!selected || held.current) return;
     const epoch = owner.current;
     const sequence = ++request.current;
     try {
       const [snapshot, project] = await Promise.all([
-        getProjectTerminal(selected.projectId, selected.terminalId, previous),
+        getProjectTerminal(selected.projectId, selected.terminalId, intent),
         getProject(selected.projectId),
       ]);
       if (epoch !== owner.current || sequence !== request.current) return;
@@ -70,7 +71,7 @@ export function useProjectTerminalRuntime() {
     }
   }, [clear]);
 
-  const refresh = useProjectRuntimeRefresh(selection, read, verified && !error ? snapshot : null);
+  const refresh = useProjectRuntimeRefresh(selection, read, verified ? snapshot : null);
 
   useEffect(() => subscribeProjectTerminals(change => {
     if (change.kind === 'removed') {

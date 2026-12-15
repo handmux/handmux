@@ -1656,7 +1656,9 @@ export default function App() {
         setProjectReadIssues(issues => ({...issues, topology:{owner,
           message:t('project.agent.topologyReadFailed')}}));
       }
-      if(projectTerminal.selection)void projectTerminal.refresh();else void projectAgent.refresh(); return;
+      // The project runtime loop independently checks its target. A failed
+      // layout poll must not also trigger a second, forced runtime read.
+      return;
     }
     if (!(error instanceof ApiError) || (error.status !== 404 && error.code !== 'REX_RESTARTED') || topologyRecoveryRef.current) return;
     const expected = currentRef.current;
@@ -1688,7 +1690,7 @@ export default function App() {
       if (topologyRecoveryRef.current === recovery) topologyRecoveryRef.current = null;
     });
     topologyRecoveryRef.current = recovery;
-  }, [handledAuth, openSession, projectAgent.refresh,projectTerminal.selection,projectTerminal.refresh]);
+  }, [handledAuth, openSession]);
 
   const applyRecoveryMapping = useCallback((mapping: unknown) => {
     if (!mapping) return;
@@ -1953,10 +1955,10 @@ export default function App() {
         if (ownsForm) closeNewWindow();
         setDrawerWindowOrderVersion((version) => version + 1);
       }
-      const windows = await getWindows(sessionId);
+      const windows = await getWindows(sessionId, { fresh: true });
       const window = windows.find((w) => w.id === id) ?? (rex ? undefined : windows[windows.length - 1]);
       if (!window) return;
-      const panes = await getPanes(window.id);
+      const panes = await getPanes(window.id, { fresh: true });
       if (!panes.length) return;
       const newPaneId = pickId(panes, getLastPane(window.id));
       const ownsSelection = navigationEpoch === sessionSelectionRef.current
@@ -2018,7 +2020,7 @@ export default function App() {
       if (!sessionName || !sessionId) return;
       const rex = isRexWindowAddress(target.id);
       if (!rex) renameWindowIdeas(sessionName, target.name || target.id, newName);
-      const windows = await getWindows(sessionId);
+      const windows = await getWindows(sessionId, { fresh: true });
       if (rex) {
         migrateRexWindowIdeas(sessionName,
           windows.map(window => window.id === target.id ? { ...window, name: target.name } : window), legacyRexWindowIdeaName(target));
@@ -2054,7 +2056,7 @@ export default function App() {
       if (rex && error instanceof ApiError && error.code === 'REX_TOPOLOGY_CHANGED') {
         setDrawerWindowOrderVersion(version => version + 1);
         try {
-          const windows = (await getWindows(sessionId)).map(hostWindow);
+          const windows = (await getWindows(sessionId, { fresh: true })).map(hostWindow);
           const fresh = windows.find(candidate => candidate.id === w.id);
           setCurrent(existing => existing?.session.id === sessionId ? withNavigationWindows(existing, windows) : existing);
           setManageWindow(existing => ownsMenu(existing)
@@ -2080,7 +2082,7 @@ export default function App() {
         setCurrent(c=>c?.session.id===sessionId?null:c);
       return;
     }
-    const windows = await getWindows(sessionId);
+    const windows = await getWindows(sessionId, { fresh: true });
     if (navigationEpoch !== sessionSelectionRef.current) return;
     const active = rex ? currentRef.current : current;
     if (active?.session.id === sessionId && w.id === active.window.id && (rex || windows.length)) {
@@ -2091,7 +2093,7 @@ export default function App() {
         }
         return;
       }
-      const panes = await getPanes(next.id);
+      const panes = await getPanes(next.id, { fresh: true });
       if (!panes.length || navigationEpoch !== sessionSelectionRef.current || (rex && windowEpoch !== windowSwitchRef.current)) return;
       const paneId = pickId(panes, getLastPane(next.id));
       setCurrent((c) => {
@@ -2124,7 +2126,7 @@ export default function App() {
     if (!target) return; // at the edge — the button is disabled anyway
     try {
       await swapWindows(w.id, target.id);
-      const windows = await getWindows(sessionId);
+      const windows = await getWindows(sessionId, { fresh: true });
       if (current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
           ? withNavigationWindows(c, windows) : c));
@@ -2415,7 +2417,7 @@ export default function App() {
     navigationRetryRef.current=retry;
     if(options?.requireBound)boundProjectRetryRef.current={projectId:project.id,retry};
     try{
-      const initial=preparedRuntime?.value ?? await getProjectAgentRuntime(project.id,role.id);
+      const initial=preparedRuntime?.value ?? await getProjectAgentRuntime(project.id,role.id, 'fresh');
       if(cancelled())return false;
       const {target:_,run:__,...withoutOldTarget}=initial;
       const runtime:ProjectAgentRuntimeState=preparedRuntime?.launchMode?withoutOldTarget:initial;
@@ -2497,7 +2499,7 @@ export default function App() {
         if (!options?.keepDrawerOpen) setDrawerOpen(false);
         return true;
       }
-      const snapshot = preparedSnapshot?.value ?? await getProjectTerminal(project.id, resource.terminal.id);
+      const snapshot = preparedSnapshot?.value ?? await getProjectTerminal(project.id, resource.terminal.id, 'fresh');
       if (cancelled()) return false;
       if (snapshot.runtime.status === 'exited') {
         projectTerminals.remove(project.id, resource.terminal.id);
@@ -2717,7 +2719,7 @@ export default function App() {
     }catch(error){
       if(error instanceof ApiError&&error.code==='VERSION_CONFLICT'&&ownsProjectAdoption(target)){
         try{
-          const snapshot=await getProjectTerminal(target.project.id,edit.snapshot.terminal.id);
+          const snapshot=await getProjectTerminal(target.project.id,edit.snapshot.terminal.id, 'fresh');
           if(ownsProjectAdoption(target)&&!projectTerminals.isRemoved(snapshot.terminal.id)){
             projectTerminals.recordMetadata(snapshot.terminal);
             const next:ProjectAdoptionTarget={...target,edit:{...edit,snapshot}};
@@ -2826,7 +2828,7 @@ export default function App() {
       if (error instanceof ApiError && error.code === 'VERSION_CONFLICT'
         && projectTerminalRenameOwnerRef.current === target.formId) {
         try {
-          const snapshot = await getProjectTerminal(target.project.id, target.terminal.id);
+          const snapshot = await getProjectTerminal(target.project.id, target.terminal.id, 'fresh');
           projectTerminals.recordMetadata(snapshot.terminal);
           if (projectTerminalRenameOwnerRef.current === target.formId) {
             setProjectTerminalRename(current => current?.formId === target.formId
@@ -2985,7 +2987,7 @@ export default function App() {
     navigationRetryRef.current=retry;
     if(getBoundProjects().includes(target.projectId))boundProjectRetryRef.current={projectId:target.projectId,retry};
     setSessionLoading(true);
-    try{const [project,snapshot]=await Promise.all([getProject(target.projectId),getProjectTerminal(target.projectId,target.terminalId)]);
+    try{const [project,snapshot]=await Promise.all([getProject(target.projectId),getProjectTerminal(target.projectId,target.terminalId, 'fresh')]);
       if(epoch!==sessionSelectionRef.current||request!==projectTargetRequestRef.current)return false;
       const opened=await enterProjectTerminal(project,snapshot);if(opened&&target.terminalNotificationId)void markCanonicalTerminalRead([target.terminalNotificationId]);return opened;
     }catch(error){if(epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current)reportNavigationError(error,t('project.restoreFailed'));return false;}
@@ -3016,7 +3018,7 @@ export default function App() {
             const terminalId=(last as {terminalId?:string}).terminalId;
             try {
               if(terminalId && !projectTerminals.isRemoved(terminalId)){
-                const [freshProject,snapshot]=await Promise.all([getProject(id),getProjectTerminal(id,terminalId)]);
+                const [freshProject,snapshot]=await Promise.all([getProject(id),getProjectTerminal(id,terminalId, 'fresh')]);
                 if(cancelled())return;
                 if(freshProject.archivedAt)continue;
                 if(snapshot.runtime.status!=='exited'){
@@ -3026,7 +3028,7 @@ export default function App() {
                 projectTerminals.remove(id,terminalId);
               }else if(last.roleId && !projectAgent.isRemoved(id,last.roleId)){
                 const roleId=last.roleId;
-                const [freshProject,role,runtime]=await Promise.all([getProject(id),getProjectAgent(id,roleId),getProjectAgentRuntime(id,roleId)]);
+                const [freshProject,role,runtime]=await Promise.all([getProject(id),getProjectAgent(id,roleId),getProjectAgentRuntime(id,roleId, 'fresh')]);
                 if(cancelled())return;
                 if(freshProject.archivedAt)continue;
                 await enterProjectAgent(freshProject,role,{keepDrawerOpen:true,requireBound:true,
@@ -3045,7 +3047,9 @@ export default function App() {
             }
           }
           try {
-            [project,roles,terminals]=await Promise.all([getProject(id),listProjectAgents(id),listProjectTerminals(id)]);
+            // Restoration may enter a terminal directly from this list. Verify
+            // all candidates together so an exited first choice can be skipped.
+            [project,roles,terminals]=await Promise.all([getProject(id),listProjectAgents(id),listProjectTerminals(id,'fresh')]);
             if(cancelled())return;
             if(project.archivedAt)continue;
           }catch(error){
@@ -3155,7 +3159,7 @@ export default function App() {
       if (!session){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
       // Resolve the window outline once, then use the same selector as Drawer taps. The selector fetches
       // a fresh pane snapshot and commits Session + Window + requested Pane together.
-      const windows = await getWindows(session.id);
+      const windows = await getWindows(session.id, { fresh: true });
       if (!isCurrent()) return false;
       const targetWindow = windows.find((candidate) => candidate.id === row.window);
       if (!targetWindow){reportNavigationError(null,t('app.workspaceTargetUnavailable'));return false;}
@@ -3343,7 +3347,7 @@ export default function App() {
   }, []);
 
   const refreshWindowGeometry = useCallback(async (windowId: string, sessionId: string) => {
-    const [windows, panes] = await Promise.all([getWindows(sessionId), getPanes(windowId, { fresh: true })]);
+    const [windows, panes] = await Promise.all([getWindows(sessionId, { fresh: true }), getPanes(windowId, { fresh: true })]);
     refreshWindows(sessionId, windows);
     refreshPanes(windowId, panes);
     const freshWindow = windows.find((window) => window.id === windowId);
@@ -3381,7 +3385,7 @@ export default function App() {
     const sessionId = session?.id;
     if (!sessionId || !session) { setManageWindow(win); return; }
     try {
-      const windows = await getWindows(sessionId);
+      const windows = await getWindows(sessionId, { fresh: true });
       const freshWindow = windows.find((w) => w.id === win.id);
       if (!freshWindow) return;
       setCurrent((c) => {
@@ -3409,8 +3413,8 @@ export default function App() {
     const ownsRead = () => !cancelled && sessionSelectionRef.current === epoch;
     // A project tab ID is a resource ID. Resolve its owned tmux window even when another tab is selected.
     const runtime = projectSizeIsTerminal
-      ? getProjectTerminal(projectSizeProjectId, projectSizeResourceId).then(snapshot => snapshot.runtime)
-      : getProjectAgentRuntime(projectSizeProjectId, projectSizeResourceId).then(state=>{
+      ? getProjectTerminal(projectSizeProjectId, projectSizeResourceId, 'fresh').then(snapshot => snapshot.runtime)
+      : getProjectAgentRuntime(projectSizeProjectId, projectSizeResourceId, 'fresh').then(state=>{
           if(ownsRead())setProjectRoleMenu(menu=>{
             if(menu?.sizeMenu!==projectSizeMenuId)return menu;
             if(state.canStop && state.operationId && state.run?.runId){
@@ -3426,7 +3430,7 @@ export default function App() {
         });
     void runtime.then(async ({target}) => {
       if (!target || !ownsRead() || perspectiveRef.current!=='project') return;
-      const windows = (await getWindows(target.sessionId)).map(hostWindow);
+      const windows = (await getWindows(target.sessionId, { fresh: true })).map(hostWindow);
       const window = windows.find(candidate => candidate.id === target.windowId);
       if (!window || !ownsRead() || perspectiveRef.current!=='project') return;
       setManageWindow({ ...managedWindow(window, {id: target.sessionId, name: target.sessionName}, windows),
@@ -3470,7 +3474,7 @@ export default function App() {
     // Fence topology and map reads started before or during the fresh ownership read.
     const revision = advanceGeometryRevision();
     try {
-      let panes = await (rexRead ? getPanes(targetWindowId, { fresh: true }) : getPanes(targetWindowId));
+      let panes = await getPanes(targetWindowId, { fresh: true });
       if (!isCurrentRead()) return;
       const fresh = !rexRead || windowGeometryRevisionRef.current.get(targetWindowId) === revision;
       if (!fresh) {
@@ -3512,7 +3516,7 @@ export default function App() {
         const panes = await getPanes(targetWindowId, { fresh: true });
         if (windowGeometryRevisionRef.current.get(targetWindowId) === revision) refreshPanes(targetWindowId, panes);
       } else {
-        refreshPanes(targetWindowId, await getPanes(targetWindowId));
+        refreshPanes(targetWindowId, await getPanes(targetWindowId, { fresh: true }));
       }
     } catch (e) {
       handledAuth(e);
@@ -5136,11 +5140,10 @@ export default function App() {
     const navigationEpoch=sessionSelectionRef.current;
     let identityDiscovery: AgentDiscoverySnapshot | null | undefined;
     // Entry, foreground wakes and explicit retries must not join an older read.
-    const poll = periodic && (!current.session.projectOwned || projectTopologyHealthy);
-    const readPanes = (shared: boolean): Promise<HostPane[]> => {
+    const readPanes = (fresh: boolean): Promise<HostPane[]> => {
       identityDiscovery = undefined;
       return getPanes(windowId, {
-        ...(shared ? { poll: true } : { fresh: true }),
+        fresh,
         onReadStart: () => { identityDiscovery = navigationDiscoveryRef.current; },
       });
     };
@@ -5151,16 +5154,16 @@ export default function App() {
     if (prefetched) prefetchedPanesRef.current.delete(windowId);
     let panes:HostPane[];let windows:HostWindow[]|null;
     try {
-      panes = pending ? await pending : (prefetched || await readPanes(poll));
+      panes = pending ? await pending : (prefetched || await readPanes(!periodic));
       if(navigationEpoch!==sessionSelectionRef.current)return null;
       // Structural switches must get identity on this first tick, not five seconds later.
-      if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes(false);
+      if(panes.some(pane=>pane.agentIdentityPending)) panes=await readPanes(true);
       if(navigationEpoch!==sessionSelectionRef.current)return null;
       const pollKey = `${sessionId}\0${windowId}\0${topologyRefreshRevision}`;
       const firstPoll = topologyPollKeyRef.current !== pollKey;
       if (firstPoll) topologyPollKeyRef.current = pollKey;
       windows = firstPoll ? null : current?.session.projectOwned
-        ? await (poll ? getWindows(sessionId, { poll }) : getWindows(sessionId))
+        ? await getWindows(sessionId, { fresh: !periodic })
         : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
     }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
     return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
@@ -5593,7 +5596,7 @@ export default function App() {
           void getSessions().then((sessions) => {
             const session = sessions.find((candidate) => candidate.name === sessionName);
             if (!session) return;
-            return getWindows(session.id).then((windows) => {
+            return getWindows(session.id, { fresh: true }).then((windows) => {
               const targetWindow = windows.find((item) => item.id === window.id);
               if (targetWindow) setManageWindow(managedWindow(hostWindow(targetWindow), session, windows.map(hostWindow)));
             });

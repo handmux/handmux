@@ -128,15 +128,15 @@ it('serializes restart and drops a late response after leaving the role',async()
  expect(result.current.runtime).toBeNull();expect(result.current.starting).toBe(false);
 });
 
-it('marks only timed reads for sharing, pauses while hidden and wakes with a direct verification', async () => {
+it('requests explicit freshness only on deliberate reads, pauses while hidden and wakes with a direct verification', async () => {
  vi.useFakeTimers();
  const hidden=vi.spyOn(document,'hidden','get').mockReturnValue(false);
  try {
   const {result}=renderHook(()=>useProjectAgentRuntime());
   await act(async()=>result.current.select(project as any,role as any));
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',undefined);
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
   await act(async()=>vi.advanceTimersByTimeAsync(2000));
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',stopped);
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',{verified:stopped});
   hidden.mockReturnValue(true);
   document.dispatchEvent(new Event('visibilitychange'));
   await act(async()=>vi.advanceTimersByTimeAsync(6000));
@@ -144,9 +144,9 @@ it('marks only timed reads for sharing, pauses while hidden and wakes with a dir
   hidden.mockReturnValue(false);
   await act(async()=>{document.dispatchEvent(new Event('visibilitychange'))});
   expect(api.getProjectAgentRuntime).toHaveBeenCalledTimes(3);
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',undefined);
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
   await act(async()=>result.current.refresh());
-  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r',undefined);
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
  }finally{hidden.mockRestore();vi.useRealTimers()}
 });
 
@@ -165,5 +165,21 @@ it.each([false,true])('does not supersede a slow explicit runtime refresh, faile
   expect(api.getProjectAgentRuntime).toHaveBeenCalledTimes(2);
   await act(async()=>{pending.resolve({...stopped,status:'running'});await read});
   expect(result.current.runtime?.status).toBe('running');
+ }finally{vi.useRealTimers()}
+});
+
+it('shares timed reads while the Agent is unavailable and only forces an explicit retry',async()=>{
+ vi.useFakeTimers();
+ try{
+  const unavailable={...stopped,status:'unavailable' as const,canStart:false,error:'launch-unknown' as const};
+  vi.mocked(api.getProjectAgentRuntime).mockResolvedValue(unavailable as any);
+  const {result}=renderHook(()=>useProjectAgentRuntime());
+  await act(async()=>result.current.select(project as any,role as any));
+  expect(result.current.error).toBeTruthy();
+  await act(async()=>vi.advanceTimersByTimeAsync(6000));
+  expect(vi.mocked(api.getProjectAgentRuntime).mock.calls.map(([, ,read])=>read))
+   .toEqual(['fresh',...Array(3).fill({verified:unavailable})]);
+  await act(async()=>result.current.refresh());
+  expect(api.getProjectAgentRuntime).toHaveBeenLastCalledWith('p','r','fresh');
  }finally{vi.useRealTimers()}
 });

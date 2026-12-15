@@ -223,8 +223,8 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
   const hasResources = items.length > 0;
   useLayoutEffect(() => { setStatus(null); }, [projectId, hasResources]);
   usePollingLoop({
-    fetch: () => getProjectResourceStatus(projectId),
-    fetchInterval: () => getProjectResourceStatus(projectId, true),
+    fetch: () => getProjectResourceStatus(projectId, 'fresh'),
+    fetchInterval: () => getProjectResourceStatus(projectId),
     apply: setStatus,
     intervalMs: 5_000,
     enabled: hasResources,

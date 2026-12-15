@@ -1578,7 +1578,7 @@ describe('App automatic navigation identities', () => {
     api.getPanes.mockImplementation(async (id, options) => {
       if (id !== '@2') return [{...firstPane, agent: null}];
       if (options?.identity === false) return [{...otherPane, agentIdentityPending: true}];
-      if (options?.poll && stale) return [{...otherPane, id: '%old', agent: null}];
+      if (!options?.fresh && stale) return [{...otherPane, id: '%old', agent: null}];
       return [{...otherPane, agent: null}];
     });
     const view = await renderApp();
@@ -1589,7 +1589,7 @@ describe('App automatic navigation identities', () => {
     expect(selectedRead()).toMatchObject({fresh: true});
     stale = false;
     await flush(5_000);
-    expect(selectedRead()).toMatchObject({poll: true});
+    expect(selectedRead()).toMatchObject({fresh: false});
     stale = true;
     act(() => { window.dispatchEvent(new Event('focus')); });
     await flush();
@@ -2945,10 +2945,18 @@ describe('App perspective restore request stages',()=>{
     projectRoleApi.getProjectAgentRuntime.mockResolvedValue(state);projectTerminalApi.getProjectTerminal.mockResolvedValue(snapshot);
     const error=failure==='missing'?new ApiError('missing',404,null,kind==='agent'?'PROJECT_AGENT_NOT_FOUND':'PROJECT_TERMINAL_NOT_FOUND'):new Error('fresh read unavailable');
     if(kind==='agent')projectRoleApi.getProjectAgent.mockRejectedValueOnce(error);else projectTerminalApi.getProjectTerminal.mockRejectedValueOnce(error);
-    projectRoleApi.listProjectAgents.mockResolvedValue(kind==='agent'?[nextRole]:[]);projectTerminalApi.listProjectTerminals.mockResolvedValue([snapshot]);
+    projectRoleApi.listProjectAgents.mockResolvedValue(kind==='agent'?[nextRole]:[]);
+    // A fallback list may predate a tmux restart. Never use its pane for navigation.
+    const stale={...snapshot,runtime:{...snapshot.runtime,target:{...target,sessionId:'$799',paneId:'%799'}}};
+    const exited={terminal:{...resource,id:'closed'},runtime:{status:'exited',operationId:'exited-op'}};
+    projectTerminalApi.listProjectTerminals.mockImplementation(async(_projectId,read)=>read==='fresh'?[exited,snapshot]:[stale]);
     api.getSessionTopology.mockImplementation(async ids=>ids.includes(owned.id)?[{session:owned,windows:[ownedWin]}]:[{session,windows:[win]}]);
     await switchTo(container,0);await flush();
     if(failure==='missing'){
+      if(kind==='terminal'){
+        expect(projectTerminalApi.listProjectTerminals).toHaveBeenCalledWith(project.id,'fresh');
+        expect(api.getSessionTopology).not.toHaveBeenCalledWith(['$799']);
+      }
       expect(terminalProps().pane).toBe(ownedPane.id);
       expect(windowBarProps().currentWindowId).toBe(kind==='agent'?nextRole.id:nextResource.id);
     }else{
@@ -3016,7 +3024,7 @@ describe('App perspective restore request stages',()=>{
     const read=kind==='agent'?projectRoleApi.getProjectAgentRuntime:projectTerminalApi.getProjectTerminal;read.mockClear();
     api.getSessionTopology.mockResolvedValue([{session:owned,windows:[ownedWin]}]);
     fireEvent.click(within(recovery).getByRole('button',{name:'重试'}));await flush();await flush();
-    expect(read).toHaveBeenCalledWith(project.id,kind==='agent'?role.id:resource.id);
+    expect(read).toHaveBeenCalledWith(project.id,kind==='agent'?role.id:resource.id,'fresh');
     expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
   });
 
@@ -4386,7 +4394,7 @@ describe('project role Window prepare and atomic publication',()=>{
   const view=await renderApp(),surface=screen.getByTestId('terminal-pane');projectGuideProbe.render.mockClear();
   api.getAgentDiscovery.mockReturnValueOnce(discovery.promise);
   await act(async()=>{sw.dispatchEvent(new MessageEvent('message',{data:{type:'navigate-project-agent',projectId:project.id,roleId:role.id,terminalNotificationId:'cancel-notification'}}))});await flush();
-  expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledWith(project.id,role.id);
+  expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledWith(project.id,role.id,'fresh');
   if(stage==='discovery'){
    await act(async()=>{runtime.resolve(state)});await flush();
    expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id]);
@@ -4456,14 +4464,22 @@ describe('project role Window prepare and atomic publication',()=>{
   });
   for(let i=0;i<10;i++)await flush(1_000);
   expect(requests.sort()).toEqual([
-   ...Array(5).fill(runtime+'?poll=1'),
-   ...Array(2).fill(panes+'&poll=1'),
-   ...Array(2).fill(windows+'&poll=1'),
+   ...Array(5).fill(runtime),
+   ...Array(2).fill(panes),
+   ...Array(2).fill(windows),
   ].sort());
   requests.length=0;
   act(()=>{window.dispatchEvent(new Event('focus'));});
   await flush();
-  expect(requests.sort()).toEqual([runtime,panes,windows].sort());
+  expect(requests.sort()).toEqual([runtime+'?fresh=1',panes+'&fresh=1',windows+'&fresh=1'].sort());
+ });
+ it('leaves runtime polling to the project owner while pane reads fail',async()=>{
+  await setup('terminal','terminal');
+  api.getPanes.mockRejectedValue(Error('layout unavailable'));
+  projectRoleApi.getProjectAgentRuntime.mockClear();
+  for(let i=0;i<10;i++)await flush(1_000);
+  expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledTimes(5);
+  expect(projectRoleApi.getProjectAgentRuntime.mock.calls.some(([, ,read])=>read==='fresh')).toBe(false);
  });
  it('restarts a project role through the existing confirmation and follows the same conversation to its replacement pane',async()=>{
   const f=await setup('chat','terminal',true);
@@ -4719,7 +4735,7 @@ describe('project role Window prepare and atomic publication',()=>{
   const read=deferred();
   api.getWindows.mockClear().mockReturnValueOnce(read.promise);
   fireEvent.click(within(toast).getByRole('button',{name:'重试'}));await flush();
-  expect(api.getWindows).toHaveBeenCalledWith('$101');
+  expect(api.getWindows).toHaveBeenCalledWith('$101', {fresh: true});
   expect(terminalProps().writeEnabled).toBe(false);
   expect(screen.getByTestId('terminal-pane')).toBe(surface);
   await act(async()=>read.resolve([{id:'@101',name:'private-A',panes:1,active:true,paneList:[f.paneA]}]));await flush();
@@ -5524,17 +5540,17 @@ describe('project ordinary terminal composition',()=>{
   const f = await terminalFixture();
   api.getPanes.mockRejectedValueOnce(new Error('topology unavailable'));
   await flush(5_000);
-  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({poll: true}));
+  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({fresh: false}));
   await flush();
   const notice = requiredElement(f.view.container, '.doc-toast');
   expect(notice.textContent).toContain('无法读取项目窗口');
   fireEvent.click(within(notice).getByRole('button', {name: '重试'}));
   await flush();
   expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({fresh: true}));
-  expect(api.getWindows).toHaveBeenLastCalledWith(f.session.id);
+  expect(api.getWindows).toHaveBeenLastCalledWith(f.session.id, {fresh: true});
   await flush(5_000);
-  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({poll: true}));
-  expect(api.getWindows).toHaveBeenLastCalledWith(f.session.id, {poll: true});
+  expect(api.getPanes).toHaveBeenLastCalledWith(f.win.id, expect.objectContaining({fresh: false}));
+  expect(api.getWindows).toHaveBeenLastCalledWith(f.session.id, {fresh: false});
  });
 
  it('shows one transient workspace notice while repeated terminal and project list reads fail',async()=>{
@@ -6396,7 +6412,7 @@ it('refreshes Rex window scope after a conflict and requires a fresh whole-sessi
   fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
   await flush();
   expect(api.deleteWindow.mock.calls).toEqual([[only.id, 'window']]);
-  expect(api.getWindows).toHaveBeenCalledWith(session.id);
+  expect(api.getWindows).toHaveBeenCalledWith(session.id, {fresh: true});
   fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
   expect(api.deleteWindow).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: '这是最后一个窗口,删除将关闭整个会话!再点一次' }));

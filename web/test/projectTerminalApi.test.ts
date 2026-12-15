@@ -44,8 +44,33 @@ it('keeps verified dead terminals and requires a fresh read before restoring inp
   .mockResolvedValueOnce({ok:true,status:200,json:async()=>snapshot})
   .mockRejectedValueOnce(Error('offline'));
  vi.stubGlobal('fetch',fetch);
- expect(await getProjectTerminal('p','t',dead)).toBe(dead);
+ expect(await getProjectTerminal('p','t',{verified:dead})).toEqual(dead);
  expect(fetch).toHaveBeenCalledTimes(1);
- await expect(getProjectTerminal('p','t',dead)).rejects.toThrow();
- expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/terminals/t?poll=1','/api/projects/p/terminals/t?poll=1','/api/projects/p/terminals/t']);
+ await expect(getProjectTerminal('p','t',{verified:dead})).rejects.toThrow();
+ expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/terminals/t','/api/projects/p/terminals/t','/api/projects/p/terminals/t?fresh=1']);
+});
+
+it('accepts a terminal rename without another tmux verification',async()=>{
+ const renamed={...snapshot,terminal:{...terminal,name:'Renamed',version:2}};
+ const fetch=vi.fn(async()=>({ok:true,status:200,json:async()=>renamed}));
+ vi.stubGlobal('fetch',fetch);
+ expect(await getProjectTerminal('p','t',{verified:{terminal,runtime:{...snapshot.runtime,status:'running'}}})).toEqual(renamed);
+ expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('confirms terminal exit before removing a tab even after a failed prior read',async()=>{
+ const exited={terminal,runtime:{status:'exited',operationId:'op'}};
+ const fetch=vi.fn().mockResolvedValueOnce({ok:true,status:200,json:async()=>exited})
+  .mockResolvedValueOnce({ok:true,status:200,json:async()=>snapshot});
+ vi.stubGlobal('fetch',fetch);
+ expect(await getProjectTerminal('p','t',{verified:null})).toEqual(snapshot);
+ expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/terminals/t','/api/projects/p/terminals/t?fresh=1']);
+});
+
+it('requests a fresh terminal list only for batch verification during recovery',async()=>{
+ const fetch=vi.fn(async()=>({ok:true,status:200,json:async()=>[snapshot]}));
+ vi.stubGlobal('fetch',fetch);
+ await listProjectTerminals('p');
+ await listProjectTerminals('p','fresh');
+ expect(fetch.mock.calls.map(call=>String(call.at(0)))).toEqual(['/api/projects/p/terminals','/api/projects/p/terminals?fresh=1']);
 });

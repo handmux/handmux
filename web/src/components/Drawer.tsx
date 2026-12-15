@@ -915,7 +915,7 @@ export default function Drawer({
     setPaneErrorWindow(null);
     const request = ++paneRequestRef.current;
     setPaneLoadingWindow(window.id);
-    void getPanes(window.id).then((panes) => {
+    void getPanes(window.id, { fresh: true }).then((panes) => {
       if (paneRequestRef.current !== request) return;
       setWindowPanes((current) => ({ ...current, [window.id]: panes }));
       paneDetailsLoadedRef.current.add(window.id);

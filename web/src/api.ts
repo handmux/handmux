@@ -399,8 +399,8 @@ export const deleteApiAccount = (id: string): Promise<unknown> => req(
 export const queryApiAccount = (id: string): Promise<unknown> => req(
   `/api/api-accounts/${encodeURIComponent(id)}/query`, { method: 'POST', timeoutMs: 15_000 },
 );
-export const getWindows = async (session: string, options?: { poll: boolean }): Promise<TmuxWindow[]> => (
-  parseWindows(await req(`/api/windows?session=${encodeURIComponent(session)}${options?.poll ? '&poll=1' : ''}`))
+export const getWindows = async (session: string, options?: { fresh: boolean }): Promise<TmuxWindow[]> => (
+  parseWindows(await req(`/api/windows?session=${encodeURIComponent(session)}${options?.fresh ? '&fresh=1' : ''}`))
 );
 export const getWindowsForSessions = async (sessions: string[]): Promise<Record<string, TmuxWindow[]>> => {
   if (!sessions.length) return {};
@@ -413,15 +413,13 @@ export const getWindowsForSessions = async (sessions: string[]): Promise<Record<
   )).map((row) => [row.session, parseWindows(row.windows)]));
 };
 const panesInFlight = new Map<string, Promise<TmuxPane[]>>();
-export interface PaneRequestOptions { poll?: boolean; fresh?: boolean; identity?: boolean; onReadStart?: () => void }
+export interface PaneRequestOptions { fresh?: boolean; identity?: boolean; onReadStart?: () => void }
 export const getPanes = (window: string, options: PaneRequestOptions = {}): Promise<TmuxPane[]> => {
   // A read that follows a pane mutation must not reuse a poll that started
   // before the mutation completed. Drop only the map entry; the older request
   // may finish harmlessly while this call obtains the fresh snapshot.
-  const key = `${options.poll ? 'poll:' : ''}${window}\0${options.identity === false ? 'structure' : 'identity'}`;
+  const key = `${window}\0${options.identity === false ? 'structure' : 'identity'}`;
   if (options.fresh) {
-    panesInFlight.delete(`poll:${window}\0structure`);
-    panesInFlight.delete(`poll:${window}\0identity`);
     panesInFlight.delete(`${window}\0structure`);
     panesInFlight.delete(`${window}\0identity`);
   }
@@ -430,7 +428,7 @@ export const getPanes = (window: string, options: PaneRequestOptions = {}): Prom
   // Local provenance only: a consumer reusing an older in-flight read must not restamp its origin.
   options.onReadStart?.();
   let request: Promise<TmuxPane[]>;
-  request = req(`/api/panes?window=${encodeURIComponent(window)}${options.poll && !options.fresh ? '&poll=1' : ''}${options.identity === false ? '&identity=0' : ''}`, { timeoutMs: 8_000 })
+  request = req(`/api/panes?window=${encodeURIComponent(window)}${options.fresh ? '&fresh=1' : ''}${options.identity === false ? '&identity=0' : ''}`, { timeoutMs: 8_000 })
     .then(parsePanes)
     .finally(() => {
       if (panesInFlight.get(key) === request) panesInFlight.delete(key);

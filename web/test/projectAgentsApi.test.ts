@@ -1,6 +1,6 @@
 import {getSessions,getSessionTopology} from '../src/api.js';
 import {afterEach,expect,it,vi} from 'vitest';
-import {deleteProjectAgent,createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
+import {getProjectResourceStatus,deleteProjectAgent,createProjectAgent,getProjectAgent,listProjectAgents,updateProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgentCandidates,adoptProjectAgent} from '../src/projectTask/api.js';
 const role={id:'role /1',projectId:'project /1',name:'Dev',agentId:'pi',responsibilities:'Build',version:1,createdAt:'now',updatedAt:'now'};
 afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
 it('uses nested encoded project routes and preserves the versioned configuration payload',async()=>{
@@ -82,15 +82,40 @@ it('keeps an unchanged verified Agent across key reordering and confirms every i
   operationId:'launch',run:{agentId:'pi',paneId:'%1',sessionId:'s',runId:'r'},
   target:{sessionId:'$1',sessionName:'s',windowId:'@1',paneId:'%1'}};
  let observed:unknown={...state,run:Object.fromEntries(Object.entries(state.run).reverse())};
- const fetch=vi.fn(async(url:string)=>({ok:true,status:200,json:async()=>url.endsWith('?poll=1')?observed:state}));
+ const fetch=vi.fn(async(url:string)=>({ok:true,status:200,json:async()=>url.endsWith('?fresh=1')?state:observed}));
  vi.stubGlobal('fetch',fetch);
- expect(await getProjectAgentRuntime('p','r',state)).toBe(state);
+ expect(await getProjectAgentRuntime('p','r',{verified:state})).toBe(state);
  expect(fetch).toHaveBeenCalledTimes(1);
  for(const change of [{run:{...state.run,runId:'new'}},{target:{...state.target,paneId:'%2'}},
   {operationId:'other'},{status:'stopped'},{status:'unavailable'},{canStop:true}]) {
   fetch.mockClear();
   observed={...state,...change};
-  expect(await getProjectAgentRuntime('p','r',state)).toEqual(state);
-  expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/agents/r/runtime?poll=1','/api/projects/p/agents/r/runtime']);
+  expect(await getProjectAgentRuntime('p','r',{verified:state})).toEqual(state);
+  expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/agents/r/runtime','/api/projects/p/agents/r/runtime?fresh=1']);
  }
+});
+
+it('shares ordinary project status reads and separates an explicit refresh',async()=>{
+ const fetch=vi.fn(async(url:string)=>({ok:true,status:200,json:async()=>({agents:{},terminals:{}})}));
+ vi.stubGlobal('fetch',fetch);
+ await getProjectResourceStatus('p');
+ await getProjectResourceStatus('p','fresh');
+ expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/resource-status','/api/projects/p/resource-status?fresh=1']);
+});
+
+it('does not use a shared candidate as proof after an unverified read',async()=>{
+ const state={status:'starting',agentId:'pi',roleVersion:1,canStart:false,continuity:'existing',target:{sessionId:'$1',sessionName:'s',windowId:'@1',paneId:'%1'}};
+ const fetch=vi.fn().mockResolvedValueOnce({status:200,ok:true,json:async()=>state}).mockRejectedValueOnce(Error('unavailable'));
+ vi.stubGlobal('fetch',fetch);
+ await expect(getProjectAgentRuntime('p','r',{verified:null})).rejects.toThrow();
+ expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/projects/p/agents/r/runtime','/api/projects/p/agents/r/runtime?fresh=1']);
+});
+
+it.each(['unavailable','starting','stopped'])('does not force repeated confirmation for %s without a target',async status=>{
+ const state={status,agentId:'pi',roleVersion:1,canStart:status==='stopped',continuity:'new'};
+ const fetch=vi.fn(async(url:string)=>({ok:true,status:200,json:async()=>state}));
+ vi.stubGlobal('fetch',fetch);
+ await getProjectAgentRuntime('p','r',{verified:null});
+ await getProjectAgentRuntime('p','r',{verified:null});
+ expect(fetch.mock.calls.map(([url])=>url)).toEqual(Array(2).fill('/api/projects/p/agents/r/runtime'));
 });
