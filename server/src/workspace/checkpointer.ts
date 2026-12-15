@@ -133,7 +133,7 @@ export function createCheckpointer({
     ...rest, now, setInterval, clearInterval, setTimeout, clearTimeout,
   };
   let interval: TimerHandle | null = null;
-  let debounce: TimerHandle | null = null;
+  let pendingEvent: { timer: TimerHandle | null } | null = null;
   let running: Promise<ReconcileResult> | null = null;
   let pendingConfirmation: {
     promise: Promise<ReconcileResult>;
@@ -160,6 +160,8 @@ export function createCheckpointer({
   }
 
   function launch(cause: ReconcileCause): Promise<ReconcileResult> {
+    // A successful pass can cover only changes that preceded its first read.
+    const covered = pendingEvent;
     const current = reconcileOnce(deps, cause);
     running = current;
     const settled = () => {
@@ -169,9 +171,13 @@ export function createCheckpointer({
         const pending = pendingConfirmation;
         pendingConfirmation = null;
         launch('confirmed-empty').then(pending.resolve, pending.reject);
-      }
+      } else if (pendingEvent?.timer === null) flushEvent();
     };
     current.then((result) => {
+      if (covered && covered === pendingEvent && (result.status === 'written' || result.status === 'unchanged')) {
+        clearTimeout(covered.timer);
+        pendingEvent = null;
+      }
       recordResult(result);
       lastError = null;
       settled();
@@ -200,13 +206,19 @@ export function createCheckpointer({
     return running || launch(cause);
   }
 
+  function flushEvent(): void {
+    if (!pendingEvent) return;
+    // If the debounce expires during capture, drain once after releasing the writer lock.
+    pendingEvent.timer = null;
+    if (running) return;
+    pendingEvent = null;
+    reconcile('event').catch(() => {});
+  }
+
   function requestReconcile(): void {
     if (stopping || stopped) return;
-    clearTimeout(debounce);
-    debounce = setTimeout(() => {
-      debounce = null;
-      reconcile('event').catch(() => {});
-    }, 2_000);
+    clearTimeout(pendingEvent?.timer);
+    pendingEvent = { timer: setTimeout(flushEvent, 2_000) };
   }
   deps.scheduleRetry = requestReconcile;
   const outstanding = (): Promise<ReconcileResult> | null => (
@@ -254,9 +266,9 @@ export function createCheckpointer({
       stopping = true;
       stopPromise = (async () => {
         if (interval) clearInterval(interval);
-        if (debounce) clearTimeout(debounce);
+        if (pendingEvent) clearTimeout(pendingEvent.timer);
         interval = null;
-        debounce = null;
+        pendingEvent = null;
         let pending = outstanding();
         while (pending) {
           await pending.catch(() => {});

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCheckpointer, createGracefulShutdown, createWorkspaceBackground } from '../src/workspace/checkpointer.js';
 
 const oldEnvironment = { id: 'env-old', bootIdentity: 'boot-old', tmuxServerId: 'tmux-old' };
@@ -102,6 +102,80 @@ describe('workspace checkpointer', () => {
 
     expect(d.clearTimeout).toHaveBeenCalledTimes(2);
     expect(d.setTimeout).toHaveBeenLastCalledWith(expect.any(Function), 2_000);
+  });
+
+  describe('pending changes during capture', () => {
+    afterEach(() => vi.useRealTimers());
+
+    function setup() {
+      vi.useFakeTimers();
+      const d = deps({ setTimeout, clearTimeout });
+      return { d, checkpointer: createCheckpointer(d) };
+    }
+
+    it('captures the latest change once after a slow save even when the debounce has expired', async () => {
+      const { d, checkpointer } = setup();
+      d.observeEnvironment.mockResolvedValueOnce(oldEnvironment);
+      let finish;
+      d.capture.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const saving = checkpointer.reconcile();
+      await vi.advanceTimersByTimeAsync(0);
+      checkpointer.requestReconcile();
+      checkpointer.requestReconcile();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(d.capture).toHaveBeenCalledOnce();
+      finish({ status: 'ok', snapshot: snapshot(oldEnvironment) });
+      await saving;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(d.store.writeLive.mock.calls.map(([value]) => value.environment)).toEqual([oldEnvironment, newEnvironment]);
+    });
+
+    it('keeps the newer debounce when another change arrives during the periodic save', async () => {
+      const { d, checkpointer } = setup();
+      checkpointer.requestReconcile();
+      const saving = checkpointer.reconcile();
+      checkpointer.requestReconcile();
+      await saving;
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(d.capture).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(d.capture).toHaveBeenCalledTimes(2);
+    });
+
+    it('consumes a waiting change when a periodic save already captured it', async () => {
+      const { d, checkpointer } = setup();
+      checkpointer.requestReconcile();
+      await checkpointer.reconcile();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(d.capture).toHaveBeenCalledOnce();
+    });
+
+    it.each(['locked', 'failed', 'changed-during-capture'])('keeps a waiting change after a %s save', async status => {
+      const { d, checkpointer } = setup();
+      if (status === 'locked') d.lock.tryAcquire.mockResolvedValueOnce(null);
+      else if (status === 'failed') d.capture.mockRejectedValueOnce(new Error('read failed'));
+      else d.capture.mockResolvedValueOnce({ status });
+      checkpointer.requestReconcile();
+      await checkpointer.reconcile().catch(() => {});
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(d.store.writeLive).toHaveBeenCalledOnce();
+      expect(d.lock.tryAcquire).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['confirmed-empty', 'shutdown'])('lets %s cover expired changes without a third capture', async cause => {
+      const { d, checkpointer } = setup();
+      let finish;
+      d.capture.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const saving = checkpointer.reconcile();
+      await vi.advanceTimersByTimeAsync(0);
+      checkpointer.requestReconcile();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const confirmation = cause === 'shutdown' ? checkpointer.stop() : checkpointer.confirmEmpty();
+      finish({ status: 'unknown' });
+      await Promise.all([saving, confirmation]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(d.lock.tryAcquire.mock.calls.map(([args]) => args.operationId)).toEqual(['checkpointer:timer', `checkpointer:${cause}`]);
+    });
   });
 
   it('queues confirmed-empty behind a running reconcile and resolves only after the confirmation run', async () => {
