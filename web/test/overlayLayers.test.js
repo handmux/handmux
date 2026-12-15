@@ -23,13 +23,17 @@ describe('global Overlay layers', () => {
 
   it('routes representative cross-surface selectors through semantic tokens', () => {
     for (const selector of [
-      '.drawer', '.settings-backdrop', '.cmd-backdrop', '.workspace-restore-backdrop',
+      '.drawer', '.settings-backdrop', '.cmd-backdrop',
       '.file-sheet', '.tool-sheet-backdrop', '.conversation-plan-backdrop', '.cc-queue-dialog-backdrop',
       '.cc-context-restart-confirm-backdrop', '.doclink-backdrop', '.upload-overlay',
     ]) {
       const escaped = selector.replace('.', '\\.');
       expect(styles).toMatch(new RegExp(`${escaped}\\s*\\{[^}]*z-index:\\s*var\\(--z-overlay-`));
     }
+  });
+
+  it('keeps the workspace recovery sheet on the dialog layer', () => {
+    expect(styles).toMatch(/\.workspace-restore-dialog\.file-sheet\s*\{[^}]*z-index:\s*var\(--z-overlay-dialog\)/);
   });
 
   it('lays out the context restart operation with its action on the right', () => {
