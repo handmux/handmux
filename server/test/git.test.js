@@ -135,6 +135,15 @@ describe('log', () => {
     expect((await git.log(repo, 10, '--output=/tmp/x')).error).toBe('bad ref');
     expect((await git.log(repo, 10, '../evil')).error).toBe('bad ref');
   });
+  it('distinguishes an unborn HEAD from unreadable refs', async () => {
+    const dir = join(home, 'unborn');
+    await gitC(home, 'init', '-q', '-b', 'main', dir);
+    expect(await git.log(dir)).toEqual({ commits: [] });
+    expect(await git.branches(dir)).toEqual({ branches: [] });
+    await fs.writeFile(join(dir, '.git/packed-refs'), 'invalid\n');
+    expect(await git.log(dir)).toMatchObject({ status: 500 });
+    expect(await git.branches(dir)).toMatchObject({ status: 500 });
+  });
   it('returns empty commits for a nonexistent ref', async () => {
     expect((await git.log(repo, 10, 'no-such-branch')).commits).toEqual([]);
   });

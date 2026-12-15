@@ -60,15 +60,13 @@ export interface GitReview {
 
 const invalid = (error: string): GitError => ({ error, status: 400 });
 
-type Dependencies = Pick<GitService, 'resolveRepo' | 'worktree'> & { git: Git };
+type Dependencies = {
+  git: Git;
+  resolveRepo: GitService['resolveRepo'];
+  root: GitService['resolveRepo'];
+};
 
-export function createGitReview({ git, resolveRepo, worktree }: Dependencies): GitReview {
-  async function root(repo: unknown) {
-    const result = await worktree(repo);
-    if ('error' in result) return result;
-    return result.worktree ? { real: result.worktree.path } : invalid('not a repo');
-  }
-
+export function createGitReview({ git, resolveRepo, root }: Dependencies): GitReview {
   async function worktrees(repo: unknown) {
     const r = await root(repo);
     if ('error' in r) return r;

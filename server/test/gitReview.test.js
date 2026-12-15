@@ -33,6 +33,20 @@ afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
 const query = (endpoint, params = {}) => request(app).get('/api/git/' + endpoint).query({ repo, ...params });
 
 describe('Git worktree discovery', () => {
+  it('does not fall back to the parent when a linked directory loses its worktree', async () => {
+    await git('commit', '--allow-empty', '-qm', 'base');
+    const dir = join(repo, '.worktrees', 'feature');
+    await git('worktree', 'add', '-b', 'feature', dir);
+    await query('status', { repo: dir }).expect(200);
+    await git('worktree', 'remove', dir);
+    await fs.mkdir(dir, { recursive: true });
+    const { body } = await query('worktree', { dir }).expect(200);
+    expect(body.worktree.path).toBe(repo);
+    for (const endpoint of ['status', 'stats', 'diff', 'branches', 'log', 'commit', 'worktrees', 'compare', 'bases']) {
+      await query(endpoint, { repo: dir }).expect(409);
+    }
+  });
+
   it('reports an unborn branch without pretending to have a commit', async () => {
     const { body } = await query('worktrees').expect(200);
     expect(body.worktrees).toEqual([{ path: repo, branch: 'main', main: true, locked: false, head: '' }]);

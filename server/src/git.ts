@@ -148,11 +148,9 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     catch { return false; }
   }
 
-  async function worktree(rawDir: unknown): Promise<{ worktree: GitWorktree | null } | GitError> {
-    const r = await resolveRepo(rawDir);
-    if ('error' in r) return r;
+  async function topLevel(real: string): Promise<{ worktree: GitWorktree | null } | GitError> {
     try {
-      const path = (await git(r.real, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
+      const path = (await git(real, ['rev-parse', '--show-toplevel'])).replace(/\n$/, '');
       const top = await resolveRepo(path);
       return 'error' in top ? top : { worktree: { path: top.real } };
     } catch {
@@ -160,10 +158,21 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     }
   }
 
+  async function worktree(rawDir: unknown): Promise<{ worktree: GitWorktree | null } | GitError> {
+    const r = await resolveRepo(rawDir);
+    return 'error' in r ? r : topLevel(r.real);
+  }
+
+  // Discovery may start anywhere. Reads must still be in the chosen root, even if a
+  // linked worktree was removed and Git would now fall back to its parent repository.
   async function repoRoot(rawRepo: unknown): Promise<{ real: string } | GitError> {
-    const result = await worktree(rawRepo);
+    const r = await resolveRepo(rawRepo);
+    if ('error' in r) return r;
+    const result = await topLevel(r.real);
     if ('error' in result) return result;
-    return result.worktree ? { real: result.worktree.path } : { error: 'not a repo', status: 400 };
+    if (!result.worktree) return { error: 'not a repo', status: 400 };
+    if (result.worktree.path !== r.real) return { error: 'worktree changed', status: 409 };
+    return r;
   }
 
   // `realDir` is used for git operations; `displayPath` is what we expose (the caller's original path,
@@ -180,7 +189,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   async function detectRepos(rawDir: unknown): Promise<{ repos: GitRepo[] } | GitError> {
     const r = await resolveRepo(rawDir);
     if ('error' in r) return r;
-    const top = await worktree(r.real);
+    const top = await topLevel(r.real);
     if ('error' in top) return top;
     if (top.worktree) {
       const path = top.worktree.path;
@@ -226,7 +235,12 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
         changes.push(change);
       }
       return { changes };
-    } catch { return { error: 'git error', status: 500 }; }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+        return { error: 'too many changes', status: 413 };
+      }
+      return { error: 'git error', status: 500 };
+    }
   }
 
   const diffFlags = ['--no-ext-diff', '--no-textconv', '--no-color', '-M'];
@@ -272,7 +286,15 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     args.push('--');
     let out = '';
     try { out = await git(r.real, args); }
-    catch { return { commits: [] }; } // 空仓库(无提交)/ 无此 ref → 空列表
+    catch {
+      // Only an absent ref (including an unborn HEAD) is an empty history.
+      // A timeout, broken object database or truncated process output is a read error.
+      try { await git(r.real, ['rev-parse', '--verify', '--quiet', safeR || 'HEAD']); }
+      catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 1) return { commits: [] };
+      }
+      return { error: 'history unavailable', status: 500 };
+    }
     const commits = out.split('\n').filter(Boolean).map((line) => {
       const [hash = '', short = '', subject = '', author = '', relDate = ''] = line.split(SEP);
       return { hash, short, subject, author, relDate };
@@ -286,7 +308,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     const fmt = ['%(refname:short)', '%(HEAD)', '%(upstream:short)', '%(upstream:track)'].join(SEP);
     let out: string;
     try { out = await git(r.real, ['for-each-ref', `--format=${fmt}`, 'refs/heads']); }
-    catch { return { branches: [] }; }
+    catch { return { error: 'branches unavailable', status: 500 }; }
     const branches = out.split('\n').filter(Boolean).map((line) => {
       const [name = '', head = '', upstream = '', track = ''] = line.split(SEP);
       const ahead = Number((track.match(/ahead (\d+)/) || [])[1] || 0);
@@ -408,7 +430,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   }
 
   return { resolveRepo, isRepo, worktree, detectRepos, status, stats, log, branches, diff, commit,
-    ...createGitReview({ git, resolveRepo, worktree }) };
+    ...createGitReview({ git, resolveRepo, root: repoRoot }) };
 }
 
 export const defaultGit = createGit({ home: homedir(), extraRoots: defaultExtraRoots() });
