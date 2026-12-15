@@ -36,8 +36,9 @@ export interface CapturedTopology {
   windows: WorkspaceWindow[];
 }
 export interface TmuxCaptureAdapter {
-  topologyFingerprint(): Promise<unknown>;
-  captureTopology(): Promise<CapturedTopology | { status: 'unknown'; error?: unknown }>;
+  captureTopology(options: { expectedServerId: string | null }): Promise<
+    CapturedTopology | { status: 'unknown'; error?: unknown } | { status: 'changed-during-capture' }
+  >;
 }
 export interface CodexDiscovery {
   managedTmuxCandidates?(): ReadonlySet<string>;
@@ -160,11 +161,6 @@ export function attachBindings<T extends { windows: WorkspaceWindow[] }>(
   } as T;
 }
 
-function isUnknownFingerprint(value: unknown): boolean {
-  return value === null || value === undefined
-    || (typeof value === 'object' && 'status' in value && value.status === 'unknown');
-}
-
 export type WorkspaceCaptureResult =
   | { status: 'unknown' | 'changed-during-capture' }
   | { status: 'ok' | 'empty'; snapshot: WorkspaceSnapshot };
@@ -199,10 +195,12 @@ export async function captureWorkspace({
   now?: () => number;
 }): Promise<WorkspaceCaptureResult> {
   try {
-    const before = await tmux.topologyFingerprint();
-    if (isUnknownFingerprint(before)) return { status: 'unknown' };
-    const captured = await tmux.captureTopology();
+    const guard = { expectedServerId: environment.tmuxServerId };
+    const captured = await tmux.captureTopology(guard);
     if (!captured || captured.status === 'unknown') return { status: 'unknown' };
+    if (captured.status === 'changed-during-capture') return captured;
+    // Compare the complete canonical topology, including sessions hidden by project ownership.
+    const before = JSON.stringify(captured);
     const privateSessions = projectCarriers && captured.sessions.length
       ? await projectCarriers.liveSessionIds(captured.sessions) : undefined;
     if (privateSessions === null) return { status: 'changed-during-capture' };
@@ -216,9 +214,9 @@ export async function captureWorkspace({
       ...(codexApp ? { codexApp } : {}), codexSessions, agents,
       findRollout: findCodexRollout, access, stat,
     });
-    const after = await tmux.topologyFingerprint();
-    if (isUnknownFingerprint(after)) return { status: 'unknown' };
-    if (before !== after) return { status: 'changed-during-capture' };
+    const after = await tmux.captureTopology(guard);
+    if (!after || after.status === 'unknown') return { status: 'unknown' };
+    if (after.status === 'changed-during-capture' || before !== JSON.stringify(after)) return { status: 'changed-during-capture' };
 
     const snapshot = canonicalizeSnapshot(attachBindings({
       schemaVersion: WORKSPACE_SCHEMA_VERSION,

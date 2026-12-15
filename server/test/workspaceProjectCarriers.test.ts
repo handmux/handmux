@@ -81,7 +81,7 @@ it('workspace startup saves ordinary and released terminals while omitting priva
         `$3|hm-t-released||released||op2|${released.id}`,
       ].join('\n');
     },
-    createTmux: () => ({ async captureTopology() { return captured; }, async topologyFingerprint() { return 'live'; } }),
+    createTmux: () => ({ async captureTopology() { return captured; } }),
     observeEnvironment: async () => ({ status: 'present', id: 'current', bootIdentity: 'boot', tmuxServerId: uuid(50) }),
   });
   try {
@@ -107,7 +107,7 @@ it('leaves the last snapshot alone when the ownership scan loses tmux mid-captur
     home,
     runTmux: async () => { throw Error('no server running'); },
     createTmux: () => ({
-      async captureTopology() { return topology(['uncertain'], home); }, async topologyFingerprint() { return 'live'; },
+      async captureTopology() { return topology(['uncertain'], home); },
     }),
     observeEnvironment: async () => ({ status: 'present', ...environment }),
   });

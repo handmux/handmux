@@ -40,7 +40,6 @@ describe('canonical workspace capture', () => {
       '%6': { agent: 'claude', payload: { session_id: UUID.claude, transcript_path: '/transcripts/unreadable.jsonl' } },
     };
     const tmux = {
-      topologyFingerprint: async () => 'same',
       captureTopology: async () => topology,
     };
     const result = await captureWorkspace({
@@ -81,7 +80,7 @@ describe('canonical workspace capture', () => {
     const discover = vi.fn(async () => ({ managed: null }));
     const managedTmuxCandidates = vi.fn(() => new Set(['%2']));
     const options = {
-      tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => topology },
+      tmux: { captureTopology: async () => topology },
       stateFile: '/state.json', environment, readFile: async () => '{}',
       codexApp: { discover, managedTmuxCandidates },
     };
@@ -98,7 +97,7 @@ describe('canonical workspace capture', () => {
     }
     const result = await captureWorkspace({
       previous,
-      tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => topology },
+      tmux: { captureTopology: async () => topology },
       stateFile: '/state.json', environment, agents,
       readFile: async () => JSON.stringify({
         '%1': { payload: { session_id: UUID.claude, transcript_path: '/claude.jsonl' } },
@@ -132,7 +131,6 @@ describe('canonical workspace capture', () => {
     });
     const result = await captureWorkspace({
       tmux: {
-        topologyFingerprint: async () => 'same',
         captureTopology: async () => topology,
       },
       stateFile: '/state.json',
@@ -163,13 +161,11 @@ describe('canonical workspace capture', () => {
     ]);
   });
 
-  it('returns changed-during-capture and never emits a snapshot from mismatched fingerprints', async () => {
-    const fingerprints = ['before', 'after'];
+  it('rejects a layout change even in a filtered project session', async () => {
+    const reads = [topology, { ...topology, windows: [{ ...topology.windows[0], layout: 'changed' }] }];
     const result = await captureWorkspace({
-      tmux: {
-        topologyFingerprint: async () => fingerprints.shift(),
-        captureTopology: async () => topology,
-      },
+      tmux: { captureTopology: async () => reads.shift() },
+      projectCarriers: { liveSessionIds: async () => new Set(['s-a']) },
       stateFile: '/state.json', environment, agents,
       readFile: async () => '{}', access: async () => {}, now: () => 0,
     });
@@ -178,7 +174,6 @@ describe('canonical workspace capture', () => {
 
   it('keeps explicit empty separate from unknown capture states', async () => {
     const emptyTmux = {
-      topologyFingerprint: async () => 'empty-fingerprint',
       captureTopology: async () => ({ status: 'empty', tmuxVersion: 'unknown', active: null, sessions: [], windows: [] }),
     };
     const empty = await captureWorkspace({
@@ -190,16 +185,10 @@ describe('canonical workspace capture', () => {
     expect(empty.status).toBe('empty');
     expect(empty.snapshot).toMatchObject({ active: null, sessions: [], windows: [] });
 
-    for (const unknownAt of ['before', 'capture', 'after']) {
+    for (const unknownAt of [1, 2]) {
       let calls = 0;
       const tmux = {
-        topologyFingerprint: async () => {
-          calls++;
-          return unknownAt === 'before' && calls === 1 || unknownAt === 'after' && calls === 2
-            ? { status: 'unknown', error: 'tmux failed' }
-            : 'stable';
-        },
-        captureTopology: async () => unknownAt === 'capture' ? { status: 'unknown', error: 'bad format' } : topology,
+        captureTopology: async () => ++calls === unknownAt ? { status: 'unknown', error: 'bad format' } : topology,
       };
       expect(await captureWorkspace({
         tmux, stateFile: '/state.json', environment, agents,

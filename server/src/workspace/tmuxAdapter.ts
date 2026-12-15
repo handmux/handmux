@@ -10,6 +10,7 @@ const SESSION_FORMAT = tmuxFormat(['session_id', 'session_name', 'session_last_a
 const WINDOW_FORMAT = tmuxFormat(['session_id', 'window_id', 'window_index', 'window_name', 'window_active', 'window_layout', '@handmux_window_id']);
 const PANE_FORMAT = tmuxFormat(['window_id', 'pane_id', 'pane_index', 'pane_active', 'pane_current_path', 'pane_start_path', '@handmux_pane_id']);
 const ACTIVE_FORMAT = tmuxFormat(['session_id', 'window_id', 'pane_id']);
+const GUARDED_ACTIVE_FORMAT = tmuxFormat(['session_id', 'window_id', 'pane_id', '@handmux_server_id']);
 
 type RunTmux = (args: string[]) => unknown | Promise<unknown>;
 type WorkspaceAgentRunner = ReturnType<typeof createAgentRunner>;
@@ -351,21 +352,36 @@ export function createWorkspaceTmux({
 
   async function captureTopology({
     readOnly: captureReadOnly = readOnly,
-  }: { readOnly?: boolean } = {}): Promise<CapturedTopology | { status: 'unknown'; error: string }> {
+    expectedServerId,
+  }: { readOnly?: boolean; expectedServerId?: string | null } = {}): Promise<
+    CapturedTopology | { status: 'unknown'; error: string } | { status: 'changed-during-capture' }
+  > {
     try {
       const environment = await observeEnvironment({ readOnly: captureReadOnly });
+      if (environment.status === 'unknown') return { status: 'unknown', error: 'tmux environment unavailable' };
+      if (expectedServerId !== undefined && expectedServerId !== environment.tmuxServerId) {
+        return { status: 'changed-during-capture' };
+      }
       if (environment.status === 'absent') return { status: 'empty', tmuxVersion: 'unknown', active: null, sessions: [], windows: [] };
-      if (environment.status !== 'present') return { status: 'unknown', error: 'tmux environment unavailable' };
 
       const tmuxVersion = text(await run(['-V'])).trim().replace(/^tmux\s+/, '');
       if (!tmuxVersion) throw new Error('invalid tmux version');
       let sessionFields: string[][];
       try { sessionFields = rows(await run(['list-sessions', '-F', SESSION_FORMAT]), 4, 'session'); }
       catch (error) {
-        if (isNoServer(error)) return { status: 'empty', tmuxVersion: 'unknown', active: null, sessions: [], windows: [] };
-        throw error;
+        if (!isNoServer(error)) throw error;
+        if (expectedServerId !== undefined) return { status: 'changed-during-capture' };
+        return { status: 'empty', tmuxVersion: 'unknown', active: null, sessions: [], windows: [] };
       }
-      if (sessionFields.length === 0) return { status: 'empty', tmuxVersion: 'unknown', active: null, sessions: [], windows: [] };
+      if (sessionFields.length === 0) {
+        // With no active path, the final generation check needs its own read.
+        if (expectedServerId !== undefined) {
+          const final = await observeEnvironment({ readOnly: true });
+          if (final.status === 'unknown') return { status: 'unknown', error: 'tmux environment unavailable' };
+          if (final.tmuxServerId !== expectedServerId) return { status: 'changed-during-capture' };
+        }
+        return { status: 'empty', tmuxVersion: 'unknown', active: null, sessions: [], windows: [] };
+      }
 
       const sessions: SessionItem[] = sessionFields.map((values): SessionItem => {
         const runtimeId = field(values, 0, 'session runtime id');
@@ -478,10 +494,14 @@ export function createWorkspaceTmux({
       const maxAttached = Math.max(...canonicalSessions.map((session) => session.lastAttached));
       const selected = canonicalSessions.find((session) => session.lastAttached === maxAttached);
       if (!selected) throw new Error('tmux has no selected session');
+      // Close the generation check on the final read, even when replacement runtime ids match.
+      const guarded = expectedServerId !== undefined;
       const activeFields = rows(
-        await run(['display-message', '-p', '-t', selected.runtimeId, ACTIVE_FORMAT]), 3, 'active path',
+        await run(['display-message', '-p', '-t', selected.runtimeId, guarded ? GUARDED_ACTIVE_FORMAT : ACTIVE_FORMAT]),
+        guarded ? 4 : 3, 'active path',
       )[0];
       if (!activeFields) throw new Error('tmux has no active path');
+      if (guarded && activeFields[3] !== expectedServerId) return { status: 'changed-during-capture' };
       const activeSessionRuntime = field(activeFields, 0, 'active session runtime id');
       const activeWindowRuntime = field(activeFields, 1, 'active window runtime id');
       const activePaneRuntime = field(activeFields, 2, 'active pane runtime id');
@@ -724,9 +744,9 @@ export function createWorkspaceTmux({
     return waits;
   }
 
-  async function topologyFingerprint(): Promise<string | { status: 'unknown'; error: string }> {
+  async function topologyFingerprint(): Promise<string | { status: 'unknown'; error: string } | { status: 'changed-during-capture' }> {
     const topology = await captureTopology();
-    if (topology.status === 'unknown') return topology;
+    if (topology.status === 'unknown' || topology.status === 'changed-during-capture') return topology;
     return crypto.createHash('sha256').update(JSON.stringify(topology)).digest('hex');
   }
 

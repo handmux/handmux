@@ -67,7 +67,7 @@ describe('workspace checkpointer', () => {
     const background = createWorkspaceBackground({
       store, lock: deps().lock, stateFile: '/dev/null',
       observeEnvironment: async () => ({ status: 'present', ...env }),
-      tmux: { topologyFingerprint: async () => 'stable', captureTopology: async () => current },
+      tmux: { captureTopology: async () => current },
       getCodexApp: () => ({
         managedTmuxCandidates: () => new Set(scenario.missing ? [] : [pane.runtimeId]),
         discover: async () => {

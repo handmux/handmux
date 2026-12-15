@@ -42,7 +42,7 @@ function captureRun({ reverse = false, conflictingPane = false } = {}) {
     if (key === 'list-sessions') return rows(sessionRows);
     if (key === 'list-windows') return rows(windowRows);
     if (key === 'list-panes') return rows(paneRows);
-    if (key === 'display-message') return '$1|@9|%7\n';
+    if (key === 'display-message') return args[4].includes('@handmux_server_id') ? `$1|@9|%7|${IDS.server}\n` : '$1|@9|%7\n';
     return '';
   };
   return { run, calls };
@@ -102,6 +102,71 @@ describe('workspace tmux environment and topology', () => {
     expect(topology.windows[0]).toMatchObject({ name: 'shared\\name', panes: [{ cwd: '/work/a|part' }, { cwd: '/work/b|part' }] });
     expect(topology.windows[0].panes.map((pane) => pane.id)).toEqual([IDS.paneA, IDS.paneB]);
     expect(topology.active).toEqual({ sessionId: IDS.sessionA, windowId: IDS.window, paneId: IDS.paneA });
+  });
+
+  it('reads the complete topology exactly twice around agent binding', async () => {
+    const { run, calls } = captureRun();
+    const result = await captureWorkspace({
+      tmux: createWorkspaceTmux({ run, readOnly: true }),
+      stateFile: '/state.json',
+      readFile: async () => { calls.push(['bindings']); return '{}'; },
+      environment: { id: 'environment', bootIdentity: 'boot', tmuxServerId: IDS.server },
+    });
+    expect(result.status).toBe('ok');
+    const read = ['show-options', '-V', 'list-sessions', 'list-windows', 'list-panes', 'display-message'];
+    expect(calls.map(([command]) => command)).toEqual([...read, 'bindings', ...read]);
+  });
+
+  it.each([1, 2])('rejects identical topology from a different server on read %i', async changedAt => {
+    const { run } = captureRun();
+    let reads = 0;
+    const tmux = createWorkspaceTmux({
+      readOnly: true,
+      run: async args => args[0] === 'show-options' && ++reads >= changedAt ? IDS.sessionB : run(args),
+    });
+    expect(await captureWorkspace({
+      tmux, stateFile: '/state.json', readFile: async () => '{}',
+      environment: { id: 'environment', bootIdentity: 'boot', tmuxServerId: IDS.server },
+    })).toEqual({ status: 'changed-during-capture' });
+  });
+
+  it('rejects a replacement server during the final topology read', async () => {
+    const { run } = captureRun();
+    let reads = 0;
+    const tmux = createWorkspaceTmux({
+      readOnly: true,
+      run: async args => args[0] === 'display-message' && ++reads === 2 ? `$1|@9|%7|${IDS.sessionB}\n` : run(args),
+    });
+    expect(await captureWorkspace({
+      tmux, stateFile: '/state.json', readFile: async () => '{}',
+      environment: { id: 'environment', bootIdentity: 'boot', tmuxServerId: IDS.server },
+    })).toEqual({ status: 'changed-during-capture' });
+  });
+
+  it.each([
+    ['stable', 'empty'],
+    ['replaced', 'changed-during-capture'],
+    ['gone', 'changed-during-capture'],
+    ['unavailable', 'unknown'],
+  ])('checks the server after the final empty session list when it is %s', async (scenario, status) => {
+    let lists = 0;
+    const tmux = createWorkspaceTmux({
+      run: async ([command]) => {
+        if (command === '-V') return 'tmux 3.8';
+        if (command === 'list-sessions') { lists++; return ''; }
+        if (command !== 'show-options') throw new Error(`unexpected command: ${command}`);
+        if (lists < 2 || scenario === 'stable') return IDS.server;
+        if (scenario === 'replaced') return IDS.sessionB;
+        throw new Error(scenario === 'gone' ? 'no server running on /tmp/tmux-test' : 'permission denied');
+      },
+    });
+    const result = await captureWorkspace({
+      tmux, stateFile: '/state.json', readFile: async () => '{}',
+      environment: { id: 'environment', bootIdentity: 'boot', tmuxServerId: IDS.server },
+    });
+    expect(lists).toBe(2);
+    if (status === 'empty') expect(result).toMatchObject({ status, snapshot: { sessions: [], windows: [] } });
+    else expect(result).toEqual({ status });
   });
 
   it('has an order-independent topology fingerprint', async () => {
