@@ -36,6 +36,7 @@ export interface WorkspaceCheckpoint {
 
 export interface WorkspaceRecoveryHint {
   checkpointId: string;
+  archivedAt?: string | null;
   promptEligible: boolean;
   pendingCount: number;
   mapping?: unknown;
@@ -238,6 +239,7 @@ function recoveryHint(value: unknown): WorkspaceRecoveryHint | null | undefined 
     || typeof hint.pendingCount !== 'number' || !Number.isSafeInteger(hint.pendingCount) || hint.pendingCount < 0) return undefined;
   return {
     checkpointId: hint.checkpointId,
+    ...optionalField('archivedAt', optionalString(hint.archivedAt)),
     promptEligible: hint.promptEligible,
     pendingCount: hint.pendingCount,
     ...optionalField('mapping', hint.mapping),

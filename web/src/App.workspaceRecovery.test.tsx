@@ -3271,7 +3271,7 @@ describe('App workspace recovery', () => {
     const mapping = { id: 'mapping-from-another-device', runtime: { sessions: { '$1': '$9' } } };
     api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: resolvedPlan({ mapping }) });
     const { container } = await renderApp();
-    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping);
+    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping, undefined);
     expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
     expect(container.querySelector('.workspace-restore-hint')).toBeNull();
   });
@@ -3321,12 +3321,13 @@ describe('App workspace recovery', () => {
   it('uses the fresh archive list ahead of a stale resolved hint and keeps opt-out after status catches up', async () => {
     const checkpointId = 'checkpoint-b';
     const mapping = { id: 'mapping-b', checkpointId, names: { project: 'project-restored' } };
+    const archivedAt = '2026-07-20T01:45:00.000Z';
     const actual = await vi.importActual<typeof import('./storage.js')>('./storage.js');
     storage.applyWorkspaceRestoreMapping.mockImplementation(actual.applyWorkspaceRestoreMapping);
     api.getWorkspaceProtectionStatus.mockResolvedValueOnce({ status: 'protected', recovery: resolvedPlan() })
-      .mockResolvedValue({ status: 'protected', recovery: resolvedPlan({ checkpointId, mapping }) });
+      .mockResolvedValue({ status: 'protected', recovery: resolvedPlan({ checkpointId, mapping, archivedAt }) });
     api.getWorkspaceCheckpoints.mockResolvedValue([
-      { id: checkpointId, status: 'ok' }, { id: 'checkpoint-a', status: 'ok' },
+      { id: checkpointId, status: 'ok', archivedAt }, { id: 'checkpoint-a', status: 'ok' },
     ]);
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan({ checkpointId }));
     api.getWorkspaceRestoreOperation.mockResolvedValue({
@@ -3339,8 +3340,8 @@ describe('App workspace recovery', () => {
     fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
     fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
     await flush();
-    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenNthCalledWith(1, mapping, new Set(['project']));
-    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenNthCalledWith(2, mapping);
+    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenNthCalledWith(1, { ...mapping, archivedAt }, new Set(['project']));
+    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenNthCalledWith(2, { ...mapping, archivedAt }, undefined);
     expect(getBoundSessions()).toEqual(['project']);
   });
 
@@ -3375,7 +3376,7 @@ describe('App workspace recovery', () => {
     expect(screen.getByRole('button', { name: '恢复 1 个会话' })).toBeTruthy();
   });
 
-  it.each(['succeeded', 'failed', 'rejected', 'lost response'])('honors opt-out until the restore outcome is known after %s', async status => {
+  it.each(['succeeded', 'failed', 'rejected', 'lost response', '408'])('honors opt-out until the restore outcome is known after %s', async status => {
     const actual = await vi.importActual<typeof import('./storage.js')>('./storage.js');
     storage.applyWorkspaceRestoreMapping.mockImplementation(actual.applyWorkspaceRestoreMapping);
     const mapping = { id: 'first', checkpointId: 'checkpoint-a', names: { project: 'custom', other: 'other-copy' } };
@@ -3398,10 +3399,11 @@ describe('App workspace recovery', () => {
       expect(getBoundSessions()).toEqual(['project', 'other', 'other-copy']);
     }
     if (status === 'rejected') start.reject(new ApiError('rejected', 400));
+    else if (status === '408') start.reject(new ApiError('timeout', 408));
     else if (status === 'lost response') start.reject(new Error('timeout'));
     else start.resolve({ operationId: 'operation-a', status: 'pending' });
     await flush();
-    if (status === 'lost response') {
+    if (status === 'lost response' || status === '408') {
       actual.applyWorkspaceRestoreMapping(mapping);
       expect(getBoundSessions()).toEqual(['project', 'other', 'other-copy']);
     }
@@ -3547,6 +3549,7 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestoreOperation
       .mockResolvedValueOnce({ id: 'operation-a', status: 'pending', progress: { completed: 0, total: 3 }, results: [] })
       .mockRejectedValueOnce(new ApiError('/private/server failure', 503, 'workspace unavailable'))
+      .mockRejectedValueOnce(new ApiError('timeout', 408))
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ id: 'operation-a', status: 'running', progress: { completed: 2, total: 3 }, results: [] })
       .mockResolvedValueOnce({
@@ -3569,6 +3572,7 @@ describe('App workspace recovery', () => {
     expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
 
     await flush(1_000); // 503 poll; operationId must be retained
+    await flush(1_000); // HTTP timeout
     await flush(1_000); // disconnected transport poll; operationId must still be retained
     await flush(1_000); // running 2 / 3
     expect(recoveryRow().textContent).toContain('正在恢复 2 / 3…');
@@ -3577,7 +3581,7 @@ describe('App workspace recovery', () => {
     expect(within(screen.getByRole('dialog', { name: '工作区恢复' })).getByText('正在恢复 2 / 3…')).toBeTruthy();
     await flush(1_000); // succeeded
 
-    expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(5);
+    expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(6);
     expect(api.getWorkspaceRestoreOperation.mock.calls.every(([id]) => id === 'operation-a')).toBe(true);
     expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping, new Set(['project']));
     expect(api.getSessions).not.toHaveBeenCalled();

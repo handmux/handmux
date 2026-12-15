@@ -343,6 +343,7 @@ export function createWorkspaceRuntime({
     const recovery = saved?.pendingSessionIds.length ? recoveryScope(checkpoint, saved).recovery : saved;
     return {
       checkpointId: checkpoint.id,
+      archivedAt: checkpoint.archivedAt,
       promptEligible: await canPrompt(checkpoint, recovery),
       pendingCount: recovery?.pendingSessionIds.length ?? 0,
       mapping: recovery?.mapping ?? null,

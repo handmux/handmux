@@ -119,7 +119,7 @@ describe('workspace API routes', () => {
     const store = {
       readLive: async () => ({ status: 'empty' }),
       readLatestCheckpoint: vi.fn(async () => ({
-        status: 'ok', value: { id: 'checkpoint-a', environment: { endedReason: 'tmux-changed' } },
+        status: 'ok', value: { id: 'checkpoint-a', archivedAt: '2026-07-20T01:00:00Z', environment: { endedReason: 'tmux-changed' } },
       })),
       readRecovery: vi.fn(async () => ({ status: 'ok', value: recovery })),
     };
@@ -138,7 +138,7 @@ describe('workspace API routes', () => {
     expect(await read()).toMatchObject({ recovery: { promptEligible: false, pendingCount: 1 } });
     checkpointFilter.mockClear();
     Object.assign(recovery, { resolvedAt: '2026-07-20T02:00:00Z', pendingSessionIds: [], mapping });
-    expect(await read()).toMatchObject({ recovery: { promptEligible: false, pendingCount: 0, mapping } });
+    expect(await read()).toMatchObject({ recovery: { archivedAt: '2026-07-20T01:00:00Z', promptEligible: false, pendingCount: 0, mapping } });
     expect(checkpointFilter).not.toHaveBeenCalled();
     store.readLatestCheckpoint.mockResolvedValueOnce({ status: 'missing' });
     expect(await read()).toMatchObject({ recovery: null });

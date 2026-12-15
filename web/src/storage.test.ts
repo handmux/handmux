@@ -275,6 +275,24 @@ describe('workspace runtime mapping', () => {
     expect(read('tw_workspace_applied_mappings')).toBeNull();
   });
 
+  it.each([false, true])('keeps the newest checkpoint after a delayed restore, archive timestamps available=%s', withArchive => {
+    const batch = (id: string, time: number) => ({
+      id, checkpointId: id, names: { [id]: id + '-copy' }, restoredAt: new Date(time + 10).toISOString(),
+      ...(withArchive ? { archivedAt: new Date(time).toISOString() } : {}),
+    });
+    const first = batch('a', 1);
+    const second = batch('b', 2);
+    localStorage.setItem('tw_bound', JSON.stringify(['a', 'b']));
+    expect(applyWorkspaceRestoreMapping(first)).toBe(true);
+    expect(applyWorkspaceRestoreMapping(second)).toBe(true);
+    removeBoundSession('a-copy');
+    // Replaying an older archive later does not make it the current workspace.
+    const late = withArchive ? { ...first, restoredAt: new Date(20).toISOString() } : first;
+    expect(applyWorkspaceRestoreMapping(late)).toBe(false);
+    expect(getBoundSessions()).toEqual(['a', 'b', 'b-copy']);
+    expect(read('tw_workspace_last_mapping')).toMatchObject(second);
+  });
+
   it('does not migrate an already restored target when the next batch reuses its runtime id', () => {
     localStorage.setItem('tw_last_session', '$1');
     applyWorkspaceRestoreMapping({ id: 'first', checkpointId: 'cp', runtime: { sessions: { '$1': '$2' } } });

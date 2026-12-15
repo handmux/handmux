@@ -12,6 +12,7 @@ export interface WorkspacePromptState {
 export interface WorkspaceRestoreMapping {
   id?: unknown;
   checkpointId?: unknown;
+  archivedAt?: unknown;
   restoredAt?: unknown;
   runtime?: unknown;
   names?: unknown;
@@ -20,6 +21,7 @@ export interface WorkspaceRestoreMapping {
 interface ValidatedWorkspaceRestoreMapping {
   id: string;
   checkpointId?: string;
+  archivedAt?: string;
   restoredAt?: string;
   runtime: RuntimeMapping;
   names: StringMap;
@@ -283,6 +285,8 @@ function validateWorkspaceMapping(mapping: unknown): ValidatedWorkspaceRestoreMa
       && (typeof mapping.checkpointId !== 'string' || !SAFE_MAPPING_ID.test(mapping.checkpointId))) return null;
     return hasEntries ? {
       id: mapping.id, runtime, names, ...(mapping.checkpointId ? { checkpointId: mapping.checkpointId } : {}),
+      ...(typeof mapping.archivedAt === 'string' && Number.isFinite(Date.parse(mapping.archivedAt))
+        ? { archivedAt: mapping.archivedAt } : {}),
       ...(typeof mapping.restoredAt === 'string' && Number.isFinite(Date.parse(mapping.restoredAt))
         ? { restoredAt: mapping.restoredAt } : {}),
     } : null;
@@ -385,11 +389,11 @@ export function applyWorkspaceRestoreMapping(mapping: unknown, localSelection?: 
   }
 
   const previous = next.checkpointId && last?.checkpointId === next.checkpointId ? last : undefined;
-  if (previous) {
-    // An older cumulative result cannot remove names, even on clients without timestamps.
-    if (Object.keys(previous.names).some(source => !hasOwn(next.names, source))) return false;
-    if (previous.restoredAt && next.restoredAt && Date.parse(next.restoredAt) < Date.parse(previous.restoredAt)) return false;
-  }
+  // Replaying an old archive can give it a later restore time than the active workspace.
+  // Use restore order within an archive and as a fallback for legacy responses.
+  const order = !previous && last?.archivedAt && next.archivedAt ? 'archivedAt' : 'restoredAt';
+  if (last?.[order] && next[order] && Date.parse(next[order]) < Date.parse(last[order])) return false;
+  if (previous && Object.keys(previous.names).some(source => !hasOwn(next.names, source))) return false;
   const bound = getBoundSessions();
   const additions: string[] = [];
   const consumed = new Map<string, string>();

@@ -19,6 +19,10 @@ function latestId(rows: WorkspaceCheckpoint[], hintId?: string) {
   return rows.find(row => row.id && row.status === 'ok')?.id;
 }
 
+function rejected(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
 export function useWorkspaceRecovery(
   enabled: boolean,
   handledAuth: (error: unknown) => boolean,
@@ -50,8 +54,10 @@ export function useWorkspaceRecovery(
     return () => { generation.current++; };
   }, [enabled, reset]);
 
-  function applyMapping(mapping: unknown) {
-    if (mapping && applyWorkspaceRestoreMapping(mapping)) setBound(getBoundSessions());
+  function applyMapping(mapping: unknown, archivedAt?: string | null, selected?: ReadonlySet<string>) {
+    if (!mapping) return false;
+    const batch = archivedAt && typeof mapping === 'object' ? { ...mapping, archivedAt } : mapping;
+    return applyWorkspaceRestoreMapping(batch, selected);
   }
 
   // This read never builds a restore plan. Mappings matter even after the prompt expires.
@@ -61,7 +67,7 @@ export function useWorkspaceRecovery(
     apply(status) {
       setProtection(previous => status.recovery === undefined && previous?.recovery
         ? { ...status, recovery: previous.recovery } : status);
-      if (!submitted.current) applyMapping(status.recovery?.mapping);
+      if (!submitted.current && applyMapping(status.recovery?.mapping, status.recovery?.archivedAt)) setBound(getBoundSessions());
     },
     onError: handledAuth,
   });
@@ -132,7 +138,7 @@ export function useWorkspaceRecovery(
       if (current !== generation.current || handledAuth(error)) return;
       // A lost response can hide a successful POST. Keep its opt-out until the
       // corresponding mapping arrives or expires. Only a rejection is final.
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500) submitted.current?.release?.();
+      if (rejected(error)) submitted.current?.release?.();
       submitted.current = null;
       setOperation({ status: 'failed', errorCode: error instanceof ApiError && error.code === 'workspace_target_unavailable'
         ? error.code : 'restore-failed' });
@@ -157,7 +163,7 @@ export function useWorkspaceRecovery(
       const latest = latestId(checkpoints, hint?.checkpointId);
       const selected = new Set(sessions);
       const mapped = plan?.checkpointId && plan.checkpointId === latest && result.mapping
-        && applyWorkspaceRestoreMapping(result.mapping, selected);
+        && applyMapping(result.mapping, checkpoints.find(row => row.id === latest)?.archivedAt, selected);
       release?.();
       const restored = result.results?.filter(row => row.status === 'restored' && row.sourceName && selected.has(row.sourceName));
       if (bind && restored?.length) {
@@ -168,7 +174,7 @@ export function useWorkspaceRecovery(
       setRevision(value => value + 1);
     },
     onError(error) {
-      if (handledAuth(error) || !(error instanceof ApiError) || error.status < 400 || error.status >= 500) return;
+      if (handledAuth(error) || !rejected(error)) return;
       submitted.current = null;
       setOperation({ status: 'failed', errorCode: error.status === 404 ? 'operation-not-found' : 'restore-failed' });
     },
