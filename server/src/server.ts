@@ -255,7 +255,7 @@ codexApp = createCodexAppServer({
   },
   // Conversation Core is the only queue owner. The legacy file is migrated above and retained as a backup.
   outboxStore: null,
-  onStateChange: workspace.requestReconcile,
+  onTmuxBindingChange: workspace.requestReconcile,
 });
 // Only used for pre-baseline compatibility reads and native session evidence.
 // The Hook connector owns the file watcher and notifies the workspace directly.
@@ -309,7 +309,6 @@ const hookOptions = (id: string, file: string) => ({
   stateDirectory: path.join(agentRuntimeDirectory, 'connectors', id),
   hookStateFile: file,
   eventDirectory: `${file}.events`,
-  onStateChange: workspace.requestReconcile,
   panes: tmuxAgentPanes,
   process: agentProcess,
   logger: (message: string, error?: unknown) => console.warn(`[handmux] ${message}${logDetail(error)}`),
@@ -317,7 +316,10 @@ const hookOptions = (id: string, file: string) => ({
 
 const agentRuntime = createBuiltinAgentRuntime({
   socketPath,
-  claudeConnector: new ClaudeHookBridgeConnector({ ...hookOptions('claude', stateFile), nativeTail: events.nativeTail }),
+  claudeConnector: new ClaudeHookBridgeConnector({
+    ...hookOptions('claude', stateFile), nativeTail: events.nativeTail,
+    onStateChange: workspace.requestReconcile,
+  }),
   codebuddyConnector: new CodeBuddyHookBridgeConnector(hookOptions('codebuddy', codebuddyStateFile)),
   onSessionAssociated: (lease, signal) => projectAgentLaunch.rememberSession(lease, signal),
   home,

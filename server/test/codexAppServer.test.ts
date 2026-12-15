@@ -490,10 +490,11 @@ describe('Codex App Server Rex bindings', () => {
 
   it('reads a subscribed inbox without re-probing every pane and still checks before sending', async () => {
     let owner = [pane];
+    const onTmuxBindingChange = vi.fn();
     const listRexPanes = vi.fn(async () => owner);
     let proxy!: ReturnType<typeof fakeProxy>;
     const app = createCodexAppServer({
-      home: '/home/test', exists: () => true, readdir: () => [], listRexPanes,
+      home: '/home/test', exists: () => true, readdir: () => [], listRexPanes, onTmuxBindingChange,
       rexSocketIdentity: () => 'same-socket', connect: () => (proxy = fakeProxy()).ws,
     });
     try {
@@ -502,6 +503,7 @@ describe('Codex App Server Rex bindings', () => {
       listRexPanes.mockClear();
       const inbox = await app.inboxStates([{ id: pane }]);
       expect(inbox[pane]).toMatchObject({ threadId: 'thread-1' });
+      expect(onTmuxBindingChange).not.toHaveBeenCalled();
       expect(listRexPanes).not.toHaveBeenCalled();
       owner = [];
       await expect(app.send(pane, 'thread-1', 'stale')).rejects.toThrow();
@@ -1764,10 +1766,15 @@ describe('Codex App Server client', () => {
         turns: [{ id: 'turn-2', status: 'inProgress', items: [] }],
       }),
     });
-    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    const onTmuxBindingChange = vi.fn();
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, connect: () => proxy.ws, onTmuxBindingChange,
+    });
     expect(await app.discover('%1')).toEqual({ managed: true, threadId: 'thread-1' });
     expect(await app.status('%1', 'thread-1')).toMatchObject({ managed: true, status: { type: 'idle' } });
+    expect(onTmuxBindingChange).toHaveBeenCalledTimes(1);
     await app.send('%1', 'thread-1', 'first message');
+    expect(onTmuxBindingChange).toHaveBeenCalledTimes(2);
     expect(proxy.sent.filter((message) => message.method === 'thread/resume').length).toBeGreaterThanOrEqual(2);
     expect(proxy.sent).toContainEqual(expect.objectContaining({ method: 'turn/start' }));
     expect((await app.inboxStates([{ id: '%1' }]))['%1'])
@@ -5077,6 +5084,67 @@ describe('Codex App Server client', () => {
     expect((await app.inboxStates([{ id: '%1' }]))['%1'])
       .toMatchObject({ threadId: 'thread-1', kind: 'done' });
     app.close();
+  });
+
+  it('does not wake another workspace capture when discovery disconnects during resume', async () => {
+    const onTmuxBindingChange = vi.fn();
+    let disconnected = true;
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, onTmuxBindingChange,
+      connect: () => {
+        const proxy = fakeProxy({
+          resumeThread: () => {
+            if (disconnected) proxy.ws.emit('close');
+            return fixtureThread();
+          },
+        });
+        return proxy.ws;
+      },
+    });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(app.discover('%1')).resolves.toEqual({ managed: null, threadId: null });
+      }
+      expect(onTmuxBindingChange).not.toHaveBeenCalled();
+      disconnected = false;
+      await expect(app.discover('%1')).resolves.toEqual({ managed: true, threadId: 'thread-1' });
+      expect(onTmuxBindingChange).toHaveBeenCalledOnce();
+    } finally { app.close(); }
+  });
+
+  it('signals tmux recovery changes separately from inbox updates and repeated discovery', async () => {
+    const onTmuxBindingChange = vi.fn();
+    const inboxChanged = vi.fn();
+    let proxy = fakeProxy();
+    let names = ['1.sock'];
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, readdir: () => names,
+      connect: () => proxy.ws, onTmuxBindingChange,
+    });
+    try {
+      app.start(undefined, { ownsTmuxPane: () => true, inboxChanged });
+      await app.refreshSockets();
+      expect(onTmuxBindingChange).toHaveBeenCalledTimes(1);
+      inboxChanged.mockClear();
+      proxy.push({ method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-2' } } });
+      proxy.push({ method: 'thread/started', params: { thread: { id: 'thread-1' } } });
+      proxy.push({ method: 'thread/started', params: { thread: { id: 'child', parentThreadId: 'thread-1' } } });
+      await app.discover('%1');
+      expect(inboxChanged).toHaveBeenCalled();
+      expect(onTmuxBindingChange).toHaveBeenCalledTimes(1);
+      proxy.push({ method: 'thread/started', params: { thread: { id: 'thread-2' } } });
+      await Promise.resolve();
+      expect(onTmuxBindingChange).toHaveBeenCalledTimes(2);
+      proxy.ws.emit('close');
+      proxy = fakeProxy({ loaded: [] });
+      await app.discover('%1');
+      await app.discover('%1');
+      expect(onTmuxBindingChange).toHaveBeenCalledTimes(3);
+      names = [];
+      await app.refreshSockets();
+      await app.refreshSockets();
+      expect(onTmuxBindingChange).toHaveBeenCalledTimes(4);
+    } finally { app.close(); }
   });
 
   it('projects turn and approval events into one authoritative inbox state', async () => {

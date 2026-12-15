@@ -364,6 +364,7 @@ interface CodexAppConnectionOptions {
   now?: () => number;
   baseline?: boolean;
   onStateChange?: (pane: string) => unknown;
+  onTmuxBindingChange?: () => void;
   onClose?: (connection: CodexAppConnection) => void;
   onThreadBind?: (connection: CodexAppConnection, threadId: string) => void | Promise<void>;
   queueStore?: Map<string, QueueState>;
@@ -481,6 +482,7 @@ interface CodexAppServerOptions {
   rexSocketIdentity?: (socketPath: string) => string | null;
   now?: () => number;
   onStateChange?: (pane: string) => unknown;
+  onTmuxBindingChange?: () => void;
   outboxStore?: {
     read?: () => unknown;
     readStrict?: () => unknown;
@@ -1201,6 +1203,7 @@ class CodexAppConnection {
   readonly now: () => number;
   baseline: boolean;
   readonly onStateChange: (pane: string) => unknown;
+  private readonly onTmuxBindingChange: () => void;
   readonly queueStore: Map<string, QueueState>;
   readonly submissionStore: Map<string, InternalSubmissionReceipt>;
   readonly nextQueueId: () => string;
@@ -1233,7 +1236,7 @@ class CodexAppConnection {
   constructor({
     pane, socketPath, rexSocketIdentity, verifyBinding, connect = connectUnixWebSocket, timeoutMs = RPC_TIMEOUT_MS,
     now = () => Date.now(), baseline = true, onStateChange = () => {}, onClose = () => {},
-    onThreadBind = () => {},
+    onThreadBind = () => {}, onTmuxBindingChange = () => {},
     queueStore = new Map(), submissionStore = new Map(), nextQueueId = () => `${Date.now()}`,
     persistOutbox = () => {}, streamEventStore = new Map(),
   }: CodexAppConnectionOptions) {
@@ -1249,6 +1252,7 @@ class CodexAppConnection {
     this.now = now;
     this.baseline = baseline;
     this.onStateChange = onStateChange;
+    this.onTmuxBindingChange = onTmuxBindingChange;
     this.queueStore = queueStore;
     this.submissionStore = submissionStore;
     this.nextQueueId = nextQueueId;
@@ -1572,8 +1576,8 @@ class CodexAppConnection {
         && params.thread?.ephemeral !== true) {
         const previous = this.currentThreadId;
         this.lastStartedThreadId = startedThreadId;
-        this.currentThreadId = startedThreadId;
-        this.threadBindingKnown = true;
+        this.setThreadBinding(startedThreadId);
+        if (previous !== startedThreadId && !this.closed) this.onTmuxBindingChange();
         if (previous && previous !== startedThreadId) {
           // A TUI-originated /clear switches this pane without going through Handmux's request path. Any
           // pending messages still belong to the old conversation and must never drain after the switch.
@@ -2199,8 +2203,7 @@ class CodexAppConnection {
       }, binding, isCurrentAnswer);
       state.activeTurnId = result.turn?.id || null;
       state.status = { type: 'active', activeFlags: [] };
-      this.currentThreadId ||= threadId;
-      this.threadBindingKnown = true;
+      this.setThreadBinding(this.currentThreadId || threadId);
       if (this.isCurrentThread(threadId)) {
         this.setInbox('working', state.activePrompt, `turn:${result.turn?.id || 'starting'}:started`);
       }
@@ -3112,6 +3115,7 @@ class CodexAppConnection {
     const state = this.state(threadId);
     if (this.subscribed.has(threadId)) return state;
     this.requireDeliveryHistoryProof(threadId, this.unsettledDeliveryClientIds(threadId));
+    const wasLoadedOnly = state.loadedOnly;
     const requestedEventRevision = state.eventRevision;
     const requestedSettingsRevision = state.settingsRevision;
     try {
@@ -3129,8 +3133,7 @@ class CodexAppConnection {
         ? { ...result.thread, turns: turnPage(result.initialTurnsPage).turns }
         : result.thread;
       this.subscribed.add(threadId);
-      this.currentThreadId ||= threadId;
-      this.threadBindingKnown = true;
+      this.setThreadBinding(this.currentThreadId || threadId);
       if (this.isCurrentThread(threadId)) await this.onThreadBind(this, threadId);
       try {
         await this.reconcileDurableDeliveryHistory(
@@ -3194,6 +3197,11 @@ class CodexAppConnection {
       state.status ||= state.thread.status ?? null;
       state.readRevision = state.revision;
       state.loadedOnly = true;
+    }
+    // Workspace capture runs discovery too. A loaded id alone must not schedule another
+    // capture when resume fails. Signal the first confirmed empty thread and its later rollout.
+    if (!this.closed && this.isCurrentThread(threadId) && (!state.loadedOnly || !wasLoadedOnly)) {
+      this.onTmuxBindingChange();
     }
     // Every connection begins by projecting the App Server's resting snapshot. Only events received after
     // that first projection are new activity; this rule is connection-local and must not depend on when
@@ -3287,11 +3295,17 @@ class CodexAppConnection {
       : [];
   }
 
+  private setThreadBinding(threadId: string | null): void {
+    if (this.threadBindingKnown && this.currentThreadId === threadId) return;
+    this.currentThreadId = threadId;
+    this.threadBindingKnown = true;
+    if (threadId === null && !this.closed) this.onTmuxBindingChange();
+  }
+
   private discovering: Promise<string | null> | undefined;
 
   async discoverThread(): Promise<string | null> {
     if (this.currentThreadId) {
-      this.threadBindingKnown = true;
       await this.onThreadBind(this, this.currentThreadId);
       return this.currentThreadId;
     }
@@ -3306,18 +3320,16 @@ class CodexAppConnection {
     // Native thread/started is newer than the startup list/read RPCs. Never let their stale replies
     // overwrite a /clear (or first-thread) event that arrived while discovery was awaiting I/O.
     if (this.currentThreadId) {
-      this.threadBindingKnown = true;
       await this.onThreadBind(this, this.currentThreadId);
       return this.currentThreadId;
     }
     if (this.lastStartedThreadId && loaded.includes(this.lastStartedThreadId)) {
-      this.currentThreadId = this.lastStartedThreadId;
-      this.threadBindingKnown = true;
-      await this.onThreadBind(this, this.currentThreadId);
+      this.setThreadBinding(this.lastStartedThreadId);
+      await this.onThreadBind(this, this.lastStartedThreadId);
       return this.currentThreadId;
     }
     if (!loaded.length) {
-      this.threadBindingKnown = true;
+      this.setThreadBinding(null);
       return null;
     }
     const threads = await Promise.all(loaded.map(async (threadId, index) => {
@@ -3336,12 +3348,10 @@ class CodexAppConnection {
     const candidates = roots.length ? roots : threads.filter((thread) => !thread.known);
     candidates.sort((a, b) => b.order - a.order);
     if (this.currentThreadId) {
-      this.threadBindingKnown = true;
       await this.onThreadBind(this, this.currentThreadId);
       return this.currentThreadId;
     }
-    this.currentThreadId = candidates[0]?.threadId || null;
-    this.threadBindingKnown = true;
+    this.setThreadBinding(candidates[0]?.threadId || null);
     if (this.currentThreadId) await this.onThreadBind(this, this.currentThreadId);
     return this.currentThreadId;
   }
@@ -3450,6 +3460,7 @@ export function createCodexAppServer({
   rexSocketIdentity = readRexSocketIdentity,
   now = () => Date.now(),
   onStateChange = () => {},
+  onTmuxBindingChange = () => {},
   outboxStore = null,
   rpcTimeoutMs = RPC_TIMEOUT_MS,
 }: CodexAppServerOptions = {}) {
@@ -3817,7 +3828,7 @@ export function createCodexAppServer({
           observer?.inboxChanged();
           return onStateChange(id);
         },
-        ...(rexIdentity === undefined ? {} : { rexSocketIdentity: rexIdentity, verifyBinding: verifyRexConnection }),
+        ...(rexIdentity === undefined ? { onTmuxBindingChange } : { rexSocketIdentity: rexIdentity, verifyBinding: verifyRexConnection }),
         queueStore: queues, submissionStore: submissions,
         persistOutbox, streamEventStore: streamEvents,
         onThreadBind: bindOutboxToCurrentPane,
@@ -3959,6 +3970,9 @@ export function createCodexAppServer({
     const next = listingFailed ? undefined : new Set(names);
     if (!isDeepStrictEqual(socketNames, next)) {
       socketNames = next;
+      if (previous && next && [...previous].some(name => /^\d+\.sock$/.test(name) && !next.has(name))) {
+        onTmuxBindingChange();
+      }
       onSocketsChanged?.();
     }
     // Only an outbox whose owner is absent or changed can migrate. This per-scan
