@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { fetchDoc, gitDiff } from '../api.js';
+import { ApiError } from '../apiErrors.js';
 import { copyText } from '../clipboard.js';
 import { parseGitDiff, type GitChange, type GitDiffResponse } from '../gitContracts.js';
 import { diffTokens, numberHunk, parseDiff } from '../gitDiff.js';
@@ -116,9 +117,10 @@ function CurrentFile({ path, onClose }: {path: string; onClose: () => void}) {
       else setError('app.docUnsupported');
     }).catch((reason: unknown) => {
       if (!active) return;
-      const code = reason instanceof Error && /-> (\d+)$/.exec(reason.message)?.[1];
-      setError(code === '404' ? 'app.docNotFound' : code === '413' ? 'app.docTooLarge'
-        : code === '400' || code === '415' ? 'app.docUnsupported' : 'app.docOpenFailed');
+      const code = reason instanceof ApiError ? reason.status :
+        reason instanceof Error ? Number(/-> (\d+)$/.exec(reason.message)?.[1]) : null;
+      setError(code === 404 ? 'app.docNotFound' : code === 413 ? 'app.docTooLarge'
+        : code === 400 || code === 415 ? 'app.docUnsupported' : 'app.docOpenFailed');
     });
     return () => { active = false; };
   }, [path]);

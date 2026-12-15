@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { GitReader } from '../src/components/GitReader.jsx';
 import { fetchDoc, gitDiff } from '../src/api.js';
+import { ApiError } from '../src/apiErrors.js';
 import { copyText } from '../src/clipboard.js';
 import { t } from '../src/i18n';
 
@@ -84,6 +85,24 @@ describe('mobile review', () => {
     fireEvent.click(screen.getByRole('button', { name: t('common.back') }));
     expect(screen.getByText(/body/)).toBeTruthy();
     expect(gitDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [new ApiError('File unavailable', 404), 'app.docNotFound'],
+    [new ApiError('Request failed -> 500', 413), 'app.docTooLarge'],
+    [new ApiError('Not text', 415), 'app.docUnsupported'],
+    [new Error('/api/file -> 400'), 'app.docUnsupported'],
+    [new Error('offline'), 'app.docOpenFailed'],
+  ])('prefers the API status over message text when opening the current file (%s)', async (reason, key) => {
+    gitDiff.mockResolvedValueOnce(added);
+    fetchDoc.mockRejectedValueOnce(reason);
+    render(<GitReader {...props} />);
+    await screen.findByText(/body/);
+    openMenu();
+    fireEvent.click(screen.getByText(t('git.reader.open')));
+    await screen.findByText(t(key));
+    fireEvent.click(screen.getByRole('button', { name: t('common.back') }));
+    expect(screen.getByText(/body/)).toBeTruthy();
   });
 
   it('does not open a link through the file viewer', async () => {
