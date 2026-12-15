@@ -297,10 +297,7 @@ export class HookBridgeConnector {
   readonly #onStateChange: (() => void) | undefined;
   readonly #watches: ReturnType<typeof watchPath>[] = [];
   #wakeTimer: NodeJS.Timeout | undefined;
-  #nextRound: AgentDiscoveryRound | undefined;
-  #working = false;
-  #again = false;
-  #needsFastPoll = false;
+  #queued: { round?: AgentDiscoveryRound } | undefined;
   readonly #process: ProcessContext;
   readonly #pollMs: number;
   readonly #spoolMaxFiles: number;
@@ -392,16 +389,27 @@ export class HookBridgeConnector {
   onDiscovery(round: AgentDiscoveryRound): void {
     if (this.#closed) return;
     for (const watcher of this.#watches) watcher.refresh();
-    this.#nextRound = round;
-    this.#poll();
+    this.#poll(round);
   }
 
   reconcile(): Promise<void> {
     return this.#enqueue(false);
   }
 
-  #enqueue(background: boolean, round?: AgentDiscoveryRound): Promise<void> {
-    const pending = this.#tail.then(() => this.#reconcile(background, round));
+  #enqueue(background: boolean): Promise<void> {
+    const pending = this.#tail.then(async () => {
+      const round = background ? this.#queued?.round : undefined;
+      if (background) this.#queued = undefined;
+      let retry = false;
+      try {
+        retry = await this.#reconcile(background, round);
+      } finally {
+        if (background && !this.#closed && !this.#queued && (retry || !this.#managed)) {
+          this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
+          this.#timer.unref();
+        }
+      }
+    });
     this.#tail = pending.catch((error) => {
       this.#logger(`${this.#profile.label} Hook Bridge reconciliation failed`, error);
     });
@@ -413,7 +421,6 @@ export class HookBridgeConnector {
     this.#closed = true;
     for (const watcher of this.#watches) watcher.close();
     if (this.#wakeTimer) clearTimeout(this.#wakeTimer);
-    this.#nextRound = undefined;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
     for (const tracked of this.#clients.values()) tracked.client.close();
@@ -425,28 +432,17 @@ export class HookBridgeConnector {
     await Promise.allSettled([...this.#pendingAcks.values()].map((pending) => pending.promise));
   }
 
-  #poll(): void {
+  // The serial queue owns both explicit reads and background work. While a
+  // background read is waiting, newer discoveries replace its input in place.
+  #poll(round?: AgentDiscoveryRound): void {
     if (this.#closed) return;
-    if (this.#working) { this.#again = true; return; }
-    this.#working = true;
-    if (this.#timer) clearTimeout(this.#timer);
-    this.#timer = undefined;
-    const round = this.#nextRound;
-    this.#nextRound = undefined;
-    void this.#enqueue(true, round).catch(() => {}).finally(() => {
-      this.#working = false;
-      if (this.#closed) return;
-      if (this.#again) {
-        this.#again = false;
-        this.#poll();
-        return;
-      }
-      // Production has a shared discovery heartbeat. Only native changes without a
-      // Hook (e.g. answering an approval) or outstanding work need a faster retry.
-      if (this.#managed && !this.#needsFastPoll) return;
-      this.#timer = setTimeout(() => this.#poll(), this.#pollMs);
-      this.#timer.unref?.();
-    });
+    clearTimeout(this.#timer);
+    if (this.#queued) {
+      if (round) this.#queued.round = round;
+      return;
+    }
+    this.#queued = round ? { round } : {};
+    void this.#enqueue(true);
   }
 
   #eventFiles(): string[] {
@@ -495,11 +491,10 @@ export class HookBridgeConnector {
       : this.#process.inspectForeground(pane);
   }
 
-  async #reconcile(background: boolean, round?: AgentDiscoveryRound): Promise<void> {
-    if (this.#closed) return;
+  async #reconcile(background: boolean, round?: AgentDiscoveryRound): Promise<boolean> {
+    if (this.#closed) return false;
     // Only a successful observation renews the fast timer. During a tmux outage
     // keep the clients and ACKs intact until discovery or a Hook wakes us again.
-    this.#needsFastPoll = false;
     const profile = this.#profile;
     // Hook writers atomically replace the state and spool files. Wake immediately on a change,
     // otherwise let both providers follow the same tmux poll, even without a running tmux server.
@@ -513,16 +508,16 @@ export class HookBridgeConnector {
       if (stateChanged) this.#onStateChange?.();
     }
     if (this.#managed && !refresh && !this.#clients.size && !this.#pendingAcks.size
-      && !round?.candidates.size && observed === '/') return;
+      && !round?.candidates.size && observed === '/') return false;
     let panes: readonly LivePane[];
     try {
       panes = (!refresh && round?.panes) || await (this.#panes.inboxPanes?.(refresh) ?? this.#panes.list());
-    } catch { return; }
-    if (this.#closed) return;
+    } catch { return false; }
+    if (this.#closed) return false;
     // A lost tmux inventory retains old identities solely for continuity.
-    if (panes.some(pane => pane.availability === 'unknown')) return;
+    if (panes.some(pane => pane.availability === 'unknown')) return false;
     const unchanged = !refresh && observed !== undefined && panes === this.#lastPanes;
-    if (unchanged && !this.#clients.size && !this.#pendingAcks.size) return;
+    if (unchanged && !this.#clients.size && !this.#pendingAcks.size) return false;
     const paneMap = new Map(panes.map((pane) => [pane.paneId, pane]));
     const probes = new Map<number, Promise<ForegroundProcessIdentity | null>>();
     if (round && !refresh) {
@@ -564,7 +559,7 @@ export class HookBridgeConnector {
 
     const state = readHookStateRows(this.#hookStateFile, (agent) => profile.acceptsAgent(agent));
     // Never compare a newly arrived event with an older pane/TTY observation.
-    if (observed !== undefined && observed !== revision()) return;
+    if (observed !== undefined && observed !== revision()) return false;
     let observeNative = false;
     for (const [paneId, pending] of this.#pendingAcks) {
       const pane = paneMap.get(paneId);
@@ -767,8 +762,8 @@ export class HookBridgeConnector {
       tracked.client.close();
       this.#clients.delete(paneId);
     }
-    this.#needsFastPoll = observeNative || this.#pendingAcks.size > 0;
     if (observed !== undefined && !round) this.#lastPanes = panes;
+    return observeNative || this.#pendingAcks.size > 0;
   }
 
   #client(

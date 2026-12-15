@@ -167,3 +167,37 @@ it('pauses fast Hook checks on a failed tmux observation without dropping a pend
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('uses the latest discovery when several rounds arrive before the connector can read', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hook-burst-'));
+  const state = path.join(root, 'state');
+  fs.writeFileSync(state, '{}');
+  const stat = vi.spyOn(fs, 'statSync');
+  const connector = new ClaudeHookBridgeConnector({
+    socketPath: path.join(root, 'bridge'), credentialFile: path.join(root, 'credential'),
+    stateDirectory: path.join(root, 'client'), hookStateFile: state, eventDirectory: path.join(root, 'events'),
+    panes: { list: async () => [], subscribe: () => () => {} },
+    process: { inspectForeground: async () => null },
+  });
+  try {
+    connector.start('runtime');
+    const round = { panes: [], candidates: new Map(), unknown: new Set<string>() };
+    connector.onDiscovery(round);
+    await new Promise(resolve => setImmediate(resolve));
+    stat.mockClear();
+    const unavailable = {
+      paneId: '%1', sessionName: 'main', windowId: '@1', windowName: 'shell',
+      currentCommand: 'node', availability: 'unknown' as const,
+    };
+    // An older unavailable snapshot would stop before the second revision check.
+    for (let i = 0; i < 4; i++) connector.onDiscovery({ ...round, panes: [unavailable] });
+    connector.onDiscovery({ ...round, panes: [] });
+    await new Promise(resolve => setImmediate(resolve));
+    // One revision check on entry and one before applying the durable events.
+    expect(stat.mock.calls.filter(([file]) => file === state)).toHaveLength(2);
+  } finally {
+    stat.mockRestore();
+    await connector.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

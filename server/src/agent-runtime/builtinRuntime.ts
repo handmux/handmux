@@ -404,6 +404,7 @@ export function createBuiltinAgentRuntime({
                 if (!run || run.ref.agentId !== 'codex' || !row.sessionId
                   || run.ref.sessionId !== row.sessionId) continue;
                 try {
+                  if (!codexRestartReceipts?.isPending('codex', row.sessionId)) continue;
                   await conversationRestart.reconcileRun(run);
                   if (codexRestartReceipts?.isPending('codex', row.sessionId)) retryRestart = true;
                 } catch { retryRestart = true; }

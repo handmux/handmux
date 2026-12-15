@@ -2778,17 +2778,46 @@ describe('Codex App Server client', () => {
     app.close();
   });
 
-  it.each(['explicit', 'background'])('moves an outbox after an old pane has no thread (%s)', async mode => {
+  it('does not bind or wake healthy panes for an unrelated historical receipt', async () => {
+    const outboxStore = memoryStore({
+      version: 1, queues: [], receipts: [{
+        pane: '%9', threadId: 'old-thread', requestId: 'old-request', text: 'already sent',
+        status: 'accepted', createdAt: 10, updatedAt: 10,
+      }],
+    });
+    const app = createCodexAppServer({
+      home: '/home/test', exists: () => true, outboxStore, readdir: () => ['1.sock', '2.sock'],
+      connect: () => fakeProxy().ws,
+    });
+    try {
+      app.start();
+      await app.refreshSockets();
+      const { client } = (await app.read('%1', 'thread-1'))!;
+      const bind = vi.spyOn(client, 'onThreadBind');
+      const wake = vi.spyOn(client, 'wakeQueue');
+      const scans = vi.spyOn(client.submissionStore, 'values');
+      await app.refreshSockets();
+      expect(scans.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(bind).not.toHaveBeenCalled();
+      expect(wake).not.toHaveBeenCalled();
+      await app.status('%1', 'thread-1');
+      expect(bind).toHaveBeenCalled();
+    } finally { app.close(); }
+  });
+
+  it.each(['explicit', 'background', 'background receipt only'])('moves an outbox after an old pane has no thread (%s)', async mode => {
+    const receiptOnly = mode === 'background receipt only';
     const item = {
       id: 'queue-old-empty', text: 'follow the resumed thread', createdAt: 10,
       requestId: 'request-old-empty',
     };
     const outboxStore = memoryStore({
       version: 1,
-      queues: [{ pane: '%1', threadId: 'thread-1', items: [item] }],
+      queues: receiptOnly ? [] : [{ pane: '%1', threadId: 'thread-1', items: [item] }],
       receipts: [{
         pane: '%1', threadId: 'thread-1', requestId: item.requestId, text: item.text,
-        status: 'queued', queueItemId: item.id, createdAt: 10, updatedAt: 10,
+        ...(receiptOnly ? { status: 'accepted' } : { status: 'queued', queueItemId: item.id }),
+        createdAt: 10, updatedAt: 10,
       }],
     });
     const app = createCodexAppServer({
@@ -2799,17 +2828,18 @@ describe('Codex App Server client', () => {
     });
 
     if (mode === 'explicit') await expect(app.discover('%1')).resolves.toEqual({ managed: true, threadId: null });
-    if (mode === 'background') {
+    else {
       app.start(undefined, { ownsTmuxPane: id => id === '%2', inboxChanged() {} });
       await app.refreshSockets();
       await app.refreshSockets();
       await app.refreshSockets();
-      expect(outboxStore.snapshot().queues[0]?.pane).toBe('%2');
+      expect(outboxStore.snapshot().receipts[0]?.pane).toBe('%2');
+      if (!receiptOnly) expect(outboxStore.snapshot().queues[0]?.pane).toBe('%2');
     }
-    expect((await app.status('%2', 'thread-1')).queue).toEqual([item]);
+    expect((await app.status('%2', 'thread-1')).queue).toEqual(receiptOnly ? [] : [item]);
     expect(outboxStore.snapshot()).toMatchObject({
-      queues: [{ pane: '%2', threadId: 'thread-1', items: [{ id: item.id }] }],
-      receipts: [{ pane: '%2', requestId: item.requestId, queueItemId: item.id }],
+      queues: receiptOnly ? [] : [{ pane: '%2', threadId: 'thread-1', items: [{ id: item.id }] }],
+      receipts: [{ pane: '%2', requestId: item.requestId, ...(receiptOnly ? { status: 'accepted' } : { queueItemId: item.id }) }],
     });
     app.close();
   });

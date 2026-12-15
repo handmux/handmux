@@ -3961,6 +3961,16 @@ export function createCodexAppServer({
       socketNames = next;
       onSocketsChanged?.();
     }
+    // Only an outbox whose owner is absent or changed can migrate. This per-scan
+    // hint schedules retries only; the serialized bind proves both endpoints again.
+    const retryThreads = new Set<string>();
+    for (const key of queues.keys()) {
+      const [pane, thread] = key.split('\0') as [string, string];
+      if (!connections.get(pane)?.isCurrentThread(thread)) retryThreads.add(thread);
+    }
+    for (const { pane, threadId } of submissions.values()) {
+      if (!connections.get(pane)?.isCurrentThread(threadId)) retryThreads.add(threadId);
+    }
     // A socket can outlive both the process and the pane. The Runtime owns
     // background interest. Explicit discovery and operations always probe directly.
     const tmux = [...tmuxCandidates(names)].map(async pane => {
@@ -3976,11 +3986,8 @@ export function createCodexAppServer({
       if (!appeared && !needsBinding && observer && !observer.ownsTmuxPane(pane)) return;
       const thread = current?.currentThreadId;
       if (current && thread && inboxSubscribed(pane)) {
-        // Keep retrying durable outbox migration and delivery without rediscovery.
-        if (queues.size || submissions.size) {
-          await current.onThreadBind(current, thread);
-          current.wakeQueue(thread);
-        }
+        if (retryThreads.has(thread)) await current.onThreadBind(current, thread);
+        if (current.queueState(thread, false)?.items.length) current.wakeQueue(thread);
         return;
       }
       await observe(pane);
