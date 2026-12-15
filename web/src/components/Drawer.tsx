@@ -10,7 +10,7 @@ import {reportBound} from '../push.js';
 // one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listProjects, createProject, renameProject, archiveProject, getProject } from '../projectTask/api.js';
-import { useProjectAgents } from '../projectTask/useProjectAgents.js';
+import { subscribeProjectAgents, useProjectAgents } from '../projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './ProjectAgentSheet.js';
 import type { Project, ProjectAgentRole } from '../projectTask/contracts.js';
 import AddProjectSheet from './AddProjectSheet.js';
@@ -26,7 +26,7 @@ import { getPanes, getSessions, getSessionTopology } from '../api.js';
 import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, type NavigationIdentityConfirmation} from '../hooks/useNavigationIdentityRefresh.js';
 import { mergePaneAgents, navigationPaneAgent } from '../paneAgents.js';
 import { getLastPane } from '../storage.js';
-import type { TmuxPane, TmuxSession, TmuxWindow } from '../api.js';
+import type { TmuxPane, TmuxSession, TmuxSessionTopology, TmuxWindow } from '../api.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import type { MouseEvent } from 'react';
 import RenameModal from './RenameModal.jsx';
@@ -39,6 +39,8 @@ const EXPANDED_SESSIONS_KEY = 'handmux.drawer.expanded-sessions';
 const EMPTY_WINDOW_AGENTS: Readonly<Record<string, string | null | undefined>> = {};
 const EMPTY_SESSION_INBOX: Readonly<Record<string, InboxView | null | undefined>> = {};
 const EMPTY_PROJECT_INBOX: Readonly<Record<string, ProjectInboxStatus | undefined>> = {};
+const DRAWER_FRESH_MS = 5_000;
+type PaneRows = { panes: TmuxPane[]; detailsAt?: number };
 const EMPTY_PANES: readonly TmuxPane[] = [];
 const CIRCLED_PANES = '①②③④⑤⑥⑦⑧⑨';
 const paneSeq = (index: number): string => CIRCLED_PANES[index] ?? String(index + 1);
@@ -46,6 +48,10 @@ const paneShape = (pane: TmuxPane): string => [
   pane.id, pane.name, pane.index, pane.active, pane.command,
   pane.left, pane.top, pane.width, pane.height,
 ].map((value) => String(value ?? '')).join('\0');
+const hasPaneDetails = (panes: readonly TmuxPane[]): boolean => panes.length > 0
+  && panes.every(pane => !pane.agentIdentityPending && (pane.agent === null || !!pane.agent));
+const samePaneShape = (left: TmuxPane[], right: readonly TmuxPane[]): boolean =>
+  left.length === right.length && left.every((pane, index) => paneShape(pane) === paneShape(right[index]!));
 const INBOX_VIEW_RANK: Record<InboxView, number> = { working: 1, done: 2, needs: 3, error: 4 };
 
 function nonDefaultPaneInboxView(
@@ -154,6 +160,7 @@ interface DrawerProps {
   open: boolean;
   onOpen?: () => void;
   currentSessionName?: string | null;
+  currentSessionId?: string | null;
   currentProjectId?: string | null;
   currentProjectRoleId?: string | null;
   currentProjectTerminalId?:string|null;
@@ -219,7 +226,7 @@ export interface DrawerSelection {
 }
 
 export default function Drawer({
-  savedProject, open, onOpen = () => {}, currentSessionName, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
+  savedProject, open, onOpen = () => {}, currentSessionName: selectedSessionName, currentSessionId, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX, projectInboxViews = EMPTY_PROJECT_INBOX,
@@ -234,6 +241,8 @@ export default function Drawer({
   });
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null);
   const [sessionDirectory, setSessionDirectory] = useState<Record<string, TmuxSession>>({});
+  const currentSessionName = currentSessionId === undefined || (selectedSessionName
+    && currentSessionId === sessionDirectory[selectedSessionName]?.id) ? selectedSessionName : null;
   const visibleBound = bound.filter((name) => !sessionDirectory[name]?.projectOwned
     && (!isRexSessionBinding(name) || Boolean(sessionDirectory[name])));
   const [agentTarget, setAgentTarget] = useState<{projectId: string; role: ProjectAgentRole | null} | null>(null);
@@ -247,7 +256,7 @@ export default function Drawer({
     if (projectActionBusyRef.current) { restoringProjectHistory.current = true; window.history.forward(); return; }
     setMenuProjectId(null); setRenameTarget(null); setProjectDeleteError(null);
   });
-  const projectMutations = useRef(new Map<string, {revision: number; project: Project | null}>());
+  const projectMutations = useRef<Map<string, Project | null> | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsReady, setProjectsReady] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -255,7 +264,6 @@ export default function Drawer({
   const [projectRetry, setProjectRetry] = useState(0);
   const [addingProject, setAddingProject] = useState(false);
   const creatingProjectRef = useRef(false);
-  const projectMutationRevision = useRef(0);
   const [revealedProject, setRevealedProject] = useState<string | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('handmux.drawer.expanded-projects') || '{}');
@@ -275,16 +283,17 @@ export default function Drawer({
     try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); void reportBound(); } catch { /* device preference unavailable */ }
   }, [boundProjectIds]);
   const bindProject = (project: Project): void => {
+    if (projectAgents.isProjectRemoved(project.id)) return;
     setBoundProjectIds(ids => ids.includes(project.id) ? ids : [...ids, project.id]);
     setRevealedProject(project.id);
     setExpandedProjects(rows => ({...rows, [project.id]: true}));
     setAddingProject(false);
   };
   const recordProjectMutation = (id: string, project: Project | null): void => {
-    const previous=projectMutations.current.get(id)?.project;
-    if(project && previous && previous.version>project.version)return;
-    projectMutationRevision.current += 1;
-    projectMutations.current.set(id, {revision: projectMutationRevision.current, project});
+    if (project && projectAgents.isProjectRemoved(id)) return;
+    const previous = projectMutations.current?.get(id);
+    if (project && (previous === null || (previous && previous.version > project.version))) return;
+    projectMutations.current?.set(id, project);
     setProjects(rows => project ? rows.some(row => row.id === id)
       ? rows.map(row => row.id === id && row.version<=project.version ? project : row) : [...rows, project] : rows.filter(row => row.id !== id));
   };
@@ -310,17 +319,24 @@ export default function Drawer({
   };
   const unbindProject = (id: string): void => {
     onUnbindProject(id);
-    setBoundProjectIds(ids => ids.filter(projectId => projectId !== id));
+    setBoundProjectIds(ids => ids.includes(id) ? ids.filter(projectId => projectId !== id) : ids);
     setMenuProjectId(current => current === id ? null : current);
   };
+  useEffect(() => subscribeProjectAgents(change => {
+    if (change.kind !== 'projectRemoved') return;
+    const id = change.projectId;
+    recordProjectMutation(id, null);
+    unbindProject(id);
+    setRenameTarget(current => current?.id === id ? null : current);
+    setAgentTarget(current => current?.projectId === id ? null : current);
+    setProjectDeleteError(current => current?.id === id ? null : current);
+  }), [onUnbindProject]);
   const deleteProject = async (project: Project): Promise<void> => {
     if (projectActionBusyRef.current) return;
     projectActionBusyRef.current = true; setProjectDeleteBusy(true); setProjectDeleteError(null);
     try {
       await archiveProject(project.id, project.version);
       projectAgents.removeProject(project.id);
-      recordProjectMutation(project.id, null);
-      unbindProject(project.id);
     } catch (error) {
       await refreshConflict(project, error);
       setProjectDeleteError({id: project.id, message: error instanceof Error ? error.message : String(error)});
@@ -337,23 +353,35 @@ export default function Drawer({
   };
   useEffect(() => {
     if (!open || rootView !== 'project') return;
-    let alive = true;
-    const revision = projectMutationRevision.current;
+    // Only changes concurrent with this list can supersede its rows.
+    const changes = new Map<string, Project | null>();
+    projectMutations.current = changes;
     setProjectError(null); setCatalogLoading(true);
     void listProjects().then(rows => {
-      if (!alive) return;
-      // Overlay only mutations newer than this snapshot; accept unrelated rows.
-      const merged = new Map(rows.map(project => [project.id, project]));
-      for (const [id, mutation] of projectMutations.current) {
-        if (mutation.revision <= revision && !(mutation.project && (merged.get(id)?.version ?? 0)<mutation.project.version)) continue;
-        if (mutation.project) merged.set(id, mutation.project); else merged.delete(id);
+      if (projectMutations.current !== changes) return;
+      const merged = new Map(rows.filter(project => !projectAgents.isProjectRemoved(project.id))
+        .map(project => [project.id, project]));
+      for (const [id, project] of changes) {
+        if (!project) merged.delete(id);
+        else if ((merged.get(id)?.version ?? 0) <= project.version) merged.set(id, project);
       }
-      setProjects([...merged.values()]);
+      setProjects(current => {
+        // Preserve a newer version only for a project still present in the authoritative list.
+        const known = new Map(current.map(project => [project.id, project]));
+        return [...merged.values()].map(project => {
+          const previous = known.get(project.id);
+          return previous && previous.version > project.version ? previous : project;
+        });
+      });
       setProjectsReady(true);
-    })
-      .catch(error => { if (alive) setProjectError(error instanceof Error ? error.message : String(error)); })
-      .finally(() => { if (alive) setCatalogLoading(false); });
-    return () => { alive = false; };
+    }).catch(error => {
+      if (projectMutations.current === changes) setProjectError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (projectMutations.current !== changes) return;
+      projectMutations.current = null;
+      setCatalogLoading(false);
+    });
+    return () => { projectMutations.current = null; };
   }, [open, rootView, projectRetry]);
   const addProject = async ({name, rootPath, description}: ProjectDraft): Promise<void> => {
     if (creatingProjectRef.current) return;
@@ -374,8 +402,8 @@ export default function Drawer({
   }, [revealedProject]);
   const [orphOpen, setOrphOpen] = useState(false);
   const [sessionWindows, setSessionWindows] = useState<Record<string, TmuxWindow[]>>({});
-  const [windowPanes, setWindowPanes] = useState<Record<string, TmuxPane[]>>({});
-  const paneDetailsLoadedRef = useRef(new Set<string>());
+  const [windowPanes, setWindowPanes] = useState<Record<string, PaneRows>>({});
+  const paneRequestRef = useRef<(TmuxWindow & { incomplete: boolean }) | null>(null);
   const [openPaneWindow, setOpenPaneWindow] = useState<string | null>(null);
   const [paneLoadingWindow, setPaneLoadingWindow] = useState<string | null>(null);
   const [paneErrorWindow, setPaneErrorWindow] = useState<string | null>(null);
@@ -386,7 +414,7 @@ export default function Drawer({
   const [topologyError, setTopologyError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [identitySourceRevision, setIdentitySourceRevision] = useState(0);
-  const topologyInFlightRef = useRef(new Map<string, Promise<TmuxWindow[]>>());
+  const topologyInFlightRef = useRef(new Map<string, { id: string; result: Promise<TmuxSessionTopology | undefined> }>());
   const topologyCache = useRef<{
     ids: Record<string, string>; sessions: Record<string, TmuxSession>; sessionsAt: number;
     windows: Record<string, TmuxWindow[]>; fetchedAt: Record<string, number>; orderVersion: number;
@@ -663,20 +691,29 @@ export default function Drawer({
     }
   }, [bound,pendingWindow]);
 
+  const currentWindowKnown = !!currentSessionName && !!currentWindowId
+    && sessionWindows[currentSessionName]?.some(window => window.id === currentWindowId);
   useEffect(() => {
-    if (!currentWindowId || !currentPanes?.length) return;
-    setWindowPanes((current) => ({ ...current, [currentWindowId]: [...currentPanes] }));
-  }, [currentWindowId, currentPanes]);
+    if (!currentWindowKnown || !currentWindowId || !currentPanes.length) return;
+    const detailsAt = hasPaneDetails(currentPanes) ? Date.now() : undefined;
+    setWindowPanes(current => {
+      const previous = current[currentWindowId];
+      const keep = previous && samePaneShape(previous.panes, currentPanes) ? previous : {};
+      return { ...current, [currentWindowId]: {
+        ...keep, panes: [...currentPanes], ...(detailsAt === undefined ? {} : { detailsAt }),
+      } };
+    });
+  }, [currentWindowKnown, currentSessionName, currentWindowId, currentPanes]);
 
   // The active workspace is authoritative even while the Drawer is closed. If navigation comes
   // from a WindowBar or Inbox row, make the target session expandable for the next open. It runs
   // when the active Session/Window changes, so a user can still collapse the current session by hand.
   useEffect(() => {
-    if (rootView !== 'session' || !currentSessionName || expandedPreferences[currentSessionName] !== false) return;
-    setExpandedPreferences((current) => current[currentSessionName] === false
-      ? { ...current, [currentSessionName]: true }
+    if (rootView !== 'session' || !selectedSessionName || expandedPreferences[selectedSessionName] !== false) return;
+    setExpandedPreferences((current) => current[selectedSessionName] === false
+      ? { ...current, [selectedSessionName]: true }
       : current);
-  }, [currentSessionName, currentWindowId, revealRevision, rootView]); // eslint-disable-line react-hooks/exhaustive-deps -- preference map is intentionally read at the event edge
+  }, [selectedSessionName, currentWindowId, revealRevision, rootView]); // eslint-disable-line react-hooks/exhaustive-deps -- preference map is intentionally read at the event edge
 
   // Once the Drawer is visible and its outline is ready, bring the shared current Window into view.
   // The query uses data attributes rather than interpolating tmux ids into a CSS selector.
@@ -716,21 +753,67 @@ export default function Drawer({
   const expandedKey = JSON.stringify([...expandedSessions]);
   const lastExpandedKeyRef = useRef<string | null>(null);
   const structureRefreshSessionsRef = useRef(new Set<string>());
-  const requestSessionWindows = (sessionIds: readonly string[]): Promise<TmuxWindow[][]> => {
-    const uniqueIds = [...new Set(sessionIds)];
-    const missingIds = uniqueIds.filter((id) => !topologyInFlightRef.current.has(id));
-    if (missingIds.length) {
-      const batch = getSessionTopology(missingIds);
-      for (const id of missingIds) {
-        const rowPromise = batch.then((rows) => rows.find((row) => row.session.id === id)?.windows || []);
-        topologyInFlightRef.current.set(id, rowPromise);
+  // Only prune against the combined outline, including retained collapsed and unrequested sessions.
+  const prunePanes = (windows: Record<string, TmuxWindow[]>): void => {
+    const live = new Map(Object.values(windows).flat().map(window => [window.id, window]));
+    const requested = paneRequestRef.current;
+    const target = requested && live.get(requested.id);
+    if (requested && (!target || target.panes <= 1 || (target.paneList?.length === target.panes
+      && navigationStructure(target) !== navigationStructure(requested)))) {
+      paneRequestRef.current = null;
+      setOpenPaneWindow(null);
+      setPaneLoadingWindow(null);
+      setPaneErrorWindow(null);
+    }
+    setWindowPanes(current => {
+      const keys = Object.keys(current);
+      if (keys.every(id => live.has(id))) return current;
+      return Object.fromEntries(Object.entries(current).filter(([id]) => live.has(id)));
+    });
+  };
+
+  const dropSessions = (names: string[]): void => {
+    if (!names.length) return;
+    const cached = topologyCache.current;
+    const windows = { ...cached.windows };
+    const fetchedAt = { ...cached.fetchedAt };
+    const ids = { ...cached.ids };
+    for (const name of names) {
+      topologyInFlightRef.current.delete(name);
+      structureRefreshSessionsRef.current.delete(name);
+      delete ids[name];
+      delete windows[name];
+      delete fetchedAt[name];
+    }
+    topologyCache.current = { ...cached, ids, windows, fetchedAt };
+    setSessionWindows(windows);
+    prunePanes(windows);
+  };
+
+  // Unbinding can happen with the drawer closed, before the first topology has settled.
+  const previousBound = useRef(bound);
+  useLayoutEffect(() => {
+    const removed = previousBound.current.filter(name => !bound.includes(name));
+    previousBound.current = bound;
+    dropSessions(removed);
+  }, [boundKey]);
+
+  const requestSessionWindows = (names: string[], ids: Record<string, string>): Promise<(TmuxSessionTopology | undefined)[]> => {
+    const pending = topologyInFlightRef.current;
+    const missing = names.filter(name => pending.get(name)?.id !== ids[name]);
+    if (missing.length) {
+      const batch = getSessionTopology(missing.map(name => ids[name]!));
+      for (const name of missing) {
+        const id = ids[name]!;
+        const result = batch.then(rows => rows.find(row => row.session.id === id && row.session.name === name));
+        pending.set(name, { id, result });
         const clear = (): void => {
-          if (topologyInFlightRef.current.get(id) === rowPromise) topologyInFlightRef.current.delete(id);
+          if (pending.get(name)?.result === result) pending.delete(name);
         };
-        rowPromise.then(clear, clear);
+        result.then(clear, clear);
       }
     }
-    return Promise.all(uniqueIds.map((id) => topologyInFlightRef.current.get(id)!));
+    return Promise.all(names.map(name => pending.get(name)!.result));
   };
   useEffect(() => {
     if (rootView !== 'session' || !open) { structureRefreshSessionsRef.current.clear(); return; }
@@ -750,14 +833,10 @@ export default function Drawer({
         lastExpandedKeyRef.current = expandedKey;
         const now = Date.now();
         const orderChanged = cached.orderVersion !== windowOrderVersion;
-        const sessionsStale = !cached.sessionsAt || now - cached.sessionsAt >= 5000
+        const sessionsStale = !cached.sessionsAt || now - cached.sessionsAt >= DRAWER_FRESH_MS
           || names.some((name) => !cached.ids[name]) || orderChanged;
         let ids = cached.ids;
         let sessionsByName = cached.sessions;
-        let windows = Object.fromEntries(names.filter((name) => cached.ids[name] && cached.windows[name])
-          .map((name) => [name, cached.windows[name]!]));
-        let fetchedAt = Object.fromEntries(names.filter((name) => windows[name])
-          .map((name) => [name, cached.fetchedAt[name]!]));
         if (sessionsStale) {
           const sessions = await getSessions();
           if (!alive) return;
@@ -766,12 +845,13 @@ export default function Drawer({
           ids = Object.fromEntries(sessions.flatMap((session) => (
             !session.projectOwned && names.includes(session.name) ? [[session.name, session.id] as const] : []
           )));
-          for (const name of names) {
-            if (!isRexSessionBinding(name) || ids[name] === cached.ids[name]) continue;
-            delete windows[name];
-            delete fetchedAt[name];
-          }
+          const removed = names.filter(name => cached.ids[name] && (ids[name] !== cached.ids[name]
+            || cached.sessions[name]?.backend !== sessionsByName[name]?.backend
+            || cached.sessions[name]?.logicalId !== sessionsByName[name]?.logicalId));
+          dropSessions(removed);
         }
+        const windows = { ...topologyCache.current.windows };
+        const fetchedAt = { ...topologyCache.current.fetchedAt };
         const targets = expanded.filter((name) => {
           if (!ids[name]) return false;
           const sessionIdentityChanged = ids[name] !== cached.ids[name];
@@ -783,38 +863,33 @@ export default function Drawer({
             // recover without requiring a second toggle.
             return requested.has(name) || newlyExpanded.has(name) || !windows[name] || sessionIdentityChanged;
           }
-          return !windows[name] || now - (fetchedAt[name] || 0) >= 5000 || orderChanged || sessionIdentityChanged;
+          return !windows[name] || now - (fetchedAt[name] || 0) >= DRAWER_FRESH_MS || orderChanged || sessionIdentityChanged;
         });
         if (targets.length) {
-          const requestedIds = targets.flatMap((name) => ids[name] ? [ids[name]!] : []);
-          const windowRows = await requestSessionWindows(requestedIds);
+          const rows = await requestSessionWindows(targets, ids);
           if (!alive) return;
           const fetchedNow = Date.now();
-          windows = { ...windows };
-          fetchedAt = { ...fetchedAt };
+          const refreshed: TmuxWindow[] = [];
           targets.forEach((name, index) => {
-            windows[name] = windowRows[index] || [];
+            const row = rows[index];
+            // A missing response is not an authoritative empty list.
+            if (!row || row.session.projectOwned) return;
+            windows[name] = row.windows;
             fetchedAt[name] = fetchedNow;
+            refreshed.push(...row.windows);
           });
-          const paneSnapshots = windowRows.flatMap((rows) => rows).flatMap((window) => (
-            window.paneList ? [{ id: window.id, panes: window.paneList }] : []
-          ));
+          prunePanes(windows);
           setWindowPanes((current) => {
             let next = current;
-            for (const snapshot of paneSnapshots) {
-              // `/sessions/topology` reads windows and panes in parallel. During a split/close or
-              // reconnect those two reads can describe different instants, so a paneList shorter
-              // than the window's declared count is an incomplete snapshot. Keep the last complete
-              // value visible until a coherent snapshot arrives; publishing the partial list here
-              // would make a later tap briefly render a plain Window before App fetches the rest.
-              const sourceWindow = windowRows.flatMap((rows) => rows).find((window) => window.id === snapshot.id);
-              if (sourceWindow && snapshot.panes.length < sourceWindow.panes) continue;
-              const previous = current[snapshot.id] || [];
+            for (const window of refreshed) {
+              // Parallel window and pane reads can straddle a split. Keep the last complete rows.
+              if (!window.paneList || window.paneList.length < window.panes) continue;
+              const snapshot = { id: window.id, panes: window.paneList };
+              const previous = current[snapshot.id]?.panes || [];
               const previousById = new Map(previous.map((pane) => [pane.id, pane] as const));
               const sameCommand = previous.filter(old => snapshot.panes.some(pane => pane.id === old.id && pane.command === old.command));
               const merged = mergePaneAgents(sameCommand, snapshot.panes);
-              const shapeChanged = previous.length !== merged.length
-                || previous.some((pane, index) => paneShape(pane) !== paneShape(merged[index]!));
+              const shapeChanged = !samePaneShape(previous, merged);
               const agentChanged = merged.some((pane) => {
                 const old = previousById.get(pane.id);
                 return old?.agent !== pane.agent || old?.agentIdentityPending !== pane.agentIdentityPending
@@ -822,10 +897,7 @@ export default function Drawer({
               });
               if (!shapeChanged && !agentChanged) continue;
               if (next === current) next = { ...current };
-              next[snapshot.id] = merged;
-              // A topology change invalidates the enriched /panes snapshot;
-              // the next picker open will refresh Agent metadata.
-              paneDetailsLoadedRef.current.delete(snapshot.id);
+              next[snapshot.id] = { panes: merged };
             }
             return next;
           });
@@ -850,7 +922,7 @@ export default function Drawer({
   const identityWindows = Object.entries(sessionWindows).flatMap(([name, windows]) =>
     bound.includes(name) && !isRexSessionBinding(name) ? windows.map(window => ({...window,
       paneList: name === currentSessionName && window.id === currentWindowId && currentPanes.length
-        ? [...currentPanes] : windowPanes[window.id] ?? window.paneList ?? []})) : []);
+        ? [...currentPanes] : windowPanes[window.id]?.panes ?? window.paneList ?? []})) : []);
   const visibleWindowIds = new Set(Object.entries(sessionWindows).flatMap(([name, windows]) =>
     bound.includes(name) && expandedSessions.has(name) ? windows.map(window => window.id) : []));
   const visibleIdentityWindows = identityWindows.filter(window => visibleWindowIds.has(window.id));
@@ -862,8 +934,8 @@ export default function Drawer({
     windows: identityWindows,
     targetWindowIds: [...visibleWindowIds],
     windowSessions,
-    excludedWindowId: currentPanes.length ? currentWindowId : null,
-    confirmation: !topologyError ? currentIdentityConfirmation : undefined,
+    excludedWindowId: currentWindowKnown && currentPanes.length ? currentWindowId : null,
+    confirmation: currentWindowKnown && !topologyError ? currentIdentityConfirmation : undefined,
     confirmationScope: JSON.stringify([navigationConfirmationScope,identitySourceRevision]),
     runs: navigationRuns,
     runsLoaded: navigationRunsLoaded,
@@ -884,9 +956,15 @@ export default function Drawer({
     onIdentity: (expected, fresh) => {
       const live = visibleIdentityWindowsRef.current.find(window => window.id === expected.id);
       if (!live || navigationStructure(live) !== navigationStructure(expected)) return;
+      const detailsAt = hasPaneDetails(fresh) ? Date.now() : undefined;
       setWindowPanes(current => {
-        const panes = mergeNavigationIdentity(current[expected.id] ?? live.paneList, expected.paneList ?? [], fresh);
-        return panes ? {...current, [expected.id]: panes} : current;
+        const previous = current[expected.id]?.panes;
+        if (!previous) return current;
+        const panes = mergeNavigationIdentity(previous, expected.paneList ?? [], fresh);
+        if (!panes && detailsAt === undefined) return current;
+        return { ...current, [expected.id]: {
+          panes: panes ?? previous, ...(detailsAt === undefined ? {} : { detailsAt }),
+        } };
       });
     },
   });
@@ -894,25 +972,32 @@ export default function Drawer({
   const toggleSession = (name: string): void => {
     setExpandedPreferences((current) => ({ ...current, [name]: !expandedSessions.has(name) }));
   };
-  const paneRequestRef = useRef(0);
-  const loadWindowPanes = (window: TmuxWindow): void => {
+  const loadWindowPanes = (window: TmuxWindow, retry = false): void => {
+    if (retry && paneRequestRef.current?.incomplete) {
+      const name = Object.keys(sessionWindows).find(key => sessionWindows[key]?.some(row => row.id === window.id));
+      if (name) {
+        structureRefreshSessionsRef.current.add(name);
+        setRetry(value => value + 1);
+      }
+    }
+    const request = { ...window, incomplete: false };
+    paneRequestRef.current = request;
+    setPaneErrorWindow(null);
     const cached = windowPanes[window.id];
-    // The topology snapshot intentionally omits Agent identity. Reopen the full
-    // pane route only when the picker needs those enriched rows. An enriched row
-    // may omit `agent` when identity is currently unknown, so track completion
-    // separately instead of inspecting individual fields.
-    if (cached && paneDetailsLoadedRef.current.has(window.id)) return;
-    if (cached?.length && cached.every((pane) => Object.hasOwn(pane, 'agent'))) {
-      paneDetailsLoadedRef.current.add(window.id);
+    if (!retry && cached?.detailsAt !== undefined && Date.now() - cached.detailsAt < DRAWER_FRESH_MS
+      && cached.panes.length === window.panes) {
+      setPaneLoadingWindow(null);
       return;
     }
-    setPaneErrorWindow(null);
-    const request = ++paneRequestRef.current;
     setPaneLoadingWindow(window.id);
     void getPanes(window.id, { fresh: true }).then((panes) => {
       if (paneRequestRef.current !== request) return;
-      setWindowPanes((current) => ({ ...current, [window.id]: panes }));
-      paneDetailsLoadedRef.current.add(window.id);
+      if (panes.length < window.panes || new Set(panes.map(pane => pane.id)).size !== panes.length) {
+        request.incomplete = true;
+        throw new Error('Incomplete pane details');
+      }
+      const detailsAt = Date.now();
+      setWindowPanes(current => ({ ...current, [window.id]: { panes, detailsAt } }));
       setPaneLoadingWindow(null);
     }).catch(() => {
       if (paneRequestRef.current !== request) return;
@@ -924,7 +1009,7 @@ export default function Drawer({
     event.stopPropagation();
     if (window.panes <= 1) return;
     if (openPaneWindow === window.id) {
-      paneRequestRef.current += 1;
+      paneRequestRef.current = null;
       setOpenPaneWindow(null);
       setPaneLoadingWindow(null);
       setPaneErrorWindow(null);
@@ -944,7 +1029,7 @@ export default function Drawer({
       const rect = trigger.getBoundingClientRect();
       const menu = paneMenuRef.current;
       const width = menu?.offsetWidth || 220;
-      const paneCount = windowPanes[openPaneWindow]?.length || 0;
+      const paneCount = windowPanes[openPaneWindow]?.panes.length || 0;
       const height = menu?.offsetHeight || Math.min(360, 48 + paneCount * 44);
       const margin = 8;
       const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
@@ -971,7 +1056,7 @@ export default function Drawer({
       const target = event.target;
       const trigger = paneTriggerRefs.current[openPaneWindow];
       if (target instanceof Node && (trigger?.contains(target) || paneMenuRef.current?.contains(target))) return;
-      paneRequestRef.current += 1;
+      paneRequestRef.current = null;
       setOpenPaneWindow(null);
       setPaneLoadingWindow(null);
       setPaneErrorWindow(null);
@@ -981,12 +1066,12 @@ export default function Drawer({
   }, [openPaneWindow]);
 
   useEffect(() => {
-    if (open) return;
-    paneRequestRef.current += 1;
+    if (open && rootView === 'session') return;
+    paneRequestRef.current = null;
     setOpenPaneWindow(null);
     setPaneLoadingWindow(null);
     setPaneErrorWindow(null);
-  }, [open]);
+  }, [open, rootView]);
   const drawerWidth = drawerRef.current?.getBoundingClientRect().width || 360;
   const backdropOpacity = swipeOffset === null
     ? (open ? 1 : 0)
@@ -998,7 +1083,7 @@ export default function Drawer({
   let paneMenuWindow: TmuxWindow | null = null;
   if (openPaneWindow) {
     for (const [name, windows] of Object.entries(sessionWindows)) {
-      if (!hasCurrentRexTopology(name)) continue;
+      if (!bound.includes(name) || !hasCurrentRexTopology(name)) continue;
       const target = windows.find((window) => window.id === openPaneWindow);
       if (target) {
         paneMenuSessionName = name;
@@ -1009,7 +1094,7 @@ export default function Drawer({
   }
   const paneMenuPanes = paneMenuWindow && paneMenuSessionName === currentSessionName
     && paneMenuWindow.id === currentWindowId && currentPanes.length
-    ? currentPanes : paneMenuWindow ? windowPanes[paneMenuWindow.id] || EMPTY_PANES : EMPTY_PANES;
+    ? currentPanes : paneMenuWindow ? windowPanes[paneMenuWindow.id]?.panes || EMPTY_PANES : EMPTY_PANES;
   const menuProject = orderedProjects.find(project => project.id === menuProjectId);
   const menuProjectIndex = menuProject ? orderedProjects.indexOf(menuProject) : -1;
   return (
@@ -1128,7 +1213,7 @@ export default function Drawer({
                     const windowIsPending = pendingWindow?.sessionName === name && pendingWindow.windowId === window.id;
                     const panePickerOpen = openPaneWindow === window.id;
                     const windowLabel = terminalWindowLabel(window);
-                    const panes = windowIsCurrent && currentPanes.length ? currentPanes : windowPanes[window.id] || [];
+                    const panes = windowIsCurrent && currentPanes.length ? currentPanes : windowPanes[window.id]?.panes || [];
                     const rememberedPaneId = getLastPane(window.id);
                     const paneTargetId = windowIsCurrent ? currentPaneId
                       : (rememberedPaneId && panes.some((pane) => pane.id === rememberedPaneId)
@@ -1177,7 +1262,10 @@ export default function Drawer({
                             {window.panes > 1 && <button
                               type="button"
                               className={`session-window-pane-trigger${panePickerOpen ? ' is-open' : ''}`}
-                              ref={(element) => { paneTriggerRefs.current[window.id] = element; }}
+                              ref={(element) => {
+                                if (element) paneTriggerRefs.current[window.id] = element;
+                                else delete paneTriggerRefs.current[window.id];
+                              }}
                               aria-expanded={panePickerOpen}
                               aria-label={`${windowLabel} ${t('drawer.paneSwitcher')}`}
                               onClick={(event) => togglePanePicker(event, window)}
@@ -1275,7 +1363,7 @@ export default function Drawer({
           )}
           {paneErrorWindow === paneMenuWindow.id && <div className="drawer-pane-menu-error" role="alert">
             <span>{t('api.loadFailed')}</span>
-            <button type="button" onClick={(event) => { event.stopPropagation(); loadWindowPanes(paneMenuWindow!); }}>{t('common.retry')}</button>
+            <button type="button" onClick={(event) => { event.stopPropagation(); loadWindowPanes(paneMenuWindow!, true); }}>{t('common.retry')}</button>
           </div>}
           {paneLoadingWindow !== paneMenuWindow.id && paneErrorWindow !== paneMenuWindow.id
             && !paneMenuPanes.length && <div className="drawer-pane-menu-empty">{t('drawer.panesEmpty')}</div>}

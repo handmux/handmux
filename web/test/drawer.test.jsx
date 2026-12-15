@@ -436,6 +436,152 @@ describe('Drawer (bound sessions)', () => {
     expect(row.querySelector('.session-window-pane-inbox-dot.needs')?.getAttribute('aria-label')).toBe('需要你');
   });
 
+  describe('pane detail lifetime', () => {
+    const session = { id: '$1', name: 'main' };
+    const panes = [{ id: '%1', command: 'zsh' }, { id: '%2', command: 'node' }];
+    const details = panes.map(pane => ({ ...pane, agent: null }));
+    const split = { id: '@1', name: 'split', panes: 2, paneList: panes };
+    const props = { bound: ['main'], navigationIdentityReady: false };
+    const toggle = async () => {
+      await act(async () => { fireEvent.click(container.querySelector('[data-window-id="@1"] .session-window-pane-trigger')); });
+    };
+    const options = () => document.querySelectorAll('.drawer-pane-menu .dd-option');
+    beforeEach(() => {
+      getSessionTopology.mockResolvedValue([{ session, windows: [split] }]);
+      getPanes.mockResolvedValue(details);
+    });
+
+    it.each(['picker', 'current', 'identity'])('reuses %s details for five seconds and only refreshes on reopen', async source => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+      await render({ ...props, navigationIdentityReady: source === 'identity',
+        ...(source === 'current' ? { currentSessionName: 'main', currentWindowId: '@1', currentPanes: details } : {}) });
+      await toggle();
+      expect(getPanes).toHaveBeenCalledTimes(source === 'current' ? 0 : 1);
+      expect(options()).toHaveLength(2);
+      getPanes.mockClear();
+      await toggle();
+      clock.mockReturnValue(5999);
+      await toggle();
+      expect(getPanes).not.toHaveBeenCalled();
+      clock.mockReturnValue(6000);
+      await toggle();
+      expect(getPanes).not.toHaveBeenCalled();
+      await toggle();
+      expect(getPanes.mock.calls).toEqual([['@1', { fresh: true }]]);
+      expect(getSessionTopology).toHaveBeenCalledOnce();
+    });
+
+    it.each(['empty', 'partial', 'error'])('keeps complete rows and allows retry after an %s result', async failure => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+      await render(props);
+      await toggle();
+      await toggle();
+      clock.mockReturnValue(6000);
+      if (failure === 'error') getPanes.mockRejectedValueOnce(new Error('offline'));
+      else getPanes.mockResolvedValueOnce(failure === 'empty' ? [] : details.slice(0, 1));
+      await toggle();
+      expect(options()).toHaveLength(2);
+      expect(document.querySelectorAll('.drawer-pane-menu .terminal-mark')).toHaveLength(2);
+      await act(async () => { fireEvent.click(document.querySelector('.drawer-pane-menu-error button')); });
+      expect(getPanes).toHaveBeenCalledTimes(3);
+      expect(document.querySelector('.drawer-pane-menu-error')).toBeNull();
+    });
+
+    it('retains details across collapse, incomplete responses and topology errors', async () => {
+      await render(props);
+      await toggle();
+      await toggle();
+      const title = container.querySelector('.session-section-title');
+      await act(async () => { fireEvent.click(title); });
+      getSessionTopology.mockResolvedValueOnce([]);
+      await act(async () => { fireEvent.click(title); });
+      getSessionTopology.mockResolvedValueOnce([{ session, windows: [{ ...split, paneList: panes.slice(0, 1) }] }]);
+      await render({ ...props, windowOrderVersion: 1 });
+      getSessionTopology.mockRejectedValueOnce(new Error('offline'));
+      await render({ ...props, windowOrderVersion: 2 });
+      await toggle();
+      expect(options()).toHaveLength(2);
+      expect(getPanes).toHaveBeenCalledOnce();
+    });
+
+    it.each(['window', 'session', 'replacement', 'unbind'])('drops details on confirmed %s removal even when ids are reused', async change => {
+      await render(props);
+      await toggle();
+      expect(document.querySelectorAll('.drawer-pane-menu .terminal-mark')).toHaveLength(2);
+      if (change === 'window') getSessionTopology.mockResolvedValueOnce([{ session, windows: [] }]);
+      if (change === 'session') getSessions.mockResolvedValueOnce([]);
+      if (change === 'replacement') {
+        const next = { ...session, id: '$3' };
+        getSessions.mockResolvedValueOnce([next]);
+        getSessionTopology.mockResolvedValueOnce([{ session: next, windows: [split] }]);
+      }
+      await render({ ...props, windowOrderVersion: 1, ...(change === 'unbind' ? { bound: [], open: false } : {}) });
+      expect(document.querySelector('.drawer-pane-menu')).toBeNull();
+      if (change !== 'replacement') await render({ ...props, windowOrderVersion: 2 });
+      getPanes.mockReturnValueOnce(new Promise(() => {}));
+      await toggle();
+      expect(getPanes).toHaveBeenCalledTimes(2);
+      expect(document.querySelector('.drawer-pane-menu .terminal-mark')).toBeNull();
+    });
+
+    it('refreshes the outline on manual retry when another client closed a pane', async () => {
+      getPanes.mockResolvedValue(details.slice(0, 1));
+      await render(props);
+      await toggle();
+      expect(getSessionTopology).toHaveBeenCalledOnce();
+      getSessionTopology.mockResolvedValue([{ session, windows: [shellWindow('@1', 'split')] }]);
+      await act(async () => { fireEvent.click(document.querySelector('.drawer-pane-menu-error button')); });
+      expect(getSessionTopology).toHaveBeenCalledTimes(2);
+      expect(document.querySelector('.drawer-pane-menu')).toBeNull();
+      expect(container.querySelector('.session-window-pane-trigger')).toBeNull();
+    });
+
+    it('never imports canonical panes from an older same-name session with a reused window id', async () => {
+      const active = { ...props, currentSessionName: 'main', currentSessionId: '$1', currentWindowId: '@1',
+        currentPanes: details, currentPaneId: '%1' };
+      await render(active);
+      await toggle();
+      expect(getPanes).not.toHaveBeenCalled();
+      const replacement = { ...session, id: '$3' };
+      getSessions.mockResolvedValue([replacement]);
+      getSessionTopology.mockResolvedValue([{ session: replacement, windows: [split] }]);
+      await render({ ...active, windowOrderVersion: 1 });
+      getPanes.mockReturnValueOnce(new Promise(() => {}));
+      await toggle();
+      expect(getPanes).toHaveBeenCalledOnce();
+      expect(document.querySelector('.drawer-pane-menu .terminal-mark')).toBeNull();
+      expect(container.querySelector('.session-window-row.is-current')).toBeNull();
+    });
+
+    it('keeps unrelated requests shared but cannot rejoin an unbound session’s old topology', async () => {
+      let finish;
+      getSessionTopology.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await render({ navigationIdentityReady: false });
+      await render({ navigationIdentityReady: false, bound: ['server'] });
+      expect(getSessionTopology).toHaveBeenCalledOnce();
+      await render({ navigationIdentityReady: false });
+      expect(getSessionTopology).toHaveBeenLastCalledWith(['$1']);
+      await act(async () => finish([{ session, windows: [shellWindow('@old', 'stale')] },
+        { session: { id: '$2', name: 'server' }, windows: [shellWindow('@2', 'other')] }]));
+      expect(container.querySelector('[data-window-id="@old"]')).toBeNull();
+      expect(container.querySelector('[data-window-id="@1"]')).not.toBeNull();
+      expect(container.querySelector('[data-window-id="@2"]')).not.toBeNull();
+    });
+
+    it('ignores a delayed detail response after removing and recreating a window', async () => {
+      let finish;
+      getPanes.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await render(props);
+      await toggle();
+      getSessionTopology.mockResolvedValueOnce([{ session, windows: [] }]);
+      await render({ ...props, windowOrderVersion: 1 });
+      await render({ ...props, windowOrderVersion: 2 });
+      await act(async () => finish(details));
+      await toggle();
+      expect(getPanes).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('reads the selected pane picker live on open and manual retry', async () => {
     const panes = [{ id: '%1', command: 'node' }, { id: '%2', command: 'zsh' }];
     persistentTopology([
@@ -1154,6 +1300,51 @@ describe('project row menu',()=>{
   renameProject.mockResolvedValue({...project,name:'研发 项目',version:2});await projectMenu();await renameTo('研发 项目');
   expect(renameProject).toHaveBeenCalledWith('p1','研发 项目',1);
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['研发 项目','Other']);
+ });
+ it('accepts a later authoritative omission after a rename',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);
+  await render({rootView:'project'});
+  renameProject.mockResolvedValue({...project,name:'Renamed',version:2});
+  await projectMenu(); await renameTo('Renamed');
+  expect(projectNames()).toEqual(['Renamed','Other']);
+  await render({rootView:'session'});
+  listProjects.mockResolvedValue([secondProject]);
+  await render({rootView:'project'});
+  expect(projectNames()).toEqual(['Other']);
+ });
+ it('closes a remotely archived project and excludes it from a pending catalog response',async()=>{
+  const onUnbindProject=vi.fn();
+  const props={rootView:'project',onUnbindProject};
+  listProjects.mockResolvedValue([project,secondProject]);
+  await render(props);
+  let resolve; listProjects.mockReturnValueOnce(new Promise(done=>{resolve=done;}));
+  await render({...props,open:false}); await render(props);
+  await projectMenu();
+  await act(async()=>window.dispatchEvent(new StorageEvent('storage',{key:'handmux.project-agent-change',
+    newValue:JSON.stringify({kind:'projectRemoved',projectId:project.id})})));
+  expect(onUnbindProject).toHaveBeenCalledWith(project.id);
+  expect(container.querySelector('.sheet-action')).toBeNull();
+  expect(projectNames()).toEqual(['Other']);
+  await act(async()=>resolve([project,secondProject]));
+  expect(projectNames()).toEqual(['Other']);
+  listProjects.mockReturnValueOnce(new Promise(()=>{}));
+  await act(async()=>container.querySelector('.drawer-bind').click());
+  expect(container.querySelector('.bind-session-list .bind-session-row')).toBeNull();
+ });
+ it('ignores a late rename after archival in another tab, including the available-project sheet',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);
+  let resolve;
+  renameProject.mockReturnValueOnce(new Promise(done=>{resolve=done;}));
+  await render({rootView:'project'});
+  await projectMenu(); await renameTo('Renamed');
+  await act(async()=>window.dispatchEvent(new StorageEvent('storage',{key:'handmux.project-agent-change',
+    newValue:JSON.stringify({kind:'projectRemoved',projectId:project.id})})));
+  await act(async()=>resolve({...project,name:'Renamed',version:2}));
+  expect(projectNames()).toEqual(['Other']);
+  listProjects.mockReturnValueOnce(new Promise(()=>{}));
+  await act(async()=>container.querySelector('.drawer-bind').click());
+  expect(container.textContent).not.toContain('Renamed');
+  expect(container.querySelector('.bind-session-list .bind-session-row')).toBeNull();
  });
  it('retains rename draft on conflict and refreshes its version for explicit retry',async()=>{
   listProjects.mockResolvedValue([project]);await render({rootView:'project'});

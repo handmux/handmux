@@ -2607,6 +2607,26 @@ describe('App window switching', () => {
     expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('rechecks panes on foreground wake after selection (background switch %s)', async background => {
+    const session = { id: '$7', name: 'current' };
+    const win = { id: '@1', name: 'one', panes: 1, active: true, activePaneId: '%1' };
+    const pane = { id: '%1', active: true, width: 80, agent: null };
+    localStorage.setItem('tw_bound', JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    const target = background ? { ...win, id: '@2', active: false } : win;
+    api.getWindows.mockResolvedValue(background ? [win, target] : [win]);
+    api.getPanes.mockResolvedValue([pane]);
+    await renderApp();
+    if (background) Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    await act(async () => { await windowBarProps().onSelectWindow(target); });
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    api.getPanes.mockClear().mockResolvedValue([{ ...pane, id: '%2' }]);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await flush();
+    expect(api.getPanes).toHaveBeenCalledWith(target.id, expect.objectContaining({ fresh: true }));
+    expect(terminalProps().pane).toBe('%2');
+  });
+
   it('preserves the Dock for current window/pane reselect and A → slow B → A', async () => {
     const session={id:'$7',name:'current'};
     const first={id:'@1',name:'one',panes:1,active:true,activePaneId:'%1'};
@@ -6760,8 +6780,10 @@ it('keeps the other Rex window selected after a pending pane close and reconcile
   fireEvent.click(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' }));
   await act(async () => { await windowBarProps().onSelectWindow(only); });
   api.getPanes.mockImplementation(async id => id === mixed.id ? [placeholder] : [otherPane]);
+  localStorage.setItem(`tw_chat_agent_${shell.id}`, 'codex');
   await act(async () => closing.resolve());
   await flush();
+  expect(localStorage.getItem(`tw_chat_agent_${shell.id}`)).toBeNull();
   expect(windowBarProps()).toMatchObject({ currentWindowId: only.id, currentPaneId: otherPane.id });
   expect(windowBarProps().windows.find(row => row.id === mixed.id)).toMatchObject({ panes: 1, paneList: [placeholder] });
 });

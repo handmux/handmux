@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { subscribeProjectAgents } from './useProjectAgents.js';
 import { listProjectTerminals } from './api.js';
 import type { ProjectTerminal, ProjectTerminalSnapshot } from './contracts.js';
 
@@ -47,11 +48,10 @@ const empty = (): State => ({snapshots: [], loaded: false, loading: false, error
 
 export function useProjectTerminals(projectIds: readonly string[], active: boolean) {
   const [states, setStates] = useState<Record<string, State>>({});
-  const epochs = useRef(new Map<string, number>());
+  const archived = useRef(new Set<string>());
+  const pending = useRef(new Map<string, Map<string, ProjectTerminalSnapshot>>());
   const removed = useRef(new Set<string>());
-  const metadata = useRef(new Map<string, ProjectTerminal>());
-  const mutations = useRef(new Map<string, {revision: number; snapshot: ProjectTerminalSnapshot}>());
-  const revision = useRef(0);
+  const metadata = useRef(new Map<string, Map<string, ProjectTerminal>>());
   const mounted = useRef(true);
   const isRemoved = useCallback((id: string) => removed.current.has(id), []);
 
@@ -60,11 +60,25 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
     return () => { mounted.current = false; };
   }, []);
 
+  useEffect(() => subscribeProjectAgents(change => {
+    if (change.kind !== 'projectRemoved') return;
+    const {projectId} = change;
+    archived.current.add(projectId);
+    pending.current.delete(projectId);
+    metadata.current.delete(projectId);
+    setStates(rows => {
+      if (!rows[projectId]) return rows;
+      const next = {...rows};
+      delete next[projectId];
+      return next;
+    });
+  }), []);
+
   const apply = useCallback((change: ProjectTerminalChange) => {
     if (change.kind === 'removed') {
       removed.current.add(change.terminalId);
-      metadata.current.delete(change.terminalId);
-      mutations.current.delete(change.terminalId);
+      metadata.current.get(change.projectId)?.delete(change.terminalId);
+      pending.current.get(change.projectId)?.delete(change.terminalId);
       setStates(rows => rows[change.projectId] ? {
         ...rows,
         [change.projectId]: {
@@ -76,12 +90,17 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
     }
     const terminal = change.kind === 'saved' ? change.snapshot.terminal : change.terminal;
     const {id, projectId} = terminal;
-    if (removed.current.has(id)) return;
-    const known = metadata.current.get(id);
+    if (archived.current.has(projectId) || removed.current.has(id)) return;
+    const project = metadata.current.get(projectId) ?? new Map<string, ProjectTerminal>();
+    const known = project.get(id);
     const newest = known && known.version > terminal.version ? known : terminal;
-    metadata.current.set(id, newest);
+    if (change.kind === 'saved' && change.snapshot.runtime.status === 'exited') project.delete(id);
+    else {
+      project.set(id, newest);
+      metadata.current.set(projectId, project);
+    }
     if (change.kind === 'saved') {
-      mutations.current.set(id, {revision: ++revision.current, snapshot: {...change.snapshot, terminal: newest}});
+      pending.current.get(projectId)?.set(id, {...change.snapshot, terminal: newest});
     }
     setStates(rows => {
       const state = rows[projectId] ?? empty();
@@ -99,30 +118,36 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
   useEffect(() => subscribeProjectTerminals(apply), [apply]);
 
   const refresh = useCallback(async (projectId: string) => {
-    const epoch = (epochs.current.get(projectId) ?? 0) + 1;
-    epochs.current.set(projectId, epoch);
-    const started = revision.current;
-    const current = () => mounted.current && epochs.current.get(projectId) === epoch;
+    if (archived.current.has(projectId)) return;
+    const saved = new Map<string, ProjectTerminalSnapshot>();
+    pending.current.set(projectId, saved);
+    const current = () => mounted.current && pending.current.get(projectId) === saved;
     setStates(rows => ({...rows, [projectId]: {...rows[projectId] ?? empty(), loading: true, error: null}}));
     try {
       const snapshots = await listProjectTerminals(projectId);
       if (!current()) return;
       const items = new Map(snapshots.filter(row => !removed.current.has(row.terminal.id))
         .map(row => [row.terminal.id, row]));
-      for (const {snapshot, revision: changed} of mutations.current.values()) {
-        if (changed > started && snapshot.terminal.projectId === projectId && !removed.current.has(snapshot.terminal.id)) {
-          items.set(snapshot.terminal.id, snapshot);
-        }
-      }
+      for (const [id, snapshot] of saved) items.set(id, snapshot);
+      // Replace this project's metadata only after its current request succeeded.
+      const previous = metadata.current.get(projectId);
+      const live = new Map<string, ProjectTerminal>();
       for (const [id, snapshot] of items) {
-        const known = metadata.current.get(id);
-        if (known && known.version > snapshot.terminal.version) items.set(id, {...snapshot, terminal: known});
-        else metadata.current.set(id, snapshot.terminal);
+        if (snapshot.runtime.status === 'exited') {
+          items.delete(id);
+          continue;
+        }
+        const known = previous?.get(id);
+        const newest = known && known.version > snapshot.terminal.version ? known : snapshot.terminal;
+        live.set(id, newest);
+        if (newest !== snapshot.terminal) items.set(id, {...snapshot, terminal: newest});
       }
+      if (live.size) metadata.current.set(projectId, live);
+      else metadata.current.delete(projectId);
       setStates(rows => ({
         ...rows,
         [projectId]: {
-          snapshots: [...items.values()].filter(row => row.runtime.status !== 'exited'),
+          snapshots: [...items.values()],
           loaded: true, loading: false, error: null,
         },
       }));
@@ -131,6 +156,8 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
         ...rows,
         [projectId]: {...rows[projectId] ?? empty(), loading: false, error: error instanceof Error ? error.message : String(error)},
       }));
+    } finally {
+      if (current()) pending.current.delete(projectId);
     }
   }, []);
 
@@ -140,7 +167,7 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
     const ids = JSON.parse(key) as string[];
     for (const id of ids) void refresh(id);
     return () => {
-      for (const id of ids) epochs.current.set(id, (epochs.current.get(id) ?? 0) + 1);
+      for (const id of ids) pending.current.delete(id);
     };
   }, [key, active, refresh]);
 

@@ -754,6 +754,12 @@ export default function App() {
   const [completedChatEntry, setCompletedChatEntry] = useState<CompletedChatEntryRequest | null>(null);
   const completedChatEntrySeqRef = useRef(0);
   const conversationIdentityByPaneRef = useRef(new Map<string, AgentConversationIdentity>());
+  const chatAgentByPaneRef = useRef(new Map<string, string>());
+  const forgetPaneAgent = useCallback((paneId: string) => {
+    chatAgentByPaneRef.current.delete(paneId);
+    clearPaneConversationIdentities(conversationIdentityByPaneRef.current, paneId);
+    try { localStorage.removeItem(`tw_chat_agent_${paneId}`); } catch { /* storage unavailable */ }
+  }, []);
   const [docToast, setDocToast] = useState<string | null>(null); // transient error toast for absolute-path doc failures
   const [restartToast, setRestartToast] = useState<string | null>(null);
   const [bindToast, setBindToast] = useState<{ text: string; perspective?: RootView } | null>(null); // only switch notices belong to a perspective
@@ -793,7 +799,9 @@ export default function App() {
   useEffect(() => {
     try { localStorage.removeItem('handmux.project-agent-display.v1'); } catch { /* device storage unavailable */ }
   }, []);
-  const prefetchedPanesRef = useRef(new Map<string, HostPane[]>());
+  // Only the exact pane array published by a switch can satisfy its first topology read.
+  // An abandoned switch must not keep panes alive or supply a later foreground refresh.
+  const prefetchedPanesRef = useRef(new WeakSet<HostPane[]>());
   // WindowBar switches and the topology poll can start together. Share the same pane request so the
   // switch has one authoritative result instead of racing two fetches for the same window.
   const paneRequestsRef = useRef(new Map<string, Promise<HostPane[]>>());
@@ -1482,7 +1490,7 @@ export default function App() {
   }, []);
   const publishSession = useCallback((workspace:CurrentWorkspace,privateTarget=false):void=>{
     const {session,window,panes,paneId}=workspace;
-    if(panes.every(pane=>Object.hasOwn(pane,'agent')))prefetchedPanesRef.current.set(window.id,panes);
+    if(panes.every(pane=>Object.hasOwn(pane,'agent')))prefetchedPanesRef.current.add(panes);
     const previous = currentRef.current;
     if (previous?.session.id !== session.id || previous.window.id !== window.id || previous.paneId !== paneId) {
       setControlsRevision(revision => revision + 1);
@@ -1660,7 +1668,7 @@ export default function App() {
       // yet. The switch epoch and session identity already reject late work from another navigation; do
       // not discard a valid explicit click merely because the local window list is one poll behind.
       if (!latest || latest.session.id !== currentSession.session.id) return null;
-      prefetchedPanesRef.current.set(window.id, panes);
+      prefetchedPanesRef.current.add(panes);
       // Wake identity enrichment even when this is a reselect of the current window.
       if (panes.some(pane => pane.agentIdentityPending)) setTopologyRefreshRevision(revision => revision + 1);
       if (latest.window.id !== window.id || latest.paneId !== paneId) setControlsRevision((revision) => revision + 1);
@@ -1952,7 +1960,7 @@ export default function App() {
         const paneId = pickSelectionPane(panes, rememberedPaneId, selection.paneId);
         // The request is authoritative for the next topology poll, so consume it instead of issuing a
         // duplicate lookup after the current Window id changes.
-        prefetchedPanesRef.current.set(selectedWindow.id, panes);
+        prefetchedPanesRef.current.add(panes);
         // Wake identity enrichment even when this is a reselect of the current window.
         if (panes.some(pane => pane.agentIdentityPending)) setTopologyRefreshRevision(revision => revision + 1);
         setControlsRevision((revision) => revision + 1);
@@ -3572,6 +3580,7 @@ export default function App() {
       const { panes, selectPaneId } = await runClosePane({
         paneId, windowId, viewedPaneId, api: { closePane: apiClosePane }, getPanes, pickId,
       });
+      if (!panes.some(pane => pane.id === paneId)) forgetPaneAgent(paneId);
       if (navigationEpoch !== sessionSelectionRef.current) return;
       finishClose();
       refreshPanes(windowId, panes);
@@ -3596,7 +3605,7 @@ export default function App() {
       }
       window.alert(t('pane.closeFailed'));
     }
-  }, [managePane, current, refreshPanes, selectPane, onAuthFail, closePaneManagement]);
+  }, [managePane, current, refreshPanes, selectPane, onAuthFail, closePaneManagement, forgetPaneAgent]);
 
   // Split a SINGLE-pane window straight from its manage sheet — works whether or not it's the open
   // window (a background window has no map to long-press). We split its active pane, then switch the
@@ -3877,7 +3886,6 @@ export default function App() {
   const authoritativePaneRun = authoritativePaneSession ?? (projectLiveReady ? agentDiscovery : null)?.runs.find((candidate) => (
     candidate.paneId === currentPaneId
   )) ?? null;
-  const chatAgentByPaneRef = useRef(new Map<string, string>());
   const currentAgent = currentPaneAgent(current, states, conversationActivationOwnershipPin);
   const rememberedRestartAgent = currentPaneId
     ? chatAgentByPaneRef.current.get(currentPaneId)
@@ -3939,9 +3947,7 @@ export default function App() {
     && !(lens === 'chat' && (durableConversationRecovery || recoveryLookupUncertain))) {
     // A shell must not resurrect an old conversation after the user leaves chat. While chat is selected,
     // its verified identity owns the readable history, independently of the current process/run lease.
-    chatAgentByPaneRef.current.delete(current.paneId);
-    clearPaneConversationIdentities(conversationIdentityByPaneRef.current, current.paneId);
-    localStorage.removeItem(`tw_chat_agent_${current.paneId}`);
+    forgetPaneAgent(current.paneId);
   }
   const persistedChatAgent = current?.paneId
     ? localStorage.getItem(`tw_chat_agent_${current.paneId}`) : null;
@@ -4892,6 +4898,8 @@ export default function App() {
   // getWindows request while retaining live updates after the first tick.
   useEffect(() => {
     topologyPollKeyRef.current = null;
+    // A selection completed in the background must be rechecked on foreground wake.
+    if (document.hidden && current) prefetchedPanesRef.current.delete(current.panes);
   }, [current?.window?.id, current?.session?.id]);
   const fetchCurrentTopology = async (periodic: boolean) => {
     const windowId = current?.window?.id;
@@ -4910,8 +4918,8 @@ export default function App() {
     const geometryRevision = windowGeometryRevisionRef.current.get(windowId) ?? 0;
     const windowGeometryRevisions = new Map(windowGeometryRevisionRef.current);
     const pending = paneRequestsRef.current.get(windowId);
-    const prefetched = pending ? null : prefetchedPanesRef.current.get(windowId);
-    if (prefetched) prefetchedPanesRef.current.delete(windowId);
+    const fromSelection = prefetchedPanesRef.current.delete(current.panes);
+    const prefetched = fromSelection && !periodic && topologyPollKeyRef.current === null ? current.panes : null;
     let panes:HostPane[];let windows:HostWindow[]|null;
     try {
       panes = pending ? await pending : (prefetched || await readPanes(!periodic));
@@ -5300,6 +5308,7 @@ export default function App() {
       <Drawer
         open={drawerOpen}
         onOpen={openDrawer}
+        currentSessionId={current?.session?.id ?? null}
         currentSessionName={current?.session?.name ?? null}
         savedProject={savedProject}
         currentProjectId={selectedProjectId ?? null}

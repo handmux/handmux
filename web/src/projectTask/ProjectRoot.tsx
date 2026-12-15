@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ApiError } from '../apiErrors.js';
 import DirPicker from '../components/DirPicker.jsx';
 import { t } from '../i18n';
+import { removeProjectLists } from './useProjectAgents.js';
 import { getLastProject, setLastProject } from '../storage.js';
 import {
   archiveProject,
@@ -354,6 +355,7 @@ export default function ProjectRoot({ drawerOpen, inbox, inset, onOpenDrawer, on
     setMutationError(null);
     try {
       await archiveProject(current.id, current.version);
+      removeProjectLists(current.id);
       setManagementOpen(false);
       setSelectedTask(null);
       taskRequest.current += 1;
