@@ -1105,7 +1105,6 @@ export default function App() {
     setPaneSplitError(null);
     setManagePane(null);
   }, []);
-  const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
 
   const onAuthFail = useCallback((error?: unknown) => {
     ++projectAdoptionContextRef.current.account;
@@ -1197,6 +1196,8 @@ export default function App() {
   }, [fetchDiscoverySnapshot, handledAuth]);
   const retryProjectDiscovery = useCallback(() => fetchDiscoverySnapshot().then(applyDiscoverySnapshot),
     [fetchDiscoverySnapshot, applyDiscoverySnapshot]);
+  const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
+  const recoveryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const recovery = useWorkspaceRecovery(!needToken, handledAuth, setBound);
   const { close: closeRecovery, reset: clearRecoveryOperation, open: recoveryDialogOpen } = recovery;
   const rebindAfterRecovery = useCallback(() => {
@@ -1212,9 +1213,10 @@ export default function App() {
     window.addEventListener('popstate', onPop);
     const fallback = setTimeout(open, 300);
     closeRecovery();
+    setSettingsOpen(false);
   }, [closeRecovery]);
-  const openRecoveryFromDrawer = () => {
-    setDrawerOpen(false);
+  const openRecovery = (trigger: HTMLButtonElement | null) => {
+    recoveryTriggerRef.current = trigger;
     void recovery.show();
   };
 
@@ -1360,9 +1362,7 @@ export default function App() {
     },
     setOpen: browser.setOpen,
   });
-  useBackButton(drawerOpen || recoveryDialogOpen, () => {
-    if (recoveryDialogOpen) closeRecovery(); else setDrawerOpen(false);
-  });
+  useBackButton(drawerOpen, () => setDrawerOpen(false));
   useBackButton(inboxOpen, () => setInboxOpen(false));
   useBackButton(usageOpen, () => setUsageOpen(false));
   useBackButton(bindOpen, () => setBindOpen(false));
@@ -1382,6 +1382,7 @@ export default function App() {
     if (localUrlPrompt) closeLocalUrl(); else setDocLinkPrompt(null);
   });
   useBackButton(settingsOpen, () => setSettingsOpen(false));
+  useBackButton(recoveryDialogOpen, closeRecovery);
   useBackButton(showServerReloadDialog,
     () => setServerReloadDialogDismissed(true));
   useBackButton(changelogOpen, () => setChangelogOpen(false));
@@ -5198,7 +5199,7 @@ export default function App() {
           onClick={reopenFiles} aria-label={t('app.files')} title={t('app.files')}><FolderIcon /></button>
       </header>
       {recovery.pending && !recovery.operation && !recovery.open && !editingWorkspace && !displayWorkspace && (
-        <button type="button" className="workspace-restore-hint" onClick={openRecoveryFromDrawer}>
+        <button type="button" className="workspace-restore-hint" onClick={() => openRecovery(drawerMenuRef.current)}>
           {t('workspace.available')} · {t('workspace.view')}
         </button>
       )}
@@ -5213,6 +5214,10 @@ export default function App() {
         onDeviceLoggedOut={() => { setSettingsOpen(false); onAuthFail(); }}
         onLogout={() => { if (hasDeviceSession()) setLogoutConfirm(true); else void logout(); }}
         workspaceProtection={recovery.protection}
+        recoveryOpen={recoveryDialogOpen}
+        recoveryPending={!!recovery.pending}
+        recoveryOperation={recovery.operation}
+        onOpenRecovery={(event) => openRecovery(event.currentTarget)}
         chatTone={chatTone}
         onChatTone={pickChatTone}
         conversationFontSize={conversationFontSize}
@@ -5314,9 +5319,6 @@ export default function App() {
         onTakeoverRequest={(orphan) => {
           if (orphan.sessionId) setTakeoverTarget({ ...orphan, sessionId: orphan.sessionId });
         }}
-        recoveryPending={!!recovery.pending}
-        recoveryOperation={recovery.operation}
-        onOpenRecovery={openRecoveryFromDrawer}
         projectTaskBeta={projectTaskBeta}
         onSwitchProject={() => switchPerspective('project')}
         onSwitchSession={() => switchPerspective('session')}
@@ -5368,6 +5370,7 @@ export default function App() {
         onConfirm={() => { void logout(); }} />}
       <WorkspaceRestoreDialog
         open={recoveryDialogOpen}
+        returnFocusRef={recoveryTriggerRef}
         checkpoints={recovery.checkpoints}
         selection={recovery.selection}
         loading={recovery.loading}
@@ -5375,7 +5378,6 @@ export default function App() {
         onSelect={recovery.show}
         plan={recovery.plan}
         operation={recovery.operation}
-        returnFocusRef={drawerMenuRef}
         onRestore={recovery.restore}
         {...(recovery.pending && recovery.pending.checkpointId === recovery.plan?.checkpointId ? { onIgnore: recovery.ignore } : {})}
         onClose={closeRecovery}

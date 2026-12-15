@@ -3063,9 +3063,25 @@ describe('App perspective restore request stages',()=>{
 });
 
 describe('App workspace recovery', () => {
+  function recoveryRow() {
+    return screen.getByRole('button', { name: /^工作区恢复/ });
+  }
+
+  async function openRecoverySettings() {
+    fireEvent.click(requiredElement(document, '.drawer-settings'));
+    await flush();
+  }
+
+  async function logoutFromRecovery() {
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+  }
+
   async function renderRecovery() {
     const view = await renderApp();
-    fireEvent.click(requiredElement(view.container, '.workspace-recovery-card'));
+    await openRecoverySettings();
+    fireEvent.click(recoveryRow());
     await flush();
     return view;
   }
@@ -3151,40 +3167,40 @@ describe('App workspace recovery', () => {
     expect(api.getSessions).toHaveBeenCalledTimes(sessionsAtEntry);
     expect(api.getWorkspaceCheckpoints).not.toHaveBeenCalled();
     expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
-    fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
+    await openRecoverySettings();
+    expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
+    expect(recoveryRow().textContent).toContain('检测到可恢复的工作区');
+    fireEvent.click(recoveryRow());
     await flush();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: '恢复' })).toBeTruthy();
   });
 
-  it('shows only a Drawer card when tmux already has a live session', async () => {
+  it.each(['close', 'back'])('opens recovery in General settings and restores focus on %s', async (action) => {
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     const { container } = await renderApp();
-
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    fireEvent.click(requiredElement(container, '.hamburger'));
+    await flush();
+    expect(screen.queryByRole('button', { name: /^工作区恢复/ })).toBeNull();
+    await openRecoverySettings();
+    const row = recoveryRow();
+    expect(row.closest('.settings-page-group')?.textContent).toContain('通用');
+    expect(row.textContent).not.toContain('检测到可恢复的工作区');
     expect(getWorkspacePromptState('checkpoint-a')).toEqual({});
-  });
-
-  it('swaps the Drawer for the recovery dialog and restores focus to the visible menu button', async () => {
-    api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
-    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
-    const { container } = await renderApp();
-    const menu = requiredElement<HTMLButtonElement>(container, '.hamburger');
-    fireEvent.click(menu);
+    // A touch click need not focus the row before the settings page becomes inert.
+    fireEvent.click(row);
     await flush();
-    const card = requiredElement<HTMLElement>(container, '.workspace-recovery-card');
-    card.focus();
-    fireEvent.click(card);
-    await flush();
-
-    expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(false);
     expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    if (action === 'close') fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    else act(() => backButtons.entries.at(-1)?.close());
     await flush();
-    expect(document.activeElement).toBe(menu);
+    expect(document.activeElement).toBe(row);
+    expect(recoveryRow()).toBe(row);
+    act(() => backButtons.entries.at(-1)?.close());
+    await flush();
+    expect(container.querySelector('.settings-page')).toBeNull();
+    expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(true);
   });
 
   it('keeps recovery discoverable after the device ignores a pending backup, without opening automatically', async () => {
@@ -3198,13 +3214,14 @@ describe('App workspace recovery', () => {
     await flush(15_000);
     expect(getWorkspacePromptState('checkpoint-a')).toEqual({});
     expect(container.querySelector('.workspace-restore-hint')).toBeTruthy();
-    fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
+    await openRecoverySettings();
+    fireEvent.click(recoveryRow());
     await flush();
     fireEvent.click(screen.getByRole('button', { name: '忽略此备份' }));
     await flush(15_000);
     expect(getWorkspacePromptState('checkpoint-a')).toEqual({ ignored: true });
     expect(container.querySelector('.workspace-restore-hint')).toBeNull();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
+    expect(recoveryRow()).toBeTruthy();
   });
 
   it('applies a remote mapping from status even after the prompt expires', async () => {
@@ -3362,7 +3379,8 @@ describe('App workspace recovery', () => {
     await flush(1_000); // 503 poll; operationId must be retained
     await flush(1_000); // disconnected transport poll; operationId must still be retained
     await flush(1_000); // running 2 / 3
-    fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
+    expect(recoveryRow().textContent).toContain('正在恢复 2 / 3…');
+    fireEvent.click(recoveryRow());
     await flush();
     expect(within(screen.getByRole('dialog', { name: '工作区恢复' })).getByText('正在恢复 2 / 3…')).toBeTruthy();
     await flush(1_000); // succeeded
@@ -3382,6 +3400,7 @@ describe('App workspace recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: '重新绑定会话' }));
     await flush(300);
     expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(container.querySelector('.settings-page')).toBeNull();
     expect(screen.getByRole('dialog', { name: '绑定会话' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'project-restored' })).toBeTruthy();
   });
@@ -3405,13 +3424,12 @@ describe('App workspace recovery', () => {
       }],
     });
 
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
 
     expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
     expect(screen.getByText(/project：Agent 未能自动续接/)).toBeTruthy();
     expect(screen.queryByText(/private\/agent-secret/)).toBeNull();
@@ -3428,21 +3446,19 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present' }],
     });
 
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     await flush(15_000);
     expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
     await flush(15_000);
     expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
   });
 
   it('keeps the completion result without attempting to open the restored session', async () => {
@@ -3467,13 +3483,12 @@ describe('App workspace recovery', () => {
     api.getPanes.mockResolvedValue([{ id: '%40', width: 80 }]);
     api.getWorkspaceRestoreOperation.mockResolvedValue(terminal);
 
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
     expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(screen.getByText('本次恢复：1 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(api.getSessions).not.toHaveBeenCalled();
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(api.getPanes).not.toHaveBeenCalled();
@@ -3503,7 +3518,7 @@ describe('App workspace recovery', () => {
     api.getPanes.mockResolvedValue([{ id: '%45', width: 80 }]);
     api.getWorkspaceRestoreOperation.mockResolvedValue(terminal);
 
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
@@ -3512,7 +3527,6 @@ describe('App workspace recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
     expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -3539,7 +3553,7 @@ describe('App workspace recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
 
-    await triggerLogout();
+    await logoutFromRecovery();
     await flush();
     start.resolve({ operationId: 'operation-stale', status: 'pending' });
     await flush();
@@ -3613,7 +3627,7 @@ describe('App workspace recovery', () => {
     await flush();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
 
-    await triggerLogout();
+    await logoutFromRecovery();
     await flush();
     pending.resolve({
       id: 'operation-a', status: 'succeeded', progress: { completed: 1, total: 1 },
@@ -3676,7 +3690,7 @@ describe('App workspace recovery', () => {
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
-    await triggerLogout();
+    await logoutFromRecovery();
     await flush();
     planStatus.resolve(resolvedPlan({ mapping: { id: 'late-plan-mapping' } }));
     protectionStatus.resolve({ status: 'degraded', errorCode: 'live-corrupt' });
@@ -3717,12 +3731,11 @@ describe('App workspace recovery', () => {
       ],
     });
 
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
 
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(screen.getByText('本次恢复：1 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
     expect(screen.getByText(/web：tmux 不可用；请确认 tmux 已运行后重试/)).toBeTruthy();
     expect(screen.queryByText(/private\/(secret|navigation-secret)/)).toBeNull();
@@ -3738,11 +3751,10 @@ describe('App workspace recovery', () => {
       id: 'operation-a', status: 'succeeded', progress: { completed: 1, total: 1 }, mapping: null,
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present' }],
     });
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(screen.getByText('本次恢复：0 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '重新绑定会话' })).toBeNull();
@@ -3755,10 +3767,10 @@ describe('App workspace recovery', () => {
     api.getWorkspaceCheckpoints.mockResolvedValueOnce([{ status: 'ok', id: 'old' }])
       .mockResolvedValue([{ status: 'ok', id: 'checkpoint-a' }]);
     api.getWorkspaceRestorePlan.mockReturnValueOnce(delayed.promise).mockResolvedValue(activePlan());
-    const { container } = await renderRecovery();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
-    fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
+    fireEvent.click(recoveryRow());
     await flush();
     delayed.resolve(activePlan({ checkpointId: 'old', sessions: [] }));
     await flush();

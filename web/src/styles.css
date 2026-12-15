@@ -1472,19 +1472,12 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 }
 
 /* Workspace recovery shares the full-screen sheet shell and keeps its actions above the home indicator. */
-.workspace-restore-hint, .workspace-recovery-card {
+.workspace-restore-hint {
   flex: none; width: 100%; min-height: 44px; padding: 10px 12px;
   border: 0; background: rgba(var(--blue-rgb), .09); color: var(--blue);
   font: inherit; font-size: 14px; touch-action: manipulation;
 }
-.workspace-recovery-card {
-  margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center;
-  justify-content: space-between; gap: 4px; border-radius: 12px;
-  background: rgba(120,120,128,.12); color: #dce9ff; text-align: left;
-}
-.workspace-recovery-card strong { font-size: 14px; font-weight: 500; }
-.workspace-recovery-card > span { color: var(--blue); font-size: 13px; }
-.workspace-restore-hint:active, .workspace-recovery-card:active { background: rgba(var(--blue-rgb), .17); }
+.workspace-restore-hint:active { background: rgba(var(--blue-rgb), .17); }
 .workspace-restore-dialog.file-sheet {
   z-index: var(--z-overlay-dialog);
   padding: calc(env(safe-area-inset-top, 0px) + 16px) max(16px, (100% - 600px) / 2) 12px;

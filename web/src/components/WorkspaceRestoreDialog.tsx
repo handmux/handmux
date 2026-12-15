@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
-import { t } from '../i18n';
+import { getLangCode, t } from '../i18n';
 import { recoveryReasonKey } from '../workspaceRecovery.js';
-import { formatCheckpointTime } from './WorkspaceRecoveryCard.jsx';
 import type { WorkspaceCheckpoint, WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
+
+function formatCheckpointTime(value: unknown): string {
+  if (typeof value !== 'string') return t('workspace.unknownTime');
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return t('workspace.unknownTime');
+  try {
+    return new Intl.DateTimeFormat(getLangCode(), {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(new Date(time));
+  } catch {
+    return new Date(time).toLocaleString();
+  }
+}
 
 const SAFE_ERROR_CODES = new Set([
   'restore-interrupted', 'checkpoint-not-found', 'storage-full', 'permission-denied',

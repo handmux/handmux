@@ -22,7 +22,6 @@ import { useBackButton } from '../hooks/useBackButton.js';
 import { claimTouchGesture } from '../touchGestureClaim.js';
 import { relTime, VIEW_LABEL } from '../inbox.js';
 import type { InboxView, ProjectInboxStatus } from '../inbox.js';
-import WorkspaceRecoveryCard from './WorkspaceRecoveryCard.jsx';
 import { getPanes, getSessions, getSessionTopology } from '../api.js';
 import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, type NavigationIdentityConfirmation} from '../hooks/useNavigationIdentityRefresh.js';
 import { mergePaneAgents, navigationPaneAgent } from '../paneAgents.js';
@@ -30,7 +29,6 @@ import { getLastPane } from '../storage.js';
 import type { TmuxPane, TmuxSession, TmuxWindow } from '../api.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import type { MouseEvent } from 'react';
-import type { WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 import RenameModal from './RenameModal.jsx';
 import ActionSheet from './ActionSheet.jsx';
 import TerminalSessionName from './TerminalSessionName.js';
@@ -177,9 +175,6 @@ interface DrawerProps {
   onClose: () => void;
   orphans?: DrawerOrphan[];
   onTakeoverRequest?: (orphan: DrawerOrphan) => void;
-  recoveryPending?: boolean;
-  recoveryOperation?: WorkspaceRestoreOperation | null;
-  onOpenRecovery?: () => void;
   projectTaskBeta?: boolean;
   onSwitchProject?: () => void;
   onSwitchSession?: () => void;
@@ -226,7 +221,6 @@ export interface DrawerSelection {
 export default function Drawer({
   savedProject, open, onOpen = () => {}, currentSessionName, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
-  recoveryPending = false, recoveryOperation = null, onOpenRecovery = () => {},
   onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX, projectInboxViews = EMPTY_PROJECT_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
@@ -1251,7 +1245,6 @@ export default function Drawer({
           </div>
           )}
           </>}
-          <WorkspaceRecoveryCard pending={recoveryPending} operation={recoveryOperation} onOpen={onOpenRecovery} />
         </div>
         </div>
         </div>

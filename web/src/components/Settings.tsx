@@ -1,5 +1,6 @@
+import type { WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChangeEvent, ReactNode, RefObject } from 'react';
+import type { ChangeEvent, MouseEventHandler, ReactNode, RefObject } from 'react';
 import { notifyEnabled, enableNotifications, disableNotifications, pushSupported, getScriptPushKey } from '../push.js';
 import { PushScriptContent } from './PushScriptSheet.jsx';
 import {
@@ -83,6 +84,10 @@ export interface SettingsProps {
   notifUnread?: boolean;
   onOpenInbox?: () => void;
   updateInfo?: UpdateInfo | null;
+  recoveryOpen?: boolean;
+  recoveryPending?: boolean;
+  recoveryOperation?: WorkspaceRestoreOperation | null;
+  onOpenRecovery?: MouseEventHandler<HTMLButtonElement>;
   workspaceProtection?: WorkspaceProtection | null;
   voiceEnabled?: boolean;
   voiceProvider?: string | null;
@@ -132,7 +137,7 @@ function SettingsNavRow({ label, value, valueTone, onClick, dot = false, disable
   label: string;
   value?: string;
   valueTone?: 'good' | 'warn' | 'bad';
-  onClick: () => void;
+  onClick: MouseEventHandler<HTMLButtonElement>;
   dot?: boolean;
   disabled?: boolean;
 }) {
@@ -372,7 +377,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   agentIntegrations = null,
   notifUnread = false, onOpenInbox,
   updateInfo = null,
-  workspaceProtection = null,
+  workspaceProtection = null, recoveryOpen = false, recoveryPending = false, recoveryOperation, onOpenRecovery,
   voiceEnabled, voiceProvider = null, voiceMode = null,
   voiceFillerFilterSupported = false }: SettingsProps) {
   const [page, setPage] = useState<SettingsPage>('root');
@@ -506,6 +511,10 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
     setVoiceFillerFilter(level);
     setVoiceFillerFilterState(level);
   };
+  const recoveryStatus = recoveryOperation?.status === 'pending' || recoveryOperation?.status === 'running'
+    ? t('workspace.progress', {
+      completed: recoveryOperation.progress?.completed ?? 0, total: recoveryOperation.progress?.total ?? 0,
+    }) : recoveryPending ? t('workspace.available') : '';
   const protectionCode = workspaceProtection?.errorCode;
   const protectionReason = protectionCode === 'live-corrupt' || protectionCode === 'live-unavailable'
     || protectionCode === 'writer-locked'
@@ -573,6 +582,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
 
       <SettingsGroup title={t('settings.group_general')}>
         <SettingsNavRow label={t('devices.title')} value={t(isTrustedDeviceEnabled() && isTrustedOriginEnabled() ? 'devices.protectionEnabled' : isTrustedDeviceEnabled() || isTrustedOriginEnabled() ? 'devices.protectionPartial' : 'devices.protectionDisabled')} valueTone={isTrustedDeviceEnabled() && isTrustedOriginEnabled() ? 'good' : isTrustedDeviceEnabled() || isTrustedOriginEnabled() ? 'warn' : 'bad'} onClick={() => openPage('devices')} />
+        {onOpenRecovery && <SettingsNavRow label={t('workspace.title')} value={recoveryStatus} onClick={onOpenRecovery} />}
         <SettingsNavRow label={t('settings.language')} value={languageLabel} onClick={() => openPage('language')} />
       </SettingsGroup>
 
@@ -762,7 +772,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   };
 
   return (
-    <div className="settings-page" role="dialog" aria-label={t('settings.title')} aria-modal="true">
+    <div className="settings-page" {...(recoveryOpen ? { inert: '' as const } : {})} aria-hidden={recoveryOpen} role="dialog" aria-label={t('settings.title')} aria-modal="true">
       <SettingsHeader title={page === 'root' ? t('settings.title') : t(DETAIL_TITLE[page])}
         onBack={page === 'root' ? onClose : page === 'deviceHistory' ? () => setPage('devices') : backToRoot} />
       <div ref={bodyRef} className="settings-page-body">
