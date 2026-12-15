@@ -87,6 +87,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   const [active, setActive] = useState<string | null>(null);
   const [stack, setStack] = useState<DrillFrame[]>([]);
   const drill = stack.at(-1) ?? null;
+  const [readerTitle, setReaderTitle] = useState<HTMLSpanElement | null>(null);
   const [pickOpen, setPickOpen] = useState(false);
   const [seedCwd, setSeedCwd] = useState<string | null>(null); // DirPicker start dir
   // Always-fresh windowId ref — onPick is async and captures a closure; using the ref means we
@@ -271,7 +272,6 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   const title = drill?.kind === 'commit' ? t('git.commitDetail')
     : drill?.kind === 'compare' ? t('git.compare')
     : drill?.kind === 'local' ? t('git.local')
-    : drill?.kind === 'diff' ? basename(drill.entries[drill.index]?.path)
     : '';
   const emptyMessage = !projectDirectory ? 'git.noRepoBound'
     : projectReposLoaded ? 'git.noRepoInDir' : 'common.loading';
@@ -284,7 +284,11 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         {drilledIn ? (
           <div className="git-drill-head">
             <button className="git-back" aria-label={t('common.back')} title={t('common.back')} onClick={goBack}><ChevronRightIcon /></button>
-            <span className="git-drill-title"><GitIcon /><span className="git-title-text">{title}</span></span>
+            <span className="git-drill-title">
+              <GitIcon />
+              {drill?.kind === 'diff' ? <span key="reader" className="git-reader-title" ref={setReaderTitle} />
+                : <span className="git-title-text">{title}</span>}
+            </span>
           </div>
         ) : (
           <div className="git-tabs-scroll">
@@ -313,7 +317,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
           </div>
         )}
 
-        {active && drill?.kind === 'diff' && <GitReader repo={drill.repo} entries={drill.entries} index={drill.index} onChanged={refresh}
+        {active && drill?.kind === 'diff' && <GitReader titleHost={readerTitle} repo={drill.repo} entries={drill.entries} index={drill.index} onChanged={refresh}
           onIndex={index => setStack(prev => [...prev.slice(0,-1), {...drill, index}])} />}
         {repo && commit && !error && <div className="git-scroll" hidden={drill?.kind === 'diff'}>
           {!shown ? <div className="git-loading">{t('common.loading')}</div> :

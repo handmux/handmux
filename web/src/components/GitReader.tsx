@@ -1,4 +1,5 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { fetchDoc, gitDiff } from '../api.js';
 import { ApiError } from '../apiErrors.js';
 import { copyText } from '../clipboard.js';
@@ -29,6 +30,7 @@ interface GitReaderProps {
   repo: string;
   entries: GitEntry[];
   index: number;
+  titleHost?: HTMLSpanElement | null;
   onChanged?: () => void;
   onIndex: (n: number) => void;
 }
@@ -62,13 +64,19 @@ function relocate(selected: ReviewLine | null, hunks: GitDiffHunk[], limit: numb
   return matches === 1 ? candidate : null;
 }
 
-function location(entry: GitEntry, line: ReviewLine) {
-  return line.after !== null
-    ? entry.path + ':' + line.after
-    : (entry.oldPath ?? entry.path) + ':' + line.before + ' · ' + t('git.reader.old');
+function linePath(entry: GitEntry, line: ReviewLine | null) {
+  return line?.after === null ? entry.oldPath ?? entry.path : entry.path;
 }
 
-function DiffPage({ repo, entry, entries, index, onIndex, onChanged }: GitReaderProps & {entry: GitEntry}) {
+function lineSuffix(line: ReviewLine) {
+  return ':' + (line.after ?? line.before) + (line.after === null ? ' · ' + t('git.reader.old') : '');
+}
+
+function location(entry: GitEntry, line: ReviewLine) {
+  return linePath(entry, line) + lineSuffix(line);
+}
+
+function DiffPage({ repo, entry, entries, index, onIndex, onChanged, titleHost }: GitReaderProps & {entry: GitEntry}) {
   const [data, setData] = useState<Snapshot | null>(null);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const showMore = useCallback(() => setLimit(n => n + PAGE_SIZE), []);
@@ -167,61 +175,59 @@ function DiffPage({ repo, entry, entries, index, onIndex, onChanged }: GitReader
       else { setManual(text); setMenu(true); }
     },
   });
-  const actions: ActionSheetAction[] = selected ? [
-    copy('position', t('git.reader.position'), location(entry, selected)),
-    copy('code', t('git.reader.code'), selected.text),
-  ] : [copy('path', t('doc.copyPath'), entry.path)];
-  if (canRead) actions.push({ key: 'open', label: t('git.reader.open'), icon: <FileTextIcon />,
-    onClick: () => { setMenu(false); setCurrent(true); } });
+  const titlePath = linePath(entry, selected);
+  const position = selected && copy('position', t('git.reader.position'), location(entry, selected));
+  const openFile = () => { setMenu(false); setCurrent(true); };
+  const actions: ActionSheetAction[] = [];
+  if (position && selected) actions.push(position, copy('code', t('git.reader.code'), selected.text));
+  actions.push(copy('path', t('doc.copyPath'), titlePath));
+  if (canRead) actions.push({ key: 'open', label: t('git.reader.open'), icon: <FileTextIcon />, onClick: openFile });
   const partial = entry.x.trim() && entry.y.trim() && !entry.untracked && (entry.staged || entry.unstaged);
 
   return <>
+    {/* Keep the line and its copy action tied to the same selection, including after refresh. */}
+    {titleHost && createPortal(<>
+      <span className="git-title-text" title={titlePath}>{titlePath.split('/').pop()}</span>
+      {selected && <span className="git-reader-line">{lineSuffix(selected)}</span>}
+      {partial && <span className="git-reader-side">{t(entry.staged ? 'git.staged' : 'git.unstaged')}</span>}
+    </>, titleHost)}
+    <div className="doc-toolbar git-reader-toolbar" role="group" aria-label={t('git.diff')}>
+      {entries.length > 1 && <>
+        <button className="doc-zoom-btn doc-zoom-icon git-reader-prev" disabled={index === 0}
+          aria-label={t('git.reader.prev')} onClick={() => onIndex(index - 1)}><ChevronRightIcon /></button>
+        <span className="git-reader-count">{index + 1}/{entries.length}</span>
+        <button className="doc-zoom-btn doc-zoom-icon" disabled={index === entries.length - 1}
+          aria-label={t('git.reader.next')} onClick={() => onIndex(index + 1)}><ChevronRightIcon /></button>
+      </>}
+      <div className="doc-fonts">
+        <button className="doc-zoom-btn" aria-label={t('git.fontSmaller')} disabled={font === 0} onClick={() => zoom(-1)}>A−</button>
+        <button className="doc-zoom-btn" aria-label={t('git.fontLarger')} disabled={font >= DOC_FONT_SIZES.length - 1}
+          onClick={() => zoom(1)}>A+</button>
+      </div>
+      {position ? <button className="doc-zoom-btn doc-zoom-icon git-reader-copy" onClick={position.onClick}
+        aria-label={t(copied === 'position' ? 'common.copied' : 'git.reader.position')}>{position.icon}</button>
+        : canRead && <button className="doc-zoom-btn doc-zoom-icon" aria-label={t('git.reader.open')}
+          onClick={openFile}><FileTextIcon /></button>}
+      <button className="doc-zoom-btn doc-zoom-icon" aria-label={t('common.more')} aria-haspopup="dialog"
+        onClick={() => { setManual(undefined); setMenu(true); }}><MoreHorizontalIcon /></button>
+    </div>
     <div ref={content} className="git-reader-content" style={{ fontSize: DOC_FONT_SIZES[font] }}>
       {failed && !data ? <div className="git-empty">
         <div>{t('git.reader.error')}</div>
         <button className="fontbtn" onClick={retry}>{t('common.retry')}</button>
       </div> : !data ? <div className="git-loading">{t('common.loading')}</div> :
-        <>
-          <DiffContent data={data} entry={request} selected={selected} pickLine={pickLine} limit={limit} showMore={showMore} />
-          <div className="git-reader-actions">
-            {selected && <div className="git-reader-path">{location(entry, selected)}</div>}
-            {actions.map(action => <button key={action.key} className="git-row" disabled={action.disabled}
-              onClick={action.onClick}>{action.icon}{action.label}</button>)}
-            {!selected && data.hunks.length > 0 && <div className="git-notice">{t('git.reader.hint')}</div>}
-          </div>
-        </>}
+        <DiffContent data={data} entry={request} selected={selected} pickLine={pickLine} limit={limit} showMore={showMore} />}
     </div>
     {changed && <button className="git-reader-refresh" onClick={retry} disabled={loading}>
       <RefreshIcon />{t(loading ? 'common.loading' : failed ? 'git.reader.retry' : 'git.reader.refresh')}
     </button>}
-    <div className="git-reader-bar">
-      {entries.length > 1 && <>
-        <button disabled={index === 0} aria-label={t('git.reader.prev')} onClick={() => onIndex(index - 1)}>
-          <ChevronRightIcon />
-        </button>
-        <span>{partial && t(entry.staged ? 'git.staged' : 'git.unstaged') + ' · '}{index + 1} / {entries.length}</span>
-        <button disabled={index === entries.length - 1} aria-label={t('git.reader.next')} onClick={() => onIndex(index + 1)}>
-          <ChevronRightIcon />
-        </button>
-      </>}
-      <button aria-label={t('common.more')} onClick={() => { setManual(undefined); setMenu(true); }}>
-        {selected ? <span className="git-reader-single">{location(entry, selected)}</span>
-          : entries.length === 1 && <span className="git-reader-single">{entry.path}</span>}
-        {selected ? <CopyIcon /> : <MoreHorizontalIcon />}
-      </button>
-    </div>
     <ActionSheet open={menu} title={t('git.diff')} actions={actions} onClose={() => setMenu(false)}>
       {manual ? <>
         <textarea className="git-reader-manual" readOnly value={manual} aria-label={t('git.reader.manual')}
           onFocus={event => event.currentTarget.select()} />
         <div role="status">{t('git.reader.manual')}</div>
       </> : <div className="git-reader-path">{selected ? location(entry, selected) : entry.path}</div>}
-      <div className="git-reader-size">
-        <button className="doc-zoom-btn" aria-label={t('git.fontSmaller')} disabled={font === 0} onClick={() => zoom(-1)}>A−</button>
-        {DOC_FONT_SIZES[font]} px
-        <button className="doc-zoom-btn" aria-label={t('git.fontLarger')} disabled={font >= DOC_FONT_SIZES.length - 1}
-          onClick={() => zoom(1)}>A+</button>
-      </div>
+      {!selected && !manual && !!data?.hunks.length && <div className="git-notice">{t('git.reader.hint')}</div>}
     </ActionSheet>
     {current && <CurrentFile path={repo.replace(/\/$/, '') + '/' + entry.path} onClose={() => setCurrent(false)} />}
   </>;

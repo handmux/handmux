@@ -46,18 +46,21 @@ describe('mobile review', () => {
     gitDiff.mockReturnValueOnce(new Promise(r => { resolve = r; })).mockResolvedValueOnce(added);
     const file = { path: 'file.ts', x: 'M', y: 'M' };
     const entries = [{ ...file, unstaged: true }, { ...file, staged: true }];
-    const { rerender } = render(<GitReader {...props} entries={entries} />);
+    const titleHost = document.createElement('span');
+    const { rerender } = render(<GitReader {...props} titleHost={titleHost} entries={entries} />);
+    expect(titleHost.textContent).toContain(t('git.unstaged'));
     expect(screen.getByRole('button', { name: t('git.reader.prev') }).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: t('git.reader.next') }));
     expect(props.onIndex).toHaveBeenCalledWith(1);
-    rerender(<GitReader {...props} entries={entries} index={1} />);
+    rerender(<GitReader {...props} titleHost={titleHost} entries={entries} index={1} />);
     await screen.findByText(/body/);
     resolve({ diff: added.diff.replace('body', 'stale'), truncated: false });
     await Promise.resolve();
     expect(gitDiff.mock.calls.map(c => c[1])).toEqual(entries);
     expect(screen.getByRole('button', { name: t('git.reader.next') }).disabled).toBe(true);
     expect(screen.queryByText(/stale/)).toBeNull();
-    expect(screen.getByText(t('git.staged') + ' · 2 / 2')).toBeTruthy();
+    expect(titleHost.textContent).toContain(t('git.staged'));
+    expect(screen.getByText('2/2')).toBeTruthy();
   });
 
   it('shows both paths and mode changes even without a text hunk', async () => {
@@ -73,10 +76,10 @@ describe('mobile review', () => {
     copyText.mockResolvedValueOnce(false);
     const { container } = render(<GitReader {...props} />);
     await screen.findByText(/body/);
-    openMenu();
     const oldSize = container.querySelector('.git-reader-content').style.fontSize;
     fireEvent.click(screen.getByRole('button', { name: t('git.fontLarger') }));
     expect(container.querySelector('.git-reader-content').style.fontSize).not.toEqual(oldSize);
+    openMenu();
     fireEvent.click(within(screen.getByRole('dialog')).getByText(t('doc.copyPath')));
     await screen.findByText(t('git.reader.manual'));
     expect(copyText).toHaveBeenCalledWith(entry.path);
@@ -100,8 +103,7 @@ describe('mobile review', () => {
     fetchDoc.mockRejectedValueOnce(reason);
     render(<GitReader {...props} />);
     await screen.findByText(/body/);
-    openMenu();
-    fireEvent.click(within(screen.getByRole('dialog')).getByText(t('git.reader.open')));
+    fireEvent.click(screen.getByRole('button', { name: t('git.reader.open') }));
     await screen.findByText(t(key));
     fireEvent.click(screen.getByRole('button', { name: t('common.back') }));
     expect(screen.getByText(/body/)).toBeTruthy();
@@ -111,6 +113,7 @@ describe('mobile review', () => {
     gitDiff.mockResolvedValueOnce({ diff: '', truncated: false, kind: 'link' });
     render(<GitReader {...props} />);
     await screen.findByText(t('git.reader.link'));
+    expect(screen.queryByRole('button', { name: t('git.reader.open') })).toBeNull();
     openMenu();
     expect(screen.queryByText(t('git.reader.open'))).toBeNull();
   });
@@ -129,33 +132,60 @@ describe('review actions', () => {
   const renamed = { path: 'new.ts', oldPath: 'old.ts', x: 'R', y: ' ' };
   const patch = { diff: 'diff --git a/old.ts b/new.ts\n@@ -18 +21 @@\n-  old();\n+  new();\n', truncated: false };
 
-  it('exposes path and source, and distinguishes new and deleted locations after a rename', async () => {
+  it('keeps the controls above the diff and copies new or deleted locations after a rename', async () => {
     gitDiff.mockResolvedValueOnce(patch);
     copyText.mockResolvedValue(true);
-    render(<GitReader {...props} entries={[renamed]} />);
-    const path = await screen.findByText(t('doc.copyPath'));
-    await act(async () => fireEvent.click(path));
-    expect(copyText).toHaveBeenCalledWith('new.ts');
-    expect(screen.getByText(t('git.reader.open'))).toBeTruthy();
+    const titleHost = document.createElement('span');
+    const { container } = render(<GitReader {...props} titleHost={titleHost} entries={[renamed]} />);
+    const toolbar = screen.getByRole('group', { name: t('git.diff') });
+    const button = key => within(toolbar).getByRole('button', { name: t(key) });
     const deletion = 'old.ts:18 · ' + t('git.reader.old');
-    const gutter = screen.getByRole('button', { name: deletion });
+    const gutter = await screen.findByRole('button', { name: deletion });
+    expect(toolbar.nextElementSibling).toBe(container.querySelector('.git-reader-content'));
+    expect(container.querySelector('.git-reader-actions, .git-reader-bar')).toBeNull();
+    expect(screen.queryByText(t('doc.copyPath'))).toBeNull();
+    expect(titleHost.textContent).toBe('new.ts');
+    expect(button('git.reader.open')).toBeTruthy();
     fireEvent.click(gutter);
     expect(gutter.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => fireEvent.click(screen.getByText(t('git.reader.position'))));
+    expect(titleHost.textContent).toBe(deletion);
+    expect(within(toolbar).queryByRole('button', { name: t('git.reader.open') })).toBeNull();
+    await act(async () => fireEvent.click(button('git.reader.position')));
     expect(copyText).toHaveBeenLastCalledWith(deletion);
+    expect(button('common.copied')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(button('common.more'));
+    const menu = within(screen.getByRole('dialog'));
+    await act(async () => fireEvent.click(menu.getByText(t('doc.copyPath'))));
+    expect(copyText).toHaveBeenLastCalledWith('old.ts');
+    fireEvent.click(menu.getByRole('button', { name: t('common.close') }));
     fireEvent.click(screen.getByRole('button', { name: 'new.ts:21' }));
     expect(gutter.getAttribute('aria-pressed')).toBe('false');
-    await act(async () => fireEvent.click(screen.getByText(t('git.reader.position'))));
+    expect(titleHost.textContent).toBe('new.ts:21');
+    await act(async () => fireEvent.click(button('git.reader.position')));
     expect(copyText).toHaveBeenLastCalledWith('new.ts:21');
     fireEvent.click(screen.getByRole('button', { name: 'new.ts:21' }));
-    expect(screen.getByText(t('doc.copyPath'))).toBeTruthy();
+    expect(titleHost.textContent).toBe('new.ts');
+    expect(button('git.reader.open')).toBeTruthy();
+  });
+
+  it('offers manual selection when copying a position from the toolbar fails', async () => {
+    gitDiff.mockResolvedValueOnce(patch);
+    copyText.mockResolvedValueOnce(false);
+    render(<GitReader {...props} entries={[renamed]} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'new.ts:21' }));
+    fireEvent.click(screen.getByRole('button', { name: t('git.reader.position') }));
+    expect((await screen.findByRole('textbox')).value).toBe('new.ts:21');
+    const menu = within(screen.getByRole('dialog'));
+    expect(menu.getByText(t('doc.copyPath'))).toBeTruthy();
+    expect(menu.getByText(t('git.reader.open'))).toBeTruthy();
   });
 
   it('cancels a scrolling press, copies the exact code and offers manual selection', async () => {
     gitDiff.mockResolvedValueOnce(patch);
     copyText.mockResolvedValueOnce(false);
     const { container } = render(<GitReader {...props} entries={[renamed]} />);
-    await screen.findByText(t('doc.copyPath'));
+    await screen.findByRole('button', { name: 'new.ts:21' });
     vi.useFakeTimers();
     const line = container.querySelector('.git-diff-add');
     fireEvent.pointerDown(line);
@@ -197,7 +227,7 @@ describe('review actions', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(t('git.reader.refresh'))).toBeNull();
     expect(scroller.scrollTop).toBe(200);
-    expect(screen.queryByText(t('git.reader.code'))).toBeNull();
+    expect(screen.queryByRole('button', { name: t('git.reader.position') })).toBeNull();
   });
 
   it('polls on a timer and anchors a selected line after an insertion above it', async () => {
@@ -245,7 +275,7 @@ describe('review actions', () => {
     fireEvent.click(await screen.findByRole('button', { name: entry.path + ':1' }));
     fireEvent.click(await screen.findByText(t('git.reader.refresh')));
     await screen.findByText(t('git.reader.more'));
-    expect(screen.queryByText(t('git.reader.position'))).toBeNull();
+    expect(screen.queryByRole('button', { name: t('git.reader.position') })).toBeNull();
   });
 
   it.each([{commit: '123'}, {base: 'a', head: 'b'}])('does not poll a history or comparison snapshot %j', async source => {

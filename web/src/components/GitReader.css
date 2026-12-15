@@ -3,10 +3,12 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  padding-bottom: env(safe-area-inset-bottom);
   font-size: 12px;
   user-select: text;
   -webkit-user-select: text;
 }
+.git-reader-content:has(+ .git-reader-refresh) { padding-bottom: 0; }
 .git-reader-content .git-diff { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .git-reader-content .git-diff-line {
   min-width: 0;
@@ -29,35 +31,46 @@
 .git-token-string { color: #b7dbff; }
 .git-token-number { color: #ffd58b; }
 .git-token-keyword { color: #dcb4ff; }
-.git-reader-bar, .git-reader-head, .git-reader-size {
+.git-reader-title {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.git-reader-line { flex: none; color: var(--blue); }
+.git-reader-side { margin-left: 8px; color: #a9b9cc; font-size: 12px; }
+.git-reader-toolbar.doc-toolbar { flex: none; }
+.git-reader-toolbar .doc-zoom-btn {
+  position: relative;
+  flex: 0 1 38px;
+  min-width: 30px;
+  height: 30px;
+  padding-inline: 0;
+}
+.git-reader-toolbar .doc-zoom-btn::after { content: ''; position: absolute; inset: -7px -3px; }
+.git-reader-toolbar .doc-fonts { flex: 0 1 90px; min-width: 66px; }
+.git-reader-toolbar .doc-fonts .doc-zoom-btn { flex: 1; }
+.git-reader-prev svg { transform: rotate(180deg); }
+.git-reader-toolbar .git-reader-copy { color: var(--blue); }
+.git-reader-count {
+  color: #a9b9cc;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .git-reader-toolbar.doc-toolbar { padding-inline: 6px; }
+  .git-reader-count { font-size: 12px; }
+}
+.git-reader-head {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 14px;
   color: #a9b9cc;
-  font-variant-numeric: tabular-nums;
 }
-.git-reader-bar {
-  background: #11161d;
-  padding: 0 8px env(safe-area-inset-bottom);
-  border-top: 1px solid #1d2630;
-}
-.git-reader-bar button, .git-reader-head button, .git-reader-size button {
-  display: grid;
-  place-items: center;
-  min-height: 44px;
-  min-width: 44px;
-  color: var(--blue);
-  border: 0;
-  background: none;
-}
-.git-reader-bar button:disabled, .git-reader-size button:disabled { opacity: .4; }
-.git-reader-bar button:last-child { display: flex; min-width: 44px; gap: 8px; margin-left: auto; }
-.git-reader-bar button:last-child svg { flex: none; }
-.git-reader-bar > span { flex: none; }
-.git-reader-bar svg { width: 20px; height: 20px; }
-.git-reader-bar button:first-child:not(:only-child) svg { transform: rotate(180deg); }
-.git-reader-size { justify-content: center; }
+.git-reader-head button { min-width: 44px; min-height: 44px; color: var(--blue); }
 .git-reader-path {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -70,8 +83,6 @@
 .git-reader-load { display: block; margin: 8px auto; min-height: 44px; }
 
 .git-reader-wide { --diff-line-width: 7ch; }
-.git-reader-bar button:only-child { width: 100%; }
-.git-reader-single { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .git-reader-gutter {
   display: grid;
   grid-column: span 2;
@@ -93,18 +104,15 @@
     user-select: none;
   }
 }
-.git-reader-actions { margin: 12px 14px; border-top: 1px solid #1d2630; }
-.git-reader-actions .git-row { color: var(--blue); min-height: 44px; }
-.git-reader-actions .git-row:disabled { opacity: .45; }
-.git-reader-actions .git-reader-path { padding: 8px 14px; }
-.git-reader-actions svg, .git-reader-refresh svg { width: 18px; height: 18px; }
+.git-reader-refresh svg { width: 18px; height: 18px; }
 .git-reader-refresh {
   display: flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 44px;
+  min-height: calc(44px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
   border: 0;
   border-top: 1px solid #1d2630;
   background: #111e2d;
