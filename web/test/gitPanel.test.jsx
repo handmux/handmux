@@ -139,6 +139,38 @@ describe('GitPanel', () => {
     expect(qa('.git-row')).toHaveLength(105);
   });
 
+  it('resets the history filter when entering recent commits from a clean tree', async () => {
+    const api = await import('../src/api.js');
+    store = ['/repo'];
+    api.gitBranches.mockResolvedValueOnce({branches:[{name:'main',current:true},{name:'topic',current:false}]});
+    api.gitStatus.mockResolvedValueOnce({changes:[]}).mockResolvedValueOnce({changes:[]});
+    await render({open:true});
+    await showHistory();
+    await act(async () => q('.git-branch-trigger').click());
+    await act(async () => qa('.git-dd-item')[1].click());
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'topic'});
+    await act(async () => q('.git-refresh').click());
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20,ref:'topic'});
+    await act(async () => q('.git-segments button').click());
+    await act(async () => q('.git-empty button').click());
+    expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20});
+  });
+
+  it('ignores a late response from a previous repository and resolves nested bindings', async () => {
+    const api = await import('../src/api.js');
+    store = ['/one/nested','/two'];
+    let finish;
+    api.gitWorktree.mockResolvedValueOnce({path:'/one'});
+    api.gitStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await render({open:true});
+    expect(api.gitStatus).toHaveBeenCalledWith('/one');
+    await act(async () => qa('.git-tab-label')[1].click());
+    await act(async () => finish({changes:[{x:'?',y:'?',path:'stale.txt'}]}));
+    expect(q('.git-row-path[title="stale.txt"]')).toBeNull();
+    await act(async () => q('.git-row').click());
+    expect(api.gitDiff).toHaveBeenLastCalledWith('/two',expect.objectContaining({path:'src/a.js'}));
+  });
+
   it('stays mounted but not open when closed (so it can slide up)', async () => {
     await render({ open: false });
     const sheet = q('.git-sheet');
@@ -168,7 +200,7 @@ describe('GitPanel', () => {
     expect(row.textContent).toContain('src/a.js');
     act(() => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await settle();
-    // diff lines render with the right classes; long lines scroll (white-space:pre on .git-diff)
+    // Insertions and deletions retain separate styles.
     expect(q('.git-diff')).not.toBeNull();
     expect(q('.git-diff-add')?.textContent).toContain('new');
     expect(q('.git-diff-del')?.textContent).toContain('old');
