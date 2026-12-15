@@ -335,23 +335,23 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     const { windows } = await readRex().windows(target, fresh);
     return windows.map(window => rexWindow(target, window));
   };
-  const probeRex = async () => {
-    try { return await readRex().sessions(); }
+  const probeRex = async (fresh = false) => {
+    try { return await readRex().sessions(undefined, fresh); }
     catch (error) {
       if (error instanceof RexTerminalError) return null;
       throw error;
     }
   };
-  const sessions = async (released?: ReleasedProjectCarriers, layout = readLayout()): Promise<TerminalSession[]> => {
-    const [tmuxSessions, roster] = await Promise.all([layout.then(view => view.listSessions(released)), probeRex()]);
+  const sessions = async (released?: ReleasedProjectCarriers, layout = readLayout(), fresh = false): Promise<TerminalSession[]> => {
+    const [tmuxSessions, roster] = await Promise.all([layout.then(view => view.listSessions(released)), probeRex(fresh)]);
     const rexSessions = roster?.sessions.map(({ id, name }) =>
       rexSession({ instance: roster.instance, session: id }, name)) ?? [];
     return [...tmuxSessions, ...rexSessions];
   };
-  const topologyWindows = async (id: string, view: Awaited<Layout>) => {
+  const topologyWindows = async (id: string, view: Awaited<Layout>, fresh: boolean) => {
     const target = rexResource(id);
     if (target?.kind !== 's') return view.listWindows(id);
-    try { return await rexWindows(target); }
+    try { return await rexWindows(target, fresh); }
     catch (error) {
       if (error instanceof RexTerminalError) return [];
       throw error;
@@ -513,13 +513,13 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     sessions,
     async topology(targetIds: ReadonlySet<string> | null, released?: ReleasedProjectCarriers, fresh = false) {
       const layout = readLayout(fresh);
-      const roster = await sessions(released, layout);
+      const roster = await sessions(released, layout, fresh);
       const view = await layout;
       const selected = (id: string) => targetIds === null || targetIds.has(id);
       const legacySessions = roster.filter(session => isSessionId(session.id) && selected(session.id));
       const [legacyPanes, windowRows] = await Promise.all([
         Promise.all(legacySessions.map(session => view.listAllPanes(session.id))),
-        Promise.all(roster.map(session => selected(session.id) ? topologyWindows(session.id, view) : Promise.resolve([] as TmuxWindow[]))),
+        Promise.all(roster.map(session => selected(session.id) ? topologyWindows(session.id, view, fresh) : Promise.resolve([] as TmuxWindow[]))),
       ]);
       // tmux may link one window into several sessions. Resolve pane lists by its native window id.
       const panesByWindow = new Map<string, Array<Omit<TmuxPane, 'tty'>>>();

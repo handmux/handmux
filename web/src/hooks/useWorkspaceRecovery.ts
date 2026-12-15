@@ -6,7 +6,7 @@ import {
 import { reportBound } from '../push.js';
 import {
   applyWorkspaceRestoreMapping, getBoundSessions, getWorkspacePromptState,
-  ignoreWorkspaceCheckpoint, addBoundSession,
+  ignoreWorkspaceCheckpoint, addBoundSession, reserveWorkspaceOptOut,
 } from '../storage.js';
 import type { WorkspaceCheckpoint, WorkspaceProtectionStatus, WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../../../server/src/workspaceProtocol.js';
 import type { RestoreSelection } from '../workspaceRecovery.js';
@@ -34,10 +34,11 @@ export function useWorkspaceRecovery(
   const [operation, setOperation] = useState<WorkspaceRestoreOperation | null>(null);
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
-  const submitted = useRef<RestoreSelection | null>(null);
+  const submitted = useRef<(RestoreSelection & { release?: () => void }) | null>(null);
 
   const reset = useCallback(() => {
     generation.current++;
+    submitted.current?.release?.();
     submitted.current = null;
     setOperation(null);
     setPlan(null);
@@ -113,13 +114,14 @@ export function useWorkspaceRecovery(
   }
 
   async function restore(choice: RestoreSelection) {
-    const { bind: _bind, ...request } = choice;
+    const { bind, ...request } = choice;
     const { sessions } = request;
     if (submitted.current || !plan?.checkpointId || sessions.length === 0) return;
-    submitted.current = choice;
+    submitted.current = { ...choice };
     const current = ++generation.current;
     setOperation({ status: 'pending', progress: { completed: 0, total: sessions.length } });
     try {
+      if (!bind) submitted.current.release = reserveWorkspaceOptOut(plan.checkpointId, sessions);
       // Older servers only preview pending sessions. Keep submission scoped to the preview.
       const started = await startWorkspaceRestore({
         checkpointId: plan.checkpointId, ...request, ...(plan.historical ? { historical: true } : {}),
@@ -129,6 +131,7 @@ export function useWorkspaceRecovery(
       setOperation({ id: started.operationId, status: 'pending', progress: { completed: 0, total: sessions.length } });
     } catch (error) {
       if (current !== generation.current || handledAuth(error)) return;
+      submitted.current?.release?.();
       submitted.current = null;
       setOperation({ status: 'failed', errorCode: error instanceof ApiError && error.code === 'workspace_target_unavailable'
         ? error.code : 'restore-failed' });
@@ -146,7 +149,7 @@ export function useWorkspaceRecovery(
       if (!operationId || !result || !submitted.current || (result.id && result.id !== operationId)) return;
       setOperation({ ...result, id: operationId });
       if (!['succeeded', 'partial', 'failed', 'interrupted'].includes(result.status || '')) return;
-      const { sessions, bind } = submitted.current;
+      const { sessions, bind, release } = submitted.current;
       submitted.current = null;
       // Older archives can reuse current tmux identifiers. Their mappings must not
       // migrate the active workspace, even when the user restored one of their sessions.
@@ -154,6 +157,7 @@ export function useWorkspaceRecovery(
       const selected = new Set(sessions);
       const mapped = plan?.checkpointId && plan.checkpointId === latest && result.mapping
         && applyWorkspaceRestoreMapping(result.mapping, selected);
+      release?.();
       const restored = result.results?.filter(row => row.status === 'restored' && row.sourceName && selected.has(row.sourceName));
       if (bind && restored?.length) {
         for (const row of restored) if (row.targetName) addBoundSession(row.targetName);
@@ -164,6 +168,7 @@ export function useWorkspaceRecovery(
     },
     onError(error) {
       if (handledAuth(error) || !(error instanceof ApiError) || error.status < 400 || error.status >= 500) return;
+      submitted.current?.release?.();
       submitted.current = null;
       setOperation({ status: 'failed', errorCode: error.status === 404 ? 'operation-not-found' : 'restore-failed' });
     },

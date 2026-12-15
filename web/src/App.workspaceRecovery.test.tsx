@@ -2895,6 +2895,28 @@ describe('App perspective restore request stages',()=>{
   }
   const switchTo=async(container:HTMLElement,index:number)=>{fireEvent.click(container.querySelectorAll('.project-root-switch button')[index]!);await flush();};
 
+  it('does not follow a reused session id under another name after a name-only lookup',async()=>{
+    const worker=new EventTarget();
+    Object.defineProperty(navigator,'serviceWorker',{value:worker,configurable:true});
+    await renderApp();
+    api.getSessions.mockResolvedValue([session]);
+    api.getSessionTopology.mockResolvedValue([{session:{...session,name:'unrelated'},windows:[win]}]);
+    await act(async()=>{worker.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:session.name}}));});
+    await flush();
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], {fresh:true});
+  });
+
+  it('rechecks a roster miss before declaring a just-created bound session missing',async()=>{
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([]);
+    api.getSessionTopology.mockImplementation(async ids=>[{session,windows:ids.length ? [win] : []}]);
+    await renderApp();
+    expect(api.getSessionTopology).toHaveBeenCalledWith([], {fresh:true});
+    expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], {fresh:true});
+    expect(terminalProps().pane).toBe(pane.id);
+  });
+
   it.each(['complete','recreated','incomplete'] as const)('restores ordinary %s topology without waiting for a separate directory read',async variant=>{
     const {container}=await ordinary();await switchTo(container,0);
     const directory=deferred();api.getSessions.mockReturnValue(directory.promise);
@@ -2906,14 +2928,14 @@ describe('App perspective restore request stages',()=>{
     if(variant==='incomplete')api.getPanes.mockReturnValue(panes.promise);
     // This case counts only the perspective recovery owner. The open Drawer has its own catalog owner.
     act(()=>{fireEvent.click(container.querySelectorAll('.project-root-switch button')[1]!);roleEntry.drawer!.onClose();});await flush();
-    expect(api.getSessionTopology).toHaveBeenCalledWith([session.id]);
+    expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], {fresh:true});
     if(variant==='incomplete'){
       expect(api.getPanes).toHaveBeenCalledWith(win.id,{fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
       await act(async()=>{panes.resolve([pane,{...pane,id:'%802'}]);});await flush();
     }
     expect(terminalProps().pane).toBe(pane.id);expect(screen.getByTestId('terminal-pane')).toBeTruthy();
     expect(api.getSessionTopology).toHaveBeenCalledTimes(variant==='recreated'?2:1);
-    if(variant==='recreated')expect(api.getSessionTopology).toHaveBeenLastCalledWith([next.id]);
+    if(variant==='recreated')expect(api.getSessionTopology).toHaveBeenLastCalledWith([next.id], {fresh:true});
     await act(async()=>{directory.resolve([next]);});await flush();
   });
 
@@ -2929,7 +2951,7 @@ describe('App perspective restore request stages',()=>{
     expect(roleEntry.drawer!.open).toBe(true);expect(terminalProps().pane).toBe(pane.id);expect(screen.getByTestId('terminal-pane')).toBeTruthy();
     await act(async()=>directory.resolve([session]));await flush();expect(api.getSessionTopology).toHaveBeenCalledTimes(2);
     // Recovery and Drawer have settled; the next five-second tick belongs to the active Session poll.
-    await flush(5000);expect(api.getSessionTopology).toHaveBeenCalledTimes(3);expect(api.getSessionTopology).toHaveBeenLastCalledWith([session.id]);
+    await flush(5000);expect(api.getSessionTopology).toHaveBeenCalledTimes(3);expect(api.getSessionTopology).toHaveBeenLastCalledWith([session.id], {fresh:false});
     expect(windowBarProps().currentWindowId).toBe(win.id);expect(terminalProps().pane).toBe(pane.id);expect(windowBarProps().windows[0]?.paneList).toEqual(complete.paneList);
   });
 
@@ -2960,7 +2982,7 @@ describe('App perspective restore request stages',()=>{
     if(failure==='missing'){
       if(kind==='terminal'){
         expect(projectTerminalApi.listProjectTerminals).toHaveBeenCalledWith(project.id,'fresh');
-        expect(api.getSessionTopology).not.toHaveBeenCalledWith(['$799']);
+        expect(api.getSessionTopology.mock.calls.some(([ids]) => ids?.includes('$799'))).toBe(false);
       }
       expect(terminalProps().pane).toBe(ownedPane.id);
       expect(windowBarProps().currentWindowId).toBe(kind==='agent'?nextRole.id:nextResource.id);
@@ -3054,7 +3076,7 @@ describe('App perspective restore request stages',()=>{
     const state={status:'running',canStart:false,agentId:'codex',roleVersion:1,continuity:'existing',operationId:'fast-op',target};
     const snapshot={terminal:resource,runtime:{status:'running',operationId:'fast-op',target}};
     await act(async()=>{runtime.resolve(kind==='agent'?state:snapshot);});await flush();
-    expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id]);expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id], {fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
     expect(read).toHaveBeenCalledTimes(1);
     await act(async()=>{topology.resolve([{session:owned,windows:[ownedWin]}]);});await flush();await flush();
     expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
@@ -3331,6 +3353,36 @@ describe('App workspace recovery', () => {
     expect(api.getWorkspaceRestorePlan).toHaveBeenLastCalledWith('checkpoint-a', false);
     expect(api.startWorkspaceRestore).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: '恢复 1 个会话' })).toBeTruthy();
+  });
+
+  it.each(['succeeded', 'failed', 'rejected'])('shares opt-out with an earlier status poll in another tab and clears it after %s', async status => {
+    const actual = await vi.importActual<typeof import('./storage.js')>('./storage.js');
+    storage.applyWorkspaceRestoreMapping.mockImplementation(actual.applyWorkspaceRestoreMapping);
+    const mapping = { id: 'first', checkpointId: 'checkpoint-a', names: { project: 'custom', other: 'other-copy' } };
+    const start = deferred();
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    api.startWorkspaceRestore.mockReturnValueOnce(start.promise);
+    api.getWorkspaceRestoreOperation.mockResolvedValue(status === 'succeeded' ? {
+      id: 'operation-a', status, mapping,
+      results: [{ status: 'restored', sourceName: 'project', targetName: 'custom' }],
+    } : { id: 'operation-a', status: 'failed', errorCode: 'workspace_target_unavailable' });
+    await renderRecovery();
+    localStorage.setItem('tw_bound', JSON.stringify(['project', 'other']));
+    fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
+    fireEvent.change(screen.getByLabelText('project 恢复后的名称'), { target: { value: 'custom' } });
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    await flush();
+    if (status === 'succeeded') {
+      // Another page shares storage but has no access to the initiating page's React refs.
+      actual.applyWorkspaceRestoreMapping(mapping);
+      expect(getBoundSessions()).toEqual(['project', 'other', 'other-copy']);
+    }
+    if (status === 'rejected') start.reject(new Error('rejected'));
+    else start.resolve({ operationId: 'operation-a', status: 'pending' });
+    await flush();
+    expect(getBoundSessions()).not.toContain('custom');
+    actual.applyWorkspaceRestoreMapping({ ...mapping, id: 'later', names: { project: 'different' } });
+    expect(getBoundSessions()).toContain('different');
   });
 
   it('retries an occupied name, preserves opt-out across status polls, and verifies identity before binding', async () => {
@@ -4572,7 +4624,7 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledWith(project.id,role.id,'fresh');
   if(stage==='discovery'){
    await act(async()=>{runtime.resolve(state)});await flush();
-   expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id]);
+   expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id], {fresh:true});
    await act(async()=>{topology.resolve([{session:owned,windows:[ownedWin]}])});await flush();
   }
   if(action==='tab')await act(async()=>{await windowBarProps().onSelectWindow(win)});

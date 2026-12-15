@@ -1303,6 +1303,14 @@ describe('shared terminal routes', () => {
     expect(fixture.controlConnections()).toBe(9);
   });
 
+  it('keeps explicit topology checks independent of older Rex roster and window reads', async () => {
+    const fixture = await startRex({ management: true });
+    const backends = createTerminalBackends({ ...tmux, listSessions: async () => [] }, fixture.path);
+    const selected = new Set([`rex:s:${instance}:${session.slice(8)}`]);
+    await Promise.all([backends.topology(selected), backends.topology(selected, undefined, true)]);
+    expect(fixture.controlConnections()).toBe(4);
+  });
+
   it('tracks the active local process for default Rex window names on both list routes', async () => {
     let processName = 'node';
     const terminalProcess = vi.fn(() => ({ foreground: { name: processName } }));

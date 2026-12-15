@@ -8,6 +8,7 @@ import {
   ignoreWorkspaceCheckpoint,
   moveBoundSession,
   removeBoundSession,
+  reserveWorkspaceOptOut,
   setAgentConversationEnabled,
   setAgentUsageEnabled,
 } from './storage.js';
@@ -104,6 +105,19 @@ describe('bound session order', () => {
 });
 
 describe('workspace runtime mapping', () => {
+  it('limits abandoned opt-outs to their checkpoint and prevents older cleanup from deleting a newer choice', () => {
+    const first = reserveWorkspaceOptOut('cp', ['a']);
+    reserveWorkspaceOptOut('cp', ['a']);
+    first();
+    localStorage.setItem('tw_bound', JSON.stringify(['a']));
+    applyWorkspaceRestoreMapping({ id: 'other', checkpointId: 'elsewhere', names: { a: 'outside' } });
+    applyWorkspaceRestoreMapping({ id: 'current', checkpointId: 'cp', names: { a: 'custom' } });
+    expect(getBoundSessions()).toEqual(['a', 'outside']);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61 * 60_000);
+    applyWorkspaceRestoreMapping({ id: 'later', checkpointId: 'cp', names: { a: 'later' } });
+    expect(getBoundSessions()).toEqual(['a', 'outside', 'later']);
+  });
+
   it('keeps the local restore selection out of binding migration while applying other devices’ changes', () => {
     const mapping = {
       id: 'batch', checkpointId: 'cp', names: { a: 'a-restored', b: 'b-restored', c: 'c-restored' },

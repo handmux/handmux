@@ -191,6 +191,14 @@ interface HostSession extends TerminalSessionIdentity {
   name: string;
 }
 
+// The display roster is just an ID hint. Confirm misses before treating a
+// newly created session as absent. prepareSession verifies the selected name.
+async function sessionCandidates(names: readonly string[]) {
+  const sessions = await getSessions();
+  if (sessions.some(row => !row.projectOwned && names.includes(row.name))) return sessions;
+  return (await getSessionTopology([], { fresh: true })).map(row => row.session);
+}
+
 const EMPTY_AGENT_CATALOG: readonly AgentCatalogDescriptor[] = [];
 
 interface HostWindow extends WorkspaceWindow {
@@ -274,7 +282,6 @@ interface UpdateInfo {
 interface WorkspaceTarget {
   window?: string | null;
   pane?: string | null;
-  paneSnapshot?: HostPane[];
 }
 
 interface OpenSessionOptions {
@@ -1434,9 +1441,8 @@ export default function App() {
     if (isCancelled() || (!privateTarget && session.projectOwned)) return null;
     const switchEpoch = ++windowSwitchRef.current;
     if (freshTopology && freshTopology.navigationEpoch !== sessionSelectionRef.current) return null;
-    let topology = freshTopology?.sessionId === session.id ? freshTopology.rows : await getSessionTopology([session.id]);
-    let row = topology.find((candidate) => candidate.session.id === session.id
-      || candidate.session.name === session.name);
+    let topology = freshTopology?.sessionId === session.id ? freshTopology.rows : await getSessionTopology([session.id], { fresh: true });
+    let row = topology.find(candidate => candidate.session.name === session.name);
     if (isCancelled() || switchEpoch !== windowSwitchRef.current) return null;
     // A restarted session can keep its name while receiving a new tmux ID. The
     // scoped response has its roster row but not its windows: resolve it once.
@@ -1444,10 +1450,9 @@ export default function App() {
     if (row && row.session.id !== session.id) {
       if (privateTarget || row.session.projectOwned) return null;
       session = row.session;
-      topology = await getSessionTopology([session.id]);
-      row = topology.find(candidate => candidate.session.id === session.id);
+      topology = await getSessionTopology([session.id], { fresh: true });
+      row = topology.find(candidate => candidate.session.id === session.id && candidate.session.name === session.name);
     }
-    if (privateTarget && row && row.session.name !== session.name) return null;
     if (!privateTarget && row?.session.projectOwned) return null;
     if (!privateTarget && row) session = row.session;
     const windows = row?.windows.map(hostWindow) || [];
@@ -1458,12 +1463,7 @@ export default function App() {
     const selectedWindow = (target?.window && windows.find(window => window.id === target.window))
       || selectableWindows.find(window => window.id === rememberedWindowId) || selectableWindows[0];
     if (!selectedWindow) return null;
-    const hintedPanes = target?.window === selectedWindow.id && target.paneSnapshot?.length
-      ? target.paneSnapshot.map((pane) => ({ ...pane }))
-      : [];
-    const structuralPanes = hintedPanes.length
-      ? hintedPanes
-      : selectedWindow.paneList?.map((pane) => ({ ...pane })) as HostPane[] | undefined;
+    const structuralPanes = selectedWindow.paneList?.map(pane => ({ ...pane }));
     const structuralComplete = !!structuralPanes?.length
       && (!Number.isFinite(selectedWindow.panes) || structuralPanes.length >= selectedWindow.panes);
     let panes = structuralComplete ? structuralPanes! : [];
@@ -1592,7 +1592,7 @@ export default function App() {
       || currentRef.current?.session.id!==expected.session.id || currentRef.current?.window.id!==expected.window.id;
     const recovery = (async () => {
       try {
-        const sessions = await getSessions();
+        const sessions = await sessionCandidates([expected.session.name]);
         if(cancelled())return;
         const replacement = sessions.find((session) => session.name === expected.session.name);
         if (!replacement) {
@@ -2017,7 +2017,7 @@ export default function App() {
   }, [reportNavigationError,beginNavigation]);
 
   // Explicit targets may name unbound sessions. Resolve the live target without changing device bindings.
-  const selectSession = useCallback(async (name: string, windowId?: string, paneSnapshot?: HostPane[], paneId?:string, selection?: 'first'): Promise<boolean> => {
+  const selectSession = useCallback(async (name: string, windowId?: string, paneId?:string, selection?: 'first'): Promise<boolean> => {
     if(selection === 'first' && !getBoundSessions().includes(name))return false;
     const epoch=beginNavigation();
     let windowEpoch=windowSwitchRef.current;
@@ -2030,7 +2030,7 @@ export default function App() {
         if(navigationRetryRef.current===retry && epoch===sessionSelectionRef.current && windowEpoch===windowSwitchRef.current){navigationRetryRef.current=null;setNavigationError(null);}
         return;
       }
-      void selectSession(name,windowId,paneSnapshot,paneId,selection);
+      void selectSession(name,windowId,paneId,selection);
     };
     navigationRetryRef.current=retry;
     if (binding || getBoundSessions().includes(name)) {
@@ -2038,12 +2038,12 @@ export default function App() {
     }
     setSessionLoading(true);
     try {
-      const session=(await getSessions()).find(row=>row.name===name);
+      const session=(await sessionCandidates([name])).find(row=>row.name===name);
       if(cancelled())return false;
       if(session?.projectOwned)return false;
       if(!session){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
       activatePerspective('session');
-      const opening=openSession(session,{window:windowId??null,pane:paneId??null,...(paneSnapshot?{paneSnapshot}:{})},{isCancelled:cancelled,...(selection?{selection}:{})});
+      const opening=openSession(session,{window:windowId??null,pane:paneId??null},{isCancelled:cancelled,...(selection?{selection}:{})});
       // prepareSession synchronously claims its own switch revision before its first await.
       windowEpoch=windowSwitchRef.current;
       const opened=await opening;
@@ -2065,16 +2065,17 @@ export default function App() {
       const workspace = currentRef.current;
       const session = workspace?.session.name === name
         ? workspace.session
-        : (await getSessions()).find((candidate) => candidate.name === name);
-      if (!session) return;
+        : (await sessionCandidates([name])).find((candidate) => candidate.name === name);
+      if (!session || session.projectOwned) return;
 
       let paneId = workspace?.session.id === session.id ? workspace.paneId : undefined;
       let source = workspace?.session.id === session.id ? workspace.panes.find(pane => pane.id === paneId) : undefined;
       if (!paneId) {
-        const topology = await getSessionTopology([session.id]);
-        const row = topology.find((candidate) => candidate.session.id === session.id);
-        const targetWindow = row?.windows.find(window => window.active && window.panes > 0)
-          ?? row?.windows.find(window => window.panes > 0);
+        const topology = await getSessionTopology([session.id], { fresh: true });
+        const row = topology.find(candidate => candidate.session.id === session.id && candidate.session.name === name);
+        if (!row || row.session.projectOwned) return;
+        const targetWindow = row.windows.find(window => window.active && window.panes > 0)
+          ?? row.windows.find(window => window.panes > 0);
         if (targetWindow) {
           const structuralPanes = targetWindow.paneList || [];
           const panes = structuralPanes.length >= targetWindow.panes
@@ -2845,8 +2846,8 @@ export default function App() {
         };
         if(rememberedId && savedName && names.includes(savedName))ownSessionRetry(savedName);
         else if(names.length===1)ownSessionRetry(names[0]!);
-        const rows=rememberedId?await getSessionTopology([rememberedId]):null;
-        const sessions=rows?rows.map(row=>row.session):await getSessions();if(cancelled())return;
+        const rows=rememberedId?await getSessionTopology([rememberedId], { fresh: true }):null;
+        const sessions=rows?rows.map(row=>row.session):await sessionCandidates(names);if(cancelled())return;
         const available=names.flatMap(name=>sessions.filter(session=>session.name===name && !session.projectOwned));
         // App-written legacy hashes are location preferences, so they only resolve inside bound items.
         const remembered=available.find(session=>session.name===legacySession)
@@ -3010,7 +3011,7 @@ export default function App() {
     setDrawerBoundRevealRevision((revision) => revision + 1);
     setBindOpen(false);
     setBindToast({ text: t('bind.bound', { name: label }) });
-    await selectSession(name,undefined,undefined,undefined,'first');
+    await selectSession(name,undefined,undefined,'first');
   }, [reportBound,selectSession]);
 
   // A newly created session is live and opens immediately.
@@ -3635,7 +3636,7 @@ export default function App() {
           remember({ sessionId, sessionName:current.session.name, windowId: win.id, paneId: selectPaneId });
       } else if (sessionName) {
         // Splitting a background window is the point at which the user explicitly asks to see it.
-        const opened = await selectSession(sessionName, win.id, panes);
+        const opened = await selectSession(sessionName, win.id, selectPaneId);
         if (!opened) return;
       }
       setDrawerWindowOrderVersion((version) => version + 1);
@@ -3765,7 +3766,7 @@ export default function App() {
   useEffect(() => {
     if (needToken) return;
     const go=({session,window,pane}:{session?:string|null;window?:string|null;pane?:string|null})=>{
-      if(session)void selectSession(session,window??undefined,undefined,pane??undefined);
+      if(session)void selectSession(session,window??undefined,pane??undefined);
     };
     const onMsg = (event: MessageEvent<unknown>) => {
       const data = recordOf(event.data);
@@ -4922,7 +4923,7 @@ export default function App() {
       if (firstPoll) topologyPollKeyRef.current = pollKey;
       windows = firstPoll ? null : current?.session.projectOwned
         ? await getWindows(sessionId, { fresh: !periodic })
-        : (await getSessionTopology([sessionId])).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
+        : (await getSessionTopology([sessionId], { fresh: !periodic })).find(row => row.session.id === sessionId)?.windows.map(hostWindow) ?? null;
     }catch(error){if(navigationEpoch!==sessionSelectionRef.current)return null;throw error;}
     return { windowId, sessionId, panes, windows, geometryRevision, windowGeometryRevisions, navigationEpoch, identityDiscovery };
   };

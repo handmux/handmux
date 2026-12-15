@@ -353,6 +353,18 @@ function remapKnownWorkspaceKeys(runtime: RuntimeMapping, previous?: RuntimeMapp
   }
 }
 
+// Another tab can see the new mapping before this page receives the POST response.
+// Scope each reservation to one checkpoint and source. Bound its age if the tab dies.
+const optOutKey = (checkpointId: string, source: string) => `tw_workspace_opt_out:${checkpointId}:${source}`;
+export function reserveWorkspaceOptOut(checkpointId: string, sources: readonly string[]): () => void {
+  const keys = sources.map(source => optOutKey(checkpointId, source));
+  const stamp = JSON.stringify({ until: Date.now() + 60 * 60_000, owner: Math.random() });
+  for (const key of keys) localStorage.setItem(key, stamp);
+  return () => {
+    for (const key of keys) if (localStorage.getItem(key) === stamp) localStorage.removeItem(key);
+  };
+}
+
 // A local restore owns its selected names. Still consume the full mapping so a
 // later status poll cannot undo this device's choice or replay an earlier batch.
 export function applyWorkspaceRestoreMapping(mapping: unknown, localSelection?: ReadonlySet<string>): boolean {
@@ -369,14 +381,22 @@ export function applyWorkspaceRestoreMapping(mapping: unknown, localSelection?: 
   }
 
   const previous = validated.checkpointId && last?.checkpointId === validated.checkpointId ? last : undefined;
-  remapKnownWorkspaceKeys(validated.runtime, previous?.runtime);
   const names = changedEntries(validated.names, previous?.names);
-  if (Object.keys(names).length > 0) {
-    const bound = getBoundSessions();
-    for (const [source, actual] of Object.entries(names)) {
-      if (!localSelection?.has(source) && bound.includes(source)) addBoundSession(actual);
+  const bound = getBoundSessions();
+  const additions: string[] = [];
+  for (const [source, actual] of Object.entries(names)) {
+    if (localSelection?.has(source) || !bound.includes(source)) continue;
+    if (validated.checkpointId) {
+      const marker = parseStoredJson(optOutKey(validated.checkpointId, source));
+      if (isPlainObject(marker) && typeof marker.until === 'number' && marker.until > Date.now()) continue;
     }
+    additions.push(actual);
   }
+  // The submitting tab records the mapping before removing its reservations.
+  // If it finished between the first read and the marker lookup, it wins.
+  if (additions.length && getAppliedWorkspaceMappings().includes(validated.id)) return false;
+  remapKnownWorkspaceKeys(validated.runtime, previous?.runtime);
+  for (const name of additions) addBoundSession(name);
   if (validated.checkpointId) localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(validated));
   localStorage.setItem(WORKSPACE_APPLIED_MAPPINGS_KEY, JSON.stringify([...applied, validated.id]));
   return true;

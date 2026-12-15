@@ -76,6 +76,9 @@ it('does not add idle timers or per-shell probes to the Runtime heartbeat', asyn
       stateDirectory: path.join(root, 'client' + index), hookStateFile: path.join(root, 'state' + index),
       eventDirectory: path.join(root, 'events' + index),
     }));
+  // Measure the heartbeat alone. Native watch events can independently wake
+  // both connectors during fake time advancement. pathWake.test.ts covers them.
+  const watch = vi.spyOn(fs, 'watch').mockImplementation(() => { throw new Error('unavailable'); });
   const stat = vi.spyOn(fs, 'statSync');
   const unsubscribe = panes.subscribe(snapshot => {
     for (const connector of connectors) {
@@ -93,6 +96,7 @@ it('does not add idle timers or per-shell probes to the Runtime heartbeat', asyn
     expect(vi.getTimerCount()).toBe(before);
   } finally {
     stat.mockRestore();
+    watch.mockRestore();
     unsubscribe();
     await Promise.all(connectors.map(connector => connector.close()));
     vi.useRealTimers();
