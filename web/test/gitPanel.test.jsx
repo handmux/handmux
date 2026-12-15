@@ -37,6 +37,7 @@ vi.mock('../src/storage.js', () => ({
   getGitRepos: vi.fn((_win) => store),
   addGitRepos: vi.fn((_win, paths) => { for (const p of paths) if (!store.includes(p)) store.push(p); return [...store]; }),
   removeGitRepo: vi.fn((_win, p) => { store = store.filter((x) => x !== p); return [...store]; }),
+  replaceGitRepo: vi.fn((_win, path, root) => { store = store.map(p => p === path ? root : p); }),
   // FileBrowser (inside DirPicker) touches these.
   getBrowseDir: vi.fn(() => null), setBrowseDir: vi.fn(),
   getBrowserSort: vi.fn(() => 'default'), setBrowserSort: vi.fn(),
@@ -304,15 +305,25 @@ describe('GitPanel', () => {
     expect(api.gitLog).toHaveBeenLastCalledWith('/repo',{limit:20});
   });
 
-  it('ignores a late response from a previous repository and resolves nested bindings', async () => {
+  it('requires confirmation before replacing a nested or retired worktree binding with its parent', async () => {
     const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
     store = ['/one/nested','/two'];
     let finish;
     api.gitWorktree.mockResolvedValueOnce({path:'/one'});
     api.gitStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     await render({open:true});
+    expect(api.gitStatus).not.toHaveBeenCalled();
+    expect(api.gitLog).not.toHaveBeenCalled();
+    expect(review.gitWorktrees).not.toHaveBeenCalled();
+    expect(q('.git-notice').textContent).toContain('/one');
+    expect(store).toEqual(['/one/nested','/two']);
+    await act(async () => q('.git-notice button').click());
+    expect(store).toContain('/one');
+    expect(store).not.toContain('/one/nested');
+    expect(q('.git-tab.active .git-tab-label').title).toBe('/one');
     expect(api.gitStatus).toHaveBeenCalledWith('/one');
-    await act(async () => qa('.git-tab-label')[1].click());
+    await act(async () => q('.git-tab-label[title="/two"]').click());
     await act(async () => finish({changes:[{x:'?',y:'?',path:'stale.txt'}]}));
     expect(q('.git-row-path[title="stale.txt"]')).toBeNull();
     await act(async () => q('.git-row').click());
@@ -473,6 +484,29 @@ describe('GitPanel', () => {
     expect(q('[role=alertdialog]')).toBeNull();
     expect(q('.git-branch-trigger .git-behind').textContent).toBe('4');
     expect(q('.git-fetch-row [role=status]').textContent).toContain('mirror');
+  });
+
+  it('retries only local verification if the linked tree list fails after a successful fetch', async () => {
+    const api = await import('../src/api.js');
+    const review = await import('../src/gitReview.js');
+    store = ['/main'];
+    const trees = ['/main','/side'].map((path,i) => ({path,main:!i,branch:i?'topic':'main',head:'abc',locked:false}));
+    review.gitWorktrees.mockResolvedValueOnce(trees).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(trees);
+    const listing = behind => ({ branches:[{name:'topic',current:true,upstream:'origin/topic',behind}], remotes:['origin'] });
+    api.gitBranches.mockResolvedValueOnce(listing(0)).mockResolvedValueOnce(listing(1)).mockResolvedValueOnce(listing(4));
+    await render({open:true});
+    await act(async () => q('.git-trees').click());
+    await act(async () => qa('.git-tree-item')[1].click());
+    await act(async () => q('.git-branch-trigger').click());
+    await act(async () => q('.git-fetch').click());
+    await act(async () => q('.settings-confirm-actions button:last-child').click());
+    expect(q('.git-fetch-row').textContent).toContain(t('git.treeFailed'));
+    expect(q('.git-fetch-row').textContent).not.toContain(t('git.fetched',{remote:'origin'}));
+    expect(q('.git-branch-trigger .git-behind').textContent).toBe('1');
+    await act(async () => q('.git-fetch-row button').click());
+    expect(review.gitFetch).toHaveBeenCalledTimes(1);
+    expect(q('.git-branch-trigger .git-behind').textContent).toBe('4');
+    expect(q('.git-fetch-row').textContent).toContain(t('git.fetched',{remote:'origin'}));
   });
 
   it('shows a short reason for each fetch error without exposing raw Git output', async () => {

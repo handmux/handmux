@@ -627,6 +627,7 @@ export default {
   'git.switchBranch': '브랜치 전환',
   'git.noBranches': '브랜치가 없습니다',
   'git.noRepoBound': '저장소가 연결되지 않았습니다. 왼쪽 상단의 「＋」를 탭하여 디렉토리를 선택하세요.',
+  'git.replaceBinding': '저장소 루트가 저장된 경로와 다릅니다. 다음 디렉터리로 연결을 변경할까요?',
   'git.treeMissing': '선택한 작업 트리를 사용할 수 없습니다.',
   'git.upstreamGone': '업스트림 삭제됨',
   'git.tracked': '추적 중인 파일만',

@@ -627,6 +627,7 @@ export default {
   'git.switchBranch': 'ブランチを切り替え',
   'git.noBranches': 'ブランチがありません',
   'git.noRepoBound': 'リポジトリが紐付けられていません。左上の「＋」をタップしてディレクトリを選択してください。',
+  'git.replaceBinding': 'リポジトリのルートが保存済みのパスと異なります。次のディレクトリに変更しますか？',
   'git.treeMissing': '選択したワークツリーは利用できません。',
   'git.upstreamGone': '上流が削除されました',
   'git.tracked': '追跡済みのみ',

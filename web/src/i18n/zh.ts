@@ -1590,6 +1590,7 @@ export default {
   'git.switchBranch': '切换分支',
   'git.noBranches': '暂无分支',
   'git.noRepoBound': '未绑定仓库,点左上角「＋」选择一个目录。',
+  'git.replaceBinding': '仓库根目录与已保存的路径不同。要改为绑定以下目录吗？',
   'git.treeMissing': '所选工作树已不可用',
   'git.upstreamGone': '上游已移除',
   'git.tracked': '仅已跟踪',

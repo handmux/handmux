@@ -896,6 +896,12 @@ export function addGitRepos(windowId: string | null | undefined, paths: readonly
   writeMapEntry(GIT_REPOS_KEY, windowId, next);
   return next;
 }
+export function replaceGitRepo(windowId: string | null | undefined, path: string, root: string): void {
+  if (!windowId) return;
+  const paths = getGitRepos(windowId);
+  if (!paths.includes(path)) return;
+  writeMapEntry(GIT_REPOS_KEY, windowId, [...new Set(paths.map(p => p === path ? root : p))]);
+}
 export function removeGitRepo(windowId: string | null | undefined, path: string): string[] {
   if (!windowId) return [];
   const next = getGitRepos(windowId).filter((p) => p !== path);

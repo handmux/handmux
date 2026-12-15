@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import type { CSSProperties, MutableRefObject } from 'react';
 import { fetchPaneCwd, gitWorktree, gitRepos as apiRepos, gitCommit } from '../api.js';
-import { getGitRepos, addGitRepos, removeGitRepo } from '../storage.js';
+import { getGitRepos, addGitRepos, removeGitRepo, replaceGitRepo } from '../storage.js';
 import { GitReader, type GitEntry } from './GitReader.js';
 import { GitChanges } from './GitChanges.js';
 import DirPicker from './DirPicker.jsx';
@@ -330,6 +330,11 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         </div>}
         {open && active && <div className="git-body" style={{paddingBottom:0,display: drill?.kind === 'diff' || commit ? 'none' : 'flex'}}>
           <GitHome key={active} root={active} page={page} revision={revision} refresh={refresh}
+            replaceBinding={path => {
+              replaceGitRepo(windowId, active, path);
+              setRepos(prev => [...new Set(prev.map(p => p === active ? path : p))]);
+              switchRepo(path);
+            }}
             folded={folded} onFold={value => {
               setFolded(value);
               if (!projectDirectory) sessionView.current.folded = value;

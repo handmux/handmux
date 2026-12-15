@@ -44,6 +44,21 @@ const qa = (sel) => [...document.querySelectorAll(sel)].map((b) => b.textContent
 const click = (el) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
 describe('GitPanel persistence across close→reopen', () => {
+  it('only replaces a legacy nested binding after confirmation and keeps its position on reopen', async () => {
+    addGitRepos('@1', ['/repo/nested', '/other']);
+    gitWorktree.mockResolvedValueOnce({path:'/repo'});
+    await render({open:true,pane:null});
+    expect(getGitRepos('@1')).toEqual(['/repo/nested','/other']);
+    expect(gitStatus).not.toHaveBeenCalled();
+    click(q('.git-notice button'));
+    await settle();
+    expect(getGitRepos('@1')).toEqual(['/repo','/other']);
+    await render({open:false,pane:null});
+    await render({open:true,pane:null});
+    expect(qa('.git-tab-label')).toEqual(['repo','other']);
+    expect(gitStatus).toHaveBeenCalledWith('/repo');
+  });
+
   it('closes the bind picker from an empty Git panel without closing the panel', async () => {
     gitRepos.mockResolvedValueOnce({ repos: [] });
     const onClose = vi.fn();

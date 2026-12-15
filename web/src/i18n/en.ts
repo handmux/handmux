@@ -1593,6 +1593,7 @@ export default {
   'git.switchBranch': 'Switch branch',
   'git.noBranches': 'No branches',
   'git.noRepoBound': 'No repository bound — tap "＋" at the top left to choose a directory.',
+  'git.replaceBinding': 'The repository root differs from the saved path. Bind this tab to the following directory?',
   'git.treeMissing': 'The selected worktree is unavailable.',
   'git.upstreamGone': 'Upstream removed',
   'git.tracked': 'Tracked only',

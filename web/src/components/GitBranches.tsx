@@ -16,6 +16,7 @@ interface Props {
   remotes: string[];
   onSelect: (ref: string) => void;
   onRefresh: () => void;
+  refreshState: 'pending' | 'failed' | 'ready';
 }
 
 function Difference({branch}: {branch: GitBranch}) {
@@ -31,7 +32,7 @@ function Difference({branch}: {branch: GitBranch}) {
   </span>;
 }
 
-export function GitBranches({repo,name,selected,branches,remoteBranches,remotes,onSelect,onRefresh}: Props) {
+export function GitBranches({repo,name,selected,branches,remoteBranches,remotes,onSelect,onRefresh,refreshState}: Props) {
   const [open,setOpen] = useState(false);
   const [confirming,setConfirming] = useState(false);
   const [updated,setUpdated] = useState('');
@@ -54,9 +55,11 @@ export function GitBranches({repo,name,selected,branches,remoteBranches,remotes,
     </button>
     <ActionSheet open={open} title={t('git.history')} onClose={close}>
       {remotes.length > 0 && <div className="git-fetch-row">
-        <span className="git-meta" role="status">{updated ? t('git.fetched',{remote:updated}) : t('git.cached')}</span>
-        <button className="git-action git-fetch" aria-label={t('git.fetch')} title={t('git.fetch')}
-          onClick={() => { setUpdated(''); setConfirming(true); }}><RefreshIcon /></button>
+        <span className="git-meta" role="status">{refreshState === 'failed' ? t('git.treeFailed')
+          : refreshState === 'pending' ? t('common.loading') : updated ? t('git.fetched',{remote:updated}) : t('git.cached')}</span>
+        {refreshState === 'failed' ? <button className="git-action" onClick={onRefresh}>{t('common.retry')}</button>
+          : <button className="git-action git-fetch" aria-label={t('git.fetch')} title={t('git.fetch')}
+            disabled={refreshState === 'pending'} onClick={() => { setUpdated(''); setConfirming(true); }}><RefreshIcon /></button>}
       </div>}
       <div className="git-dd-menu">
         <div className="git-group">{t('git.localBranches')}</div>

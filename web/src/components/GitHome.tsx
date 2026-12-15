@@ -15,6 +15,7 @@ export type GitPage = 'home' | 'compare' | 'local';
 
 interface HomeProps {
   root: string;
+  replaceBinding: (path: string) => void;
   page: GitPage;
   navigate: (page: Exclude<GitPage,'home'>) => void;
   revision: number;
@@ -30,20 +31,23 @@ type Bases = Awaited<ReturnType<typeof gitBases>>;
 type Comparison = Awaited<ReturnType<typeof gitCompare>>;
 
 export function GitHome(props: HomeProps) {
-  const [root, setRoot] = useState<string | null>(null);
+  const [resolved, setResolved] = useState<string | null>(null);
+  const root = resolved === props.root ? resolved : null;
   const [selected, select] = useState('');
 
-  // Older saved bindings may point at a nested directory. Resolve before opening files.
+  // A legacy subdirectory binding and a retired worktree inside a parent
+  // checkout look identical. Never silently redirect the saved tab.
   useEffect(() => {
     let live = true;
     gitWorktree(props.root).then(tree => {
-      if (live) setRoot(tree?.path || props.root);
-    }).catch(() => { if (live) setRoot(props.root); });
+      if (live) setResolved(tree?.path || props.root);
+    }).catch(() => { if (live) setResolved(props.root); });
     return () => { live = false; };
   }, [props.root]);
   const {revision} = props;
   const [trees, setTrees] = useState<GitWorktree[]>([]);
-  const [failed, setFailed] = useState(false);
+  const [failedAt, setFailedAt] = useState(-1);
+  const failed = failedAt === revision;
   const [verified, setVerified] = useState(-1);
   const [lostAt, setLostAt] = useState(-1);
   // Validate the current selection against the returned list even if it
@@ -56,9 +60,8 @@ export function GitHome(props: HomeProps) {
     gitWorktrees(root, controller.signal).then(list => {
       if (controller.signal.aborted) return;
       setTrees(list);
-      setFailed(false);
       setVerified(revision);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    }).catch(() => { if (!controller.signal.aborted) setFailedAt(revision); });
     return () => controller.abort();
   }, [root, revision]);
   useEffect(() => {
@@ -66,6 +69,11 @@ export function GitHome(props: HomeProps) {
     else if (props.page === 'home' && lostAt !== revision) setLostAt(-1);
   }, [missing, props.page, revision, lostAt]);
 
+  if (resolved && !root) return <div className="git-notice">
+    {t('git.replaceBinding')}
+    <p className="git-reader-path">{resolved}</p>
+    <button className="fontbtn" onClick={() => props.replaceBinding(resolved)}>{t('git.bindRepo')}</button>
+  </div>;
   if (!root || !repo) return <div className="git-loading">{t('common.loading')}</div>;
   // Never restore a comparison from a different checkout at the same path.
   const lost = missing || lostAt >= 0;
@@ -73,7 +81,7 @@ export function GitHome(props: HomeProps) {
   return <>
     {lost && <div className="git-notice">{t('git.treeMissing')}</div>}
     {!unavailable && <Repository key={repo} {...props} root={root} repo={repo} trees={trees}
-      revision={selected ? verified : revision} failed={failed}
+      revision={selected ? verified : revision} failed={failed} verifying={!!selected && verified !== revision}
       navigate={page => { setLostAt(-1); props.navigate(page); }}
       select={path => { setLostAt(-1); select(path === root ? '' : path); }} />}
   </>;
@@ -83,6 +91,7 @@ interface RepoProps extends HomeProps {
   repo: string;
   trees: GitWorktree[];
   failed: boolean;
+  verifying: boolean;
   select: (repo: string) => void;
 }
 
@@ -104,7 +113,7 @@ function TreeLabel({tree,branch}: {tree:GitWorktree; branch:string}) {
   </span>;
 }
 
-function Repository({repo,trees,failed,select,refresh,revision,page,navigate,folded,onFold,onCommit,onRead}: RepoProps) {
+function Repository({repo,trees,failed,verifying,select,refresh,revision,page,navigate,folded,onFold,onCommit,onRead}: RepoProps) {
   const [branch,setBranch] = useState('');
   const [target,setTarget] = useState('');
   const [summary,setSummary] = useState<Stats | null>(null);
@@ -263,6 +272,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
           {folded[1] ? <ChevronRightIcon /> : <ChevronDownIcon />}{t('git.commits')}
         </button>
         <GitBranches repo={repo} name={name} selected={branch} {...branchList} onRefresh={refresh}
+          refreshState={verifying && failed ? 'failed' : verifying || revision !== branchRevision ? 'pending' : 'ready'}
           onSelect={ref => { setBranch(ref); onFold([folded[0],false]); }} />
       </div>
       <Commits key={branch} repo={repo} branch={branch} hidden={folded[1]} revision={revision} open={hash => onCommit(repo,hash)} />

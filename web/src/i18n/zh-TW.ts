@@ -637,6 +637,7 @@ export default {
   'git.switchBranch': '切換分支',
   'git.noBranches': '目前沒有分支',
   'git.noRepoBound': '未綁定儲存庫，點左上角「＋」選擇一個目錄。',
+  'git.replaceBinding': '儲存庫根目錄與已儲存的路徑不同。要改為綁定以下目錄嗎？',
   'git.treeMissing': '所選工作樹已無法使用',
   'git.upstreamGone': '上游已移除',
   'git.tracked': '僅已追蹤',
