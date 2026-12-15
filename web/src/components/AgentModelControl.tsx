@@ -6,9 +6,9 @@ import type { AgentModelControlPatch, AgentModelOption } from '../agentSessionCo
 import { BoltIcon, ChevronDownIcon, GaugeIcon, RefreshIcon } from './icons.jsx';
 import DiscreteSlider from './DiscreteSlider.jsx';
 
-function isFastTier(tier: { id: string } | null | undefined): boolean {
+function isFastTier(tier: { id: string; label?: string } | null | undefined): boolean {
   const id = tier?.id.toLowerCase();
-  return id === 'fast' || id === 'priority';
+  return id === 'fast' || id === 'priority' || tier?.label?.toLowerCase() === 'fast';
 }
 
 export default function AgentModelControl({
@@ -30,8 +30,10 @@ export default function AgentModelControl({
   const snapshot = control.modelControl;
   const canRequestUpdate = control.canRequestUpdate ?? snapshot?.canUpdate ?? false;
   const selectedModel = snapshot?.models.find((model) => model.id === snapshot.selected.model);
-  const tiers = selectedModel?.serviceTiers ?? [];
-  const selectedTier = tiers.find((tier) => tier.id === snapshot?.selected.serviceTier) ?? null;
+  const availableTiers = selectedModel?.serviceTiers ?? [];
+  const toggleId = selectedModel?.serviceTierToggleId;
+  const tiers = toggleId === undefined ? availableTiers : availableTiers.filter(tier => tier.id === toggleId);
+  const selectedTier = availableTiers.find((tier) => tier.id === snapshot?.selected.serviceTier) ?? null;
   useEffect(() => {
     if (control.status === 'unavailable') setOpen(false);
   }, [control.status]);
@@ -66,8 +68,10 @@ export default function AgentModelControl({
       const effort = model.defaultEffort ?? efforts[0];
       if (effort) patch.effort = effort;
     }
-    if (snapshot && Object.hasOwn(snapshot.selected, 'serviceTier') && snapshot.selected.serviceTier
-      && !tiers.includes(snapshot.selected.serviceTier)) patch.serviceTier = null;
+    const activeTier = snapshot?.selected.serviceTier;
+    if (activeTier && !tiers.includes(activeTier)) {
+      patch.serviceTier = activeTier === toggleId ? model.serviceTierToggleId ?? null : null;
+    }
     save(patch);
   };
 

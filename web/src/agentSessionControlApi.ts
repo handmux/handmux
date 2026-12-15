@@ -20,6 +20,7 @@ export interface AgentModelOption {
   efforts: AgentModelEffortOption[];
   defaultEffort?: string;
   serviceTiers?: AgentServiceTierOption[];
+  serviceTierToggleId?: string | null;
 }
 
 export interface AgentModelControlSnapshot {
@@ -79,6 +80,9 @@ function model(value: unknown): AgentModelOption | null {
   if (serviceTiers?.some((entry) => entry === null)
     || (serviceTiers && !unique(serviceTiers as AgentServiceTierOption[]))) return null;
   const description = text(item.description, 2_048);
+  const toggle = item.serviceTierToggleId;
+  if (toggle !== undefined && toggle !== null
+    && (typeof toggle !== 'string' || !serviceTiers?.some(tier => tier?.id === toggle))) return null;
   const defaultEffort = text(item.defaultEffort);
   if (defaultEffort && !(efforts as AgentModelEffortOption[])
     .some((effort) => effort.id === defaultEffort)) return null;
@@ -88,6 +92,7 @@ function model(value: unknown): AgentModelOption | null {
     ...(description === undefined ? {} : { description }),
     efforts: efforts as AgentModelEffortOption[],
     ...(defaultEffort === undefined ? {} : { defaultEffort }),
+    ...(toggle === undefined ? {} : { serviceTierToggleId: toggle }),
     ...(serviceTiers === undefined ? {} : {
       serviceTiers: serviceTiers as AgentServiceTierOption[],
     }),

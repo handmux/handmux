@@ -19,6 +19,7 @@ export interface AgentModelOption {
   efforts: AgentModelEffortOption[];
   defaultEffort?: string;
   serviceTiers?: AgentServiceTierOption[];
+  serviceTierToggleId?: string | null;
 }
 
 export interface AgentModelControlSelection {
@@ -114,6 +115,8 @@ function normalizeModel(value: AgentModelOption): AgentModelOption | null {
   if (tiers && (tiers.length > MAX_TIERS || tiers.some((entry) => entry === null))) return null;
   const tierIds = tiers?.map((entry) => entry!.id) ?? [];
   if (new Set(tierIds).size !== tierIds.length) return null;
+  const toggle = value.serviceTierToggleId;
+  if (toggle !== undefined && toggle !== null && !tierIds.includes(toggle)) return null;
   const defaultEffort = bounded(value.defaultEffort, 128) ? value.defaultEffort.trim() : undefined;
   if (defaultEffort !== undefined && !effortIds.includes(defaultEffort)) return null;
   return {
@@ -122,6 +125,7 @@ function normalizeModel(value: AgentModelOption): AgentModelOption | null {
     ...(bounded(value.description, 1_024) ? { description: value.description.trim() } : {}),
     efforts: efforts as AgentModelEffortOption[],
     ...(defaultEffort === undefined ? {} : { defaultEffort }),
+    ...(toggle === undefined ? {} : { serviceTierToggleId: toggle }),
     ...(tiers === undefined ? {} : { serviceTiers: tiers as AgentServiceTierOption[] }),
   };
 }

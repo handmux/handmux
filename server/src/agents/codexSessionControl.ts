@@ -47,8 +47,15 @@ function effortOptions(value: unknown): AgentModelEffortOption[] {
   });
 }
 
-function tierLabel(id: string): string | undefined {
-  return id === 'priority' || id === 'fast' ? 'Fast' : undefined;
+function isFastTierId(id: string): boolean {
+  return /^(priority|fast)$/i.test(id);
+}
+
+function fastTierId(tiers: AgentServiceTierOption[] = []): string | null {
+  return tiers.find((tier) => tier.id.toLowerCase() === 'priority')?.id
+    ?? tiers.find((tier) => tier.label?.toLowerCase() === 'fast' && tier.id.toLowerCase() !== 'fast')?.id
+    ?? tiers.find((tier) => tier.id.toLowerCase() === 'fast')?.id
+    ?? null;
 }
 
 function tierOptions(model: JsonRecord): AgentServiceTierOption[] | undefined {
@@ -57,7 +64,7 @@ function tierOptions(model: JsonRecord): AgentServiceTierOption[] | undefined {
       const item = record(candidate);
       const id = text(item?.id);
       if (!id) return [];
-      const label = text(item?.name) ?? tierLabel(id);
+      const label = text(item?.name) ?? (isFastTierId(id) ? 'Fast' : undefined);
       const description = text(item?.description);
       return [{
         id,
@@ -68,7 +75,7 @@ function tierOptions(model: JsonRecord): AgentServiceTierOption[] | undefined {
   const fallback = explicit.length ? explicit : Array.isArray(model.additionalSpeedTiers)
     ? model.additionalSpeedTiers.flatMap((candidate) => {
       const id = text(candidate);
-      return id ? [{ id, label: tierLabel(id) ?? id }] : [];
+      return id ? [{ id, label: isFastTierId(id) ? 'Fast' : id }] : [];
     }) : [];
   return fallback.length ? fallback : undefined;
 }
@@ -92,6 +99,7 @@ function modelOptions(value: unknown): AgentModelOption[] {
       efforts,
       ...(defaultEffort === undefined || !efforts.some((effort) => effort.id === defaultEffort)
         ? {} : { defaultEffort }),
+      serviceTierToggleId: fastTierId(serviceTiers),
       ...(serviceTiers === undefined ? {} : { serviceTiers }),
     }];
   });
@@ -106,20 +114,25 @@ function snapshot(catalog: Catalog['value'], settings: JsonRecord): AgentModelCo
   const models = catalog?.models.slice() ?? [];
   const model = text(settings.model) ?? null;
   const effort = model ? text(settings.effort) ?? null : null;
-  const serviceTier = model ? text(settings.serviceTier) ?? null : null;
+  let serviceTier = model ? text(settings.serviceTier) ?? null : null;
   const currentOnly = !models.length;
   // Native settings can be newer than the last manual catalog, including custom models.
   // Extend only this snapshot so moving away from a custom value doesn't advertise it.
   if (model) {
     const index = models.findIndex((item) => item.id === model);
     const selected: AgentModelOption = index < 0
-      ? { id: model, label: model, efforts: [] } : { ...models[index]! };
+      ? { id: model, label: model, efforts: [], serviceTierToggleId: null } : { ...models[index]! };
     if (effort && !selected.efforts.some((item) => item.id === effort)) {
       selected.efforts = [...selected.efforts, { id: effort }];
     }
+    // Some Codex versions report the Fast alias in settings but require the catalog ID on writes.
+    if (serviceTier && isFastTierId(serviceTier)) {
+      selected.serviceTierToggleId ??= serviceTier;
+      serviceTier = selected.serviceTierToggleId;
+    }
     if (serviceTier && !selected.serviceTiers?.some((item) => item.id === serviceTier)) {
-      const label = tierLabel(serviceTier);
-      selected.serviceTiers = [...(selected.serviceTiers ?? []), { id: serviceTier, ...(label ? { label } : {}) }];
+      const tier = { id: serviceTier, ...(isFastTierId(serviceTier) ? { label: 'Fast' } : {}) };
+      selected.serviceTiers = [...(selected.serviceTiers ?? []), tier];
     }
     models[index < 0 ? models.length : index] = selected;
   }

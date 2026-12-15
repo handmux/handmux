@@ -19,6 +19,15 @@ describe('parseAgentModelControl', () => {
     expect(parseAgentModelControl(snapshot())).toMatchObject(snapshot());
   });
 
+  it('keeps a tier switch only when it references an advertised option', () => {
+    const withToggle = (serviceTierToggleId: unknown) => parseAgentModelControl({
+      ...snapshot(), models: [{ ...snapshot().models[0], serviceTierToggleId }],
+    });
+    expect(withToggle('fast')?.models[0]?.serviceTierToggleId).toBe('fast');
+    expect(withToggle(null)?.models[0]?.serviceTierToggleId).toBeNull();
+    expect(withToggle('unknown')).toBeNull();
+  });
+
   it('preserves an explicit current-only snapshot', () => {
     expect(parseAgentModelControl({ ...snapshot(), currentOnly: true })).toMatchObject({ currentOnly: true });
     expect(parseAgentModelControl(snapshot())).not.toHaveProperty('currentOnly');

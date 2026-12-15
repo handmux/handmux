@@ -183,6 +183,51 @@ describe('AgentModelControl', () => {
     await waitFor(() => expect(control.update).toHaveBeenCalledWith({ serviceTier: 'priority' }));
   });
 
+  it.each([null, 'priority', 'ultrafast'])('shows only the requested Fast switch when %s is active', (selected) => {
+    const control = controller();
+    const snapshot = control.modelControl!;
+    snapshot.selected.serviceTier = selected;
+    const model = snapshot.models[0]!;
+    model.serviceTiers!.push({ id: 'ultrafast', label: 'Ultrafast' });
+    model.serviceTierToggleId = 'priority';
+    render(<AgentModelControl control={control} busy={false} openRequest={1} />);
+    expect(screen.queryByRole('radio')).toBeNull();
+    const toggle = screen.getByRole('checkbox', { name: /Fast/ }) as HTMLInputElement;
+    expect(toggle.checked).toBe(selected === 'priority');
+    expect(control.update).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(control.update).toHaveBeenCalledWith({ serviceTier: selected === 'priority' ? null : 'priority' });
+  });
+
+  it.each([['fast', 'priority'], ['priority', 'fast'], ['quick', 'priority']] as const)(
+    'keeps Fast on when changing models from %s to %s', (from, to) => {
+      const control = controller();
+      const snapshot = control.modelControl!;
+      const model = snapshot.models[0]!;
+      model.serviceTierToggleId = from;
+      model.serviceTiers = [{ id: from, label: 'Fast' }];
+      snapshot.selected.serviceTier = from;
+      snapshot.models.push({
+        id: 'next', label: 'Next', efforts: model.efforts,
+        serviceTierToggleId: to, serviceTiers: [{ id: to, label: 'Fast' }],
+      });
+      const { container } = render(<AgentModelControl control={control} busy={false} openRequest={1} />);
+      expect(container.querySelector('.cc-tier-indicator.fast')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(control.update).toHaveBeenCalledWith({ model: 'next', serviceTier: to });
+    },
+  );
+
+  it('hides tier controls when the adapter explicitly offers no toggle', () => {
+    const control = controller();
+    const model = control.modelControl!.models[0]!;
+    model.serviceTiers = [{ id: 'ultrafast' }];
+    model.serviceTierToggleId = null;
+    render(<AgentModelControl control={control} busy={false} openRequest={1} />);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('radio')).toBeNull();
+  });
+
   it.each(['fast', 'priority'])('restores the Bolt indicator for selected %s tiers', (tierId) => {
     const control = controller({
       modelControl: {

@@ -173,7 +173,10 @@ describe('Agent Session Control', () => {
     const run = lease();
     await expect(adapter.readModelControl(run)).resolves.toEqual({
       catalogOnOpen: true, currentOnly: true, selected: settings,
-      models: [{ id: 'external', label: 'external', efforts: [{ id: 'high' }], serviceTiers: [{ id: 'custom' }] }],
+      models: [{
+        id: 'external', label: 'external', efforts: [{ id: 'high' }],
+        serviceTiers: [{ id: 'custom' }], serviceTierToggleId: null,
+      }],
     });
     expect(models).toHaveBeenCalledOnce();
     await adapter.readModelControl(run, { catalog: true });
@@ -234,6 +237,36 @@ describe('Agent Session Control', () => {
     await expect(adapter.readModelControl(run, { refresh: true })).resolves.toMatchObject({ currentOnly: true });
   });
 
+  it('uses a single native Fast toggle while preserving other Codex tiers and selections', async () => {
+    let settings = { model: 'one', serviceTier: 'fast' };
+    const adapter = createCodexSessionControlAdapter({
+      models: async () => [
+        { model: 'one', serviceTiers: [{ id: 'flex' }, { id: 'priority' }] },
+        { model: 'two', serviceTiers: [{ id: 'quick', name: 'FAST' }] },
+        { model: 'three', additionalSpeedTiers: ['fast'] },
+        { model: 'four', serviceTiers: [{ id: 'flex' }] },
+        { model: 'five' },
+        { model: 'six', serviceTiers: [{ id: 'fast' }, { id: 'priority' }] },
+      ],
+      status: async () => settings, updateSettings: async () => ({}),
+    });
+    const run = lease();
+    await expect(adapter.readModelControl(run)).resolves.toMatchObject({
+      models: [{ serviceTierToggleId: 'fast' }], selected: { serviceTier: 'fast' },
+    });
+    const listed = await adapter.readModelControl(run, { catalog: true });
+    expect(listed?.models.map((model) => model.serviceTierToggleId))
+      .toEqual(['priority', 'quick', 'fast', null, null, 'priority']);
+    expect(listed?.models[0]?.serviceTiers?.map((tier) => tier.id)).toEqual(['flex', 'priority']);
+    expect(listed?.selected.serviceTier).toBe('priority');
+    settings = { model: 'two', serviceTier: 'fast' };
+    expect((await adapter.readModelControl(run))?.selected.serviceTier).toBe('quick');
+    settings = { model: 'three', serviceTier: 'priority' };
+    expect((await adapter.readModelControl(run))?.selected.serviceTier).toBe('fast');
+    settings = { model: 'one', serviceTier: 'flex' };
+    expect((await adapter.readModelControl(run))?.selected.serviceTier).toBe('flex');
+  });
+
   it('labels Codex fast tiers without overriding explicit names', async () => {
     const adapter = createCodexSessionControlAdapter({
       models: async () => [
@@ -274,7 +307,7 @@ describe('Agent Session Control', () => {
         efforts: [{ id: 'medium', label: 'medium' }, {
           id: 'high', label: 'high', description: 'More reasoning',
         }],
-        defaultEffort: 'medium',
+        defaultEffort: 'medium', serviceTierToggleId: 'priority',
         serviceTiers: [{ id: 'priority', label: 'Fast', description: 'Low latency' }],
       }],
       selected: { model: 'gpt-5.6', effort: 'high', serviceTier: 'priority' },
