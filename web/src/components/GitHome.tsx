@@ -4,6 +4,7 @@ import { parseGitBranches, parseGitLog, parseGitStats, parseGitSummary, parseGit
 import { gitBases, gitCompare, gitWorktrees, type GitWorktree } from '../gitReview.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { t } from '../i18n';
+import { formatRelativeTime } from '../format.js';
 import { GitChanges, workingEntries } from './GitChanges.js';
 import type { GitEntry } from './GitReader.js';
 import ActionSheet from './ActionSheet.js';
@@ -103,7 +104,6 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
   const [branch,setBranch] = useState('');
   const [target,setTarget] = useState('');
   const [summary,setSummary] = useState<Stats | null>(null);
-  const [latest,setLatest] = useState(new Map<string,GitCommitSummary>());
   const comparing = page !== 'home';
   const [changes, setChanges] = useState<GitChange[] | null>(null);
   const [branches, setBranches] = useState<GitBranch[]>([]);
@@ -115,7 +115,6 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
   const [attempt, setAttempt] = useState(0);
   const [compareError, setCompareError] = useState('');
   const [basesFailed, setBasesFailed] = useState(false);
-  const [counts, setCounts] = useState(new Map<string,number | null>());
   const current = branches.find(b => b.current);
   const tree = trees.find(w => w.path === repo);
   const name = current?.name || tree?.branch || tree?.head.slice(0,8) || 'HEAD';
@@ -150,28 +149,6 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
     }).catch(() => { if (!signal.aborted) { setBases(null); setBasesFailed(true); } });
     return () => controller.abort();
   }, [repo,key,revision]);
-
-  // The list is inexpensive. Only scan other working directories when the picker opens.
-  useEffect(() => {
-    if (picker !== 'trees') return;
-    let stopped = false;
-    const queue = [...trees];
-    setCounts(new Map()); setLatest(new Map());
-    async function scan() {
-      while (!stopped) {
-        const next = queue.shift();
-        if (!next) return;
-        const [count, last] = await Promise.all([
-          gitStatus(next.path).then(parseGitStatus).then(items => items.length).catch(() => null),
-          gitLog(next.path,{limit:1}).then(parseGitLog).then(items => items[0]).catch(() => null),
-        ]);
-        if (!stopped && last) setLatest(prev => new Map(prev).set(next.path,last));
-        if (!stopped) setCounts(prev => new Map(prev).set(next.path,count));
-      }
-    }
-    void scan(); void scan();
-    return () => { stopped = true; };
-  }, [picker, trees, repo]);
 
   useEffect(() => {
     if (!target || !comparing) return;
@@ -277,19 +254,14 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
     </div>
     <ActionSheet open={!!picker} title={picker ? t('git.' + picker) : ''} onClose={() => setPicker(null)}>
       <div className="git-dd-menu">
-        {picker === 'trees' && trees.map(w => {
-          const count = counts.get(w.path);
-          const last = latest.get(w.path);
-          return <button key={w.path} className="git-dd-item" aria-pressed={w.path === repo} onClick={() => {setPicker(null); select(w.path);}}>
-            <span className="git-commit-main">
-              <TreeLabel tree={w} branch={w.branch || w.head.slice(0,8) || 'HEAD'} />
-              {last && <span className="git-meta git-latest">{last.subject} · {last.relDate}</span>}
-              <span className="git-tree-path">{w.path} {w.locked && t('git.locked')}</span>
-            </span>
-            <span className="git-meta">{count == null ? count === null ? '—' : '…' : count ? t('git.items',{n:count}) : t('git.cleanTree')}</span>
+        {picker === 'trees' && trees.map(w => (
+          <button key={w.path} className="git-dd-item git-tree-item" aria-pressed={w.path === repo}
+            title={w.path} onClick={() => {setPicker(null); select(w.path);}}>
+            <TreeLabel tree={w} branch={w.branch || w.head.slice(0,8) || 'HEAD'} />
+            <span className="git-meta git-latest">{w.head ? formatRelativeTime(w.committedAt) || '—' : t('git.noCommits')}</span>
             {w.path === repo && <CheckIcon />}
-          </button>;
-        })}
+          </button>
+        ))}
         {picker === 'history' && <>
           {!current && <button className="git-dd-item" onClick={() => {setBranch('');setPicker(null);onFold([folded[0],false]);}}>HEAD</button>}
           {branches.map(b => <button key={b.name} className="git-dd-item" aria-pressed={(branch || name) === b.name}

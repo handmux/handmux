@@ -1,6 +1,7 @@
 // web/test/gitPanel.test.jsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { formatRelativeTime } from '../src/format.js';
 import { waitFor } from '@testing-library/react';
 import { useExitConfirm } from '../src/hooks/useExitConfirm.js';
 import { createRoot } from 'react-dom/client';
@@ -101,7 +102,7 @@ describe('GitPanel', () => {
     expect(qa('.git-numbers').map(el => el.textContent)).toEqual(['+2 −1','+4 −3']);
     await act(async () => qa('.git-row')[0].click());
     expect(api.gitDiff).toHaveBeenLastCalledWith('/repo',expect.objectContaining({unstaged:true}));
-    await act(async () => qa('.git-reader-bar button')[1].click());
+    await act(async () => qa('.git-reader-toolbar button')[1].click());
     expect(api.gitDiff).toHaveBeenLastCalledWith('/repo',expect.objectContaining({staged:true}));
   });
 
@@ -109,7 +110,7 @@ describe('GitPanel', () => {
     const review = await import('../src/gitReview.js');
     const api = await import('../src/api.js');
     store = ['/main'];
-    const trees = ['/main','/side'].map((path,i) => ({path,main:!i,branch:i?'topic':'main',head:'abc',locked:false}));
+    const trees = ['/main','/side'].map((path,i) => ({path,main:!i,branch:i?'topic':'main',head:'abc',locked:false,committedAt:Date.now()-7200000}));
     review.gitWorktrees.mockResolvedValueOnce(trees).mockResolvedValueOnce(trees);
     const bases = {refs:['origin/main'],preferred:'origin/main'};
     review.gitBases.mockResolvedValueOnce(bases).mockResolvedValueOnce(bases).mockResolvedValueOnce(bases);
@@ -117,8 +118,13 @@ describe('GitPanel', () => {
     await render({open:true});
     expect(api.gitStatus).not.toHaveBeenCalledWith('/side');
     await act(async () => q('.git-trees').click());
-    expect(qa('.git-latest')[1].textContent).toContain('init');
-    expect(qa('.git-dd-item')[1].textContent).toContain('/side');
+    expect(qa('.git-latest')[1].textContent).toBe(formatRelativeTime(trees[1].committedAt));
+    const label = qa('.git-dd-item')[1].textContent;
+    expect(label).toContain('topic');
+    expect(label).not.toContain('/side');
+    expect(label).not.toContain('init');
+    expect(api.gitStatus).not.toHaveBeenCalledWith('/side');
+    expect(api.gitLog).toHaveBeenCalledTimes(1);
     await act(async () => qa('.git-dd-item')[1].click());
     await act(async () => q('.git-compare').click());
     expect(review.gitCompare).toHaveBeenCalledWith('/side','origin/main',expect.anything());

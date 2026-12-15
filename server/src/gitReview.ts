@@ -50,6 +50,7 @@ interface Tree {
   head: string;
   main: boolean;
   locked: boolean;
+  committedAt?: number;
 }
 
 export interface GitReview {
@@ -91,6 +92,30 @@ export function createGitReview({ git, resolveRepo, root }: Dependencies): GitRe
           main: index === 0, locked: fields.some(f => f === 'locked' || f.startsWith('locked ')),
         });
       }
+      if (worktrees.length > 1) {
+        // Read each distinct tip once, including detached HEADs. No history walk
+        // or per-directory status scan is needed to display the picker.
+        const heads = [...new Set(worktrees.map(w => w.head).filter(h => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(h)))];
+        const [primary, dates] = await Promise.all([
+          targets(r.real).then(result => result.primaryBranch).catch(() => undefined),
+          heads.length ? git(r.real, ['log', '--no-walk=unsorted', '--format=%H %ct', ...heads, '--']).catch(() => '') : '',
+        ]);
+        const times = new Map<string, number>();
+        for (const line of dates.trim().split('\n')) {
+          const [hash, seconds] = line.split(' ');
+          const ms = Number(seconds) * 1000;
+          if (hash && Number.isSafeInteger(ms) && ms > 0) times.set(hash, ms);
+        }
+        for (const tree of worktrees) {
+          const time = times.get(tree.head);
+          if (time) tree.committedAt = time;
+        }
+        const pinned = primary ? worktrees.find(w => w.branch === primary)
+          : worktrees.find(w => w.branch === 'main') ?? worktrees.find(w => w.branch === 'master')
+            ?? worktrees.find(w => w.main);
+        worktrees.sort((a,b) => Number(b === pinned) - Number(a === pinned)
+          || (b.committedAt ?? 0) - (a.committedAt ?? 0));
+      }
       return { worktrees };
     } catch { return { error: 'worktrees unavailable', status: 500 }; }
   }
@@ -119,7 +144,8 @@ export function createGitReview({ git, resolveRepo, root }: Dependencies): GitRe
     const primary = defaults.get('refs/remotes/origin/HEAD') ?? (defaults.size === 1 ? [...defaults.values()][0] : null);
     const preferred = primary && primary.replace(/^refs\/remotes\/[^/]+\//, 'refs/heads/') !== current
       ? names.get(primary) ?? null : null;
-    return { commits, preferred };
+    const primaryBranch = primary?.replace(/^refs\/remotes\/[^/]+\//, '');
+    return { commits, preferred, primaryBranch };
   }
 
   async function bases(repo: unknown) {

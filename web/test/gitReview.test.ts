@@ -7,7 +7,7 @@ const request = vi.mocked(requestJson);
 const path = '/my repo + #1';
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
-const worktree = { path, branch: 'main', main: true, locked: false, head };
+const worktree = { path, branch: 'main', main: true, locked: false, head, committedAt: 1735689600000 };
 
 it('transmits exact paths, refs and cancellation, returning pinned comparisons and worktrees', async () => {
   const files = [{ path: 'index.ts', x: 'A', y: '', added: 1, removed: 0 }];

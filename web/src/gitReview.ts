@@ -7,6 +7,7 @@ export interface GitWorktree {
   head: string;
   main: boolean;
   locked: boolean;
+  committedAt?: number;
 }
 
 function invalid(endpoint: string): never {
@@ -26,10 +27,12 @@ export async function gitWorktrees(repo: string, signal?: AbortSignal): Promise<
   if (!Array.isArray(worktrees)) return invalid('worktrees');
   return worktrees.map((item: unknown) => {
     if (!item || typeof item !== 'object') return invalid('worktrees');
-    const { path, branch, head, main, locked } = item as Record<string, unknown>;
+    const { path, branch, head, main, locked, committedAt } = item as Record<string, unknown>;
     if (typeof path !== 'string' || !path || typeof branch !== 'string' || typeof head !== 'string'
       || typeof main !== 'boolean' || typeof locked !== 'boolean') return invalid('worktrees');
-    return { path, branch, head, main, locked };
+    if (committedAt !== undefined && (typeof committedAt !== 'number' || !Number.isSafeInteger(committedAt)
+      || committedAt <= 0)) return invalid('worktrees');
+    return { path, branch, head, main, locked, ...(committedAt !== undefined && { committedAt }) };
   });
 }
 

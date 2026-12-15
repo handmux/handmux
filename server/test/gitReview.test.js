@@ -47,6 +47,33 @@ describe('Git worktree discovery', () => {
     }
   });
 
+  it('pins the default branch even outside the main directory, then sorts by committer time', async () => {
+    const commit = async (dir, date) => {
+      await run('git', ['-C', dir, 'commit', '--allow-empty', '-qm', 'change'], {
+        env: { ...process.env, GIT_COMMITTER_DATE: date },
+      });
+    };
+    await commit(repo, '2025-01-01T00:00:00Z');
+    const trunk = join(home, 'trunk');
+    const newer = join(home, 'z');
+    await git('worktree', 'add', '-b', 'trunk', trunk);
+    await git('update-ref', 'refs/remotes/origin/trunk', 'HEAD');
+    await git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+    await git('worktree', 'add', '--detach', newer);
+    await commit(repo, '2025-01-02T00:00:00Z');
+    await commit(newer, '2025-01-03T00:00:00Z');
+    const { body } = await query('worktrees').expect(200);
+    expect(body.worktrees.map(w => w.path)).toEqual([trunk, newer, repo]);
+    expect(body.worktrees.map(w => w.committedAt)).toEqual([1,3,2].map(day => Date.UTC(2025,0,day)));
+    await git('update-ref', 'refs/remotes/origin/other', 'HEAD');
+    await git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/other');
+    const absent = await query('worktrees').expect(200);
+    expect(absent.body.worktrees.map(w => w.path)).toEqual([newer, repo, trunk]);
+    await git('symbolic-ref', '--delete', 'refs/remotes/origin/HEAD');
+    const fallback = await query('worktrees').expect(200);
+    expect(fallback.body.worktrees.map(w => w.path)).toEqual([repo, newer, trunk]);
+  });
+
   it('reports an unborn branch without pretending to have a commit', async () => {
     const { body } = await query('worktrees').expect(200);
     expect(body.worktrees).toEqual([{ path: repo, branch: 'main', main: true, locked: false, head: '' }]);
@@ -75,7 +102,7 @@ describe('Git worktree discovery', () => {
     await fs.rename(moved, moved + '-renamed');
     await git('init', '-q', moved);
     const { body } = await query('worktrees', { repo: linked }).expect(200);
-    expect(body.worktrees).toEqual(expect.arrayContaining([
+    expect(body.worktrees.map(({ committedAt, ...tree }) => tree)).toEqual(expect.arrayContaining([
       { path: repo, head, branch: 'main', main: true, locked: false },
       { path: linked, head, branch: 'feature/功能', main: false, locked: false },
       { path: detached, head, branch: '', main: false, locked: true },
