@@ -54,6 +54,7 @@ export function GitChanges({repo, entries, onRead, revision = 0}: Props) {
     });
   }
   const generation = useRef(revision);
+  const pending = useRef(new Map<string, symbol>());
   useEffect(() => {
     if (generation.current === revision) return;
     generation.current = revision;
@@ -68,12 +69,20 @@ export function GitChanges({repo, entries, onRead, revision = 0}: Props) {
     void load(path);
   }
   async function load(path: string) {
+    // A folder can be collapsed and reopened during a refresh of the same revision.
+    const request = Symbol();
+    pending.current.set(path, request);
+    let result: Folder;
     try {
       const children = parseGitStatus(await gitStatus(repo, path));
       if (children.some(c => !c.path.startsWith(path) || c.path === path || c.x !== '?')) throw Error();
-      if (generation.current !== revision) return;
-      update(path, children.map(c => ({...c, untracked: true})));
-    } catch (err) { if (generation.current === revision) update(path, (err as {status?:number})?.status === 413 ? 'large' : 'error'); }
+      result = children.map(c => ({...c, untracked: true}));
+    } catch (err) {
+      result = (err as {status?:number})?.status === 413 ? 'large' : 'error';
+    }
+    if (pending.current.get(path) !== request) return;
+    pending.current.delete(path);
+    if (generation.current === revision) update(path, result);
   }
 
   const files: GitEntry[] = [];

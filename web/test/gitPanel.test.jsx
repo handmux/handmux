@@ -93,6 +93,32 @@ describe('GitPanel', () => {
     expect(qa('.git-row')[1].textContent).toContain('theme.css');
   });
 
+  it.each(['success', 'failure'])('ignores a late folder refresh %s after collapse and reopen', async outcome => {
+    const api = await import('../src/api.js');
+    store = ['/repo'];
+    const status = path => ({changes:[{x:'?', y:'?', path}]});
+    const folder = 'src/';
+    api.gitStatus.mockResolvedValueOnce(status(folder)).mockResolvedValueOnce(status('src/initial.ts'));
+    await render({open:true});
+    const toggle = () => act(async () => q('.git-row').click());
+    await toggle();
+    expect(q('.git-list').textContent).toContain('initial.ts');
+
+    let finish;
+    const delayed = new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve(status('src/stale.ts')) : reject(new Error('offline'));
+    });
+    const refresh = (_, path) => path === folder ? delayed : Promise.resolve(status(folder));
+    api.gitStatus.mockImplementationOnce(refresh).mockImplementationOnce(refresh)
+      .mockResolvedValueOnce(status('src/current.ts'));
+    await act(async () => q('.git-refresh').click());
+    await toggle();
+    await toggle();
+    expect(q('.git-list').textContent).toContain('current.ts');
+    await act(async () => finish());
+    expect(q('.git-list').textContent).toContain('current.ts');
+  });
+
   it('keeps partially staged changes separate with matching line counts', async () => {
     const api = await import('../src/api.js');
     store = ['/repo'];
