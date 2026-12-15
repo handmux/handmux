@@ -20,18 +20,11 @@ const base = {
   onLogout: () => {},
 };
 
-const recoveryPlan = {
-  checkpointId: 'checkpoint-a',
-  capturedAt: '2026-07-20T01:42:00.000Z',
-  changeReason: 'boot-changed',
-  summary: { sessions: 3 },
-};
-
 afterEach(cleanup);
 
 describe('Drawer workspace recovery card', () => {
   it('places the lightweight card at the end of the scrolling list, before the fixed footer', () => {
-    const { container } = render(<Drawer {...base} recoveryPlan={recoveryPlan} onOpenRecovery={() => {}} />);
+    const { container } = render(<Drawer {...base} recoveryPending onOpenRecovery={() => {}} />);
     const list = container.querySelector('.drawer-scroll');
     const content = container.querySelector('.drawer-scroll-content');
     const card = container.querySelector('.workspace-recovery-card');
@@ -42,15 +35,15 @@ describe('Drawer workspace recovery card', () => {
     expect(footer.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
   });
 
-  it('opens the dialog from the card and hides the entry without an eligible plan', () => {
+  it('always offers recovery and only shows a prompt for pending sessions', () => {
     const onOpenRecovery = vi.fn();
-    const { container, rerender } = render(<Drawer {...base} recoveryPlan={recoveryPlan} onOpenRecovery={onOpenRecovery} />);
+    const { container, rerender } = render(<Drawer {...base} recoveryPending onOpenRecovery={onOpenRecovery} />);
     const card = container.querySelector('.workspace-recovery-card');
     if (!card) throw new Error('expected drawer recovery card');
     fireEvent.click(card);
     expect(onOpenRecovery).toHaveBeenCalledTimes(1);
 
-    rerender(<Drawer {...base} recoveryPlan={null} onOpenRecovery={onOpenRecovery} />);
-    expect(container.querySelector('.workspace-recovery-card')).toBeNull();
+    rerender(<Drawer {...base} recoveryPending={false} onOpenRecovery={onOpenRecovery} />);
+    expect(container.querySelector('.workspace-recovery-card')?.textContent).toBe('工作区恢复');
   });
 });

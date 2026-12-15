@@ -1471,39 +1471,49 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
   .project-root *, .project-page * { scroll-behavior: auto !important; }
 }
 
-/* Workspace recovery: a quiet, full-width Drawer card plus a centered system-style confirmation.
-   The card stays in the scroll area (before logout), while the dialog actions remain reachable on short
-   screens. Every new control meets the 44px touch target and uses the existing dark iOS palette. */
-.workspace-recovery-card {
-  width: 100%; min-height: 44px; margin-top: 12px; padding: 12px;
-  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
-  border: .5px solid rgba(var(--blue-rgb), .32); border-radius: 12px;
-  background: rgba(var(--blue-rgb), .09); color: #dce9ff; text-align: left;
-  font: inherit; touch-action: manipulation;
+/* Workspace recovery shares the full-screen sheet shell and keeps its actions above the home indicator. */
+.workspace-restore-hint, .workspace-recovery-card {
+  flex: none; width: 100%; min-height: 44px; padding: 10px 12px;
+  border: 0; background: rgba(var(--blue-rgb), .09); color: var(--blue);
+  font: inherit; font-size: 14px; touch-action: manipulation;
 }
-.workspace-recovery-card:active { background: rgba(var(--blue-rgb), .17); }
-.workspace-recovery-card strong { font-size: 13px; font-weight: 600; }
-.workspace-recovery-card > span { color: #929aa6; font-size: 11.5px; line-height: 1.4; }
-.workspace-recovery-card .workspace-recovery-action { color: var(--blue); font-size: 13px; font-weight: 600; margin-top: 3px; }
-.workspace-recovery-card .workspace-recovery-partial { color: #d7a29e; }
-
-.workspace-restore-backdrop { z-index: var(--z-overlay-dialog-backdrop); background: rgba(0,0,0,.62); }
-.workspace-restore-dialog {
-  z-index: var(--z-overlay-dialog); max-width: 380px;
-  top: calc(env(safe-area-inset-top, 0px) + 12px);
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
-  margin-block: auto; height: max-content; transform: translateX(-50%);
-  max-height: calc(100vh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px);
-  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px);
+.workspace-recovery-card {
+  margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 4px; border-radius: 12px;
+  background: rgba(120,120,128,.12); color: #dce9ff; text-align: left;
+}
+.workspace-recovery-card strong { font-size: 14px; font-weight: 500; }
+.workspace-recovery-card > span { color: var(--blue); font-size: 13px; }
+.workspace-restore-hint:active, .workspace-recovery-card:active { background: rgba(var(--blue-rgb), .17); }
+.workspace-restore-dialog.file-sheet {
+  z-index: var(--z-overlay-dialog);
+  padding: calc(env(safe-area-inset-top, 0px) + 16px) max(16px, (100% - 600px) / 2) 12px;
 }
 .workspace-restore-close { width: 44px; height: 44px; margin: -7px -7px -7px 0; }
-.workspace-restore-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.workspace-restore-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; color: #aeb2b9; }
+.workspace-history { margin-bottom: 16px; }
+.workspace-history summary, .workspace-history button, .workspace-restore-sessions label {
+  min-height: 44px; padding: 10px 12px; font: inherit; font-size: 14px; line-height: 24px;
+}
+.workspace-history summary { cursor: pointer; color: var(--blue); }
+.workspace-history button, .workspace-restore-sessions label {
+  display: flex; align-items: center; gap: 10px; width: 100%; color: #e6e7ea;
+  border: 0; background: transparent; text-align: left; overflow-wrap: anywhere;
+}
+.workspace-history button { justify-content: space-between; font-variant-numeric: tabular-nums; }
+.workspace-history button[aria-pressed=true] { color: var(--blue); }
+.workspace-history button:disabled, .workspace-restore-sessions small { color: #a5aab2; }
+.workspace-restore-sessions label > small { margin-left: auto; }
+.workspace-restore-sessions input { margin: 0; flex: none; width: 20px; height: 20px; accent-color: var(--blue); }
+.workspace-history, .workspace-restore-sessions {
+  margin-top: 10px; border-radius: 12px; background: rgba(120,120,128,.12);
+}
+.workspace-history button, .workspace-restore-sessions label + label { border-top: .5px solid rgba(120,120,128,.24); }
 .workspace-restore-reason { color: #f0f1f3; font-size: 15px; font-weight: 600; }
 .workspace-restore-time { margin-top: 4px; color: #8f949c; font-size: 12px; font-variant-numeric: tabular-nums; }
 .workspace-restore-summary { margin-top: 14px; color: #d9dce1; font-size: 13px; font-variant-numeric: tabular-nums; }
 .workspace-restore-plan { margin-top: 6px; color: #aebed3; font-size: 13px; font-weight: 600; }
 .workspace-restore-note { margin-top: 12px; color: #8f949c; font-size: 12px; line-height: 1.5; }
-.workspace-restore-renames { margin: 6px 0 0; padding-left: 20px; color: #c8ced8; font-size: 12px; line-height: 1.55; }
 .workspace-restore-progress, .workspace-restore-success {
   margin-top: 14px; padding: 9px 10px; border-radius: 8px;
   background: rgba(var(--blue-rgb), .12); color: #8fc4ff; font-size: 13px;

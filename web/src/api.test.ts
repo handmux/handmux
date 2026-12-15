@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getWorkspaceCheckpoints,
   getWorkspaceProtectionStatus,
   getWorkspaceRestoreOperation,
   getWorkspaceRestorePlan,
@@ -24,6 +25,21 @@ describe('workspace restore api', () => {
 
     await expect(getWorkspaceProtectionStatus()).resolves.toEqual({ status: 'protected' });
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/workspace/status');
+  });
+
+  it('loads history separately and preserves historical scope through preview and restore', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(200, [{ id: 'older', status: 'ok', sessionCount: 1 }]))
+      .mockResolvedValueOnce(jsonRes(200, { checkpointId: 'older', historical: true }))
+      .mockResolvedValueOnce(jsonRes(202, { operationId: 'restore-older' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(getWorkspaceCheckpoints()).resolves.toMatchObject([{ id: 'older', sessionCount: 1 }]);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/workspace/checkpoints');
+    await expect(getWorkspaceRestorePlan('older', true)).resolves.toMatchObject({ historical: true });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/workspace/restore-plan?checkpoint=older&historical=1');
+    const request = { checkpointId: 'older', historical: true, sessions: ['a'] };
+    await startWorkspaceRestore(request);
+    expect(fetchMock.mock.calls[2]?.[1].body).toBe(JSON.stringify(request));
   });
 
   it('gets the server-authored latest restore plan', async () => {

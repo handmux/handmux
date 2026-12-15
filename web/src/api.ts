@@ -19,6 +19,7 @@ import type {
 } from './apiRequest.js';
 import type { VoiceFillerFilterLevel } from './storage.js';
 import {
+  parseWorkspaceCheckpoints,
   parseWorkspaceProtectionStatus,
   parseWorkspaceRecoveryPlan,
   parseWorkspaceRestoreOperation,
@@ -26,6 +27,7 @@ import {
 } from './workspaceRecovery.js';
 import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from './workspaceRecovery.js';
 import type {
+  WorkspaceCheckpoint,
   WorkspaceProtectionStatus,
   WorkspaceRestoreRequest,
   WorkspaceRestoreStart,
@@ -669,9 +671,14 @@ export const getServerVersion = async (): Promise<ServerVersionInfo> => {
 export const getWorkspaceProtectionStatus = async (): Promise<WorkspaceProtectionStatus> => (
   parseWorkspaceProtectionStatus(await req('/api/workspace/status', { timeoutMs: 8_000 })) ?? {}
 );
-export const getWorkspaceRestorePlan = async (checkpointId = 'latest'): Promise<WorkspaceRecoveryPlan | null> => (
+export const getWorkspaceCheckpoints = async (): Promise<WorkspaceCheckpoint[]> => {
+  const checkpoints = parseWorkspaceCheckpoints(await req('/api/workspace/checkpoints', { timeoutMs: 8_000 }));
+  if (!checkpoints) throw new Error('invalid workspace checkpoints');
+  return checkpoints;
+};
+export const getWorkspaceRestorePlan = async (checkpointId = 'latest', historical = false): Promise<WorkspaceRecoveryPlan | null> => (
   parseWorkspaceRecoveryPlan(await req(
-    `/api/workspace/restore-plan?checkpoint=${encodeURIComponent(checkpointId)}`,
+    `/api/workspace/restore-plan?checkpoint=${encodeURIComponent(checkpointId)}${historical ? '&historical=1' : ''}`,
     { timeoutMs: 8_000 },
   ))
 );

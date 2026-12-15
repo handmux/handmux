@@ -1,12 +1,5 @@
 import { getLangCode, t } from '../i18n';
-import { recoveryReasonKey } from '../workspaceRecovery.js';
-import type { WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
-
-export interface WorkspaceRecoveryCardProps {
-  plan?: WorkspaceRecoveryPlan | null;
-  operation?: WorkspaceRestoreOperation | null;
-  onOpen: () => void;
-}
+import type { WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 
 export function formatCheckpointTime(value: unknown): string {
   if (typeof value !== 'string') return t('workspace.unknownTime');
@@ -14,7 +7,7 @@ export function formatCheckpointTime(value: unknown): string {
   if (!Number.isFinite(time)) return t('workspace.unknownTime');
   try {
     return new Intl.DateTimeFormat(getLangCode(), {
-      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
     }).format(new Date(time));
   } catch {
     return new Date(time).toLocaleString();
@@ -22,23 +15,19 @@ export function formatCheckpointTime(value: unknown): string {
 }
 
 export default function WorkspaceRecoveryCard({
-  plan,
-  operation = null,
-  onOpen,
-}: WorkspaceRecoveryCardProps) {
-  if (!plan) return null;
-  const failures = operation?.status === 'partial'
-    ? (operation.results || []).filter((row) => row.status === 'failed').length
-    : 0;
+  pending, operation, onOpen,
+}: {
+  pending: boolean;
+  operation?: WorkspaceRestoreOperation | null;
+  onOpen: () => void;
+}) {
+  const busy = operation?.status === 'pending' || operation?.status === 'running';
   return (
     <button type="button" className="workspace-recovery-card" onClick={onOpen}>
-      <strong>{t(recoveryReasonKey(plan))}</strong>
-      <span>{t('workspace.summary', {
-        sessions: plan.summary?.sessions ?? 0,
-        time: formatCheckpointTime(plan.capturedAt),
-      })}</span>
-      {failures > 0 && <span className="workspace-recovery-partial">{t('workspace.partialCard', { failures })}</span>}
-      <span className="workspace-recovery-action">{t('workspace.restoreLast')}</span>
+      <strong>{t('workspace.title')}</strong>
+      {busy ? <span>{t('workspace.progress', {
+        completed: operation.progress?.completed || 0, total: operation.progress?.total || 0,
+      })}</span> : pending && <span>{t('workspace.available')}</span>}
     </button>
   );
 }

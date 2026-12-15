@@ -6,7 +6,6 @@ type RuntimeKind = 'sessions' | 'windows' | 'panes';
 type RuntimeMapping = Record<RuntimeKind, StringMap>;
 
 export interface WorkspacePromptState {
-  autoShown?: boolean;
   ignored?: boolean;
 }
 
@@ -250,14 +249,11 @@ export const getWorkspacePromptState = (checkpointId: string | null | undefined)
   const value = readMap(WORKSPACE_PROMPT_KEY)[checkpointId];
   if (!isPlainObject(value)) return {};
   return {
-    ...(typeof value.autoShown === 'boolean' ? { autoShown: value.autoShown } : {}),
     ...(typeof value.ignored === 'boolean' ? { ignored: value.ignored } : {}),
   };
 };
-export const markWorkspaceAutoShown = (checkpointId: string) =>
-  writeWorkspacePrompt(checkpointId, { autoShown: true });
 export const ignoreWorkspaceCheckpoint = (checkpointId: string) =>
-  writeWorkspacePrompt(checkpointId, { ignored: true, autoShown: true });
+  writeWorkspacePrompt(checkpointId, { ignored: true });
 
 function getAppliedWorkspaceMappings(): string[] {
   try {

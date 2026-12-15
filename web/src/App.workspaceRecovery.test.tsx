@@ -61,6 +61,7 @@ const api = vi.hoisted(() => ({
   getOrphans: vi.fn(),
   getServerVersion: vi.fn(),
   getWorkspaceProtectionStatus: vi.fn(),
+  getWorkspaceCheckpoints: vi.fn(),
   getWorkspaceRestorePlan: vi.fn(),
   startWorkspaceRestore: vi.fn(),
   getWorkspaceRestoreOperation: vi.fn(),
@@ -318,6 +319,7 @@ interface RecoveryPlanFixture extends Omit<WorkspaceRecoveryPlan, 'sessions'> {
 
 const activePlan = (overrides: Partial<RecoveryPlanFixture> = {}): RecoveryPlanFixture => ({
   checkpointId: 'checkpoint-a',
+  historical: false,
   capturedAt: '2026-07-20T01:42:00.000Z',
   changeReason: 'boot-changed',
   promptEligible: true,
@@ -450,6 +452,7 @@ beforeEach(() => {
   api.getOrphans.mockResolvedValue([]);
   api.getServerVersion.mockResolvedValue({ current: '0.0.0', latest: '0.0.0', updateAvailable: false });
   api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', errorCode: null });
+  api.getWorkspaceCheckpoints.mockResolvedValue([{ id: 'checkpoint-a', status: 'ok' }]);
   api.getWorkspaceRestorePlan.mockResolvedValue(null);
   api.startWorkspaceRestore.mockResolvedValue({ operationId: 'operation-a', status: 'pending' });
   api.getWorkspaceRestoreOperation.mockResolvedValue({ id: 'operation-a', status: 'pending', progress: { completed: 0, total: 1 }, results: [] });
@@ -2593,13 +2596,14 @@ describe('App window switching', () => {
     expect(screen.getByTestId('terminal-pane').textContent).toBe('%2');
     expect(document.activeElement).toBe(dock);
     api.getSessions.mockResolvedValue([]);
-    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
     await flush(15_000);
-    expect(screen.queryByRole('dialog', {name: '恢复上次工作区'})).toBeNull();
+    expect(screen.queryByRole('dialog', {name: '工作区恢复'})).toBeNull();
     expect(document.activeElement).toBe(dock);
     act(() => dock.blur());
     await flush(15_000);
-    expect(screen.getByRole('dialog', {name: '恢复上次工作区'})).toBeTruthy();
+    expect(screen.queryByRole('dialog', {name: '工作区恢复'})).toBeNull();
+    expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
   });
 
   it('preserves the Dock for current window/pane reselect and A → slow B → A', async () => {
@@ -3059,6 +3063,13 @@ describe('App perspective restore request stages',()=>{
 });
 
 describe('App workspace recovery', () => {
+  async function renderRecovery() {
+    const view = await renderApp();
+    fireEvent.click(requiredElement(view.container, '.workspace-recovery-card'));
+    await flush();
+    return view;
+  }
+
   it('switches the drawer and main perspective and restores the terminal without adding history', async () => {
     localStorage.setItem('tw_bound', JSON.stringify(['current']));
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
@@ -3121,7 +3132,7 @@ describe('App workspace recovery', () => {
     const { container } = await renderApp();
     await flush(15000);
     expect(api.getOrphans).not.toHaveBeenCalled();
-    expect(api.getWorkspaceRestorePlan).toHaveBeenCalled();
+    expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
     fireEvent.click(requiredElement(container, '.hamburger'));
     await flush();
     expect(api.getOrphans).toHaveBeenCalledOnce();
@@ -3130,13 +3141,29 @@ describe('App workspace recovery', () => {
     expect(api.getOrphans).toHaveBeenCalledOnce();
   });
 
+  it('polls only workspace status until a device explicitly opens recovery', async () => {
+    api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    const { container } = await renderApp();
+    const sessionsAtEntry = api.getSessions.mock.calls.length;
+    await flush(30_000);
+    expect(api.getWorkspaceProtectionStatus.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(api.getSessions).toHaveBeenCalledTimes(sessionsAtEntry);
+    expect(api.getWorkspaceCheckpoints).not.toHaveBeenCalled();
+    expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
+    fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
+    await flush();
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '恢复' })).toBeTruthy();
+  });
+
   it('shows only a Drawer card when tmux already has a live session', async () => {
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     const { container } = await renderApp();
 
     expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
     expect(getWorkspacePromptState('checkpoint-a')).toEqual({});
   });
 
@@ -3153,67 +3180,142 @@ describe('App workspace recovery', () => {
     await flush();
 
     expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(false);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
     expect(document.activeElement).toBe(menu);
   });
 
-  it('closes an already-open Drawer when a slow new checkpoint auto-opens the dialog', async () => {
-    const nextPlan = deferred();
-    api.getWorkspaceRestorePlan.mockResolvedValueOnce(null).mockReturnValueOnce(nextPlan.promise);
-    const { container } = await renderApp();
-    const menu = requiredElement<HTMLButtonElement>(container, '.hamburger');
-
-    await flush(15_000);
-    fireEvent.click(menu);
-    await flush();
-    expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(true);
-    const hiddenFocusTarget = requiredElement<HTMLElement>(container, '.drawer-settings');
-    hiddenFocusTarget.focus();
-
-    nextPlan.resolve(activePlan({ checkpointId: 'checkpoint-b' }));
-    await flush();
-    expect(requiredElement(container, '.drawer').classList.contains('open')).toBe(false);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
-    await flush();
-    expect(document.activeElement).toBe(menu);
-  });
-
-  it('auto-opens once for an empty tmux; close only marks autoShown and explicit ignore hides the card', async () => {
+  it('keeps recovery discoverable after the device ignores a pending backup, without opening automatically', async () => {
+    api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     const { container } = await renderApp();
-
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
-    expect(getWorkspacePromptState('checkpoint-a')).toEqual({ autoShown: true });
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    fireEvent.click(requiredElement(container, '.workspace-restore-hint'));
     await flush();
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
-    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
-    expect(getWorkspacePromptState('checkpoint-a').ignored).toBeUndefined();
-
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush(15_000);
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
+    expect(getWorkspacePromptState('checkpoint-a')).toEqual({});
+    expect(container.querySelector('.workspace-restore-hint')).toBeTruthy();
     fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
     await flush();
     fireEvent.click(screen.getByRole('button', { name: '忽略此备份' }));
-    await flush();
-    expect(getWorkspacePromptState('checkpoint-a')).toEqual({ autoShown: true, ignored: true });
-    expect(container.querySelector('.workspace-recovery-card')).toBeNull();
+    await flush(15_000);
+    expect(getWorkspacePromptState('checkpoint-a')).toEqual({ ignored: true });
+    expect(container.querySelector('.workspace-restore-hint')).toBeNull();
+    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
   });
 
-  it('applies a mapping even when an expired/resolved plan is hidden', async () => {
+  it('applies a remote mapping from status even after the prompt expires', async () => {
     const mapping = { id: 'mapping-from-another-device', runtime: { sessions: { '$1': '$9' } } };
-    api.getSessions.mockResolvedValue([{ id: '$9', name: 'project-restored' }]);
-    api.getWorkspaceRestorePlan.mockResolvedValue(resolvedPlan({ mapping }));
+    api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: resolvedPlan({ mapping }) });
     const { container } = await renderApp();
-
     expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping);
-    expect(container.querySelector('.workspace-recovery-card')).toBeNull();
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
+    expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
+    expect(container.querySelector('.workspace-restore-hint')).toBeNull();
+  });
+
+  it('opens the pending checkpoint, retries the selected history item, and submits only checked sessions', async () => {
+    api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
+    api.getWorkspaceCheckpoints.mockResolvedValue([
+      { id: 'other', status: 'ok', sessionCount: 2 },
+      { id: 'checkpoint-a', status: 'ok', sessionCount: 1 },
+    ]);
+    api.getWorkspaceRestorePlan.mockResolvedValueOnce(activePlan())
+      .mockRejectedValueOnce(new Error('/private/path'))
+      .mockResolvedValue(activePlan({ checkpointId: 'other', historical: true, mapping: { id: 'stale' }, sessions: [
+        { action: 'create', sourceName: 'one' },
+        { action: 'create-renamed', sourceName: 'two', targetName: 'two-restored' },
+        { action: 'already-present', sourceName: 'live' },
+      ] }));
+    await renderRecovery();
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledWith('checkpoint-a', false);
+    const dialog = screen.getByRole('dialog', { name: '工作区恢复' });
+    fireEvent.click(within(dialog).getByText('历史快照'));
+    fireEvent.click(within(dialog).getByText('2 个会话'));
+    await flush();
+    expect(within(dialog).queryByText(/private/)).toBeNull();
+    fireEvent.click(within(dialog).getByText('重试'));
+    await flush();
+    expect(api.getWorkspaceRestorePlan).toHaveBeenLastCalledWith('other', true);
+    expect(storage.applyWorkspaceRestoreMapping).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByText('one'));
+    fireEvent.click(within(dialog).getByText('two'));
+    const submit = within(dialog).getByRole('button', { name: '恢复' });
+    expect(submit.hasAttribute('disabled')).toBe(true);
+    expect(api.startWorkspaceRestore).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByText('two'));
+    fireEvent.click(submit);
+    await flush();
+    expect(api.startWorkspaceRestore).toHaveBeenCalledWith({ checkpointId: 'other', sessions: ['two'], historical: true });
+    api.getWorkspaceRestoreOperation.mockResolvedValue({
+      id: 'operation-a', status: 'succeeded', mapping: { id: 'old-mapping' },
+      results: [{ status: 'restored', sourceName: 'two', targetName: 'two-restored-2' }],
+    });
+    await flush(1000);
+    expect(storage.applyWorkspaceRestoreMapping).not.toHaveBeenCalled();
+    expect(screen.getByText('two → two-restored-2')).toBeTruthy();
+  });
+
+  it('offers only unfinished sessions by default and permits confirming a surviving target', async () => {
+    api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan({
+      sessions: [{ sourceName: 'survivor', action: 'already-present' }],
+      planSummary: { create: 0, renamed: 0, alreadyPresent: 1 },
+    }));
+    await renderRecovery();
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledWith('checkpoint-a', false);
+    expect(screen.getByText(/确认时会话已关闭/)).toBeTruthy();
+    expect(screen.queryByText(/升级 Handmux/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
+    await flush();
+    expect(api.startWorkspaceRestore).toHaveBeenCalledWith({ checkpointId: 'checkpoint-a', sessions: ['survivor'] });
+  });
+
+  it('applies the newest restore mapping before clearing device bindings when status has not arrived', async () => {
+    const delayed = deferred();
+    const mapping = { id: 'current-mapping' };
+    api.getWorkspaceProtectionStatus.mockReturnValueOnce(delayed.promise);
+    api.getWorkspaceCheckpoints.mockResolvedValue([
+      { id: 'bad', status: 'corrupt' }, { id: 'checkpoint-a', status: 'ok' },
+    ]);
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    api.getWorkspaceRestoreOperation.mockResolvedValue({
+      id: 'operation-a', status: 'succeeded', mapping,
+      results: [{ status: 'restored', sourceName: 'project', targetName: 'project-restored' }],
+    });
+    storage.applyWorkspaceRestoreMapping.mockImplementation(() => {
+      localStorage.setItem('tw_bound', JSON.stringify(['project', 'project-restored']));
+      return true;
+    });
+    await renderRecovery();
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
+    await flush();
+    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping);
+    delayed.resolve({ status: 'protected', recovery: resolvedPlan({ mapping }) });
+    await flush();
+    expect(getBoundSessions()).toEqual(['project']);
+    expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledOnce();
+  });
+
+  it('keeps historical recovery unavailable on older servers and only submits their pending subset', async () => {
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan({ historical: false }));
+    await renderRecovery();
+    fireEvent.click(screen.getByText('历史快照'));
+    fireEvent.click(screen.getByText('未知时间'));
+    await flush();
+    expect(screen.getByText(/升级 Handmux/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
+    await flush();
+    expect(api.startWorkspaceRestore).toHaveBeenCalledWith({ checkpointId: 'checkpoint-a', sessions: ['project'] });
+  });
+
+  it('does not request a plan without any saved checkpoints', async () => {
+    api.getWorkspaceCheckpoints.mockResolvedValue([]);
+    await renderRecovery();
+    expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
+    expect(screen.getByText(/暂时没有可恢复的快照/)).toBeTruthy();
   });
 
   it('posts once, retries with the same operationId, applies mapping, and keeps restored sessions closed and unbound', async () => {
@@ -3227,14 +3329,10 @@ describe('App workspace recovery', () => {
         panes: { [ACTIVE_PANE]: '%12' },
       },
     };
-    api.getWorkspaceRestorePlan
-      .mockResolvedValueOnce(activePlan())
-      // The refresh may race server plan resolution and briefly return the same
-      // eligible checkpoint. A completed operation must still stay dismissed.
-      .mockResolvedValueOnce(activePlan());
-    api.getSessions
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: '$10', name: 'project-restored' }]);
+    api.getWorkspaceProtectionStatus.mockResolvedValueOnce({ status: 'protected', recovery: activePlan() })
+      .mockResolvedValue({ status: 'protected', recovery: resolvedPlan() });
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    api.getSessions.mockResolvedValue([{ id: '$10', name: 'project-restored' }]);
     api.getWindows.mockResolvedValue([{ id: '@10', name: 'main' }]);
     api.getPanes.mockResolvedValue([{ id: '%11', width: 80 }, { id: '%12', width: 80 }]);
     api.getWorkspaceRestoreOperation
@@ -3249,7 +3347,7 @@ describe('App workspace recovery', () => {
         mapping,
       });
 
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     localStorage.setItem('tw_bound', JSON.stringify(['project']));
     const restore = screen.getByRole('button', { name: '恢复' });
     fireEvent.click(restore);
@@ -3259,33 +3357,31 @@ describe('App workspace recovery', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
 
     await flush(1_000); // 503 poll; operationId must be retained
     await flush(1_000); // disconnected transport poll; operationId must still be retained
     await flush(1_000); // running 2 / 3
     fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
     await flush();
-    expect(screen.getByText('正在恢复 2 / 3…')).toBeTruthy();
+    expect(within(screen.getByRole('dialog', { name: '工作区恢复' })).getByText('正在恢复 2 / 3…')).toBeTruthy();
     await flush(1_000); // succeeded
 
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(5);
     expect(api.getWorkspaceRestoreOperation.mock.calls.every(([id]) => id === 'operation-a')).toBe(true);
     expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping);
-    expect(storage.applyWorkspaceRestoreMapping.mock.invocationCallOrder[0] ?? 0)
-      .toBeGreaterThan(api.getSessions.mock.invocationCallOrder[0] ?? 0);
-    expect(api.getSessions).toHaveBeenCalledTimes(1);
+    expect(api.getSessions).not.toHaveBeenCalled();
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(api.getPanes).not.toHaveBeenCalled();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
     expect(getBoundSessions()).toEqual(['project']);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(screen.getByText('本次恢复：1 个会话 · 1 个窗口 · 2 个分屏')).toBeTruthy();
     expect(screen.getByText(/恢复的会话不会自动显示/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '重新绑定会话' }));
     await flush(300);
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
     expect(screen.getByRole('dialog', { name: '绑定会话' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'project-restored' })).toBeTruthy();
   });
@@ -3309,12 +3405,12 @@ describe('App workspace recovery', () => {
       }],
     });
 
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
 
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
     expect(screen.getByText(/project：Agent 未能自动续接/)).toBeTruthy();
@@ -3332,21 +3428,21 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present' }],
     });
 
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     await flush(15_000);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
     await flush(15_000);
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
-    expect(container.querySelector('.workspace-recovery-card')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
   });
 
   it('keeps the completion result without attempting to open the restored session', async () => {
@@ -3371,14 +3467,14 @@ describe('App workspace recovery', () => {
     api.getPanes.mockResolvedValue([{ id: '%40', width: 80 }]);
     api.getWorkspaceRestoreOperation.mockResolvedValue(terminal);
 
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(screen.getByText('本次恢复：1 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
     expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
-    expect(api.getSessions).toHaveBeenCalledTimes(1);
+    expect(api.getSessions).not.toHaveBeenCalled();
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(api.getPanes).not.toHaveBeenCalled();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -3407,7 +3503,7 @@ describe('App workspace recovery', () => {
     api.getPanes.mockResolvedValue([{ id: '%45', width: 80 }]);
     api.getWorkspaceRestoreOperation.mockResolvedValue(terminal);
 
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
@@ -3415,8 +3511,8 @@ describe('App workspace recovery', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
-    expect(container.querySelector('.workspace-recovery-card')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -3425,7 +3521,7 @@ describe('App workspace recovery', () => {
   it('stops operation polling immediately after an auth failure', async () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockRejectedValue(new UnauthorizedError());
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
@@ -3439,7 +3535,7 @@ describe('App workspace recovery', () => {
     const start = deferred();
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.startWorkspaceRestore.mockReturnValueOnce(start.promise);
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
 
@@ -3457,20 +3553,19 @@ describe('App workspace recovery', () => {
   it('keeps monitoring the active operation when a newer checkpoint plan poll arrives', async () => {
     const operation = deferred();
     const nextPlan = activePlan({ checkpointId: 'checkpoint-b', capturedAt: '2026-07-20T02:42:00.000Z' });
-    api.getWorkspaceRestorePlan
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValue(nextPlan);
+    api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
+    api.getWorkspaceProtectionStatus.mockResolvedValueOnce({ status: 'protected' })
+      .mockResolvedValue({ status: 'protected', recovery: nextPlan });
     api.getWorkspaceRestoreOperation
       .mockReturnValueOnce(operation.promise)
       .mockResolvedValue({ id: 'operation-a', status: 'pending', progress: { completed: 0, total: 1 }, results: [] });
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
 
     await flush(15_000);
-    const restoring = screen.getByRole('button', { name: /正在恢复/ });
+    const restoring = within(screen.getByRole('dialog', { name: '工作区恢复' })).getByRole('button', { name: /正在恢复/ });
     if (!(restoring instanceof HTMLButtonElement)) throw new Error('expected restoring button');
     expect(restoring.disabled).toBe(true);
     operation.resolve({ id: 'operation-a', status: 'pending', progress: { completed: 0, total: 1 }, results: [] });
@@ -3484,7 +3579,7 @@ describe('App workspace recovery', () => {
   it('stops on operation 404 and renders only the safe operation-not-found copy', async () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockRejectedValue(new ApiError('/private/missing operation', 404, 'operation not found'));
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
@@ -3498,7 +3593,7 @@ describe('App workspace recovery', () => {
   it('stops other non-auth 4xx polls with a safe generic error', async () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockRejectedValue(new ApiError('/private/conflict', 409, 'secret conflict'));
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
@@ -3513,7 +3608,7 @@ describe('App workspace recovery', () => {
     const pending = deferred();
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockReturnValueOnce(pending.promise);
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
@@ -3538,12 +3633,12 @@ describe('App workspace recovery', () => {
       mapping: { id: 'mapping-cancelled' },
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', targetName: 'project-restored', status: 'restored', warningCodes: [] }],
     });
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
-    expect(api.getSessions).toHaveBeenCalledTimes(1);
+    expect(api.getSessions).not.toHaveBeenCalled();
     expect(api.getWindows).not.toHaveBeenCalled();
-    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledTimes(2);
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
     expect(api.getWorkspaceProtectionStatus).toHaveBeenCalledTimes(2);
   });
 
@@ -3559,12 +3654,12 @@ describe('App workspace recovery', () => {
       id: 'operation-a', status: 'succeeded', progress: { completed: 1, total: 1 }, warningCodes: [], mapping,
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', targetName: 'project-restored', status: 'restored', warningCodes: [] }],
     });
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(api.getPanes).not.toHaveBeenCalled();
-    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledTimes(2);
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
   });
 
@@ -3577,10 +3672,10 @@ describe('App workspace recovery', () => {
       id: 'operation-a', status: 'succeeded', progress: { completed: 1, total: 1 }, warningCodes: [], mapping: null,
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present', warningCodes: [] }],
     });
-    await renderApp();
+    await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
-    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledTimes(2);
+    expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
     await triggerLogout();
     await flush();
     planStatus.resolve(resolvedPlan({ mapping: { id: 'late-plan-mapping' } }));
@@ -3622,7 +3717,7 @@ describe('App workspace recovery', () => {
       ],
     });
 
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
@@ -3643,82 +3738,33 @@ describe('App workspace recovery', () => {
       id: 'operation-a', status: 'succeeded', progress: { completed: 1, total: 1 }, mapping: null,
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present' }],
     });
-    const { container } = await renderApp();
+    const { container } = await renderRecovery();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
     await flush();
     expect(container.querySelector('.workspace-recovery-card')).toBeTruthy();
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
     expect(screen.getByText('本次恢复：0 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '重新绑定会话' })).toBeNull();
     expect(screen.getByRole('button', { name: '完成' })).toBeTruthy();
     expect(api.getWindows).not.toHaveBeenCalled();
   });
 
-  it('does not carry a terminal result into a newer checkpoint prompt', async () => {
-    const nextPlan = activePlan({ checkpointId: 'checkpoint-b', capturedAt: '2026-07-20T02:42:00.000Z' });
-    api.getWorkspaceRestorePlan
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValueOnce(resolvedPlan())
-      .mockResolvedValueOnce(nextPlan);
-    api.getSessions.mockResolvedValue([]);
-    api.getWorkspaceRestoreOperation.mockResolvedValueOnce({
-      id: 'operation-a', status: 'succeeded', progress: { completed: 1, total: 1 }, mapping: null,
-      results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present' }],
-    });
-    await renderApp();
+  it('drops a late preview after closing and reopening on another checkpoint', async () => {
+    const delayed = deferred();
+    api.getWorkspaceCheckpoints.mockResolvedValueOnce([{ status: 'ok', id: 'old' }])
+      .mockResolvedValue([{ status: 'ok', id: 'checkpoint-a' }]);
+    api.getWorkspaceRestorePlan.mockReturnValueOnce(delayed.promise).mockResolvedValue(activePlan());
+    const { container } = await renderRecovery();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    await flush();
+    fireEvent.click(requiredElement(container, '.workspace-recovery-card'));
+    await flush();
+    delayed.resolve(activePlan({ checkpointId: 'old', sessions: [] }));
+    await flush();
     fireEvent.click(screen.getByRole('button', { name: '恢复' }));
     await flush();
-    await flush();
-
-    await flush(15_000);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
-    expect(screen.queryByText('工作区已恢复。')).toBeNull();
-  });
-
-  it('clears terminal operation state on ignore before accepting a newer checkpoint', async () => {
-    const nextPlan = activePlan({ checkpointId: 'checkpoint-b', capturedAt: '2026-07-20T02:42:00.000Z' });
-    api.getWorkspaceRestorePlan
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValue(nextPlan);
-    api.getWorkspaceRestoreOperation.mockResolvedValueOnce({
-      id: 'operation-a', status: 'failed', errorCode: 'tmux-unavailable',
-      progress: { completed: 1, total: 1 }, results: [], warningCodes: [], mapping: null,
-    });
-    await renderApp();
-    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
-    await flush();
-    expect(screen.getByText(/tmux 不可用/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '忽略此备份' }));
-    await flush();
-
-    await flush(15_000);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
-    expect(screen.queryByText(/tmux 不可用/)).toBeNull();
-  });
-
-  it('clears terminal operation state when mode none resolves a checkpoint before the next one', async () => {
-    const nextPlan = activePlan({ checkpointId: 'checkpoint-b', capturedAt: '2026-07-20T02:42:00.000Z' });
-    api.getWorkspaceRestorePlan
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValueOnce(activePlan())
-      .mockResolvedValueOnce(resolvedPlan())
-      .mockResolvedValue(nextPlan);
-    api.getWorkspaceRestoreOperation.mockResolvedValueOnce({
-      id: 'operation-a', status: 'failed', errorCode: 'tmux-unavailable',
-      progress: { completed: 1, total: 1 }, results: [], warningCodes: [], mapping: null,
-    });
-    await renderApp();
-    fireEvent.click(screen.getByRole('button', { name: '恢复' }));
-    await flush();
-    expect(screen.getByText(/tmux 不可用/)).toBeTruthy();
-
-    await flush(15_000);
-    expect(screen.queryByRole('dialog', { name: '恢复上次工作区' })).toBeNull();
-    await flush(15_000);
-    expect(screen.getByRole('dialog', { name: '恢复上次工作区' })).toBeTruthy();
-    expect(screen.queryByText(/tmux 不可用/)).toBeNull();
+    expect(api.startWorkspaceRestore).toHaveBeenCalledWith(expect.objectContaining({ checkpointId: 'checkpoint-a' }));
   });
 
   it('shows a sanitized degraded protection warning in Settings and removes it after protection recovers', async () => {

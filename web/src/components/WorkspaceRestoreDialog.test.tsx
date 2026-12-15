@@ -28,7 +28,7 @@ const plan = (overrides: Partial<WorkspaceRecoveryPlan> = {}): WorkspaceRecovery
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('WorkspaceRestoreDialog', () => {
-  it('shows the checkpoint summary, rename rule, accurate boot reason, and non-destructive promise', () => {
+  it('shows the checkpoint summary, conflict names, accurate boot reason, and non-destructive promise', () => {
     render(<WorkspaceRestoreDialog open plan={plan()} onClose={() => {}} onIgnore={() => {}} onRestore={() => {}} />);
 
     expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true');
@@ -122,9 +122,7 @@ describe('WorkspaceRestoreDialog', () => {
   });
 
   it('accounts for top and bottom safe areas in dialog height and fixed actions', () => {
-    expect(styles).toContain('max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px)');
-    expect(styles).toContain('top: calc(env(safe-area-inset-top, 0px) + 12px)');
-    expect(styles).toContain('bottom: calc(env(safe-area-inset-bottom, 0px) + 12px)');
+    expect(styles).toMatch(/\.workspace-restore-dialog\.file-sheet\s*\{[^}]*env\(safe-area-inset-top/s);
     expect(styles).toMatch(/\.workspace-restore-actions\s*\{[^}]*padding-bottom:\s*env\(safe-area-inset-bottom, 0px\)/s);
     expect(styles).toMatch(/\.workspace-restore-primary, \.workspace-restore-ignore\s*\{[^}]*min-height:\s*44px/s);
   });

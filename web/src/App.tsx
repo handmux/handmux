@@ -29,8 +29,7 @@ import {
   getReadInboxIds, addReadInboxId, pruneReadInboxIds, getNotifSeenTs, setNotifSeenTs,
   getIdeas, setIdeas, getChatTone, setChatTone, getConversationFontSize, setConversationFontSize,
   getAgentConversationEnabled, setAgentConversationEnabled,
-  getWorkspacePromptState, markWorkspaceAutoShown, ignoreWorkspaceCheckpoint,
-  applyWorkspaceRestoreMapping, removeRestoredSessionBindings, getRootView, setRootView,
+  getRootView, setRootView,
 } from './storage.js';
 import type { ChatTone, ConversationFontSize, RootView } from './storage.js';
 import type { EditableDoc } from './api.js';
@@ -42,7 +41,6 @@ import {
   renameSession, deleteSession, renameWindow, deleteWindow, swapWindows, fetchDoc, fetchImageUrl, fetchPaneCwd,
   getStates, getOrphans, takeoverOrphan, getAgentDiscovery, markAgentTerminalNotificationsRead,
   getServerVersion,
-  getWorkspaceProtectionStatus, getWorkspaceRestorePlan, startWorkspaceRestore, getWorkspaceRestoreOperation,
   ApiError,
   splitPane as apiSplitPane, closePane as apiClosePane,
 } from './api.js';
@@ -141,12 +139,7 @@ import { readRoute, writeSessionHash } from './hashRoute.js';
 import { hasShareFlag, takeSharedFile, clearShareFlag } from './shareIntake.js';
 import { windowManageSubtitle, paneManageSubtitle } from './manageLabels.js';
 import { DEFAULT_SERVER_SHORTCUTS } from './shortcutMerge.js';
-import { recoveryPromptMode } from './workspaceRecovery.js';
-import type {
-  WorkspaceRecoveryPlan,
-  WorkspaceRestoreOperation,
-  WorkspaceRestoreResult,
-} from './workspaceRecovery.js';
+import { useWorkspaceRecovery } from './hooks/useWorkspaceRecovery.js';
 import { canResizePaneHeight, canResizePaneWidth, hasGeometry } from './paneLayout.js';
 import { AgentCatalogProvider, inboxReconnectNeeded } from './agentCatalog.js';
 import type { AgentCatalogDescriptor, AgentDiscoverySnapshot, AgentRunRef } from './agentCatalog.js';
@@ -276,22 +269,6 @@ interface UpdateInfo {
   latest?: string | null;
   updateAvailable?: boolean;
   whatsNew?: { version: string; zh?: string; en?: string }[];
-}
-
-interface WorkspaceProtection {
-  status?: string;
-  errorCode?: string | null;
-  blockedBy?: string | null;
-}
-
-interface RecoveryOperationState extends WorkspaceRestoreOperation {
-  id?: string;
-}
-
-interface RecoveryContext {
-  generation: number;
-  checkpointId: string;
-  operationId: string | null;
 }
 
 interface WorkspaceTarget {
@@ -846,11 +823,6 @@ export default function App() {
     if(view)activatePerspective(view,reset);
     return epoch;
   },[activatePerspective]);
-  const [recoveryPlan, setRecoveryPlan] = useState<WorkspaceRecoveryPlan | null>(null);
-  const [recoveryDialogOpen, setRecoveryDialogOpen] = useState(false);
-  const [recoveryOperation, setRecoveryOperation] = useState<RecoveryOperationState | null>(null);
-  const [recoverySubmitting, setRecoverySubmitting] = useState(false);
-  const [workspaceProtection, setWorkspaceProtection] = useState<WorkspaceProtection | null>(null);
   const [states, setStates] = useState<Record<string, PaneInboxState>>({}); // pane → {session,window,kind,…} from /api/states
   const [activityTick, setActivityTick] = useState(0);
   const terminalActivityOwnerRef = useRef<{paneId: string | null; allowed: boolean}>({paneId:null,allowed:false});
@@ -1133,13 +1105,6 @@ export default function App() {
     setPaneSplitError(null);
     setManagePane(null);
   }, []);
-  const recoveryPlanRef = useRef<WorkspaceRecoveryPlan | null>(null); recoveryPlanRef.current = recoveryPlan;
-  const recoveryOperationRef = useRef<RecoveryOperationState | null>(null); recoveryOperationRef.current = recoveryOperation;
-  const restoreInFlightRef = useRef(false);
-  const liveSessionCountRef = useRef<number | null>(null);
-  const lastRecoveryCheckpointRef = useRef<string | null>(null);
-  const recoveryGenerationRef = useRef(0);
-  const recoveryContextRef = useRef<RecoveryContext | null>(null);
   const drawerMenuRef = useRef<HTMLButtonElement | null>(null);
 
   const onAuthFail = useCallback((error?: unknown) => {
@@ -1232,23 +1197,8 @@ export default function App() {
   }, [fetchDiscoverySnapshot, handledAuth]);
   const retryProjectDiscovery = useCallback(() => fetchDiscoverySnapshot().then(applyDiscoverySnapshot),
     [fetchDiscoverySnapshot, applyDiscoverySnapshot]);
-  const clearRecoveryOperation = useCallback(() => {
-    recoveryGenerationRef.current += 1;
-    recoveryContextRef.current = null;
-    restoreInFlightRef.current = false;
-    setRecoverySubmitting(false);
-    setRecoveryOperation(null);
-  }, []);
-  const closeRecovery = useCallback(() => {
-    const checkpointId = recoveryPlanRef.current?.checkpointId;
-    if (checkpointId) markWorkspaceAutoShown(checkpointId);
-    if (!restoreInFlightRef.current
-      && ['succeeded', 'partial'].includes(recoveryOperationRef.current?.status || '')) {
-      clearRecoveryOperation();
-      setRecoveryPlan(null);
-    }
-    setRecoveryDialogOpen(false);
-  }, [clearRecoveryOperation]);
+  const recovery = useWorkspaceRecovery(!needToken, handledAuth, setBound);
+  const { close: closeRecovery, reset: clearRecoveryOperation, open: recoveryDialogOpen } = recovery;
   const rebindAfterRecovery = useCallback(() => {
     let opened = false;
     const open = () => {
@@ -1263,20 +1213,10 @@ export default function App() {
     const fallback = setTimeout(open, 300);
     closeRecovery();
   }, [closeRecovery]);
-  const openRecoveryFromDrawer = useCallback(() => {
+  const openRecoveryFromDrawer = () => {
     setDrawerOpen(false);
-    setRecoveryDialogOpen(true);
-  }, []);
-  const ignoreRecovery = useCallback(() => {
-    const checkpointId = recoveryPlanRef.current?.checkpointId;
-    if (checkpointId) {
-      ignoreWorkspaceCheckpoint(checkpointId);
-      lastRecoveryCheckpointRef.current = checkpointId;
-    }
-    clearRecoveryOperation();
-    setRecoveryDialogOpen(false);
-    setRecoveryPlan(null);
-  }, [clearRecoveryOperation]);
+    void recovery.show();
+  };
 
   const staticPreview = usePreviews(current && currentPaneIsPlaceholder ? { ...current, paneId: null } : current);
   const browserStatus = browserEntryStatus([
@@ -1406,8 +1346,6 @@ export default function App() {
   const inset = useKeyboardInset(setSoftKeyboardVisible);
   const [workspaceEditor, setWorkspaceEditor] = useState<HTMLElement | null>(null);
   const editingWorkspace = softKeyboardVisible || (workspaceEditor !== null && workspaceEditor === document.activeElement);
-  const editingWorkspaceRef = useRef(editingWorkspace);
-  editingWorkspaceRef.current = editingWorkspace;
   const showServerReloadDialog = serverReloadRequired && !serverReloadDialogDismissed && !editingWorkspace;
 
   // Hardware Back closes the open overlay (→ one level up) instead of exiting the app.
@@ -1691,177 +1629,6 @@ export default function App() {
     });
     topologyRecoveryRef.current = recovery;
   }, [handledAuth, openSession]);
-
-  const applyRecoveryMapping = useCallback((mapping: unknown) => {
-    if (!mapping) return;
-    applyWorkspaceRestoreMapping(mapping);
-    // A restored `-restored` name may have been added to the persisted bindings by the mapping.
-    // Refresh React state from that same source so the Drawer reflects it immediately.
-    setBound(getBoundSessions());
-  }, []);
-
-  const consumeRecoveryPlan = useCallback((plan: WorkspaceRecoveryPlan | null, liveSessionCount: number) => {
-    // The operation monitor owns plan/checkpoint transitions until it reaches a terminal state.
-    // In particular, a newer periodic plan must not invalidate a still-live persisted operation.
-    if (restoreInFlightRef.current) return;
-    if (plan?.mapping) applyRecoveryMapping(plan.mapping);
-    const checkpointId = plan?.checkpointId || null;
-    const retainsCompletedResult = checkpointId
-      && checkpointId === lastRecoveryCheckpointRef.current
-      && ['succeeded', 'partial'].includes(recoveryOperationRef.current?.status || '');
-    if (retainsCompletedResult) return;
-    const changedCheckpoint = Boolean(checkpointId
-      && lastRecoveryCheckpointRef.current
-      && lastRecoveryCheckpointRef.current !== checkpointId);
-    if (changedCheckpoint) clearRecoveryOperation();
-    if (checkpointId) lastRecoveryCheckpointRef.current = checkpointId;
-    const prompt = getWorkspacePromptState(plan?.checkpointId);
-    const mode = recoveryPromptMode(plan, { ...prompt, liveSessionCount });
-    if (mode === 'none') {
-      clearRecoveryOperation();
-      setRecoveryPlan(null);
-      setRecoveryDialogOpen(false);
-      return;
-    }
-    setRecoveryPlan(plan);
-    // Leave the checkpoint unacknowledged so the next poll can prompt after editing.
-    if (mode === 'auto-dialog' && plan && !editingWorkspaceRef.current) {
-      if (plan.checkpointId) markWorkspaceAutoShown(plan.checkpointId);
-      setDrawerOpen(false);
-      setRecoveryDialogOpen(true);
-    } else if (changedCheckpoint) {
-      setRecoveryDialogOpen(false);
-    }
-  }, [applyRecoveryMapping, clearRecoveryOperation]);
-
-  const startRecovery = useCallback(async () => {
-    const plan = recoveryPlanRef.current;
-    if (!plan?.checkpointId || restoreInFlightRef.current) return;
-    const context = {
-      generation: recoveryGenerationRef.current + 1,
-      checkpointId: plan.checkpointId,
-      operationId: null as string | null,
-    };
-    recoveryGenerationRef.current = context.generation;
-    recoveryContextRef.current = context;
-    restoreInFlightRef.current = true;
-    setRecoverySubmitting(true);
-    const isCurrent = () => recoveryContextRef.current === context
-      && recoveryGenerationRef.current === context.generation
-      && recoveryPlanRef.current?.checkpointId === context.checkpointId;
-    try {
-      const started = await startWorkspaceRestore({ checkpointId: plan.checkpointId });
-      if (!isCurrent()) return;
-      if (!started?.operationId) throw new Error('restore operation id missing');
-      context.operationId = started.operationId;
-      setRecoveryOperation({
-        id: started.operationId,
-        status: started.status || 'pending',
-        progress: { completed: 0, total: (plan.planSummary?.create || 0) + (plan.planSummary?.renamed || 0) },
-        results: [],
-      });
-    } catch (error) {
-      if (!isCurrent()) return;
-      restoreInFlightRef.current = false;
-      setRecoverySubmitting(false);
-      if (!handledAuth(error)) {
-        setRecoveryOperation({ status: 'failed', errorCode: 'restore-failed', progress: { completed: 0, total: 0 }, results: [] });
-      }
-    }
-  }, [handledAuth]);
-
-  const recoveryOperationId = recoveryOperation?.id;
-  useEffect(() => {
-    if (!recoveryOperationId || needToken) return undefined;
-    const context = recoveryContextRef.current;
-    if (!context || context.operationId !== recoveryOperationId) return undefined;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const isCurrent = () => !cancelled
-      && recoveryContextRef.current === context
-      && recoveryGenerationRef.current === context.generation
-      && context.operationId === recoveryOperationId;
-    const schedule = () => {
-      if (isCurrent()) timer = setTimeout(poll, 1000);
-    };
-    const finish = async (result: RecoveryOperationState): Promise<boolean> => {
-      if (!isCurrent()) return true;
-      const finishedPlan = recoveryPlanRef.current;
-      const finishedCheckpointId = finishedPlan?.checkpointId;
-      setRecoveryOperation(result);
-      applyRecoveryMapping(result.mapping);
-
-      const restoredCount = (result.results || []).filter((row: WorkspaceRestoreResult) => row.status === 'restored').length;
-      if (restoredCount > 0) {
-        setBound(removeRestoredSessionBindings(result.results));
-        reportBound();
-      }
-
-      restoreInFlightRef.current = false;
-      setRecoverySubmitting(false);
-
-      if (!isCurrent()) return true;
-      const [planResult, protectionResult] = await Promise.allSettled([
-        getWorkspaceRestorePlan(),
-        getWorkspaceProtectionStatus(),
-      ]);
-      if (!isCurrent()) return true;
-      if (protectionResult.status === 'fulfilled') setWorkspaceProtection(protectionResult.value);
-      else handledAuth(protectionResult.reason);
-      if (planResult.status === 'fulfilled' && liveSessionCountRef.current !== null) {
-        const refreshedPlan = planResult.value;
-        // Plan resolution and operation completion are separate server writes. If this refresh
-        // briefly sees the just-completed checkpoint as eligible, do not resurrect its prompt.
-        if (result.status === 'succeeded' && refreshedPlan?.checkpointId === finishedCheckpointId) {
-          applyRecoveryMapping(refreshedPlan?.mapping);
-        } else {
-          consumeRecoveryPlan(refreshedPlan, liveSessionCountRef.current);
-        }
-      } else if (planResult.status === 'rejected') {
-        handledAuth(planResult.reason);
-      }
-      return true;
-    };
-    const poll = async () => {
-      if (!isCurrent()) return;
-      try {
-        const result = await getWorkspaceRestoreOperation(recoveryOperationId);
-        if (!isCurrent()) return;
-        if (!result) throw new Error('restore operation missing');
-        setRecoveryOperation(result);
-        if (['succeeded', 'partial', 'failed', 'interrupted'].includes(result.status || '')) {
-          const complete = await finish(result);
-          if (!isCurrent()) return;
-          if (!complete) schedule();
-          return;
-        }
-      } catch (error) {
-        // A transport failure does not discard the persisted operation id. Keep polling that exact id;
-        // a 401 still returns to the token prompt through the normal auth path.
-        if (!isCurrent() || handledAuth(error)) return;
-        if (
-          error instanceof ApiError &&
-          error.status >= 400 &&
-          error.status < 500
-        ) {
-          restoreInFlightRef.current = false;
-          setRecoverySubmitting(false);
-          setRecoveryOperation({
-            id: recoveryOperationId,
-            status: 'failed',
-            errorCode:
-              error.status === 404 ? 'operation-not-found' : 'restore-failed',
-            progress: { completed: 0, total: 0 },
-            results: [],
-          });
-          return;
-        }
-      }
-      schedule();
-    };
-    poll();
-    return () => { cancelled = true; if (timer !== null) clearTimeout(timer); };
-  }, [recoveryOperationId, needToken, applyRecoveryMapping, consumeRecoveryPlan, handledAuth]);
 
   // Switch to another window within the current session (its active pane). Session/hash unchanged.
   // Keep the old workspace mounted until the fresh pane snapshot is ready, then publish Window + panes
@@ -5064,33 +4831,6 @@ export default function App() {
     return () => clearTimeout(id);
   }, [bindToast]);
 
-  // Workspace recovery is a light authenticated poll: the server owns expiry/eligibility, while this
-  // browser owns only per-checkpoint autoShown/ignored state. allSettled keeps the protection warning
-  // fresh even when there is no checkpoint (restore-plan may legitimately be unavailable).
-  usePollingLoop({
-    fetch: async () => {
-      const [sessions, plan, protection] = await Promise.allSettled([
-        getSessions(), getWorkspaceRestorePlan(), getWorkspaceProtectionStatus(),
-      ]);
-      for (const row of [sessions, plan, protection]) if (row.status === 'rejected') handledAuth(row.reason);
-      return {
-        sessions: sessions.status === 'fulfilled' ? sessions.value : undefined,
-        plan: plan.status === 'fulfilled' ? plan.value : undefined,
-        protection: protection.status === 'fulfilled' ? protection.value : undefined,
-      };
-    },
-    apply: ({ sessions, plan, protection }) => {
-      if (protection !== undefined) setWorkspaceProtection(protection);
-      if (Array.isArray(sessions)) liveSessionCountRef.current = sessions.filter(session => !session.backend).length;
-      if (plan?.mapping && liveSessionCountRef.current === null) applyRecoveryMapping(plan.mapping);
-      if (plan !== undefined && liveSessionCountRef.current !== null) {
-        consumeRecoveryPlan(plan, liveSessionCountRef.current);
-      }
-    },
-    intervalMs: 15000,
-    enabled: !needToken,
-  });
-
   // Explicit hash/notification navigation owns its target; otherwise restore only the active perspective.
   useEffect(()=>{
     if(needToken)return;
@@ -5457,6 +5197,11 @@ export default function App() {
         <button className="topbar-icon"
           onClick={reopenFiles} aria-label={t('app.files')} title={t('app.files')}><FolderIcon /></button>
       </header>
+      {recovery.pending && !recovery.operation && !recovery.open && !editingWorkspace && !displayWorkspace && (
+        <button type="button" className="workspace-restore-hint" onClick={openRecoveryFromDrawer}>
+          {t('workspace.available')} · {t('workspace.view')}
+        </button>
+      )}
       <UsagePage
         open={usageOpen}
         onClose={() => setUsageOpen(false)}
@@ -5467,7 +5212,7 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onDeviceLoggedOut={() => { setSettingsOpen(false); onAuthFail(); }}
         onLogout={() => { if (hasDeviceSession()) setLogoutConfirm(true); else void logout(); }}
-        workspaceProtection={workspaceProtection}
+        workspaceProtection={recovery.protection}
         chatTone={chatTone}
         onChatTone={pickChatTone}
         conversationFontSize={conversationFontSize}
@@ -5569,8 +5314,8 @@ export default function App() {
         onTakeoverRequest={(orphan) => {
           if (orphan.sessionId) setTakeoverTarget({ ...orphan, sessionId: orphan.sessionId });
         }}
-        recoveryPlan={recoveryPlan}
-        recoveryOperation={recoveryOperation}
+        recoveryPending={!!recovery.pending}
+        recoveryOperation={recovery.operation}
         onOpenRecovery={openRecoveryFromDrawer}
         projectTaskBeta={projectTaskBeta}
         onSwitchProject={() => switchPerspective('project')}
@@ -5623,12 +5368,16 @@ export default function App() {
         onConfirm={() => { void logout(); }} />}
       <WorkspaceRestoreDialog
         open={recoveryDialogOpen}
-        plan={recoveryPlan}
-        operation={recoveryOperation}
-        submitting={recoverySubmitting}
+        checkpoints={recovery.checkpoints}
+        selection={recovery.selection}
+        loading={recovery.loading}
+        readError={recovery.readError}
+        onSelect={recovery.show}
+        plan={recovery.plan}
+        operation={recovery.operation}
         returnFocusRef={drawerMenuRef}
-        onRestore={startRecovery}
-        onIgnore={ignoreRecovery}
+        onRestore={recovery.restore}
+        {...(recovery.pending && recovery.pending.checkpointId === recovery.plan?.checkpointId ? { onIgnore: recovery.ignore } : {})}
         onClose={closeRecovery}
         onRebind={rebindAfterRecovery}
       />

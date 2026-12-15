@@ -6,7 +6,6 @@ import {
   getAgentUsageEnabled,
   getWorkspacePromptState,
   ignoreWorkspaceCheckpoint,
-  markWorkspaceAutoShown,
   moveBoundSession,
   removeRestoredSessionBindings,
   setAgentConversationEnabled,
@@ -74,20 +73,12 @@ describe('Agent Usage preferences', () => {
 });
 
 describe('workspace prompt state', () => {
-  it('keeps auto-shown and ignored state scoped to one checkpoint', () => {
-    markWorkspaceAutoShown('checkpoint-a');
-    expect(getWorkspacePromptState('checkpoint-a')).toEqual({ autoShown: true });
-    expect(getWorkspacePromptState('checkpoint-b')).toEqual({});
-
+  it('ignores only the selected checkpoint and tolerates old prompt flags', () => {
+    localStorage.setItem('tw_workspace_prompt', JSON.stringify({ 'checkpoint-a': { autoShown: true } }));
+    expect(getWorkspacePromptState('checkpoint-a')).toEqual({});
     ignoreWorkspaceCheckpoint('checkpoint-b');
-    expect(getWorkspacePromptState('checkpoint-a')).toEqual({ autoShown: true });
-    expect(getWorkspacePromptState('checkpoint-b')).toEqual({ ignored: true, autoShown: true });
-  });
-
-  it('closing only marks autoShown and does not silently ignore the checkpoint', () => {
-    markWorkspaceAutoShown('checkpoint-a');
-    expect(getWorkspacePromptState('checkpoint-a')).toEqual({ autoShown: true });
-    expect(getWorkspacePromptState('checkpoint-a').ignored).toBeUndefined();
+    expect(getWorkspacePromptState('checkpoint-a')).toEqual({});
+    expect(getWorkspacePromptState('checkpoint-b')).toEqual({ ignored: true });
   });
 });
 
