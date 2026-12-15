@@ -2594,9 +2594,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-branch-bar, .git-band { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 14px; min-height: 44px; font-size: 13px; border: none; border-bottom: 1px solid #1d2630;
   background: transparent; color: #d7e3ee; text-align: left; overflow-wrap: anywhere; }
-.git-branch-bar-name, .git-tree-label, .git-tree-label strong, .git-tree-count, .git-branch-pill, .git-local-stats {
+.git-branch-bar-name, .git-tree-label, .git-tree-count, .git-branch-pill, .git-local-stats {
   display: flex; align-items: center; min-width: 0; gap: 5px; }
-.git-tree-label, .git-local-stats { flex-wrap: wrap; }
+.git-local-stats { flex-wrap: wrap; }
+.git-tree-label strong, .git-branch-pill > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Keep the worktree name intact until the branch needs room for its icon and a short prefix. */
+.git-tree-label strong { flex: none; max-width: calc(100% - 76px); }
 .git-branch-pill { color: #b9cde2; background: #1e2a37; padding: 3px 8px; border-radius: 14px; font-size: 12px; }
 .git-branch-pill svg { width: 13px; height: 13px; }
 .git-meta, .git-tree-count { font-size: 12px; color: #96a8ba; }
