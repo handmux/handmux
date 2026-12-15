@@ -239,12 +239,18 @@ export function createWorkspaceRuntime({
     const { checkpoint, warnings } = await readCheckpoint(store, request.checkpointId);
     const recovery = await readRecovery(store, checkpoint.id, request.historical);
     const scope = recoveryScope(checkpoint, recovery);
-    if (request.historical && request.sessions.length) {
+    if ((request.historical || request.targetNames || request.confirmOnly) && request.sessions.length) {
       // The selection uses source names. A stale or ambiguous selection cannot authorize a different set.
       const selected = new Set(request.sessions);
       const matches = scope.checkpoint.sessions.filter(session => selected.has(session.name));
       if (matches.length !== selected.size || new Set(matches.map(row => row.name)).size !== selected.size) {
         throw new Error('restore plan no longer matches the selected sessions');
+      }
+    }
+    if (request.targetNames) {
+      const sources = new Set(checkpoint.sessions.map(session => session.name));
+      for (const [source, target] of Object.entries(request.targetNames)) {
+        if (source !== target && sources.has(target)) throw new Error('workspace_target_unavailable');
       }
     }
     return { ...scope, warnings };
@@ -265,6 +271,7 @@ export function createWorkspaceRuntime({
     const live = await captureLive(tmux);
     const plan = planner(checkpoint, live, {
       sessionNames: request.sessions,
+      ...(request.targetNames ? { targetNames: request.targetNames } : {}),
       recovery,
       historical: request.historical,
       warnings,
@@ -279,6 +286,7 @@ export function createWorkspaceRuntime({
     for (let attempt = 0; attempt < restoreGuardAttempts; attempt += 1) {
       const plan = planner(checkpoint, live, {
         sessionNames: request.sessions,
+        ...(request.targetNames ? { targetNames: request.targetNames } : {}),
         recovery,
         historical: request.historical,
         warnings,
@@ -286,6 +294,11 @@ export function createWorkspaceRuntime({
       const before = restoreGuard(live);
       const verified = await captureLive(tmux);
       if (sameRestoreGuard(before, restoreGuard(verified))) {
+        // A confirmation repairs the mapping of an existing session. It never authorizes a launch.
+        if (request.confirmOnly) {
+          const present = new Set(plan.sessions.filter(row => row.action === 'already-present').map(row => row.sourceName));
+          if (request.confirmOnly.some(name => !present.has(name))) throw new Error('restore plan changed before confirmation');
+        }
         return { request, checkpoint, recovery, live: verified, plan };
       }
       live = verified;
@@ -316,6 +329,7 @@ export function createWorkspaceRuntime({
     const promptEligible = !state.request.historical && await canPrompt(state.checkpoint, state.recovery);
     return Object.freeze({
       ...state.plan,
+      supportsRestoreChoices: true,
       ...(state.request.historical ? { historical: true } : {}),
       mapping: state.recovery?.mapping || null, serverNow, promptEligible,
     });

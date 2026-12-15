@@ -1497,11 +1497,22 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .workspace-history button[aria-pressed=true] { color: var(--blue); }
 .workspace-history button:disabled, .workspace-restore-sessions small { color: #a5aab2; }
 .workspace-restore-sessions label > small { margin-left: auto; }
-.workspace-restore-sessions input { margin: 0; flex: none; width: 20px; height: 20px; accent-color: var(--blue); }
+.workspace-restore-sessions input[type=checkbox] { margin: 0; flex: none; width: 20px; height: 20px; accent-color: var(--blue); }
 .workspace-history, .workspace-restore-sessions {
   margin-top: 10px; border-radius: 12px; background: rgba(120,120,128,.12);
 }
-.workspace-history button, .workspace-restore-sessions label + label { border-top: .5px solid rgba(120,120,128,.24); }
+.workspace-history button, .workspace-restore-sessions > div + div { border-top: .5px solid rgba(120,120,128,.24); }
+.workspace-restore-sessions .workspace-restore-target { padding: 0 12px 8px 42px; }
+.workspace-restore-target input {
+  min-width: 0; flex: 1; min-height: 44px; padding: 0 10px; background: rgba(120,120,128,.14);
+  border: 0; border-radius: 8px; color: inherit; font: inherit; font-size: 16px;
+}
+.workspace-restore-target input:disabled { opacity: .55; }
+.workspace-restore-result {
+  display: flex; gap: 10px; min-height: 44px; align-items: center; justify-content: space-between;
+  padding: 4px 12px; color: #e6e7ea; overflow-wrap: anywhere; font-size: 14px;
+}
+.workspace-restore-result button { flex: none; min-height: 44px; color: var(--blue); }
 .workspace-restore-reason { color: #f0f1f3; font-size: 15px; font-weight: 600; }
 .workspace-restore-time { margin-top: 4px; color: #8f949c; font-size: 12px; font-variant-numeric: tabular-nums; }
 .workspace-restore-summary { margin-top: 14px; color: #d9dce1; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -1530,8 +1541,8 @@ div.workspace-restore-errors { padding-left: 10px; }
 .workspace-restore-primary { background: var(--blue); color: #fff; }
 .workspace-restore-primary:active { background: var(--blue-press); }
 .workspace-restore-primary:disabled, .workspace-restore-ignore:disabled { opacity: .48; }
-.workspace-restore-ignore { background: transparent; color: #d4837e; font-weight: 500; }
-.workspace-restore-ignore:active { background: rgba(255,69,58,.08); }
+.workspace-restore-ignore { background: transparent; color: var(--blue); font-weight: 500; }
+.workspace-restore-ignore:active { background: rgba(var(--blue-rgb),.08); }
 .settings-protection-warning { margin-top: 4px; }
 .settings-protection-title { color: #ff918a; font-size: 13px; font-weight: 600; }
 /* Center the shared loader or retry action while the authentication policy is being resolved. */

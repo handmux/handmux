@@ -152,6 +152,22 @@ describe('REST API', () => {
     expect(listAllPanes).toHaveBeenCalledWith('$1');
   });
 
+  it('refreshes session identity only when requested before opening a restored session', async () => {
+    const readLayout = vi.fn(async fresh => ({
+      ...baseCommands,
+      listSessions: async () => [{ id: '$0', name: 'main', logicalId: fresh ? 'replacement' : 'original' }],
+      listAllPanes: async () => [],
+    }));
+    const app = express();
+    const terminalBackends = createTerminalBackends(baseCommands, undefined, readLayout);
+    app.use('/api', createApiRouter({ token: 'good', commands: baseCommands, terminalBackends }));
+    for (const [suffix, id] of [['', 'original'], ['&fresh=1', 'replacement']]) {
+      const res = await auth(request(app).get('/api/sessions/topology?session=%240' + suffix)).expect(200);
+      expect(res.body[0].session.logicalId).toBe(id);
+    }
+    expect(readLayout).toHaveBeenCalledTimes(2);
+  });
+
   it('GET /sessions/topology can refresh only the session roster', async () => {
     const listWindows = vi.fn(async () => [{ id: '@1', name: 'main', active: true, panes: 1 }]);
     const listAllPanes = vi.fn(async () => []);

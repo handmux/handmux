@@ -194,18 +194,6 @@ export function moveBoundSession(name: string, direction: 'up' | 'down', neighbo
   return list;
 }
 
-export function removeRestoredSessionBindings(results: unknown): string[] {
-  const restoredNames = new Set((Array.isArray(results) ? results : [])
-    .flatMap((candidate): string[] => {
-      if (!isPlainObject(candidate)) return [];
-      return candidate.status === 'restored' && typeof candidate.targetName === 'string' && candidate.targetName
-        ? [candidate.targetName] : [];
-    }));
-  const list = getBoundSessions().filter((name) => !restoredNames.has(name));
-  localStorage.setItem(BOUND_KEY, JSON.stringify(list));
-  return list;
-}
-
 // Rename a bound session in place: swap the name in tw_bound (keeping its list position) and carry
 // its recent-command history (tw_recent is keyed by NAME) to the new name. tw_win is keyed by
 // session id, which rename-session does NOT change, so it needs no migration.
@@ -365,7 +353,9 @@ function remapKnownWorkspaceKeys(runtime: RuntimeMapping, previous?: RuntimeMapp
   }
 }
 
-export function applyWorkspaceRestoreMapping(mapping: unknown): boolean {
+// A local restore owns its selected names. Still consume the full mapping so a
+// later status poll cannot undo this device's choice or replay an earlier batch.
+export function applyWorkspaceRestoreMapping(mapping: unknown, localSelection?: ReadonlySet<string>): boolean {
   const validated = validateWorkspaceMapping(mapping);
   if (!validated) return false;
   const applied = getAppliedWorkspaceMappings();
@@ -384,7 +374,7 @@ export function applyWorkspaceRestoreMapping(mapping: unknown): boolean {
   if (Object.keys(names).length > 0) {
     const bound = getBoundSessions();
     for (const [source, actual] of Object.entries(names)) {
-      if (bound.includes(source)) addBoundSession(actual);
+      if (!localSelection?.has(source) && bound.includes(source)) addBoundSession(actual);
     }
   }
   if (validated.checkpointId) localStorage.setItem(WORKSPACE_LAST_MAPPING_KEY, JSON.stringify(validated));

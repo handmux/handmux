@@ -1,5 +1,5 @@
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const RESTORE_REQUEST_FIELDS = new Set(['checkpointId', 'sessions', 'historical']);
+const RESTORE_REQUEST_FIELDS = new Set(['checkpointId', 'sessions', 'historical', 'targetNames', 'confirmOnly']);
 
 const PROTECTION_STATUSES = ['protected', 'unprotected', 'degraded'] as const;
 const PLAN_ACTIONS = ['create', 'create-renamed', 'already-present', 'unsupported'] as const;
@@ -16,6 +16,8 @@ export type WorkspaceResultStage = (typeof RESULT_STAGES)[number];
 export interface WorkspaceRestoreRequest {
   checkpointId: string;
   sessions?: string[];
+  targetNames?: Record<string, string>;
+  confirmOnly?: string[];
   historical?: boolean;
 }
 
@@ -78,6 +80,7 @@ export interface WorkspacePlanSession {
 }
 
 export interface WorkspaceRecoveryPlan {
+  supportsRestoreChoices?: boolean;
   [key: string]: unknown;
   checkpointId?: string | null;
   historical?: boolean;
@@ -154,6 +157,13 @@ export function isWorkspaceSafeId(value: unknown): value is string {
   return typeof value === 'string' && SAFE_ID.test(value) && value !== '.' && value !== '..';
 }
 
+// Explicit names are passed as a positional argument to tmux rename-session.
+// Never interpret a user edit as an option. Automatic suffixes are not user edits.
+export function isWorkspaceRestoreTargetName(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,15}$/.test(value)
+    && value !== 'constructor' && value !== 'prototype';
+}
+
 export function parseWorkspaceRestoreRequest(
   value: unknown,
   defaultCheckpointId = 'latest',
@@ -170,6 +180,25 @@ export function parseWorkspaceRestoreRequest(
       || request.sessions.some((name) => typeof name !== 'string' || !name || name.length > 256
         || /[\x00-\x1f\x7f]/.test(name))) return null;
     parsed.sessions = [...request.sessions] as string[];
+  }
+  if (request.confirmOnly !== undefined) {
+    const selected = new Set(parsed.sessions);
+    if (checkpointId === 'latest' || !Array.isArray(request.confirmOnly) || !request.confirmOnly.length
+      || request.confirmOnly.some(name => !selected.has(name))) return null;
+    parsed.confirmOnly = [...new Set<string>(request.confirmOnly)];
+  }
+  if (request.targetNames !== undefined) {
+    const targets = recordOf(request.targetNames);
+    if (!targets || checkpointId === 'latest' || !parsed.sessions || !Object.keys(targets).length) return null;
+    const selected = new Set(parsed.sessions);
+    const reserved = new Set<string>();
+    const confirmations = new Set(parsed.confirmOnly);
+    for (const [source, target] of Object.entries(targets)) {
+      if (!selected.has(source) || confirmations.has(source) || ['__proto__', 'constructor', 'prototype'].includes(source)
+        || !isWorkspaceRestoreTargetName(target) || reserved.has(target)) return null;
+      reserved.add(target);
+    }
+    parsed.targetNames = targets as Record<string, string>;
   }
   // Historical replay may include previously resolved sessions. Always pin the exact
   // checkpoint and an explicit selection so a retry cannot silently restore everything.
@@ -274,6 +303,7 @@ export function parseWorkspaceRecoveryPlan(value: unknown): WorkspaceRecoveryPla
     ?? (plan.pendingCount === null ? null : undefined);
   return {
     ...optionalField('checkpointId', optionalString(plan.checkpointId)),
+    ...optionalField('supportsRestoreChoices', typeof plan.supportsRestoreChoices === 'boolean' ? plan.supportsRestoreChoices : undefined),
     ...optionalField('historical', typeof plan.historical === 'boolean' ? plan.historical : undefined),
     ...optionalField('capturedAt', optionalString(plan.capturedAt)),
     ...optionalField('changeReason', optionalString(plan.changeReason)),
@@ -317,7 +347,10 @@ export function parseWorkspaceRestoreOperation(value: unknown): WorkspaceRestore
     ...optionalField('total', finiteNumber(progress.total)),
   } : undefined;
   const checkpointId = typeof request?.checkpointId === 'string' ? request.checkpointId : undefined;
+  const choices = parseWorkspaceRestoreRequest(request);
   const parsedRequest = request && checkpointId ? {
+    ...optionalField('targetNames', choices?.targetNames),
+    ...optionalField('confirmOnly', choices?.confirmOnly),
     checkpointId,
     ...(Array.isArray(request.sessions) ? { sessions: stringArray(request.sessions) } : {}),
     ...(typeof request.historical === 'boolean' ? { historical: request.historical } : {}),

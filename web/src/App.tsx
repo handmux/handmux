@@ -1200,21 +1200,6 @@ export default function App() {
   const recoveryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const recovery = useWorkspaceRecovery(!needToken, handledAuth, setBound);
   const { close: closeRecovery, reset: clearRecoveryOperation, open: recoveryDialogOpen } = recovery;
-  const rebindAfterRecovery = useCallback(() => {
-    let opened = false;
-    const open = () => {
-      if (opened) return;
-      opened = true;
-      window.removeEventListener('popstate', onPop);
-      clearTimeout(fallback);
-      setBindOpen(true);
-    };
-    const onPop = () => open();
-    window.addEventListener('popstate', onPop);
-    const fallback = setTimeout(open, 300);
-    closeRecovery();
-    setSettingsOpen(false);
-  }, [closeRecovery]);
   const openRecovery = (trigger: HTMLButtonElement | null) => {
     recoveryTriggerRef.current = trigger;
     void recovery.show();
@@ -2985,6 +2970,38 @@ export default function App() {
     const m = maxTs(states);
     setInboxReadTs(m); setReadTs(m);
   }, [states, seen, readTs, markCanonicalTerminalRead]);
+
+  // Resolve exactly the restored session once. Ordinary navigation may follow
+  // name changes or replacement ids, which would be unsafe for this result.
+  async function openRestoredSession(
+    target: { id: string; name: string; logicalId: string }, bind: boolean, dismissed: () => boolean,
+  ): Promise<boolean> {
+    const navigationEpoch = sessionSelectionRef.current;
+    const cancelled = () => dismissed() || navigationEpoch !== sessionSelectionRef.current
+      || (!bind && !getBoundSessions().includes(target.name));
+    try {
+      const rows = await getSessionTopology([target.id], { fresh: true });
+      const row = rows.find(({ session }) => session.id === target.id && session.name === target.name
+        && !session.projectOwned && !session.backend
+        && session.logicalId === target.logicalId);
+      if (!row || cancelled()) return false;
+      const prepared = await prepareSession(row.session, null, {
+        freshTopology: { sessionId: target.id, navigationEpoch, rows: [row] }, isCancelled: cancelled,
+      });
+      if (!prepared || prepared.switchEpoch !== windowSwitchRef.current || cancelled()) return false;
+      if (bind) { setBound(addBoundSession(target.name)); void reportBound(); }
+      beginNavigation('session');
+      publishSession(prepared.workspace);
+      setSessionLoading(false);
+      setDrawerOpen(false);
+      setSettingsOpen(false);
+      closeRecovery();
+      return true;
+    } catch (error) {
+      if (!cancelled()) handledAuth(error);
+      return false;
+    }
+  }
 
   // Existing sessions bind and open their first window/pane through the normal navigation owner.
   const bindExistingSession = useCallback(async (name: string, label = name): Promise<void> => {
@@ -5381,7 +5398,8 @@ export default function App() {
         onRestore={recovery.restore}
         {...(recovery.pending && recovery.pending.checkpointId === recovery.plan?.checkpointId ? { onIgnore: recovery.ignore } : {})}
         onClose={closeRecovery}
-        onRebind={rebindAfterRecovery}
+        bound={bound}
+        onOpenSession={openRestoredSession}
       />
       <BindSession
         open={bindOpen}

@@ -414,7 +414,10 @@ export async function executeRestore({
     for (const item of plan.sessions) {
       let result: RestoreResult;
       if (item.action === 'already-present') {
-        result = { logicalId: item.logicalId, sourceName: item.sourceName, status: 'already-present' };
+        result = {
+          logicalId: item.logicalId, sourceName: item.sourceName, status: 'already-present',
+          ...(item.targetName ? { targetName: item.targetName } : {}),
+        };
       } else if (item.action === 'unsupported') {
         result = {
           logicalId: item.logicalId, sourceName: item.sourceName, status: 'failed', stage: 'plan',

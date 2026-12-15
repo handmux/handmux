@@ -4,7 +4,7 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiRouter } from '../src/httpApi.js';
 import { createWorkspaceRuntime } from '../src/workspace/runtime.js';
-import { parseWorkspaceCheckpoints, parseWorkspaceProtectionStatus, parseWorkspaceRecoveryPlan } from '../src/workspaceProtocol.js';
+import { parseWorkspaceRestoreOperation, parseWorkspaceCheckpoints, parseWorkspaceProtectionStatus, parseWorkspaceRecoveryPlan } from '../src/workspaceProtocol.js';
 import { buildRecoveryMapping } from '../src/workspace/mapping.js';
 
 const auth = (call) => call.set('Authorization', 'Bearer good');
@@ -244,9 +244,34 @@ describe('workspace API routes', () => {
     expect(workspace.startRestore).toHaveBeenCalledWith({ checkpointId: 'latest', sessions: ['api', 'web'] });
   });
 
+  it('preserves pinned custom targets and exposes safe name conflict diagnostics', async () => {
+    const body = { checkpointId: 'checkpoint-a', sessions: ['api', 'docs'], targetNames: { api: 'chosen-1' }, confirmOnly: ['docs'] };
+    await auth(request(app).post('/api/workspace/restore')).send(body).expect(202);
+    expect(workspace.startRestore).toHaveBeenCalledWith(body);
+    workspace.getOperation.mockResolvedValueOnce({
+      request: body, status: 'failed', error: 'workspace_target_unavailable',
+      results: [{ stage: 'topology', status: 'failed', error: 'duplicate session: secret-name' }],
+    });
+    const response = await auth(request(app).get('/api/workspace/restore/operation-a')).expect(200);
+    expect(parseWorkspaceRestoreOperation(response.body)).toMatchObject({
+      request: body, errorCode: 'workspace_target_unavailable',
+      results: [{ errorCode: 'workspace_target_unavailable' }],
+    });
+    expect(JSON.stringify(response.body)).not.toContain('secret-name');
+  });
+
   it('rejects invalid restore bodies without starting an operation', async () => {
     for (const body of [
       { checkpointId: '../../secret' },
+      { checkpointId: 'latest', sessions: ['api'], confirmOnly: ['api'] },
+      { checkpointId: 'checkpoint-a', sessions: ['api'], confirmOnly: ['api'], targetNames: { api: 'chosen' } },
+      ...[null, {}, [], 'api', ['missing'], [1]].map(confirmOnly => ({ checkpointId: 'checkpoint-a', sessions: ['api'], confirmOnly })),
+      { checkpointId: 'latest', sessions: ['api'], targetNames: { api: 'choice' } },
+      { checkpointId: 'checkpoint-a', targetNames: { api: 'choice' } },
+      ...[{}, null, [], 'choice', { unknown: 'choice' }, { api: 'x', web: 'x' },
+        { api: 'constructor' }, { api: 'prototype' }, { api: '-f' }, { api: '' }, { api: 'name;kill' }, { api: 'a'.repeat(17) }, { api: 1 },
+        { ['__proto__']: 'x' }, { constructor: 'x' }, { prototype: 'x' },
+      ].map(targetNames => ({ checkpointId: 'checkpoint-a', sessions: ['api', 'web', '__proto__', 'constructor', 'prototype'], targetNames })),
       { checkpointId: 'latest', sessions: 'api' },
       { checkpointId: 'latest', sessions: [''] },
       { checkpointId: 'latest', historical: true },

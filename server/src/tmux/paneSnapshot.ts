@@ -11,7 +11,7 @@ const columns = [
   'pane_active', 'pane_width', 'pane_height', 'pane_current_path', 'pane_left',
   'pane_top', 'pane_current_command', 'pane_tty', 'pane_dead', 'pane_pid',
   'HANDMUX_PROJECT_OWNER', 'HANDMUX_PROJECT_ROLE', 'HANDMUX_PROJECT_TERMINAL',
-  'HANDMUX_PROJECT_OPERATION', 'HANDMUX_AGENT_PROJECT', 'HANDMUX_TERMINAL_PROJECT',
+  'HANDMUX_PROJECT_OPERATION', 'HANDMUX_AGENT_PROJECT', 'HANDMUX_TERMINAL_PROJECT', '@handmux_session_id',
 ];
 const format = tmuxFormat(columns);
 // One discovery tick supplies every display reader. Expiry also bounds the

@@ -38,6 +38,17 @@ function operationStore(seed = []) {
 }
 
 describe('workspace operation persistence', () => {
+  it('hashes explicit target choices independently of selection and key order', () => {
+    const request = { checkpointId: 'cp-a', sessions: ['a', 'b'] };
+    const hash = restoreRequestHash({ ...request, targetNames: { b: 'second', a: 'first' } });
+    expect(hash).toBe(restoreRequestHash({ ...request, sessions: ['b', 'a'], targetNames: { a: 'first', b: 'second' } }));
+    expect(hash).not.toBe(restoreRequestHash(request));
+    const confirm = restoreRequestHash({ ...request, confirmOnly: ['a', 'b'] });
+    expect(confirm).not.toBe(restoreRequestHash(request));
+    expect(confirm).toBe(restoreRequestHash({ ...request, confirmOnly: ['b', 'a', 'b'] }));
+    expect(hash).not.toBe(restoreRequestHash({ ...request, targetNames: { a: 'other', b: 'second' } }));
+  });
+
   it('persists pending, running and a successful terminal result while deduplicating the running request', async () => {
     const store = operationStore();
     let release;
@@ -852,6 +863,67 @@ describe('workspace runtime orchestration', () => {
     expect(operation).toMatchObject({ status: 'succeeded', target: 'api-restored' });
     expect(executor.mock.calls[0][0].plan.sessions.map(row => row.sourceName)).toEqual(['api']);
     expect(executor).toHaveBeenCalledOnce();
+  });
+
+  it('does not take the source name of an unselected or resolved session', async () => {
+    const { store } = workspaceFixture({ recoveryPending: [LOGICAL.sessionOk] });
+    const executor = vi.fn();
+    const tmux = { captureTopology: vi.fn() };
+    const runtime = createWorkspaceRuntime({
+      store, executor, tmux, lock: { withLock: async (_owner, fn) => fn() },
+      checkpointer: { reconcile: async () => ({ status: 'unchanged' }) },
+      randomUUID: () => UUIDS[0],
+    });
+    expect(await runtime.restoreNow({ checkpointId: 'cp-a', sessions: ['api'], targetNames: { api: 'docs' } }))
+      .toMatchObject({ status: 'failed', error: 'workspace_target_unavailable' });
+    expect(tmux.captureTopology).not.toHaveBeenCalled();
+    expect(executor).not.toHaveBeenCalled();
+  });
+
+  it('confirms only the existing logical session and cannot launch it if it disappeared after preview', async () => {
+    const { store } = workspaceFixture();
+    const existing = { id: LOGICAL.sessionAlready, runtimeId: '$90', name: 'renamed' };
+    const present = { status: 'ok', sessions: [existing], windows: [] };
+    const replaced = { ...present, sessions: [{ ...existing, id: 'other' }] };
+    const captures = [present, present, replaced, replaced, replaced, present, present];
+    const tmux = { captureTopology: async () => captures.shift(), createTemporarySession: vi.fn() };
+    const runtime = createWorkspaceRuntime({
+      store, tmux, lock: { withLock: async (_owner, fn) => fn() },
+      checkpointer: { reconcile: async () => ({ status: 'unchanged' }) },
+      randomUUID: vi.fn().mockReturnValueOnce(UUIDS[0]).mockReturnValueOnce(UUIDS[1]),
+    });
+    const request = { checkpointId: 'cp-a', sessions: ['docs'], confirmOnly: ['docs'] };
+    expect(await runtime.getRestorePlan({ checkpointId: 'cp-a', sessions: ['docs'] })).toMatchObject({
+      supportsRestoreChoices: true, sessions: [{ action: 'already-present', targetName: 'renamed' }],
+    });
+    expect(await runtime.restoreNow(request)).toMatchObject({ request, status: 'failed', error: expect.stringContaining('restore plan') });
+    expect(store.resolveSessions).not.toHaveBeenCalled();
+    expect(await runtime.restoreNow(request)).toMatchObject({
+      request, status: 'succeeded', results: [{ status: 'already-present', targetName: 'renamed' }],
+      mapping: { names: { docs: 'renamed' }, logical: { sessions: { [LOGICAL.sessionAlready]: '$90' } } },
+    });
+    expect(store.resolveSessions).toHaveBeenCalledWith('cp-a', [LOGICAL.sessionAlready]);
+    expect(tmux.createTemporarySession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a custom name claimed during the guarded re-read, preserving the pending selection', async () => {
+    const { store } = workspaceFixture();
+    const captures = [
+      { status: 'ok', sessions: [], windows: [] },
+      { status: 'ok', sessions: [{ id: 'new', runtimeId: '$90', name: 'chosen' }], windows: [] },
+    ];
+    const executor = vi.fn();
+    const runtime = createWorkspaceRuntime({
+      store, executor, tmux: { captureTopology: async () => captures.shift() },
+      lock: { withLock: async (_owner, fn) => fn() },
+      checkpointer: { reconcile: async () => ({ status: 'unchanged' }) },
+      randomUUID: () => UUIDS[0],
+    });
+    const request = { checkpointId: 'cp-a', sessions: ['api'], targetNames: { api: 'chosen' } };
+    expect(await runtime.restoreNow(request)).toMatchObject({ request, status: 'failed', error: 'workspace_target_unavailable' });
+    expect(executor).not.toHaveBeenCalled();
+    expect(store.resolveSessions).not.toHaveBeenCalled();
+    expect(store.mergeRecoveryMapping).not.toHaveBeenCalled();
   });
 
   it('fails closed without executing when the restore guard keeps changing', async () => {

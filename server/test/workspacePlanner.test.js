@@ -64,6 +64,36 @@ describe('workspace restore planner', () => {
     expect(plan.sessions).toMatchObject([{ logicalId: 's-api', sourceName: 'api', action, targetName }]);
   });
 
+  it('skips suffixes belonging to unselected sessions in the same checkpoint', () => {
+    const cp = checkpoint();
+    cp.sessions[1].name = 'api-restored';
+    const plan = buildRestorePlan(cp, live([liveSession('other', '$8', 'api')]), { sessionNames: ['api'] });
+    expect(plan.sessions).toMatchObject([{ sourceName: 'api', targetName: 'api-restored-2' }]);
+  });
+
+  it('reserves previous batch targets for their original source, even when closed', () => {
+    const recovery = { checkpointId: 'cp-a', mapping: { names: { docs: 'api-restored' } } };
+    const current = live([liveSession('other', '$8', 'api')]);
+    const replay = { recovery, historical: true, sessionNames: ['api'] };
+    expect(buildRestorePlan(checkpoint(), current, replay).sessions[0].targetName).toBe('api-restored-2');
+    expect(() => buildRestorePlan(checkpoint(), current, { ...replay, targetNames: { api: 'api-restored' } }))
+      .toThrow('workspace_target_unavailable');
+    expect(buildRestorePlan(checkpoint(), current, {
+      ...replay, sessionNames: ['docs'], targetNames: { docs: 'api-restored' },
+    }).sessions[0].targetName).toBe('api-restored');
+  });
+
+  it('reserves edited names before allocating automatic suffixes and leaves present sessions untouched', () => {
+    const plan = buildRestorePlan(checkpoint(), live([
+      liveSession('other', '$8', 'api'), liveSession('existing', '$9', 'docs'), liveSession('s-ops', '$10', 'ops-live'),
+    ]), { targetNames: { docs: 'api-restored', ops: 'ops-live' } });
+    expect(plan.sessions).toMatchObject([
+      { sourceName: 'api', action: 'create-renamed', targetName: 'api-restored-2' },
+      { sourceName: 'docs', action: 'create-renamed', targetName: 'api-restored' },
+      { sourceName: 'ops', action: 'already-present', targetName: 'ops-live' },
+    ]);
+  });
+
   it('uses logical id only for already-present and still suffixes a name collision', () => {
     const plan = buildRestorePlan(checkpoint(), live([
       liveSession('new-logical-id', '$8', 'api'),

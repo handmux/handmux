@@ -65,7 +65,7 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
       : rawTargets === undefined ? null : (Array.isArray(rawTargets) ? rawTargets : [rawTargets]);
     if (targets?.some(value => !isTerminalSessionId(value))) return res.status(400).json({ error: 'bad session id' });
     try {
-      return res.json(await terminalBackends.topology(targets ? new Set(targets as string[]) : null, projectAgentLaunch?.releasedCarriers));
+      return res.json(await terminalBackends.topology(targets ? new Set(targets as string[]) : null, projectAgentLaunch?.releasedCarriers, req.query.fresh === '1'));
     } catch (error) { if (!replyTerminalError(res, error)) return next(error); }
   });
 

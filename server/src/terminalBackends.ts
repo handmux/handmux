@@ -278,7 +278,7 @@ function rexDisplay(socket: string) {
 
 type Layout = ReturnType<typeof import('./tmux/terminalLayout.js').terminalLayout>;
 export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() => string | undefined),
-  readLayout: () => Layout = async () => commands) {
+  readLayout: (fresh?: boolean) => Layout = async () => commands) {
   const currentSocket = () => typeof rexSocket === 'function' ? rexSocket() : rexSocket;
   let display: ReturnType<typeof rexDisplay> | undefined;
   const readRex = () => {
@@ -511,8 +511,8 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       return target?.kind === 'p' ? rexPaneBackend(requireRex(), target) : null;
     },
     sessions,
-    async topology(targetIds: ReadonlySet<string> | null, released?: ReleasedProjectCarriers) {
-      const layout = readLayout();
+    async topology(targetIds: ReadonlySet<string> | null, released?: ReleasedProjectCarriers, fresh = false) {
+      const layout = readLayout(fresh);
       const roster = await sessions(released, layout);
       const view = await layout;
       const selected = (id: string) => targetIds === null || targetIds.has(id);

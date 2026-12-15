@@ -13,6 +13,7 @@ const RESULT_STATUSES = new Set(['restored', 'already-present', 'failed']);
 const RESULT_STAGES = new Set(['plan', 'topology', 'agent', 'restore', 'reconcile']);
 const WARNING_CODES = new Set(['cwd-fallback', 'layout-fallback', 'agent-warning', 'live-reconcile-failed', 'workspace-unavailable', 'restore-warning']);
 const ERROR_MESSAGES = {
+  workspace_target_unavailable: 'session name is taken; choose another name and retry',
   'restore-interrupted': 'restore was interrupted; retry the restore',
   'checkpoint-not-found': 'checkpoint is unavailable; choose another checkpoint',
   'storage-full': 'workspace storage is full; free disk space and retry',
@@ -141,6 +142,7 @@ function errorCode(
   { stage = null, status = null }: { stage?: ResultStage | null; status?: OperationStatus | ResultStatus | null } = {},
 ): ErrorCode | null {
   const text = errorText(error);
+  if (text === 'workspace_target_unavailable' || /duplicate session:/.test(text)) return 'workspace_target_unavailable';
   if (status === 'interrupted' || /interrupt|process restart/.test(text)) return 'restore-interrupted';
   if (/enospc|disk full|no space/.test(text)) return 'storage-full';
   if (/eacces|eperm|permission|not writable/.test(text)) return 'permission-denied';
@@ -222,6 +224,7 @@ function projectOperation(operation: unknown) {
   const source = record(operation);
   const request = record(source?.request) ?? {};
   const id = checkpointId(request.checkpointId, null);
+  const choices = parseWorkspaceRestoreRequest(request);
   const status: OperationStatus = typeof source?.status === 'string' && OPERATION_STATUSES.has(source.status)
     ? source.status as OperationStatus : 'failed';
   const code = errorCode(source?.error, { status });
@@ -232,6 +235,8 @@ function projectOperation(operation: unknown) {
     status,
     request: {
       checkpointId: id,
+      ...(choices?.targetNames ? { targetNames: choices.targetNames } : {}),
+      ...(choices?.confirmOnly ? { confirmOnly: choices.confirmOnly } : {}),
       sessions: Array.isArray(request.sessions) ? request.sessions.map(displayName).filter(Boolean) : [],
       historical: request.historical === true,
     },

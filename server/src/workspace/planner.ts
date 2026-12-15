@@ -46,13 +46,13 @@ function indexOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
 }
 
-function restoredName(sourceName: string, names: ReadonlySet<unknown>): string {
-  if (!names.has(sourceName)) return sourceName;
+function restoredName(sourceName: string, unavailable: (source: string, target: string) => boolean): string {
+  if (!unavailable(sourceName, sourceName)) return sourceName;
   const restored = `${sourceName}-restored`;
-  if (!names.has(restored)) return restored;
+  if (!unavailable(sourceName, restored)) return restored;
   for (let suffix = 2; ; suffix += 1) {
     const candidate = `${restored}-${suffix}`;
-    if (!names.has(candidate)) return candidate;
+    if (!unavailable(sourceName, candidate)) return candidate;
   }
 }
 
@@ -226,6 +226,7 @@ function windowDispositions(items: PlanSession[], live: unknown): WindowDisposit
 
 export function buildRestorePlan(checkpointInput: unknown, live: unknown, {
   sessionNames = [],
+  targetNames = {},
   recovery = null,
   historical = false,
   supportsLinkedWindows = true,
@@ -233,6 +234,7 @@ export function buildRestorePlan(checkpointInput: unknown, live: unknown, {
   warning = null,
 }: {
   sessionNames?: unknown[] | unknown;
+  targetNames?: Record<string, string>;
   recovery?: unknown;
   historical?: boolean;
   supportsLinkedWindows?: boolean;
@@ -266,15 +268,41 @@ export function buildRestorePlan(checkpointInput: unknown, live: unknown, {
 
   const liveRecord = recordOf(live);
   const currentSessions = Array.isArray(liveRecord?.sessions) ? liveRecord.sessions : [];
-  const logicalIds = new Set(currentSessions.map((session) => recordOf(session)?.id));
+  const liveNames = new Map(currentSessions.map(session => [recordOf(session)?.id, recordOf(session)?.name]));
   const names = new Set(currentSessions.map((session) => recordOf(session)?.name));
+  // A closed session can still be bound by its source or its last restored name.
+  // Only its own source may reuse that name during a later batch.
+  const archived = new Map<string, string | null>();
+  for (const session of checkpoint.sessions) {
+    const name = recordOf(session)?.name;
+    if (typeof name === 'string') archived.set(name, name);
+  }
+  for (const [source, target] of Object.entries(recordOf(recordOf(recoveryRecord?.mapping)?.names) ?? {})) {
+    if (typeof target === 'string') archived.set(target, archived.has(target) && archived.get(target) !== source ? null : source);
+  }
+  const unavailable = (source: string, target: string) =>
+    names.has(target) || (archived.has(target) && archived.get(target) !== source);
+  // Reserve explicit choices before generating suffixes, independent of checkpoint order.
+  const targets = new Map(Object.entries(targetNames));
+  for (const session of selected) {
+    const source = recordOf(session);
+    if (liveNames.has(source?.id) || typeof source?.name !== 'string') continue;
+    const target = targets.get(source.name);
+    if (!target) continue;
+    if (unavailable(source.name, target)) throw new Error('workspace_target_unavailable');
+    names.add(target);
+  }
   const sessions: PlanSession[] = selected.map((session): PlanSession => {
     const { source, issue } = sourceProjection(session);
     if (issue) return { ...source, action: 'unsupported', reason: issue };
-    if (logicalIds.has(source.logicalId)) return { ...source, action: 'already-present' };
+    if (liveNames.has(source.logicalId)) {
+      const actual = liveNames.get(source.logicalId);
+      return { ...source, action: 'already-present', ...(typeof actual === 'string' ? { targetName: actual } : {}) };
+    }
     const reason = topologyIssue(source, windowsById, owners, supportsLinkedWindows);
     if (reason) return { ...source, action: 'unsupported', reason };
-    const targetName = restoredName(source.sourceName as string, names);
+    const name = source.sourceName as string;
+    const targetName = targets.get(name) ?? restoredName(name, unavailable);
     names.add(targetName);
     return {
       ...source,

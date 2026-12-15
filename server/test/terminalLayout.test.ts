@@ -19,6 +19,9 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     await run(['split-window', '-h', '-t', 'alpha', 'sleep 30']);
     await run(['new-window', '-d', '-t', 'alpha', '-n', 'two', 'sleep 30']);
     await run(['new-session', '-d', '-s', 'beta', '-e', 'HANDMUX_PROJECT_ROLE=role', 'sleep 30']);
+    const logicalId = '20000000-0000-4000-8000-000000000001';
+    await run(['set-option', '-t', 'alpha', '@handmux_session_id', logicalId]);
+    await run(['set-option', '-t', 'beta', '@handmux_session_id', 'not-a-uuid']);
     const count = vi.fn(run);
     const snapshot = createTmuxPaneSnapshot(count);
     const display = await terminalLayout(snapshot);
@@ -26,7 +29,8 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     const listPanes = vi.fn(commands.listPanes).mockResolvedValue([]);
     const backend = createTerminalBackends({ ...commands, listWindows, listPanes }, undefined, () => terminalLayout(snapshot));
     const rows = await backend.topology(new Set(['$0']));
-    expect(rows.map(row => row.session)).toEqual(await commands.listSessions(undefined, run));
+    expect(rows.map(row => row.session)).toEqual((await commands.listSessions(undefined, run))
+      .map(session => ({ ...session, logicalId: session.name === 'alpha' ? logicalId : null })));
     expect(rows[1]?.windows).toEqual([]);
     expect(rows[0]?.windows.map(window => window.name)).toEqual(['one', 'two']);
     await backend.windows('$0', true);

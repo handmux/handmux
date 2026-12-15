@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 import { getLangCode, t } from '../i18n';
-import { recoveryReasonKey } from '../workspaceRecovery.js';
-import type { WorkspaceCheckpoint, WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
+import { isWorkspaceRestoreTargetName, recoveryReasonKey, restoredSessionId } from '../workspaceRecovery.js';
+import type { RestoreSelection, WorkspaceCheckpoint, WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 
 function formatCheckpointTime(value: unknown): string {
   if (typeof value !== 'string') return t('workspace.unknownTime');
@@ -20,7 +20,7 @@ function formatCheckpointTime(value: unknown): string {
 const SAFE_ERROR_CODES = new Set([
   'restore-interrupted', 'checkpoint-not-found', 'storage-full', 'permission-denied',
   'plan-failed', 'agent-unavailable', 'tmux-unavailable', 'restore-failed',
-  'operation-not-found',
+  'operation-not-found', 'workspace_target_unavailable',
 ]);
 const SAFE_WARNING_CODES = new Set([
   'cwd-fallback', 'layout-fallback', 'agent-warning', 'live-reconcile-failed',
@@ -45,20 +45,31 @@ export interface WorkspaceRestoreDialogProps {
   readError?: boolean;
   onSelect?: (id?: string, historical?: boolean) => void;
   returnFocusRef?: RefObject<HTMLElement> | null;
-  onRestore?: (sessions: string[]) => void | Promise<void>;
+  onRestore?: (choice: RestoreSelection) => void | Promise<void>;
   onIgnore?: () => void;
   onClose: () => void;
-  onRebind?: () => void;
+  bound?: string[];
+  onOpenSession?: (target: { id: string; name: string; logicalId: string }, bind: boolean, dismissed: () => boolean) => Promise<boolean>;
 }
 
 export default function WorkspaceRestoreDialog({
   open, plan, operation = null, checkpoints = [], selection, loading, readError, onSelect,
   returnFocusRef = null,
-  onRestore, onIgnore, onClose, onRebind,
+  onRestore, onIgnore, onClose, bound = [], onOpenSession,
 }: WorkspaceRestoreDialogProps) {
   const submitted = useRef(false);
-  const [excluded, setExcluded] = useState<string[]>([]);
-  useEffect(() => { setExcluded([]); }, [plan]);
+  const [toggled, setToggled] = useState<string[]>([]);
+  const [edits, setEdits] = useState(new Map<string, string>());
+  const [bind, setBind] = useState(true);
+  const [opening, setOpening] = useState(false);
+  const [openFailed, setOpenFailed] = useState(false);
+  useEffect(() => {
+    setToggled([]);
+    setEdits(new Map());
+    setOpenFailed(false);
+    setOpening(false);
+  }, [plan]);
+  useEffect(() => { if (!open && !plan) setBind(true); }, [open, plan]);
   const historyRef = useRef<HTMLDetailsElement>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -80,13 +91,25 @@ export default function WorkspaceRestoreDialog({
   }, [open, returnFocusRef]);
   if (!open) return null;
 
-  const canConfirmPresent = !plan?.historical;
+  const historical = !!(selection?.historical || plan?.historical);
+  const canConfirmPresent = !historical && plan?.supportsRestoreChoices === true;
   const selectable = (action: string | null | undefined) => action === 'create' || action === 'create-renamed'
     || (canConfirmPresent && action === 'already-present');
   const checked = (plan?.sessions ?? []).filter(row => row.sourceName && selectable(row.action)
-    && !excluded.includes(row.sourceName));
+    && toggled.includes(row.sourceName) === historical);
   const selected = checked.map(row => row.sourceName!);
-  const restoreCount = checked.filter(row => row.action !== 'already-present').length;
+  const confirmOnly = checked.filter(row => row.action === 'already-present').map(row => row.sourceName!);
+  const restoreCount = checked.length - confirmOnly.length;
+  const changes = checked.flatMap(({ sourceName, targetName }) => {
+    const value = edits.get(sourceName!);
+    return sourceName && value !== undefined && value !== targetName ? [[sourceName, value] as const] : [];
+  });
+  const invalidName = changes.find(([, value]) => !isWorkspaceRestoreTargetName(value))?.[1];
+  const duplicateName = changes.length > 0 && new Set(checked.map(row =>
+    edits.get(row.sourceName!) ?? row.targetName ?? row.sourceName)).size !== checked.length;
+  const nameError = invalidName === 'constructor' || invalidName === 'prototype'
+    ? 'workspace.error.workspace_target_unavailable' : invalidName !== undefined ? 'workspace.invalidName'
+      : duplicateName ? 'workspace.duplicateName' : null;
   const alreadyCount = plan?.planSummary?.alreadyPresent || 0;
   const progress = operation?.progress || { completed: 0, total: restoreCount };
   const restoredCount = (operation?.results || []).filter((row) => row.status === 'restored').length;
@@ -95,16 +118,21 @@ export default function WorkspaceRestoreDialog({
     windows: operation?.summary?.windows ?? 0,
     panes: operation?.summary?.panes ?? 0,
   };
-  const renamed = (operation?.results ?? []).filter(row =>
-    row.status === 'restored' && row.targetName && row.targetName !== row.sourceName);
+  const successes = (operation?.results ?? []).filter(row => row.status === 'restored' || row.status === 'already-present');
   const failures = (operation?.results || []).filter((row) => row.status === 'failed');
+  const refreshPlan = !busy && (operation?.errorCode === 'plan-failed'
+    || failures.some(row => row.errorCode === 'plan-failed')
+    || operation?.status === 'interrupted' || (operation?.status === 'failed' && successes.length > 0));
   const topWarnings = (operation?.warningCodes || []).filter((code) => SAFE_WARNING_CODES.has(code));
   const sessionWarnings = (operation?.results || []).flatMap((row) =>
     (row.warningCodes || []).filter((code) => SAFE_WARNING_CODES.has(code)).map((code) => ({ row, code })));
   const restore = (): void => {
-    if (busy || submitted.current || !selected.length) return;
+    if (busy || submitted.current || !selected.length || !!nameError) return;
     submitted.current = true;
-    void onRestore?.(selected);
+    void onRestore?.({
+      sessions: selected, bind, ...(changes.length ? { targetNames: Object.fromEntries(changes) } : {}),
+      ...(confirmOnly.length ? { confirmOnly } : {}),
+    });
   };
   const trapFocus = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'Tab') return;
@@ -163,18 +191,18 @@ export default function WorkspaceRestoreDialog({
         ) : !plan ? (
           <p role="status">{t(checkpoints.length ? 'workspace.unavailable' : 'workspace.empty')}</p>
         ) : <>
-          <div className="workspace-restore-reason">{t(recoveryReasonKey(plan))}</div>
+          {!completed && !historical && <div className="workspace-restore-reason">{t(recoveryReasonKey(plan))}</div>}
           <div className="workspace-restore-time">
             {t('workspace.savedAt', { time: formatCheckpointTime(plan.capturedAt) })}
           </div>
-          <div className="workspace-restore-summary">
+          {!completed && <div className="workspace-restore-summary">
             {t('workspace.topologySummary', {
               sessions: plan.summary?.sessions ?? 0,
               windows: plan.summary?.windows ?? 0,
               panes: plan.summary?.panes ?? 0,
             })}
-          </div>
-          {!completed && !busy && <>
+          </div>}
+          {!completed && !busy && !refreshPlan && <>
             {selection?.historical && !plan.historical && <p className="workspace-restore-note">{t('workspace.legacy')}</p>}
             <div className="workspace-restore-plan">
               {t('workspace.planSummary', { restore: restoreCount, already: alreadyCount })}
@@ -183,24 +211,41 @@ export default function WorkspaceRestoreDialog({
               {plan.sessions?.map((row, index) => {
                 const name = row.sourceName;
                 const enabled = !!name && selectable(row.action);
+                const editable = plan.supportsRestoreChoices && row.action === 'create-renamed' && row.targetName;
                 return (
-                  <label key={row.logicalId ?? index}>
-                    <input type="checkbox" disabled={!enabled} checked={enabled && selected.includes(name)}
-                      onChange={() => name && setExcluded(previous => previous.includes(name)
-                        ? previous.filter(value => value !== name) : [...previous, name])} />
-                    <span>{name || t('workspace.unknownSession')}
-                      {row.action === 'create-renamed' && <small> → {row.targetName}</small>}
-                    </span>
-                    {(!enabled || row.action === 'already-present') && <small>{t(row.action === 'already-present'
-                      ? 'workspace.present' : 'workspace.unsupported')}</small>}
-                  </label>
+                  <div key={row.logicalId ?? index}>
+                    <label>
+                      <input type="checkbox" disabled={!enabled} checked={enabled && selected.includes(name)}
+                        onChange={() => name && setToggled(previous => previous.includes(name)
+                          ? previous.filter(value => value !== name) : [...previous, name])} />
+                      <span>{name || t('workspace.unknownSession')}
+                        {!editable && row.targetName && row.targetName !== name && <small> → {row.targetName}</small>}
+                      </span>
+                      {(!enabled || row.action === 'already-present') && <small>{t(row.action === 'already-present'
+                        ? 'workspace.present' : 'workspace.unsupported')}</small>}
+                    </label>
+                    {editable && name && <label className="workspace-restore-target">
+                      <small>{t('workspace.rename')}</small>
+                      <input type="text" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                        aria-label={t('workspace.targetName', { name })} disabled={!selected.includes(name)}
+                        value={edits.get(name) ?? row.targetName ?? ''}
+                        onChange={event => setEdits(new Map(edits).set(name, event.currentTarget.value))} />
+                    </label>}
+                  </div>
                 );
               })}
             </div>
+            {nameError && <div role="alert" className="workspace-restore-errors">{t(nameError)}</div>}
             {canConfirmPresent && alreadyCount > 0 && (
               <p className="workspace-restore-note">{t('workspace.confirmPresent')}</p>
             )}
             <div className="workspace-restore-note">{t('workspace.nonDestructive')}</div>
+            {restoreCount > 0 && <div className="workspace-restore-sessions">
+              <label>
+                <input type="checkbox" checked={bind} onChange={event => setBind(event.currentTarget.checked)} />
+                {t('workspace.bind')}
+              </label>
+            </div>}
           </>}
 
           {operation?.status === 'partial' && (
@@ -214,14 +259,30 @@ export default function WorkspaceRestoreDialog({
               {t('workspace.completedSummary', restoredSummary)}
             </div>
           )}
-          {renamed.length > 0 && (
-            <ul className="workspace-restore-note">
-              {renamed.map(row => <li key={row.targetName}>{row.sourceName} → {row.targetName}</li>)}
-            </ul>
+          {!busy && successes.length > 0 && (
+            <div className="workspace-restore-sessions">
+              {successes.map(({ sourceName, targetName, logicalId, status }, index) => {
+                const id = logicalId && restoredSessionId(operation?.mapping, logicalId);
+                const needsBinding = !!targetName && !bound.includes(targetName);
+                const action = t(needsBinding ? 'workspace.bindOpen' : 'workspace.open');
+                return <div key={logicalId ?? index} className="workspace-restore-result">
+                  <span>{sourceName}{targetName && targetName !== sourceName && ` → ${targetName}`}</span>
+                  {status === 'already-present' && <small>{t('workspace.present')}</small>}
+                  {plan.supportsRestoreChoices && status === 'restored' && targetName && logicalId && id && onOpenSession && (
+                    <button type="button" className="fontbtn" disabled={opening} aria-label={`${action} ${targetName}`}
+                      onClick={async event => {
+                        const button = event.currentTarget;
+                        setOpening(true);
+                        setOpenFailed(false);
+                        const opened = await onOpenSession({ name: targetName, id, logicalId }, needsBinding, () => !button.isConnected);
+                        if (button.isConnected) { setOpenFailed(!opened); setOpening(false); }
+                      }}>{action}</button>
+                  )}
+                </div>;
+              })}
+            </div>
           )}
-          {completed && restoredSummary.sessions > 0 && (
-            <div className="workspace-restore-note">{t('workspace.rebindHint')}</div>
-          )}
+          {openFailed && <div role="alert" className="workspace-restore-errors">{t('app.workspaceSessionGone')}</div>}
           {operation?.errorCode && failures.length === 0 && (
             <div className="workspace-restore-errors" role="alert">{errorCopy(operation.errorCode)}</div>
           )}
@@ -253,23 +314,22 @@ export default function WorkspaceRestoreDialog({
         </>}
       </div>
       {plan && <div className="workspace-restore-actions">
-        {completed ? (
-          <>
-            {restoredSummary.sessions > 0 && (
-              <button type="button" className="workspace-restore-primary" onClick={onRebind}>
-                {t('workspace.rebind')}
-              </button>
-            )}
-            <button type="button" className="workspace-restore-ignore" onClick={onClose}>
-              {t('common.done')}
-            </button>
-          </>
+        {refreshPlan ? (
+          <button type="button" className="workspace-restore-primary" onClick={() => onSelect?.(selection?.id, selection?.historical)}>
+            {t('workspace.refreshPlan')}
+          </button>
+        ) : completed ? (
+          <button type="button" className="workspace-restore-primary" onClick={onClose}>
+            {t('common.done')}
+          </button>
         ) : (
           <>
-            <button type="button" className="workspace-restore-primary" disabled={busy || !selected.length} onClick={restore}>
+            <button type="button" className="workspace-restore-primary" disabled={busy || !selected.length || !!nameError} onClick={restore}>
               {busy
                 ? t('workspace.progress', { completed: progress.completed || 0, total: progress.total || selected.length })
-                : t('workspace.restore')}
+                : restoreCount || !selected.length
+                  ? t('workspace.restore', { count: restoreCount })
+                  : t('workspace.confirm', { count: selected.length })}
             </button>
             {onIgnore && !busy && <button type="button" className="workspace-restore-ignore" onClick={onIgnore}>
               {t('workspace.ignore')}

@@ -7,7 +7,7 @@ import {
   getWorkspacePromptState,
   ignoreWorkspaceCheckpoint,
   moveBoundSession,
-  removeRestoredSessionBindings,
+  removeBoundSession,
   setAgentConversationEnabled,
   setAgentUsageEnabled,
 } from './storage.js';
@@ -104,19 +104,20 @@ describe('bound session order', () => {
 });
 
 describe('workspace runtime mapping', () => {
-  it('removes only successfully restored target names from this device bindings', () => {
-    localStorage.setItem('tw_bound', JSON.stringify(['project', 'current', 'project-restored']));
-
-    expect(removeRestoredSessionBindings([
-      { status: 'restored', targetName: 'project-restored' },
-      { status: 'failed', targetName: 'current' },
-      { status: 'already-present', targetName: 'project' },
-    ])).toEqual(['project', 'current']);
-    expect(getBoundSessions()).toEqual(['project', 'current']);
-
-    expect(removeRestoredSessionBindings([
-      { status: 'restored', targetName: 'project' },
-    ])).toEqual(['current']);
+  it('keeps the local restore selection out of binding migration while applying other devices’ changes', () => {
+    const mapping = {
+      id: 'batch', checkpointId: 'cp', names: { a: 'a-restored', b: 'b-restored', c: 'c-restored' },
+      runtime: { sessions: { '$1': '$2' } },
+    };
+    localStorage.setItem('tw_bound', JSON.stringify(['a', 'b', 'b-restored', 'c']));
+    localStorage.setItem('tw_win', JSON.stringify({ '$1': '@1' }));
+    expect(applyWorkspaceRestoreMapping(mapping, new Set(['a', 'b']))).toBe(true);
+    expect(read('tw_win')).toEqual({ '$2': '@1' });
+    expect(applyWorkspaceRestoreMapping(mapping)).toBe(false);
+    expect(applyWorkspaceRestoreMapping({
+      ...mapping, id: 'next', names: { ...mapping.names, d: 'd-restored' },
+    })).toBe(true);
+    expect(getBoundSessions()).toEqual(['a', 'b', 'b-restored', 'c', 'c-restored']);
   });
 
   it('does not cascade a value mapping when its parent key belongs to the current tmux server', () => {
@@ -232,7 +233,7 @@ describe('workspace runtime mapping', () => {
     localStorage.setItem('tw_bound', JSON.stringify(['a', 'b']));
     localStorage.setItem('tw_browse_dir', JSON.stringify({ '@1': '/a', '@2': '/b' }));
     expect(applyWorkspaceRestoreMapping(first)).toBe(true);
-    removeRestoredSessionBindings([{ status: 'restored', targetName: 'a-restored' }]);
+    removeBoundSession('a-restored');
     localStorage.setItem('tw_browse_dir', JSON.stringify({ '@1': '/current', '@9': '/a', '@2': '/b' }));
     expect(applyWorkspaceRestoreMapping(combined)).toBe(true);
     expect(getBoundSessions()).toEqual(['a', 'b', 'b-restored']);

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { parseWorkspaceRestoreRequest } from '../workspaceProtocol.js';
 
 const ACTIVE = new Set(['pending', 'running']);
 const TERMINAL = new Set(['succeeded', 'partial', 'failed']);
@@ -6,6 +7,8 @@ const TERMINAL = new Set(['succeeded', 'partial', 'failed']);
 export interface RestoreRequest {
   checkpointId: string;
   sessions: string[];
+  targetNames?: Record<string, string>;
+  confirmOnly?: string[];
   historical: boolean;
 }
 export interface OperationProgress { completed: number; total: number }
@@ -69,7 +72,15 @@ export function normalizeRestoreRequest(request: unknown = {}): RestoreRequest {
   const checkpointId = typeof record.checkpointId === 'string' && record.checkpointId ? record.checkpointId : 'latest';
   const rawSessions = Array.isArray(record.sessions) ? record.sessions : record.sessions ? [record.sessions] : [];
   const sessions = [...new Set(rawSessions.filter((name): name is string => typeof name === 'string' && Boolean(name)))].sort();
-  return { checkpointId, sessions, historical: record.historical === true };
+  const normalized: RestoreRequest = { checkpointId, sessions, historical: record.historical === true };
+  if (record.targetNames !== undefined || record.confirmOnly !== undefined) {
+    const choices = parseWorkspaceRestoreRequest({ ...normalized, targetNames: record.targetNames, confirmOnly: record.confirmOnly });
+    if (!choices) throw new Error('invalid restore plan choices');
+    const targets = choices.targetNames;
+    if (targets) normalized.targetNames = Object.fromEntries(Object.keys(targets).sort().map(name => [name, targets[name]!]));
+    if (choices.confirmOnly) normalized.confirmOnly = choices.confirmOnly.sort();
+  }
+  return normalized;
 }
 
 export function restoreRequestHash(request: unknown): string {

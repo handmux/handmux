@@ -154,6 +154,20 @@ describe('workspace restore executor', () => {
     });
   });
 
+  it('cleans up only its temporary session if the final rename loses a race', async () => {
+    const tmux = fakeTmux();
+    tmux.renameCreatedSession = vi.fn(async () => { throw new Error('duplicate session: chosen'); });
+    const result = await executeRestore({
+      plan: plan([{ id: ID.sA, name: 'alpha', target: 'chosen' }]),
+      checkpoint: checkpoint(), tmux, agents, access: async () => {},
+    });
+    expect(tmux.renameCreatedSession).toHaveBeenCalledWith('$10', 'chosen');
+    expect(result).toMatchObject({ status: 'failed', results: [{ status: 'failed', error: 'duplicate session: chosen' }] });
+    expect(result.mapping.names).toEqual({});
+    expect(tmux.calls.filter(call => call.method === 'killCreatedSession').map(call => call.target)).toEqual(['$10']);
+    expect(tmux.calls.some(call => call.method === 'startAgent')).toBe(false);
+  });
+
   it('kills only the failed temp topology and continues restoring later sessions', async () => {
     const tmux = fakeTmux({ failCreateWindowFor: ID.wA });
     const result = await executeRestore({

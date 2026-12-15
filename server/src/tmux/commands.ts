@@ -8,7 +8,7 @@ import { assertRequestAuthority } from '../requestAuthority.js';
 import { sgrMouseReport } from '../terminalBackendProtocol.js';
 import { submitStartupCommand } from '../terminalStartup.js';
 
-export interface TmuxSession { id: string; name: string; projectOwned?: boolean }
+export interface TmuxSession { id: string; name: string; logicalId?: string | null; projectOwned?: boolean }
 export interface TmuxWindow {
   id: string;
   name: string;
@@ -138,7 +138,7 @@ const firstRow = <T extends string[]>(rows: T[], label: string): T => {
 };
 
 export function sessionsFromRows(
-  rows: [string, string, string, string, string, string, string][],
+  rows: [string, string, string, string, string, string, string, string?][],
   releasedCarriers?: ReleasedProjectCarriers,
 ): TmuxSession[] {
   const claims = rows.flatMap(([sessionId, , roleId, terminalId, agentProject, operationId, terminalProject]) => {
@@ -146,7 +146,10 @@ export function sessionsFromRows(
     return (!!roleId !== !!terminalId) && projectId && operationId ? [{sessionId,projectId,roleId,terminalId,operationId}] : [];
   });
   const released = claims.length ? releasedCarriers?.(claims) : undefined;
-  return rows.map(([id, name, role, terminal]) => ({
+  return rows.map(([id, name, role, terminal, , , , logicalId]) => ({
+    ...(logicalId === undefined ? {} : {
+      logicalId: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(logicalId) ? logicalId : null,
+    }),
     id, name, ...((role || terminal) && !released?.has(id) ? {projectOwned:true} : {}),
   }));
 }

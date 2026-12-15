@@ -97,7 +97,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cfg = loadConfig();
 // Linux can provide the private runtime directory only after the user logs in.
 const rexSocket = () => resolveRexSocket(cfg.terminalBackends);
-const terminalBackends = createTerminalBackends(commands, rexSocket, () => terminalLayout(commands.paneSnapshot));
+const terminalBackends = createTerminalBackends(commands, rexSocket, fresh => {
+  if (fresh) commands.invalidatePaneSnapshot();
+  return terminalLayout(commands.paneSnapshot);
+});
 const token = loadToken();
 const uploadExts = loadUploadExts();
 const home = homedir();

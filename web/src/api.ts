@@ -218,6 +218,7 @@ export async function markAgentTerminalNotificationsRead(
 }
 
 export interface TmuxSession extends TerminalSessionIdentity {
+  logicalId?: string | null;
   projectOwned?: boolean;
   id: string;
 }
@@ -263,7 +264,8 @@ function parseSessions(value: unknown): TmuxSession[] {
     const session = recordOf(candidate);
     if (typeof session?.id !== 'string' || typeof session.name !== 'string') return [];
     if (session.backend === undefined) return [
-      { id: session.id, name: session.name, ...(session.projectOwned === true ? { projectOwned: true } : {}) },
+      { id: session.id, name: session.name, ...(session.projectOwned === true ? { projectOwned: true } : {}),
+        ...(session.logicalId !== undefined ? { logicalId: typeof session.logicalId === 'string' ? session.logicalId : null } : {}) },
     ];
     const capabilities = recordOf(session.capabilities);
     if (session.backend !== 'rex' || typeof session.binding !== 'string' || !isRexSessionBinding(session.binding)
@@ -367,13 +369,14 @@ function parsePanes(value: unknown): TmuxPane[] {
 
 export const getSessions = async (): Promise<TmuxSession[]> => parseSessions(await req('/api/sessions'));
 export interface TmuxSessionTopology { session: TmuxSession; windows: TmuxWindow[] }
-export const getSessionTopology = async (sessionIds?: readonly string[]): Promise<TmuxSessionTopology[]> => {
+export const getSessionTopology = async (sessionIds?: readonly string[], options?: { fresh?: boolean }): Promise<TmuxSessionTopology[]> => {
   const query = sessionIds === undefined
     ? ''
     : sessionIds.length
       ? `?${sessionIds.map((id) => `session=${encodeURIComponent(id)}`).join('&')}`
       : '?sessionsOnly=1';
-  const value = await req(`/api/sessions/topology${query}`);
+  const fresh = options?.fresh ? `${query ? '&' : '?'}fresh=1` : '';
+  const value = await req(`/api/sessions/topology${query}${fresh}`);
   if (!Array.isArray(value)) return [];
   return value.flatMap((row): TmuxSessionTopology[] => {
     const item = recordOf(row);

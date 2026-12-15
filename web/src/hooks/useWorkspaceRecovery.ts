@@ -6,14 +6,18 @@ import {
 import { reportBound } from '../push.js';
 import {
   applyWorkspaceRestoreMapping, getBoundSessions, getWorkspacePromptState,
-  ignoreWorkspaceCheckpoint, removeRestoredSessionBindings,
+  ignoreWorkspaceCheckpoint, addBoundSession,
 } from '../storage.js';
 import type { WorkspaceCheckpoint, WorkspaceProtectionStatus, WorkspaceRecoveryPlan, WorkspaceRestoreOperation } from '../../../server/src/workspaceProtocol.js';
+import type { RestoreSelection } from '../workspaceRecovery.js';
 import { usePollingLoop } from './usePollingLoop.js';
 
-// The server lists archives newest first. Older servers and slow status reads can
-// leave the latest id unavailable until after the user has restored a session.
-const latestId = (rows: WorkspaceCheckpoint[]) => rows.find(row => row.id && row.status === 'ok')?.id;
+// A status poll can lag the newest-first archive list. Only an unlisted
+// checkpoint can have appeared after the list was fetched during recovery.
+function latestId(rows: WorkspaceCheckpoint[], hintId?: string) {
+  if (hintId && !rows.some(row => row.id === hintId)) return hintId;
+  return rows.find(row => row.id && row.status === 'ok')?.id;
+}
 
 export function useWorkspaceRecovery(
   enabled: boolean,
@@ -30,11 +34,11 @@ export function useWorkspaceRecovery(
   const [operation, setOperation] = useState<WorkspaceRestoreOperation | null>(null);
   const [revision, setRevision] = useState(0);
   const generation = useRef(0);
-  const busy = useRef(false);
+  const submitted = useRef<RestoreSelection | null>(null);
 
   const reset = useCallback(() => {
     generation.current++;
-    busy.current = false;
+    submitted.current = null;
     setOperation(null);
     setPlan(null);
     setCheckpoints([]);
@@ -57,7 +61,7 @@ export function useWorkspaceRecovery(
     apply(status) {
       setProtection(previous => status.recovery === undefined && previous?.recovery
         ? { ...status, recovery: previous.recovery } : status);
-      if (!busy.current) applyMapping(status.recovery?.mapping);
+      if (!submitted.current) applyMapping(status.recovery?.mapping);
     },
     onError: handledAuth,
   });
@@ -67,7 +71,7 @@ export function useWorkspaceRecovery(
 
   async function show(checkpointId?: string, historical = true) {
     setOpen(true);
-    if (busy.current || (operation && !checkpointId)) return;
+    if (submitted.current || (operation && !checkpointId)) return;
     const current = ++generation.current;
     setLoading(true);
     setReadError(false);
@@ -80,9 +84,9 @@ export function useWorkspaceRecovery(
         setCheckpoints(history);
         // Default to unfinished work. A full historical restore may re-create a session
         // the user deliberately closed after an earlier partial recovery.
-        historical = hint?.pendingCount === 0;
-        checkpointId = hint?.checkpointId ?? latestId(history) ?? undefined;
+        checkpointId = latestId(history) ?? undefined;
         if (!checkpointId) return;
+        historical = hint?.checkpointId === checkpointId && hint.pendingCount === 0;
       }
       setSelection({ id: checkpointId, historical });
       const preview = await getWorkspaceRestorePlan(checkpointId, historical);
@@ -99,32 +103,35 @@ export function useWorkspaceRecovery(
   }
 
   const close = useCallback(() => {
-    if (busy.current) setOpen(false);
+    if (submitted.current) setOpen(false);
     else reset();
   }, [reset]);
   function ignore() {
-    if (busy.current) return;
+    if (submitted.current) return;
     if (plan?.checkpointId) ignoreWorkspaceCheckpoint(plan.checkpointId);
     close();
   }
 
-  async function restore(sessions: string[]) {
-    if (busy.current || !plan?.checkpointId || sessions.length === 0) return;
-    busy.current = true;
+  async function restore(choice: RestoreSelection) {
+    const { bind: _bind, ...request } = choice;
+    const { sessions } = request;
+    if (submitted.current || !plan?.checkpointId || sessions.length === 0) return;
+    submitted.current = choice;
     const current = ++generation.current;
     setOperation({ status: 'pending', progress: { completed: 0, total: sessions.length } });
     try {
       // Older servers only preview pending sessions. Keep submission scoped to the preview.
       const started = await startWorkspaceRestore({
-        checkpointId: plan.checkpointId, sessions, ...(plan.historical ? { historical: true } : {}),
+        checkpointId: plan.checkpointId, ...request, ...(plan.historical ? { historical: true } : {}),
       });
       if (current !== generation.current) return;
       if (!started?.operationId) throw new Error('restore operation id missing');
       setOperation({ id: started.operationId, status: 'pending', progress: { completed: 0, total: sessions.length } });
     } catch (error) {
       if (current !== generation.current || handledAuth(error)) return;
-      busy.current = false;
-      setOperation({ status: 'failed', errorCode: 'restore-failed' });
+      submitted.current = null;
+      setOperation({ status: 'failed', errorCode: error instanceof ApiError && error.code === 'workspace_target_unavailable'
+        ? error.code : 'restore-failed' });
     }
   }
 
@@ -132,27 +139,32 @@ export function useWorkspaceRecovery(
   // the same id, never the POST. Neither a newer checkpoint nor a delayed poll can replace it.
   const operationId = operation?.id;
   usePollingLoop({
-    enabled: enabled && !!operationId && busy.current,
+    enabled: enabled && !!operationId && !!submitted.current,
     intervalMs: 1000, deps: [operationId],
     fetch: () => getWorkspaceRestoreOperation(operationId!),
     apply(result) {
-      if (!operationId || !result || !busy.current || (result.id && result.id !== operationId)) return;
+      if (!operationId || !result || !submitted.current || (result.id && result.id !== operationId)) return;
       setOperation({ ...result, id: operationId });
       if (!['succeeded', 'partial', 'failed', 'interrupted'].includes(result.status || '')) return;
-      busy.current = false;
+      const { sessions, bind } = submitted.current;
+      submitted.current = null;
       // Older archives can reuse current tmux identifiers. Their mappings must not
       // migrate the active workspace, even when the user restored one of their sessions.
-      const latest = hint === undefined ? latestId(checkpoints) : hint?.checkpointId;
-      if (plan?.checkpointId && plan.checkpointId === latest) applyMapping(result.mapping);
-      if (result.results?.some(row => row.status === 'restored')) {
-        setBound(removeRestoredSessionBindings(result.results));
+      const latest = latestId(checkpoints, hint?.checkpointId);
+      const selected = new Set(sessions);
+      const mapped = plan?.checkpointId && plan.checkpointId === latest && result.mapping
+        && applyWorkspaceRestoreMapping(result.mapping, selected);
+      const restored = result.results?.filter(row => row.status === 'restored' && row.sourceName && selected.has(row.sourceName));
+      if (bind && restored?.length) {
+        for (const row of restored) if (row.targetName) addBoundSession(row.targetName);
         reportBound();
       }
+      if (mapped || (bind && restored?.length)) setBound(getBoundSessions());
       setRevision(value => value + 1);
     },
     onError(error) {
       if (handledAuth(error) || !(error instanceof ApiError) || error.status < 400 || error.status >= 500) return;
-      busy.current = false;
+      submitted.current = null;
       setOperation({ status: 'failed', errorCode: error.status === 404 ? 'operation-not-found' : 'restore-failed' });
     },
   });

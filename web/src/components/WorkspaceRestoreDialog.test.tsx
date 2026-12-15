@@ -86,10 +86,48 @@ describe('WorkspaceRestoreDialog', () => {
     expect(screen.queryByText(/Users\/secret/)).toBeNull();
   });
 
+  it('validates edits only for checked sessions, and never sends an unchanged suggestion', () => {
+    const onRestore = vi.fn();
+    const longName = 'a-long-session-name-restored-2';
+    render(<WorkspaceRestoreDialog open plan={plan({ supportsRestoreChoices: true, sessions: [
+      { sourceName: 'one', targetName: longName, action: 'create-renamed' },
+      { sourceName: 'two', targetName: 'two-restored', action: 'create-renamed' },
+      { sourceName: 'three', targetName: 'three-restored', action: 'create-renamed' },
+    ] })} onClose={() => {}} onRestore={onRestore} />);
+    const submit = screen.getByRole('button', { name: '恢复 3 个会话' });
+    expect(submit.matches(':enabled')).toBe(true);
+    const two = screen.getByLabelText('two 恢复后的名称');
+    const three = screen.getByLabelText('three 恢复后的名称');
+    fireEvent.change(two, { target: { value: '-bad' } });
+    expect(submit.matches(':disabled')).toBe(true);
+    for (const value of ['', 'constructor', 'prototype', 'three-restored']) {
+      fireEvent.change(two, { target: { value } });
+      expect(submit.matches(':disabled')).toBe(true);
+    }
+    fireEvent.change(two, { target: { value: 'custom' } });
+    fireEvent.change(three, { target: { value: 'custom' } });
+    expect(submit.matches(':disabled')).toBe(true);
+    fireEvent.click(screen.getByText('three'));
+    fireEvent.click(submit);
+    expect(onRestore).toHaveBeenCalledWith({ sessions: ['one', 'two'], targetNames: { two: 'custom' }, bind: true });
+  });
+
+  it('shows completed rows after interruption and offers a fresh preview instead of replaying the operation', () => {
+    const onSelect = vi.fn();
+    render(<WorkspaceRestoreDialog open plan={plan()} onClose={() => {}} onSelect={onSelect}
+      selection={{ id: 'checkpoint-a', historical: false }}
+      operation={{ status: 'interrupted', errorCode: 'restore-interrupted', results: [
+        { sourceName: 'web', targetName: 'web-restored-2', status: 'restored' },
+      ] }} />);
+    expect(screen.getByText('web → web-restored-2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '刷新预览' }));
+    expect(onSelect).toHaveBeenCalledWith('checkpoint-a', false);
+  });
+
   it('guards a double tap synchronously before React can commit disabled state', () => {
     const onRestore = vi.fn(() => new Promise<void>(() => {}));
     render(<WorkspaceRestoreDialog open plan={plan()} onClose={() => {}} onIgnore={() => {}} onRestore={onRestore} />);
-    const restore = screen.getByRole('button', { name: '恢复' });
+    const restore = screen.getByRole('button', { name: '恢复 2 个会话' });
     fireEvent.click(restore);
     fireEvent.click(restore);
     expect(onRestore).toHaveBeenCalledTimes(1);
@@ -104,7 +142,7 @@ describe('WorkspaceRestoreDialog', () => {
       onClose={() => {}} onIgnore={() => {}} onRestore={() => {}} />);
     const dialog = screen.getByRole('dialog');
     const close = screen.getByRole('button', { name: '关闭' });
-    const ignore = screen.getByRole('button', { name: '忽略此备份' });
+    const ignore = screen.getByRole('button', { name: '不再提示' });
     expect(dialog.getAttribute('tabindex')).toBe('-1');
     expect(document.activeElement).toBe(close);
 
