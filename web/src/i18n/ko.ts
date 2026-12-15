@@ -630,6 +630,7 @@ export default {
   'git.treeMissing': '선택한 작업 트리를 사용할 수 없습니다.',
   'git.upstreamGone': '업스트림 삭제됨',
   'git.tracked': '추적 중인 파일만',
+  'git.chooseBase': '비교할 브랜치 선택',
   'git.base': '비교 기준',
   'git.contribution': '{name}의 커밋된 변경 사항',
   'git.result': '커밋 {commits}개 · 파일 {files}개',

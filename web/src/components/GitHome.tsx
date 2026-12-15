@@ -167,15 +167,19 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
     return () => controller.abort();
   }, [repo,target,attempt,revision,comparing]);
 
-  function compare(ref: string) {
+  function openComparison() {
+    setTarget(bases?.preferred ?? '');
+    setComparison(null);
+    setCompareError('');
+    navigate('compare');
+  }
+
+  function selectBase(ref: string) {
     setPicker(null);
-    if (!comparing) navigate('compare');
-    if (target === ref && !compareError && comparing) return;
+    if (target === ref && !compareError) return;
     if (compareError) setAttempt(n => n + 1);
-    if (ref) {
-      try { localStorage.setItem(key,ref); } catch { /* optional preference */ }
-      setBases(prev => prev && {...prev,preferred:ref});
-    }
+    try { localStorage.setItem(key,ref); } catch { /* optional preference */ }
+    setBases(prev => prev && {...prev,preferred:ref});
     setTarget(ref);
     setComparison(null);
     setCompareError('');
@@ -197,6 +201,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
   const localList = changes == null ? !error && <div className="git-loading">{t('common.loading')}</div>
     : changes.length ? <GitChanges repo={repo} entries={workingEntries(changes)} onRead={read} revision={revision} />
     : <div className="git-empty git-clean">{t('git.cleanTree')}</div>;
+  const comparisonIssue = basesFailed ? t('git.compareFailed') : compareError;
   const comparisonStats = comparison?.files.length && comparison.files.every(c => c.added != null && c.removed != null)
     ? comparison.files.reduce((sum,c) => ({added:sum.added+c.added!,removed:sum.removed+c.removed!}),{added:0,removed:0}) : null;
 
@@ -208,10 +213,12 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
       {localList}
     </div>}
     {comparing && <div className="git-scroll git-comparison" hidden={page !== 'compare'}>
-      <button className="git-row git-base" disabled={!bases?.refs.length} onClick={() => setPicker('compare')}>
-        <GitIcon />{t('git.base')}<span className="git-row-path">{target}</span><ChevronDownIcon />
+      <button className="git-row git-base" aria-haspopup="dialog" disabled={!bases?.refs.length} onClick={() => setPicker('compare')}>
+        <GitIcon />{t('git.base')}<span className="git-row-path">{target || t('git.chooseBase')}</span><ChevronDownIcon />
       </button>
-      {compareError ? <div className="git-error">{compareError} <button className="fontbtn" onClick={refresh}>{t('common.retry')}</button></div>
+      {comparisonIssue ? <div className="git-error">{comparisonIssue} <button className="fontbtn" onClick={refresh}>{t('common.retry')}</button></div>
+        : bases && !bases.refs.length ? <div className="git-empty">{t('git.noBranches')}</div>
+        : !target ? <div className="git-notice">{t('git.currentBranch')} · {name}</div>
         : !comparison || branchRevision !== revision ? <div className="git-loading">{t('common.loading')}</div>
         : <>
           <div className="git-result">
@@ -221,7 +228,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
           {!comparison.files.length ? <div className="git-empty">{t('git.noDiff')}</div>
             : <GitChanges repo={repo} entries={comparison.files.map(file => ({...file,base:comparison.base,head:comparison.head}))} onRead={read} />}
         </>}
-      {!!changes?.length && <button className="git-row git-local-link" onClick={() => navigate('local')}>
+      {!!target && !!changes?.length && <button className="git-row git-local-link" onClick={() => navigate('local')}>
         <FileTextIcon /><span className="git-commit-main">{t('git.extra',{n:changes.length})}<span className="git-meta">{t('git.excluded')}</span></span>
         {localStats}<ChevronRightIcon />
       </button>}
@@ -242,7 +249,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
           {t('git.changes')} {changes?.length} {localStats}
         </button>
         {!!bases?.refs.length && <button className="git-action git-compare"
-          onClick={() => bases.preferred ? compare(bases.preferred) : setPicker('compare')}>
+          onClick={openComparison}>
           <span>{t('git.compare')}</span>
         </button>}
       </div>
@@ -279,7 +286,7 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
           </button>)}
         </>}
         {picker === 'compare' && bases?.refs.map(ref => <button key={ref} className="git-dd-item"
-          aria-pressed={target === ref} onClick={() => compare(ref)}>{ref}{target === ref && <CheckIcon />}</button>)}
+          aria-pressed={target === ref} onClick={() => selectBase(ref)}>{ref}{target === ref && <CheckIcon />}</button>)}
       </div>
     </ActionSheet>
   </>;

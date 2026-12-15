@@ -1595,6 +1595,7 @@ export default {
   'git.treeMissing': 'The selected worktree is unavailable.',
   'git.upstreamGone': 'Upstream removed',
   'git.tracked': 'Tracked only',
+  'git.chooseBase': 'Choose a branch',
   'git.base': 'Compare with',
   'git.contribution': 'Committed changes on {name}',
   'git.result': 'Commits: {commits} · Files: {files}',

@@ -107,7 +107,7 @@ describe('GitPanel', () => {
     expect(api.gitDiff).toHaveBeenLastCalledWith('/repo',expect.objectContaining({staged:true}));
   });
 
-  it('keeps the comparison label fixed and opens the picker when no base is preferred', async () => {
+  it('opens the comparison page before choosing a base and reopens it with the saved selection', async () => {
     const review = await import('../src/gitReview.js');
     store = ['/repo'];
     review.gitBases.mockResolvedValueOnce({refs:['new-target'],preferred:null});
@@ -118,7 +118,29 @@ describe('GitPanel', () => {
     expect(q('.git-compare').textContent).toBe(t('git.compare'));
     expect(q('.git-compare svg')).toBeNull();
     await act(async () => q('.git-compare').click());
+    expect(q('.git-comparison')).not.toBeNull();
+    expect(q('.git-base').textContent).toContain(t('git.chooseBase'));
+    expect(q('.git-comparison .git-loading')).toBeNull();
+    expect(q('.git-dd-menu')).toBeNull();
+    expect(review.gitCompare).not.toHaveBeenCalled();
+    await act(async () => q('.git-base').click());
     expect(q('.git-dd-item').textContent).toBe('new-target');
+    await back();
+    expect(q('.git-dd-menu')).toBeNull();
+    expect(q('.git-comparison')).not.toBeNull();
+    await act(async () => q('.git-base').click());
+    review.gitCompare.mockResolvedValue({base:'aa',head:'bb',commitCount:1,files:[]});
+    await act(async () => q('.git-dd-item').click());
+    expect(review.gitCompare).toHaveBeenCalledWith('/repo','new-target',expect.anything());
+    expect(q('.git-result').textContent).toContain('1');
+    await waitFor(() => expect(history.state?.gitOverlay).toBe(true));
+    await back();
+    expect(q('.git-comparison')).toBeNull();
+    await act(async () => q('.git-compare').click());
+    expect(q('.git-base').textContent).toContain('new-target');
+    expect(q('.git-dd-menu')).toBeNull();
+    expect(review.gitCompare).toHaveBeenCalledTimes(2);
+    localStorage.removeItem('hm.git.base./repo');
   });
 
   it('selects a linked worktree for both the list and the pinned comparison, including refresh', async () => {

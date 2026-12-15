@@ -1592,6 +1592,7 @@ export default {
   'git.treeMissing': '所选工作树已不可用',
   'git.upstreamGone': '上游已移除',
   'git.tracked': '仅已跟踪',
+  'git.chooseBase': '选择对比分支',
   'git.base': '比较基准',
   'git.contribution': '{name} 的已提交改动',
   'git.result': '{commits} 次提交 · {files} 个文件',

@@ -640,6 +640,7 @@ export default {
   'git.treeMissing': '所選工作樹已無法使用',
   'git.upstreamGone': '上游已移除',
   'git.tracked': '僅已追蹤',
+  'git.chooseBase': '選擇比較分支',
   'git.base': '比較基準',
   'git.contribution': '{name} 的已提交變更',
   'git.result': '{commits} 次提交 · {files} 個檔案',

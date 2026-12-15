@@ -630,6 +630,7 @@ export default {
   'git.treeMissing': '選択したワークツリーは利用できません。',
   'git.upstreamGone': '上流が削除されました',
   'git.tracked': '追跡済みのみ',
+  'git.chooseBase': '比較するブランチを選択',
   'git.base': '比較対象',
   'git.contribution': '{name} のコミット済みの変更',
   'git.result': '{commits} コミット · {files} ファイル',
