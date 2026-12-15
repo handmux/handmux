@@ -1,5 +1,5 @@
 import { createRequestId } from '../requestId.js';
-import { usePollingLoop } from '../hooks/usePollingLoop.js';
+import { useProjectRuntimeRefresh } from './useProjectRuntimeRefresh.js';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {getProject,getProjectAgent,getProjectAgentRuntime,startProjectAgent,restartProjectAgent,listProjectAgents} from './api.js';
 import type {Project,ProjectAgentRole,ProjectAgentRuntimeState} from './contracts.js';
@@ -39,11 +39,9 @@ export function useProjectAgentRuntime() {
   setLaunchStartedAt(null);setLoading(!!next && !initial);
   if(remember)persistSelection(next);
  },[]);
- const reading=useRef(0);
- const refresh=useCallback(async(previous?:ProjectAgentRuntimeState)=>{
+ const read=useCallback(async(previous?:ProjectAgentRuntimeState)=>{
   const selected=current.current;if(!selected || busy.current || held.current)return;
   const epoch=generation.current;const seq=++request.current;
-  reading.current=seq;
   let failed=false;
   const active=()=>!failed && epoch===generation.current && seq===request.current;
   try{
@@ -81,18 +79,10 @@ export function useProjectAgentRuntime() {
    }else {setError(t('project.agent.runtimeReadFailed'));setReadFailed(true);}
   }
   finally{
-   if(reading.current===seq)reading.current=0;
    if(epoch===generation.current && seq===request.current)setLoading(false);
   }
  },[change,isRemoved]);
- usePollingLoop({
-  fetch: refresh, apply: () => {},
-  fetchInterval: async () => {
-   if(reading.current)return;
-   await refresh(verified && !error && !starting && runtime ? runtime : undefined);
-  },
-  intervalMs: 2_000, enabled: !!selection, repeat: !!selection?.roleId, deps: [selection],
- });
+ const refresh=useProjectRuntimeRefresh(selection,read,verified && !error && !starting ? runtime : null,!!selection?.roleId);
  useEffect(()=>()=>{generation.current++;request.current++},[]);
  const launch=useCallback(async(role:ProjectAgentRole,runtime:ProjectAgentRuntimeState,mode:'new'|'resume'|'restart',guardOperation=false)=>{
   const selected=current.current;
