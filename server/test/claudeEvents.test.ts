@@ -257,6 +257,15 @@ describe('createClaudeEvents getStates (reads the hook state file)', () => {
     expect(watcher.close).toHaveBeenCalledOnce();
   });
 
+  it('shares fallback inbox display reads but checks push destinations live', async () => {
+    const file = stateFile({});
+    const commands = { listLivePanes: vi.fn(async () => []) };
+    await createClaudeEvents({ commands, file }).getStates();
+    expect(commands.listLivePanes).toHaveBeenLastCalledWith('roster');
+    await createClaudeEvents({ commands, file, push }).getStates();
+    expect(commands.listLivePanes).toHaveBeenLastCalledWith(undefined);
+  });
+
   it('classifies a recorded pane and resolves its tmux location', async () => {
     const file = stateFile({ '%1': rec('stop', { last_assistant_message: 'done' }) });
     const commands = { listLivePanes: async () => liveAll(['%1']) };

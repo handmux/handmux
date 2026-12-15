@@ -34,14 +34,23 @@ it('creates and reconnects an independent project terminal through the authentic
   expect(again.body.terminal.id).toBe(first.body.terminal.id);expect(carrier.create).toHaveBeenCalledTimes(1);
   const list=await request(app()).get(url).set('Authorization','Bearer good').expect(200);
   expect(list.body).toEqual([first.body]);
+  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { fresh: false });
   carrier.read.mockClear();
-  await request(app()).get('/api/projects/'+project.id+'/resource-status?poll=1').set('Authorization','Bearer good').expect(200);
-  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),true,true);
   const detail=url+'/'+first.body.terminal.id;
-  await request(app()).get(detail+'?poll=1').set('Authorization','Bearer good').expect(200);
-  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),false,true);
+  const status='/api/projects/'+project.id+'/resource-status';
+  const get=(path:string)=>request(app()).get(path).set('Authorization','Bearer good');
+  for(const suffix of ['', '?poll=1', '?fresh=0']) {
+   await get(status+suffix).expect(200);
+   expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { resourceStatus: true, fresh: false });
+   await get(detail+suffix).expect(200);
+   expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array));
+  }
   expect(carrier.read).not.toHaveBeenCalled();
-  await request(app()).get(detail).set('Authorization','Bearer good').expect(200);
+  await get(url+'?fresh=1').expect(200,[first.body]);
+  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { fresh: true });
+  await get(status+'?fresh=1').expect(200);
+  expect(carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { resourceStatus: true, fresh: true });
+  await get(detail+'?fresh=1').expect(200);
   expect(carrier.read).toHaveBeenCalledTimes(1);
   expect(await runtime.requireStore().listProjectAgents(project.id)).toEqual([]);
  } finally {await runtime.close()}
@@ -291,7 +300,7 @@ it('reads subscribed terminals in one scan across projects and omits dead panes'
   })));
   expect(await f.service.roster([])).toEqual([]);
   const roster=await f.service.roster([f.project.id,other.id]);
-  expect(f.carrier.readMany).toHaveBeenCalledWith(expect.any(Array),false,true);
+  expect(f.carrier.readMany).toHaveBeenCalledWith(expect.any(Array));
   expect(f.carrier.readMany).toHaveBeenCalledTimes(1);
   expect(f.carrier.readMany.mock.calls[0]![0]).toHaveLength(2);
   expect(roster).toMatchObject([{projectTerminal:{projectName:'Other',terminalId:second.terminal.id}}]);

@@ -118,8 +118,8 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
       const project = await runtime.requireStore().getProject(projectId);
       if (project.archivedAt) throw new ProjectTaskError('PROJECT_NOT_FOUND', 404, 'Project is archived');
       const [agents, terminalStatuses] = await Promise.all([
-        agentLaunch?.resourceStatuses(projectId, readInbox, req.query.poll === '1') ?? {},
-        terminals?.resourceStatuses(projectId, readInbox, req.query.poll === '1') ?? {},
+        agentLaunch?.resourceStatuses(projectId, readInbox, req.query.fresh === '1') ?? {},
+        terminals?.resourceStatuses(projectId, readInbox, req.query.fresh === '1') ?? {},
       ]);
       res.json({ agents, terminals: terminalStatuses });
     } catch (error) { forward(error, next); }
@@ -136,9 +136,9 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
       res.json(publicTerminal(await terminalService().adopt(req.params.projectId, body)));
     } catch (error) { forward(error, next); }
   });
-  router.get('/projects/:projectId/terminals',async(req,res,next)=>{try{res.json((await terminalService().list(req.params.projectId)).map(publicTerminal));}catch(error){forward(error,next)}});
+  router.get('/projects/:projectId/terminals',async(req,res,next)=>{try{res.json((await terminalService().list(req.params.projectId,req.query.fresh==='1')).map(publicTerminal));}catch(error){forward(error,next)}});
   router.post('/projects/:projectId/terminals',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','cwd','cmd','requestId']);res.status(201).json(publicTerminal(await terminalService().create(req.params.projectId,body)));}catch(error){forward(error,next)}});
-  router.get('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{res.json(publicTerminal(await terminalService().read(req.params.projectId,req.params.id,req.query.poll==='1')));}catch(error){forward(error,next)}});
+  router.get('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{res.json(publicTerminal(await terminalService().read(req.params.projectId,req.params.id,req.query.fresh==='1')));}catch(error){forward(error,next)}});
   router.patch('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','description','expectedVersion']);res.json(await terminalService().rename(req.params.projectId,req.params.id,body));}catch(error){forward(error,next)}});
   router.delete('/projects/:projectId/terminals/:id',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['expectedVersion']);await terminalService().close(req.params.projectId,req.params.id,body);res.json({closed:true});}catch(error){forward(error,next)}});
 
@@ -193,7 +193,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
   router.get('/projects/:projectId/agents/:id/runtime', async (req, res, next) => {
     try {
       if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable; retry after restarting handmux');
-      res.json(publicAgentRuntime(await agentLaunch.read(req.params.projectId, req.params.id, req.query.poll === '1')));
+      res.json(publicAgentRuntime(await agentLaunch.read(req.params.projectId, req.params.id, req.query.fresh === '1')));
     } catch (error) { forward(error, next); }
   });
   router.post('/projects/:projectId/agents/:id/stop', async (req, res, next) => {

@@ -62,7 +62,7 @@ export interface ClaudePaneState {
   agent: string;
 }
 export type ClaudePaneStates = Record<string, ClaudePaneState>;
-interface EventCommands { listLivePanes?(): Promise<unknown> }
+interface EventCommands { listLivePanes?(mode?: 'roster'): Promise<unknown> }
 interface EventPush {
   sendToSession(session: string, payload: Record<string, unknown>, options: Record<string, unknown>): Promise<unknown>;
 }
@@ -392,7 +392,8 @@ export function createClaudeEvents({
     let managedCodex: Record<string, ManagedCodexState> = {};
     try {
       if (!commands?.listLivePanes) throw new Error('tmux commands unavailable');
-      const panes = livePanes(await commands.listLivePanes());
+      // A push must resolve its destination now. The HTTP fallback only displays the roster.
+      const panes = livePanes(await commands.listLivePanes(push ? undefined : 'roster'));
       const agents = await identifyPaneAgents(panes);
       for (const pane of panes) {
         const agent = agents[pane.id];

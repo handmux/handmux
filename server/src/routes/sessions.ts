@@ -99,8 +99,9 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
     if (!rawSessions.length || rawSessions.some((id) => !isTerminalSessionId(id))) return res.status(400).json({ error: 'bad session id' });
     const ids = rawSessions as string[];
     try {
-      if (ids.length === 1) return res.json(await terminalBackends.windows(ids[0]!, req.query.poll === '1'));
-      const rows = await Promise.all(ids.map(async (id) => ({ session: id, windows: await terminalBackends.windows(id) })));
+      const fresh = req.query.fresh === '1';
+      if (ids.length === 1) return res.json(await terminalBackends.windows(ids[0]!, fresh));
+      const rows = await Promise.all(ids.map(async (id) => ({ session: id, windows: await terminalBackends.windows(id, fresh) })));
       return res.json(rows);
     } catch (e) {
       if (replyTerminalError(res, e)) return;
@@ -224,7 +225,7 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
   r.get('/panes', async (req: Request, res: Response, next: NextFunction) => {
     if (!isTerminalWindowId(req.query.window)) return res.status(400).json({ error: 'bad window id' });
     try {
-      const result = await terminalBackends.panes(req.query.window, req.query.poll === '1');
+      const result = await terminalBackends.panes(req.query.window, req.query.fresh === '1');
       if (!result.identify) return res.json(result.panes);
       const { panes } = result;
       // Terminal navigation needs fresh topology before optional Agent identity.

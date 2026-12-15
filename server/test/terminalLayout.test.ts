@@ -29,12 +29,12 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     expect(rows.map(row => row.session)).toEqual(await commands.listSessions(undefined, run));
     expect(rows[1]?.windows).toEqual([]);
     expect(rows[0]?.windows.map(window => window.name)).toEqual(['one', 'two']);
-    await backend.windows('$0');
-    await backend.panes('@0');
+    await backend.windows('$0', true);
+    await backend.panes('@0', true);
     expect(listWindows).toHaveBeenCalledWith('$0');
     expect(listPanes).toHaveBeenCalledWith('@0');
     const panes = await display.listPanes('@0');
-    expect((await backend.panes('@0', true)).panes).toEqual(panes);
+    expect((await backend.panes('@0')).panes).toEqual(panes);
     expect(panes).toHaveLength(2);
     expect(rows[0]?.windows[0]?.activePaneId).toEqual(panes.find(pane => pane.active)?.id);
     expect(rows[0]?.windows[0]?.paneList).toEqual(panes.map(({tty: _, ...pane}) => pane));
@@ -42,7 +42,7 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     await run(['rename-window', '-t', '@0', 'renamed']);
     snapshot.invalidate();
     expect((await display.listWindows('$0'))[0]?.name).toBe('one');
-    expect((await backend.windows('$0', true))[0]?.name).toBe('renamed');
+    expect((await backend.windows('$0'))[0]?.name).toBe('renamed');
     expect(count).toHaveBeenCalledTimes(2);
   } finally {
     await run(['kill-server']).catch(() => {});

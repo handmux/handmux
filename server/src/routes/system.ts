@@ -35,7 +35,7 @@ import { RELEASE_VERSION } from '../version.js';
 type TakeoverCommands = Parameters<typeof takeoverOrphan>[0]['commands'];
 interface LivePaneCommands {
   paneSnapshot?: TmuxPaneSnapshot;
-  listLivePanes?(): Promise<Array<{
+  listLivePanes?(mode?: 'roster'): Promise<Array<{
     id: string; cmd: string; tty: string; session: string; window: string; windowName: string;
   }>>;
 }
@@ -293,7 +293,7 @@ export function systemRoutes({
         let panes: readonly LivePane[] = [];
         try {
           if (agentRuntime?.livePanes) panes = await agentRuntime.livePanes('roster');
-          else if (commands.listLivePanes) panes = (await commands.listLivePanes()).map((pane) => ({
+          else if (commands.listLivePanes) panes = (await commands.listLivePanes('roster')).map((pane) => ({
             paneId: pane.id,
             sessionName: pane.session,
             windowId: pane.window,

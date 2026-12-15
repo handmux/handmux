@@ -5,6 +5,7 @@ import express from 'express';
 import * as tmuxCommands from '../src/tmux/commands.js';
 import * as agentScan from '../src/agents/scanUtils.js';
 import { expressAuth } from '../src/auth.js';
+import { createTerminalBackends } from '../src/terminalBackends.js';
 import { createApiRouter } from '../src/httpApi.js';
 import { writeCache } from '../src/cli/updateCheck.js';
 import { installPiExtension, piExtensionFile } from '../src/cli/piExtension.js';
@@ -50,6 +51,26 @@ const baseCommands = {
 };
 
 describe('REST API', () => {
+  it('shares ordinary and legacy layout reads while explicit reads query the live target', async () => {
+    const live = { ...baseCommands, listWindows: vi.fn(async () => []), listPanes: vi.fn(async () => []) };
+    const terminalBackends = createTerminalBackends(live, undefined, async () => baseCommands);
+    const app = express();
+    app.use('/api', createApiRouter({ token: 'good', commands: live, terminalBackends }));
+    for (const suffix of ['', '&poll=1']) {
+      const panes = await auth(request(app).get('/api/panes?window=@1' + suffix)).expect(200);
+      expect(panes.body[0].id).toBe('%1');
+      const windows = await auth(request(app).get('/api/windows?session=$0' + suffix)).expect(200);
+      expect(windows.body[0].id).toBe('@1');
+      await auth(request(app).get('/api/windows?session=$0&session=$1' + suffix)).expect(200);
+    }
+    expect(live.listWindows).not.toHaveBeenCalled();
+    expect(live.listPanes).not.toHaveBeenCalled();
+    await auth(request(app).get('/api/panes?window=@1&fresh=1')).expect(200, []);
+    await auth(request(app).get('/api/windows?session=$0&fresh=1')).expect(200, []);
+    expect(live.listPanes).toHaveBeenCalledWith('@1');
+    expect(live.listWindows).toHaveBeenCalledWith('$0');
+  });
+
   it('notifies workspace capture after successful mutations, with immediate empty confirmation for window deletion', async () => {
     const workspace = { requestReconcile: vi.fn(), confirmEmpty: vi.fn(async () => {}) };
     const app = appWith({
@@ -1006,6 +1027,7 @@ describe('claude events + push bound', () => {
     };
     const response = await auth(request(appWithEvents({ getStates }, agentRuntime, commands))
       .get('/api/states?sessions=alpha')).expect(200);
+    expect(commands.listLivePanes).toHaveBeenCalledWith('roster');
     expect(response.body).toEqual({
       '%1': {
         session: 'alpha', window: '@1', windowName: 'Agent',

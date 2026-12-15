@@ -44,9 +44,9 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapsh
    return env;
   },
   read:async (intent,includeActivity)=>originalPaneObservation(owned(intent).source,await shared.read(owned(intent),includeActivity)),
-  readMany:async (intents,includeActivity,roster)=>{
+  readMany:async (intents,options)=>{
    const carriers=intents.map(owned);
-   return (await shared.readMany(carriers,includeActivity,roster)).observations.map((observed,index)=>originalPaneObservation(carriers[index]?.source,observed));
+   return (await shared.readMany(carriers,options)).observations.map((observed,index)=>originalPaneObservation(carriers[index]?.source,observed));
   },
   adoption:createPaneAdoption(run,shared,owned),
   destroy:(intent,before,liveOnly)=>shared.destroy(owned(intent),before,liveOnly),create:(intent,launch,before)=>shared.create(owned(intent),before,launch),

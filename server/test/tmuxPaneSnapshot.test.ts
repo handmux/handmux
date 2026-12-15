@@ -50,8 +50,8 @@ it('serves both project rosters and Agent discovery from one scan but verifies o
     terminal: { id: 'terminal', name: 'shell', projectId: 'p', description: '', cwd: '/tmp', version: 1, createdAt: '', updatedAt: '' } };
   const unsubscribe = source.subscribe(() => {});
   try {
-    expect(await agents.readMany!([agent], false, true)).toMatchObject([{ kind: 'owned', target: { paneId: '%1' } }]);
-    expect(await terminals.readMany([terminal], false, true)).toMatchObject([{ kind: 'owned', target: { paneId: '%2' } }]);
+    expect(await agents.readMany!([agent])).toMatchObject([{ kind: 'owned', target: { paneId: '%1' } }]);
+    expect(await terminals.readMany([terminal])).toMatchObject([{ kind: 'owned', target: { paneId: '%2' } }]);
     expect((await source.list('roster'))[0]).toEqual({
       paneId: '%1', sessionName: 'hm-a-operation', windowId: '@1', windowName: '窗口|一', currentCommand: 'node',
     });
@@ -62,7 +62,7 @@ it('serves both project rosters and Agent discovery from one scan but verifies o
     await source.list();
     expect(execute).toHaveBeenCalledTimes(4);
     await source.inboxPanes(true);
-    expect(await agents.readMany!([agent], false, true)).toEqual([{ kind: 'mismatch' }]);
+    expect(await agents.readMany!([agent])).toEqual([{ kind: 'mismatch' }]);
     expect(execute).toHaveBeenCalledTimes(5);
   } finally { unsubscribe(); }
 });
@@ -76,15 +76,15 @@ it('shares project activity and timed reads across devices but verifies active r
   const agent: ProjectAgentLaunchIntent = { ...base, sessionName: 'hm-a-operation', roleId: 'agent', agentId: 'any', roleVersion: 1, instructions: '' };
   const terminal: ProjectTerminalIntent = { ...base, sessionName: 'hm-t-operation', cmd: '', cmdPhase: 'complete',
     terminal: { id: 'terminal', name: 'shell', projectId: 'p', description: '', cwd: '/tmp', version: 1, createdAt: '', updatedAt: '' } };
-  const display = () => Promise.all([agents.readMany!([agent], true, true), terminals.readMany([terminal], true, true)]);
+  const display = () => Promise.all([agents.readMany!([agent], { resourceStatus: true }), terminals.readMany([terminal], { resourceStatus: true })]);
   for (const device of await Promise.all([display(), display()])) {
     expect(device).toMatchObject([[{ kind: 'owned', activityAt: 1712345678000 }], [{ kind: 'owned', activityAt: 1712345678000 }]]);
   }
   await display();
   expect(execute).toHaveBeenCalledTimes(1);
   owner = 'replaced';
-  expect(await agents.readMany!([agent], false, true)).toMatchObject([{ kind: 'owned' }]);
-  expect(await terminals.readMany([terminal], false, true)).toMatchObject([{ kind: 'owned' }]);
+  expect(await agents.readMany!([agent])).toMatchObject([{ kind: 'owned' }]);
+  expect(await terminals.readMany([terminal])).toMatchObject([{ kind: 'owned' }]);
   expect(execute).toHaveBeenCalledTimes(1);
   expect(await agents.read(agent)).toEqual({ kind: 'mismatch' });
   expect(await terminals.read(terminal)).toEqual({ kind: 'mismatch' });
@@ -111,7 +111,7 @@ function terminalPollFixture() {
     cmd: '', cmdPhase: 'complete',
     terminal: { id: 'terminal' + id, name: 'shell', projectId: 'p', description: '', cwd: '/tmp', version: 1, createdAt: '', updatedAt: '' },
   });
-  const read = (ids = [1, 2], poll = true) => carrier.readMany(ids.map(intent), true, poll);
+  const read = (ids = [1, 2], fresh = false) => carrier.readMany(ids.map(intent), { resourceStatus: true, fresh });
   return { snapshot, probe, read, busy, idle, carrier, intent };
 }
 
@@ -125,7 +125,7 @@ it('shares verified foreground status only within a single timed inventory, reta
   probe.mockResolvedValue(busy);
   expect(await read([1])).toMatchObject([{ foregroundStatus: 'idle' }]);
   expect(probe).toHaveBeenCalledOnce();
-  expect(await read([1], false)).toMatchObject([{ foregroundStatus: 'running' }]);
+  expect(await read([1], true)).toMatchObject([{ foregroundStatus: 'running' }]);
   expect(probe).toHaveBeenCalledTimes(2);
   await snapshot.refreshRows(['pane_id']);
   expect(await read([1])).toMatchObject([{ foregroundStatus: 'running' }]);
@@ -139,7 +139,7 @@ it('checks authority and ownership for each caller before reusing a foreground r
   expect((await read([1]))[0]!.foregroundStatus).toBe('idle');
   const denied = await withRequestAuthority(() => { throw Error('revoked'); }, () => read([1]));
   expect(denied).toEqual([{ kind: 'unknown' }]);
-  const mismatched = await carrier.readMany([{ ...intent(1), ownerToken: 'another' }], true, true);
+  const mismatched = await carrier.readMany([{ ...intent(1), ownerToken: 'another' }], { resourceStatus: true });
   expect(mismatched).toEqual([{ kind: 'mismatch' }]);
   expect(probe).toHaveBeenCalledOnce();
 });
@@ -234,7 +234,7 @@ it('keeps one inventory per generation across mixed, staggered consumers with no
   };
   const display = async () => {
     const [run, windows, panes, roster, sessions] = await Promise.all([
-      agents.readMany!([role], false, true), backend.windows('$1', true), backend.panes('@1', true),
+      agents.readMany!([role]), backend.windows('$1'), backend.panes('@1'),
       commands.listLivePanes('roster'), backend.sessions(),
     ]);
     expect(run[0]?.kind).toBe('owned');

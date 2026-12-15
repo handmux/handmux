@@ -155,13 +155,18 @@ it('reads project resource status in a batch without changing the role list or p
   f.carrier.read.mockClear();
   await get(statusPath).expect(200,{agents:{[f.role.id]:{status:'running',activityAt}},terminals:{}});
   expect(f.carrier.read).not.toHaveBeenCalled();
-  expect(f.carrier.readMany).toHaveBeenLastCalledWith([expect.objectContaining({roleId:f.role.id})],true,false);
-  await get(statusPath+'?poll=1').expect(200);
-  expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),true,true);
-  await get(agentsPath+'/'+f.role.id+'/runtime?poll=1').expect(200);
-  expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array),false,true);
+  expect(f.carrier.readMany).toHaveBeenLastCalledWith([expect.objectContaining({roleId:f.role.id})], { resourceStatus: true, fresh: false });
+  const detail=agentsPath+'/'+f.role.id+'/runtime';
+  for(const suffix of ['', '?poll=1', '?fresh=0']) {
+   await get(statusPath+suffix).expect(200);
+   expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { resourceStatus: true, fresh: false });
+   await get(detail+suffix).expect(200);
+   expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array));
+  }
   expect(f.carrier.read).not.toHaveBeenCalled();
-  await get(agentsPath+'/'+f.role.id+'/runtime').expect(200);
+  await get(statusPath+'?fresh=1').expect(200);
+  expect(f.carrier.readMany).toHaveBeenLastCalledWith(expect.any(Array), { resourceStatus: true, fresh: true });
+  await get(detail+'?fresh=1').expect(200);
   expect(f.carrier.read).toHaveBeenCalledTimes(1);
   const persisted=()=>f.runtime.requireDatabase().prepare('SELECT record_json FROM project_agent_launches').get();
   const prior=persisted();
@@ -314,7 +319,7 @@ it('reads subscribed Agent carriers in one scan across projects and keeps each r
   const ids=[f.project.id,other.id];
   expect(await f.service.roster([])).toEqual([]);
   const roster=await f.service.roster(ids);
-  expect(f.carrier.readMany).toHaveBeenCalledWith(expect.any(Array),false,true);
+  expect(f.carrier.readMany).toHaveBeenCalledWith(expect.any(Array));
   expect(f.carrier.readMany).toHaveBeenCalledTimes(1);
   expect(f.carrier.readMany.mock.calls[0]![0]).toHaveLength(3);
   expect(f.carrier.read).not.toHaveBeenCalled();

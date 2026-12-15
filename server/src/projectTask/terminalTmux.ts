@@ -40,10 +40,10 @@ export function createProjectTerminalTmux(run: (args: string[]) => Promise<strin
     return {
         adoption: createPaneAdoption(run, shared, owned),
         read: async intent => originalPaneObservation(intent.adoption?.source, await shared.read(owned(intent))),
-        async readMany(intents, includeResourceStatus, roster) {
-            const { observations: batch, generation } = await shared.readMany(intents.map(owned), includeResourceStatus, roster);
+        async readMany(intents, options) {
+            const { observations: batch, generation } = await shared.readMany(intents.map(owned), options);
             const observations = batch.map((obs, i) => originalPaneObservation(intents[i]?.adoption?.source, obs));
-            if (!includeResourceStatus) return observations;
+            if (!options?.resourceStatus) return observations;
 
             const statuses: StatusBatch = (generation && batches.get(generation)) ?? new Map();
             if (generation) batches.set(generation, statuses);

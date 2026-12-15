@@ -1,3 +1,4 @@
+import type { ProjectCarrierRead } from '../agent-runtime/ownedProjectTmux.js';
 import type {PaneAdoption} from '../agent-runtime/adoptPane.js';
 import {AgentLaunchNotCreatedError} from '../agent-runtime/cliLaunch.js';
 import {createAgentAdoption, type ProbeGeneration} from './agentAdoption.js';
@@ -17,7 +18,7 @@ export interface ProjectAgentCarrier {
  adoption?: PaneAdoption<ProjectAgentLaunchIntent>;
  readLaunchEnvironment?: ReadLaunchEnvironment;
  read(intent: ProjectAgentLaunchIntent, includeActivity?: boolean): Promise<CarrierObservation>;
- readMany?(intents: readonly ProjectAgentLaunchIntent[], includeActivity?: boolean, roster?: boolean): Promise<CarrierObservation[]>;
+ readMany?(intents: readonly ProjectAgentLaunchIntent[], options?: ProjectCarrierRead): Promise<CarrierObservation[]>;
  destroy(intent: ProjectAgentLaunchIntent, beforeDestroy: () => Promise<void>, liveOnly?:boolean): Promise<CarrierObservation>;
  create(intent: ProjectAgentLaunchIntent, launch: PreparedAgentLaunch, beforeCreate?: () => Promise<void>): Promise<CarrierObservation>;
 }
@@ -362,7 +363,7 @@ export function createProjectAgentLaunchService(options: {
     }
    }
    if(!entries.length)return result;
-   const observations=await options.carrier.readMany?.(entries.map(entry=>entry.intent), false, true).catch(()=>[]);
+   const observations=await options.carrier.readMany?.(entries.map(entry=>entry.intent)).catch(()=>[]);
    for(const [index,{intent,projectAgent}] of entries.entries()) {
     // Only carriers without a batch API need individual reads. A missing batch row is unverified.
     const observed=observations ? observations[index] ?? {kind:'unknown' as const} : undefined;
@@ -375,22 +376,22 @@ export function createProjectAgentLaunchService(options: {
   async withDeliveryTarget<T>(projectId:string,roleId:string,fn:(target:ProjectAgentDeliveryTarget|null)=>Promise<T>):Promise<T>{
    return serial(roleId,()=>options.lock.withLock({operationId:`project-agent-${roleId}`},async()=>fn(await deliveryTarget(projectId,roleId))));
   },
-  async read(projectId:string,roleId:string,poll=false):Promise<ProjectAgentRuntimeState>{
+  async read(projectId:string,roleId:string,fresh=false):Promise<ProjectAgentRuntimeState>{
    const {role}=await config(projectId,roleId);const intent=store().get(roleId);
    if(intent){
     if(pending.has(roleId) && intent.phase==='prepared')return {status:'starting',canStart:false,operationId:intent.operationId,agentId:intent.agentId,roleVersion:intent.roleVersion,continuity:'new'};
-    const observed=poll && options.carrier.readMany
-     ? (await options.carrier.readMany([intent],false,true).catch(()=>[]))[0] ?? {kind:'unknown' as const}
+    const observed=!fresh && options.carrier.readMany
+     ? (await options.carrier.readMany([intent]).catch(()=>[]))[0] ?? {kind:'unknown' as const}
      : undefined;
     return nextLaunchEligibility(await reconcile(intent,false,observed),role,intent);
    }
    const supported=!!options.launchFor(role.agentId);
    return {status:supported?'stopped':'unavailable',canStart:supported,agentId:role.agentId,roleVersion:role.version,continuity:'new',...(supported?{}:{error:'launch-unsupported' as const})};
   },
-  async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, poll = false): Promise<Record<string, ProjectResourceStatus>> {
+  async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, fresh = false): Promise<Record<string, ProjectResourceStatus>> {
    const roles = await options.runtime.requireStore().listProjectAgents(projectId);
    const intents = store().list(projectId);
-   const observation = await options.carrier.readMany?.(intents, true, poll).catch(() => []) ?? [];
+   const observation = await options.carrier.readMany?.(intents, { resourceStatus: true, fresh }).catch(() => []) ?? [];
    const byRole = new Map(intents.map((intent, index) => [intent.roleId, { intent, observed: observation[index] }]));
    const rows = await Promise.all(roles.map(async (role): Promise<[string, ProjectResourceStatus]> => {
     const carrier = byRole.get(role.id);

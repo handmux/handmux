@@ -250,11 +250,45 @@ const rexSession = ({ instance, session }: RexSessionTarget, name: string) => ({
   binding: `rex:${session}`, capabilities: REX_TERMINAL_CAPABILITIES,
 });
 
+// Rex layout includes live process names and grid sizes. Share only overlapping
+// reads of the same address. Never retain a result or a control connection.
+function rexDisplay(socket: string) {
+  const terminal = createRexTerminal(socket);
+  function share<T, V>(key: (target: T) => string, load: (target: T) => Promise<V>) {
+    const pending = new Map<string, Promise<V>>();
+    return (target: T, fresh = false) => {
+      assertRequestAuthority();
+      const id = key(target);
+      const current = pending.get(id);
+      if (current && !fresh) return current;
+      const result = load(target).finally(() => {
+        if (pending.get(id) === result) pending.delete(id);
+      });
+      pending.set(id, result);
+      return result;
+    };
+  }
+  return {
+    socket,
+    sessions: share(() => 'sessions', (_: void) => terminal.sessions()),
+    windows: share(rexSessionId, target => terminal.windows(target, undefined, true)),
+    panes: share(rexWindowId, terminal.windowPanes),
+  };
+}
+
 type Layout = ReturnType<typeof import('./tmux/terminalLayout.js').terminalLayout>;
 export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() => string | undefined),
   readLayout: () => Layout = async () => commands) {
+  const currentSocket = () => typeof rexSocket === 'function' ? rexSocket() : rexSocket;
+  let display: ReturnType<typeof rexDisplay> | undefined;
+  const readRex = () => {
+    const socket = currentSocket();
+    if (!socket) { display = undefined; throw missingRex(); }
+    if (display?.socket !== socket) display = rexDisplay(socket);
+    return display;
+  };
   const rexAtCurrentSocket = () => {
-    const socket = typeof rexSocket === 'function' ? rexSocket() : rexSocket;
+    const socket = currentSocket();
     return socket ? createRexTerminal(socket) : undefined;
   };
   const requireRex = () => {
@@ -273,7 +307,8 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     const terminal = requireRex();
     return runRexRequest(response, () => new RexTerminalError(504, 'REX_MANAGE_TIMED_OUT',
       'Rex terminal management timed out. Refresh the session before retrying.'),
-    lifetime => serializePaneInput(`rex:manage:${target.instance}:${target.session}`, () => operation(terminal, lifetime)));
+    lifetime => serializePaneInput(`rex:manage:${target.instance}:${target.session}`, () => operation(terminal, lifetime)))
+      .finally(() => { display = undefined; });
   };
   const rexWindow = (target: RexSessionTarget,
     window: Awaited<ReturnType<RexTerminal['windowPanes']>> & { autoName?: string }) => {
@@ -296,14 +331,12 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       ...(activePaneId ? { activePaneId } : {}), paneList,
     };
   };
-  const rexWindows = async (target: RexSessionTarget) => {
-    const { windows } = await requireRex().windows(target, undefined, true);
+  const rexWindows = async (target: RexSessionTarget, fresh = false) => {
+    const { windows } = await readRex().windows(target, fresh);
     return windows.map(window => rexWindow(target, window));
   };
   const probeRex = async () => {
-    const rex = rexAtCurrentSocket();
-    if (!rex) return null;
-    try { return await rex.sessions(); }
+    try { return await readRex().sessions(); }
     catch (error) {
       if (error instanceof RexTerminalError) return null;
       throw error;
@@ -358,6 +391,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
         }
         return rexSession(target, name);
       } finally {
+        display = undefined;
         if (pendingNativeResult) {
           unconfirmedRex.set(name, idempotencyKey);
           setTimeout(() => {
@@ -506,16 +540,16 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
         })),
       }));
     },
-    async windows(id: string, poll = false) {
+    async windows(id: string, fresh = false) {
       const target = rexResource(id);
-      if (target?.kind !== 's') return poll ? (await readLayout()).listWindows(id) : commands.listWindows(id);
-      return (await rexWindows(target)).map(({ paneList: _panes, ...window }) => window);
+      if (target?.kind !== 's') return (fresh ? commands : await readLayout()).listWindows(id);
+      return (await rexWindows(target, fresh)).map(({ paneList: _panes, ...window }) => window);
     },
-    async panes(id: string, poll = false) {
-      if (isWindowId(id)) return { panes: await (poll ? await readLayout() : commands).listPanes(id), identify: true as const };
+    async panes(id: string, fresh = false) {
+      if (isWindowId(id)) return { panes: await (fresh ? commands : await readLayout()).listPanes(id), identify: true as const };
       const target = rexResource(id);
       if (target?.kind !== 'w') throw missingWindow();
-      const window = rexWindow(target, await requireRex().windowPanes(target));
+      const window = rexWindow(target, await readRex().panes(target, fresh));
       return { panes: window.paneList, identify: false as const };
     },
     async cwd(id: unknown) {

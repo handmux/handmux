@@ -1285,6 +1285,24 @@ describe('shared terminal routes', () => {
     expect(listClients).toHaveBeenCalledOnce();
   });
 
+  it('shares only overlapping Rex display reads of the same scope and releases them on completion', async () => {
+    const fixture = await startRex({ management: true });
+    const backends = createTerminalBackends({ ...tmux, listSessions: async () => [] }, fixture.path);
+    const sid = `rex:s:${instance}:${session.slice(8)}`;
+    const wid = `rex:w:${instance}:${session.slice(8)}:${window.slice(7)}`;
+    await Promise.all(Array.from({ length: 6 }, () => Promise.all([
+      backends.sessions(), backends.windows(sid), backends.panes(wid),
+    ])));
+    expect(fixture.controlConnections()).toBe(3);
+    await Promise.all([backends.windows(sid), backends.windows(sid, true),
+      backends.panes(wid), backends.panes(wid, true)]);
+    expect(fixture.controlConnections()).toBe(7);
+    fixture.restart();
+    await expect(backends.windows(sid)).rejects.toThrow();
+    await expect(backends.windows(sid)).rejects.toThrow();
+    expect(fixture.controlConnections()).toBe(9);
+  });
+
   it('tracks the active local process for default Rex window names on both list routes', async () => {
     let processName = 'node';
     const terminalProcess = vi.fn(() => ({ foreground: { name: processName } }));

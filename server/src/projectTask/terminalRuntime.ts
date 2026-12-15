@@ -1,3 +1,4 @@
+import type { ProjectCarrierRead } from '../agent-runtime/ownedProjectTmux.js';
 import { randomUUID } from 'node:crypto';
 import { AgentLaunchNotCreatedError } from '../agent-runtime/cliLaunch.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
@@ -30,7 +31,7 @@ export type ProjectTerminalObservation = CarrierObservation & {
 export interface ProjectTerminalCarrier {
     adoption?: PaneAdoption<ProjectTerminalIntent>;
     read(intent: ProjectTerminalIntent): Promise<CarrierObservation>;
-    readMany(intents: ProjectTerminalIntent[], includeResourceStatus?: boolean, roster?: boolean): Promise<ProjectTerminalObservation[]>;
+    readMany(intents: ProjectTerminalIntent[], options?: ProjectCarrierRead): Promise<ProjectTerminalObservation[]>;
     create(intent: ProjectTerminalIntent, beforeCreate: () => Promise<void>): Promise<CarrierObservation>;
     destroy(intent: ProjectTerminalIntent, beforeDestroy: () => Promise<void>): Promise<CarrierObservation>;
     rename(intent: ProjectTerminalIntent, name: string, beforeWrite: () => Promise<void>): Promise<void>;
@@ -72,11 +73,11 @@ export function createProjectTerminalRuntime(options: {
             return { ...base, runtime: { ...base.runtime, status: 'exited' } };
         return { ...base, runtime: { ...base.runtime, status: 'unavailable', error: observed.kind === 'mismatch' ? 'identity-mismatch' : 'terminal-unknown' } };
     }
-    async function read(projectId: string, id: string, poll = false) {
+    async function read(projectId: string, id: string, fresh = false) {
         await active(projectId);
         const intent = requireIntent(projectId, id);
-        const observed = poll
-            ? (await options.carrier.readMany([intent], false, true))[0] ?? { kind: 'unknown' as const }
+        const observed = !fresh
+            ? (await options.carrier.readMany([intent]))[0] ?? { kind: 'unknown' as const }
             : await options.carrier.read(intent);
         return snapshot(intent, observed);
     }
@@ -150,7 +151,7 @@ export function createProjectTerminalRuntime(options: {
             const entries = projects.filter(project => projectIds.includes(project.id))
                 .flatMap(project => store().list(project.id).map(intent => ({ project, intent })));
             if (!entries.length) return result;
-            const observations = await options.carrier.readMany(entries.map(entry => entry.intent), false, true);
+            const observations = await options.carrier.readMany(entries.map(entry => entry.intent));
             for (const [index, { project, intent }] of entries.entries()) {
                 const observed = observations[index];
                 if (observed?.kind !== 'owned' || observed.dead) continue;
@@ -229,11 +230,16 @@ export function createProjectTerminalRuntime(options: {
                 store().put(intent);
             });
         },
-        async list(projectId: string) { await active(projectId); const intents = store().list(projectId); const observed = await options.carrier.readMany(intents); return intents.map((intent, i) => snapshot(intent, observed[i] ?? { kind: 'unknown' })); },
-        async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, poll = false): Promise<Record<string, ProjectResourceStatus>> {
+        async list(projectId: string, fresh = false) {
             await active(projectId);
             const intents = store().list(projectId);
-            const observations = await options.carrier.readMany(intents, true, poll);
+            const observed = await options.carrier.readMany(intents, { fresh });
+            return intents.map((intent, i) => snapshot(intent, observed[i] ?? { kind: 'unknown' }));
+        },
+        async resourceStatuses(projectId: string, readInbox?: ReadResourceInbox, fresh = false): Promise<Record<string, ProjectResourceStatus>> {
+            await active(projectId);
+            const intents = store().list(projectId);
+            const observations = await options.carrier.readMany(intents, { resourceStatus: true, fresh });
             return Object.fromEntries(intents.map((intent, index): [string, ProjectResourceStatus] => {
                 const observed = observations[index];
                 const id = intent.terminal.id;

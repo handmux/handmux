@@ -5,6 +5,7 @@ import { AgentLaunchNotCreatedError } from './cliLaunch.js';
 import { isTmuxServerAbsent, tmuxFormat, parseTmuxRows } from '../tmux/format.js';
 import type { CarrierObservation } from '../projectTask/agentLaunch.js';
 import type { OwnedAgentTarget } from '../projectTask/agentLaunchStore.js';
+export interface ProjectCarrierRead { resourceStatus?: boolean; fresh?: boolean }
 export interface OwnedProjectIntent {
     identityId: string;
     projectId?: string;
@@ -27,12 +28,12 @@ function validTarget(target: OwnedAgentTarget, sessionName: string): boolean {
 }
 /** Shared carrier facts, independent of Agent lifecycle or the process running in a shell. */
 export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>, identityKey: 'HANDMUX_PROJECT_ROLE' | 'HANDMUX_PROJECT_TERMINAL', prefix: 'hm-a-' | 'hm-t-', snapshot?: TmuxPaneSnapshot) {
-    async function readMany(intents: readonly OwnedProjectIntent[], includeActivity = false, roster = false): Promise<{ generation?: object; observations: TmuxObservation[] }> {
+    async function readMany(intents: readonly OwnedProjectIntent[], { resourceStatus: includeActivity, fresh }: ProjectCarrierRead = {}): Promise<{ generation?: object; observations: TmuxObservation[] }> {
         if (!intents.length) return { observations: [] };
         try {
             const fields = ['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id', 'pane_dead', 'pane_pid', 'session_windows', 'window_panes', 'window_linked', 'HANDMUX_PROJECT_OWNER', identityKey, 'HANDMUX_PROJECT_OPERATION'];
             if (includeActivity) fields.push('window_activity', 'pane_tty');
-            const projection = roster && snapshot ? await snapshot.project(fields) : undefined;
+            const projection = !fresh && snapshot ? await snapshot.project(fields) : undefined;
             const rows = projection?.rows ?? parseTmuxRows(await run(['list-panes', '-a', '-F', tmuxFormat(fields)]), fields.length, 'owned carrier');
             const observations = intents.map((intent): TmuxObservation => {
                 const matches = rows.filter(row => row[3] === intent.sessionName);
@@ -82,7 +83,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             return { observations: intents.map(() => ({ kind: missing ? 'missing' : 'unknown' })) };
         }
     }
-    const read = async (intent: OwnedProjectIntent, includeActivity = false): Promise<TmuxObservation> => (await readMany([intent], includeActivity)).observations[0] ?? { kind: 'unknown' };
+    const read = async (intent: OwnedProjectIntent, includeActivity = false): Promise<TmuxObservation> => (await readMany([intent], { resourceStatus: includeActivity, fresh: true })).observations[0] ?? { kind: 'unknown' };
     function guard(intent: OwnedProjectIntent, target: OwnedAgentTarget, deadWithoutPid = false): string {
         if (!safe(intent.ownerToken) || !safe(intent.identityId) || !safe(intent.operationId) || !intent.sessionName.startsWith(prefix) || !/^[\p{L}\p{N}-]+$/u.test(intent.sessionName) || !target.runnerPid)
             throw Error('Owned carrier identity unavailable');
