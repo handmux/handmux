@@ -1,4 +1,4 @@
-// git viewer (read-only). Each route calls the git data layer and maps its {error,status} to an HTTP
+// Git viewer and confirmed remote fetch. Each route calls the git data layer and maps its {error,status} to an HTTP
 // status (same shape as the docs routes); the layer enforces the under-$HOME containment and validation.
 import express from 'express';
 import type { NextFunction, Request, Response, Router } from 'express';
@@ -64,7 +64,7 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
   });
   r.get('/git/log', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const out = await git.log(q(req.query.repo), req.query.limit, req.query.ref ? q(req.query.ref) : undefined);
+      const out = await git.log(q(req.query.repo), req.query.limit, req.query.ref);
       if ('error' in out) return res.status(out.status).json({ error: out.error });
       return res.json({ commits: out.commits });
     } catch (e) { return next(e); }
@@ -73,8 +73,21 @@ export function gitRoutes({ git }: GitRouteOptions): Router {
     try {
       const out = await git.branches(q(req.query.repo));
       if ('error' in out) return res.status(out.status).json({ error: out.error });
-      return res.json({ branches: out.branches });
+      return res.json(out);
     } catch (e) { return next(e); }
+  });
+  r.post('/git/fetch', express.json(), async (req: Request, res: Response, next: NextFunction) => {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    try {
+      const { repo, remote, confirmed } = req.body ?? {};
+      const out = await git.fetch(repo, remote, confirmed, controller.signal);
+      if (res.destroyed) return;
+      if ('error' in out) return res.status(out.status).json({ error: out.error });
+      return res.json(out);
+    } catch (e) { return next(e); }
+    finally { res.off('close', cancel); }
   });
   r.get('/git/watch', async (req: Request, res: Response, next: NextFunction) => {
     try {

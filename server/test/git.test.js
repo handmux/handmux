@@ -139,7 +139,7 @@ describe('log', () => {
     const dir = join(home, 'unborn');
     await gitC(home, 'init', '-q', '-b', 'main', dir);
     expect(await git.log(dir)).toEqual({ commits: [] });
-    expect(await git.branches(dir)).toEqual({ branches: [] });
+    expect(await git.branches(dir)).toEqual({ branches: [], remoteBranches: [], remotes: [] });
     await fs.writeFile(join(dir, '.git/packed-refs'), 'invalid\n');
     expect(await git.log(dir)).toMatchObject({ status: 500 });
     expect(await git.branches(dir)).toMatchObject({ status: 500 });

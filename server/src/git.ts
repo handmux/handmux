@@ -6,10 +6,11 @@ import { join, basename, isAbsolute } from 'node:path';
 import { execFile } from 'node:child_process';
 import { isUnder } from './docPath.js';
 import { createGitReview, parseNumstat, readChangedFiles, type GitReview } from './gitReview.js';
+import { createGitFetch, configuredRemotes } from './gitFetch.js';
 import { defaultExtraRoots } from './docs.js';
 
 // 只读子命令白名单：命令层硬过滤，杜绝任何写操作混入。
-const READONLY = new Set(['rev-parse', 'status', 'log', 'for-each-ref', 'diff', 'show', 'diff-tree', 'ls-files', 'merge-base', 'rev-list']);
+const READONLY = new Set(['rev-parse', 'status', 'log', 'for-each-ref', 'diff', 'show', 'diff-tree', 'ls-files', 'merge-base', 'rev-list', 'check-ref-format']);
 const MAX_BUFFER = 8 * 1024 * 1024;
 
 export interface GitError {
@@ -63,6 +64,12 @@ export interface GitBranch {
   behind: number;
 }
 
+interface BranchListing {
+  branches: GitBranch[];
+  remotes: string[];
+  remoteBranches: string[];
+}
+
 export interface GitDiffOptions {
   path?: unknown;
   commit?: unknown;
@@ -89,7 +96,8 @@ export interface GitService extends GitReview {
   status(rawRepo: unknown, directory?: string): Promise<{ changes: GitChange[] } | GitError>;
   stats(rawRepo: unknown): Promise<GitStatistics | GitError>;
   log(rawRepo: unknown, limit?: unknown, ref?: unknown): Promise<{ commits: GitCommitSummary[] } | GitError>;
-  branches(rawRepo: unknown): Promise<{ branches: GitBranch[] } | GitError>;
+  branches(rawRepo: unknown): Promise<BranchListing | GitError>;
+  fetch(repo: unknown, remote: unknown, confirmed: unknown, signal?: AbortSignal): Promise<{ ok: true } | GitError>;
   watch(rawRepo: unknown, path: unknown): Promise<{ stamp: string } | GitError>;
   diff(rawRepo: unknown, options?: GitDiffOptions): Promise<GitDiffResult | GitError>;
   commit(rawRepo: unknown, hash: unknown): Promise<{ message: string; merge?: boolean; files: GitChange[] } | GitError>;
@@ -287,30 +295,40 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
 
   const SEP = '\x1f';
 
-  // 分支 / ref 名校验:挡选项注入(开头 '-')、路径穿越('..')、NUL,并限定到安全字符子集。
-  // 只读 git log 用,失败时 git 自己会再拒一次。
-  function safeRef(ref: unknown): string | null {
-    if (typeof ref !== 'string' || !ref) return null;
-    if (ref[0] === '-' || ref.includes('..') || ref.includes('\0')) return null;
-    if (!/^[\p{L}\p{M}\p{N}._/-]+$/u.test(ref)) return null;
-    return ref;
-  }
-
   async function log(rawRepo: unknown, limit: unknown = 50, ref?: unknown): Promise<{ commits: GitCommitSummary[] } | GitError> {
     const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
     const n = Math.max(1, Math.min(500, Number(limit) || 50));
-    const safeR = ref == null || ref === '' ? null : safeRef(ref);
-    if (ref && !safeR) return { error: 'bad ref', status: 400 };
-    const args = ['log', `-n${n}`, `--pretty=format:%H${SEP}%h${SEP}%s${SEP}%an${SEP}%ar`];
-    if (safeR) args.push(safeR); // git log <ref> …(指定分支只读看历史,不动工作树)
+    const args = ['log', '--no-show-signature', `-n${n}`, `--pretty=format:%H${SEP}%h${SEP}%s${SEP}%an${SEP}%ar`];
+    if (ref != null && ref !== '' && ref !== 'HEAD') {
+      if (typeof ref !== 'string' || ref.startsWith('-') || ref.includes('\0')) return { error: 'bad ref', status: 400 };
+      const exact = ref.startsWith('refs/heads/') || ref.startsWith('refs/remotes/');
+      const candidates = exact ? [ref] : ['refs/heads/' + ref, 'refs/remotes/' + ref];
+      try {
+        // Never interpret the requested name as a revision expression. Resolve the
+        // actual branch to an object ID, preferring local names for old clients.
+        await git(r.real, ['check-ref-format', candidates[0]!]);
+        const list = await git(r.real, ['for-each-ref', '--format=%(refname)%09%(objectname)', ...candidates]);
+        const ids = new Map(list.trimEnd().split('\n').map(line => {
+          const [name, id] = line.split('\t');
+          return [name, id];
+        }));
+        const oid = candidates.map(key => ids.get(key)).find(Boolean);
+        if (!oid) return { commits: [] };
+        args.push(oid);
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 1) return { error: 'bad ref', status: 400 };
+        return { error: 'history unavailable', status: 500 };
+      }
+    }
     args.push('--');
     let out = '';
     try { out = await git(r.real, args); }
     catch {
       // Only an absent ref (including an unborn HEAD) is an empty history.
       // A timeout, broken object database or truncated process output is a read error.
-      try { await git(r.real, ['rev-parse', '--verify', '--quiet', safeR || 'HEAD']); }
+      if (ref && ref !== 'HEAD') return { error: 'history unavailable', status: 500 };
+      try { await git(r.real, ['rev-parse', '--verify', '--quiet', 'HEAD']); }
       catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 1) return { commits: [] };
       }
@@ -323,21 +341,37 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
     return { commits };
   }
 
-  async function branches(rawRepo: unknown): Promise<{ branches: GitBranch[] } | GitError> {
+  async function branches(rawRepo: unknown): Promise<BranchListing | GitError> {
     const r = await repoRoot(rawRepo);
     if ('error' in r) return r;
-    const fmt = ['%(refname:short)', '%(HEAD)', '%(upstream:short)', '%(upstream:track)'].join(SEP);
+    const fmt = ['%(refname)', '%(HEAD)', '%(upstream)', '%(upstream:track)', '%(symref)'].join(SEP);
     let out: string;
-    try { out = await git(r.real, ['for-each-ref', `--format=${fmt}`, 'refs/heads']); }
-    catch { return { error: 'branches unavailable', status: 500 }; }
-    const branches = out.split('\n').filter(Boolean).map((line) => {
-      const [name = '', head = '', upstream = '', track = ''] = line.split(SEP);
+    let remotes: string[];
+    try {
+      const [listing, configured] = await Promise.all([
+        git(r.real, ['for-each-ref', '--sort=refname', `--format=${fmt}`, 'refs/heads', 'refs/remotes']),
+        configuredRemotes(r.real).catch(() => new Map<string, never>()),
+      ]);
+      out = listing;
+      remotes = [...configured.keys()].sort();
+    } catch { return { error: 'branches unavailable', status: 500 }; }
+    const branches: GitBranch[] = [];
+    const remoteBranches: string[] = [];
+    for (const line of out.split('\n')) {
+      const [full = '', head = '', tracking = '', track = '', target] = line.split(SEP);
+      if (full.startsWith('refs/remotes/')) {
+        if (!target) remoteBranches.push(full.slice('refs/remotes/'.length));
+        continue;
+      }
+      if (!full.startsWith('refs/heads/')) continue;
+      const name = full.slice('refs/heads/'.length);
+      const upstream = tracking.replace(/^refs\/(?:heads|remotes)\//, '');
       const ahead = Number((track.match(/ahead (\d+)/) || [])[1] || 0);
       const behind = Number((track.match(/behind (\d+)/) || [])[1] || 0);
-      return { name, current: head === '*', upstream: upstream || null, ahead, behind,
-        ...(track === '[gone]' ? { upstreamGone: true } : {}) };
-    });
-    return { branches };
+      branches.push({ name, current: head === '*', upstream: upstream || null, ahead, behind,
+        ...(track === '[gone]' ? { upstreamGone: true } : {}) });
+    }
+    return { branches, remoteBranches, remotes };
   }
 
   // 文件路径校验:用 -- 分隔选项，按字面量匹配仓库内相对路径。
@@ -498,6 +532,7 @@ export function createGit({ home = homedir(), extraRoots = [] }: CreateGitOption
   }
 
   return { resolveRepo, isRepo, worktree, detectRepos, status, stats, log, branches, diff, watch, commit,
+    fetch: createGitFetch(repoRoot, resolveRepo),
     ...createGitReview({ git, resolveRepo, root: repoRoot }) };
 }
 
