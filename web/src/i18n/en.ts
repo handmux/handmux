@@ -1606,6 +1606,7 @@ export default {
   'git.conflicts': 'Conflicts',
   'git.firstParent': 'Compared with first parent',
   'git.trees': 'Worktrees',
+  'git.sameBranch': 'Same name',
   'git.mainTree': 'Main',
   'git.locked': 'Locked',
   'git.items': '{n} changes',

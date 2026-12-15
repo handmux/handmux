@@ -2616,9 +2616,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-base .git-row-path { text-align: right; }
 .git-row.git-local-link { background: #111821; }
 .git-dd-item > svg { margin-left: auto; }
+.git-branch-pill.git-branch-same { color: #a1aab5; background: #ffffff0d; }
+.git-dd-item.git-tree-item { flex-wrap: wrap; row-gap: 4px; }
 .git-tree-item .git-tree-label { flex: 1; }
+.git-tree-item[aria-pressed=true] strong { color: var(--blue); }
+.git-tree-path { flex: 0 0 100%; min-width: 0; white-space: pre-wrap; }
 .git-tree-item .git-latest { max-width: 40%; text-align: right; }
-.git-tree-item[aria-pressed=false] { padding-right: 34px; }
 .git-dd-item .git-branch-up { flex: 0 1 auto; max-width: 45%; overflow-wrap: anywhere; }
 .git-dd-item .git-branch-up svg { width: 12px; height: 12px; }
 .git-behind svg { transform: rotate(180deg); }

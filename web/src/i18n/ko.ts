@@ -641,6 +641,7 @@ export default {
   'git.conflicts': '충돌',
   'git.firstParent': '첫 부모 커밋과 비교',
   'git.trees': '작업 트리',
+  'git.sameBranch': '같은 이름의 브랜치',
   'git.mainTree': '기본',
   'git.locked': '잠김',
   'git.items': '변경 {n}개',

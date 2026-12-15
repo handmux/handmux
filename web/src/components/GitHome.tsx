@@ -94,9 +94,12 @@ function Totals({stats}: {stats: Stats | null}) {
 
 function TreeLabel({tree,branch}: {tree:GitWorktree; branch:string}) {
   const label = tree.main ? t('git.mainTree') : tree.path.split('/').pop();
+  const same = !tree.main && !!tree.branch && label === branch;
   return <span className="git-tree-label">
-    {label === branch ? <strong><GitIcon />{label}</strong> :
-      <><strong>{label}</strong><span className="git-branch-pill"><GitIcon /><span>{branch}</span></span></>}
+    <strong>{label}</strong>
+    <span className={'git-branch-pill' + (same ? ' git-branch-same' : '')}>
+      <GitIcon /><span>{same ? t('git.sameBranch') : branch}</span>
+    </span>
   </span>;
 }
 
@@ -179,6 +182,9 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
   }
   const read = (entries: GitEntry[], index: number) => onRead(repo, entries,index);
   const showTrees = trees.length > 1;
+  // The pinned branch and the main worktree can be different.
+  const mainPath = trees.find(w => w.main)?.path;
+  const prefix = mainPath && (mainPath.endsWith('/') ? mainPath : mainPath + '/');
   const toggle = (index: 0 | 1) => {
     const next: [boolean,boolean] = [...folded];
     next[index] = !next[index];
@@ -259,7 +265,9 @@ function Repository({repo,trees,failed,select,refresh,revision,page,navigate,fol
             title={w.path} onClick={() => {setPicker(null); select(w.path);}}>
             <TreeLabel tree={w} branch={w.branch || w.head.slice(0,8) || 'HEAD'} />
             <span className="git-meta git-latest">{w.head ? formatRelativeTime(w.committedAt) || '—' : t('git.noCommits')}</span>
-            {w.path === repo && <CheckIcon />}
+            {!w.main && <span className="git-meta git-tree-path">
+              {prefix && w.path.startsWith(prefix) ? w.path.slice(prefix.length) : w.path}
+            </span>}
           </button>
         ))}
         {picker === 'history' && <>

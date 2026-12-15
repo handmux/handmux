@@ -641,6 +641,7 @@ export default {
   'git.conflicts': '競合',
   'git.firstParent': '最初の親と比較',
   'git.trees': 'ワークツリー',
+  'git.sameBranch': '同名ブランチ',
   'git.mainTree': 'メイン',
   'git.locked': 'ロック中',
   'git.items': '{n} 件の変更',

@@ -121,7 +121,7 @@ describe('GitPanel', () => {
     expect(qa('.git-latest')[1].textContent).toBe(formatRelativeTime(trees[1].committedAt));
     const label = qa('.git-dd-item')[1].textContent;
     expect(label).toContain('topic');
-    expect(label).not.toContain('/side');
+    expect(q('.git-tree-path').textContent).toBe('/side');
     expect(label).not.toContain('init');
     expect(api.gitStatus).not.toHaveBeenCalledWith('/side');
     expect(api.gitLog).toHaveBeenCalledTimes(1);
@@ -141,6 +141,32 @@ describe('GitPanel', () => {
     expect(q('.git-comparison').hidden).toBe(false);
     await act(async () => q('.git-comparison .git-list .git-row').click());
     expect(api.gitDiff).toHaveBeenCalledWith('/side',expect.objectContaining({path:'new.ts',base:'aa',head:'bb'}));
+  });
+
+  it('shows paths relative to the main directory and keeps same-name branch pills after selection', async () => {
+    const review = await import('../src/gitReview.js');
+    const api = await import('../src/api.js');
+    store = ['/repo'];
+    const trees = [
+      {path:'/repo/.worktrees/topic',branch:'topic',main:false},
+      {path:'/repo',branch:'main',main:true},
+      {path:'/repo-other/fix',branch:'release',main:false},
+    ].map(tree => ({...tree,head:'abc',locked:false}));
+    review.gitWorktrees.mockResolvedValueOnce(trees);
+    await render({open:true});
+    await act(async () => q('.git-trees').click());
+    const rows = qa('.git-tree-item');
+    expect(rows.map(row => row.querySelector('.git-tree-path')?.textContent)).toEqual([
+      '.worktrees/topic', undefined, '/repo-other/fix',
+    ]);
+    expect(rows[1].getAttribute('aria-pressed')).toBe('true');
+    expect(q('.git-tree-item > svg')).toBeNull();
+    expect(rows[0].querySelector('.git-branch-same svg')).not.toBeNull();
+    expect(rows[2].querySelector('.git-branch-pill').textContent).toBe('release');
+    api.gitBranches.mockResolvedValueOnce({branches:[{name:'topic',current:true}]});
+    await act(async () => rows[0].click());
+    expect(q('.git-trees .git-branch-same').textContent).toBe(rows[0].querySelector('.git-branch-same').textContent);
+    expect(q('.git-trees .git-tree-path')).toBeNull();
   });
 
   it('validates linked worktrees before reloading their data on foreground', async () => {

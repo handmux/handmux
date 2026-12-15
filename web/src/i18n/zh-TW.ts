@@ -651,6 +651,7 @@ export default {
   'git.conflicts': '衝突',
   'git.firstParent': '與第一個父提交比較',
   'git.trees': '工作樹',
+  'git.sameBranch': '同名分支',
   'git.mainTree': '主目錄',
   'git.locked': '已鎖定',
   'git.items': '{n} 項變更',

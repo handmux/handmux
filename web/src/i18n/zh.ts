@@ -1603,6 +1603,7 @@ export default {
   'git.conflicts': '冲突',
   'git.firstParent': '与第一个父提交比较',
   'git.trees': '工作树',
+  'git.sameBranch': '同名分支',
   'git.mainTree': '主目录',
   'git.locked': '已锁定',
   'git.items': '{n} 项变更',
