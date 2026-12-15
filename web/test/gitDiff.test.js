@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseDiff } from '../src/gitDiff.js';
+import { parseDiff, numberHunk, diffTokens } from '../src/gitDiff.js';
 
 const SAMPLE = `diff --git a/a.txt b/a.txt
 index 1234567..89abcde 100644
@@ -70,5 +70,26 @@ deleted file mode 100644
 `);
     expect(files[0].path).toBe('gone.txt');
     expect(files[0].hunks[0].lines[0]).toEqual({ type: 'del', text: 'bye' });
+  });
+});
+
+describe('mobile diff presentation', () => {
+  it('tracks line numbers across replacement and context lines and resets at the next hunk', () => {
+    const [file] = parseDiff('diff --git a/a b/a\n@@ -7,3 +9,2 @@\n-old\n-old2\n+new\n tail\n@@ -0,0 +22 @@\n+again');
+    expect(file.hunks.flatMap(numberHunk).map(l => [l.before, l.after])).toEqual([
+      [7, null], [8, null], [null, 9], [9, 10], [null, 22],
+    ]);
+  });
+
+  it('highlights complete source tokens and preserves offsets without parsing markup', () => {
+    const source = 'const link = "https://site"; // x';
+    const parts = diffTokens('x.ts', source);
+    expect(parts.map(p => [source.slice(p.start, p.end), p.style])).toEqual([
+      ['const', 'keyword'], ['"https://site"', 'string'], ['// x', 'comment'],
+    ]);
+    expect(diffTokens('x.py', '#中文')[0].style).toBe('comment');
+    expect(diffTokens('x.css', 'color: red;')[0].style).toBe('keyword');
+    expect(diffTokens('x.md', source)).toBeNull();
+    expect(diffTokens('x.ts', source.repeat(100))).toBeNull();
   });
 });

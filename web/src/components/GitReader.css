@@ -1,0 +1,72 @@
+.git-reader-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.git-reader-content .git-diff { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
+.git-reader-content .git-diff-line {
+  min-width: 0;
+  padding: 0 8px 0 2px;
+  display: grid;
+  grid-template-columns: repeat(2, var(--diff-line-width, 4ch)) 2ch minmax(0, 1fr);
+}
+.git-reader-content .git-diff-hunk { display: block; padding: 3px 8px; color: #98b8dc; }
+.git-reader-content .git-line-no, .git-reader-content .git-line-mark {
+  user-select: none;
+  -webkit-user-select: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: .87em;
+  line-height: 1.72;
+}
+.git-reader-content .git-line-no { color: #a1afbd; padding-right: .4ch; }
+.git-reader-content .git-line-mark { text-align: center; }
+.git-token-comment { color: #a0b3c9; }
+.git-token-string { color: #b7dbff; }
+.git-token-number { color: #ffd58b; }
+.git-token-keyword { color: #dcb4ff; }
+.git-reader-bar, .git-reader-head, .git-reader-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: #a9b9cc;
+  font-variant-numeric: tabular-nums;
+}
+.git-reader-bar {
+  background: #11161d;
+  padding: 0 8px env(safe-area-inset-bottom);
+  border-top: 1px solid #1d2630;
+}
+.git-reader-bar button, .git-reader-head button, .git-reader-size button {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  color: var(--blue);
+  border: 0;
+  background: none;
+}
+.git-reader-bar button:disabled, .git-reader-size button:disabled { opacity: .4; }
+.git-reader-bar button:last-child { margin-left: auto; }
+.git-reader-bar svg { width: 20px; height: 20px; }
+.git-reader-bar button:first-child:not(:only-child) svg { transform: rotate(180deg); }
+.git-reader-size { justify-content: center; }
+.git-reader-path {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.git-reader-head { padding-top: env(safe-area-inset-top); }
+.git-reader-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-reader-current { padding-bottom: env(safe-area-inset-bottom); }
+.git-reader-load { display: block; margin: 8px auto; min-height: 44px; }
+
+.git-reader-wide { --diff-line-width: 7ch; }
+.git-reader-bar button:only-child { display: flex; min-width: 0; width: 100%; gap: 8px; }
+.git-reader-single { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
