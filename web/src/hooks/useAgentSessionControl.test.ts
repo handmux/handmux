@@ -60,6 +60,42 @@ describe('useAgentSessionControl', () => {
     expect(result.current.modelControl).toEqual(updated);
   });
 
+  it('coalesces catalog opens and reads the latest selection after an in-flight notification', async () => {
+    const partial = { ...first, currentOnly: true };
+    const pending = deferred<AgentModelControlSnapshot>();
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(partial)
+      .mockReturnValueOnce(pending.promise).mockResolvedValue(updated);
+    const { result } = renderHook(() => useAgentSessionControl(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    act(() => {
+      void result.current.loadCatalog!();
+      void result.current.loadCatalog!();
+      result.current.onModelChanged(run);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(result.current.status).toBe('loading');
+    await act(async () => pending.resolve(first));
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+    expect(result.current.modelControl?.selected).toEqual(updated.selected);
+  });
+
+  it('drops late catalogs and pending changes when the run is replaced', async () => {
+    const pending = deferred<AgentModelControlSnapshot>();
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce({ ...first, currentOnly: true })
+      .mockReturnValueOnce(pending.promise).mockResolvedValue(updated);
+    const { result, rerender } = renderHook(active => useAgentSessionControl(active), { initialProps: run });
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    act(() => {
+      void result.current.loadCatalog!();
+      result.current.onModelChanged(run);
+    });
+    rerender({ ...run, runId: 'new' });
+    await act(async () => pending.resolve(first));
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(result.current.loadCatalog).toBeUndefined();
+    expect(result.current.modelControl).toEqual(updated);
+  });
+
   it('drops pending and late changes for a replaced run', async () => {
     const pending = deferred<AgentModelControlSnapshot>();
     const read = vi.mocked(readAgentModelControl).mockReturnValueOnce(pending.promise).mockResolvedValue(updated);

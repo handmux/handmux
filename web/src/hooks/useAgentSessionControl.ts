@@ -16,9 +16,12 @@ export interface AgentSessionControlController {
   modelControl: AgentModelControlSnapshot | null;
   canRequestUpdate?: boolean;
   saving: boolean;
+  loadCatalog?(): Promise<void>;
   refresh(): Promise<void>;
   update(patch: AgentModelControlPatch): Promise<void>;
 }
+
+type ReadMode = 'current' | 'catalog' | 'refresh';
 
 const message = (): string => 'session_control_unavailable';
 
@@ -51,7 +54,7 @@ export function useAgentSessionControl(
   const snapshotsRef = useRef(snapshots);
   snapshotsRef.current = snapshots;
   const savingRef = useRef(false);
-  const reading = useRef(false);
+  const reading = useRef<ReadMode | null>(null);
   const changePending = useRef(false);
   const runRef = useRef(run);
   const lastSettledRun = useRef<AgentRunRef | null>(null);
@@ -66,19 +69,23 @@ export function useAgentSessionControl(
     setSnapshots(snapshotsRef.current);
   }, []);
 
-  const load = useCallback(async (refresh: boolean, silent = false): Promise<void> => {
+  const load = useCallback(async (mode: ReadMode): Promise<void> => {
     const active = runRef.current;
     if (!active || savingRef.current) return;
+    if (mode === 'catalog' && (reading.current === 'catalog' || reading.current === 'refresh'
+      || !snapshotsRef.current.get(cacheKey(active))?.currentOnly)) return;
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
-    reading.current = true;
+    reading.current = mode;
     changePending.current = false;
     setError(null);
-    if (!silent) setStatus('loading');
+    if (mode !== 'current') setStatus('loading');
     try {
-      const next = await readAgentModelControl(active, { refresh });
+      const next = await readAgentModelControl(active,
+        mode === 'catalog' ? { catalog: true } : { refresh: mode === 'refresh' });
       if (generation.current !== requestGeneration || operation.current !== requestOperation
         || !isCurrentRun(runRef.current, active)) return;
+      setError(next?.currentOnly && mode !== 'current' ? 'catalog_unavailable' : null);
       setSnapshots(current => new Map(current).set(cacheKey(active), next));
       setStatus(next ? 'ready' : 'unavailable');
     } catch (cause) {
@@ -88,22 +95,24 @@ export function useAgentSessionControl(
         clearSnapshots();
         authRef.current?.();
       }
-      setError(message());
+      setError(mode === 'current' ? message() : 'catalog_unavailable');
       setStatus('error');
     } finally {
       if (generation.current === requestGeneration && operation.current === requestOperation
         && isCurrentRun(runRef.current, active)) {
-        reading.current = false;
-        if (changePending.current) void load(false, true);
+        reading.current = null;
+        if (changePending.current) void load('current');
       }
     }
   }, [clearSnapshots]);
+
+  const loadCatalog = useCallback(() => load('catalog'), [load]);
 
   // One trailing read covers a burst without interrupting a write or explicit catalog refresh.
   const onModelChanged = useCallback((target: AgentRunRef): void => {
     if (!isCurrentRun(runRef.current, target)) return;
     if (reading.current || savingRef.current) changePending.current = true;
-    else void load(false, true);
+    else void load('current');
   }, [load]);
 
   useEffect(() => {
@@ -111,7 +120,7 @@ export function useAgentSessionControl(
     operation.current += 1;
     writeToken.current += 1;
     savingRef.current = false;
-    reading.current = false;
+    reading.current = null;
     changePending.current = false;
     const key = run ? cacheKey(run) : null;
     stateRunKey.current = key;
@@ -124,7 +133,7 @@ export function useAgentSessionControl(
       return undefined;
     }
     setStatus(cached === undefined ? 'loading' : cached ? 'ready' : 'unavailable');
-    void load(false, cached !== undefined);
+    void load('current');
     return () => { generation.current += 1; };
   }, [run?.agentId, run?.paneId, run?.runId, run?.sessionId, displayCleared, clearSnapshots, load]);
 
@@ -135,7 +144,7 @@ export function useAgentSessionControl(
     const requestGeneration = generation.current;
     const requestOperation = ++operation.current;
     const requestWriteToken = ++writeToken.current;
-    reading.current = false;
+    reading.current = null;
     savingRef.current = true;
     setSaving(true);
     setError(null);
@@ -159,7 +168,7 @@ export function useAgentSessionControl(
       if (generation.current === requestGeneration && writeToken.current === requestWriteToken
         && isCurrentRun(runRef.current, active)) {
         setSaving(false);
-        if (changePending.current) void load(false, true);
+        if (changePending.current) void load('current');
       }
     }
   }, [clearSnapshots, load]);
@@ -179,7 +188,8 @@ export function useAgentSessionControl(
     modelControl: current ?? (retained ? { ...retained, canUpdate: false } : null),
     canRequestUpdate: current?.canUpdate ?? retained?.canUpdate ?? false,
     saving: stateMatchesRun && saving,
-    refresh: () => load(true),
+    ...(stateMatchesRun && current?.currentOnly ? { loadCatalog } : {}),
+    refresh: () => load('refresh'),
     onModelChanged,
     update,
   };

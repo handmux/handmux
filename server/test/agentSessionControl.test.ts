@@ -75,7 +75,50 @@ describe('Agent Session Control', () => {
     );
   });
 
-  it('reads current Codex settings without fetching a catalog and scopes manual results to the run', async () => {
+  it('prefetches once without delaying the current settings and shares the load with menu opens', async () => {
+    let finish!: (models: unknown[]) => void;
+    const models = vi.fn(async () => new Promise<unknown[]>((resolve) => { finish = resolve; }));
+    const adapter = createCodexSessionControlAdapter({
+      models, status: async () => ({ model: 'active' }), updateSettings: async () => ({}),
+    });
+    const run = lease();
+    const service = new AgentSessionControlService({ pi: adapter });
+    const open = () => service.readModelControl(run, { catalog: true });
+    await expect(service.readModelControl(run)).resolves.toMatchObject({ currentOnly: true });
+    expect(models).toHaveBeenCalledOnce();
+    const opening = Promise.all([open(), open()]);
+    await expect(service.readModelControl(run)).resolves.toMatchObject({ currentOnly: true });
+    finish([{ model: 'other' }]);
+    const [first, second] = await opening;
+    expect(first?.models).toHaveLength(2);
+    expect(second).toEqual(first);
+    expect(first?.currentOnly).toBeUndefined();
+    await open();
+    expect(models).toHaveBeenCalledOnce();
+    models.mockResolvedValueOnce([{ model: 'refreshed' }]);
+    const refreshed = await service.readModelControl(run, { refresh: true });
+    expect(refreshed?.models[0]?.id).toBe('refreshed');
+    expect(models).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['empty', 'error'])('retries an %s prefetch only on menu open', async (outcome) => {
+    const models = vi.fn(async () => [{ model: 'other' }]);
+    if (outcome === 'empty') models.mockResolvedValueOnce([]);
+    else models.mockRejectedValueOnce(new Error('offline'));
+    const adapter = createCodexSessionControlAdapter({
+      models, status: async () => ({ model: 'active' }), updateSettings: async () => ({}),
+    });
+    const run = lease();
+    await expect(adapter.readModelControl(run)).resolves.toMatchObject({ currentOnly: true });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await expect(adapter.readModelControl(run)).resolves.toMatchObject({ currentOnly: true });
+    await adapter.updateModelControl!(run, { effort: 'medium' });
+    expect(models).toHaveBeenCalledOnce();
+    expect((await adapter.readModelControl(run, { catalog: true }))?.models).toHaveLength(2);
+    expect(models).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads live Codex settings and scopes prefetched results to the run', async () => {
     let settings = { model: 'external', effort: 'high', serviceTier: 'custom' };
     const models = vi.fn(async () => [{ model: 'known', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }]);
     const adapter = createCodexSessionControlAdapter({
@@ -86,7 +129,8 @@ describe('Agent Session Control', () => {
       currentOnly: true, selected: settings,
       models: [{ id: 'external', label: 'external', efforts: [{ id: 'high' }], serviceTiers: [{ id: 'custom' }] }],
     });
-    expect(models).not.toHaveBeenCalled();
+    expect(models).toHaveBeenCalledOnce();
+    await adapter.readModelControl(run, { catalog: true });
     const refreshed = adapter.readModelControl(run, { refresh: true });
     settings = { ...settings, model: 'known' };
     await expect(refreshed).resolves.toMatchObject({
@@ -97,7 +141,7 @@ describe('Agent Session Control', () => {
       selected: settings, models: [{ id: 'known', efforts: [{ id: 'low' }] }, { id: 'outside-catalog' }],
     });
     await expect(adapter.readModelControl(lease())).resolves.toMatchObject({ currentOnly: true });
-    expect(models).toHaveBeenCalledTimes(1);
+    expect(models).toHaveBeenCalledTimes(3);
     models.mockRejectedValueOnce(new Error('offline'));
     await expect(adapter.readModelControl(run, { refresh: true })).rejects.toThrow('offline');
     expect((await adapter.readModelControl(run))?.models).toHaveLength(2);
@@ -136,11 +180,29 @@ describe('Agent Session Control', () => {
     await adapter.readModelControl(run, { refresh: true });
     modelProvider = 'second';
     await expect(adapter.readModelControl(run)).resolves.toMatchObject({ currentOnly: true });
+    await adapter.readModelControl(run, { catalog: true });
     models.mockImplementationOnce(async () => {
       modelProvider = 'third';
       return [{ model: 'second-only' }];
     });
     await expect(adapter.readModelControl(run, { refresh: true })).resolves.toMatchObject({ currentOnly: true });
+  });
+
+  it('labels Codex fast tiers without overriding explicit names', async () => {
+    const adapter = createCodexSessionControlAdapter({
+      models: async () => [
+        { model: 'one', serviceTiers: [{ id: 'priority' }] },
+        { model: 'two', additionalSpeedTiers: ['fast'] },
+        { model: 'three', serviceTiers: [{ id: 'priority', name: 'Express' }] },
+      ],
+      status: async () => ({ model: 'one', serviceTier: 'priority' }),
+      updateSettings: async () => ({}),
+    });
+    const run = lease();
+    expect((await adapter.readModelControl(run))?.models[0]?.serviceTiers)
+      .toEqual([{ id: 'priority', label: 'Fast' }]);
+    expect((await adapter.readModelControl(run, { catalog: true }))?.models.map((m) => m.serviceTiers?.[0]?.label))
+      .toEqual(['Fast', 'Fast', 'Express']);
   });
 
   it('maps Codex native model/settings APIs into the provider-neutral contract', async () => {

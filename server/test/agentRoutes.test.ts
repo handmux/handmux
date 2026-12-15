@@ -519,6 +519,13 @@ describe('Agent app facade routes', () => {
       ...h.lease.ref, refresh: 'true',
     }).expect(200, { control });
     expect(readModelControl).toHaveBeenCalledWith(h.lease, { refresh: true });
+    await request(app(supported)).get('/agents/session-control/model').query({
+      ...h.lease.ref, catalog: 'true',
+    }).expect(200, { control });
+    expect(readModelControl).toHaveBeenLastCalledWith(h.lease, { refresh: false, catalog: true });
+    await request(app(supported)).get('/agents/session-control/model').query({
+      ...h.lease.ref, catalog: 'no',
+    }).expect(400, { error: 'invalid session control catalog' });
     await request(app(supported)).patch('/agents/session-control/model').send({
       run: h.lease.ref, patch: { effort: 'high' },
     }).expect(200, { control });

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { parseAgentModelControl } from './agentSessionControlApi.js';
+import { describe, expect, it, vi } from 'vitest';
+import { requestJson } from './apiRequest.js';
+import { parseAgentModelControl, readAgentModelControl } from './agentSessionControlApi.js';
+
+vi.mock('./apiRequest.js', () => ({ requestJson: vi.fn() }));
 
 const snapshot = () => ({
   canUpdate: true,
@@ -19,6 +22,16 @@ describe('parseAgentModelControl', () => {
   it('preserves an explicit current-only snapshot', () => {
     expect(parseAgentModelControl({ ...snapshot(), currentOnly: true })).toMatchObject({ currentOnly: true });
     expect(parseAgentModelControl(snapshot())).not.toHaveProperty('currentOnly');
+  });
+
+  it('distinguishes ordinary reads, opening a catalog and forcing a refresh', async () => {
+    const run = { agentId: 'test', paneId: '%1', runId: 'r1', sessionId: 's1' };
+    const request = vi.mocked(requestJson).mockResolvedValue({ control: snapshot() });
+    expect(await readAgentModelControl(run)).toMatchObject(snapshot());
+    await readAgentModelControl(run, { catalog: true });
+    await readAgentModelControl(run, { refresh: true });
+    const base = '/api/agents/session-control/model?agentId=test&paneId=%251&runId=r1&sessionId=s1';
+    expect(request.mock.calls.map(([path]) => path)).toEqual([base, base + '&catalog=true', base + '&refresh=true']);
   });
 
   it('fails closed for duplicate identities and foreign defaults', () => {

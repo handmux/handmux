@@ -722,7 +722,6 @@ export default {
 'chat.config.fast': 'Fast',
 'chat.config.fastHint': '使用当前模型提供的快速服务',
 'chat.config.loading': '正在获取可用模型…',
-'chat.config.currentOnly': '刷新后可查看其他模型和选项。',
 'chat.config.empty': '没有可用模型',
 'chat.config.chooseModel': '先选择一个可用模型',
 'chat.config.loadFailed': '无法获取模型列表',

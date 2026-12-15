@@ -4501,7 +4501,7 @@ describe('Codex App Server client', () => {
     app.close();
   });
 
-  it('signals only changes to current model settings without a new connection or catalog RPC', async () => {
+  it('signals only current model changes without repeating the initial catalog RPC or connection', async () => {
     const proxy = fakeProxy();
     const connect = vi.fn(() => proxy.ws);
     const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect });
@@ -4534,7 +4534,7 @@ describe('Codex App Server client', () => {
     await Promise.resolve();
     expect(changed).toHaveBeenCalledTimes(2);
     expect(connect).toHaveBeenCalledTimes(1);
-    expect(proxy.sent.some(({ method }) => method === 'model/list')).toBe(false);
+    expect(proxy.sent.filter(({ method }) => method === 'model/list')).toHaveLength(1);
     app.close();
   });
 

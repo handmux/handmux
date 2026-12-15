@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import type { AgentSessionControlController } from '../hooks/useAgentSessionControl.js';
@@ -43,6 +43,10 @@ export default function AgentModelControl({
     setOpen(true);
     onOpenRequestConsumed?.(openRequest);
   }, [openRequest, onOpenRequestConsumed]);
+  // A missing catalog can surface after opening, including when the provider changes.
+  useLayoutEffect(() => {
+    if (open) void control.loadCatalog?.();
+  }, [open, runId, control.loadCatalog]);
   if (control.status === 'unavailable') return null;
 
   const save = (patch: AgentModelControlPatch): void => {
@@ -95,8 +99,9 @@ export default function AgentModelControl({
                 <div className="agent-model-section">
                   <strong>{[selectedModel?.label, snapshot.selected.effort, selectedTier?.label ?? selectedTier?.id]
                     .filter(Boolean).join(' · ')}</strong>
-                  {!control.error && <div className="agent-model-state" role="status">
-                    {t(control.status === 'loading' ? 'chat.config.loading' : 'chat.config.currentOnly')}
+                  {!control.error && !unavailable && <div className="agent-model-state" role="status">
+                    {t(control.status === 'loading' ? 'chat.config.loading'
+                      : control.status === 'idle' ? 'chat.config.unavailable' : 'chat.config.loadFailed')}
                   </div>}
                 </div>
               ) : <div className="agent-model-section">
@@ -119,7 +124,7 @@ export default function AgentModelControl({
                 </div>
               </div>}
               {(control.error || unavailable) && <div className="agent-model-error" role="status">
-                {t('chat.config.unavailable')}
+                {t(control.error === 'catalog_unavailable' ? 'chat.config.loadFailed' : 'chat.config.unavailable')}
               </div>}
             </div>
             {snapshot && !snapshot.currentOnly && <footer className="agent-model-footer">

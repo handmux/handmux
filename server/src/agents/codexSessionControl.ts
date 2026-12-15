@@ -2,6 +2,7 @@ import { normalizeModelControlSnapshot, SessionControlContractError } from '../a
 import type { AgentRunLease } from '../agent-runtime/run.js';
 import type {
   AgentModelControlPatch,
+  AgentModelControlReadOptions,
   AgentModelControlSnapshot,
   AgentModelEffortOption,
   AgentModelOption,
@@ -12,6 +13,12 @@ import { captureCodexRunBinding, codexBindingArgs, codexRunBinding } from '../co
 import type { CodexRunBinding, CodexRunBindingSource } from '../codexAppServer.js';
 
 type JsonRecord = Record<string, unknown>;
+
+interface Catalog {
+  provider: string | undefined;
+  models?: AgentModelOption[];
+  pending?: Promise<JsonRecord>;
+}
 
 export interface CodexSessionControlApp extends CodexRunBindingSource {
   subscribeModelChanges?(pane: string, threadId: string, notify: () => void): () => void;
@@ -38,13 +45,17 @@ function effortOptions(value: unknown): AgentModelEffortOption[] {
   });
 }
 
+function tierLabel(id: string): string | undefined {
+  return id === 'priority' || id === 'fast' ? 'Fast' : undefined;
+}
+
 function tierOptions(model: JsonRecord): AgentServiceTierOption[] | undefined {
   const explicit = Array.isArray(model.serviceTiers)
     ? model.serviceTiers.flatMap((candidate) => {
       const item = record(candidate);
       const id = text(item?.id);
       if (!id) return [];
-      const label = text(item?.name);
+      const label = text(item?.name) ?? tierLabel(id);
       const description = text(item?.description);
       return [{
         id,
@@ -55,7 +66,7 @@ function tierOptions(model: JsonRecord): AgentServiceTierOption[] | undefined {
   const fallback = explicit.length ? explicit : Array.isArray(model.additionalSpeedTiers)
     ? model.additionalSpeedTiers.flatMap((candidate) => {
       const id = text(candidate);
-      return id ? [{ id, label: id }] : [];
+      return id ? [{ id, label: tierLabel(id) ?? id }] : [];
     }) : [];
   return fallback.length ? fallback : undefined;
 }
@@ -105,14 +116,17 @@ function snapshot(catalog: AgentModelOption[] | undefined, settings: JsonRecord)
       selected.efforts = [...selected.efforts, { id: effort }];
     }
     if (serviceTier && !selected.serviceTiers?.some((item) => item.id === serviceTier)) {
-      selected.serviceTiers = [...(selected.serviceTiers ?? []), { id: serviceTier }];
+      const label = tierLabel(serviceTier);
+      selected.serviceTiers = [...(selected.serviceTiers ?? []), { id: serviceTier, ...(label ? { label } : {}) }];
     }
     models[index < 0 ? models.length : index] = selected;
   }
-  return {
+  const result = {
     ...(currentOnly ? { currentOnly: true } : {}),
     models, selected: { model, effort, serviceTier },
   };
+  // Extending a full catalog with a newly selected model, effort or tier may exceed contract limits.
+  return currentOnly || normalizeModelControlSnapshot(result) ? result : snapshot(undefined, settings);
 }
 
 export function createCodexSessionControlAdapter(
@@ -122,39 +136,50 @@ export function createCodexSessionControlAdapter(
     || typeof app.updateSettings !== 'function') {
     throw new TypeError('Codex Session Control adapter requires App Server model/settings APIs');
   }
-  const catalogs = new WeakMap<AgentRunLease, { provider: string | undefined; models: AgentModelOption[] }>();
+  const catalogs = new WeakMap<AgentRunLease, Catalog>();
   const read = async (
     run: AgentRunLease,
     threadId: string,
     binding?: CodexRunBinding,
-    refresh = false,
+    options: AgentModelControlReadOptions = {},
   ): Promise<AgentModelControlSnapshot> => {
     const args = codexBindingArgs(binding);
     const pane = run.ref.paneId;
-    // A manual refresh can take seconds. Read the live selection last, even if it changed mid-flight.
     const settings = async () => {
       if (run.signal.aborted) throw new Error('Codex run is unavailable');
       const status = await app.status(pane, threadId, ...args);
       if (run.signal.aborted) throw new Error('Codex run is unavailable');
       return settingsFrom(status);
     };
-    let current = await settings();
-    if (refresh) {
-      const provider = text(current.modelProvider);
+    const current = await settings();
+    const provider = text(current.modelProvider);
+    if (catalogs.get(run)?.provider !== provider) catalogs.delete(run);
+    // Keeping even an empty entry records the one prefetch attempt for this run and provider.
+    const cached = catalogs.get(run);
+    const entry: Catalog = cached ?? { provider };
+    if (!cached) catalogs.set(run, entry);
+    const load = async () => {
       const models = await app.models(pane, threadId, ...args);
-      current = await settings();
-      if (provider === text(current.modelProvider)) {
-        const catalog = normalizeModelControlSnapshot({
-          models: modelOptions(models), selected: { model: null, effort: null },
-        });
-        if (!catalog) throw new SessionControlContractError('Invalid Codex model catalog', 'contract_violation');
-        catalogs.set(run, { provider, models: catalog.models });
+      const latest = await settings();
+      if (text(latest.modelProvider) !== provider) {
+        if (catalogs.get(run) === entry) catalogs.delete(run);
+        return latest;
       }
+      const catalog = normalizeModelControlSnapshot({
+        models: modelOptions(models), selected: { model: null, effort: null },
+      });
+      if (!catalog) throw new SessionControlContractError('Invalid Codex model catalog', 'contract_violation');
+      if (catalog.models.length) entry.models = catalog.models;
+      return latest;
+    };
+    const fetchCatalog = () => entry.pending ??= load().finally(() => { delete entry.pending; });
+    if (options.refresh || (options.catalog && !entry.models)) {
+      const latest = await fetchCatalog();
+      return snapshot(catalogs.get(run) === entry ? entry.models : undefined, latest);
     }
-    if (catalogs.get(run)?.provider !== text(current.modelProvider)) catalogs.delete(run);
-    // Extending a full catalog with a newly selected model, effort or tier may exceed contract limits.
-    const result = snapshot(catalogs.get(run)?.models, current);
-    return result.currentOnly || normalizeModelControlSnapshot(result) ? result : snapshot(undefined, current);
+    const result = snapshot(entry.models, current);
+    if (!cached) void fetchCatalog().catch(() => { /* Retry only when the picker opens. */ });
+    return result;
   };
   return {
     apiVersion: 1,
@@ -166,7 +191,7 @@ export function createCodexSessionControlAdapter(
     async readModelControl(run, options) {
       const threadId = run.ref.sessionId;
       if (!threadId || run.signal.aborted) return null;
-      return read(run, threadId, codexRunBinding(run), options?.refresh);
+      return read(run, threadId, codexRunBinding(run), options);
     },
     async updateModelControl(run, patch: AgentModelControlPatch) {
       const threadId = run.ref.sessionId;

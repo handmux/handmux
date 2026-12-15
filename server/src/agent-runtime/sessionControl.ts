@@ -37,6 +37,11 @@ export interface AgentModelControlPublicSnapshot extends AgentModelControlSnapsh
   canUpdate: boolean;
 }
 
+export interface AgentModelControlReadOptions {
+  catalog?: boolean;
+  refresh?: boolean;
+}
+
 export interface AgentModelControlPatch {
   model?: string;
   effort?: string;
@@ -50,7 +55,7 @@ export interface AgentSessionControlAdapterV1 {
   apiVersion: 1;
   readModelControl(
     run: AgentRunLease,
-    options?: { refresh?: boolean },
+    options?: AgentModelControlReadOptions,
   ): Promise<AgentModelControlSnapshot | null>;
   subscribeModelChanges?(run: AgentRunLease, notify: () => void): () => void;
   updateModelControl?(
@@ -207,11 +212,14 @@ export class AgentSessionControlService {
 
   async readModelControl(
     run: AgentRunLease,
-    options: { refresh?: boolean } = {},
+    options: AgentModelControlReadOptions = {},
   ): Promise<AgentModelControlPublicSnapshot | null> {
     const adapter = this.#adapters.get(run.ref.agentId);
     if (!adapter) throw new SessionControlContractError('Session Control unsupported', 'unsupported');
-    const raw = await adapter.readModelControl(run, { refresh: options.refresh === true });
+    const raw = await adapter.readModelControl(run, {
+      refresh: options.refresh === true,
+      ...(options.catalog === true ? { catalog: true } : {}),
+    });
     if (raw === null) return null;
     const snapshot = normalizeModelControlSnapshot(raw);
     if (!snapshot) {

@@ -1,9 +1,18 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AgentModelControl from '../src/components/AgentModelControl.js';
-import type { AgentSessionControlController } from '../src/hooks/useAgentSessionControl.js';
+import { readAgentModelControl, type AgentModelControlSnapshot } from '../src/agentSessionControlApi.js';
+import { useAgentSessionControl, type AgentSessionControlController } from '../src/hooks/useAgentSessionControl.js';
 
-afterEach(() => cleanup());
+vi.mock('../src/agentSessionControlApi.js', () => ({
+  readAgentModelControl: vi.fn(),
+  updateAgentModelControl: vi.fn(),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 function controller(overrides: Partial<AgentSessionControlController> = {}): AgentSessionControlController {
   return {
@@ -24,24 +33,102 @@ function controller(overrides: Partial<AgentSessionControlController> = {}): Age
 }
 
 describe('AgentModelControl', () => {
-  it('shows the current settings without requesting the catalog until refresh', () => {
-    const control = controller({ modelControl: {
-      canUpdate: true, currentOnly: true,
-      models: [{ id: 'm', label: 'Reasoner', efforts: [{ id: 'high' }], serviceTiers: [{ id: 'priority' }] }],
-      selected: { model: 'm', effort: 'high', serviceTier: 'priority' },
-    } });
-    render(<AgentModelControl control={control} busy={false} />);
+  const run = { agentId: 'test-agent', paneId: '%1', runId: 'r1', sessionId: 's1' };
+  function Menu({ openRequest = 0 }: { openRequest?: number }) {
+    const control = useAgentSessionControl(run);
+    return <AgentModelControl control={control} runId={run.runId} busy={false} openRequest={openRequest} />;
+  }
+  const full = controller().modelControl!;
+  const current = {
+    ...full, currentOnly: true,
+    selected: { ...full.selected, serviceTier: 'priority' },
+  };
+
+  it.each(['button', 'command'])('loads on %s open even before the initial read, then retains the full menu', async entry => {
+    let resolveInitial!: (snapshot: AgentModelControlSnapshot) => void;
+    let resolveCatalog!: (snapshot: AgentModelControlSnapshot) => void;
+    const read = vi.mocked(readAgentModelControl)
+      .mockReturnValueOnce(new Promise(resolve => { resolveInitial = resolve; }))
+      .mockReturnValueOnce(new Promise(resolve => { resolveCatalog = resolve; }))
+      .mockResolvedValue(full);
+    const { container } = render(<Menu openRequest={entry === 'command' ? 1 : 0} />);
     const trigger = screen.getByRole('button', { name: '设置模型、服务等级和思考强度' });
-    expect(trigger.textContent).toContain('Reasoner');
-    expect(trigger.textContent).toContain('high');
-    fireEvent.click(trigger);
-    expect(screen.getByText('刷新后可查看其他模型和选项。')).toBeTruthy();
+    if (entry === 'button') fireEvent.click(trigger);
+    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+    await act(async () => resolveInitial(current));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
+    expect(screen.getByText('Reasoner · low · Fast')).toBeTruthy();
+    expect(container.querySelector('.cc-tier-indicator.fast svg')).toBeTruthy();
+    expect(screen.getByText('正在获取可用模型…')).toBeTruthy();
     expect(screen.queryByRole('slider')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
-    expect(control.refresh).not.toHaveBeenCalled();
+    await act(async () => resolveCatalog(full));
+    expect(screen.getByRole('slider')).toBeTruthy();
+    expect(screen.getByRole('checkbox')).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    fireEvent.click(container.querySelector('.agent-model-backdrop')!);
+    fireEvent.click(trigger);
+    expect(screen.getByRole('slider')).toBeTruthy();
+    expect(screen.queryByText('正在获取可用模型…')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves current settings after a catalog failure and forces a refresh on retry', async () => {
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(current)
+      .mockRejectedValueOnce(new Error('temporary failure')).mockResolvedValue(full);
+    render(<Menu />);
+    await waitFor(() => expect(screen.getByText('Reasoner')).toBeTruthy());
+    expect(read).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '设置模型、服务等级和思考强度' }));
+    expect(await screen.findByText('无法获取模型列表')).toBeTruthy();
+    expect(screen.getByText('Reasoner · low · Fast')).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: '刷新模型列表' }));
-    expect(control.refresh).toHaveBeenCalledOnce();
-    expect(control.update).not.toHaveBeenCalled();
+    expect(await screen.findByRole('slider')).toBeTruthy();
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: true });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('replaces the previous list with new current settings when the provider changed during loading', async () => {
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(current)
+      .mockResolvedValue({ ...current, models: [{ ...current.models[0]!, label: 'New provider' }] });
+    render(<Menu openRequest={1} />);
+    expect(await screen.findByText('New provider · low · Fast')).toBeTruthy();
+    expect(screen.getByText('无法获取模型列表')).toBeTruthy();
+    expect(screen.queryByRole('slider')).toBeNull();
+    expect(screen.queryByText('Reasoner')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('joins one catalog load per provider transition while the menu remains open', async () => {
+    const read = vi.mocked(readAgentModelControl).mockResolvedValueOnce(current)
+      .mockResolvedValueOnce(full).mockResolvedValueOnce(current).mockResolvedValue(current);
+    let changed!: () => void;
+    function LiveMenu() {
+      const control = useAgentSessionControl(run);
+      changed = () => control.onModelChanged(run);
+      return <AgentModelControl control={control} busy={false} openRequest={1} />;
+    }
+    render(<LiveMenu />);
+    expect(await screen.findByRole('slider')).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => changed());
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenLastCalledWith(run, { catalog: true });
+    expect(screen.getByText('无法获取模型列表')).toBeTruthy();
+    expect(screen.queryByRole('slider')).toBeNull();
+    await act(async () => changed());
+    expect(read).toHaveBeenCalledTimes(5);
+    expect(read).toHaveBeenLastCalledWith(run, { refresh: false });
+  });
+
+  it('does not requery providers that already supply a complete snapshot', async () => {
+    const read = vi.mocked(readAgentModelControl).mockResolvedValue(controller().modelControl);
+    render(<Menu openRequest={1} />);
+    expect(await screen.findByRole('slider')).toBeTruthy();
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('has one provider-neutral JSX contract and keeps the existing model/effort interaction', async () => {

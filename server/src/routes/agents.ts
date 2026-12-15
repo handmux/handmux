@@ -123,8 +123,13 @@ export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): expre
       if (refresh !== undefined && refresh !== 'true' && refresh !== 'false') {
         return res.status(400).json({ error: 'invalid session control refresh' });
       }
+      const catalog = req.query.catalog;
+      if (catalog !== undefined && catalog !== 'true' && catalog !== 'false') {
+        return res.status(400).json({ error: 'invalid session control catalog' });
+      }
       const control = await runtime.sessionControl.readModelControl(lease, {
         refresh: refresh === 'true',
+        ...(catalog === 'true' ? { catalog: true } : {}),
       });
       return res.json({ control });
     } catch (error) {

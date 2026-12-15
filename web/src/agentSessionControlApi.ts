@@ -125,25 +125,25 @@ export function parseAgentModelControl(value: unknown): AgentModelControlSnapsho
   };
 }
 
-function query(run: AgentRunRef, refresh: boolean): string {
+function query(run: AgentRunRef, { refresh, catalog }: { refresh?: boolean; catalog?: boolean }): string {
   const params = new URLSearchParams({
     agentId: run.agentId,
     paneId: run.paneId,
     runId: run.runId,
     ...(run.sessionId === undefined ? {} : { sessionId: run.sessionId }),
-    ...(refresh ? { refresh: 'true' } : {}),
+    ...(refresh ? { refresh: 'true' } : catalog ? { catalog: 'true' } : {}),
   });
   return params.toString();
 }
 
 export async function readAgentModelControl(
   run: AgentRunRef,
-  options: { refresh?: boolean; signal?: AbortSignal } = {},
+  options: { refresh?: boolean; catalog?: boolean; signal?: AbortSignal } = {},
 ): Promise<AgentModelControlSnapshot | null> {
   const response = record(await requestJson(
-    `/api/agents/session-control/model?${query(run, options.refresh === true)}`,
+    `/api/agents/session-control/model?${query(run, options)}`,
     {
-      timeoutMs: options.refresh ? 30_000 : 8_000,
+      timeoutMs: options.refresh || options.catalog ? 30_000 : 8_000,
       ...(options.signal ? { signal: options.signal } : {}),
     },
   ));
