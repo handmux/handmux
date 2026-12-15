@@ -12,7 +12,7 @@ import { configuredTerminalBackends, parseTerminalBackends, resolveRexSocket } f
 import { parseRexPaneAddress, rexPaneId, rexSessionId, rexWindowId } from '../terminalBackends.js';
 import { isTmuxServerAbsent } from '../tmux/format.js';
 import { isPaneId } from '../tmux/commands.js';
-import type { ForegroundProcessIdentity, LivePane, ReadonlyPaneSource } from './adapter.js';
+import type { ForegroundProcessIdentity, LivePane, PaneBackend, ReadonlyPaneSource } from './adapter.js';
 import { processStartedAt } from './tmuxRuntime.js';
 
 type RexTerminal = ReturnType<typeof createRexTerminal>;
@@ -247,24 +247,24 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
   requireRexMembership(mode: 'roster' | 'fresh'): Promise<readonly LivePane[]>;
 } {
   let complete = !socket;
-  const listeners = new Set<(snapshot: readonly LivePane[]) => void>();
+  const listeners = new Set<Parameters<ReadonlyPaneSource['subscribe']>[0]>();
   let tmuxSnapshot: readonly LivePane[] = [];
   let rexPanes: readonly LivePane[] = [];
-  let publishedRex: readonly LivePane[] = [];
+  let rexDirty = false;
   let rexPending: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let unsubscribeTmux: (() => void) | undefined;
   const snapshot = () => [...tmuxSnapshot, ...rexPanes];
-  const publish = () => {
-    publishedRex = rexPanes;
+  const publish = (backend: PaneBackend) => {
     const state = snapshot();
     for (const listener of listeners) {
-      try { listener(structuredClone(state)); } catch { /* another subscriber can still receive the snapshot */ }
+      try { listener(structuredClone(state), backend); } catch { /* another subscriber can still receive the snapshot */ }
     }
   };
   const refreshRex = (): Promise<void> => {
     rexPending ??= (async () => {
       if (!socket) return;
+      const previous = rexPanes;
       let path: string | undefined;
       try {
         path = socket();
@@ -279,13 +279,17 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
           (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
         rexPanes = rexPanes.map(unavailable);
       }
+      // A direct read can expose a pane between empty polls. Keep transitions until
+      // the next publication, and revalidate active processes even on stable metadata.
+      rexDirty ||= rexPanes.some(pane => pane.availability !== 'unknown') || !isDeepStrictEqual(rexPanes, previous);
     })().finally(() => { rexPending = undefined; });
     return rexPending;
   };
   const poll = () => {
     void refreshRex().then(() => {
-      // Active panes need periodic process validation. Publish an outage or removal only once.
-      if (rexPanes.some(pane => pane.availability !== 'unknown') || !isDeepStrictEqual(rexPanes, publishedRex)) publish();
+      if (!rexDirty) return;
+      rexDirty = false;
+      publish('rex');
     });
   };
   return {
@@ -334,7 +338,7 @@ export function createRexAgentPaneSource({ tmux, socket, agentIds, run = runBoun
       if (!socket) return tmux.subscribe(listener);
       listeners.add(listener);
       if (listeners.size === 1 && !timer) {
-        unsubscribeTmux = tmux.subscribe(value => { tmuxSnapshot = value; publish(); });
+        unsubscribeTmux = tmux.subscribe(value => { tmuxSnapshot = value; publish('tmux'); });
         poll();
         timer = setInterval(poll, pollMs);
         timer.unref();

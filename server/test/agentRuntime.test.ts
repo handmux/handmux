@@ -33,7 +33,7 @@ const runtimes: AgentRuntime[] = [];
 
 class TestPanes implements ReadonlyPaneSource {
   snapshot: readonly LivePane[];
-  readonly listeners = new Set<(snapshot: readonly LivePane[]) => void>();
+  readonly listeners = new Set<Parameters<ReadonlyPaneSource['subscribe']>[0]>();
 
   constructor(snapshot: readonly LivePane[]) { this.snapshot = snapshot; }
 
@@ -955,6 +955,89 @@ describe('AgentRuntime composition root', () => {
     panes.emit([{ ...pane(), foregroundPid: 202 }]);
     await vi.waitFor(() => expect(client.signal.aborted).toBe(true));
     expect(runtime.runs.status(client.run)).toBe('revoked');
+  });
+
+  it('reconciles only the refreshed backend and keeps both latest updates while a round is busy', async () => {
+    const tmux = pane('codex');
+    const rex = { ...tmux, agentIds: ['codex'], sessionId: 'rex:s:instance:test',
+      paneId: 'rex:p:instance:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:975efde3-0fa4-45df-bea1-364dc6d4b0e0:86db1c30-93fe-4b31-8fdd-4c562ffd2212',
+      foregroundPid: 202, tty: '/dev/ttys002' };
+    const panes = new TestPanes([tmux, rex]);
+    const foreground = (pid: number) => ({ pid, startedAt: 1_000, tty: pid === 101 ? tmux.tty! : rex.tty });
+    let gate: Promise<void> | undefined;
+    const inspectProcess = vi.fn(async (pid: number) => { await gate; return foreground(pid); });
+    const onDiscovery = vi.fn();
+    const hook = vi.fn();
+    const runtime = new AgentRuntime({
+      adapters: [{ ...adapter('codex'), process: { commands: ['codex'], runtimeAttach: true } }, adapter('pi')],
+      panes, process: { inspectProcess, inspectForeground: async value => foreground(value.foregroundPid!) },
+      stateDirectory: directory(), authToken: AUTH_TOKEN,
+      adapterFactories: { codex: () => ({ onDiscovery }), pi: () => ({ onDiscovery: hook }) },
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+    expect(runtime.activeRuns()).toHaveLength(2);
+    const [publish] = panes.listeners;
+    inspectProcess.mockClear();
+    hook.mockClear();
+    onDiscovery.mockClear();
+
+    // A stale or missing tmux projection cannot be taken as a new tmux observation.
+    publish!([rex], 'rex');
+    await vi.waitFor(() => expect(onDiscovery).toHaveBeenCalledOnce());
+    expect(inspectProcess.mock.calls).toEqual([[202]]);
+    expect(runtime.activeRuns()).toHaveLength(2);
+    expect(hook).not.toHaveBeenCalled();
+    expect(onDiscovery.mock.calls[0]![0].panes).toEqual([tmux, rex]);
+    expect(onDiscovery.mock.calls[0]![0].candidates.size).toBe(2);
+
+    let release!: () => void;
+    gate = new Promise<void>(resolve => { release = resolve; });
+    publish!([tmux, rex], 'rex');
+    await vi.waitFor(() => expect(inspectProcess).toHaveBeenCalledTimes(2));
+    publish!([{ ...tmux, availability: 'unknown' }, rex], 'tmux');
+    publish!([tmux, rex], 'rex');
+    publish!([tmux], 'rex');
+    release();
+    await vi.waitFor(() => expect(onDiscovery).toHaveBeenCalledTimes(3));
+    expect(runtime.activeRuns().map(run => run.paneId)).toEqual(['%1']);
+    expect(inspectProcess.mock.calls).toEqual([[202], [202]]);
+    expect(onDiscovery.mock.calls[2]![0].unknown).toEqual(new Set(['%1']));
+    publish!([tmux, rex], 'tmux');
+    await vi.waitFor(() => expect(inspectProcess.mock.calls).toEqual([[202], [202], [101]]));
+    expect(runtime.activeRuns()).toHaveLength(1);
+  });
+
+  it('keeps inbox reads isolated during a backend outage and delivers empty tmux ticks', async () => {
+    const unavailable = { ...pane(), availability: 'unknown' as const };
+    const rex = { ...pane(), agentIds: ['codex'],
+      paneId: 'rex:p:instance:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f:975efde3-0fa4-45df-bea1-364dc6d4b0e0:86db1c30-93fe-4b31-8fdd-4c562ffd2212' };
+    const panes = new TestPanes([unavailable, rex]);
+    const hook = vi.fn();
+    const codex = vi.fn();
+    let inbox!: () => readonly LivePane[] | undefined;
+    const runtime = new AgentRuntime({
+      adapters: [adapter('pi'), adapter('codex')], panes,
+      process: { inspectForeground: async () => null },
+      stateDirectory: directory(), authToken: AUTH_TOKEN,
+      adapterFactories: {
+        pi: () => ({ onDiscovery: hook }),
+        codex: context => { inbox = context.inboxPanes!; return { onDiscovery: codex }; },
+      },
+    });
+    runtimes.push(runtime);
+    await runtime.start();
+    const [publish] = panes.listeners;
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_000);
+    publish!([unavailable, rex], 'rex');
+    await vi.waitFor(() => expect(codex).toHaveBeenCalledTimes(2));
+    expect(inbox()).toEqual([unavailable, rex]);
+    expect(hook).toHaveBeenCalledOnce();
+    publish!([rex], 'tmux');
+    await vi.waitFor(() => expect(hook).toHaveBeenCalledTimes(2));
+    publish!([rex], 'tmux');
+    await vi.waitFor(() => expect(hook).toHaveBeenCalledTimes(3));
+    expect(hook.mock.calls[2]![0].panes).toEqual([]);
   });
 
   it('owns a sessionless foreground run only for an opted-in Adapter and replaces it on process change', async () => {

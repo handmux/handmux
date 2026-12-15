@@ -19,6 +19,7 @@ import type {
   AgentAdapterIssue,
   ForegroundProcessIdentity,
   LivePane,
+  PaneBackend,
   ProcessContext,
   ReadonlyPaneSource,
 } from './adapter.js';
@@ -133,7 +134,20 @@ interface ReconcileWaiter {
   reject(error: unknown): void;
 }
 
+function backendOf(id: string): PaneBackend {
+  return parseRexPaneAddress(id) ? 'rex' : 'tmux';
+}
+
+// Replace only the observed half. The other half of an event can predate a newer queued read.
+function mergeObservation(previous: readonly LivePane[], snapshot: readonly LivePane[], backend?: PaneBackend) {
+  if (!backend) return snapshot;
+  const tmux = backend === 'tmux' ? snapshot : previous;
+  const rex = backend === 'rex' ? snapshot : previous;
+  return [...tmux.filter(pane => backendOf(pane.paneId) === 'tmux'), ...rex.filter(pane => backendOf(pane.paneId) === 'rex')];
+}
+
 interface PendingReconcile {
+  backend: PaneBackend | undefined;
   snapshot: readonly LivePane[];
   waiters: ReconcileWaiter[];
 }
@@ -156,7 +170,7 @@ export interface AgentDiscoveryRound {
 
 interface DiscoveryRoster {
   panes: readonly LivePane[];
-  at: number;
+  at: Record<PaneBackend, number>;
   candidates: Map<string, Map<string, ForegroundProcessIdentity>>;
   unknown: Set<string>;
 }
@@ -991,8 +1005,8 @@ export class AgentRuntime {
       // arriving inside this short starting window fail closed and can retry once #started is committed.
       await this.#transport.start();
       if (this.#closed) throw new Error('AgentRuntime is closed');
-      unsubscribe = this.#panes.subscribe((snapshot) => {
-        this.#offerReconcile(snapshot);
+      unsubscribe = this.#panes.subscribe((snapshot, backend) => {
+        this.#offerReconcile(snapshot, backend);
       });
       this.#unsubscribePanes = unsubscribe;
       // Establish Runtime-owned process runs before capability coordinators consume provider rows.
@@ -1222,7 +1236,9 @@ export class AgentRuntime {
       panes: this.#panes,
       inboxPanes: () => {
         const roster = this.#inboxRoster;
-        if (!roster || performance.now() - roster.at >= INBOX_ROSTER_MAX_AGE_MS) return undefined;
+        const cutoff = performance.now() - INBOX_ROSTER_MAX_AGE_MS;
+        if (!roster || Math.max(roster.at.tmux, roster.at.rex) <= cutoff
+          || roster.panes.some(pane => pane.availability !== 'unknown' && roster.at[backendOf(pane.paneId)] <= cutoff)) return undefined;
         return structuredClone(roster.panes);
       },
       process: this.#process,
@@ -1257,26 +1273,23 @@ export class AgentRuntime {
     this.#health.set(key, { adapterId, ...structuredClone(update) });
   }
 
-  #offerReconcile(snapshot: readonly LivePane[]): void {
+  #offerReconcile(snapshot: readonly LivePane[], backend?: PaneBackend, waiter?: ReconcileWaiter): void {
     if (this.#closed) return;
-    if (this.#pendingReconcile) this.#pendingReconcile.snapshot = structuredClone(snapshot);
-    else this.#pendingReconcile = { snapshot: structuredClone(snapshot), waiters: [] };
+    const pending = this.#pendingReconcile;
+    const next = structuredClone(snapshot);
+    if (pending) {
+      pending.snapshot = mergeObservation(pending.snapshot, next, backend);
+      if (pending.backend !== backend) pending.backend = undefined;
+      if (waiter) pending.waiters.push(waiter);
+    } else {
+      this.#pendingReconcile = { snapshot: next, backend, waiters: waiter ? [waiter] : [] };
+    }
     this.#ensureReconcileDrain();
   }
 
   #waitForReconcile(snapshot: readonly LivePane[]): Promise<void> {
     if (this.#closed) return Promise.reject(new Error('AgentRuntime is closed'));
-    const operation = new Promise<void>((resolve, reject) => {
-      const waiter = { resolve, reject };
-      if (this.#pendingReconcile) {
-        this.#pendingReconcile.snapshot = structuredClone(snapshot);
-        this.#pendingReconcile.waiters.push(waiter);
-      } else {
-        this.#pendingReconcile = { snapshot: structuredClone(snapshot), waiters: [waiter] };
-      }
-    });
-    this.#ensureReconcileDrain();
-    return operation;
+    return new Promise((resolve, reject) => this.#offerReconcile(snapshot, undefined, { resolve, reject }));
   }
 
   #ensureReconcileDrain(): void {
@@ -1303,12 +1316,25 @@ export class AgentRuntime {
       if (!pending) return;
       this.#pendingReconcile = undefined;
       try {
+        const { backend, snapshot } = pending;
+        const observed = (id: string) => !backend || backendOf(id) === backend;
+        const previous = this.#inboxRoster;
+        const now = performance.now();
         const roster: DiscoveryRoster = {
-          panes: pending.snapshot, at: performance.now(), candidates: new Map(), unknown: new Set(),
+          panes: mergeObservation(previous?.panes ?? [], snapshot, backend),
+          at: { tmux: now, rex: now }, candidates: new Map(), unknown: new Set(),
         };
-        await this.#reconcile(roster);
+        if (backend && previous) {
+          roster.at = { ...previous.at, [backend]: now };
+          for (const [id, candidates] of previous.candidates) {
+            roster.candidates.set(id, new Map([...candidates].filter(([pane]) => !observed(pane))));
+          }
+          for (const pane of previous.unknown) if (!observed(pane)) roster.unknown.add(pane);
+        }
+        await this.#reconcile(roster, observed);
         this.#inboxRoster = roster;
-        if (this.#started && !this.#closed) this.#publishDiscovery(roster);
+        if (this.#started && !this.#closed) this.#publishDiscovery(roster, backend === 'rex'
+          ? [...(previous?.panes ?? []), ...roster.panes].filter(pane => observed(pane.paneId)) : undefined);
         pending.waiters.forEach((waiter) => waiter.resolve());
       } catch (error) {
         pending.waiters.forEach((waiter) => waiter.reject(error));
@@ -1543,10 +1569,10 @@ export class AgentRuntime {
     } catch { return 'unknown'; }
   }
 
-  #publishDiscovery(roster: DiscoveryRoster): void {
+  #publishDiscovery(roster: DiscoveryRoster, updated?: readonly LivePane[]): void {
     for (const id of this.#startedBindings) {
       const binding = this.#bindings.get(id);
-      if (!binding?.onDiscovery) continue;
+      if (!binding?.onDiscovery || (updated && !updated.some(pane => pane.agentIds?.includes(id) ?? true))) continue;
       try {
         binding.onDiscovery({
           panes: structuredClone(roster.panes.filter(pane => pane.agentIds?.includes(id) ?? true)),
@@ -1559,8 +1585,8 @@ export class AgentRuntime {
     }
   }
 
-  async #reconcile(roster: DiscoveryRoster): Promise<void> {
-    const snapshot = roster.panes;
+  async #reconcile(roster: DiscoveryRoster, observed: (paneId: string) => boolean): Promise<void> {
+    const snapshot = roster.panes.filter(pane => observed(pane.paneId));
     const remember = (adapterId: string, paneId: string, process: ForegroundProcessIdentity): void => {
       if (!this.#bindings.get(adapterId)?.onDiscovery) return;
       let candidates = roster.candidates.get(adapterId);
@@ -1569,8 +1595,8 @@ export class AgentRuntime {
     };
     const panes = new Map(snapshot.map((pane) => [pane.paneId, pane]));
     // Pane presence, independent of Agent/process or session name, owns scheduled-data lifetime.
-    const scheduledPaneIds = this.scheduledMessages?.paneIds();
-    if (scheduledPaneIds && [...scheduledPaneIds].some((id) => !panes.has(id))) {
+    const scheduledPaneIds = new Set([...(this.scheduledMessages?.paneIds() ?? [])].filter(observed));
+    if ([...scheduledPaneIds].some((id) => !panes.has(id))) {
       try {
         // Queued subscription/command snapshots may be old. Re-read only when deletion is possible,
         // and do not include newly scheduled panes that appeared while this read was in flight.
@@ -1592,6 +1618,7 @@ export class AgentRuntime {
     for (const tracked of [...this.#tracked.values()]) {
       if (this.#closed) return;
       if (tracked.lease.signal.aborted || this.runs.resolve(tracked.lease.ref) !== tracked.lease) continue;
+      if (!observed(tracked.lease.ref.paneId)) continue;
       const pane = panes.get(tracked.lease.ref.paneId);
       const verdict = pane ? await this.#verifyTracked(tracked, pane) : 'invalid';
       if (verdict === 'unknown') roster.unknown.add(tracked.lease.ref.paneId);

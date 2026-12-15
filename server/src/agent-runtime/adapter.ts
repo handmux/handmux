@@ -60,10 +60,13 @@ export interface ProcessContext {
   inspectProcessGenerationFresh?(identity: Pick<ForegroundProcessIdentity, 'pid' | 'startedAt'>): Promise<ProcessGenerationStatus>;
 }
 
+export type PaneBackend = 'tmux' | 'rex';
+
 export interface ReadonlyPaneSource {
   // Only inbox presentation may reuse a recent observation. Omit for every identity check.
   list(mode?: 'roster'): Promise<readonly LivePane[]>;
-  subscribe(listener: (snapshot: readonly LivePane[]) => void): () => void;
+  // The snapshot is complete. Only the indicated backend was re-observed; omission means both.
+  subscribe(listener: (snapshot: readonly LivePane[], refreshed?: PaneBackend) => void): () => void;
   // Some backends can omit a pane during a partial inventory failure.
   isPaneMissing?(paneId: string): Promise<boolean>;
 }

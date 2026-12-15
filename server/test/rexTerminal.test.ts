@@ -594,6 +594,52 @@ describe('shared terminal routes', () => {
     await expect(source.isPaneMissing?.(backendsModule.rexPaneId({ instance, session, window, block }))).resolves.toBe(false);
   });
 
+  it('publishes the complete roster but marks only the backend that finished a poll', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const fixture = await startRex({ management: true, terminalProcess: processFixture });
+    const tmux = { paneId: '%1', sessionName: 'main', windowId: '@1', windowName: 'main', currentCommand: 'codex' };
+    const source = createRexAgentPaneSource({ socket: () => fixture.path, run: localProcessFixture(), pollMs: 40,
+      tmux: { list: async () => [tmux], subscribe: listener => { listener([tmux]); return () => {}; } } });
+    const listener = vi.fn();
+    const stop = source.subscribe(listener);
+    try {
+      expect(listener).toHaveBeenCalledWith([tmux], 'tmux');
+      await vi.waitFor(() => expect(listener.mock.calls.length).toBeGreaterThanOrEqual(3));
+      for (const call of listener.mock.calls.slice(1)) {
+        expect(call).toEqual([[tmux, expect.objectContaining({ foregroundPid })], 'rex']);
+      }
+    } finally { stop(); }
+  });
+
+  it('publishes one Rex removal when only a direct list saw the pane between empty polls', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const active = await startRex({ management: true, terminalProcess: processFixture });
+    const empty = await startRex({ empty: true });
+    let socket = active.path;
+    const source = createRexAgentPaneSource({ socket: () => socket, run: localProcessFixture(),
+      tmux: { list: async () => [], subscribe: () => () => {} } });
+    const listener = vi.fn();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const stop = source.subscribe(listener);
+    try {
+      await source.requireRexMembership('roster');
+      socket = empty.path;
+      vi.advanceTimersByTime(1_000);
+      await source.requireRexMembership('roster');
+      expect(listener).toHaveBeenLastCalledWith([], 'rex');
+      listener.mockClear();
+
+      socket = active.path;
+      expect(await source.list()).toHaveLength(1);
+      socket = empty.path;
+      vi.advanceTimersByTime(2_000); // overlapping ticks share the same pending read
+      await source.requireRexMembership('roster');
+      vi.advanceTimersByTime(1_000);
+      await source.requireRexMembership('roster');
+      expect(listener.mock.calls).toEqual([[[], 'rex']]);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
   it('does not republish tmux snapshots while Rex is unavailable', async () => {
     const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
     const socket = vi.fn(() => '/tmp/handmux-rex-missing/server.sock');
