@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { StrictMode, useState } from 'react';
+import { StrictMode, useLayoutEffect, useState } from 'react';
 import AgentConversationView, {
   AgentConversationErrorView,
 } from '../src/components/AgentConversationView.js';
@@ -3362,6 +3362,24 @@ describe('generic Agent Conversation UI', () => {
       items: [item('newer'), item('shared')],
     })} />);
     expect(scroll.scrollTop).toBe(0);
+  });
+
+  it('follows updates before paint while pinned to the bottom', () => {
+    const first = controller({ items: [{ key: 'reply', provisional: false, item: {
+      id: 'reply', sessionId: 'session-1', status: 'complete', kind: 'message', role: 'assistant',
+      content: [{ type: 'text', text: 'reply' }],
+    } }] });
+    let scroll: HTMLDivElement | null = null;
+    let duringLayout = 0;
+    function Probe() {
+      useLayoutEffect(() => { duringLayout = scroll?.scrollTop ?? 0; });
+      return <AgentConversationView conversation={{ ...first, items: [...first.items] }} />;
+    }
+    const { container, rerender } = render(<Probe />);
+    scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+    Object.defineProperty(scroll, 'scrollHeight', { value: 900 });
+    rerender(<Probe />);
+    expect(duringLayout).toBe(900);
   });
 
   it('keeps following when a diagram shrinks the transcript, but respects readers as images load', () => {

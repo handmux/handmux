@@ -31,14 +31,13 @@ export function AssistantMarkdown({
 }: { diagrams?: boolean; text: string; streaming?: boolean; copyId: string; fontSize?: number }) {
   const html = useMemo(() => linkedAssistantHtml(text), [text]);
   const rootRef = useRef<HTMLDivElement>(null);
-  useDocCodeCopy(rootRef, html, true);
+  useDocCodeCopy(rootRef, html, true, 'assistant');
   const diagramViewer = useChatMermaid(rootRef, diagrams ? html : '');
   return (<>
     <div ref={rootRef} className="chat-bubble chat-them chat-md"
       style={fontSize === 15 ? undefined : { fontSize }}
       data-conversation-stream={streaming ? 'active' : undefined}
-      data-conversation-copy-root data-conversation-copy-id={copyId}
-      dangerouslySetInnerHTML={{ __html: html }} />
+      data-conversation-copy-root data-conversation-copy-id={copyId} />
     {diagramViewer}
   </>);
 }

@@ -15,6 +15,45 @@ afterEach(() => {
 });
 
 describe('assistant block copy', () => {
+  it('keeps scrolling blocks connected during streamed updates and copies the latest contents', () => {
+    const view = (text: string, streaming = true) => <StrictMode>
+      <AssistantMarkdown copyId="stream" text={text} streaming={streaming} />
+    </StrictMode>;
+    const text = '> | a |\n> | --- |\n> | 1 |\n\n    first\n\n| b |\n| --- |\n| 2 |';
+    const { container, rerender } = render(view(text));
+    const selector = '.md-table-scroll, .doc-code-scroll';
+    const blocks = Array.from(container.querySelectorAll(selector));
+    expect(blocks).toHaveLength(3);
+    const retained = new Set<Node>(container.querySelectorAll('table, tbody, tr, pre, code'));
+    blocks.forEach((block, index) => {
+      block.scrollLeft = index + 50;
+      for (let node: Element | null = block; node; node = node.parentElement) retained.add(node);
+    });
+    const observer = new MutationObserver(() => {});
+    observer.observe(container, { childList: true, subtree: true });
+    const updated = text + '\n| 3 |\n\n    second';
+    rerender(view(updated));
+    rerender(view(updated + ' line'));
+    rerender(view(updated + ' line\n\nDone', false));
+    const removed = observer.takeRecords().flatMap(record => Array.from(record.removedNodes));
+    observer.disconnect();
+    expect(removed.some(node => retained.has(node))).toBe(false);
+    const after = container.querySelectorAll(selector);
+    expect(after).toHaveLength(4);
+    blocks.forEach((block, index) => {
+      expect(after[index]).toBe(block);
+      expect(block.scrollLeft).toBe(index + 50);
+    });
+    const buttons = container.querySelectorAll('button');
+    expect(buttons).toHaveLength(5);
+    fireEvent.click(buttons[3]!);
+    expect(copyText).toHaveBeenLastCalledWith('| b |\n| --- |\n| 2 |\n| 3 |');
+    fireEvent.click(buttons[4]!);
+    expect(vi.mocked(copyText).mock.calls.at(-1)?.[0].trim()).toBe('second line');
+    rerender(view('Done', false));
+    expect(container.querySelectorAll(selector + ', button')).toHaveLength(0);
+  });
+
   it('skips hidden blocks and excludes hidden text from every copy action', () => {
     const text = [
       '> hi <span style="display:none">secret</span>',

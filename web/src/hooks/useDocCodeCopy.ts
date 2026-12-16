@@ -62,15 +62,52 @@ function visibleCopy<T extends HTMLElement>(block: T): T | null {
   return copy;
 }
 
-// The Markdown DOM is replaced wholesale. Keep controls outside each horizontal scroller.
+type CopyTargets = WeakMap<Node, { current: Node }>;
+
+// Keep native touch scrolling alive. WebKit can also reset scrollLeft when the
+// scroller stays mounted but its table is replaced. Each fresh copy button must
+// point at the retained live source, including when it sits inside a quote.
+function patchAssistant(live: Element, staged: Element, targets: CopyTargets) {
+  let current = live.firstChild;
+  for (const next of Array.from(staged.childNodes)) {
+    if (!current) {
+      live.append(next);
+      continue;
+    }
+    const previous = current;
+    current = previous.nextSibling;
+    const hasControls = next instanceof Element && next.querySelector('.doc-code-copy');
+    if (next instanceof Element && previous instanceof Element
+      && (hasControls || next.matches('.md-table-scroll, .doc-code-scroll, table, tbody, pre, code'))
+      && previous.cloneNode(false).isEqualNode(next.cloneNode(false))) {
+      patchAssistant(previous, next, targets);
+    } else if ((next instanceof Element && next.matches('.doc-code-copy')) || !previous.isEqualNode(next)) {
+      previous.replaceWith(next);
+      continue;
+    }
+    const target = targets.get(next);
+    if (target) target.current = previous;
+  }
+  while (current) {
+    const extra = current;
+    current = extra.nextSibling;
+    extra.remove();
+  }
+}
+
 export function useDocCodeCopy(
   rootRef: RefObject<HTMLElement | null>,
   html: string,
   enabled: boolean,
+  mode: 'document' | 'assistant' = 'document',
 ): void {
   useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root || !enabled) return;
+    const live = rootRef.current;
+    if (!live || !enabled) return;
+    const assistant = mode === 'assistant';
+    const root = assistant ? document.createElement('div') : live;
+    if (assistant) root.innerHTML = html;
+    const targets: CopyTargets = new WeakMap();
     const cleanups: Array<() => void> = [];
     function wrap<T extends HTMLElement>(source: T, label: string, text: (copy: T) => string, block: HTMLElement = source) {
       if (hidden(source, source.style)) return;
@@ -78,10 +115,6 @@ export function useDocCodeCopy(
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'doc-code-copy chat-copy-ignore';
-      const unbind = bindBlockCopy(button, () => {
-        const copy = visibleCopy(source);
-        return copy ? text(copy) : '';
-      }, label);
       block.replaceWith(shell);
       if (block.tagName === 'PRE') {
         shell.className = 'doc-code-block';
@@ -94,15 +127,18 @@ export function useDocCodeCopy(
         shell.className = 'chat-copy-block';
         shell.append(block, button);
       }
-      cleanups.push(() => {
-        unbind();
-        shell.replaceWith(block);
-      });
+      const target = { current: source };
+      targets.set(source, target);
+      cleanups.push(bindBlockCopy(button, () => {
+        const copy = visibleCopy(target.current);
+        return copy ? text(copy) : '';
+      }, label));
+      if (!assistant) cleanups.push(shell.replaceWith.bind(shell, block));
     }
     for (const pre of root.querySelectorAll('pre')) {
       wrap(pre, t('doc.copyCode'), copy => copy.textContent || '');
     }
-    if (root.classList.contains('chat-md')) {
+    if (assistant) {
       for (const table of root.querySelectorAll('.md-table-scroll > table')) {
         if (table instanceof HTMLTableElement) {
           wrap(table, t('doc.copyTable'), tableMarkdown, table.parentElement!);
@@ -119,7 +155,8 @@ export function useDocCodeCopy(
           return copyTextForRange(range);
         });
       }
+      patchAssistant(live, root, targets);
     }
     return () => cleanups.forEach(cleanup => cleanup());
-  }, [html, enabled, rootRef]);
+  }, [html, enabled, rootRef, mode]);
 }

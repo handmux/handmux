@@ -52,9 +52,8 @@ function DiagramViewer({ url, onClose }: { url: string; onClose: () => void }) {
   </OverlayPortal>);
 }
 
-// Run after useDocCodeCopy so source and diagram share one copy button. The Markdown
-// DOM is replaced on every delta. Keep the pending/completed render and view choice
-// per fence, retaining only diagrams present in this message's latest revision.
+// Run after useDocCodeCopy so source and diagram share one copy button.
+// Cache each fence's render and view choice, clearing its controls before the next patch.
 export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string) {
   const cache = useRef<Diagram[]>([]);
   const [viewer, setViewer] = useState<string | null>(null);
@@ -63,6 +62,7 @@ export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string
     cache.current = [];
     if (!root.current || !html.includes('data-chat-mermaid')) return;
     let disposed = false;
+    const cleanups: Array<() => void> = [];
     for (const code of root.current.querySelectorAll<HTMLElement>('pre > code[data-chat-mermaid]')) {
       const scroller = code.closest<HTMLElement>('.doc-code-scroll');
       const shell = scroller?.parentElement;
@@ -82,6 +82,7 @@ export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string
         note.className = 'md-mermaid-error chat-copy-ignore';
         note.textContent = t('doc.mermaidFailedDetails', { reason });
         shell.after(note);
+        cleanups.push(() => note.remove());
       };
       void diagram.image.then(url => {
         if (disposed) return;
@@ -115,9 +116,18 @@ export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string
         img.src = url;
         preview.append(img);
         shell.prepend(toggle, preview);
+        cleanups.push(() => {
+          img.onerror = null;
+          scroller.hidden = false;
+          preview.remove();
+          toggle.remove();
+        });
       }, error => fail(error instanceof Error ? error.message : t('doc.mermaidLoadFailed')));
     }
-    return () => { disposed = true; };
+    return () => {
+      disposed = true;
+      cleanups.forEach(cleanup => cleanup());
+    };
   }, [root, html]);
   return viewer && <DiagramViewer url={viewer} onClose={() => setViewer(null)} />;
 }

@@ -69,7 +69,11 @@ describe('assistant Mermaid diagrams', () => {
     fireEvent.click(toggle);
     expect(toggle.textContent).toBe('');
     expect(toggle.querySelector('svg path')!.getAttribute('d')).not.toBe(icon);
+    const scroller = container.querySelector('.doc-code-scroll')!;
+    scroller.scrollLeft = 85;
     rerender(view(fence + '\n\nmore'));
+    expect(container.querySelector('.doc-code-scroll')).toBe(scroller);
+    expect(scroller.scrollLeft).toBe(85);
     fireEvent.click(await screen.findByRole('button', { name: t('doc.viewDiagram') }));
     expect(draw).toHaveBeenCalledTimes(1);
     expect(container.querySelector('.doc-code-scroll')?.hasAttribute('hidden')).toBe(true);

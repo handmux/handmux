@@ -561,7 +561,7 @@ export default function AgentConversationView({
       setAtBottom(withinBottomJumpThreshold(element));
     }
   }, []);
-  useEffect(syncTranscriptPosition, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
+  useLayoutEffect(syncTranscriptPosition, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
   useEffect(() => {
     const anchor = pageAnchorRef.current;
     if (!conversation.loadingOlder && !requestInFlightRef.current && anchor
