@@ -2934,6 +2934,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .doc-code-copy svg { width: 13px; height: 13px; display: block; }
 .doc-code-copy:active { background: rgba(255,255,255,.14); }
 .doc-code-copy.is-copied { color: #6ee7a8; }
+.doc-code-copy.is-copy-failed { color: var(--danger, #ed6559); font-weight: 700; }
 /* Read-aloud could not start (the engine refused) — say so instead of leaving a dead tap. */
 .doc-speak-error { margin: 8px 12px 0; padding: 8px 10px; border-radius: 8px; background: #2a1f22;
   color: #f0a9a9; font-size: 13px; }
@@ -4084,8 +4085,14 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-md blockquote p { margin: .4em 0; }
 .chat-md input[type="checkbox"] { margin-right: 6px; vertical-align: middle; }
 .chat-md code { background: var(--ct-code-bg); padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
-.chat-md .doc-code-block { margin: 0 0 .5333333333333333em; }
-.chat-md .doc-code-scroll { background: var(--ct-code-bg); border-radius: 8px; }
+.chat-md .doc-code-block {
+  margin: 0 0 .5333333333333333em; padding-right: 40px;
+  background: var(--ct-code-bg); border-radius: 8px;
+}
+.chat-md .chat-copy-block { position: relative; padding-top: 40px; }
+.chat-md .chat-copy-block > .doc-code-copy:not(.is-copied, .is-copy-failed) {
+  background: var(--ct-chip); color: var(--ct-muted);
+}
 .chat-md .doc-code-scroll > pre { background: transparent; padding: 10px; }
 .chat-md pre code { background: none; padding: 0; }
 .chat-md .md-table-scroll { container-type: inline-size; }

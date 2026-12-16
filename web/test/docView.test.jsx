@@ -439,7 +439,7 @@ describe('DocView P1 document features', () => {
     installSpeechMock();
     await render({
       type: 'markdown', name: 'a.md', path: '/a.md',
-      content: '说明。\n\n```bash\necho hello\n```\n\n```js\nconst x = 1;\n```',
+      content: '> 说明。\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```bash\necho hello\n```\n\n```js\nconst x = 1;\n```',
     });
     await flush();
     const buttons = [...container.querySelectorAll('.doc-code-copy')];
