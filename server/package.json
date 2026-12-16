@@ -1,6 +1,6 @@
 {
   "name": "handmux",
-  "version": "0.38.3",
+  "version": "0.39.0",
   "description": "A mobile vibe-coding cockpit — built on tmux: drive your live session, Claude Code / Codex — anything a terminal can run — from your phone.",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -76,13 +76,13 @@
     "vitest": "^2.0.0"
   },
   "whatsNew": [
+    {"version":"0.39.0","date":"2026-12-16","zh":"手机上比较 Git 分支，按需恢复工作区会话","en":"Compare Git branches on mobile and restore selected sessions"},
     {"version":"0.38.3","date":"2026-12-14","zh":"修复 Codex 会话恢复问题，新增浏览器诊断信息","en":"Codex session recovery fixes and browser diagnostics"},
     {"version":"0.38.2","date":"2026-12-14","zh":"修复项目 Agent 恢复和终端关闭问题","en":"Fixes for resuming project Agents and closing stopped terminals"},
     {"version":"0.38.1","date":"2026-12-14","zh":"降低多窗格待机开销，修复 tmux 中文显示","en":"Lower idle overhead and corrected Chinese text in tmux"},
     {"version":"0.38.0","date":"2026-12-14","zh":"本机 Rex 终端接入与 Codex 对话回退","en":"Local Rex terminals and Codex conversation rollback"},
     {"version":"0.37.2","date":"2026-12-11","zh":"Codex 对话交互与历史回退修复","en":"Codex conversation controls and history fixes"},
     {"version":"0.37.1","date":"2026-12-07","zh":"项目目录、Agent 澄清与工作区快照","en":"Project directories, Agent questions, and workspace snapshots"},
-    {"version":"0.37.0","date":"2026-12-05","zh":"项目视角 · 文件就地编辑","en":"Project view · edit files in place"},
-    {"version":"0.36.0","date":"2026-10-22","zh":"对话定时消息 · 限额后定时继续","en":"Scheduled messages · plan a retry after usage limits"}
+    {"version":"0.37.0","date":"2026-12-05","zh":"项目视角 · 文件就地编辑","en":"Project view · edit files in place"}
   ]
 }

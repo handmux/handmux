@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-16
+
 ### Added
 
 - 对话表格右上角可复制整张 Markdown 表格，引用块可单独复制正文。
