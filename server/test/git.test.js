@@ -337,6 +337,8 @@ describe('file review', () => {
   });
 
   it('reads root and merge commits, including first-parent files, with a Chinese ref', async () => {
+    // With equal timestamps, git log can list the side commit after the root.
+    const { stdout: root } = await run('git', ['-C', project, 'rev-parse', 'HEAD']);
     await gitC(project, 'switch', '-qc', 'feature/查看');
     await fs.writeFile(join(project, 'side'), 'merged\n');
     await gitC(project, 'add', '.');
@@ -348,7 +350,7 @@ describe('file review', () => {
     const hash = commits[0].hash;
     expect(await query('commit', { hash })).toMatchObject({ merge: true, files: [{ path: 'side' }] });
     expect((await query('diff', { path: 'side', commit: hash })).diff).toContain('+merged');
-    expect((await query('diff', { path: 'c.txt', commit: commits.at(-1).hash })).diff).toContain('+clean');
+    expect((await query('diff', { path: 'c.txt', commit: root.trim() })).diff).toContain('+clean');
   });
 
   it('reports executable changes, binary content, literal pathspecs and deleted files', async () => {
