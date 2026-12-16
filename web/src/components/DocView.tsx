@@ -9,6 +9,7 @@ import { useMarkdownImages } from '../hooks/useMarkdownImages.js';
 import { useDocCodeCopy } from '../hooks/useDocCodeCopy.js';
 import { useDocScrollMemory } from '../hooks/useDocScrollMemory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { ApiError, downloadFile } from '../api.js';
 import { copyText } from '../clipboard.js';
 import { codeLanguage, MAX_HIGHLIGHT_CHARS, useHighlightedSource } from '../codeHighlight.js';
 import { renderMarkdown } from '../markdown.js';
@@ -18,7 +19,7 @@ import { installHeadingFolding } from '../docFolding.js';
 import { useDocMermaid, warmMermaid } from '../docMermaid.js';
 import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import {
-  CheckIcon, CopyIcon, MoreHorizontalIcon, PauseIcon, PencilIcon, PlayIcon, RefreshIcon, SearchIcon, StopIcon, TocIcon,
+  CheckIcon, CopyIcon, DownloadIcon, MoreHorizontalIcon, PauseIcon, PencilIcon, PlayIcon, RefreshIcon, SearchIcon, StopIcon, TocIcon,
 } from './icons.jsx';
 import { ReaderWrapButton, useReaderWrap } from './ReaderWrap.js';
 import { SourceSizeNotice } from './SourceSizeNotice.js';
@@ -197,6 +198,56 @@ function useNumberedSource(name: string, source: string, searching: boolean) {
   return { numberedSource, tooLarge };
 }
 
+type DownloadNotice = 'done' | 'missing' | 'failed';
+type DocDownload = { controller: AbortController; percent: number | null } | DownloadNotice | null;
+
+// Keep progress when 更多 is dismissed. Switching files detaches the old request from this menu
+// but lets the browser finish downloading the file the user selected.
+function useDocDownload(path: string | null) {
+  const [state, setState] = useState<DocDownload>(null);
+  const pending = typeof state === 'object' ? state : null;
+  const notice = typeof state === 'string' ? state : null;
+
+  useEffect(() => { setState(null); }, [path]);
+  useEffect(() => {
+    if (notice !== 'done') return;
+    const timer = setTimeout(() => setState(null), 2000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const start = async () => {
+    if (!isAbsolute(path) || pending) return;
+    const controller = new AbortController();
+    setState({ controller, percent: null });
+    const update = (next: DocDownload) => setState(current =>
+      typeof current === 'object' && current?.controller === controller ? next : current);
+    try {
+      await downloadFile(path, fraction => {
+        update({ controller, percent: Math.round(fraction * 100) });
+      }, controller.signal);
+      update('done');
+    } catch (error) {
+      if (controller.signal.aborted) update(null);
+      else update(error instanceof ApiError && error.status === 404 ? 'missing' : 'failed');
+    }
+  };
+
+  if (!isAbsolute(path)) return null;
+  return <>
+    <div className="doc-download-row">
+      <button type="button" className="doc-info-action doc-info-download" disabled={!!pending}
+        onClick={() => { void start(); }}>
+        <DownloadIcon />{t('doc.download')}{pending && (pending.percent === null ? '…' : ` ${pending.percent}%`)}
+      </button>
+      {pending && <button type="button" className="doc-info-action doc-download-cancel"
+        aria-label={t('common.cancel')} onClick={() => pending.controller.abort()}>{t('common.cancel')}</button>}
+    </div>
+    {notice && <div className="doc-download-notice" role={notice === 'done' ? 'status' : 'alert'}>
+      {notice === 'done' ? t('doc.downloadStarted') : notice === 'missing' ? t('app.docNotFound') : t('doc.downloadFailed')}
+    </div>}
+  </>;
+}
+
 // Render one doc behind the bar it always had: 开始/暂停 · 停止 · 倍速 on the left, A−/A+ pinned right.
 // markdown → shared pipeline (markdown.ts) → injected HTML; single-file html → sandboxed iframe
 // (allow-scripts, NOT allow-same-origin, so report JS can't reach our token or the parent page);
@@ -213,6 +264,7 @@ export default function DocView({
   const [fontIdx, setFontIdx] = useState<number>(readFontIndex);
   const [followPaused, setFollowPaused] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const downloadAction = useDocDownload(path);
   const [tocOpen, setTocOpen] = useState(false);
   const [toc, setToc] = useState<DocTocItem[]>([]);
   const [sourceCopied, setSourceCopied] = useState(false);
@@ -648,6 +700,7 @@ export default function DocView({
                         <RefreshIcon />{t('doc.reload')}
                       </button>
                     )}
+                    {downloadAction}
                     <button className="doc-info-action" onClick={onCopySource}>
                       {sourceCopied ? <CheckIcon /> : <CopyIcon />}
                       {sourceCopied ? t('common.copied') : t('doc.copySource')}

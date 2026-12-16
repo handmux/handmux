@@ -7,7 +7,7 @@ import { getBrowserDeviceId } from './storage.js';
 import { authenticationHeaders, authenticationError } from './authSession.js';
 import { mimeFromName } from './mime.js';
 import { t } from './i18n';
-import { SpeechNotRecognizedError } from './apiErrors.js';
+import { ApiError, SpeechNotRecognizedError } from './apiErrors.js';
 import { requestJson as req } from './apiRequest.js';
 import { observeServerVersion, SERVER_VERSION_HEADER } from './serverVersion.js';
 import { parseAsrSession } from './voice/providerRegistry.js';
@@ -914,18 +914,25 @@ export const gitCommit = (repo: string, hash: string): Promise<unknown> =>
 // fetch, so we get progress events for free). 50MB cap is enforced server-side.
 export type TransferProgress = (fraction: number) => void;
 
-export function downloadFile(path: string, onProgress?: TransferProgress): Promise<void> {
+export function downloadFile(path: string, onProgress?: TransferProgress, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
     const xhr = new XMLHttpRequest();
     xhr.open('GET', `/api/download?path=${encodeURIComponent(path)}`);
     for (const [name, value] of Object.entries(authenticationHeaders())) xhr.setRequestHeader(name, value);
     xhr.responseType = 'blob';
     xhr.onprogress = (e) => { if (onProgress && e.lengthComputable) onProgress(e.loaded / e.total); };
+    if (signal) {
+      const abort = () => xhr.abort();
+      signal.addEventListener('abort', abort, { once: true });
+      xhr.onloadend = () => signal.removeEventListener('abort', abort);
+      xhr.onabort = () => reject(signal.reason);
+    }
     xhr.onerror = () => reject(new Error('download failed'));
     xhr.onload = () => {
       observeServerVersion(xhr.getResponseHeader?.(SERVER_VERSION_HEADER));
       if (xhr.status === 401) { void authenticationError().then(reject); return; }
-      if (xhr.status < 200 || xhr.status >= 300) return reject(new Error(`download -> ${xhr.status}`));
+      if (xhr.status < 200 || xhr.status >= 300) return reject(new ApiError(`download -> ${xhr.status}`, xhr.status));
       const name = path.split('/').pop() || 'download';
       // Re-tag the blob from its extension when the server's type is generic/empty, so the OS records
       // the right MIME and "Open" launches the gallery/viewer instead of showing raw bytes.

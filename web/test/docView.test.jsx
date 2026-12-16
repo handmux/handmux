@@ -467,6 +467,81 @@ describe('DocView P1 document features', () => {
     expect(container.querySelectorAll('.doc-line-no')).toHaveLength(3);
   });
 
+  describe('原文件下载', () => {
+    let requests, save;
+    const action = () => container.querySelector('.doc-info-download');
+    beforeEach(() => {
+      requests = [];
+      vi.stubGlobal('XMLHttpRequest', class {
+        open(method, url) { this.method = method; this.url = url; }
+        setRequestHeader() {}
+        send() { requests.push(this); }
+        abort() { this.onabort(); }
+      });
+      vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+        createObjectURL: vi.fn(() => 'blob:file'), revokeObjectURL: vi.fn(),
+      }));
+      save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    });
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+    it.each([['markdown', '设计 #1.md'], ['html', 'demo.html'], ['text', 'a.ts']])(
+      'downloads the original %s file with its name, not the rendered preview', async (type, name) => {
+        const path = '/docs/' + name;
+        await render({ type, name, path, content: 'preview' });
+        await openMore();
+        expect(action()?.textContent).toBe('下载文件');
+        await click(action());
+        expect(requests).toHaveLength(1);
+        const xhr = requests[0];
+        expect(xhr.url).toBe('/api/download?path=' + encodeURIComponent(path));
+        const blob = new Blob(['original'], { type: type === 'html' ? 'text/html' : type === 'markdown' ? 'text/markdown' : 'text/plain' });
+        await act(async () => { xhr.status = 200; xhr.response = blob; xhr.onload(); });
+        expect(URL.createObjectURL.mock.calls[0][0]).toBe(blob);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(save.mock.instances[0].download).toBe(name);
+        expect(container.textContent).toContain('已交给浏览器下载');
+      });
+
+    it('keeps progress on reopening, allows cancellation and retry, and isolates tabs', async () => {
+      await render({ type: 'text', name: 'a.txt', path: '/a.txt', content: 'a' });
+      await openMore();
+      await click(action());
+      await act(async () => requests[0].onprogress({ lengthComputable: true, loaded: 1, total: 2 }));
+      await openMore();
+      await openMore();
+      expect(container.textContent).toContain('50%');
+      expect(action().disabled).toBe(true);
+      await act(async () => { container.querySelector('.doc-info-actions [aria-label="取消"]').click(); });
+      expect(action().disabled).toBe(false);
+      await click(action());
+      await act(async () => requests[1].onerror());
+      expect(container.querySelector('[role="alert"]').textContent).toContain('重试');
+      await click(action());
+      expect(requests).toHaveLength(3);
+      await render({ type: 'html', name: 'b.html', path: '/b.html', content: 'b' });
+      await act(async () => requests[2].onerror());
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(action().textContent).toBe('下载文件');
+    });
+
+    it('reports when the original file no longer exists', async () => {
+      await render({ type: 'html', name: 'report.html', path: '/report.html', content: 'cached' });
+      await openMore();
+      await click(action());
+      await act(async () => { requests[0].status = 404; requests[0].onload(); });
+      expect(container.querySelector('[role="alert"]').textContent).toBe('文件不存在');
+      expect(action().disabled).toBe(false);
+      expect(save).not.toHaveBeenCalled();
+    });
+
+    it('does not use a display name as a download path', async () => {
+      await render({ type: 'markdown', name: 'scratch.md', content: 'unsaved' });
+      await openMore();
+      expect(action()).toBeNull();
+    });
+  });
+
   it('shows 字数/字符数 and copies the Markdown source', async () => {
     const written = [];
     installClipboard(written);

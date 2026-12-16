@@ -2886,11 +2886,22 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .doc-wrap-toggle[aria-pressed="true"] { background: #2a4060; color: #7ab4f5; }
 .doc-zoom-icon { padding: 4px 9px; }
 .doc-zoom-icon svg { width: 17px; height: 17px; display: block; }
+/* Keep 更多 reachable even with the table of contents and 1.25× speech controls. */
+@media (max-width: 450px) {
+  .doc-toolbar:has(.doc-player) { padding-inline: 8px; gap: 3px; }
+  .doc-toolbar:has(.doc-player) :is(.doc-player, .doc-fonts) { gap: 3px; }
+  .doc-toolbar:has(.doc-player) .doc-zoom-btn { padding-inline: clamp(6px, 5vw - 10px, 9px); }
+}
 .doc-md-wrap .doc-wrap-toggle { position: relative; }
 .doc-md-wrap .doc-wrap-toggle::after { content: ''; position: absolute; inset: -8px -3px; }
 /* 更多 — a small floating popover anchored under its button (not a full sheet): file info + copy path.
    Same mechanics as Dropdown (outside-tap close) so it never becomes a modal for a glance. */
 .doc-info { position: relative; display: flex; }
+.doc-info > button::after { content: ''; position: absolute; inset: -8px -6px -8px -2px; }
+.doc-info > .doc-info-pop {
+  max-height: calc(100dvh - 128px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto; overscroll-behavior: contain;
+}
 .doc-info-pop { position: absolute; top: calc(100% + 8px); right: 0; z-index: var(--z-overlay-nested-content);
   width: min(84vw, 340px); padding: 12px; border-radius: 12px; background: #26282c;
   border: 1px solid #3a3c42; box-shadow: 0 14px 36px rgba(0,0,0,.6); transform-origin: top right;
@@ -2910,13 +2921,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
   border: 0; color: #8a93a0; touch-action: manipulation; }
 .doc-info-copy svg { width: 15px; height: 15px; display: block; }
 .doc-info-copy:active { color: #9db8ff; }
-/* Popover actions (重新加载 / 复制原文) — full-width rows with a leading icon, the app's usual
+/* Popover actions (重新加载 / 下载文件 / 复制原文) — full-width rows with a leading icon, the app's usual
    action-list shape (.sheet-action family). */
 .doc-info-actions { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .doc-info-action { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px;
   padding: 0 12px; border: 0; border-radius: 8px; background: #34363c; color: #cfe3ff; font-size: 14px;
   text-align: left; touch-action: manipulation; }
 .doc-info-action:active { background: #3d4047; }
+.doc-download-row { display: flex; gap: 6px; }
+.doc-download-row .doc-download-cancel { width: auto; flex: none; }
+.doc-download-notice { font-size: 13px; color: #c0cad6; padding: 0 4px; }
 .doc-info-action svg { width: 15px; height: 15px; flex: none; }
 /* The copy control is outside the inner horizontal scroller, so it stays pinned to the visible
    top-right while long code is scrolled sideways. */
