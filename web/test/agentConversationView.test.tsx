@@ -402,6 +402,12 @@ describe('generic Agent Conversation UI', () => {
     const cell = link.closest('td')!;
     expect(getComputedStyle(cell).whiteSpace).toBe('normal');
     expect(getComputedStyle(cell).overflowWrap).toBe('anywhere');
+    expect(cell.style.getPropertyValue('--chat-cell-width')).not.toBe('');
+    for (const column of [cell, container.querySelector('th')!]) {
+      const style = getComputedStyle(column);
+      expect(style.minWidth).toContain('--chat-cell-width');
+      expect(['', 'none']).toContain(style.maxWidth);
+    }
     expect(link.getAttribute('href')).toBe(url);
     const scroll = container.querySelector('.chat-md .md-table-scroll')!;
     expect(scroll.contains(cell)).toBe(true);

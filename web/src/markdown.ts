@@ -138,11 +138,23 @@ function noteInstead(img: Element, reason: string): void {
   img.replaceWith(note);
 }
 
+// Give auto table layout a reading floor, not a fixed column width. Estimate at most one
+// short line of rendered text while the DOM is detached. CSS resolves the actual font and space.
+function chatCellWidth(text: string): string {
+  let wide = 0, narrow = 0;
+  for (const char of text.trim()) {
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Extended_Pictographic}]/u.test(char)) wide++;
+    else narrow++;
+    if (wide * 2 + narrow >= 24) break;
+  }
+  return `calc(${wide}em + ${narrow}ch)`;
+}
+
 // Wide tables scroll sideways, but nothing said so. Wrapping each table in its own scroll box lets the
 // CSS fade the edge that still has content beyond it — pure CSS, position-aware, no scroll listeners:
 // the page-coloured layers are `background-attachment: local` (they move with the content) and cover the
 // shadow layers (`scroll`, pinned to the box) exactly while the table is scrolled to that edge.
-function wrapTables(root: HTMLElement): void {
+function wrapTables(root: HTMLElement, assistant: boolean): void {
   for (const table of Array.from(root.querySelectorAll('table'))) {
     const parent = table.parentElement;
     if (!parent || parent.classList.contains('md-table-scroll')) continue;
@@ -150,6 +162,11 @@ function wrapTables(root: HTMLElement): void {
     box.className = 'md-table-scroll';
     parent.insertBefore(box, table);
     box.appendChild(table);
+    if (assistant) {
+      for (const cell of table.querySelectorAll<HTMLElement>('th, td')) {
+        cell.style.setProperty('--chat-cell-width', chatCellWidth(cell.textContent ?? ''));
+      }
+    }
   }
 }
 
@@ -216,8 +233,8 @@ export interface RenderMarkdownOptions {
   /** Directory of the markdown FILE — resolves relative image srcs and switches on the
    *  authenticated inline-image pipeline. Omit for bubble mode (images stripped). */
   baseDir?: string | null;
-  /** Wrap bare URLs / doc paths in tap anchors (assistant bubbles). */
-  links?: boolean;
+  /** Assistant bubbles use tappable links, inline file citations and responsive tables. */
+  assistant?: boolean;
 }
 
 export function renderMarkdown(source: string, options: RenderMarkdownOptions = {}): string {
@@ -225,12 +242,12 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
   // Footnote definitions are lifted BEFORE parsing: left in place, marked renders `[^1]` as a link to
   // the definition text and swallows the definition line (see docFootnotes.ts).
   const { source: body, notes } = stripFootnoteDefs(stripFrontmatter(source || ''));
-  const parser = options.links && body.includes(FILE_CITATION_OPEN) ? assistantMarkdown : marked;
+  const parser = options.assistant && body.includes(FILE_CITATION_OPEN) ? assistantMarkdown : marked;
   root.innerHTML = DOMPurify.sanitize(parser.parse(body, { async: false }) as string);
   applyFootnotes(root, notes);
-  wrapTables(root);
+  wrapTables(root, !!options.assistant);
   if (options.baseDir) prepareMermaid(root); // doc mode only: a chat bubble renders no diagrams
   rewriteImages(root, options.baseDir ?? null);
-  if (options.links) linkify(root);
+  if (options.assistant) linkify(root);
   return root.innerHTML;
 }

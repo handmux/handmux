@@ -18,7 +18,7 @@ type TranscriptMessage = ConversationTimelineMessage;
 export function linkedAssistantHtml(text: string): string {
   // Bubble mode: no baseDir → inline images are stripped (alt text only), bare URLs / doc paths
   // become tappable anchors. See markdown.ts for the shared pipeline.
-  return renderMarkdown(text, { links: true });
+  return renderMarkdown(text, { assistant: true });
 }
 
 export function AssistantMarkdown({

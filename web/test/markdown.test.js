@@ -80,12 +80,12 @@ describe('renderMarkdown — doc mode images (baseDir set)', () => {
 
 describe('renderMarkdown — bubble mode images (no baseDir)', () => {
   it('strips images but keeps alt text', () => {
-    const out = renderMarkdown('![a diagram](diagram.png)', { links: true });
+    const out = renderMarkdown('![a diagram](diagram.png)', { assistant: true });
     expect(out).not.toContain('<img');
     expect(out).toContain('a diagram');
   });
   it('strips an image without alt entirely', () => {
-    const out = renderMarkdown('before ![](x.png) after', { links: true });
+    const out = renderMarkdown('before ![](x.png) after', { assistant: true });
     expect(out).not.toContain('<img');
     expect(out).toContain('before');
     expect(out).toContain('after');
@@ -99,9 +99,21 @@ describe('renderMarkdown — table scroll hint', () => {
   });
 
   it('wraps tables in bubble mode too, exactly once', () => {
-    const out = renderMarkdown('| a |\n| --- |\n| 1 |', { links: true });
+    const out = renderMarkdown('| a |\n| --- |\n| 1 |', { assistant: true });
     expect(out.match(/md-table-scroll/g)).toHaveLength(1);
     expect(out).not.toContain('md-table-scroll"><div');
+  });
+
+  it('gives chat cells content-sized reading widths without involving document previews', () => {
+    const source = '| 项目 | 日期 | 说明 |\n| --- | --- | --- |\n| **A** | 2026-12-16 | ' + '长'.repeat(60) + ' |';
+    const root = document.createElement('div');
+    root.innerHTML = renderMarkdown(source, { assistant: true });
+    const width = (selector) => root.querySelector(selector).style.getPropertyValue('--chat-cell-width');
+    expect(width('th')).toBe('calc(2em + 0ch)');
+    expect(width('td')).toBe('calc(0em + 1ch)');
+    expect(width('td:nth-child(2)')).toBe('calc(0em + 10ch)');
+    expect(width('td:last-child')).toBe('calc(12em + 0ch)');
+    expect(renderMarkdown(source, { baseDir: '/d' })).not.toContain('--chat-cell-width');
   });
 });
 
@@ -111,20 +123,20 @@ describe('renderMarkdown — sanitization still holds', () => {
     expect(out).not.toContain('onerror');
   });
   it('drops javascript: links', () => {
-    const out = renderMarkdown('[x](javascript:alert(1))', { links: true });
+    const out = renderMarkdown('[x](javascript:alert(1))', { assistant: true });
     expect(out).not.toContain('javascript:');
   });
 });
 
 describe('renderMarkdown — linkify (bubble mode)', () => {
   it('wraps a bare doc path in an anchor', () => {
-    const out = renderMarkdown('see /Users/x/notes.md please', { links: true });
+    const out = renderMarkdown('see /Users/x/notes.md please', { assistant: true });
     const anchor = /<a [^>]*data-handmux-output-link="doc"[^>]*>/.exec(out);
     expect(anchor).not.toBeNull();
     expect(out).toContain('/Users/x/notes.md');
   });
   it('wraps a bare URL in an anchor', () => {
-    const out = renderMarkdown('docs at https://example.com/x ok', { links: true });
+    const out = renderMarkdown('docs at https://example.com/x ok', { assistant: true });
     // marked auto-links the URL; the DOM pass keeps the anchor only because it resolves to a real
     // output link (an anchor to nowhere would have been unwrapped).
     expect(out).toContain('<a href="https://example.com/x"');
@@ -138,7 +150,7 @@ describe('renderMarkdown — linkify (bubble mode)', () => {
 describe('renderMarkdown — file citations', () => {
   it('shows just the filename for a workbook citation', () => {
     const root = document.createElement('div');
-    root.innerHTML = renderMarkdown('依据 :codex-file-citation{path="/uploads/！项目分析V18.xlsx" purpose="source" artifact_kind="workbook" sheet="01-刻度表" range="B2:H15"}', { links: true });
+    root.innerHTML = renderMarkdown('依据 :codex-file-citation{path="/uploads/！项目分析V18.xlsx" purpose="source" artifact_kind="workbook" sheet="01-刻度表" range="B2:H15"}', { assistant: true });
     expect(root.textContent.trim()).toBe('依据 ！项目分析V18.xlsx');
     expect(root.querySelector('a')).toBeNull();
   });
@@ -150,7 +162,7 @@ describe('renderMarkdown — file citations', () => {
     ['a live artifact ID', ':codex-file-citation{mode="live" path="notes.md"}'],
   ])('does not offer a file-opening action for %s', (_name, source) => {
     const root = document.createElement('div');
-    root.innerHTML = renderMarkdown(source, { links: true });
+    root.innerHTML = renderMarkdown(source, { assistant: true });
     expect(root.querySelector('a')).toBeNull();
   });
 });

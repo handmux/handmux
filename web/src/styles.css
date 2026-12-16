@@ -4088,10 +4088,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-md .doc-code-scroll { background: var(--ct-code-bg); border-radius: 8px; }
 .chat-md .doc-code-scroll > pre { background: transparent; padding: 10px; }
 .chat-md pre code { background: none; padding: 0; }
+.chat-md .md-table-scroll { container-type: inline-size; }
 .chat-md table { max-width: 100%; border-collapse: collapse; margin: 0 0 .5333333333333333em; }
+.chat-md tr:has(> :nth-child(2):last-child) { --chat-column-limit: 50cqi; }
 .chat-md th, .chat-md td {
-  /* A readable minimum lets wide tables scroll locally. The cap keeps one long cell from dominating. */
-  min-width: 4em; max-width: 18em;
+  /* Protect short values and about twelve characters of prose before scrolling.
+     Two columns can share a narrow box. Leave room for padding and collapsed borders. */
+  min-width: min(var(--chat-cell-width, 0px) + 17px, 12em + 17px, var(--chat-column-limit, 100cqi) - 1px);
   border: 1px solid var(--ct-line); padding: 4px 8px; text-align: left;
   white-space: normal; overflow-wrap: anywhere;
 }

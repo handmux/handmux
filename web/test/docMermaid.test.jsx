@@ -47,7 +47,7 @@ describe('mermaid fences in the pipeline', () => {
   });
 
   it('does not prepare diagrams in bubble mode', () => {
-    const html = renderMarkdown(FENCE, { links: true });
+    const html = renderMarkdown(FENCE, { assistant: true });
     expect(html).not.toContain('md-mermaid');
   });
 });
