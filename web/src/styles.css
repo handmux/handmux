@@ -4089,13 +4089,16 @@ button.cmd-text { background: none; border: none; text-align: left; }
   margin: 0 0 .5333333333333333em; padding-right: 40px;
   background: var(--ct-code-bg); border-radius: 8px;
 }
-.chat-md .chat-copy-block { position: relative; padding-top: 40px; }
-.chat-md .chat-copy-block > .doc-code-copy:not(.is-copied, .is-copy-failed) {
-  background: var(--ct-chip); color: var(--ct-muted);
+.chat-md .chat-copy-block { position: relative; }
+.chat-md .chat-copy-block > blockquote { padding-right: 40px; }
+/* Anchor the floating button to the visible table edge, even for a short table. */
+.chat-md .chat-copy-block:has(> .md-table-scroll) {
+  container-type: inline-size; display: grid; grid-template-columns: fit-content(100%);
 }
+.chat-md .md-table-scroll + .doc-code-copy { grid-column: 1 / 2; }
+.chat-md thead tr:first-child > th:last-child { padding-right: 40px; }
 .chat-md .doc-code-scroll > pre { background: transparent; padding: 10px; }
 .chat-md pre code { background: none; padding: 0; }
-.chat-md .md-table-scroll { container-type: inline-size; }
 .chat-md table { max-width: 100%; border-collapse: collapse; margin: 0 0 .5333333333333333em; }
 .chat-md tr:has(> :nth-child(2):last-child) { --chat-column-limit: 50cqi; }
 .chat-md th, .chat-md td {
