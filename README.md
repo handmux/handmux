@@ -102,6 +102,15 @@ Your computer needs **Node ≥ 22.16** and **tmux ≥ 3.0**; the phone just need
 
 Hit a bug, or wish handmux did something? [**Open an issue**](https://github.com/handmux/handmux/issues) — that's the channel that actually gets tracked (Chinese or English both welcome). Users in China can also join the [**WeChat user group**](https://handmux.com/#community).
 
+## Contributors
+
+Thank you for the ideas, bug reports, measurements, tests and code. [See everyone’s contributions](CONTRIBUTORS.md).
+
+| [<img src="https://github.com/Aisht669.png?size=80" width="40" alt=""><br>Aisht669](https://github.com/Aisht669)<br>[💡](https://github.com/handmux/handmux/issues/3) | [<img src="https://github.com/alexzeitgeist.png?size=80" width="40" alt=""><br>alexzeitgeist](https://github.com/alexzeitgeist)<br>[⚡ 🧪 💡](https://github.com/handmux/handmux/pull/16) | [<img src="https://github.com/duny31030.png?size=80" width="40" alt=""><br>duny31030](https://github.com/duny31030)<br>[🐛 🧪 💡](https://github.com/handmux/handmux/issues/10) |
+|:---:|:---:|:---:|
+| [<img src="https://github.com/envestcc.png?size=80" width="40" alt=""><br>envestcc](https://github.com/envestcc)<br>[🐛](https://github.com/handmux/handmux/issues/15) | [<img src="https://github.com/feiiiiii5.png?size=80" width="40" alt=""><br>feiiiiii5](https://github.com/feiiiiii5)<br>[💻 🧪](https://github.com/handmux/handmux/pull/18) | [<img src="https://github.com/JamKing7.png?size=80" width="40" alt=""><br>JamKing7](https://github.com/JamKing7)<br>[🐛 🧪](https://github.com/handmux/handmux/issues/6) |
+| [<img src="https://github.com/rhuang-astro.png?size=80" width="40" alt=""><br>rhuang-astro](https://github.com/rhuang-astro)<br>[🐛 ⚡ 🧪](https://github.com/handmux/handmux/issues/5) | [<img src="https://github.com/SkuynW.png?size=80" width="40" alt=""><br>SkuynW](https://github.com/SkuynW)<br>[🐛 💡](https://github.com/handmux/handmux/issues/4) | [<img src="https://github.com/ywkim.png?size=80" width="40" alt=""><br>ywkim](https://github.com/ywkim)<br>[🐛 💡 🧪](https://github.com/handmux/handmux/pull/13) |
+
 ## More
 
 **[📖 Docs](https://handmux.com/docs)** · **[🧭 Roadmap](ROADMAP.md)** · **[📝 Changelog](CHANGELOG.md)** · **[🔒 Security](SECURITY.md)** · License **AGPL-3.0**

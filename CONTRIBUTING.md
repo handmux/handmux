@@ -46,3 +46,14 @@ drives the unread dot on the settings gear). Skip pure bug fixes.
   `npm pack`, reinstalls the package globally, then restarts the prod process). Contributors don't need it.
 - Optional integrations gate themselves: when their config is absent the API returns 503 and the UI hides
   the control. Follow that pattern (`/api/config` capability flag + client-side hide) for any new one.
+
+## Community credit
+
+We follow the [All Contributors](https://allcontributors.org/) approach and maintain [community credits](CONTRIBUTORS.md) by hand. We welcome reproducible bug reports, benchmarks, design ideas, testing, docs, translations and community support. A proposal can earn credit even if a different implementation ships.
+
+- Preserve Git authorship when adapting code. Describe proposals and verification separately from shipped code.
+- When handling an issue or PR, thank the contributor for the specific work, link the outcome, and add or update their entry and both README galleries. Link the original thread. Keep one entry per person, sorted by GitHub login.
+- At release time, review new contributions since the previous public tag. Thank the people whose work informed this release and link their work.
+- Use public handles only. Keep private reports anonymous unless the contributor opts in. Honor requests for corrections or removal.
+
+我们手动维护[社区贡献者名单](CONTRIBUTORS.md)。即使 PR 没有合入，有价值的方案、复现、性能分析、测试、文档、翻译与社区答疑也值得署名。采纳代码时保留原作者，处理反馈时说明贡献和结果，发版时感谢帮助改进该版本的贡献者。私下反馈默认匿名，可随时申请更正或移除署名。
