@@ -3049,7 +3049,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   .doc-md .md-mermaid.is-loading::after { animation: doc-img-loading 1.6s linear infinite; }
 }
 .doc-md .md-mermaid svg { max-width: 100%; height: auto; }
-.doc-md .md-mermaid-error { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: #1b222b;
+.doc-md .md-mermaid-error, .chat-md .md-mermaid-error { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: #1b222b;
   color: #9fb0c0; font-size: 13px; }
 
 /* The fold icon scales with the heading and contributes no text to find or read-aloud. */
@@ -4089,6 +4089,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
   margin: 0 0 .5333333333333333em; padding-right: 40px;
   background: var(--ct-code-bg); border-radius: 8px;
 }
+.chat-md .doc-code-block:has(> .chat-mermaid-toggle) { padding-right: 0; }
+.chat-mermaid-toggle { display: block; min-height: 44px; padding: 0 12px; background: none;
+  border: 0; font-size: .88em; color: var(--ct-accent); }
+.chat-mermaid-preview { width: 100%; min-height: 44px; padding: 8px; cursor: zoom-in; border: 0;
+  border-radius: 8px; background: #1b1d22; }
+.chat-mermaid-preview img { display: block; margin: auto; width: 100%; max-height: 50vh; object-fit: contain; }
+.md-img-viewer-close svg { width: 20px; height: 20px; vertical-align: middle; }
 .chat-md .chat-copy-block { position: relative; }
 .chat-md .chat-copy-block > blockquote { padding-right: 40px; }
 /* Anchor the floating button to the visible table edge, even for a short table. */

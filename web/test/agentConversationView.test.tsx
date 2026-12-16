@@ -3364,6 +3364,43 @@ describe('generic Agent Conversation UI', () => {
     expect(scroll.scrollTop).toBe(0);
   });
 
+  it('keeps following when a diagram shrinks the transcript, but respects readers as images load', () => {
+    const first = controller({ hasMore: true, loadOlder: vi.fn(async () => {}), items: [{
+      key: 'reply', provisional: false,
+      item: {
+        id: 'reply', sessionId: 'session-1', status: 'complete',
+        kind: 'message', role: 'assistant', content: [{ type: 'text', text: 'reply' }],
+      },
+    }] });
+    const { container, rerender } = render(<AgentConversationView conversation={first} />);
+    const scroll = container.querySelector('.chat-scroll') as HTMLDivElement;
+    let height = 900;
+    let top = 500;
+    Object.defineProperties(scroll, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (n: number) => { top = Math.min(n, height - 400); } },
+    });
+    fireEvent.scroll(scroll);
+    height = 400;
+    top = 0;
+    fireEvent.scroll(scroll);
+    expect(first.loadOlder).not.toHaveBeenCalled();
+    height = 650;
+    rerender(<AgentConversationView conversation={{ ...first, items: [...first.items] }} />);
+    expect(top).toBe(250);
+    const img = document.createElement('img');
+    container.querySelector('.chat-md')!.append(img);
+    height = 800;
+    fireEvent.load(img);
+    expect(top).toBe(400);
+    top = 200;
+    fireEvent.scroll(scroll);
+    height = 950;
+    fireEvent.load(img);
+    expect(top).toBe(200);
+  });
+
   it('keeps generic live updates from taking a reader viewport until explicitly requested', () => {
     const item = (key: string) => ({
       key, provisional: false,

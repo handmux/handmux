@@ -551,7 +551,7 @@ export default function AgentConversationView({
     const timer = window.setTimeout(() => setShowEntrySpinner(true), HISTORY_SPINNER_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [locatingCompletedEntry]);
-  useEffect(() => {
+  const syncTranscriptPosition = useCallback(() => {
     const element = scrollRef.current;
     if (element && !pointerGestureActiveRef.current && stickBottomRef.current && !readingRef.current) {
       element.scrollTop = element.scrollHeight;
@@ -560,7 +560,8 @@ export default function AgentConversationView({
     } else if (element && !pointerGestureActiveRef.current) {
       setAtBottom(withinBottomJumpThreshold(element));
     }
-  }, [conversation.items, locatingCompletedEntry]);
+  }, []);
+  useEffect(syncTranscriptPosition, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
   useEffect(() => {
     const anchor = pageAnchorRef.current;
     if (!conversation.loadingOlder && !requestInFlightRef.current && anchor
@@ -671,6 +672,13 @@ export default function AgentConversationView({
       onScrollCapture={copy.onScroll}
       onClickCapture={copy.onClickCapture}>
       {hasTimeline ? <div className="chat-scroll" ref={scrollRef}
+        onLoadCapture={(event) => {
+          // Inline diagrams acquire their final height after the message update.
+          const element = event.currentTarget;
+          if (!(event.target instanceof HTMLImageElement) || !element.contains(event.target)) return;
+          syncTranscriptPosition();
+          if (conversation.hasMore) setHistoryFitsViewport(element.clientHeight > 0 && element.scrollHeight <= element.clientHeight);
+        }}
         onPointerUp={() => {
           pointerGestureActiveRef.current = false;
           copy.cancel();
@@ -700,7 +708,6 @@ export default function AgentConversationView({
           const element = scrollRef.current;
           if (!element) return;
           const previousTop = lastScrollTopRef.current;
-          const movingUp = element.scrollTop < previousTop - 1;
           const movingDown = element.scrollTop > previousTop + 1;
           lastScrollTopRef.current = element.scrollTop;
           const anchor = pageAnchorRef.current;
@@ -720,6 +727,9 @@ export default function AgentConversationView({
             0, element.scrollHeight - element.scrollTop - element.clientHeight,
           );
           const atTrueBottom = bottomDistance <= BOTTOM_REJOIN_PX;
+          // A source block shrinking to a shorter diagram clamps scrollTop at the
+          // new bottom. That native scroll is neither reading nor a history request.
+          const movingUp = !atTrueBottom && element.scrollTop < previousTop - 1;
           if (movingUp) enterReadingMode();
           else if (atTrueBottom && movingDown && Date.now() - lastScrollGestureAtRef.current < 5_000) {
             readingRef.current = false;

@@ -11,6 +11,7 @@ import type { AgentConversationController } from '../hooks/useAgentConversation.
 import type { ConversationContentBlock } from '../agentConversationTypes.js';
 import type { ReactNode } from 'react';
 import CompactionDetail, { CompactionBanner } from './CompactionDetail.js';
+import { useChatMermaid } from './ChatMermaid.js';
 import { ReplyIcon } from './icons.js';
 
 type TranscriptMessage = ConversationTimelineMessage;
@@ -26,17 +27,20 @@ export function AssistantMarkdown({
   streaming = false,
   copyId,
   fontSize = 15,
-}: { text: string; streaming?: boolean; copyId: string; fontSize?: number }) {
+  diagrams = true,
+}: { diagrams?: boolean; text: string; streaming?: boolean; copyId: string; fontSize?: number }) {
   const html = useMemo(() => linkedAssistantHtml(text), [text]);
   const rootRef = useRef<HTMLDivElement>(null);
   useDocCodeCopy(rootRef, html, true);
-  return (
+  const diagramViewer = useChatMermaid(rootRef, diagrams ? html : '');
+  return (<>
     <div ref={rootRef} className="chat-bubble chat-them chat-md"
       style={fontSize === 15 ? undefined : { fontSize }}
       data-conversation-stream={streaming ? 'active' : undefined}
       data-conversation-copy-root data-conversation-copy-id={copyId}
       dangerouslySetInnerHTML={{ __html: html }} />
-  );
+    {diagramViewer}
+  </>);
 }
 
 export function TypingDots() {
@@ -242,7 +246,7 @@ export function ConversationEntry({
     </div>;
   }
   const content = message.role !== 'user'
-    ? <AssistantMarkdown text={message.text || ''} streaming={!!message.streaming}
+    ? <AssistantMarkdown diagrams={message.role === 'assistant'} text={message.text || ''} streaming={!!message.streaming}
       copyId={`${copyId}:message`} fontSize={fontSize} />
     : <div className="chat-bubble chat-me" data-conversation-copy-root
       data-conversation-copy-id={`${copyId}:message`}

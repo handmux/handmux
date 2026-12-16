@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- 助手回复中的 Mermaid 代码块写完后会自动显示图表。点图可全屏缩放、拖动查看，也可查看和复制源码。渲染失败时保留源码。用户发送的消息仍按原文显示。
+
 ## [0.39.0] - 2026-12-16
 
 ### Added

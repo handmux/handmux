@@ -9,7 +9,7 @@
 // src. In doc mode (baseDir set) local images become <img data-handmux-src="<abs path>"> placeholders
 // that useMarkdownImages fills with an authenticated blob URL. In bubble mode images are stripped
 // entirely (terminal agents don't inline local images) — alt text survives, nothing else.
-import { Marked, marked } from 'marked';
+import { Marked, marked, type Token } from 'marked';
 import DOMPurify from 'dompurify';
 import { findOutputLinks } from './docDecorations.js';
 import { isAbsolute, joinPath } from './docPath.js';
@@ -243,10 +243,32 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
   // the definition text and swallows the definition line (see docFootnotes.ts).
   const { source: body, notes } = stripFootnoteDefs(stripFrontmatter(source || ''));
   const parser = options.assistant && body.includes(FILE_CITATION_OPEN) ? assistantMarkdown : marked;
-  root.innerHTML = DOMPurify.sanitize(parser.parse(body, { async: false }) as string);
+  // Marked accepts an unfinished fence at EOF. Only a matching closer in the actual
+  // Markdown token makes a streamed diagram ready. Never trust markers in raw HTML.
+  let marker = '';
+  function collectDiagram(token: Token): void {
+    if (token.type !== 'code' || !/^mermaid(?:\s|$)/i.test(token.lang ?? '')) return;
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(token.raw)?.[1];
+    const close = /\n {0,3}(`{3,}|~{3,})[ \t]*\n*$/.exec(token.raw)?.[1];
+    if (open && close?.startsWith(open)) {
+      marker ||= 'chat-mermaid-' + Math.random().toString(36).slice(2);
+      token.lang = marker;
+    }
+  }
+  const html = parser.parse(body, {
+    async: false,
+    ...(options.assistant && /mermaid/i.test(body) ? { walkTokens: collectDiagram } : {}),
+  });
+  root.innerHTML = DOMPurify.sanitize(html as string, { FORBID_ATTR: ['data-chat-mermaid'] });
+  if (marker) {
+    for (const code of root.querySelectorAll<HTMLElement>(`pre > code.language-${marker}`)) {
+      code.className = 'language-mermaid';
+      code.dataset.chatMermaid = '';
+    }
+  }
   applyFootnotes(root, notes);
   wrapTables(root, !!options.assistant);
-  if (options.baseDir) prepareMermaid(root); // doc mode only: a chat bubble renders no diagrams
+  if (options.baseDir) prepareMermaid(root);
   rewriteImages(root, options.baseDir ?? null);
   if (options.assistant) linkify(root);
   return root.innerHTML;

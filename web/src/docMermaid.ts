@@ -10,7 +10,7 @@
 // mermaid renders SVG; `securityLevel: 'strict'` (mermaid's default, set explicitly) keeps its own
 // sanitisation of labels and disables click handlers. The result is also marked data-tts-skip, so the
 // read-aloud never walks SVG text, and find ignores it.
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import type { RefObject } from 'react';
 import { t } from './i18n';
 
@@ -84,13 +84,26 @@ export function warmMermaid(): Promise<typeof import('mermaid')> {
   return warmModule;
 }
 
+export async function renderMermaidSvg(source: string): Promise<string> {
+  const { default: mermaid } = await warmMermaid().catch(() => {
+    throw new Error(t('doc.mermaidLoadFailed'));
+  });
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    suppressErrorRendering: true,
+    theme: 'dark',
+    fontFamily: 'inherit',
+  });
+  const { svg } = await mermaid.render(`handmux-mermaid-${++diagramSeq}`, source);
+  return svg;
+}
+
 export function useDocMermaid(
   rootRef: RefObject<HTMLElement | null>,
   html: string,
   enabled: boolean,
 ): void {
-  const seq = useRef(0);
-
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !enabled) return undefined;
@@ -99,27 +112,11 @@ export function useDocMermaid(
     let cancelled = false;
 
     void (async () => {
-      let mermaid: typeof import('mermaid').default;
-      try {
-        mermaid = (await warmMermaid()).default;
-      } catch {
-        if (!cancelled) blocks.forEach((block) => revealSource(block, t('doc.mermaidLoadFailed')));
-        return;
-      }
-      if (cancelled) return;
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: 'strict',
-        theme: 'dark',
-        fontFamily: 'inherit',
-      });
       for (const block of blocks) {
         if (cancelled) return;
         const source = sourceOf(block);
         try {
-          seq.current += 1;
-          diagramSeq += 1;
-          const { svg } = await mermaid.render(`handmux-mermaid-${diagramSeq}-${seq.current}`, source);
+          const svg = await renderMermaidSvg(source);
           if (cancelled) return;
           block.classList.remove('is-loading');
           // The SVG is produced by mermaid's own renderer and, with securityLevel 'strict', mermaid
