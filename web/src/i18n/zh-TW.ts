@@ -770,6 +770,8 @@ export default {
   'doc.reload': '重新載入',
   'doc.words': '字數',
   'doc.chars': '字元數',
+  'doc.largeSource': '檔案較大，已使用純文字預覽',
+  'doc.largeDiff': '差異較大，已略過語法上色',
   'doc.anchorMissing': '找不到標題 #{anchor}，檔案已開啟',
   'doc.imageLoadFailed': '圖片載入失敗',
   'doc.imageNotFound': '圖片檔案不存在',

@@ -323,7 +323,7 @@ describe('DocView 查找', () => {
   });
 
   it('keeps unknown and oversized text literal and skips excessive line markup', async () => {
-    for (const [name, content] of [['a.log', 'public class X {}'], ['x.java', 'a'.repeat(70_000)], ['x.java', '\n'.repeat(5000)]]) {
+    for (const [name, content] of [['a.log', 'public class X {}'], ['x.java', 'a'.repeat(131073)], ['x.java', '\n'.repeat(5000)]]) {
       await render({ type: 'text', name, content });
       const text = container.querySelector('.doc-text');
       expect(text.textContent).toBe(content);
@@ -904,6 +904,28 @@ describe('background source highlighting', () => {
     expect(text.querySelector('.hljs-keyword')).toBeNull();
     await act(() => root.render(null));
     expect(workers[2].terminate).toHaveBeenCalled();
+  });
+
+  it('keeps 4000 terminated lines eligible and briefly explains the plain text fallback', async () => {
+    vi.useFakeTimers();
+    const postMessage = vi.fn();
+    vi.stubGlobal('Worker', class { postMessage = postMessage; terminate = vi.fn(); });
+    const open = (content, name = 'Main.java') => render({ type: 'text', name, content });
+    const notice = () => container.querySelector('.doc-info-note');
+    const code = 'public class Main {}\n'.repeat(4000);
+    await open(code);
+    expect(postMessage).toHaveBeenCalledWith({ language: 'java', source: code });
+    expect(notice()).toBeNull();
+    await open(code + 'x');
+    expect(notice().textContent).toContain('纯文本');
+    expect(container.querySelector('.doc-text').textContent).toBe(code + 'x');
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(notice()).toBeNull();
+    await open('x'.repeat(131073), 'Other.java');
+    expect(notice()).not.toBeNull();
+    await open(code, 'data.log');
+    expect(notice()).toBeNull();
+    expect(postMessage).toHaveBeenCalledTimes(1);
   });
 
   it('keeps numbered text when workers are unavailable, blocked, fail or time out', async () => {

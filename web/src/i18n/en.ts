@@ -1747,6 +1747,8 @@ export default {
   'doc.editDiscardAction': 'Discard',
   'doc.words': 'Words',
   'doc.chars': 'Characters',
+  'doc.largeSource': 'Showing this large file as plain text.',
+  'doc.largeDiff': 'Syntax highlighting is off for this large diff.',
   'doc.anchorMissing': 'No heading named #{anchor} — the file was still opened.',
   'doc.imageLoadFailed': 'Image could not be loaded',
   'doc.imageNotFound': 'Image file not found',

@@ -51,6 +51,13 @@ describe('GitReader', () => {
     });
   });
 
+  it('explains a large patch without losing its added lines', async () => {
+    gitDiff.mockResolvedValueOnce({ ...added, diff: added.diff.replace('body {}', 'body {}\n+'.repeat(15000)) });
+    const { container } = render(<GitReader {...props} />);
+    await screen.findByText(t('doc.largeDiff'));
+    expect(container.querySelector('.git-diff-add').textContent).toContain('body {}');
+  });
+
   it('previews an untracked file as added lines', async () => {
     gitDiff.mockResolvedValueOnce(added);
     const { container } = render(<GitReader {...props} />);

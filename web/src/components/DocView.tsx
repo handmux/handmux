@@ -21,6 +21,7 @@ import {
   CheckIcon, CopyIcon, MoreHorizontalIcon, PauseIcon, PencilIcon, PlayIcon, RefreshIcon, SearchIcon, StopIcon, TocIcon,
 } from './icons.jsx';
 import { ReaderWrapButton, useReaderWrap } from './ReaderWrap.js';
+import { SourceSizeNotice } from './SourceSizeNotice.js';
 import ImageViewer from './ImageViewer.jsx';
 import DocToc from './DocToc.jsx';
 import type { DocTocItem } from './DocToc.jsx';
@@ -165,11 +166,19 @@ const slugifyHeading = (text: string): string => (
 // Number logical lines with empty markers. Their labels live in CSS, outside selection,
 // search and the source copied from the file-info menu. A short file can still contain
 // thousands of empty lines, so bound DOM work independently of the highlighter.
-function useNumberedSource(name: string, source: string, searching: boolean): string | null {
-  const enabled = useMemo(() => !!source && source.length <= MAX_HIGHLIGHT_CHARS
-    && !!codeLanguage(name) && source.split('\n', 4001).length <= 4000, [name, source]);
+const MAX_NUMBERED_LINES = 4000;
+
+function useNumberedSource(name: string, source: string, searching: boolean) {
+  const known = !!source && !!codeLanguage(name);
+  const tooLarge = useMemo(() => {
+    if (!known) return false;
+    if (source.length > MAX_HIGHLIGHT_CHARS) return true;
+    const lines = source.endsWith('\n') ? source.slice(0, -1) : source;
+    return lines.split('\n', MAX_NUMBERED_LINES + 1).length > MAX_NUMBERED_LINES;
+  }, [known, source]);
+  const enabled = known && !tooLarge;
   const highlighted = useHighlightedSource(enabled ? name : '', source);
-  return useMemo(() => {
+  const numberedSource = useMemo(() => {
     if (!enabled) return null;
     // runFind works on individual text nodes. During search keep each line contiguous
     // so e.g. "public class" matches across two otherwise separate keyword spans.
@@ -185,6 +194,7 @@ function useNumberedSource(name: string, source: string, searching: boolean): st
     const finalBreak = source.endsWith('\n') ? html.lastIndexOf('\n') : -1;
     return marker() + html.replace(/\n/g, (_, at) => at === finalBreak ? '\n' : '\n' + marker()).replace(/\r/g, '&#13;');
   }, [enabled, highlighted, source, searching]);
+  return { numberedSource, tooLarge };
 }
 
 // Render one doc behind the bar it always had: 开始/暂停 · 停止 · 倍速 on the left, A−/A+ pinned right.
@@ -208,7 +218,7 @@ export default function DocView({
   const [sourceCopied, setSourceCopied] = useState(false);
   const sourceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [findOpen, setFindOpen] = useState(false);
-  const numberedSource = useNumberedSource(name, type === 'text' ? content || '' : '', findOpen);
+  const { numberedSource, tooLarge } = useNumberedSource(name, type === 'text' ? content || '' : '', findOpen);
   const [query, setQuery] = useState('');
   const [matchCount, setMatchCount] = useState(0);
   const [matchIndex, setMatchIndex] = useState(-1);
@@ -667,6 +677,7 @@ export default function DocView({
       style={findOpen && keyboardInset > 0 ? { paddingBottom: `${keyboardInset}px` } : undefined}>
       {toolbar}
 
+      {tooLarge && <SourceSizeNotice key={path ?? name} />}
       {anchorNotice && <div className="doc-info-note" role="status">{anchorNotice}</div>}
 
       {(speech.failure || readNotice) && (

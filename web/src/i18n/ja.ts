@@ -760,6 +760,8 @@ export default {
   'doc.reload': '再読み込み',
   'doc.words': '語数',
   'doc.chars': '文字数',
+  'doc.largeSource': 'ファイルが大きいため、プレーンテキストで表示しています',
+  'doc.largeDiff': '差分が大きいため、構文の強調表示を省略しました',
   'doc.anchorMissing': '見出し #{anchor} が見つかりません（ファイルは開きました）',
   'doc.imageLoadFailed': '画像を読み込めませんでした',
   'doc.imageNotFound': '画像ファイルが見つかりません',

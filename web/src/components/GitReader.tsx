@@ -4,7 +4,8 @@ import { fetchDoc, gitDiff } from '../api.js';
 import { ApiError } from '../apiErrors.js';
 import { copyText } from '../clipboard.js';
 import { parseGitDiff, type GitChange, type GitDiffResponse } from '../gitContracts.js';
-import { MAX_HIGHLIGHT_CHARS, useCodeHighlighter } from '../codeHighlight.js';
+import { SourceSizeNotice } from './SourceSizeNotice.js';
+import { codeLanguage, MAX_HIGHLIGHT_CHARS, useCodeHighlighter } from '../codeHighlight.js';
 import { numberHunk, parseDiff, type GitDiffHunk } from '../gitDiff.js';
 import { gitWatch } from '../gitReview.js';
 import { useLongPress } from '../hooks/useLongPress.js';
@@ -304,6 +305,7 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
   const renamed = entry.oldPath && entry.oldPath !== entry.path;
   let remaining = limit;
   return <>
+    {hunks.length > 0 && !colorize && !data.truncated && codeLanguage(entry.path) && <SourceSizeNotice diff />}
     {data.truncated && <div className="git-diff-trunc">{t('git.diffTruncated')}</div>}
     {renamed && <div className="git-notice git-reader-path">{entry.oldPath} → {entry.path}</div>}
     {oldMode && newMode && <div className="git-notice">{oldMode} → {newMode}</div>}

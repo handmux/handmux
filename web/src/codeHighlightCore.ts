@@ -1,6 +1,6 @@
 import type { CodeLanguage } from './codeLanguage.js';
 
-export const MAX_HIGHLIGHT_CHARS = 64 * 1024;
+export const MAX_HIGHLIGHT_CHARS = 128 * 1024;
 export type Highlighter = (text: string) => string | null;
 
 // Explicit imports keep each grammar lazy, with no runtime paths derived from user input.
@@ -62,7 +62,7 @@ export async function loadHighlighter(language: CodeLanguage): Promise<Highlight
     try {
       // Only Highlight.js produces markup. It escapes all source, including HTML literals.
       const html = hljs.highlight(text, { language, ignoreIllegals: true }).value;
-      if ((html.match(/<span /g)?.length ?? 0) > (text.includes('\n') ? 5000 : 80)) return null;
+      if ((html.match(/<span /g)?.length ?? 0) > (text.includes('\n') ? 12_000 : 80)) return null;
       return html;
     } catch {
       return null;

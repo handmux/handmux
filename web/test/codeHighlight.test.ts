@@ -37,6 +37,15 @@ describe('code reader language selection', () => {
     expect(preview.querySelector('.hljs-' + token)?.textContent).toBe(text);
   });
 
+  it('colors Java above the previous size and token caps, retaining a bounded output', async () => {
+    const { result } = renderHook(() => useCodeHighlighter('Main.java'));
+    await waitFor(() => expect(result.current).toBeTypeOf('function'));
+    const line = '    public final boolean isMember = true;\n';
+    const code = line.repeat(2000);
+    expect(result.current!(code)).toContain('hljs-keyword');
+    expect(result.current!(code + line)).toBeNull();
+  });
+
   it('drops stale grammars immediately and skips generated and dense input', async () => {
     const { result, rerender } = renderHook(name => useCodeHighlighter(name), { initialProps: 'a.ts' });
     await waitFor(() => expect(result.current).toBeTypeOf('function'));

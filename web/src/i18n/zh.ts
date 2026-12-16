@@ -1744,6 +1744,8 @@ export default {
   'doc.editDiscardAction': '放弃',
   'doc.words': '字数',
   'doc.chars': '字符数',
+  'doc.largeSource': '文件较大，已使用纯文本预览',
+  'doc.largeDiff': '差异较大，已跳过语法高亮',
   'doc.anchorMissing': '没有找到标题 #{anchor}，文件已打开',
   'doc.imageLoadFailed': '图片加载失败',
   'doc.imageNotFound': '图片文件不存在',

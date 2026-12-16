@@ -760,6 +760,8 @@ export default {
   'doc.reload': '새로 고침',
   'doc.words': '단어 수',
   'doc.chars': '문자 수',
+  'doc.largeSource': '파일이 커서 일반 텍스트로 표시합니다',
+  'doc.largeDiff': '변경 내용이 많아 구문 강조를 생략했습니다',
   'doc.anchorMissing': '제목 #{anchor}을(를) 찾지 못했습니다(파일은 열었습니다)',
   'doc.imageLoadFailed': '이미지를 불러오지 못했습니다',
   'doc.imageNotFound': '이미지 파일이 없습니다',
