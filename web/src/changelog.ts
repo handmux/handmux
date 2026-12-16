@@ -19,6 +19,36 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.39.0',
+    date: '2026-12-16',
+    highlight: {
+      zh: '手机上比较 Git 分支，按需恢复工作区会话',
+      en: 'Compare Git branches on mobile and restore selected sessions',
+    },
+    items: {
+      zh: [
+        'Git 面板同屏查看改动与提交，浏览工作树、远端分支和分支独有的改动。确认刷新后才从远端拉取记录。',
+        '差异页可逐个翻阅文件、区分已暂存和未暂存改动、复制代码或行号位置。文件和差异页共用自动换行设置。',
+        '在设置 → 通用 → 工作区恢复中选择快照和会话，重名时可改名，也可选择是否绑定到本机。首页只显示提示。',
+        '对话表格在宽屏充分利用空间，窄屏可横滑。点右上角可复制 Markdown 表格或引用正文。',
+        'Codex 会话可同步其他设备修改的模型、思考强度和 Fast 状态。模型列表按会话复用一天，支持手动刷新。',
+        '减少多设备查看终端和项目时的重复查询，弱网刷新失败时保留上次画面。',
+        '修复刚入队的消息有时无法立刻引导，以及部分 Codex 提问需先上翻才能回退编辑的问题。',
+        '修复部分 Codex 连接暂时不可用时影响其他会话保存的问题。',
+      ],
+      en: [
+        'See changes and history together, browse worktrees and remote branches, and compare branch contributions. Fetch from a remote only after confirmation.',
+        'Step through files, review staged and unstaged changes separately, and copy code or line references. File and diff views share a wrap setting.',
+        'Choose a snapshot and sessions in Settings → General → Workspace recovery. Rename conflicts and choose whether to bind restored sessions to this device. The home screen shows a hint.',
+        'Tables use available width and scroll sideways on narrow screens. Copy a Markdown table or quoted text from the top right.',
+        'Codex reflects model, reasoning effort and Fast changes from other devices. Each running session reuses its model list for a day and supports manual refresh.',
+        'Fewer repeated terminal and project queries across devices. A failed refresh on a weak connection keeps the last view.',
+        'Fixed steering newly queued messages and missing revert-and-edit actions on older Codex prompts.',
+        'Fixed a temporary Codex connection failure disrupting workspace saves for other sessions.',
+      ],
+    },
+  },
+  {
     version: '0.38.3',
     date: '2026-12-14',
     highlight: {
