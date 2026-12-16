@@ -599,7 +599,7 @@ export default {
   'filebrowser.savedToDownloads': '已儲存「{name}」到「下載」資料夾，可在系統檔案管理員查看',
   'filebrowser.noMatches': '沒有符合的檔案或目錄',
   'filebrowser.tooMany': '共 {total} 項，僅顯示前 {shown} 項——在路徑框輸入關鍵字可篩選',
-  'filebrowser.previewUnsupported': '暫不支援此類型檔案的預覽，點右側按鈕可下載',
+  'filebrowser.previewUnsupported': '無法以文字預覽，可在檔案列表中點「…」下載',
   'filebrowser.copyAbsPath': '複製絕對路徑',
   'filebrowser.download': '下載',
   'filebrowser.pickThisDir': '選定此目錄 {path}',

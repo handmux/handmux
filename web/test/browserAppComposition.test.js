@@ -173,7 +173,7 @@ describe('built-in browser App composition', () => {
     const attempt = source.match(/const sheetWasOpen = fileManagerOpen;[\s\S]*?\n  \};/)?.at(0);
     expect(attempt).toBeTruthy();
     expect(attempt).toContain('setFileManagerOpen(true)'); // the reveal the loading page needs
-    expect(attempt).toContain('docTabs.closeTab(abs)'); // the dead tab goes either way
+    expect(attempt).toContain('docTabs.closeTab(abs, docTabs.active)'); // return to the original tab
     expect(attempt).toMatch(/if \(!sheetWasOpen\) setFileManagerOpen\(false\)/);
   });
 });

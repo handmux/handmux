@@ -15,6 +15,10 @@ let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 const render = (props) => act(() => root.render(<DocView {...props} />));
+const renderSource = async (props) => {
+  await act(async () => { root.render(<DocView type="text" {...props} />); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+};
 const click = (node) => act(() => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 // The diagram library is mocked here: this file only checks the WIRING (when the warm-up fires), while
 // the real import path is covered by test/docMermaid.test.jsx.
@@ -293,6 +297,40 @@ describe('DocView 查找', () => {
     expect(container.querySelector('.doc-md h1').textContent).toBe('标题'); // text put back together
   });
 
+  it('numbers Java source once per line and searches across syntax tokens', async () => {
+    const source = '/* 示例\n * <img src=x> */\n\npublic final class Main {}';
+    const file = { type: 'text', name: 'Main.java', content: source };
+    await renderSource(file);
+    const text = container.querySelector('.doc-text');
+    expect(text.querySelector('.hljs-keyword')).not.toBeNull();
+    expect(text.textContent).toBe(source);
+    expect(text.querySelector('img')).toBeNull();
+    expect([...text.querySelectorAll('.doc-line-no')].map(el => el.dataset.line)).toEqual(['1', '2', '3', '4']);
+    await click(container.querySelector('[aria-label="自动换行"]'));
+    expect(text.dataset.wrap).toBe('false');
+    await click(container.querySelector('[aria-label="放大字体"]'));
+    expect(text.style.fontSize).toBe('16px');
+    await click(container.querySelector('[aria-label="在本文中查找"]'));
+    await type(container.querySelector('.doc-find-input'), 'public final class');
+    expect(text.querySelector('mark')?.textContent).toBe('public final class');
+    expect(text.querySelector('img')).toBeNull();
+    await render({ ...file, content: 'public final class New {}\npublic final class Other {}' });
+    expect(text.querySelectorAll('mark')).toHaveLength(2);
+    await click(container.querySelector('.doc-find [aria-label="关闭"]'));
+    expect(text.querySelector('mark')).toBeNull();
+    expect(text.querySelector('.hljs-keyword')).not.toBeNull();
+    expect(text.querySelectorAll('.doc-line-no')).toHaveLength(2);
+  });
+
+  it('keeps unknown and oversized text literal and skips excessive line markup', async () => {
+    for (const [name, content] of [['a.log', 'public class X {}'], ['x.java', 'a'.repeat(70_000)], ['x.java', '\n'.repeat(5000)]]) {
+      await render({ type: 'text', name, content });
+      const text = container.querySelector('.doc-text');
+      expect(text.textContent).toBe(content);
+      expect(text.childElementCount).toBe(0);
+    }
+  });
+
   it('searches plain-text docs too', async () => {
     await render({ type: 'text', name: 'a.log', content: 'line one\nline two\nline one again' });
     await click(container.querySelector('[aria-label="在本文中查找"]'));
@@ -415,6 +453,18 @@ describe('DocView P1 document features', () => {
     await click(button);
     expect(reloads).toHaveLength(1);
     expect(container.querySelector('.doc-info-pop')).toBeNull(); // document visible again
+  });
+
+  it('copies Java source with tabs and CRLF intact and no gutter labels', async () => {
+    const written = [];
+    installClipboard(written);
+    const source = 'class Test {\r\n\tString s = "<&>";\r\n}\r\n';
+    await renderSource({ name: 'Test.java', content: source });
+    await openMore();
+    await click([...container.querySelectorAll('.doc-info-action')].find(b => b.textContent.includes('复制原文')));
+    expect(written).toEqual([source]);
+    expect(container.querySelector('.doc-text').textContent).toBe(source);
+    expect(container.querySelectorAll('.doc-line-no')).toHaveLength(3);
   });
 
   it('shows 字数/字符数 and copies the Markdown source', async () => {
@@ -822,5 +872,66 @@ describe('DocView read-aloud toolbar', () => {
     await click(pill);
     expect(container.querySelector('.doc-follow-pill')).toBeNull(); // following resumed
     vi.restoreAllMocks();
+  });
+});
+
+describe('background source highlighting', () => {
+  const source = 'public class Main {}\n'.repeat(500);
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it('shows numbered source immediately and ignores late results after navigating or unmounting', async () => {
+    const workers = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { workers.push(this); }
+      postMessage = vi.fn();
+      terminate = vi.fn();
+    });
+    const open = content => render({ name: 'Main.java', type: 'text', content });
+    await open(source);
+    const text = container.querySelector('.doc-text');
+    expect(text.textContent).toBe(source);
+    expect(text.querySelectorAll('.doc-line-no')).toHaveLength(500);
+    expect(workers[0].postMessage).toHaveBeenCalledWith({ language: 'java', source });
+    const next = 'final ' + source;
+    await open(next);
+    expect(workers[0].terminate).toHaveBeenCalled();
+    expect(workers[0].onmessage).toBeNull();
+    expect(text.textContent).toBe(next);
+    await act(() => workers[1].onmessage({ data: '<span class="hljs-keyword">final</span> ' + source }));
+    expect(text.querySelector('.hljs-keyword')?.textContent).toBe('final');
+    expect(text.textContent).toBe(next);
+    await open(source);
+    expect(text.querySelector('.hljs-keyword')).toBeNull();
+    await act(() => root.render(null));
+    expect(workers[2].terminate).toHaveBeenCalled();
+  });
+
+  it('keeps numbered text when workers are unavailable, blocked, fail or time out', async () => {
+    vi.useFakeTimers();
+    const open = async version => {
+      const content = source + version;
+      await render({ name: 'Main.java', type: 'text', content });
+      const text = container.querySelector('.doc-text');
+      expect(text.textContent).toBe(content);
+      expect(text.querySelectorAll('.doc-line-no')).toHaveLength(501);
+      expect(text.querySelector('.hljs-keyword')).toBeNull();
+    };
+    vi.stubGlobal('Worker', undefined);
+    await open('absent');
+    vi.stubGlobal('Worker', class { constructor() { throw new Error('blocked'); } });
+    await open('blocked');
+    const workers = [];
+    vi.stubGlobal('Worker', class {
+      constructor() { workers.push(this); }
+      postMessage = vi.fn();
+      terminate = vi.fn();
+    });
+    await open('failed');
+    workers[0].onerror();
+    expect(workers[0].terminate).toHaveBeenCalled();
+    await open('timed out');
+    vi.advanceTimersByTime(6000);
+    expect(workers[1].terminate).toHaveBeenCalled();
+    expect(container.querySelector('.doc-text').textContent).toBe(source + 'timed out');
   });
 });

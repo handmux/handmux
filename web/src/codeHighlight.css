@@ -1,0 +1,7 @@
+/* Change foreground only. Keep diff backgrounds, selection, wrapping and text metrics intact. */
+:is(.doc-text, .git-diff) .hljs-comment { color: #a0b3c9; }
+:is(.doc-text, .git-diff) :is(.hljs-string, .hljs-regexp) { color: #b7dbff; }
+:is(.doc-text, .git-diff) :is(.hljs-number, .hljs-literal) { color: #ffd58b; }
+:is(.doc-text, .git-diff) :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: #dcb4ff; }
+:is(.doc-text, .git-diff) :is(.hljs-type, .hljs-title, .hljs-built_in, .hljs-section) { color: #90ddd2; }
+:is(.doc-text, .git-diff) :is(.hljs-name, .hljs-attr, .hljs-attribute, .hljs-selector-class) { color: #8dc8ff; }

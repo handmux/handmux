@@ -91,6 +91,7 @@ function asyncAppCss() {
 // The packaged server applies the runtime app name for both production and the isolated `hm` instance.
 // Vite remains available for standalone frontend work, but it is not the development entrypoint.
 export default defineConfig({
+  worker: { format: 'es' }, // The source reader loads individual grammars dynamically.
   define: {
     __HANDMUX_CLIENT_VERSION__: JSON.stringify(clientServerVersion),
   },

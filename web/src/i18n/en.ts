@@ -1558,7 +1558,7 @@ export default {
   'filebrowser.savedToDownloads': 'Saved “{name}” to the Downloads folder; view it in the system file manager',
   'filebrowser.noMatches': 'No matching files or directories',
   'filebrowser.tooMany': 'Showing the first {shown} of {total} — type in the path box to filter',
-  'filebrowser.previewUnsupported': 'Preview not supported for this file type; tap the button on the right to download',
+  'filebrowser.previewUnsupported': 'Cannot preview as text. Tap … in the file list to download.',
   'filebrowser.copyAbsPath': 'Copy absolute path',
   'filebrowser.download': 'Download',
   'filebrowser.pickThisDir': 'Select this directory {path}',

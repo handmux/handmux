@@ -19,6 +19,10 @@ describe('findDocLinks', () => {
       .toEqual(['archive.mdx', 'artifacts/data.bin', './raw.unknown']);
     expect(findDocLinks('no links here')).toEqual([]);
   });
+  it('links source names even when the response omits their directories', () => {
+    const names = ['Main.java', 'app.dart', 'build.gradle.kts', 'init.lua', 'setup.ps1', 'start.bash', 'tsconfig.jsonc'];
+    expect(findDocLinks(names.join(' ')).map(link => link.path)).toEqual(names);
+  });
   it('does not mistake period-joined prose for a bare filename', () => {
     expect(findDocLinks('已经完成.接下来继续')).toEqual([]);
     expect(findDocLinks('finished.Next comes prose; e.g. this')).toEqual([]);

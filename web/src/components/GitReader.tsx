@@ -1,10 +1,11 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { fetchDoc, gitDiff } from '../api.js';
 import { ApiError } from '../apiErrors.js';
 import { copyText } from '../clipboard.js';
 import { parseGitDiff, type GitChange, type GitDiffResponse } from '../gitContracts.js';
-import { diffTokens, numberHunk, parseDiff, type GitDiffHunk } from '../gitDiff.js';
+import { MAX_HIGHLIGHT_CHARS, useCodeHighlighter } from '../codeHighlight.js';
+import { numberHunk, parseDiff, type GitDiffHunk } from '../gitDiff.js';
 import { gitWatch } from '../gitReview.js';
 import { useLongPress } from '../hooks/useLongPress.js';
 import { usePollingLoop } from '../hooks/usePollingLoop.js';
@@ -268,16 +269,15 @@ function CurrentFile({ path, onClose }: {path: string; onClose: () => void}) {
   </div>;
 }
 
-const Source = memo(function Source({ path, text }: { path: string; text: string }): ReactNode {
-  const tokens = diffTokens(path, text);
-  if (!tokens?.length) return text;
-  const parts: ReactNode[] = [];
-  let last = 0;
-  for (const {start, end, style} of tokens) {
-    parts.push(text.slice(last, start), <span key={start} className={'git-token-' + style}>{text.slice(start, end)}</span>);
-    last = end;
-  }
-  return [...parts, text.slice(last)];
+// A diff starts mid-statement and interleaves old and new lines. Never let an
+// unterminated token on one side color the next line from the other side.
+const Source = memo(function Source({ highlight, text }: {
+  highlight: ReturnType<typeof useCodeHighlighter>;
+  text: string;
+}) {
+  // Diff lines retain the CR in CRLF. Escape it before the HTML parser turns it into LF.
+  const html = highlight?.(text)?.replace(/\r/g, '&#13;');
+  return html ? <span dangerouslySetInnerHTML={{ __html: html }} /> : <span>{text}</span>;
 });
 
 // Limit the DOM even when a small byte count represents tens of thousands of very short lines.
@@ -295,6 +295,9 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
     if (pressed.current) pickLine(pressed.current, true);
   });
   const { hunks } = data;
+  const colorize = hunks.length > 0 && data.diff.length <= MAX_HIGHLIGHT_CHARS;
+  const highlight = useCodeHighlighter(colorize ? entry.path : '');
+  const previous = useCodeHighlighter(colorize ? entry.oldPath ?? '' : '');
   useLayoutEffect(() => { pressed.current = null; }, [data]);
   const oldMode = /^old mode (\d+)$/m.exec(data.diff)?.[1];
   const newMode = /^new mode (\d+)$/m.exec(data.diff)?.[1];
@@ -329,7 +332,7 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
                 <span aria-hidden="true" className="git-line-no">{line.after}</span>
               </button>
               <span aria-hidden="true" className="git-line-mark">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>
-              <span><Source path={entry.path} text={line.text} /></span>
+              <Source highlight={line.type === 'del' && entry.oldPath ? previous : highlight} text={line.text} />
             </div>;
           })}
         </div>;

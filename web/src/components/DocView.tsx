@@ -10,6 +10,7 @@ import { useDocCodeCopy } from '../hooks/useDocCodeCopy.js';
 import { useDocScrollMemory } from '../hooks/useDocScrollMemory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { copyText } from '../clipboard.js';
+import { codeLanguage, MAX_HIGHLIGHT_CHARS, useHighlightedSource } from '../codeHighlight.js';
 import { renderMarkdown } from '../markdown.js';
 import {isAbsolute,joinPath} from '../docPath.js';
 import { clearFind, focusMatch, runFind } from '../docFind.js';
@@ -161,6 +162,31 @@ const slugifyHeading = (text: string): string => (
     .replace(/^-+|-+$/g, '')
 ) || 'section';
 
+// Number logical lines with empty markers. Their labels live in CSS, outside selection,
+// search and the source copied from the file-info menu. A short file can still contain
+// thousands of empty lines, so bound DOM work independently of the highlighter.
+function useNumberedSource(name: string, source: string, searching: boolean): string | null {
+  const enabled = useMemo(() => !!source && source.length <= MAX_HIGHLIGHT_CHARS
+    && !!codeLanguage(name) && source.split('\n', 4001).length <= 4000, [name, source]);
+  const highlighted = useHighlightedSource(enabled ? name : '', source);
+  return useMemo(() => {
+    if (!enabled) return null;
+    // runFind works on individual text nodes. During search keep each line contiguous
+    // so e.g. "public class" matches across two otherwise separate keyword spans.
+    let html = searching ? null : highlighted;
+    if (html == null) {
+      const plain = document.createElement('span');
+      plain.textContent = source;
+      html = plain.innerHTML;
+    }
+    let line = 0;
+    const marker = () => `<span class="doc-line-no" aria-hidden="true" data-line="${++line}"></span>`;
+    // Preserve CRLF through innerHTML and leave multiline syntax spans intact.
+    const finalBreak = source.endsWith('\n') ? html.lastIndexOf('\n') : -1;
+    return marker() + html.replace(/\n/g, (_, at) => at === finalBreak ? '\n' : '\n' + marker()).replace(/\r/g, '&#13;');
+  }, [enabled, highlighted, source, searching]);
+}
+
 // Render one doc behind the bar it always had: 开始/暂停 · 停止 · 倍速 on the left, A−/A+ pinned right.
 // markdown → shared pipeline (markdown.ts) → injected HTML; single-file html → sandboxed iframe
 // (allow-scripts, NOT allow-same-origin, so report JS can't reach our token or the parent page);
@@ -182,6 +208,7 @@ export default function DocView({
   const [sourceCopied, setSourceCopied] = useState(false);
   const sourceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const numberedSource = useNumberedSource(name, type === 'text' ? content || '' : '', findOpen);
   const [query, setQuery] = useState('');
   const [matchCount, setMatchCount] = useState(0);
   const [matchIndex, setMatchIndex] = useState(-1);
@@ -266,7 +293,7 @@ export default function DocView({
     return installHeadingFolding(root);
   }, [html, type]);
   // Return the reader to where they left off in THIS document.
-  useDocScrollMemory(path, wrapRef, html);
+  useDocScrollMemory(loading || reloading ? null : path, wrapRef, type === 'text' ? content || '' : html);
   useBackButton(!!imageView, closeImageView);
   useBackButton(infoOpen, () => setInfoOpen(false));
   useBackButton(tocOpen, () => setTocOpen(false));
@@ -370,7 +397,7 @@ export default function DocView({
     const first = total ? 0 : -1;
     setMatchIndex(first);
     if (first >= 0) scrollToElement(focusMatch(root, first), FIND_TOP_OFFSET);
-  }, [query, findOpen, html]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query, findOpen, html, numberedSource, content, loading, reloading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The row turns into a search field → put the caret in it.
   useEffect(() => {
@@ -489,8 +516,7 @@ export default function DocView({
     });
   };
 
-  // Copy the file's Markdown SOURCE (not the rendered text) — what you would paste into another agent
-  // or editor.
+  // Copy the original file, preserving whitespace and line endings.
   const onCopySource = (): void => {
     void copyText(content || '').then((ok) => {
       if (!ok) return;
@@ -650,7 +676,11 @@ export default function DocView({
       )}
 
       {type === 'text' ? (
-        <pre ref={textRef} className="doc-text" data-wrap={wordWrap} style={{ fontSize: `${FONT_SIZES[fontIdx]}px` }}>{content || ''}</pre>
+        <pre ref={textRef} className="doc-text" data-wrap={wordWrap}
+          style={{ fontSize: `${FONT_SIZES[fontIdx]}px` }}
+          {...(numberedSource == null ? { children: content || '' } : {
+            'data-numbered': true, dangerouslySetInnerHTML: { __html: numberedSource },
+          })} />
       ) : (
         <div ref={mdRef} className="doc-md" style={{ fontSize: `${FONT_SIZES[fontIdx]}px` }}
           onClick={onMarkdownClick} dangerouslySetInnerHTML={{ __html: html }} />

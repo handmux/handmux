@@ -589,7 +589,7 @@ export default {
   'filebrowser.savedToDownloads': '「{name}」이 「다운로드」 폴더에 저장되었습니다. 파일 관리자에서 확인할 수 있습니다',
   'filebrowser.noMatches': '일치하는 파일 또는 디렉토리가 없습니다',
   'filebrowser.tooMany': '총 {total}개, 처음 {shown}개만 표시——경로 입력창에 키워드를 입력하여 필터할 수 있습니다',
-  'filebrowser.previewUnsupported': '이 파일 유형의 미리보기는 지원되지 않습니다. 오른쪽 버튼으로 다운로드할 수 있습니다',
+  'filebrowser.previewUnsupported': '텍스트로 미리 볼 수 없습니다. 파일 목록에서 …을 눌러 다운로드하세요.',
   'filebrowser.copyAbsPath': '절대 경로 복사',
   'filebrowser.download': '다운로드',
   'filebrowser.pickThisDir': '이 디렉토리 선택 {path}',

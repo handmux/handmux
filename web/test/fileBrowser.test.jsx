@@ -388,14 +388,49 @@ describe('FileBrowser', () => {
     expect(container.textContent).toContain('这个文件夹是空的');
   });
 
-  it('tapping a non-doc file shows a no-preview notice, not a download or onOpenDoc', async () => {
+  it('hands code and unknown files to the content-checked reader without downloading', async () => {
     const onOpenDoc = vi.fn();
+    const files = ['Main.java', 'build.gradle.kts', 'Dockerfile', 'custom.unknown', 'data.bin'];
+    fetchDir.mockResolvedValueOnce({ path: '/home/u', home: '/home/u', parent: null,
+      entries: [...files.map(name => ({ name, type: 'file' })), { name: 'readme.md', type: 'doc' }] });
     await render({ path: null, onOpenDoc });
     await settle();
-    await click([...container.querySelectorAll('.browse-entry')].find((b) => b.textContent.includes('data.bin')));
-    expect(container.querySelector('.browse-notice').textContent).toContain('暂不支持该类型文件的预览');
+    for (const name of files) await click(rowFor(name).querySelector('.browse-entry'));
+    expect(onOpenDoc.mock.calls).toEqual(files.map(name => ['/home/u/' + name]));
     expect(downloadFile).not.toHaveBeenCalled();
-    expect(onOpenDoc).not.toHaveBeenCalled();
+    const icon = name => rowFor(name).querySelector('.browse-entry-icon').innerHTML;
+    expect(icon('Main.java')).toBe(icon('readme.md'));
+    expect(icon('data.bin')).not.toBe(icon('readme.md'));
+  });
+
+  it('opens the typed file under its actual root, even before the listing refreshes', async () => {
+    const onOpenDoc = vi.fn();
+    fetchDir.mockResolvedValueOnce({ path: '/home/u', home: '/home/u', roots: ['/home/u', '/tmp'], parent: null,
+      entries: [{ name: 'folder.java', type: 'dir' }, { name: 'custom', type: 'file' }] });
+    await render({ path: null, onOpenDoc });
+    await settle();
+    for (const path of ['folder.java', 'custom', '/tmp/project/Main.java']) {
+      type(input(), path);
+      act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    }
+    expect(onOpenDoc.mock.calls).toEqual([['/home/u/custom'], ['/tmp/project/Main.java']]);
+  });
+
+  it('keeps the root prefix and typed path consistent after a failed paste across roots', async () => {
+    const onOpenDoc = vi.fn();
+    fetchDir.mockResolvedValueOnce({ path: '/home/u', home: '/home/u', roots: ['/home/u', '/tmp'], parent: null,
+      entries: [{ name: 'Main.java', type: 'file' }] }).mockRejectedValueOnce(new Error('missing'));
+    await render({ path: null, onOpenDoc });
+    await settle();
+    type(input(), '/tmp/missing/Main.java');
+    expect(container.querySelector('.browse-root').textContent).toContain('tmp/');
+    expect(rowNames()).toEqual([]);
+    await act(async () => { vi.advanceTimersByTime(260); });
+    await settle();
+    expect(container.querySelector('.browse-root').textContent).toContain('~/');
+    type(input(), 'Main.java');
+    act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(onOpenDoc).toHaveBeenCalledWith('/home/u/Main.java');
   });
 
   it('a file\'s ⋯ menu offers copy + download, and the download needs a second tap', async () => {
@@ -525,6 +560,21 @@ describe('pickMode', () => {
     expect(names).toEqual(['sub']);  // doc + file rows filtered out
     // picking a directory is a one-tap job: no per-row ⋯ here
     expect(container.querySelector('.browse-more')).toBeNull();
+  });
+
+  it('blocks actions on the previous directory during a root change', async () => {
+    const onPick = vi.fn();
+    fetchDir.mockResolvedValueOnce({ path: '/home/u', home: '/home/u', roots: ['/home/u', '/tmp'], parent: null, entries: [] });
+    await render({ path: null, pickMode: true, allowMkdir: true, onPick });
+    await settle();
+    await click(container.querySelector('.browse-mkdir'));
+    const folder = container.querySelector('.browse-newfolder-input');
+    type(folder, 'new');
+    type(input(), '/tmp/');
+    expect(container.querySelector('.browse-newfolder-ok').disabled).toBe(true);
+    expect(container.querySelector('.browse-pick-confirm').disabled).toBe(true);
+    act(() => { folder.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(createDir).not.toHaveBeenCalled();
   });
 
   it('confirm button reports the current dir via onPick', async () => {

@@ -589,7 +589,7 @@ export default {
   'filebrowser.savedToDownloads': '「{name}」を「ダウンロード」フォルダに保存しました。ファイルマネージャーで確認できます',
   'filebrowser.noMatches': '一致するファイルまたはディレクトリがありません',
   'filebrowser.tooMany': '合計 {total} 件、最初の {shown} 件のみ表示——パス欄にキーワードを入力してフィルタできます',
-  'filebrowser.previewUnsupported': 'このファイルタイプのプレビューはサポートされていません。右のボタンでダウンロードできます',
+  'filebrowser.previewUnsupported': 'テキストとして表示できません。ファイル一覧の「…」からダウンロードできます。',
   'filebrowser.copyAbsPath': '絶対パスをコピー',
   'filebrowser.download': 'ダウンロード',
   'filebrowser.pickThisDir': 'このディレクトリを選択 {path}',

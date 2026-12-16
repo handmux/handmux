@@ -1555,7 +1555,7 @@ export default {
   'filebrowser.savedToDownloads': '已保存「{name}」到「下载」文件夹，可在系统文件管理器查看',
   'filebrowser.noMatches': '没有匹配的文件或目录',
   'filebrowser.tooMany': '共 {total} 项,只显示前 {shown} 项——在路径框输入关键词可筛选',
-  'filebrowser.previewUnsupported': '暂不支持该类型文件的预览，点右侧按钮可下载',
+  'filebrowser.previewUnsupported': '无法按文本预览，可在文件列表中点「…」下载',
   'filebrowser.copyAbsPath': '复制绝对路径',
   'filebrowser.download': '下载',
   'filebrowser.pickThisDir': '选定此目录 {path}',

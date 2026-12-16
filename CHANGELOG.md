@@ -6,6 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Added
 
+- 文件列表可直接打开 Java 等源码、配置文件和其他可识别的文本文件。代码预览与 Git「查看当前文件」共用行号和语法高亮，支持搜索、复制原文及切换换行。Git 差异也支持 Java、SQL、YAML、XML、Dockerfile 等常用语法。较大的文件仍可按纯文本阅读。
 - 助手回复中的 Mermaid 代码块写完后会自动显示图表。点图可全屏缩放、拖动查看，也可查看和复制源码。渲染失败时保留源码。用户发送的消息仍按原文显示。
 
 ## [0.39.0] - 2026-12-16

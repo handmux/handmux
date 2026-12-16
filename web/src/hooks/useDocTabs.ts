@@ -105,11 +105,12 @@ export function refreshDocState(
   };
 }
 
-export function closeTabState(state: DocTabsState, key: string): DocTabsState {
+export function closeTabState(state: DocTabsState, key: string, returnTo?: string): DocTabsState {
   const index = state.tabs.findIndex((tab) => tab.key === key);
   if (index <= 0) return state;
   const tabs = state.tabs.filter((tab) => tab.key !== key);
-  const active = state.active === key ? state.tabs[index - 1]?.key ?? 'home' : state.active;
+  const fallback = returnTo && tabs.some(tab => tab.key === returnTo) ? returnTo : state.tabs[index - 1]?.key ?? 'home';
+  const active = state.active === key ? fallback : state.active;
   return { tabs, active };
 }
 
@@ -121,8 +122,8 @@ export function useDocTabs() {
   const refreshDoc = useCallback((key: string, meta: DocTabMeta): void => {
     setState((current) => refreshDocState(current, key, meta));
   }, []);
-  const closeTab = useCallback((key: string): void => {
-    setState((current) => closeTabState(current, key));
+  const closeTab = useCallback((key: string, returnTo?: string): void => {
+    setState((current) => closeTabState(current, key, returnTo));
   }, []);
   const activate = useCallback((key: string): void => {
     setState((current) => ({ ...current, active: key }));

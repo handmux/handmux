@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { GitReader } from '../src/components/GitReader.jsx';
 import { fetchDoc, gitDiff } from '../src/api.js';
 import { ApiError } from '../src/apiErrors.js';
@@ -16,6 +16,41 @@ const added = { diff: 'diff --git a/a b/a\n@@ -0,0 +1 @@\n+body {}\n', truncated
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 describe('GitReader', () => {
+  it('highlights Java without interpreting source as markup or changing the copied line', async () => {
+    const code = 'public final class Main implements Runnable { protected boolean b = true; } // <img src=x>';
+    gitDiff.mockResolvedValueOnce({ ...added, diff: added.diff.replace('body {}', code) });
+    const { container } = render(<GitReader {...props} entries={[{ ...entry, path: 'src/Main.java' }]} />);
+    await waitFor(() => expect(container.querySelector('.git-diff-add .hljs-keyword')).not.toBeNull());
+    const row = container.querySelector('.git-diff-add');
+    expect(row.lastElementChild.textContent).toBe(code);
+    expect(row.querySelector('img')).toBeNull();
+    expect([...row.querySelectorAll('.hljs-keyword, .hljs-type')].map(tag => tag.textContent))
+      .toEqual(expect.arrayContaining(['final', 'implements', 'protected', 'boolean']));
+    copyText.mockResolvedValueOnce(true);
+    fireEvent.contextMenu(row);
+    const sheet = within(screen.getByRole('dialog'));
+    await act(async () => fireEvent.click(sheet.getByText(t('git.reader.code'))));
+    expect(copyText).toHaveBeenCalledWith(code);
+  });
+
+  it('preserves the trailing carriage return on highlighted CRLF lines', async () => {
+    const code = 'public class Main {}\r';
+    gitDiff.mockResolvedValueOnce({ ...added, diff: added.diff.replace('body {}', code) });
+    const { container } = render(<GitReader {...props} entries={[{ ...entry, path: 'Main.java' }]} />);
+    await waitFor(() => expect(container.querySelector('.git-diff-add .hljs-keyword')).not.toBeNull());
+    expect(container.querySelector('.git-diff-add').lastElementChild.textContent).toBe(code);
+  });
+
+  it('uses the old language on deletions when a rename changes language', async () => {
+    gitDiff.mockResolvedValueOnce({ ...added, diff: 'diff --git a/a b/b\n@@ -1 +1 @@\n-# gone\n+SELECT 42;\n' });
+    const change = { x: 'R', y: ' ', oldPath: 'old.py', path: 'new.sql' };
+    const { container } = render(<GitReader {...props} entries={[change]} />);
+    await waitFor(() => {
+      expect(container.querySelector('.git-diff-del .hljs-comment')?.textContent).toBe('# gone');
+      expect(container.querySelector('.git-diff-add .hljs-keyword')?.textContent).toBe('SELECT');
+    });
+  });
+
   it('previews an untracked file as added lines', async () => {
     gitDiff.mockResolvedValueOnce(added);
     const { container } = render(<GitReader {...props} />);

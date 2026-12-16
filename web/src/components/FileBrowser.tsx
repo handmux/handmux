@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { fetchDir, downloadFile, uploadFile, createDir, UploadAbort } from '../api.js';
 import { startUpload, updateUpload, finishUpload } from '../uploadJob.js';
 import { UPLOAD_ACCEPT, splitUploadable } from '../uploadTypes.js';
+import { codeLanguage } from '../codeLanguage.js';
 import { joinPath } from '../docPath.js';
 import { isImeKey } from '../keyboardEvent.js';
 import { formatBytes, formatRelativeTime } from '../format.js';
@@ -13,8 +14,6 @@ import Dropdown from './Dropdown.jsx';
 import type { ActionSheetItem } from './ActionSheet.jsx';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
-
-const DOC_EXT_RE = /\.(?:md|markdown|html|htm|txt|log|sh)$/i;
 
 // A very full directory (thousands of files) is both slow to render every row and hard to scan.
 // We render at most this many rows; when more match, a hint nudges the user to type into the path
@@ -235,6 +234,7 @@ export default function FileBrowser({
   const [progress, setProgress] = useState<TransferState | null>(null); // active transfer, else null
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedRef = useRef<string | false>(false); // real path of the dir currently loaded (false = none yet)
+  const [inputRoot, setInputRoot] = useState<string | null>(null);
   const loadSequence = useRef(0);
   const refreshRef = useRef(refreshKey);    // last refreshKey acted on — a bump forces a re-fetch even if the path is unchanged
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -244,6 +244,13 @@ export default function FileBrowser({
   const clearTimer = (timer: { current: ReturnType<typeof setTimeout> | null }): void => {
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = null;
+  };
+
+  const syncPath = (listing: DirectoryListing, keepFragment = false): void => {
+    const base = rootOf(listing.path, listing.roots, listing.home);
+    const rel = toRel(listing.path, base);
+    setInputRoot(base);
+    setInput(value => (rel ? `${rel}/` : '') + (keepFragment ? splitPath(value).frag : ''));
   };
 
   // Fetch a directory. sync=true (taps, ↑, restore) rewrites the box to the real path + trailing
@@ -260,15 +267,12 @@ export default function FileBrowser({
       if (sequence !== loadSequence.current) return;
       loadedRef.current = d.path;
       setDir(d);
-      if (sync) {
-        // Box shows the path RELATIVE to whichever root we're in; the root itself is the dropdown prefix.
-        const rel = toRel(d.path, rootOf(d.path, d.roots, d.home));
-        setInput(rel ? `${rel}/` : '');
-      }
+      if (sync || notify) syncPath(d, !sync);
       if (notify) { onNavigate?.(d.path); setMkdirOpen(false); setMkdirName(''); } // leaving this dir → drop a half-typed new-folder row
     } catch {
       if (sequence !== loadSequence.current) return;
       if (fallbackHome && reqPath != null) { await load(null, { sync: true }); return; } // seeded dir gone → $HOME
+      if (!sync && notify && dir) syncPath(dir);
       setErr(t('filebrowser.openDirFailed'));
     }
   };
@@ -309,7 +313,7 @@ export default function FileBrowser({
   useBackButton(overlayActive && !!menuFor, () => setMenuFor(null));
   useBackButton(overlayActive && mkdirOpen, () => { setMkdirOpen(false); setMkdirName(''); });
 
-  // Friendly transient hint (e.g. unsupported preview) — distinct from the red error, fades on its own.
+  // Friendly transient hint (e.g. copied path) — distinct from the red error, fades on its own.
   const showNotice = (msg: string): void => {
     setNotice(msg);
     clearTimer(noticeTimerRef);
@@ -325,15 +329,18 @@ export default function FileBrowser({
     if (v === '~' || v.startsWith('~/')) v = home + v.slice(1); // ~ → home absolute, folded below
     // The box is relative to a "base" root: the root an absolute path lives under (so pasting an
     // absolute path jumps roots), else the currently-shown root. Then v is made relative to it.
-    let base = rootOf(dir?.path, roots, home) ?? home;
+    let base = inputRoot ?? home;
     if (v.startsWith('/')) {
       base = rootOf(v, roots, home) ?? home;
       v = v === base ? '' : v.startsWith(`${base}/`) ? v.slice(base.length + 1) : v.replace(/^\/+/, '');
     }
+    setInputRoot(base);
     setInput(v);
+    setErr('');
     const target = stripSlash(`${base}/${splitPath(v).dir}`); // '' dir part → the base root itself
-    if (target === loadedRef.current) return; // same dir → pure client-side filter
     clearTimer(debounceRef);
+    ++loadSequence.current;
+    if (target === loadedRef.current) return; // same dir → pure client-side filter
     debounceRef.current = setTimeout(() => {
       if (target !== loadedRef.current) load(target, { notify: true });
     }, 250);
@@ -362,7 +369,7 @@ export default function FileBrowser({
   } : onJumpToCwd;
   const submitMkdir = async (): Promise<void> => {
     const nm = mkdirName.trim();
-    if (!nm || !dir) return;
+    if (!nm || !dir || switchingRoot) return;
     setErr('');
     try {
       await createDir(dir.path, nm);
@@ -404,7 +411,9 @@ export default function FileBrowser({
   // the loaded dir currently sits in. Older servers omit `roots` → just home.
   const home = dir?.home;
   const roots = dir?.roots || (home ? [home] : []);
-  const curRoot = rootOf(dir?.path, roots, home);
+  const listedRoot = rootOf(dir?.path, roots, home);
+  const curRoot = inputRoot ?? listedRoot;
+  const switchingRoot = curRoot !== listedRoot;
   // Friendly label for the root prefix: home → ~, the system temp dir → tmp, $TMPDIR → TMPDIR, else basename.
   const rootLabel = (root: string | null): string => (
     root === home ? '~'
@@ -415,7 +424,9 @@ export default function FileBrowser({
   );
   const goRoot = (root: string): void => {
     setRootMenuOpen(false);
-    if (root !== curRoot) void load(root, { sync: true, notify: true });
+    if (root === curRoot) return;
+    clearTimer(debounceRef);
+    void load(root, { sync: true, notify: true });
   };
 
   // Upload is allowed into a non-hidden directory below an allowed root — but never the $HOME root
@@ -427,7 +438,7 @@ export default function FileBrowser({
     const rel = abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : abs;
     return rel.split('/').some((segment) => segment.startsWith('.'));
   };
-  const canUpload = !!dir && dir.path !== home && !relHasDot(dir.path, curRoot);
+  const canUpload = !switchingRoot && !!dir && dir.path !== home && !relHasDot(dir.path, curRoot);
   // Upload one or more files into the current dir, sequentially (the server takes one file per
   // request). Accepts a single File or an array; returns the names that failed (empty = all ok).
   // With multiple files the progress label carries a (n/total) counter and a partial failure lists
@@ -482,14 +493,20 @@ export default function FileBrowser({
     if (pendingFile && (await doUpload(pendingFile)).length === 0) onPendingConsumed?.();
   };
 
-  // Enter on a path that names a doc → open it directly (input is home-relative).
+  // An absolute paste can switch roots before the debounced directory listing arrives.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (pickMode || event.key !== 'Enter' || isImeKey(event.nativeEvent)) return;
-    const v = input.trim();
-    if (v && DOC_EXT_RE.test(v) && dir?.home) onOpenDoc(joinPath(dir.home, v));
+    const base = inputRoot;
+    if (!dir || !base) return;
+    const { dir: parent, frag } = splitPath(input);
+    if (!frag || frag === '.' || frag === '..') return;
+    const directory = joinPath(base, parent);
+    const entry = directory === dir.path ? dir.entries.find(e => e.name === frag) : undefined;
+    if (entry?.type === 'dir' || (!entry && !frag.includes('.') && !codeLanguage(frag))) return;
+    onOpenDoc(joinPath(directory, frag));
   };
 
-  const all = dir?.entries || [];
+  const all = switchingRoot ? [] : dir?.entries || [];
   const visible = collapseHidden ? all.filter((e) => !isHiddenEntry(e.name)) : all;
   const frag = splitPath(input).frag.toLowerCase();
   const matched = visible.filter(
@@ -525,7 +542,7 @@ export default function FileBrowser({
             <LocateIcon />
           </button>
         )}
-        <button className="browse-up" aria-label={t('filebrowser.parentDir')} disabled={!dir?.parent} onClick={up}>
+        <button className="browse-up" aria-label={t('filebrowser.parentDir')} disabled={!dir?.parent || switchingRoot} onClick={up}>
           <ArrowUpIcon />
         </button>
         <div className="browse-path">
@@ -566,7 +583,7 @@ export default function FileBrowser({
         {allowMkdir && (
           <button
             className="browse-mkdir" aria-label={t('filebrowser.newFolder')} title={t('filebrowser.newFolder')}
-            disabled={!dir}
+            disabled={!dir || switchingRoot}
             onClick={() => { onNavigateStart?.(); setMkdirOpen((v) => !v); setMkdirName(''); }}
           >
             <FolderPlusIcon />
@@ -604,7 +621,7 @@ export default function FileBrowser({
             onChange={(e) => setMkdirName(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) void submitMkdir(); }}
           />
-          <button className="browse-newfolder-ok" onClick={submitMkdir}>{t('filebrowser.createBtn')}</button>
+          <button className="browse-newfolder-ok" disabled={switchingRoot} onClick={submitMkdir}>{t('filebrowser.createBtn')}</button>
           <button className="browse-newfolder-x" aria-label={t('common.cancel')} onClick={() => { setMkdirOpen(false); setMkdirName(''); }}>✕</button>
         </div>
       )}
@@ -662,13 +679,13 @@ export default function FileBrowser({
           </span>
         </div>
       )}
-      <div className="browse-list" aria-busy={!dir && !err}>
-        {!dir && !err && (
+      <div className="browse-list" aria-busy={(!dir || switchingRoot) && !err}>
+        {(!dir || switchingRoot) && !err && (
           <div className="browse-skeleton" aria-hidden="true">
             {[0, 1, 2, 3, 4, 5].map((i) => <span key={i} className="browse-skeleton-row" />)}
           </div>
         )}
-        {dir && entries.length === 0 && !err && <div className="browse-empty">{emptyText}</div>}
+        {dir && !switchingRoot && entries.length === 0 && !err && <div className="browse-empty">{emptyText}</div>}
         {entries.map((e) => {
           const time = formatRelativeTime(e.mtimeMs);
           const size = e.type === 'dir' ? '' : formatBytes(e.size, '');
@@ -676,13 +693,10 @@ export default function FileBrowser({
             <div key={e.name} className="browse-entry-row">
               <button
                 className="browse-entry"
-                onClick={() => (
-                  e.type === 'dir' ? enter(e.name)
-                    : (e.type === 'doc' || e.type === 'image') ? open(e.name)
-                      : showNotice(t('filebrowser.previewUnsupported'))
-                )}
+                onClick={() => e.type === 'dir' ? enter(e.name) : open(e.name)}
               >
-                <span className="browse-entry-icon">{e.type === 'dir' ? <FolderIcon /> : e.type === 'image' ? <ImageIcon /> : e.type === 'doc' ? <FileTextIcon /> : <FileIcon />}</span>
+                <span className="browse-entry-icon">{e.type === 'dir' ? <FolderIcon /> : e.type === 'image' ? <ImageIcon />
+                  : e.type === 'doc' || codeLanguage(e.name) ? <FileTextIcon /> : <FileIcon />}</span>
                 <span className="browse-entry-name">{e.name}</span>
                 {(time || size) && (
                   <span className="browse-entry-meta">
@@ -708,7 +722,7 @@ export default function FileBrowser({
       </div>
       {pickMode && dir && (
         <div className="browse-pick-bar">
-          <button className="browse-pick-confirm" disabled={pickDisabled}
+          <button className="browse-pick-confirm" disabled={pickDisabled || switchingRoot}
             onClick={() => onPick?.(dir.path)}>
             {t('filebrowser.pickThisDir', { path: toRel(dir.path, dir.home) ? `~/${toRel(dir.path, dir.home)}` : '~' })}
           </button>

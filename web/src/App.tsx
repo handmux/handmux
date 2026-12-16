@@ -4515,7 +4515,7 @@ export default function App() {
         if (docOpenSequenceRef.current !== request) return;
         throw error;
       }
-      docTabs.closeTab(abs); // never leave a dead loading tab behind
+      docTabs.closeTab(abs, docTabs.active); // undo the failed open unless the user has moved on
       if (docOpenSequenceRef.current !== request) return; // do not disturb a newer opening or its caller
       if (!sheetWasOpen) setFileManagerOpen(false); // and never leave the sheet open on a doc that failed
       throw error;
@@ -4620,10 +4620,11 @@ export default function App() {
   const friendlyDocError = (error: unknown): string => {
     const message = error instanceof Error ? error.message : '';
     const m = /-> (\d+)/.exec(message);
-    const status = m ? Number(m[1]) : 0;
+    const status = error instanceof ApiError ? error.status : m ? Number(m[1]) : 0;
     if (status === 404) return t('app.docNotFound');
     if (status === 413) return t('app.docTooLarge');
-    if (status === 400 || status === 415) return t('app.docUnsupported');
+    if (status === 415) return t('filebrowser.previewUnsupported');
+    if (status === 400) return t('app.docUnsupported');
     return t('app.docOpenFailed');
   };
 

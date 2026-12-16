@@ -57,6 +57,12 @@ describe('closeTabState', () => {
     expect(s.tabs.map((t) => t.key)).toEqual(['home', '/h/a.md']);
     expect(s.active).toBe('/h/a.md');
   });
+  it('returns from a failed preview without overriding a later tab switch', () => {
+    const open = openDocState(init, '/a.java', { type: 'text', name: 'a.java' });
+    const loading = openDocState(open, '/b.bin', { type: 'text', name: 'b.bin', loading: true });
+    expect(closeTabState(loading, '/b.bin', 'home').active).toBe('home');
+    expect(closeTabState({ ...loading, active: '/a.java' }, '/b.bin', 'home').active).toBe('/a.java');
+  });
   it('never closes the home tab', () => {
     const s = closeTabState(init, 'home');
     expect(s.tabs.map((t) => t.key)).toEqual(['home']);

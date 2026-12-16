@@ -23,6 +23,7 @@ const BARE_FILE_EXTS = new Set([
   'mdx', 'rst', 'csv', 'tsv', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'ini', 'conf', 'xml',
   'css', 'scss', 'sass', 'less', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'vue', 'svelte',
   'py', 'pyi', 'rb', 'go', 'rs', 'java', 'kt', 'kts', 'c', 'cc', 'cpp', 'cxx', 'h', 'hpp',
+  'dart', 'lua', 'ps1', 'bash', 'zsh', 'groovy', 'scala', 'mts', 'cts', 'jsonc', 'hh', 'hxx',
   'cs', 'swift', 'php', 'sql', 'graphql', 'gql', 'proto', 'properties', 'gradle', 'lock',
 ]);
 

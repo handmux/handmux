@@ -39,10 +39,6 @@
 }
 .git-reader-content .git-line-no { color: #a1afbd; padding-right: .4ch; }
 .git-reader-content .git-line-mark { text-align: center; }
-.git-token-comment { color: #a0b3c9; }
-.git-token-string { color: #b7dbff; }
-.git-token-number { color: #ffd58b; }
-.git-token-keyword { color: #dcb4ff; }
 .git-reader-title {
   min-width: 0;
   display: flex;

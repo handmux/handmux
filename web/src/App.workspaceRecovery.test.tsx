@@ -1267,6 +1267,28 @@ describe('App project guideline file viewer',()=>{
     expect(!!overview.queryByText('↑0')).toBe(showCounts);
     expect(!!overview.queryByText('↓0')).toBe(showCounts);
   });
+  it('opens source from Files and returns to the listing when the content check rejects a binary', async () => {
+    await openProjectHome();
+    api.fetchDir.mockImplementation(async path => ({path: path ?? '/home', home:'/home', parent:null,
+      entries:[{name:'Main.java',type:'file'}, {name:'data.bin',type:'file'}, {name:'guide.md',type:'doc'}]}));
+    fireEvent.click(within(requiredElement(document,'.topbar')).getByRole('button',{name:'文件'}));
+    await flush();
+    const files = within(requiredElement(document,'.file-sheet.open'));
+    api.fetchDoc.mockResolvedValueOnce({ type:'markdown', name:'guide.md', content:'# Guide' });
+    fireEvent.click(files.getByText('guide.md'));
+    await flush();
+    fireEvent.click(requiredElement(document,'.file-tab-label'));
+    await flush();
+    api.fetchDoc.mockRejectedValueOnce(new ApiError('not text',415));
+    fireEvent.click(files.getByText('data.bin'));
+    await flush();
+    expect(screen.getByText(/无法按文本预览/)).toBeTruthy();
+    api.fetchDoc.mockResolvedValueOnce({ type:'text', name:'Main.java', content:'public class Main {}' });
+    fireEvent.click(files.getByText('Main.java'));
+    await flush();
+    expect(api.fetchDoc).toHaveBeenLastCalledWith(project.rootPath + '/Main.java');
+    expect(requiredElement(document,'.doc-text').textContent).toBe('public class Main {}');
+  });
   it('opens the shared project toolbar on home without a terminal and returns Files to the project directory', async () => {
     await openProjectHome();
     api.fetchDir.mockImplementation(async path => ({path:path ?? '/home', home:'/home', parent:null,
