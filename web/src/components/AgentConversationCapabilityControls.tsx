@@ -254,6 +254,33 @@ interface QueueEditorState {
   error: string;
 }
 
+function QueueRetry({ label, checking, disabled, onRetry }: {
+  label: string;
+  checking: boolean;
+  disabled: boolean;
+  onRetry: (() => Promise<unknown>) | undefined;
+}) {
+  const [feedback, setFeedback] = useState<'pending' | 'unknown' | 'failed' | null>(null);
+  const pending = feedback === 'pending';
+  const retry = async () => {
+    if (!onRetry || disabled || pending) return;
+    setFeedback('pending');
+    try {
+      const unresolved = await onRetry();
+      // A cleared block or a completed lookup is not a delivery receipt.
+      setFeedback(checking && unresolved === true ? 'unknown' : null);
+    } catch { setFeedback('failed'); }
+  };
+  const message = pending ? t(checking ? 'chat.queue.checking' : 'chat.queue.requeuing')
+    : feedback === 'unknown' ? t('chat.sendUnknown')
+      : feedback === 'failed' ? t('chat.queue.actionFailed') : label;
+  return <span className="cc-queue-failure is-unknown">
+    <span role="status">{message}</span>
+    {onRetry && <button type="button" className="cc-queue-action" disabled={pending || disabled}
+      onClick={() => { void retry(); }}>{t(checking ? 'common.retry' : 'chat.queue.retry')}</button>}
+  </span>;
+}
+
 export function AgentConversationQueueControl({
   controller,
   conversation,
@@ -270,6 +297,7 @@ export function AgentConversationQueueControl({
   keyboardInset?: number;
 }) {
   const queue = controller.snapshot?.queue;
+  const session = (conversation?.displayDescriptor ?? conversation?.descriptor)?.session;
   const currentActivity = activity ?? controller.snapshot?.activity
     ?? controller.snapshot?.context?.activity ?? 'unknown';
   const displayItems = items ?? queue?.items ?? [];
@@ -503,35 +531,29 @@ export function AgentConversationQueueControl({
           <span className="cc-queue-copy" role={!item.sourceLocked && queue?.canEdit && queued && !pending ? 'button' : undefined}
             tabIndex={!item.sourceLocked && queue?.canEdit && queued && !pending ? 0 : undefined}
             onKeyDown={(event) => {
-              if (item.sourceLocked || !queue?.canEdit || !queued || pending
+              if (event.target !== event.currentTarget || item.sourceLocked || !queue?.canEdit || !queued || pending
                 || (event.key !== 'Enter' && event.key !== ' ')) return;
               event.preventDefault();
               void openEditor(item);
             }}><span className="cc-queue-text">{item.text}</span>
-            {statusLabel && <span className="cc-queue-failure is-unknown">{statusLabel}
-              {unknownQueue && !item.sourceLocked && conversation?.retryOutgoing && <button type="button"
-                className="cc-queue-action" disabled={!queueSnapshotIsCurrent || controller.busy} onClick={() => {
-                  setActionError('');
-                  void conversation.retryOutgoing?.(submissionId).catch(() => setActionError(t('chat.queue.actionFailed')));
-                }}>{t('common.retry')}</button>}
-              {/* A refused delivery waits here by design (nothing is replayed behind the user's back), so
-                  the row that was refused needs its own way to be sent again — the same as tapping edit,
-                  without having to open and re-save it. */}
-              {autoDispatchBlocked && !item.sourceLocked && !pending && <button type="button" className="cc-queue-action"
-                disabled={controller.busy}
-                onClick={() => {
-                  setActionError('');
-                  void controller.queueAction('retry', item.id).catch(() => {
-                    setActionError(t('chat.queue.actionFailed'));
-                  });
-                }}>{t('chat.queue.retry')}</button>}
-            </span>}
+            {statusLabel && <QueueRetry
+              key={JSON.stringify([session?.agentId, session?.sessionId, submissionId, unknownQueue])}
+              label={statusLabel} checking={unknownQueue} disabled={!queueSnapshotIsCurrent || controller.busy}
+              onRetry={item.sourceLocked || pending || (unknownQueue && !conversation?.retryOutgoing) ? undefined : async () => {
+                setActionError('');
+                return unknownQueue ? conversation?.retryOutgoing?.(submissionId) : controller.queueAction('retry', item.id);
+              }} />}
           </span>
           <span className="cc-queue-actions">
             {showSteer && <button type="button" className="cc-queue-action cc-queue-send"
               aria-label={t('chat.queue.steer')} disabled={steerDisabled}
               onClick={() => {
                 if (!queueSnapshotIsCurrent) { setActionError(t('chat.queue.actionFailed')); return; }
+                if (conversation?.beginQueueSteer && (item.revision ?? 0) < 1) {
+                  setActionError(t('chat.queue.refreshRequired'));
+                  void controller.refresh();
+                  return;
+                }
                 setActionError('');
                 const pending = conversation?.beginQueueSteer?.(item);
                 const operation = pending ? controller.queueAction('steer', item.id, {

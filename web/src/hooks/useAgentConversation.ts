@@ -264,6 +264,7 @@ interface SendAttempt {
 
 interface OutgoingAttempt extends SendAttempt {
   sourceLocked?:true;
+  autoDispatchBlockedReason?: ConversationQueueItem['autoDispatchBlockedReason'];
   owner: 'timeline' | 'queue';
   status: 'sending' | 'accepted' | 'failed' | 'unknown';
   error?: string;
@@ -298,6 +299,27 @@ export function isConversationDeliveryUnknown(error: unknown): boolean {
 function acceptedIntoQueue(receipt: ConversationSendReceipt): boolean {
   return receipt.status !== 'rejected' && (receipt.status === 'queued' || receipt.submission?.state === 'queued'
     || (receipt.submission?.state === 'dispatching' && receipt.submission.dispatchOrigin === 'queue'));
+}
+
+// Keep the text and action restrictions paired with the revision the user can act on.
+function queueFields(item: ConversationQueueItem) {
+  return {
+    text: item.text,
+    autoDispatchBlockedReason: item.autoDispatchBlockedReason,
+    ...(item.sourceLocked ? { sourceLocked: true as const } : {}),
+    ...(item.revision === undefined ? {} : { revision: item.revision }),
+  };
+}
+
+// A controls read or a steer can win the race with the original send response.
+function applyQueueReceipt(entry: OutgoingAttempt, submission?: ConversationSubmissionSnapshot): OutgoingAttempt {
+  if (entry.acceptedAt !== undefined || (entry.owner === 'timeline' && entry.actionId)
+    || (entry.revision !== undefined && (submission?.revision ?? 0) < entry.revision)) return entry;
+  const { error: _error, ...queued } = entry;
+  return {
+    ...queued, owner: 'queue', status: submission?.state === 'dispatching' ? 'sending' : 'accepted',
+    ...(submission && queueFields(submission)),
+  };
 }
 
 function acceptedAfterDispatch(receipt: ConversationSendReceipt): boolean {
@@ -1057,9 +1079,9 @@ export function useAgentConversation(
       }
       if (!ownsSend()) return;
       if (queueOwner) {
+        const submission = receipt.submission;
         setOutgoing((items) => items.map((item) => item.clientRequestId === attempt.clientRequestId
-          && item.acceptedAt === undefined
-          ? { ...item, owner: 'queue', status: 'accepted' } : item));
+          ? applyQueueReceipt(item, submission) : item));
         if (sendAttemptsRef.current.get(attemptKey) === attempt) {
           sendAttemptsRef.current.delete(attemptKey);
         }
@@ -1151,6 +1173,15 @@ export function useAgentConversation(
     detail?: string,
   ): void => {
     if (submissionPageRef.current !== submissionPage || !pageActive) return;
+    // A missing row has no revision to compare. Retire only this unconfirmed steer,
+    // without recreating an optimistic copy of a row another device removed.
+    if (result.status === 'rejected' && result.nativeMutation === false
+      && result.actionId && result.revision === 0 && !result.submission) {
+      setOutgoing((items) => items.filter((entry) => !(entry.clientRequestId === submissionId
+        && entry.actionId === result.actionId && entry.owner === 'timeline' && entry.status === 'sending'
+        && entry.revision === entry.baseRevision)));
+      return;
+    }
     if (result.status === 'accepted') rememberSubmissionReceipts([{ id: submissionId,
       ...(result.submission?.nativeId ? { nativeId: result.submission.nativeId } : {}) }]);
     setOutgoing((items) => items.map((entry) => {
@@ -1170,7 +1201,7 @@ export function useAgentConversation(
           owner: currentQueueOwner ? 'queue' as const : 'timeline' as const,
           status: currentQueueOwner ? 'accepted' as const : current?.state === 'unknown'
               ? 'unknown' as const : 'sending' as const,
-          ...(revision === undefined ? {} : { revision }),
+          ...(current ? queueFields(current) : revision === undefined ? {} : { revision }),
           ...(result.submission?.steerAnchor ? { anchor: result.submission.steerAnchor } : {}),
         };
       }
@@ -1199,14 +1230,17 @@ export function useAgentConversation(
         const observed = snapshot.find((item) => queueSubmissionId(item) === entry.clientRequestId);
         if (!observed) return entry;
         const revision = observed.revision;
+        if (entry.revision !== undefined && (revision ?? 0) < entry.revision) return entry;
+        // After dispatch, a returned row lives only in the queue, not in submissions.
+        const status = observed.state === 'queued' && revision !== undefined ? 'accepted' : entry.status;
         if (entry.queueObserved && entry.text === observed.text
-          && (revision === undefined || revision === entry.revision)) return entry;
+          && status === entry.status && revision === entry.revision) return entry;
         changed = true;
         return {
           ...entry,
-          text: observed.text,
+          ...queueFields(observed),
+          status,
           queueObserved: true as const,
-          ...(revision === undefined ? {} : { revision }),
         };
       });
       return changed ? next : items;
@@ -1258,7 +1292,7 @@ export function useAgentConversation(
         if (!existing && owner !== 'queue' && submission.dispatchOrigin !== 'queue') continue;
         const status = existing?.acceptedAt !== undefined && owner === 'timeline' ? 'accepted' as const
           : submission.state === 'unknown' ? 'unknown' as const
-            : (owner === 'queue' && existing?.status === 'accepted') || submission.id === pending?.id && owner === 'queue'
+            : owner === 'queue' && (submission.state === 'queued' || existing?.status === 'accepted' || submission.id === pending?.id)
               ? 'accepted' as const : 'sending' as const;
         const nativeId = submission.nativeId ?? existing?.nativeId;
         const currentSlots = projectionRef.current.slots;
@@ -1293,17 +1327,15 @@ export function useAgentConversation(
           agentId: activeIdentity.agentId,
           sessionId: activeIdentity.sessionId,
           clientRequestId: submission.id,
-          ...(submission.sourceLocked ? { sourceLocked: true as const } : {}),
+          ...queueFields(submission),
           ...(submission.sourceLocked && submission.id.startsWith('question-answer:')
             ? { questionId: submission.id.slice('question-answer:'.length) } : {}),
-          text: submission.text,
           delivery: submission.dispatchOrigin === 'steer' ? 'steer' : 'prompt',
           owner,
           status,
           createdAt: submission.createdAt,
           ...(existing?.retryWindow ? { retryWindow: existing.retryWindow } : {}),
           ...(existing?.retryExpired ? { retryExpired: true as const } : {}),
-          revision: submission.revision,
           ...(existing?.actionId || submission.steerActionId
             ? { actionId: existing?.actionId ?? submission.steerActionId } : {}),
           ...(existing?.baseRevision !== undefined ? { baseRevision: existing.baseRevision } : {}),
@@ -1398,10 +1430,11 @@ export function useAgentConversation(
     forgetSendAttempt(sendAttemptsRef.current, id);
     if (accepted) rememberSubmissionReceipts([{ id, ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) }]);
     setOutgoing((items) => items.map((entry) => {
-      if (entry.clientRequestId !== id || (queued && entry.acceptedAt !== undefined)) return entry;
+      if (entry.clientRequestId !== id) return entry;
+      if (queued) return applyQueueReceipt(entry, receipt.submission);
       const { error: _error, ...delivered } = entry;
-      return { ...delivered, owner: queued ? 'queue' : 'timeline', status: 'accepted',
-        ...(!queued ? { acceptedAt: entry.acceptedAt ?? Date.now() } : {}),
+      return { ...delivered, owner: 'timeline', status: 'accepted',
+        acceptedAt: entry.acceptedAt ?? Date.now(),
         ...(receipt.nativeId ? { nativeId: receipt.nativeId } : {}) };
     }));
     return false;

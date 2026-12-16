@@ -727,7 +727,7 @@ describe('useAgentConversation', () => {
         items: [], hasMore: false,
       },
     });
-    const pending = deferred<{ status: 'queued' }>();
+    const pending = deferred<Awaited<ReturnType<typeof sendAgentConversationMessage>>>();
     vi.mocked(sendAgentConversationMessage).mockReturnValue(pending.promise);
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.status).toBe('ready'));
@@ -742,20 +742,27 @@ describe('useAgentConversation', () => {
       expect.objectContaining({ text: 'queue without flashing', owner: 'queue', status: 'sending' }),
     ]);
 
-    await act(async () => { pending.resolve({ status: 'queued' }); await operation; });
+    const submissionId = result.current.localSubmissions?.[0]?.clientRequestId;
+    if (!submissionId) throw new Error('expected queued submission id');
+    await act(async () => {
+      pending.resolve({ status: 'queued', submission: {
+        id: submissionId, text: 'queue without flashing', state: 'queued', revision: 5, createdAt: 1, updatedAt: 1,
+      } });
+      await operation;
+    });
     expect(result.current.items.filter((item) => item.outgoing)).toEqual([]);
     expect(result.current.localSubmissions).toEqual([
       expect.objectContaining({ owner: 'queue', status: 'accepted' }),
     ]);
-    const submissionId = result.current.localSubmissions?.[0]?.clientRequestId;
-    if (!submissionId) throw new Error('expected queued submission id');
+    const beforeRefresh = projectConversationSubmissions([], result.current.localSubmissions!, []);
+    expect(beforeRefresh.queue[0]).toMatchObject({ requestId: submissionId, revision: 5 });
     act(() => result.current.observeSubmissionSnapshot?.([], { authoritative: true }));
     expect(result.current.localSubmissions).toEqual([
       expect.objectContaining({ clientRequestId: submissionId, owner: 'queue', status: 'accepted' }),
     ]);
     const durableQueue = [{
       id: 'durable-queue-row', requestId: submissionId,
-      text: 'queue without flashing', createdAt: 1,
+      text: 'queue without flashing', createdAt: 1, revision: 5,
     }];
     act(() => result.current.observeQueueSnapshot?.(durableQueue));
     expect(result.current.items.filter((item) => item.outgoing)).toEqual([]);
@@ -773,6 +780,35 @@ describe('useAgentConversation', () => {
     expect(result.current.items.filter((item) => item.outgoing)).toEqual([]);
     expect(result.current.localSubmissions).toEqual([]);
     unmount();
+  });
+
+  it('restores queue actions when a dispatch observed on reconnect returns to the queue', async () => {
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: run, run, viewId: 'view', historyVersion: 'v1', capabilities: { history: true, live: 'poll', sendable: true },
+    });
+    vi.mocked(readAgentConversationPage).mockResolvedValue({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId: 'view', historyVersion: 'v1', items: [], hasMore: false,
+    } });
+    const { result } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    const dispatch = { id: 'q1', text: 'original', state: 'dispatching' as const,
+      dispatchOrigin: 'queue' as const, revision: 3, createdAt: 1, updatedAt: 2 };
+    const returned = { id: 'q1', text: 'original', state: 'queued' as const, revision: 4, createdAt: 1 };
+    const observeDispatch = () => act(() => {
+      result.current.observeQueueSnapshot!([dispatch]);
+      result.current.observeSubmissionSnapshot!([dispatch], { authoritative: true, queue: [dispatch] });
+    });
+    observeDispatch();
+    expect(result.current.localSubmissions).toMatchObject([{ status: 'sending', revision: 3 }]);
+    act(() => {
+      result.current.observeQueueSnapshot!([returned]);
+      result.current.observeSubmissionSnapshot!([], { authoritative: true, queue: [returned] });
+    });
+    expect(result.current.localSubmissions).toMatchObject([{ owner: 'queue', status: 'accepted', revision: 4 }]);
+    observeDispatch();
+    expect(result.current.localSubmissions).toMatchObject([{ owner: 'queue', status: 'accepted', revision: 4 }]);
+    expect(sendAgentConversationMessage).not.toHaveBeenCalled();
   });
 
   it('keeps exactly one owner through local, durable Queue, dispatch, settled, and canonical handoff', async () => {
@@ -923,11 +959,14 @@ describe('useAgentConversation', () => {
     act(() => result.current.settleQueueSteer?.('submission-1', {
       status: 'rejected', nativeMutation: false, actionId: pending.actionId, revision: 2,
       submission: {
-        id: 'submission-1', text: 'guide now', state: 'queued', revision: 2,
+        id: 'submission-1', text: 'edited elsewhere', state: 'queued', revision: 2, sourceLocked: true,
         dispatchOrigin: 'queue', createdAt: 1, updatedAt: 2,
       },
     }));
     expect(result.current.items.filter((item) => item.outgoing)).toEqual([]);
+    expect(projectConversationSubmissions([], result.current.localSubmissions!, []).queue).toMatchObject([
+      { requestId: 'submission-1', text: 'edited elsewhere', revision: 2, sourceLocked: true },
+    ]);
 
     act(() => result.current.beginQueueSteer?.(queued));
     act(() => result.current.settleQueueSteer?.('submission-1', {
@@ -1274,7 +1313,7 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
-  it('keeps a pending steer on Timeline across same-revision Queue snapshots', async () => {
+  it('keeps a pending steer across same-revision snapshots and retires only its own missing-row rejection', async () => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValue({
       session: { agentId: 'codex', sessionId: 'session-1' }, run,
@@ -1288,16 +1327,21 @@ describe('useAgentConversation', () => {
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.status).toBe('ready'));
 
-    act(() => { result.current.beginQueueSteer?.({
+    let actionId!: string;
+    act(() => { actionId = result.current.beginQueueSteer!({
       id: 'queue-row', requestId: 'submission-1', text: 'guide', createdAt: 1, revision: 7,
-    }); });
+    }).actionId; });
     act(() => result.current.observeSubmissionSnapshot?.([{
       id: 'submission-1', text: 'guide', state: 'queued', revision: 7,
       dispatchOrigin: 'queue', createdAt: 1, updatedAt: 2,
     }]));
+    const missing = { status: 'rejected' as const, nativeMutation: false as const, revision: 0 };
+    act(() => result.current.settleQueueSteer!('submission-1', { ...missing, actionId: 'previous' }));
     expect(result.current.localSubmissions).toEqual([
       expect.objectContaining({ owner: 'timeline', baseRevision: 7, revision: 7 }),
     ]);
+    act(() => result.current.settleQueueSteer!('submission-1', { ...missing, actionId }));
+    expect(result.current.localSubmissions).toEqual([]);
     unmount();
   });
 
@@ -1353,7 +1397,7 @@ describe('useAgentConversation', () => {
       .mockRejectedValueOnce(new Error('request timed out'))
       .mockImplementationOnce(async (_run, request) => ({ status: 'queued', submission: {
         id: request.clientRequestId, text: request.text, state: 'queued', revision: 5,
-        createdAt: 1, updatedAt: 3,
+        createdAt: 1, updatedAt: 3, autoDispatchBlockedReason: 'terminal_draft_conflict',
       } }));
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.status).toBe('ready'));
@@ -1373,6 +1417,13 @@ describe('useAgentConversation', () => {
       clientRequestId, text: 'retry queue', delivery: 'prompt', retry: { window: 'original-retry-window' },
     });
     expect(queryAgentConversationSubmission).toHaveBeenCalledWith(run, { submissionId: clientRequestId });
+    const projectedRow = () => projectConversationSubmissions([], result.current.localSubmissions!, []).queue[0];
+    expect(projectedRow()).toMatchObject({ revision: 5, autoDispatchBlockedReason: 'terminal_draft_conflict' });
+    act(() => result.current.observeQueueSnapshot!([{
+      id: clientRequestId, text: 'retry queue', state: 'queued', revision: 6, createdAt: 1,
+    }]));
+    expect(projectedRow()).toMatchObject({ revision: 6 });
+    expect(projectedRow()).not.toHaveProperty('autoDispatchBlockedReason');
     expect(result.current.localSubmissions).toEqual([
       expect.objectContaining({
         clientRequestId, owner: 'queue', status: 'accepted',

@@ -7,6 +7,7 @@ import type { AgentConversationViewItem } from './hooks/useAgentConversation.js'
 
 export interface LocalConversationSubmission {
   sourceLocked?:true;
+  autoDispatchBlockedReason?: ConversationQueueItem['autoDispatchBlockedReason'];
   clientRequestId: string;
   text: string;
   owner: 'timeline' | 'queue';
@@ -199,11 +200,13 @@ export function projectConversationSubmissions(
       || timelineIds.has(entry.clientRequestId) || durableQueueIds.has(entry.clientRequestId)) return [];
     return [{
       ...(entry.sourceLocked ? { sourceLocked: true as const } : {}),
+      ...(entry.autoDispatchBlockedReason ? { autoDispatchBlockedReason: entry.autoDispatchBlockedReason } : {}),
       id: entry.clientRequestId,
       requestId: entry.clientRequestId,
       text: entry.text,
       createdAt: entry.createdAt,
       state: entry.status === 'unknown' ? 'unknown' : 'queued',
+      ...(entry.revision === undefined ? {} : { revision: entry.revision }),
       ...(entry.status === 'unknown' ? { dispatchOrigin: 'queue' as const } : {}),
     }];
   });

@@ -21,7 +21,7 @@ afterEach(() => cleanup());
 function controller(overrides: Partial<AgentConversationControlsController> = {}): AgentConversationControlsController {
   return {
     status: 'ready', error: null, busy: false,
-    snapshot: { queue: { items: [{ id: 'q1', text: 'queued', createdAt: 1 }],
+    snapshot: { queue: { items: [{ id: 'q1', text: 'queued', createdAt: 1, revision: 2 }],
       canSteer: true, canEdit: false, canRemove: true } },
     refresh: vi.fn(async () => {}), queueAction: vi.fn(async () => null),
     goalAction: vi.fn(async () => null),
@@ -365,6 +365,19 @@ describe('Agent Conversation controls UI', () => {
     expect(queueAction).toHaveBeenCalledWith('steer', 'q1');
   });
 
+  it('refreshes an unversioned row without moving it to the timeline or steering revision zero', () => {
+    const control = controller();
+    const beginQueueSteer = vi.fn();
+    render(<AgentConversationQueueControl activity="working" controller={control}
+      items={[{ id: 'q1', text: 'queued', createdAt: 1 }]}
+      conversation={{ beginQueueSteer } as never} />);
+    fireEvent.click(screen.getByRole('button', { name: '立刻引导' }));
+    expect(beginQueueSteer).not.toHaveBeenCalled();
+    expect(control.queueAction).not.toHaveBeenCalled();
+    expect(control.refresh).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status').textContent).toContain('队列');
+  });
+
   it('forwards settled identities with the same authoritative submission snapshot', async () => {
     const observeQueueSnapshot = vi.fn();
     const observeSubmissionSnapshot = vi.fn();
@@ -452,6 +465,48 @@ describe('Agent Conversation controls UI', () => {
     // row back to the queue — the same thing editing and saving does, without opening the editor.
     fireEvent.click(screen.getByRole('button', { name: '重新发送' }));
     await waitFor(() => expect(control.queueAction).toHaveBeenCalledWith('retry', 'q1'));
+  });
+
+  it('shows progress for a refused message without claiming it has been delivered', async () => {
+    let finish!: (value: null) => void;
+    const queueAction = vi.fn(() => new Promise<null>((resolve) => { finish = resolve; }));
+    render(<AgentConversationQueueControl controller={controller({ queueAction, snapshot: { queue: {
+      items: [{ id: 'q1', text: 'refused', createdAt: 1, state: 'queued', revision: 3,
+        autoDispatchBlockedReason: 'provider_rejected' }],
+      canSteer: true, canEdit: true, canRemove: true,
+    } } })} />);
+    const retry = screen.getByRole('button', { name: '重新发送' });
+    fireEvent.keyDown(retry, { key: 'Enter' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(queueAction).toHaveBeenCalledOnce();
+    expect(queueAction).toHaveBeenCalledWith('retry', 'q1');
+    expect(screen.getByRole('status').textContent).toBe('正在重新排队…');
+    await act(async () => finish(null));
+    expect(screen.queryByText('已发送')).toBeNull();
+    expect(screen.getByText('未发送，可点「重新发送」，或编辑后再发')).toBeTruthy();
+  });
+
+  it('checks an unknown row once, explains an unresolved check and isolates late results by session', async () => {
+    let finish!: (value: boolean) => void;
+    const retryOutgoing = vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    const renderQueue = (sessionId: string) => <AgentConversationQueueControl controller={controller()}
+      items={[{ id: 'q1', text: 'unknown', createdAt: 1, state: 'unknown', dispatchOrigin: 'queue' }]}
+      conversation={{ descriptor: { session: { agentId: 'agent', sessionId } }, retryOutgoing } as never} />;
+    const view = render(renderQueue('a'));
+    const retry = screen.getByRole('button', { name: '重试' });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(retryOutgoing).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status').textContent).toBe('正在核对发送结果…');
+    await act(async () => finish(true));
+    expect(screen.getByRole('status').textContent).toContain('请检查对话');
+    fireEvent.click(retry);
+    expect(retryOutgoing).toHaveBeenCalledTimes(2);
+    view.rerender(renderQueue('b'));
+    await act(async () => finish(true));
+    expect(screen.getByText('发送状态待确认，不会自动重发')).toBeTruthy();
+    expect(screen.queryByText(/请检查对话/)).toBeNull();
   });
 
   it('shows neutral terminal guidance and reports a failed retry of an unknown Queue row', async () => {
