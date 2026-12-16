@@ -2926,13 +2926,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
   margin: 0; overflow: visible; white-space: pre; }
 .doc-code-block.md-mermaid-source { display: none; }
 /* Visually small on purpose: the tap area is widened by a transparent ::after instead of a big visible box. */
-.doc-code-copy { position: absolute; top: 4px; right: 4px; z-index: 1; display: inline-flex;
+.doc-code-copy, .chat-mermaid-toggle { position: absolute; top: 4px; right: 4px; z-index: 1; display: inline-flex;
   align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0;
   border-radius: 6px; background: rgba(255,255,255,.06); color: #9fb0c0; touch-action: manipulation;
   -webkit-tap-highlight-color: transparent; }
-.doc-code-copy::after { content: ''; position: absolute; inset: -10px; } /* ~46px hit area, no bulk */
-.doc-code-copy svg { width: 13px; height: 13px; display: block; }
-.doc-code-copy:active { background: rgba(255,255,255,.14); }
+.doc-code-copy::after, .chat-mermaid-toggle::after { content: ''; position: absolute; inset: -10px; } /* ~46px hit area, no bulk */
+.doc-code-copy svg, .chat-mermaid-toggle svg { width: 13px; height: 13px; display: block; }
+.doc-code-copy:active, .chat-mermaid-toggle:active { background: rgba(255,255,255,.14); }
 .doc-code-copy.is-copied { color: #6ee7a8; }
 .doc-code-copy.is-copy-failed { color: var(--danger, #ed6559); font-weight: 700; }
 /* Read-aloud could not start (the engine refused) — say so instead of leaving a dead tap. */
@@ -4089,9 +4089,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
   margin: 0 0 .5333333333333333em; padding-right: 40px;
   background: var(--ct-code-bg); border-radius: 8px;
 }
-.chat-md .doc-code-block:has(> .chat-mermaid-toggle) { padding-right: 0; }
-.chat-mermaid-toggle { display: block; min-height: 44px; padding: 0 12px; background: none;
-  border: 0; font-size: .88em; color: var(--ct-accent); }
+.chat-md .doc-code-block:has(> .chat-mermaid-toggle) { padding: 40px 0 0; }
+.chat-mermaid-toggle { right: 50px; }
+.chat-mermaid-toggle svg { width: 16px; height: 16px; }
 .chat-mermaid-preview { width: 100%; min-height: 44px; padding: 8px; cursor: zoom-in; border: 0;
   border-radius: 8px; background: #1b1d22; }
 .chat-mermaid-preview img { display: block; margin: auto; width: 100%; max-height: 50vh; object-fit: contain; }

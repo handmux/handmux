@@ -7,6 +7,10 @@ import { t } from '../i18n';
 import ImageViewer from './ImageViewer.js';
 import { XIcon } from './icons.js';
 
+// Static line icons for the controls attached to the Markdown DOM.
+const SOURCE_PATH = 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16';
+const DIAGRAM_PATH = 'M8 3h8v6H8zM3 16h6v5H3zM15 16h6v5h-6zM12 9v4M6 16v-3h12v3';
+
 interface Diagram {
   source: string;
   image: Promise<string>;
@@ -100,7 +104,11 @@ export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string
         const update = () => {
           scroller.hidden = !diagram.showSource;
           preview.hidden = diagram.showSource;
-          toggle.textContent = t(diagram.showSource ? 'doc.viewDiagram' : 'doc.viewSource');
+          toggle.title = t(diagram.showSource ? 'doc.viewDiagram' : 'doc.viewSource');
+          toggle.setAttribute('aria-label', toggle.title);
+          toggle.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" '
+            + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + `<path d="${diagram.showSource ? DIAGRAM_PATH : SOURCE_PATH}"/></svg>`;
         };
         toggle.onclick = () => { diagram.showSource = !diagram.showSource; update(); };
         update();

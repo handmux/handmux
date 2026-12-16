@@ -63,7 +63,12 @@ describe('assistant Mermaid diagrams', () => {
     expect(dialog.querySelector('img')!.style.transform).toContain('scale(1.5)');
     fireEvent.click(screen.getByRole('button', { name: t('common.close') }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: t('doc.viewSource') }));
+    const toggle = screen.getByRole('button', { name: t('doc.viewSource') });
+    expect(toggle.textContent).toBe('');
+    const icon = toggle.querySelector('svg path')!.getAttribute('d');
+    fireEvent.click(toggle);
+    expect(toggle.textContent).toBe('');
+    expect(toggle.querySelector('svg path')!.getAttribute('d')).not.toBe(icon);
     rerender(view(fence + '\n\nmore'));
     fireEvent.click(await screen.findByRole('button', { name: t('doc.viewDiagram') }));
     expect(draw).toHaveBeenCalledTimes(1);
