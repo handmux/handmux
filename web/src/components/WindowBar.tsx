@@ -49,6 +49,7 @@ type PaneInboxMap = Readonly<Record<string, InboxView | null | undefined>>;
 export interface WindowBarProps {
   leading?: ReactNode;
   windows: readonly WorkspaceWindow[];
+  windowsLoading?: boolean;
   windowAgents?: AgentMap;
   windowIcons?:Readonly<Record<string,ReactNode>>;
   paneAgents?: AgentMap;
@@ -424,6 +425,7 @@ function PaneTab({
 }
 
 export default function WindowBar({
+  windowsLoading = false,
   leading,
   windows, windowAgents = {},windowIcons={}, paneAgents = {}, paneInboxViews = {}, currentAgent, currentWindowId, panes, currentPaneId, onSelectWindow, onSelectPane, onNewWindow, onManageWindow,
   onManagePane, onBeforePaneMapOpen, paneSheetOpen = false, openMapFor = null, onMapOpened, onPaneMapOpenChange, trackWindowId,
@@ -462,7 +464,8 @@ export default function WindowBar({
   return (
     <div className="windowbar">
       {leading != null && <div className="windowbar-leading">{leading}</div>}
-      <div className="windowbar-scroll" ref={scrollRef}>
+      <div className="windowbar-scroll" ref={scrollRef} aria-busy={windowsLoading || undefined}>
+        {windowsLoading && <span className="win-tab">{t('common.loading')}</span>}
         {windows.map((w) => {
           const active = w.id === currentWindowId;
           const mappedAgent = Object.hasOwn(windowAgents, w.id) ? windowAgents[w.id]

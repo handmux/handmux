@@ -3144,6 +3144,32 @@ describe('App perspective restore request stages',()=>{
     expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
   });
 
+  it('drops a pending project roster when a session window supersedes the project opening', async () => {
+    await ordinary();
+    const project = {id:'pending-project',name:'Pending'} as Project;
+    const role = {id:'pending-role',projectId:project.id,name:'Pending',version:1,agentId:'codex'} as ProjectAgentRole;
+    localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([project.id]));
+    const runtime=deferred(), roles=deferred(), retry=deferred();
+    projectRoleApi.getProject.mockResolvedValue(project);
+    projectRoleApi.getProjectAgent.mockResolvedValue(role);
+    projectRoleApi.getProjectAgentRuntime.mockReturnValueOnce(runtime.promise).mockResolvedValue({status:'stopped'});
+    projectRoleApi.listProjectAgents.mockReturnValueOnce(roles.promise).mockReturnValue(retry.promise);
+    act(() => { roleEntry.drawer!.onSelectProjectAgent!(project,role); });
+    await flush();
+    expect(projectRoleApi.listProjectAgents).toHaveBeenCalledTimes(1);
+    await act(async () => { await windowBarProps().onSelectWindow(win); });
+    await flush();
+    await act(async () => { roles.resolve([role]); runtime.resolve({status:'stopped'}); });
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe(win.id);
+    act(() => { roleEntry.drawer!.onSelectProjectAgent!(project,role); });
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe(role.id);
+    expect(windowBarProps().windows).toEqual([]);
+    await act(async () => { retry.resolve([role]); });
+    expect(windowBarProps().windows.map(row => row.id)).toEqual([role.id]);
+  });
+
   it.each(['agent','terminal'] as const)('restores remembered project %s without unrelated lists and still awaits fresh runtime and owned topology',async kind=>{
     const {container}=await ordinary();
     const project={id:'fast-project',name:'Project'},role={id:'fast-role',projectId:project.id,name:'Role',version:1,agentId:'codex'};
@@ -3166,6 +3192,8 @@ describe('App perspective restore request stages',()=>{
     const snapshot={terminal:resource,runtime:{status:'running',operationId:'fast-op',target}};
     await act(async()=>{runtime.resolve(kind==='agent'?state:snapshot);});await flush();
     expect(api.getSessionTopology).toHaveBeenCalledWith([owned.id], {fresh:true});expect(screen.queryByTestId('terminal-pane')).toBeNull();
+    expect(projectRoleApi.listProjectAgents).toHaveBeenCalledWith(project.id);
+    expect(projectTerminalApi.listProjectTerminals).toHaveBeenCalledWith(project.id);
     expect(read).toHaveBeenCalledTimes(1);
     await act(async()=>{topology.resolve([{session:owned,windows:[ownedWin]}]);});await flush();await flush();
     expect(terminalProps()).toMatchObject({pane:ownedPane.id,readEnabled:true,writeEnabled:true});
@@ -5451,6 +5479,39 @@ describe('project ordinary terminal composition',()=>{
  it('restores a stable terminal selection in the shared WindowBar and Terminal without a role guide',async()=>{
   const f=await terminalFixture();expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps()).toMatchObject({pane:f.pane.id,readEnabled:true,writeEnabled:true});
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
+ });
+ it.each(['success','failure'])('publishes project window tabs together after a slower agent list (%s)', async outcome => {
+   windowBar.renderNavigation = true;
+   const roles = deferred<ProjectAgentRole[]>();
+   projectRoleApi.listProjectAgents.mockReturnValue(roles.promise);
+   const f = await terminalFixture();
+   expect(terminalProps().pane).toBe(f.pane.id);
+   expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);
+   expect(windowBarProps().windows).toEqual([]);
+   const bar = requiredElement(f.view.container, '.windowbar');
+   expect(bar.querySelector('[aria-busy="true"]')).not.toBeNull();
+   expect(projectRoleApi.listProjectAgents).toHaveBeenCalledTimes(1);
+   expect(projectTerminalApi.listProjectTerminals).toHaveBeenCalledTimes(1);
+   const role = {id:'builder',projectId:f.project.id,name:'Builder',agentId:'codex',version:1} as ProjectAgentRole;
+   await act(async () => {
+     if (outcome === 'failure') roles.reject(new Error('offline'));
+     else roles.resolve([role]);
+   });
+   await flush();
+   const ids = outcome === 'failure' ? [f.terminalResource.id] : [role.id, f.terminalResource.id];
+   expect(windowBarProps().windows.map(row => row.id)).toEqual(ids);
+   expect(bar.querySelector('[aria-busy="true"]')).toBeNull();
+   expect(bar.querySelector('.win-tab.active')?.textContent).toContain('debug');
+   const refresh = deferred<ProjectAgentRole[]>();
+   fireEvent.click(requiredElement(document, '.hamburger'));
+   await flush();
+   projectRoleApi.listProjectAgents.mockReturnValue(refresh.promise);
+   act(() => roleEntry.drawer!.onClose());
+   await flush();
+   expect(projectRoleApi.listProjectAgents).toHaveBeenCalledTimes(2);
+   expect(windowBarProps().windows.map(row => row.id)).toEqual(ids);
+   await act(async () => refresh.resolve([role]));
+   expect(windowBarProps().windows.map(row => row.id)).toEqual([role.id, f.terminalResource.id]);
  });
  it('returns to the saved home scroll position and expanded description from the fixed icon-only back button', async () => {
    windowBar.renderNavigation = true;

@@ -598,9 +598,14 @@ export default function App() {
   const selectedProject=projectTerminal.selection?projectTerminal.project:projectAgent.project;
   const selectedProjectId=projectTerminal.selection?.projectId??projectAgent.selection?.projectId;
   const selectedProjectItem:ProjectItemSelection|null=projectTerminal.selection?{kind:'terminal',...projectTerminal.selection}:projectAgent.selection?.roleId?{kind:'agent',projectId:projectAgent.selection.projectId,roleId:projectAgent.selection.roleId}:projectAgent.selection?{kind:'project',projectId:projectAgent.selection.projectId}:null;
-  const projectTerminals=useProjectTerminals(selectedProjectId?[selectedProjectId]:[],!needToken&&!drawerOpen);
-
-  const projectRoles = useProjectAgents(selectedProjectId ? [selectedProjectId] : [], !needToken && !drawerOpen);
+  // Load the destination's tabs alongside workspace preparation. Publishing the selection
+  // keeps the same list key, so neither list restarts after the terminal is ready.
+  const [openingProjectId, setOpeningProjectId] = useState<string | null>(null);
+  const listProjectId = openingProjectId ?? selectedProjectId;
+  const listProjects = listProjectId ? [listProjectId] : [];
+  const loadProjectLists = !needToken && (!drawerOpen || !!openingProjectId);
+  const projectTerminals = useProjectTerminals(listProjects, loadProjectLists);
+  const projectRoles = useProjectAgents(listProjects, loadProjectLists);
   const projectRoleState = selectedProjectId ? projectRoles.states[selectedProjectId] : undefined;
   const projectTabRoles = useMemo(() => {
     const roles = new Map((projectRoleState?.roles ?? []).map(role => [role.id, role]));
@@ -794,6 +799,10 @@ export default function App() {
   const sessionSelectionRef = useRef(0);
   const [navigationRevision, setNavigationRevision] = useState(0);
   const projectTargetRequestRef = useRef(0);
+  const invalidateProjectTarget = useCallback(() => {
+    setOpeningProjectId(null);
+    ++projectTargetRequestRef.current;
+  }, []);
   const drawerCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingDrawerSelectionRef = useRef<{name:string;epoch:number} | null>(null);
   const pendingBoundProjectRef = useRef<{projectId:string;request:number}|null>(null);
@@ -830,7 +839,7 @@ export default function App() {
   },[projectAgent.clear,projectTerminal.clear]);
   const beginNavigation=useCallback((view?:RootView,reset=false,preserveSurface=false):number=>{
     if(drawerCloseTimerRef.current!==null){clearTimeout(drawerCloseTimerRef.current);drawerCloseTimerRef.current=null;}
-    const epoch=++sessionSelectionRef.current;++windowSwitchRef.current;++projectTargetRequestRef.current;
+    const epoch=++sessionSelectionRef.current;++windowSwitchRef.current;invalidateProjectTarget();
     projectAdoptionRef.current=null;setProjectAdoption(null);
     pendingDrawerSelectionRef.current=null;pendingBoundProjectRef.current=null;bindingRetryOwnerRef.current=null;
     navigationRetryRef.current=null;boundProjectRetryRef.current=null;
@@ -838,7 +847,7 @@ export default function App() {
     pendingWindowPaneRef.current=null;setNavigationError(null);setProjectOpeningError(null);setBooting(false);
     if(view)activatePerspective(view,reset);
     return epoch;
-  },[activatePerspective]);
+  },[activatePerspective,invalidateProjectTarget]);
   const [states, setStates] = useState<Record<string, PaneInboxState>>({}); // pane → {session,window,kind,…} from /api/states
   const [activityTick, setActivityTick] = useState(0);
   const terminalActivityOwnerRef = useRef<{paneId: string | null; allowed: boolean}>({paneId:null,allowed:false});
@@ -1655,7 +1664,7 @@ export default function App() {
     const bindingOwner=bindingRetryOwnerRef.current;
     if(bindingOwner?.isOwner())setSessionLoading(false);
     navigationRetryRef.current=null;setNavigationError(null);
-    ++projectTargetRequestRef.current;
+    invalidateProjectTarget();
     const switchEpoch = ++windowSwitchRef.current;
     const rememberedPaneId = getLastPane(window.id);
     const structuralPanes = window.paneList?.map((pane) => ({ ...pane })) as HostPane[] | undefined;
@@ -1711,7 +1720,7 @@ export default function App() {
         && pendingWindowPaneRef.current.request === paneRequest) pendingWindowPaneRef.current = null;
       if (paneRequestsRef.current.get(window.id) === paneRequest) paneRequestsRef.current.delete(window.id);
     }
-  }, [onAuthFail]);
+  }, [onAuthFail, invalidateProjectTarget]);
 
   // Create a new window in the selected Session (in the selected pane's dir, see POST /windows),
   // with an optional name. A Drawer Session plus can target a background Session, so only publish the
@@ -2191,6 +2200,8 @@ export default function App() {
     const retry=()=>{if(!cancelled())void enterProjectAgent(project,role,{keepDrawerOpen:options?.keepDrawerOpen===true,requireBound:options?.requireBound===true});};
     navigationRetryRef.current=retry;
     if(options?.requireBound)boundProjectRetryRef.current={projectId:project.id,retry};
+    const sameProject = projectSelectionRef.current?.projectId === project.id;
+    if (!sameProject) setOpeningProjectId(project.id);
     try{
       const initial=preparedRuntime?.value ?? await getProjectAgentRuntime(project.id,role.id, 'fresh');
       if(cancelled())return false;
@@ -2232,7 +2243,7 @@ export default function App() {
         pendingProjectLensRef.current=value;setLensSelection({paneId:workspace.paneId,value});
         publishSession(workspace,true);
       }else {currentRef.current=null;setCurrent(null);}
-      void projectRoles.refresh(project.id);
+      if (sameProject) void projectRoles.refresh(project.id);
       setSessionLoading(false);setBooting(false);if(!options?.keepDrawerOpen)setDrawerOpen(false);
       history.replaceState(history.state,'','#');
       if(preparedRuntime?.launchMode)void projectAgent.launch(role,runtime,preparedRuntime.launchMode,true);
@@ -2241,7 +2252,7 @@ export default function App() {
       if(!cancelled())reportNavigationError(error,t('project.restoreFailed'));
       return false;
     }finally{
-      if(ownsRequest())setSessionLoading(false);
+      if(ownsRequest()){setOpeningProjectId(null);setSessionLoading(false);}
       if(pendingBoundProjectRef.current?.request===request)pendingBoundProjectRef.current=null;
     }
   },[beginNavigation,projectAgent.select,projectAgent.refresh,projectAgent.isRemoved,projectAgent.launch,projectRoles.refresh,
@@ -2274,6 +2285,8 @@ export default function App() {
         if (!options?.keepDrawerOpen) setDrawerOpen(false);
         return true;
       }
+      const sameProject = projectSelectionRef.current?.projectId === project.id;
+      if (!sameProject) setOpeningProjectId(project.id);
       const snapshot = preparedSnapshot?.value ?? await getProjectTerminal(project.id, resource.terminal.id, 'fresh');
       if (cancelled()) return false;
       if (snapshot.runtime.status === 'exited') {
@@ -2304,8 +2317,10 @@ export default function App() {
         setCurrent(null);
       }
       projectTerminals.record(snapshot);
-      void projectRoles.refresh(project.id);
-      void projectTerminals.refresh(project.id);
+      if (sameProject) {
+        void projectRoles.refresh(project.id);
+        void projectTerminals.refresh(project.id);
+      }
       setSessionLoading(false);
       setBooting(false);
       if (!options?.keepDrawerOpen) setDrawerOpen(false);
@@ -2315,7 +2330,7 @@ export default function App() {
       if (!cancelled()) reportNavigationError(error,t('project.restoreFailed'));
       return false;
     } finally {
-      if (owns()) setSessionLoading(false);
+      if (owns()) { setOpeningProjectId(null); setSessionLoading(false); }
       if (pendingBoundProjectRef.current?.request === request) pendingBoundProjectRef.current = null;
     }
   }, [beginNavigation, prepareSession, publishSession, reportNavigationError, projectAgent.clear, projectTerminal.select,
@@ -2739,7 +2754,7 @@ export default function App() {
     // Explicit intent cancels every older navigation, including perspective restores and terminal
     // lookups. Keep the mounted Surface owner until the validated target actually changes.
     const epoch=beginNavigation(undefined,false,true);
-    const request=++projectTargetRequestRef.current;
+    const request=projectTargetRequestRef.current;
     const isCurrent=()=>epoch===sessionSelectionRef.current && request===projectTargetRequestRef.current;
     const retry=()=>{void openProjectAgentTarget(target);};
     navigationRetryRef.current=retry;
@@ -3064,9 +3079,9 @@ export default function App() {
     }
     const pending=pendingBoundProjectRef.current;
     if(pending?.projectId!==projectId || pending.request!==projectTargetRequestRef.current)return;
-    ++projectTargetRequestRef.current;++windowSwitchRef.current;
+    invalidateProjectTarget();++windowSwitchRef.current;
     pendingBoundProjectRef.current=null;setSessionLoading(false);
-  },[beginNavigation]);
+  },[beginNavigation,invalidateProjectTarget]);
 
   const unbindSession = useCallback((name: string) => {
     setBound(removeBoundSession(name));
@@ -3096,7 +3111,7 @@ export default function App() {
     const bindingOwner=bindingRetryOwnerRef.current;
     if(bindingOwner?.isOwner())setSessionLoading(false);
     navigationRetryRef.current=null;setNavigationError(null);
-    ++windowSwitchRef.current;++projectTargetRequestRef.current;
+    ++windowSwitchRef.current;invalidateProjectTarget();
     pendingWindowPaneRef.current = null;
     if (currentRef.current?.paneId !== paneId) setControlsRevision((revision) => revision + 1);
     setCurrent((c) => {
@@ -3105,7 +3120,7 @@ export default function App() {
         remember({ sessionId:c.session.id, sessionName:c.session.name, windowId: c.window.id, paneId });
       return { ...c, paneId, navigationIdentityFromStructure: c.paneId === paneId && !!c.navigationIdentityFromStructure };
     });
-  }, []);
+  }, [invalidateProjectTarget]);
 
   // Splice a window's post-split/close panes into `current`: the pane list (when it's the open window)
   // AND that window's cached pane COUNT in the windows strip, so the long-press menu immediately offers
@@ -4774,6 +4789,9 @@ export default function App() {
   const terminalRuntimeMessage = t(terminalCommandUnconfirmed
     ? 'project.terminal.commandUnconfirmed' : 'project.terminal.unavailable');
   const terminalListState = selectedProjectId ? projectTerminals.states[selectedProjectId] : undefined;
+  // The selected snapshot can be ready before either list. Reveal the ordered strip
+  // once, with whatever succeeded, without blocking the workspace or hiding warm tabs.
+  const projectWindowsLoading = !projectRoleState?.initialReadSettled || !terminalListState?.initialReadSettled;
   const showResourceRecovery = !!visibleProjectPageId && !projectTabItems.length;
   const agentsNeedRecovery = showResourceRecovery && !!projectRoleState?.error && !projectRoleState.loaded;
   const terminalsNeedRecovery = showResourceRecovery && !!terminalListState?.error && !terminalListState.loaded;
@@ -5725,7 +5743,8 @@ export default function App() {
         inset={inset}
       />
       {rootView === 'project' && selectedProjectItem && <>
-        {selectedProjectItem.kind !== 'project' && <WindowBar windows={projectWindows}
+        {selectedProjectItem.kind !== 'project' && <WindowBar windows={projectWindowsLoading ? [] : projectWindows}
+          windowsLoading={projectWindowsLoading}
           leading={<button type="button"
             className="win-tab project-home-tab"
             aria-label={t('project.page.back')} title={t('project.page.back')}

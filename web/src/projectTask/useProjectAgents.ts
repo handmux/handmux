@@ -36,10 +36,11 @@ export function subscribeProjectAgents(listener:(change:ProjectAgentChange)=>voi
 export interface ProjectAgentsState {
   roles: ProjectAgentRole[];
   loaded: boolean;
+  initialReadSettled: boolean;
   loading: boolean;
   error: string | null;
 }
-const empty = (): ProjectAgentsState => ({roles: [], loaded: false, loading: false, error: null});
+const empty = (): ProjectAgentsState => ({roles: [], loaded: false, initialReadSettled: false, loading: false, error: null});
 
 export function useProjectAgents(projectIds: readonly string[], active: boolean) {
   const [states, setStates] = useState<Record<string, ProjectAgentsState>>({});
@@ -63,9 +64,9 @@ export function useProjectAgents(projectIds: readonly string[], active: boolean)
       for (const [id, role] of saved) {
         if ((merged.get(id)?.version ?? 0) <= role.version) merged.set(id, role);
       }
-      setStates(rows => ({...rows, [projectId]: {roles: [...merged.values()], loaded: true, loading: false, error: null}}));
+      setStates(rows => ({...rows, [projectId]: {roles: [...merged.values()], loaded: true, initialReadSettled: true, loading: false, error: null}}));
     } catch (cause) {
-      if (current()) setStates(rows => ({...rows, [projectId]: {...rows[projectId] ?? empty(), loading: false, error: cause instanceof Error ? cause.message : String(cause)}}));
+      if (current()) setStates(rows => ({...rows, [projectId]: {...rows[projectId] ?? empty(), initialReadSettled: true, loading: false, error: cause instanceof Error ? cause.message : String(cause)}}));
     } finally {
       if (current()) pending.current.delete(projectId);
     }

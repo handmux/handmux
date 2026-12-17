@@ -41,10 +41,11 @@ export const removeProjectTerminal = (projectId: string, terminalId: string) => 
 interface State {
   snapshots: ProjectTerminalSnapshot[];
   loaded: boolean;
+  initialReadSettled: boolean;
   loading: boolean;
   error: string | null;
 }
-const empty = (): State => ({snapshots: [], loaded: false, loading: false, error: null});
+const empty = (): State => ({snapshots: [], loaded: false, initialReadSettled: false, loading: false, error: null});
 
 export function useProjectTerminals(projectIds: readonly string[], active: boolean) {
   const [states, setStates] = useState<Record<string, State>>({});
@@ -148,13 +149,13 @@ export function useProjectTerminals(projectIds: readonly string[], active: boole
         ...rows,
         [projectId]: {
           snapshots: [...items.values()],
-          loaded: true, loading: false, error: null,
+          loaded: true, initialReadSettled: true, loading: false, error: null,
         },
       }));
     } catch (error) {
       if (current()) setStates(rows => ({
         ...rows,
-        [projectId]: {...rows[projectId] ?? empty(), loading: false, error: error instanceof Error ? error.message : String(error)},
+        [projectId]: {...rows[projectId] ?? empty(), initialReadSettled: true, loading: false, error: error instanceof Error ? error.message : String(error)},
       }));
     } finally {
       if (current()) pending.current.delete(projectId);
