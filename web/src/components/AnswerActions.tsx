@@ -9,6 +9,18 @@ import { CheckIcon, CopyIcon, InfoIcon } from './icons.js';
 
 type AnswerInfo = NonNullable<ConversationTimelineMessage['answerInfo']>;
 
+function formatTurnDuration(ms: number, locale: string): string {
+  const seconds = Math.round(ms / 1000);
+  const parts: [string, number][] = [
+    ['hour', Math.floor(seconds / 3600)],
+    ['minute', Math.floor(seconds / 60) % 60],
+    ['second', seconds % 60],
+  ];
+  return parts.filter(([unit, value]) => value || (unit === 'second' && !seconds))
+    .map(([unit, value]) => new Intl.NumberFormat(locale, { style: 'unit', unit }).format(value))
+    .join(locale.startsWith('en') ? ' ' : '');
+}
+
 function AnswerPopover({ anchor, info, close }: {
   anchor: RefObject<HTMLButtonElement | null>;
   info: AnswerInfo;
@@ -58,7 +70,7 @@ function AnswerPopover({ anchor, info, close }: {
       </div>}
       {info.durationMs !== undefined && <div className="cc-context-row">
         <span>{t('chat.answer.duration')}</span>
-        <strong>{new Intl.NumberFormat(locale, { style: 'unit', unit: 'second' }).format(info.durationMs / 1000)}</strong>
+        <strong>{formatTurnDuration(info.durationMs, locale)}</strong>
       </div>}
     </div>
   </OverlayPortal>;

@@ -3244,7 +3244,7 @@ describe('generic Agent Conversation UI', () => {
     scroll.scrollTop = 42;
     fireEvent.click(info);
     const panel = screen.getByRole('group', { name: '回答信息' });
-    expect(panel.textContent).toContain('本轮耗时12.345秒');
+    expect(panel.textContent).toContain('本轮耗时12秒');
     expect(panel.textContent).toContain('状态已完成');
     expect(panel.textContent).not.toContain('完成时间');
     expect(scroll.scrollTop).toBe(42);
@@ -3254,6 +3254,21 @@ describe('generic Agent Conversation UI', () => {
     fireEvent.click(info);
     history.back();
     await waitFor(() => expect(info.getAttribute('aria-expanded')).toBe('false'));
+  });
+
+  it.each([
+    [0, '0秒'], [59_500, '1分钟'], [65_000, '1分钟5秒'],
+    [3_599_999, '1小时'], [3_723_400, '1小时2分钟3秒'],
+  ] as const)('formats turn duration %i ms in whole units', (durationMs, expected) => {
+    render(<AgentConversationView conversation={controller({
+      items: [{ key: 'answer', provisional: false, item: {
+        id: 'answer', sessionId: 'session-1', status: 'complete', kind: 'message',
+        role: 'assistant', content: [{ type: 'text', text: 'Done' }],
+        extensions: { 'conversation.answerInfo': { durationMs } },
+      } }],
+    })} />);
+    fireEvent.click(screen.getByRole('button', { name: '回答信息' }));
+    expect(screen.getByRole('group', { name: '回答信息' }).textContent).toBe('本轮耗时' + expected);
   });
 
   it('floats a jump control only while reading inside a completed long answer and keeps the reading anchor', () => {
