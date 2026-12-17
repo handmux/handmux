@@ -312,11 +312,18 @@ function queueFields(item: ConversationQueueItem) {
   };
 }
 
+// A queue hint is speculative. Only confirmed queuing invalidates a direct prompt's position.
+function queuedAttempt(entry: OutgoingAttempt): OutgoingAttempt {
+  if (entry.delivery !== 'prompt' || !entry.anchor) return entry;
+  const { anchor: _anchor, ...queued } = entry;
+  return queued;
+}
+
 // A controls read or a steer can win the race with the original send response.
 function applyQueueReceipt(entry: OutgoingAttempt, submission?: ConversationSubmissionSnapshot): OutgoingAttempt {
   if (entry.acceptedAt !== undefined || (entry.owner === 'timeline' && entry.actionId)
     || (entry.revision !== undefined && (submission?.revision ?? 0) < entry.revision)) return entry;
-  const { error: _error, ...queued } = entry;
+  const { error: _error, ...queued } = queuedAttempt(entry);
   return {
     ...queued, owner: 'queue', status: submission?.state === 'dispatching' ? 'sending' : 'accepted',
     ...(submission && queueFields(submission)),
@@ -1036,6 +1043,8 @@ export function useAgentConversation(
     sendAttemptsRef.current.set(attemptKey, attempt);
     const baselineSlots = projectionRef.current.slots;
     const baselineTailKey = baselineSlots.at(-1)?.key;
+    // An empty loaded conversation has a known start, even if the reply arrives first.
+    const atStart = canonicalReadyRef.current && baselineSlots.length === 0 && !attempt.questionId;
     setOutgoing((items) => {
       const next = [
         ...items.filter((item) => item.clientRequestId !== attempt.clientRequestId),
@@ -1043,6 +1052,7 @@ export function useAgentConversation(
           ...attempt, status: 'sending' as const,
           ...(attempt.questionId ? { sourceLocked: true as const } : {}),
           owner: !attempt.questionId && options.queueHint ? 'queue' as const : 'timeline' as const,
+          ...(atStart ? { anchor: { viewId: activeDescriptor.viewId } } : {}),
           baselineKeys: baselineSlots.map((slot) => slot.key),
           ...(baselineTailKey ? { baselineTailKey } : {}),
         },
@@ -1259,7 +1269,7 @@ export function useAgentConversation(
           && status === entry.status && revision === entry.revision) return entry;
         changed = true;
         return {
-          ...entry,
+          ...queuedAttempt(entry),
           ...queueFields(observed),
           status,
           queueObserved: true as const,
@@ -1364,8 +1374,9 @@ export function useAgentConversation(
           ...(existing?.anchor || submission.steerAnchor
             ? { anchor: existing?.anchor ?? submission.steerAnchor } : {}),
           baselineKeys: existing?.baselineKeys ?? restoredBaseline.slots.map((slot) => slot.key),
+          // Restoring a missing tail must not move a known anchor past a newer reply.
           ...(existing?.baselineTailKey ? { baselineTailKey: existing.baselineTailKey }
-            : restoredBaseline.tailKey ? { baselineTailKey: restoredBaseline.tailKey } : {}),
+            : !existing?.anchor && restoredBaseline.tailKey ? { baselineTailKey: restoredBaseline.tailKey } : {}),
           ...(existing?.occurrenceNotBefore !== undefined
             ? { occurrenceNotBefore: existing.occurrenceNotBefore }
             : restoredBaseline.occurrenceNotBefore !== undefined
@@ -1381,8 +1392,9 @@ export function useAgentConversation(
         if (existing && existing.owner === replacement.owner && existing.status === replacement.status
           && existing.revision === replacement.revision && existing.text === replacement.text
           && existing.snapshotObserved) continue;
-        next = index < 0 ? [...next, replacement]
-          : next.map((entry, itemIndex) => itemIndex === index ? replacement : entry);
+        const updated = owner === 'queue' ? queuedAttempt(replacement) : replacement;
+        next = index < 0 ? [...next, updated]
+          : next.map((entry, itemIndex) => itemIndex === index ? updated : entry);
         changed = true;
       }
       // A settled receipt is identity-only. It may hand an outgoing already owned by this page from

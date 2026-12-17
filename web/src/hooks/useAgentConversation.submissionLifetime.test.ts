@@ -52,6 +52,46 @@ async function mount() {
 const tick = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 
 describe('page-local outgoing lifetime', () => {
+  it.each([false, true])('keeps a directly accepted first prompt above an early reply with queueHint=%s', async queueHint => {
+    const { result } = await mount();
+    await act(async () => { await result.current.send('repeat', { queueHint }); });
+    const id = result.current.localSubmissions![0]!.clientRequestId;
+    const stream = vi.mocked(streamAgentConversation).mock.calls[0]![1]!;
+    const reply = { kind: 'message' as const, role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: 'answer' }] };
+    const roles = () => result.current.items.map(({ item }) => item.kind === 'message' && item.role);
+    await act(async () => { await stream.onEvent?.({
+      type: 'item.opened', sequence: 1, provisionalId: 'reply', draft: reply,
+    }); });
+    expect(roles()).toEqual(['user', 'assistant']);
+    act(() => result.current.observeSubmissionSnapshot?.([{
+      id, text: 'repeat', state: 'dispatching', revision: 1, dispatchOrigin: 'direct',
+      createdAt: 100_000, updatedAt: 100_001,
+    }]));
+    expect(roles()).toEqual(['user', 'assistant']);
+    history = [
+      { ...user('question'), correlationId: id },
+      { ...reply, id: 'reply', sessionId: run.sessionId, status: 'complete' },
+    ];
+    await act(async () => { await stream.onEvent?.({
+      type: 'stream.gap', sequence: 2, afterSequence: 1,
+    }); });
+    expect(roles()).toEqual(['user', 'assistant']);
+    expect(result.current.items[0]?.outgoing).toBeUndefined();
+  });
+
+  it('does not pin a confirmed queued prompt to an originally empty conversation', async () => {
+    const { result } = await mount();
+    vi.mocked(sendAgentConversationMessage).mockResolvedValueOnce({ status: 'queued' });
+    await act(async () => { await result.current.send('later', { queueHint: true }); });
+    const id = result.current.localSubmissions![0]!.clientRequestId;
+    history = [user('earlier')];
+    await act(async () => { await result.current.loadLatest?.({ force: true }); });
+    expect(result.current.items).toHaveLength(1);
+    act(() => result.current.observeSubmissionSnapshot?.([], { settled: [{ id }] }));
+    expect(result.current.items.map(row => row.key)).toEqual(['durable:earlier', `outgoing:${id}`]);
+  });
+
   it('expires accepted at first acceptance +120s without retransmission or deleting canonical history', async () => {
     const { result } = await mount();
     await act(async () => { await result.current.send('repeat'); });
