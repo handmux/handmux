@@ -342,7 +342,7 @@ export default {
   'common.undo': '撤销',
   'common.redo': '重做',
   'common.copy': '复制',
-  'chat.answer.start': '回到本条回答开头',
+  'chat.answer.start': '回到回答开头',
   'chat.answer.copy': '复制回答 Markdown',
   'chat.answer.info': '回答信息',
   'chat.answer.status': '状态',

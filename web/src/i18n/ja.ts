@@ -73,7 +73,7 @@ export default {
   'common.close': '閉じる',
   'common.delete': '削除',
   'common.copy': 'コピー',
-  'chat.answer.start': 'この回答の先頭に戻る',
+  'chat.answer.start': '回答の先頭へ',
   'chat.answer.copy': '回答を Markdown でコピー',
   'chat.answer.info': '回答の詳細',
   'chat.answer.status': 'ステータス',

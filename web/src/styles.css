@@ -3918,6 +3918,14 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-answer-actions button:active, .chat-answer-actions button[aria-expanded="true"] {
   color: var(--ct-ink); background: var(--ct-chip);
 }
+.chat-answer-start {
+  position: absolute; top: 8px; right: 12px; z-index: 5;
+  display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 10px;
+  border: 1px solid var(--ct-chip-line); border-radius: 999px; background: var(--ct-overlay);
+  color: var(--ct-chip-ink); font-size: 12px; font-weight: 500; touch-action: manipulation;
+}
+.chat-answer-start svg { width: 14px; height: 14px; }
+.chat-answer-start:active { color: var(--ct-accent); }
 .chat-answer-actions svg { width: 14px; height: 14px; }
 .cc-context-popover.chat-answer-info {
   position: fixed; right: auto; bottom: auto; width: max-content; max-width: calc(100vw - 16px);

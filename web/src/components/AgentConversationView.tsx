@@ -19,11 +19,11 @@ import {
   conversationMessageIdentity as messageIdentity,
   type ConversationTimelineMessage,
 } from '../conversationTimelineTypes.js';
-import type { MouseEvent as ReactMouseEvent } from 'react';
+import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import type { AgentConversationController } from '../hooks/useAgentConversation.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
 import { conversationQuestionHistory, projectConversationMessages, runningConversationTools } from '../conversationPresentation.js';
-import { CheckIcon } from './icons.js';
+import { ArrowUpToLineIcon, CheckIcon } from './icons.js';
 import {
   CompactionDetail,
   ConversationEntry,
@@ -81,6 +81,62 @@ function visiblePageAnchor(element: HTMLElement) {
   while (row && !row.hasAttribute('data-completed-entry-key')) row = row.nextElementSibling;
   if (!(row instanceof HTMLElement)) return null;
   return { row, offset: row.getBoundingClientRect().top - viewportTop, scrollTop: element.scrollTop };
+}
+
+function answerStartTarget(viewport: HTMLElement, anchor: ReturnType<typeof visiblePageAnchor>) {
+  if (!anchor || anchor.offset > -24 || !viewport.clientHeight) return null;
+  const height = anchor.row.offsetHeight;
+  // Keep the entire hint over the answer it points to, even between two replies.
+  if (height <= viewport.clientHeight || anchor.offset + height < 40) return null;
+  return Array.from(anchor.row.children).some(child => child.classList.contains('chat-answer-actions'))
+    ? anchor.row.dataset.completedEntryKey ?? null : null;
+}
+
+// Keep scroll-driven changes local to this floating control. Only the viewport
+// and its first visible row can change whether the current answer qualifies.
+function AnswerStartHint({ scrollRef, onJump }: {
+  scrollRef: RefObject<HTMLDivElement>;
+  onJump: (key: string) => void;
+}) {
+  const [target, setTarget] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport) return;
+    let observed: HTMLElement | null = null;
+    const update = () => {
+      const anchor = visiblePageAnchor(viewport);
+      const row = anchor?.row ?? null;
+      if (observed !== row) {
+        if (observed) observer?.unobserve(observed);
+        observed = row;
+        if (row) observer?.observe(row);
+      }
+      setTarget(answerStartTarget(viewport, anchor));
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    observer?.observe(viewport);
+    viewport.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    update();
+    return () => {
+      observer?.disconnect();
+      viewport.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [scrollRef]);
+  if (!target) return null;
+  return <button type="button" className="chat-answer-start"
+    onPointerDown={event => {
+      if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
+    }}
+    onClick={() => {
+      const viewport = scrollRef.current;
+      const current = viewport && answerStartTarget(viewport, visiblePageAnchor(viewport));
+      if (current === target) onJump(target);
+      setTarget(current === target ? null : current);
+    }}>
+    <ArrowUpToLineIcon />{t('chat.answer.start')}
+  </button>;
 }
 
 export function AgentConversationErrorView({
@@ -797,8 +853,7 @@ export default function AgentConversationView({
                 )}
                 {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
                 onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />}
-              {timestamped.has(index) && <MessageFooter message={message} interrupted={interrupted.has(index)}
-                onJumpToStart={() => readEntry({ kind: 'target', key, edge: 'start' }, 8)} />}
+              {timestamped.has(index) && <MessageFooter message={message} interrupted={interrupted.has(index)} />}
               {outgoing && (
                 <div className={`chat-optimistic-state is-${outgoing.status}`}>
                   <span role="status">{t(outgoing.status === 'sending'
@@ -877,6 +932,8 @@ export default function AgentConversationView({
             {...(onAddToComposer ? { onAddToComposer: copy.addToComposer } : {})} />
         </OverlayPortal>
       )}
+      {hasTimeline && <AnswerStartHint key={sessionId} scrollRef={scrollRef}
+        onJump={key => readEntry({ kind: 'target', key, edge: 'start' }, 8)} />}
       {(!atBottom || !atLatestWindow) && (
         <button type="button" className="new-output" aria-label={t('chat.scroll.latest')}
           onPointerDown={(event) => {

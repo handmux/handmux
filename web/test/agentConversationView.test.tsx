@@ -3256,12 +3256,13 @@ describe('generic Agent Conversation UI', () => {
     await waitFor(() => expect(info.getAttribute('aria-expanded')).toBe('false'));
   });
 
-  it('jumps within the transcript only for answers taller than the viewport and keeps the reading anchor', () => {
+  it('floats a jump control only while reading inside a completed long answer and keeps the reading anchor', () => {
     const observed = new Map<Element, ResizeObserverCallback>();
     vi.stubGlobal('ResizeObserver', class {
       constructor(private callback: ResizeObserverCallback) {}
       observe(element: Element) { observed.set(element, this.callback); }
-      disconnect() {}
+      unobserve(element: Element) { observed.delete(element); }
+      disconnect() { observed.clear(); }
     });
     try {
       const setReadingAnchor = vi.fn();
@@ -3277,22 +3278,38 @@ describe('generic Agent Conversation UI', () => {
       const row = container.querySelector<HTMLElement>('[data-completed-entry-key="answer"]')!;
       let height = 300;
       let shift = 0;
-      Object.defineProperties(viewport, { clientHeight: { value: 300 }, scrollHeight: { value: 1200 } });
+      let viewportHeight = 300;
+      Object.defineProperties(viewport, { clientHeight: { get: () => viewportHeight }, scrollHeight: { value: 1200 } });
       Object.defineProperty(row, 'offsetHeight', { get: () => height });
       viewport.getBoundingClientRect = () => new DOMRect(0, 50, 100, 300);
       row.getBoundingClientRect = () => new DOMRect(0, 350 + shift - viewport.scrollTop, 100, height);
-      const resize = observed.get(row)!;
-      expect(observed.get(viewport)).toBe(resize);
-      act(() => resize([], {} as ResizeObserver));
-      expect(container.querySelector('.chat-answer-start')).toBeNull();
+      const resize = observed.get(viewport)!;
+      const jump = () => container.querySelector('.chat-answer-start');
+      const move = (top: number) => {
+        viewport.scrollTop = top;
+        fireEvent.scroll(viewport);
+      };
+      move(400);
+      expect(observed.get(row)).toBe(resize);
+      expect(jump()).toBeNull();
       height = 900;
+      move(323);
+      expect(jump()).toBeNull();
+      move(324);
+      expect(jump()?.parentElement).toBe(viewport.parentElement);
+      viewportHeight = 900;
       act(() => resize([], {} as ResizeObserver));
+      expect(jump()).toBeNull();
+      viewportHeight = 300;
+      act(() => resize([], {} as ResizeObserver));
+      expect(jump()).toBeTruthy();
       const actions = row.querySelector('.chat-answer-actions')!;
       expect(actions.firstElementChild?.classList.contains('chat-ts')).toBe(true);
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
-        .toEqual(['复制回答 Markdown', '回答信息', '回到本条回答开头']);
-      viewport.scrollTop = 900;
-      fireEvent.click(screen.getByRole('button', { name: '回到本条回答开头' }));
+        .toEqual(['复制回答 Markdown', '回答信息']);
+      move(900);
+      fireEvent.click(screen.getByRole('button', { name: '回到回答开头' }));
+      expect(jump()).toBeNull();
       expect(viewport.scrollTop).toBe(292);
       expect(setReadingAnchor).toHaveBeenLastCalledWith('answer');
       shift = 70;
@@ -3302,9 +3319,22 @@ describe('generic Agent Conversation UI', () => {
       fireEvent.click(container.querySelector('.new-output')!);
       expect(setReadingAnchor).toHaveBeenLastCalledWith(null);
       expect(viewport.scrollTop).toBe(1200);
-      height = 250;
-      act(() => resize([], {} as ResizeObserver));
-      expect(container.querySelector('.chat-answer-start')).toBeNull();
+      move(900);
+      expect(jump()).toBeTruthy();
+      move(1231); // Only 39px remain above the next message.
+      expect(jump()).toBeNull();
+      move(900);
+      viewport.scrollTop = 1270; // The scroll event can arrive after the tap.
+      fireEvent.click(jump()!);
+      expect(viewport.scrollTop).toBe(1270);
+      expect(jump()).toBeNull();
+      move(900);
+      expect(jump()).toBeTruthy();
+      const next = controller({ descriptor: {
+        ...conversation.descriptor!, session: { agentId: 'pi', sessionId: 'session-2' },
+      } });
+      rerender(<AgentConversationView conversation={next} />);
+      expect(jump()).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

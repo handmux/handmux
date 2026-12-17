@@ -73,7 +73,7 @@ export default {
   'common.close': '關閉',
   'common.delete': '刪除',
   'common.copy': '複製',
-  'chat.answer.start': '回到本則回答開頭',
+  'chat.answer.start': '回到回答開頭',
   'chat.answer.copy': '複製回答 Markdown',
   'chat.answer.info': '回答資訊',
   'chat.answer.status': '狀態',

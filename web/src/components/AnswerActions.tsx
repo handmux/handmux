@@ -5,7 +5,7 @@ import { shouldKeepKeyboard } from '../dockKeyboard.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { getLangCode, t } from '../i18n';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { ArrowUpToLineIcon, CheckIcon, CopyIcon, InfoIcon } from './icons.js';
+import { CheckIcon, CopyIcon, InfoIcon } from './icons.js';
 
 type AnswerInfo = NonNullable<ConversationTimelineMessage['answerInfo']>;
 
@@ -64,25 +64,11 @@ function AnswerPopover({ anchor, info, close }: {
   </OverlayPortal>;
 }
 
-export function AnswerActions({ text, info, children, onJumpToStart }: {
+export function AnswerActions({ text, info, children }: {
   text: string;
   info: AnswerInfo | undefined;
   children: ReactNode;
-  onJumpToStart: () => void;
 }) {
-  const toolbar = useRef<HTMLDivElement>(null);
-  const [longAnswer, setLongAnswer] = useState(false);
-  useLayoutEffect(() => {
-    const row = toolbar.current?.closest<HTMLElement>('.chat-entry-row');
-    const viewport = row?.closest<HTMLElement>('.chat-scroll');
-    if (!row || !viewport) return;
-    const measure = () => setLongAnswer(viewport.clientHeight > 0 && row.offsetHeight > viewport.clientHeight);
-    if (typeof ResizeObserver === 'undefined') return measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(row);
-    observer.observe(viewport);
-    return () => observer.disconnect();
-  }, []);
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState<boolean | null>(null);
@@ -92,7 +78,7 @@ export function AnswerActions({ text, info, children, onJumpToStart }: {
     return () => window.clearTimeout(timer);
   }, [copied]);
   const showInfo = info && (info.completedAtMs !== undefined || info.durationMs !== undefined || info.status === 'completed');
-  return <div ref={toolbar} className="chat-answer-actions chat-copy-ignore" onPointerDown={event => {
+  return <div className="chat-answer-actions chat-copy-ignore" onPointerDown={event => {
     if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
   }}>
     {children}
@@ -102,8 +88,6 @@ export function AnswerActions({ text, info, children, onJumpToStart }: {
     </button>
     {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
       aria-expanded={open} onClick={() => setOpen(!open)}><InfoIcon /></button>}
-    {longAnswer && <button type="button" className="chat-answer-start" aria-label={t('chat.answer.start')}
-      onClick={onJumpToStart}><ArrowUpToLineIcon /></button>}
     {showInfo && open && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(false)} />}
     {copied === false && <OverlayPortal><div role="status" className="doc-toast">{t('common.copyFailed')}</div></OverlayPortal>}
   </div>;

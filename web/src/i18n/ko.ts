@@ -73,7 +73,7 @@ export default {
   'common.close': '닫기',
   'common.delete': '삭제',
   'common.copy': '복사',
-  'chat.answer.start': '이 답변의 처음으로 이동',
+  'chat.answer.start': '답변 처음으로',
   'chat.answer.copy': '답변을 Markdown으로 복사',
   'chat.answer.info': '답변 정보',
   'chat.answer.status': '상태',

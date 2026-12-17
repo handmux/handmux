@@ -345,7 +345,7 @@ export default {
   'common.undo': 'Undo',
   'common.redo': 'Redo',
   'common.copy': 'Copy',
-  'chat.answer.start': 'Go to the start of this response',
+  'chat.answer.start': 'Back to answer start',
   'chat.answer.copy': 'Copy response as Markdown',
   'chat.answer.info': 'Response details',
   'chat.answer.status': 'Status',
