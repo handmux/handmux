@@ -3269,6 +3269,7 @@ describe('generic Agent Conversation UI', () => {
         key, provisional: false, item: {
           id: key, sessionId: 'session-1', status: 'complete', kind: 'message',
           role: key === 'question' ? 'user' : 'assistant', content: [{ type: 'text', text: key }],
+          sourceCreatedAt: Date.now(), extensions: { 'conversation.answerInfo': { status: 'completed' } },
         },
       })) });
       const { container, rerender } = render(<AgentConversationView conversation={conversation} />);
@@ -3286,6 +3287,10 @@ describe('generic Agent Conversation UI', () => {
       expect(container.querySelector('.chat-answer-start')).toBeNull();
       height = 900;
       act(() => resize([], {} as ResizeObserver));
+      const actions = row.querySelector('.chat-answer-actions')!;
+      expect(actions.firstElementChild?.classList.contains('chat-ts')).toBe(true);
+      expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
+        .toEqual(['复制回答 Markdown', '回答信息', '回到本条回答开头']);
       viewport.scrollTop = 900;
       fireEvent.click(screen.getByRole('button', { name: '回到本条回答开头' }));
       expect(viewport.scrollTop).toBe(292);

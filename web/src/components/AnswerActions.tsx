@@ -95,13 +95,13 @@ export function AnswerActions({ text, info, children, onJumpToStart }: {
   return <div ref={toolbar} className="chat-answer-actions chat-copy-ignore" onPointerDown={event => {
     if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
   }}>
+    {children}
     <button type="button" aria-label={t(copied ? 'common.copied' : 'chat.answer.copy')}
       onClick={async () => setCopied(await copyText(text))}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </button>
     {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
       aria-expanded={open} onClick={() => setOpen(!open)}><InfoIcon /></button>}
-    {children}
     {longAnswer && <button type="button" className="chat-answer-start" aria-label={t('chat.answer.start')}
       onClick={onJumpToStart}><ArrowUpToLineIcon /></button>}
     {showInfo && open && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(false)} />}

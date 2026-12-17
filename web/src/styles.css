@@ -3906,18 +3906,17 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-ts.ts-me { align-self: flex-end; }
 .chat-ts.ts-them { align-self: flex-start; }
 .chat-answer-actions {
-  align-self: stretch; display: flex; align-items: center; margin: -6px -8px -4px;
+  align-self: flex-start; display: flex; align-items: center; margin: -6px 0 -4px;
   color: var(--ct-muted); user-select: none;
 }
 .chat-answer-actions .chat-ts { align-self: center; margin: 0; }
 .chat-answer-actions button {
-  display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0;
+  display: grid; place-items: center; width: 34px; height: 44px; padding: 0; border: 0;
   border-radius: 12px; background: transparent; color: inherit; touch-action: manipulation;
 }
 .chat-answer-actions button:active, .chat-answer-actions button[aria-expanded="true"] {
   color: var(--ct-ink); background: var(--ct-chip);
 }
-.chat-answer-start { margin-left: auto; }
 .chat-answer-actions svg { width: 17px; height: 17px; }
 .cc-context-popover.chat-answer-info {
   position: fixed; right: auto; bottom: auto; width: max-content; max-width: calc(100vw - 16px);
