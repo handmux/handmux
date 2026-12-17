@@ -19,6 +19,26 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.40.1',
+    date: '2026-12-18',
+    highlight: {
+      zh: '修复 Mac 更新 Codex 后旧对话连接卡住的问题',
+      en: 'Reconnect to existing chats after updating Codex on macOS',
+    },
+    items: {
+      zh: [
+        '点上下文圆环，可在「会话状态」中查看当前会话运行的 Codex 版本。',
+        '修复 Mac 更新 Codex 后，终端仍可用但项目对话一直显示「正在连接对话」的问题。',
+        '减少 iPhone 主屏幕应用中键盘弹出后输入框移出屏幕或键盘上方出现大块空白的情况。',
+      ],
+      en: [
+        'Tap the context ring to see the Codex version running in the current session.',
+        'Fixed project chats getting stuck on “Connecting conversation” after updating Codex on macOS while the terminal still worked.',
+        'Reduced gaps above the keyboard and cases where the input moved off screen in the iPhone Home Screen app.',
+      ],
+    },
+  },
+  {
     version: '0.40.0',
     date: '2026-12-17',
     highlight: {
