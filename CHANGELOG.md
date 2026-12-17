@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-17
+
 ### Added
 
 - 助手回答完成后，可点时间旁的复制图标复制这条回答的 Markdown 原文。Codex 提供回答信息时，点信息图标可查看本轮开始时间、回答完成时间、整轮耗时或状态。当阅读区的上下边缘都在同一条长回答的正文中时，右上角会显示「跳转到开头」。右下角的「回到底部」采用相同的样式，颜色更醒目。
