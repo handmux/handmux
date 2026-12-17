@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- 通过电脑代理预览 HTTPS 网页时，等待 30 秒仍未就绪才开始诊断，减少慢网页加载时过早出现的错误提示。
+
 ## [0.40.0] - 2026-12-17
 
 ### Added

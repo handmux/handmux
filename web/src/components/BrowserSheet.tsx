@@ -69,7 +69,7 @@ const FRAME_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-modals al
 const STATIC_FRAME_SANDBOX = 'allow-scripts allow-forms allow-downloads allow-modals allow-popups';
 const PAGE_ZOOM_STEPS = [0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const SESSION_RECOVERY_LOCK_MS = 15_000;
-const PREVIEW_READY_TIMEOUT_MS = 8_000;
+const PREVIEW_READY_TIMEOUT_MS = 30_000;
 
 function previewBindingKey(tab: RuntimeBrowserTab, reloadKey: number, navigation: number): string {
   return JSON.stringify([tab.id, tab.url, tab.channel, tab.generation, reloadKey, navigation]);

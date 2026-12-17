@@ -101,8 +101,9 @@ describe('HTTPS preview diagnostics', () => {
     });
     await render(browser({ tabs: httpsProxyTabs }));
     act(() => document.querySelector('iframe[data-tab-id="a"]').dispatchEvent(new Event('load')));
+    await act(() => vi.advanceTimersByTimeAsync(29_999));
     expect(diagnose).not.toHaveBeenCalled();
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(1));
     expect(diagnose).toHaveBeenCalledWith('a', expect.any(AbortSignal));
     expect(document.querySelector('.browser-error').textContent).toMatch(/证书不匹配.*b-a\.preview\.example/);
     expect(document.querySelector('.browser-error button').textContent).toBe('重试');
@@ -117,11 +118,13 @@ describe('HTTPS preview diagnostics', () => {
       finishDiagnosis = resolve;
     }));
     await render(browser({ tabs: httpsProxyTabs }));
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(diagnose).not.toHaveBeenCalled();
     reportProxyReady('a', 'ca');
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(diagnose).not.toHaveBeenCalled();
     await render(browser({ tabs: httpsProxyTabs, activeId: 'b' }));
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(diagnose).toHaveBeenCalledWith('b', expect.any(AbortSignal));
     await render(browser({ tabs: httpsProxyTabs }));
     await act(async () => finishDiagnosis({ hostname: 'b-b.preview.example', status: 'tls-failed' }));
@@ -137,7 +140,7 @@ describe('HTTPS preview diagnostics', () => {
     vi.spyOn(browserApi, 'diagnoseBrowserProxyLease').mockResolvedValue({ hostname: 'b-a.preview.example', status });
     const model = browser({ tabs: httpsProxyTabs });
     await render(model);
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(document.querySelector('.browser-error').textContent).toMatch(text);
     click(document.querySelector('.browser-error button'));
     expect(model.recoverBinding).toHaveBeenCalledWith('a');
@@ -148,7 +151,7 @@ describe('HTTPS preview diagnostics', () => {
     vi.useFakeTimers();
     const diagnose = vi.spyOn(browserApi, 'diagnoseBrowserProxyLease');
     await render(browser({ tabs: [{ ...httpsProxyTabs[0], mode: 'direct' }] }));
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(diagnose).not.toHaveBeenCalled();
   });
 
@@ -164,7 +167,7 @@ describe('HTTPS preview diagnostics', () => {
       source: frame.contentWindow,
       data: { source: 'handmux-browser', channel: 'ca', type: 'navigate' },
     })));
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(diagnose).toHaveBeenCalledWith('a', expect.any(AbortSignal));
     expect(document.querySelector('.browser-error').textContent).toMatch(/证书不匹配.*b-rehomed\.preview\.example/);
   });
@@ -181,7 +184,7 @@ describe('HTTPS preview diagnostics', () => {
     act(() => window.dispatchEvent(new MessageEvent('message', {
       source: oldWindow, data: { source: 'handmux-browser', channel: 'ca', type: 'ready' },
     })));
-    await act(() => vi.advanceTimersByTimeAsync(8000));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(diagnose).toHaveBeenCalledWith('a', expect.any(AbortSignal));
   });
 });
