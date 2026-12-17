@@ -4,10 +4,6 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
-### Changed
-
-- 通过电脑代理预览 HTTPS 网页时，等待 30 秒仍未就绪才开始诊断，减少慢网页加载时过早出现的错误提示。
-
 ## [0.40.0] - 2026-12-17
 
 ### Added
@@ -16,6 +12,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 - 文档预览器右上角的「更多」新增「下载文件」，可直接下载主机上的 Markdown、HTML、纯文本和代码原文件。
 - 文件列表可直接打开 Java 等源码、配置文件和其他可识别的文本文件。代码预览与 Git「查看当前文件」共用行号和语法高亮，支持搜索、复制原文及切换换行。Git 差异也支持 Java、SQL、YAML、XML、Dockerfile 等常用语法。较大的文件仍可按纯文本阅读。
 - 助手回复中的 Mermaid 代码块写完后会自动显示图表。点图可全屏缩放、拖动查看，也可查看和复制源码。渲染失败时保留源码。用户发送的消息仍按原文显示。
+
+### Changed
+
+- 通过电脑代理预览 HTTPS 网页时，等待 30 秒仍未就绪才开始诊断，减少慢网页加载时过早出现的错误提示。
 
 ### Fixed
 
