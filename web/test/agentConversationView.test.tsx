@@ -3495,7 +3495,7 @@ describe('generic Agent Conversation UI', () => {
     expect(scroll.scrollTop).toBe(1200);
   });
 
-  it('keeps the reading position when an older page is prepended', () => {
+  it.each(['idle', 'held', 'scrolled', 'native anchor'])('keeps the reading position when an older page is prepended (%s)', (gesture) => {
     const current = {
       key: 'current', provisional: false,
       item: {
@@ -3531,13 +3531,26 @@ describe('generic Agent Conversation UI', () => {
     fireEvent.scroll(scroll);
     expect(first.loadOlder).toHaveBeenCalledOnce();
 
+    if (gesture !== 'idle') firePointer(anchor, 'pointerdown', { pointerType: 'mouse' });
     anchorTop = 350;
     Object.defineProperty(scroll, 'scrollHeight', { value: 850, configurable: true });
     rerender(<AgentConversationView conversation={{
       ...first, items: [older, current], hasMore: false,
     }} />);
 
-    expect(scroll.scrollTop).toBe(250);
+    if (gesture !== 'idle') {
+      expect(scroll.scrollTop).toBe(0);
+      if (gesture === 'native anchor') {
+        scroll.scrollTop = 250;
+        anchorTop = 100;
+      } else if (gesture === 'scrolled') {
+        scroll.scrollTop = 175;
+        anchorTop = 175;
+        fireEvent.scroll(scroll);
+      }
+      firePointer(anchor, 'pointerup', { pointerType: 'mouse' });
+    }
+    expect(scroll.scrollTop).toBe(gesture === 'scrolled' ? 175 : 250);
   });
 
   it('drops an older-page scroll anchor when the conversation is replaced', () => {

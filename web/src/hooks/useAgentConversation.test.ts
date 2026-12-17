@@ -15,7 +15,7 @@ import {
   projectConversationSubmissions,
   queueSubmissionId,
 } from '../conversationSubmissionProjection.js';
-import { useAgentConversation } from './useAgentConversation.js';
+import { MAX_AGENT_CONVERSATION_ITEMS, useAgentConversation } from './useAgentConversation.js';
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -118,6 +118,52 @@ describe('useAgentConversation', () => {
       finished.resolve(confirmed);
       expect(await operation).toEqual(confirmed);
     });
+  });
+
+  it.each(['same session', 'switched session'])('honors a jump to latest during cursor recovery (%s)', async (scenario) => {
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const other = { ...run, runId: 'run-2', sessionId: 'session-2' };
+    const view = { viewId: 'view-1', historyVersion: 'history-1' };
+    const page = (ids: string[], sessionId = run.sessionId) => ({ status: 'ok' as const, page: {
+      ...view, sessionId, previousCursor: ids[0]!, hasMore: true,
+      items: ids.map(id => ({ id, sessionId, status: 'complete' as const, kind: 'message' as const,
+        role: 'assistant' as const, content: [{ type: 'text' as const, text: id }] })),
+    } });
+    for (const target of scenario === 'same session' ? [run] : [run, other]) {
+      vi.mocked(discoverAgentConversation).mockResolvedValueOnce({
+        session: target, run: target, ...view, capabilities: { history: true, live: 'delta' },
+      });
+    }
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      await options?.onReady?.({ ...view, streamSequence: 0 });
+      await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve()));
+    });
+    const latest = deferred<ReturnType<typeof page>>();
+    const pages = vi.mocked(readAgentConversationPage)
+      .mockResolvedValueOnce(page(Array.from({ length: MAX_AGENT_CONVERSATION_ITEMS - 1 }, (_, i) => String(i))))
+      .mockResolvedValueOnce(page(['older']))
+      .mockResolvedValueOnce({ status: 'stale', currentViewId: view.viewId, currentHistoryVersion: 'history-2' })
+      .mockReturnValueOnce(latest.promise);
+    const { result, rerender } = renderHook(target => useAgentConversation(target), { initialProps: run });
+    await waitFor(() => expect(result.current.hasMore).toBe(true));
+    await act(async () => { await result.current.loadOlder(); });
+    expect(result.current.atLatest).toBe(false);
+    let older!: Promise<void>;
+    act(() => { older = result.current.loadOlder(); });
+    await waitFor(() => expect(pages).toHaveBeenCalledTimes(4));
+    const jump = result.current.loadLatest!().catch(() => {});
+    if (scenario === 'switched session') {
+      pages.mockResolvedValueOnce(page(['other'], other.sessionId));
+      rerender(other);
+      await waitFor(() => expect(result.current.items[0]?.item).toMatchObject({ id: 'other' }));
+    }
+    await act(async () => {
+      latest.resolve(page(['new']));
+      await Promise.all([older, jump]);
+    });
+    expect(result.current.atLatest).toBe(true);
+    expect(result.current.items[0]?.item).toMatchObject({ id: scenario === 'same session' ? 'new' : 'other' });
+    expect(pages).toHaveBeenCalledTimes(scenario === 'same session' ? 4 : 5);
   });
 
   it.each(['replaced view', 'expired cursor', 'same view while reading'])('recovers paging after a %s', async (caseType) => {

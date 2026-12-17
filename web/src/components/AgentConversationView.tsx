@@ -670,6 +670,13 @@ export default function AgentConversationView({
     return () => observer.disconnect();
   }, [conversation.hasMore, conversation.items]);
 
+  const endTranscriptGesture = () => {
+    pointerGestureActiveRef.current = false;
+    copy.cancel();
+    if (stickBottomRef.current && !readingRef.current) scrollToBottom();
+    else syncTranscriptPosition(); // Apply layout shifts deferred while the reader was holding a message.
+  };
+
   const onOutputLinkClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
     const anchor = event.target instanceof Element
       ? event.target.closest<HTMLAnchorElement>('.chat-md a') : null;
@@ -729,24 +736,9 @@ export default function AgentConversationView({
           syncTranscriptPosition();
           if (conversation.hasMore) setHistoryFitsViewport(element.clientHeight > 0 && element.scrollHeight <= element.clientHeight);
         }}
-        onPointerUp={() => {
-          pointerGestureActiveRef.current = false;
-          copy.cancel();
-          if (stickBottomRef.current && !readingRef.current) scrollToBottom();
-          else if (scrollRef.current) setAtBottom(withinBottomJumpThreshold(scrollRef.current));
-        }}
-        onPointerCancel={() => {
-          pointerGestureActiveRef.current = false;
-          copy.cancel();
-          if (stickBottomRef.current && !readingRef.current) scrollToBottom();
-          else if (scrollRef.current) setAtBottom(withinBottomJumpThreshold(scrollRef.current));
-        }}
-        onPointerLeave={() => {
-          pointerGestureActiveRef.current = false;
-          copy.cancel();
-          if (stickBottomRef.current && !readingRef.current) scrollToBottom();
-          else if (scrollRef.current) setAtBottom(withinBottomJumpThreshold(scrollRef.current));
-        }}
+        onPointerUp={endTranscriptGesture}
+        onPointerCancel={endTranscriptGesture}
+        onPointerLeave={endTranscriptGesture}
         onWheel={(event) => {
           lastScrollGestureAtRef.current = Date.now();
           if (event.deltaY < 0) {

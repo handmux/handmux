@@ -606,7 +606,7 @@ export function useAgentConversation(
   }, [applyLiveEvents, protectReader, publishLatest, publishVisible, takePendingDeltas]);
   const loadLatestInFlightRef = useRef<{
     promise: Promise<void>;
-    forced: boolean;
+    follow: boolean;
     forcedFollowUp?: Promise<void>;
   } | null>(null);
   const connectionRunKeyRef = useRef<string | null>(null);
@@ -1613,7 +1613,11 @@ export function useAgentConversation(
       }
       const existing = loadLatestInFlightRef.current;
       if (existing) {
-        if (!forced) return existing.promise;
+        if (!forced) {
+          // A jump to latest can reuse a cursor recovery read, but must also reveal its result.
+          existing.follow = true;
+          return existing.promise;
+        }
         if (!existing.forcedFollowUp) {
           existing.forcedFollowUp = existing.promise.then(
             () => start(true),
@@ -1630,11 +1634,9 @@ export function useAgentConversation(
       const generation = generationRef.current;
       const current = (): boolean => generationRef.current === generation;
       const viewAtStart = projectionViewIdRef.current;
-      const flight: {
-        promise: Promise<void>;
-        forced: boolean;
-        forcedFollowUp?: Promise<void>;
-      } = { promise: Promise.resolve(), forced };
+      const flight: NonNullable<typeof loadLatestInFlightRef.current> = {
+        promise: Promise.resolve(), follow: !options.expiredCursor,
+      };
       flight.promise = (async (): Promise<void> => {
         try {
           const result = await readLatestConversationPage(run);
@@ -1643,7 +1645,7 @@ export function useAgentConversation(
             if (forced) throw new Error('Authoritative latest read was not applied');
             return;
           }
-          applyLatestPage(result.page, options.expiredCursor ? { expiredCursor: true } : { follow: true });
+          applyLatestPage(result.page, { follow: flight.follow, expiredCursor: !!options.expiredCursor });
           setStatus('ready');
           setError(null);
         } catch (cause) {
