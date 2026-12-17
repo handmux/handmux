@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.40.1] - 2026-12-18
+
 ### Added
 
 - 点击对话页的上下文圆环，可在「会话状态」中查看当前会话运行的 Codex 版本。
