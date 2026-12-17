@@ -1100,15 +1100,7 @@ describe('App document-link transition', () => {
     return renderApp();
   }
 
-  const finishConfirmationPop = () => {
-    // useBackButton owns the real popstate listener; this focused App test mocks it and invokes the
-    // active confirmation layer callback to model that pop completing.
-    const closeConfirmation = backButtons.entries.at(-1)?.close;
-    expect(closeConfirmation).toBeTruthy();
-    act(() => closeConfirmation?.());
-  };
-
-  it('finishes closing the confirmation history layer before opening a Chinese document', async () => {
+  it('dismisses the card and opens a Chinese document once without waiting for popstate', async () => {
     const view = await renderDocumentSession();
 
     act(() => terminalProps().onDocLinkTap?.(
@@ -1116,10 +1108,10 @@ describe('App document-link transition', () => {
     ));
     const open = requiredElement<HTMLButtonElement>(document, '.doclink-open');
     fireEvent.click(open);
-    expect(api.fetchDoc).not.toHaveBeenCalled();
-
-    finishConfirmationPop();
-    await flush();
+    expect(document.querySelector('.doclink-pop')).toBeNull();
+    expect(document.querySelector('.doclink-backdrop')).toBeNull();
+    // The mocked history layer has not delivered a Back event.
+    expect(api.fetchDoc).toHaveBeenCalledTimes(1);
     await flush();
 
     expect(api.fetchDoc).toHaveBeenCalledWith('/work/数据现状.md');
@@ -1136,8 +1128,6 @@ describe('App document-link transition', () => {
       { kind: 'doc', path: './数据现状.md' }, 20, 30,
     ));
     fireEvent.click(requiredElement<HTMLButtonElement>(document, '.doclink-open'));
-    finishConfirmationPop();
-    await flush();
     await flush();
 
     expect(api.fetchDoc.mock.calls).toEqual([['/work/数据现状.md']]);
@@ -1153,8 +1143,6 @@ describe('App document-link transition', () => {
 
     act(() => terminalProps().onDocLinkTap?.({ kind: 'doc', path: './数据现状.md' }, 20, 30));
     fireEvent.click(requiredElement<HTMLButtonElement>(document, '.doclink-open'));
-    finishConfirmationPop();
-    await flush();
     await flush();
 
     expect(api.fetchDoc.mock.calls).toEqual([['/old/数据现状.md'], ['/work/new/数据现状.md']]);
@@ -1169,8 +1157,6 @@ describe('App document-link transition', () => {
 
     act(() => terminalProps().onDocLinkTap?.({ kind: 'doc', path: './数据现状.md' }, 20, 30));
     fireEvent.click(requiredElement<HTMLButtonElement>(document, '.doclink-open'));
-    finishConfirmationPop();
-    await flush();
     await flush();
 
     expect(api.fetchDoc).toHaveBeenLastCalledWith('/home/new/数据现状.md');
@@ -5456,7 +5442,6 @@ describe('project ordinary terminal composition',()=>{
    setBrowseDir(f.win.id, '/work/member-docs');
    act(() => terminalProps().onDocLinkTap?.({kind:'doc', path:'/work/readme.md'}, 20, 30));
    fireEvent.click(requiredElement(document,'.doclink-open'));
-   act(() => backButtons.entries.at(-1)?.close());
    await flush();
    const viewer = requiredElement(document,'.file-sheet.open');
    fireEvent.click(within(viewer).getByRole('button', {name:'文件'}));

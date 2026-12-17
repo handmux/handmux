@@ -11,6 +11,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 从对话或终端打开文件时，确认卡片不再因浏览器返回事件延迟而停在「加载中」。
 - 助手持续输出时，表格和代码块可以继续左右滑动。跟随最新回复时，减少内容更新引起的上下跳动。
 
 ## [0.39.0] - 2026-12-16

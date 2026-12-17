@@ -212,6 +212,33 @@ describe('useBackButton', () => {
     await waitFor(() => expect(history.state).toEqual(baseState));
   });
 
+  it('keeps a file preview open when the confirmation card cleanup arrives late', async () => {
+    const base = { page: 'conversation' };
+    history.replaceState(base, '');
+    const closePreview = vi.fn();
+    function Link({ preview }) {
+      useBackButton(!preview, vi.fn());
+      const layer = useHistoryLayer(preview, closePreview);
+      useEffect(() => {
+        if (preview) layer.push(() => history.pushState({ fileOverlay: true }, ''));
+      }, [preview, layer]);
+      return null;
+    }
+    act(() => root.render(<Link preview={false} />));
+    const card = history.state;
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    act(() => root.render(<Link preview />));
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(history.state).toEqual(card);
+    back.mockRestore();
+    history.back();
+    await waitFor(() => expect(history.state?.fileOverlay).toBe(true));
+    expect(closePreview).not.toHaveBeenCalled();
+    history.back();
+    await waitFor(() => expect(closePreview).toHaveBeenCalledTimes(1));
+    expect(history.state).toEqual(base);
+  });
+
   it('lets a custom multi-level history owner sit above a normal parent layer', () => {
     const parentClose = vi.fn();
     const childBack = vi.fn();

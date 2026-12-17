@@ -770,8 +770,6 @@ export default function App() {
   // Install root protection before the page/overlay history levels, including cold direct entries.
   useExitConfirm(!needToken, setExitHint);
   const [docLinkPrompt, setDocLinkPrompt] = useState<DocLinkPrompt | null>(null); // { path, x, y } confirm popover for a tapped terminal path
-  const [docLinkOpening, setDocLinkOpening] = useState(false);
-  const pendingDocLinkRef = useRef<{ path: string; anchor?: string } | null>(null);
   const [localUrlPrompt, setLocalUrlPrompt] = useState<LocalUrlPrompt | null>(null); // { raw, x, y } for a tapped web URL
   const docTabs = useDocTabs(); // file-viewer tab state, kept across sheet open/close
   const docSavedVersions = useRef(new Map<string, string>());
@@ -4666,20 +4664,6 @@ export default function App() {
     if (ownsResolution()) setBasePrompt({ rawPath, paneId, seedCwd, ...(anchor ? { anchor } : {}) });
   };
 
-  // Opening a confirmed link is a history transition, not two independent overlay changes. First let
-  // Back pop the confirmation card's own entry; only after that pop has closed the card may the file
-  // sheet (or relative-path picker) push its entry. Otherwise the delayed pop can immediately close the
-  // newly opened layer, producing the visible "flash and disappear" failure.
-  useEffect(() => {
-    if (docLinkPrompt || !pendingDocLinkRef.current) return undefined;
-    const pending = pendingDocLinkRef.current;
-    pendingDocLinkRef.current = null;
-    const timer = window.setTimeout(() => {
-      void onOpenDoc(pending.path, pending.anchor).finally(() => setDocLinkOpening(false));
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [docLinkPrompt]); // eslint-disable-line react-hooks/exhaustive-deps -- run once after this prompt's history pop
-
   // DirPicker pick: resolve+open the unresolved relative path against the chosen base dir, then
   // remember it for this pane. On failure (still not found there), keep the picker open and surface
   // the reason as a toast so the user can pick another directory.
@@ -4720,13 +4704,11 @@ export default function App() {
     });
   };
   const confirmDocLink = (): void => {
-    if (docLinkOpening || !docLinkPrompt) return;
-    pendingDocLinkRef.current = {
-      path: docLinkPrompt.path,
-      ...(docLinkPrompt.anchor ? { anchor: docLinkPrompt.anchor } : {}),
-    };
-    setDocLinkOpening(true);
-    window.history.back();
+    if (!docLinkPrompt) return;
+    // The overlay hooks queue the viewer's history entry behind the card's cleanup.
+    // Start the read immediately even if the browser never delivers popstate.
+    setDocLinkPrompt(null);
+    void onOpenDoc(docLinkPrompt.path, docLinkPrompt.anchor);
   };
 
   // Confirm a terminal web link → open it as a new built-in browser tab.
@@ -5697,9 +5679,8 @@ export default function App() {
           path={docLinkPrompt.anchor ? `${docLinkPrompt.path}#${docLinkPrompt.anchor}` : docLinkPrompt.path}
           x={docLinkPrompt.x}
           y={docLinkPrompt.y}
-          busy={docLinkOpening}
           onOpen={confirmDocLink}
-          onClose={() => { if (!docLinkOpening) setDocLinkPrompt(null); }}
+          onClose={() => setDocLinkPrompt(null)}
         />
       )}
       {localUrlPrompt && (
