@@ -1268,10 +1268,16 @@ describe('App project guideline file viewer',()=>{
     await flush();
     fireEvent.click(requiredElement(document,'.file-tab-label'));
     await flush();
-    api.fetchDoc.mockRejectedValueOnce(new ApiError('not text',415));
-    fireEvent.click(files.getByText('data.bin'));
-    await flush();
-    expect(screen.getByText(/无法按文本预览/)).toBeTruthy();
+    for (const status of [415, 413]) {
+      const pending = deferred();
+      api.fetchDoc.mockReturnValueOnce(pending.promise);
+      fireEvent.click(files.getByText('data.bin'));
+      await flush();
+      expect(document.querySelector('.file-sheet.open .doc-loading')).toBeTruthy();
+      await act(async () => pending.reject(new ApiError('unavailable', status)));
+      await flush();
+      if (status === 415) expect(screen.getByText(/无法按文本预览/)).toBeTruthy();
+    }
     api.fetchDoc.mockResolvedValueOnce({ type:'text', name:'Main.java', content:'public class Main {}' });
     fireEvent.click(files.getByText('Main.java'));
     await flush();

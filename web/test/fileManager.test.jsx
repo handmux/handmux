@@ -64,6 +64,35 @@ const base = {
 };
 
 describe('FileManager', () => {
+  it('unwinds only the rejected preview and leaves the next browser Back balanced', async () => {
+    const home = { ...base, active: 'home', windowId: '@1' };
+    await render(home);
+    await click(qa('.browse-entry').find(button => button.textContent.includes('docs')));
+    const directory = history.state;
+    const go = vi.spyOn(history, 'go');
+    try {
+      for (let i = 0; i < 2; i++) {
+        await render({ ...home, active: docTab.key, tabs: [HOME_TAB, { ...docTab, loading: true }] });
+        expect(history.state).not.toEqual(directory);
+        await render({ ...home, tabs: [HOME_TAB] });
+        await vi.waitFor(() => expect(history.state).toEqual(directory));
+        expect(go).toHaveBeenLastCalledWith(-1);
+      }
+      await render({ ...home, active: docTab.key });
+      history.back();
+      await vi.waitFor(() => expect(home.onActivate).toHaveBeenCalledWith('home'));
+      await render(home);
+      expect(go).toHaveBeenCalledTimes(2);
+      expect(history.state).toEqual(directory);
+      await act(async () => {
+        history.back();
+        await vi.waitFor(() => expect(history.state).not.toEqual(directory));
+      });
+      expect(q('.browse-input').value).toBe('');
+      expect(home.onMinimize).not.toHaveBeenCalled();
+    } finally { go.mockRestore(); }
+  });
+
   it('keeps Markdown read-only until Edit and reuses one toolbar row for editing', async () => {
     fetchEditableDoc.mockResolvedValue({ type: 'markdown', name: 'a.md', revision: 'before', content: '# a' });
     await render({ ...base, onSavedDoc: vi.fn() });

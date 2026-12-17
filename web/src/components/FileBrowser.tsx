@@ -331,7 +331,10 @@ export default function FileBrowser({
     // absolute path jumps roots), else the currently-shown root. Then v is made relative to it.
     let base = inputRoot ?? home;
     if (v.startsWith('/')) {
-      base = rootOf(v, roots, home) ?? home;
+      // macOS reports real roots under /private. Keep the pasted alias until
+      // the server resolves it, including when Enter beats the directory read.
+      const tempRoot = /^\/(?:tmp|var\/folders)(?:\/|$)/.test(v) ? rootOf('/private' + v, roots, null) : null;
+      base = rootOf(v, roots, null) || tempRoot?.slice('/private'.length) || home;
       v = v === base ? '' : v.startsWith(`${base}/`) ? v.slice(base.length + 1) : v.replace(/^\/+/, '');
     }
     setInputRoot(base);

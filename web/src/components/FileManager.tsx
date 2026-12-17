@@ -208,8 +208,16 @@ export default function FileManager({
     prevActiveRef.current = active;
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = open;
-    if (open && wasOpen && prev === 'home' && active !== 'home') { histRef.current.push({ type: 'doc' }); pushHist(); }
-  }, [active, open]);
+    if (!open || !wasOpen) return;
+    if (prev === 'home' && active !== 'home') { histRef.current.push({ type: 'doc' }); pushHist(); }
+    // A failed preview or the Files tab can return to the listing without
+    // a browser Back. A real Back already popped the preview above.
+    if (prev !== 'home' && active === 'home' && histRef.current.at(-1)?.type === 'doc') {
+      histRef.current.pop();
+      depthRef.current--;
+      historyLayer.unwind(1);
+    }
+  }, [active, open, historyLayer]);
 
   // popstate handler + base entry, bound once per open. Cleanup unwinds any entries we still own when
   // the sheet is dismissed by a button (minimize / tab ✕) rather than by Back.

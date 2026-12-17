@@ -403,6 +403,24 @@ describe('FileBrowser', () => {
     expect(icon('data.bin')).not.toBe(icon('readme.md'));
   });
 
+  it.each(['/tmp', '/var/folders/ab/user/T'])('keeps a pasted %s path under the server’s temp root before and after loading', async alias => {
+    const onOpenDoc = vi.fn();
+    const roots = ['/home/u', '/private' + alias];
+    fetchDir.mockResolvedValueOnce({ path: '/home/u', home: '/home/u', roots, parent: null, entries: [] })
+      .mockResolvedValueOnce({ path: roots[1] + '/project', home: '/home/u', roots, parent: roots[1],
+        entries: [{ name: 'Main.java', type: 'file' }] });
+    await render({ path: null, onOpenDoc });
+    const enter = () => act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    type(input(), alias + '/project/Main.java');
+    enter();
+    expect(onOpenDoc).toHaveBeenCalledWith(alias + '/project/Main.java');
+    await act(async () => { vi.advanceTimersByTime(260); });
+    expect(fetchDir).toHaveBeenLastCalledWith(alias + '/project');
+    expect(input().value).toBe('project/Main.java');
+    enter();
+    expect(onOpenDoc).toHaveBeenLastCalledWith(roots[1] + '/project/Main.java');
+  });
+
   it('opens the typed file under its actual root, even before the listing refreshes', async () => {
     const onOpenDoc = vi.fn();
     fetchDir.mockResolvedValueOnce({ path: '/home/u', home: '/home/u', roots: ['/home/u', '/tmp'], parent: null,
