@@ -339,6 +339,25 @@ describe('desktop terminal input', () => {
       localStorage.removeItem('tw_terminal_pager');
     });
 
+    it('fits and anchors overlays to the visible region of a panned iPhone workspace', async () => {
+      const vv = Object.assign(new EventTarget(), { width: 390, height: 400, offsetTop: 160 });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv });
+      measurement.mockImplementation(function () {
+        if (this.classList?.contains('app')) return new DOMRect(0, -208, 390, 768);
+        if (this.classList?.contains('xterm-screen')) return new DOMRect(0, 0, 390, mocks.instances[0].rows * 15);
+        return new DOMRect(0, -100, 390, 500);
+      });
+      mocks.getHistory.mockResolvedValue(capture(24));
+      const view = render(<div className="app" style={{translate: '0 160px'}}>
+        <Terminal pane="%fit" stream={false} inset={window.innerHeight - 400} />
+      </div>);
+      await settleFit();
+      const wrap = view.container.querySelector('.terminal-wrap');
+      expect(wrap.style.getPropertyValue('--terminal-overlay-top')).toBe('261px');
+      expect(wrap.style.getPropertyValue('--vis-h')).toBe('240px');
+      expect(mocks.instances[0].rows).toBe(16);
+    });
+
     it.each([
       [true, 48, 8], [true, 16, 24], [true, 24, 16],
       [false, 48, 8], [false, 16, 24], [false, 24, 16],

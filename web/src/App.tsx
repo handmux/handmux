@@ -131,6 +131,7 @@ import IdeaPanel from './components/IdeaPanel.jsx';
 import Changelog from './components/Changelog.jsx';
 import { FolderIcon, ChevronRightIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, PlayIcon, StopIcon, XIcon } from './components/icons.jsx';
 import { useKeyboardInset } from './hooks/useKeyboardInset.js';
+import { useWorkspaceViewport } from './hooks/useWorkspaceViewport.js';
 import { useAsrAvailable } from './voice/useAsrAvailable.js';
 import { usePageScrollLock } from './hooks/usePageScrollLock.js';
 import { useLongPress } from './hooks/useLongPress.js';
@@ -1357,6 +1358,7 @@ export default function App() {
   const [softKeyboardVisible, setSoftKeyboardVisible] = useState(false);
   const inset = useKeyboardInset(setSoftKeyboardVisible);
   const [workspaceEditor, setWorkspaceEditor] = useState<HTMLElement | null>(null);
+  useWorkspaceViewport(workspaceEditor, inset);
   const editingWorkspace = softKeyboardVisible || (workspaceEditor !== null && workspaceEditor === document.activeElement);
   const showServerReloadDialog = serverReloadRequired && !serverReloadDialogDismissed && !editingWorkspace;
 

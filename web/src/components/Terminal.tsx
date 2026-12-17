@@ -789,10 +789,15 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (disposed || generation !== fitGeneration || !elRef.current || !term.rows) return;
       const overlayHost = elRef.current.parentElement;
       const hostRect = overlayHost?.getBoundingClientRect();
+      // In a panned iPhone PWA the corrected workspace follows the visual
+      // viewport. Express both clipping edges in the same client coordinates.
+      const app = insetRef.current ? overlayHost?.closest<HTMLElement>('.app') : null;
+      const origin = app?.style.translate && window.visualViewport
+        ? app.getBoundingClientRect().bottom - window.visualViewport.height : 0;
       if (overlayHost && hostRect) {
         // Anchor overlays from the wrap's real clipped top instead of inferring it from visible height.
         // Ceil + 1px keeps the first border/text row inside the viewport during fractional keyboard motion.
-        const overlayTop = Math.ceil(Math.max(0, -hostRect.top)) + 1;
+        const overlayTop = Math.ceil(Math.max(0, origin - hostRect.top)) + 1;
         overlayHost.style.setProperty('--terminal-overlay-top', `${overlayTop}px`);
       }
       // Fit to the grid's ACTUAL on-screen height, not clientHeight. When horizontal overflow exists on a
@@ -803,8 +808,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       // black band; measuring is exact for both keyboard-down (inset 0) and keyboard-up.
       const grid = liveHost.querySelector('.xterm');
       const rect = (grid || elRef.current).getBoundingClientRect();
-      const visBottom = Math.min(rect.bottom, window.innerHeight - (insetRef.current || 0));
-      const visTop = Math.max(rect.top, 0);
+      const visBottom = Math.min(rect.bottom - origin, window.innerHeight - (insetRef.current || 0));
+      const visTop = Math.max(rect.top - origin, 0);
       const avail = Math.max(0, visBottom - visTop);
       const screen = liveHost.querySelector('.xterm-screen');
       const screenRect = screen?.getBoundingClientRect();

@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- 在 iPhone 主屏幕应用中，针对键盘展开时系统自动滚动页面的情况，校正终端和 Agent 对话输入区的位置，避免输入框移出屏幕或与键盘之间出现大块空白。
+
 ## [0.40.0] - 2026-12-17
 
 ### Added

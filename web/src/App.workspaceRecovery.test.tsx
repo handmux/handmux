@@ -5799,6 +5799,79 @@ describe('project ordinary terminal composition',()=>{
   }
   expect(composer.value).toBe('');
  });
+ it.each(['.input-text', '.cc-text'])('keeps the iPhone PWA %s dock at the visual bottom while WebKit pans', async selector => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(display-mode: standalone)' }));
+  const height = window.innerHeight;
+  const vv = Object.assign(new EventTarget(), { width: 390, height, offsetTop: 0 });
+  vi.stubGlobal('visualViewport', vv);
+  const {view} = await terminalFixture({savedChat: selector === '.cc-text', conversation: true});
+  await flush(5_000);
+  const app = requiredElement<HTMLElement>(view.container, '.app');
+  const editor = requiredElement<HTMLTextAreaElement>(app, selector);
+  // DOM rects are layout-relative. A real document scroll already moves them, a visual pan doesn't.
+  vi.spyOn(app, 'getBoundingClientRect').mockImplementation(() => {
+    const lift = Number(app.style.transform.match(/-([0-9]+)px/)?.[1] ?? 0);
+    const dy = parseFloat(app.style.translate.split(' ')[1] ?? '0');
+    return new DOMRect(0, dy - lift - window.scrollY, 390, height);
+  });
+  const check = () => {
+    expect(app.style.transform).toBe('translateY(-368px)');
+    expect(app.getBoundingClientRect().bottom - vv.offsetTop).toBe(vv.height);
+    expect(document.activeElement).toBe(editor);
+  };
+  act(() => {
+    editor.focus();
+    vv.height -= 368;
+    vv.offsetTop = 368;
+    vv.dispatchEvent(new Event('resize'));
+  });
+  check();
+  fireEvent.change(editor, {target: {value: 'a'}});
+  vv.offsetTop = 160;
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  await flush(40);
+  check();
+  vi.stubGlobal('scrollY', 40);
+  act(() => window.dispatchEvent(new Event('scroll')));
+  await flush(40);
+  check();
+  // When present, WebKit's pageTop already includes both pan components.
+  Object.assign(vv, { pageTop: 220 });
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  expect(app.style.translate).toBe('0 220px');
+  Object.assign(vv, { pageTop: 200 });
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  await flush(40);
+  check();
+  act(() => editor.blur());
+  expect(app.style.translate).toBe('');
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  expect(app.style.translate).toBe('');
+  act(() => editor.focus());
+  check();
+  act(() => { vv.height = height; vv.dispatchEvent(new Event('resize')); });
+  expect(app.style.transform).toBe('');
+  expect(app.style.translate).toBe('');
+  expect(editor.value).toBe('a');
+ });
+ it.each([['iPhone', false], ['Android', true]] as const)('leaves %s standalone=%s keyboard layout unchanged', async (ua, standalone) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: standalone && query === '(display-mode: standalone)' }));
+  const vv = Object.assign(new EventTarget(), { width: 390, height: window.innerHeight, offsetTop: 0 });
+  vi.stubGlobal('visualViewport', vv);
+  const {view} = await terminalFixture();
+  const app = requiredElement<HTMLElement>(view.container, '.app');
+  act(() => {
+    requiredElement<HTMLElement>(app, '.input-text').focus();
+    vv.height -= 368;
+    vv.offsetTop = 160;
+    vv.dispatchEvent(new Event('resize'));
+  });
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  expect(app.style.transform).toBe('translateY(-368px)');
+  expect(app.style.translate).toBe('');
+ });
  it.each(['overlapping', 'resized'])('keeps the %s keyboard and draft and shows runtime failures only in the conversation', async (mode) => {
   const fullHeight = window.innerHeight;
   const viewport = Object.assign(new EventTarget(), { width: 390, height: fullHeight, offsetTop: 0 });
