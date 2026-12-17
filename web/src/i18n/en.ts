@@ -349,6 +349,7 @@ export default {
   'chat.answer.copy': 'Copy response as Markdown',
   'chat.answer.info': 'Response details',
   'chat.answer.status': 'Status',
+  'chat.answer.turnStartedAt': 'Turn started',
   'chat.answer.completedAt': 'Completed at',
   'chat.answer.duration': 'Turn duration',
   'common.copyFailed': 'Could not copy. Try again.',

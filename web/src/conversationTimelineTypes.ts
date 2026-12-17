@@ -67,6 +67,7 @@ export interface ConversationTimelineMessage extends ConversationPlan {
   completed?: boolean;
   answerInfo?: {
     phase?: 'commentary' | 'partial_answer' | 'final_answer';
+    turnStartedAtMs?: number;
     completedAtMs?: number;
     durationMs?: number;
     status?: 'completed' | 'failed' | 'interrupted' | 'inProgress';

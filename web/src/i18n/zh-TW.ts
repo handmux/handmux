@@ -77,6 +77,7 @@ export default {
   'chat.answer.copy': '複製回答 Markdown',
   'chat.answer.info': '回答資訊',
   'chat.answer.status': '狀態',
+  'chat.answer.turnStartedAt': '本輪開始時間',
   'chat.answer.completedAt': '完成時間',
   'chat.answer.duration': '本輪耗時',
   'common.copyFailed': '複製失敗，請再試一次。',

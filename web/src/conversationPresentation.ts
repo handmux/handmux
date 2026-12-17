@@ -109,11 +109,14 @@ function baseMessage(value: AgentConversationViewItem, index: number) {
 function reportedAnswerInfo(value: JsonValue | undefined): TranscriptMessage['answerInfo'] {
   const data = jsonRecord(value);
   if (!data) return undefined;
-  const { phase, completedAtMs, durationMs, status } = data;
+  const { phase, durationMs, status } = data;
   const info: NonNullable<TranscriptMessage['answerInfo']> = {};
   if (phase === 'commentary' || phase === 'partial_answer' || phase === 'final_answer') info.phase = phase;
-  if (typeof completedAtMs === 'number' && completedAtMs > 0 && Number.isFinite(new Date(completedAtMs).getTime())) {
-    info.completedAtMs = completedAtMs;
+  for (const field of ['turnStartedAtMs', 'completedAtMs'] as const) {
+    const timestamp = data[field];
+    if (typeof timestamp === 'number' && timestamp > 0 && Number.isFinite(new Date(timestamp).getTime())) {
+      info[field] = timestamp;
+    }
   }
   if (typeof durationMs === 'number' && Number.isSafeInteger(durationMs) && durationMs >= 0) info.durationMs = durationMs;
   if (status === 'completed' || status === 'failed' || status === 'interrupted' || status === 'inProgress') info.status = status;

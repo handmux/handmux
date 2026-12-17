@@ -77,6 +77,7 @@ export default {
   'chat.answer.copy': '回答を Markdown でコピー',
   'chat.answer.info': '回答の詳細',
   'chat.answer.status': 'ステータス',
+  'chat.answer.turnStartedAt': 'ターン開始日時',
   'chat.answer.completedAt': '完了日時',
   'chat.answer.duration': 'ターンの所要時間',
   'common.copyFailed': 'コピーできませんでした。もう一度お試しください。',

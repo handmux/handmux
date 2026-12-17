@@ -311,6 +311,7 @@ export interface CodexConversationHistoryEntry {
 
 export type CodexAnswerInfo = {
   phase?: 'commentary' | 'partial_answer' | 'final_answer';
+  turnStartedAtMs?: number;
   completedAtMs?: number;
   durationMs?: number;
   status?: 'completed' | 'failed' | 'interrupted';
@@ -321,6 +322,10 @@ export function codexAnswerInfo(item: AppItem, completedAtMs?: unknown, turn?: A
   const info: CodexAnswerInfo = {};
   const { phase } = item;
   if (phase === 'commentary' || phase === 'partial_answer' || phase === 'final_answer') info.phase = phase;
+  const started = turn?.startedAt;
+  if (typeof started === 'number' && Number.isSafeInteger(started) && started > 0 && started <= 8.64e12) {
+    info.turnStartedAtMs = started * 1000;
+  }
   const status = turn?.status;
   if (status === 'completed' || status === 'failed' || status === 'interrupted') {
     info.status = status;

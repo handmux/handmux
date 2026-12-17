@@ -55,22 +55,27 @@ function AnswerPopover({ anchor, info, close }: {
     };
   }, [anchor, info]);
   const locale = getLangCode();
+  const dateTime = new Intl.DateTimeFormat(locale, {
+    year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
   return <OverlayPortal>
     <div className="cc-context-backdrop" onClick={close} />
     <div className="cc-context-popover chat-answer-info" role="group" aria-label={t('chat.answer.info')} ref={panel}>
-      {info.status === 'completed' && <div className="cc-context-row">
-        <span>{t('chat.answer.status')}</span><strong>{t('chat.plan.status.completed')}</strong>
+      {info.turnStartedAtMs !== undefined && <div className="cc-context-row">
+        <span>{t('chat.answer.turnStartedAt')}</span>
+        <strong>{dateTime.format(info.turnStartedAtMs)}</strong>
       </div>}
       {info.completedAtMs !== undefined && <div className="cc-context-row">
         <span>{t('chat.answer.completedAt')}</span>
-        <strong>{new Intl.DateTimeFormat(locale, {
-          year: 'numeric', month: 'numeric', day: 'numeric',
-          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-        }).format(info.completedAtMs)}</strong>
+        <strong>{dateTime.format(info.completedAtMs)}</strong>
       </div>}
       {info.durationMs !== undefined && <div className="cc-context-row">
         <span>{t('chat.answer.duration')}</span>
         <strong>{formatTurnDuration(info.durationMs, locale)}</strong>
+      </div>}
+      {info.status === 'completed' && <div className="cc-context-row">
+        <span>{t('chat.answer.status')}</span><strong>{t('chat.plan.status.completed')}</strong>
       </div>}
     </div>
   </OverlayPortal>;
@@ -89,7 +94,7 @@ export function AnswerActions({ text, info, children }: {
     const timer = window.setTimeout(() => setCopied(null), copied ? 1500 : 2500);
     return () => window.clearTimeout(timer);
   }, [copied]);
-  const showInfo = info && (info.completedAtMs !== undefined || info.durationMs !== undefined || info.status === 'completed');
+  const showInfo = info && (info.turnStartedAtMs !== undefined || info.completedAtMs !== undefined || info.durationMs !== undefined || info.status === 'completed');
   return <div className="chat-answer-actions chat-copy-ignore" onPointerDown={event => {
     if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
   }}>

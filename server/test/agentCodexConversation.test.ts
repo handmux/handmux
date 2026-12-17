@@ -110,7 +110,7 @@ describe('Codex Conversation adapter', () => {
     const before = await service.readPage(lease.ref, { limit: 10 });
     if (before.status !== 'ok') throw new Error('expected history');
     expect(before.page.items[1]).not.toHaveProperty('extensions');
-    const info = { phase: 'final_answer', durationMs: 430, status: 'completed' } as const;
+    const info = { phase: 'final_answer', turnStartedAtMs: 1000, durationMs: 430, status: 'completed' } as const;
     app.conversationAnswerInfo.mockReturnValue(new Map([['codex:t:b', info]]));
     const after = await service.readPage(lease.ref, { limit: 10 });
     expect(app.conversationAnswerInfo).toHaveBeenCalledWith('thread-1', new Set(['t']));

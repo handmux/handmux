@@ -346,6 +346,7 @@ export default {
   'chat.answer.copy': '复制回答 Markdown',
   'chat.answer.info': '回答信息',
   'chat.answer.status': '状态',
+  'chat.answer.turnStartedAt': '本轮开始时间',
   'chat.answer.completedAt': '完成时间',
   'chat.answer.duration': '本轮耗时',
   'common.copyFailed': '复制失败，请再试一次。',

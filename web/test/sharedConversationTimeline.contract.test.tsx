@@ -16,10 +16,10 @@ it('keeps reported answer metadata separate from message creation and inferred s
       content: [{ type: 'text', text: '**answer**' }],
       extensions: { 'conversation.answerInfo': data },
     } }])[0]!;
-  const info = { phase: 'final_answer', completedAtMs: sourceCreatedAt + 1000, durationMs: 1250, status: 'completed' };
+  const info = { phase: 'final_answer', turnStartedAtMs: sourceCreatedAt - 250, completedAtMs: sourceCreatedAt + 1000, durationMs: 1250, status: 'completed' };
   expect(project('assistant', info).answerInfo).toEqual(info);
   expect(project('user', info).answerInfo).toBeUndefined();
-  expect(project('assistant', { phase: 'commentary', durationMs: -1, completedAtMs: 9e15, status: 'other' })
+  expect(project('assistant', { phase: 'commentary', durationMs: -1, turnStartedAtMs: -1, completedAtMs: 9e15, status: 'other' })
     .answerInfo).toEqual({ phase: 'commentary' });
   expect(project('assistant', { model: 'unknown', completedAtMs: 'bad' }).answerInfo).toBeUndefined();
 });

@@ -1344,14 +1344,14 @@ describe('Codex App Server client', () => {
       expect(app.conversationAnswerInfo('thread-other', turns)).toBeUndefined();
       expect(app.conversationAnswerInfo('thread-1', new Set())?.size).toBe(0);
       proxy.push({ jsonrpc: '2.0', method: 'turn/completed', params: {
-        threadId: 'thread-1', turn: { id: 'turn-live', status: 'completed', durationMs: 450, completedAt: 2, items: [
+        threadId: 'thread-1', turn: { id: 'turn-live', status: 'completed', durationMs: 450, startedAt: 1, completedAt: 2, items: [
           { id: 'a', type: 'agentMessage', text: 'answer' },
           { id: 'b', type: 'agentMessage', text: 'early', phase: 'commentary' },
           { id: 'c', type: 'userMessage' },
           { id: 'd', type: 'agentMessage', text: 'final', phase: 'final_answer' },
         ] },
       } });
-      const turn = { status: 'completed', durationMs: 450 };
+      const turn = { status: 'completed', durationMs: 450, turnStartedAtMs: 1000 };
       await vi.waitFor(() => expect(Object.fromEntries(app.conversationAnswerInfo('thread-1', turns)!)).toEqual({
         'codex:turn-live:a': { ...turn, phase: 'final_answer', completedAtMs: 1234 },
         'codex:turn-live:b': { ...turn, phase: 'commentary' },

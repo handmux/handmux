@@ -77,6 +77,7 @@ export default {
   'chat.answer.copy': '답변을 Markdown으로 복사',
   'chat.answer.info': '답변 정보',
   'chat.answer.status': '상태',
+  'chat.answer.turnStartedAt': '턴 시작 시각',
   'chat.answer.completedAt': '완료 시각',
   'chat.answer.duration': '턴 소요 시간',
   'common.copyFailed': '복사하지 못했습니다. 다시 시도해 주세요.',

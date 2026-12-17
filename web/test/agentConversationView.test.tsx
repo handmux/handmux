@@ -3230,7 +3230,7 @@ describe('generic Agent Conversation UI', () => {
       items: [{ key: 'answer', provisional: false, item: {
         id: 'answer', sessionId: 'session-1', status: 'complete', kind: 'message',
         role: 'assistant', content: [{ type: 'text', text: markdown }], sourceCreatedAt: Date.now(),
-        extensions: { 'conversation.answerInfo': { phase: 'final_answer', durationMs: 12345, status: 'completed' } },
+        extensions: { 'conversation.answerInfo': { phase: 'final_answer', turnStartedAtMs: new Date(2026, 11, 17, 20, 30, 12).getTime(), durationMs: 12345, status: 'completed' } },
       } }],
     })} />);
     const button = screen.getByRole('button', { name: '复制回答 Markdown' });
@@ -3244,6 +3244,7 @@ describe('generic Agent Conversation UI', () => {
     scroll.scrollTop = 42;
     fireEvent.click(info);
     const panel = screen.getByRole('group', { name: '回答信息' });
+    expect(panel.textContent).toMatch(/本轮开始时间.*20:30:12/);
     expect(panel.textContent).toContain('本轮耗时12秒');
     expect(panel.textContent).toContain('状态已完成');
     expect(panel.textContent).not.toContain('完成时间');
