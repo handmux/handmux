@@ -124,6 +124,23 @@ describe('Agent Conversation controls UI', () => {
     expect(screen.getByText('会话 ID')).toBeTruthy();
   });
 
+  it('shows the current Agent version immediately before Session ID and hides stale or missing versions', () => {
+    const action = (version?: string, current = true) => <AgentConversationActionControls
+      controller={controller({ snapshotIsCurrent: current, snapshot: controlsApi.parseConversationControls({
+        context: { activity: 'idle', agentVersion: version },
+      }) })} sessionId="session-1" agentLabel="Future" showPermission={false} showContext />;
+    const view = render(action('0.177.4'));
+    fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
+    const session = screen.getByText('会话 ID').closest('.cc-context-row');
+    expect(session?.previousElementSibling).toBe(screen.getByText('Future 版本').closest('.cc-context-row'));
+    expect(session?.previousElementSibling?.textContent).toContain('0.177.4');
+    for (const next of [action('0.177.4', false), action(), action('client/1.0 (host)')]) {
+      view.rerender(next);
+      expect(screen.queryByText('Future 版本')).toBeNull();
+      expect(screen.getByText('会话 ID')).toBeTruthy();
+    }
+  });
+
   it('uses a same-size neutral Context ring while usage is unavailable and updates it in place', () => {
     const initial = controller({ snapshot: { context: { activity: 'idle' } } });
     const view = render(<AgentConversationContextControl sessionId="session-1" controller={initial} />);

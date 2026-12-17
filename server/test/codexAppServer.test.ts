@@ -1959,6 +1959,27 @@ describe('Codex App Server client', () => {
     app.close();
   });
 
+  it('projects only each connected app server version into context without another RPC', async () => {
+    const proxies = [fakeProxy({ userAgent: 'codex-tui/0.177.4 (macOS)' }),
+      fakeProxy({ userAgent: 'handmux/0.178.0 (macOS) rustc/1.92.0' })];
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true,
+      connect: path => proxies[path.endsWith('/1.sock') ? 0 : 1]!.ws });
+    const controls = createCodexConversationControls(app, async () => {}, { findRollout: async () => null });
+    try {
+      await Promise.all([app.status('%1', 'thread-1'), app.status('%2', 'thread-1')]);
+      for (const [index, proxy] of proxies.entries()) {
+        const paneId = '%' + (index + 1);
+        const calls = proxy.sent.length;
+        const snapshot = await controls.context.read({
+          ref: { agentId: 'codex', paneId, runId: 'run-' + index, sessionId: 'thread-1' },
+          signal: new AbortController().signal,
+        });
+        expect(snapshot?.agentVersion).toBe(index === 0 ? '0.177.4' : '0.178.0');
+        expect(proxy.sent).toHaveLength(calls);
+      }
+    } finally { app.close(); }
+  });
+
   it('uses the originator version from the real Handmux initialize user agent', async () => {
     const proxy = fakeProxy({
       userAgent: 'handmux/0.149.0 (macOS 15.6; arm64) rustc/1.92.0',

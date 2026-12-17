@@ -4286,6 +4286,7 @@ export function createCodexAppServer({
       return {
         managed: true,
         threadId,
+        agentVersion: codexVersion(client.appServerUserAgent)?.join('.'),
         ...(client.rexGeneration === undefined ? {} : { [CODEX_APP_CONNECTION_GENERATION]: client.rexGeneration }),
         gitBranch: state.thread?.gitInfo?.branch || null,
         status: state.status || state.thread?.status,

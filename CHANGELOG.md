@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+
+- 点击对话页的上下文圆环，可在「会话状态」中查看当前会话运行的 Codex 版本。
+
 ### Fixed
 
 - 修复 macOS 更新 Codex 后，仍在运行的旧会话可以使用终端，但项目对话一直显示「正在连接对话」的问题。

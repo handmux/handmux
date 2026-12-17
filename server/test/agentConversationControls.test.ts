@@ -10,6 +10,15 @@ const run: AgentRunLease = {
 };
 
 describe('AgentConversationControlService capability isolation', () => {
+  it('omits an invalid version without losing context or exposing a raw user agent', async () => {
+    const service = new AgentConversationControlService({
+      'future-agent': { context: {
+        apiVersion: 1, read: async () => ({ activity: 'idle', agentVersion: 'client/1.0 (host)' }),
+      } },
+    });
+    expect(await service.read(run)).toEqual({ context: { activity: 'idle' } });
+  });
+
   it('reads context without permission and permission without context', async () => {
     const contextOnly = new AgentConversationControlService({
       'future-agent': { context: {
@@ -130,6 +139,20 @@ describe('Codex conversation context recovery', () => {
   const codexRun = (sessionId: string): AgentRunLease => ({
     ...run,
     ref: { ...run.ref, agentId: 'codex', sessionId },
+  });
+
+  it('shares status within a run but never reuses the version across an immediate same-pane restart', async () => {
+    const client = app({ agentVersion: '0.178.0' });
+    client.status.mockResolvedValueOnce({ agentVersion: '0.177.4' });
+    const controls = createCodexConversationControls(client, async () => {}, {
+      now: () => 1, findRollout: async () => null,
+    });
+    const original = codexRun('thread-a');
+    const replacement = { ref: { ...original.ref, runId: 'run-2' }, signal: new AbortController().signal };
+    await expect(controls.context.read(original)).resolves.toMatchObject({ agentVersion: '0.177.4' });
+    await controls.permission.read(original);
+    await expect(controls.context.read(replacement)).resolves.toMatchObject({ agentVersion: '0.178.0' });
+    expect(client.status).toHaveBeenCalledTimes(2);
   });
 
   it('recovers missing first-status usage from the exact thread rollout', async () => {

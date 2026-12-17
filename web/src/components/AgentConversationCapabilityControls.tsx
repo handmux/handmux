@@ -649,11 +649,13 @@ type RestartAction = ConversationRestartController & { confirmHint?: string; con
 export function AgentConversationContextControl({
   controller,
   sessionId,
+  agentLabel,
   restartController,
   restartEnabled = false,
 }: {
   controller: AgentConversationControlsController;
   sessionId: string;
+  agentLabel?: string | undefined;
   restartController?: RestartAction;
   restartEnabled?: boolean;
 }) {
@@ -749,6 +751,10 @@ export function AgentConversationContextControl({
           {context.access && <div className="cc-context-row"><span>{t('chat.status.access')}</span>
             <strong>{t(`chat.status.sandbox${context.access === 'read-only' ? 'ReadOnly'
               : context.access === 'workspace-write' ? 'Workspace' : 'Full'}`)}</strong></div>}
+          {context.agentVersion && controller.snapshotIsCurrent && !controller.snapshot?.slotErrors?.context && (
+            <div className="cc-context-row"><span>{t('chat.status.agentVersion', { agent: agentLabel || 'Agent' })}</span>
+              <strong>{context.agentVersion}</strong></div>
+          )}
           <ContextCopyRow label={t('chat.status.sessionId')} value={sessionId}
             copied={copied === 'session'} onCopy={() => copy(sessionId, 'session')} />
           {((canRestart && restartController) || commands.length > 0) && (
@@ -878,6 +884,7 @@ export function AgentConversationPermissionControl({
 export function AgentConversationActionControls({
   controller,
   sessionId,
+  agentLabel,
   showPermission,
   showContext,
   restartController,
@@ -885,6 +892,7 @@ export function AgentConversationActionControls({
 }: {
   controller: AgentConversationControlsController;
   sessionId: string;
+  agentLabel?: string | undefined;
   showPermission: boolean | undefined;
   showContext: boolean | undefined;
   restartController?: RestartAction;
@@ -896,7 +904,7 @@ export function AgentConversationActionControls({
   const showContextControl = (showContext ?? !!snapshot?.context) || hasSessionActions;
   return <>
     {showPermissionControl && <AgentConversationPermissionControl controller={controller} />}
-    {showContextControl && <AgentConversationContextControl controller={controller} sessionId={sessionId}
+    {showContextControl && <AgentConversationContextControl controller={controller} sessionId={sessionId} agentLabel={agentLabel}
       {...(restartController ? { restartController } : {})}
       {...(restartEnabled === undefined ? {} : { restartEnabled })} />}
   </>;

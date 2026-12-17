@@ -802,6 +802,7 @@ export default {
 'chat.status.branch': '分支',
 'chat.status.access': '访问权限',
 'chat.status.permissionMode': '权限模式',
+'chat.status.agentVersion': '{agent} 版本',
 'chat.status.sessionId': '会话 ID',
 'chat.status.copyDirectory': '复制目录',
 'chat.status.copyWorktree': '复制 Worktree 路径',

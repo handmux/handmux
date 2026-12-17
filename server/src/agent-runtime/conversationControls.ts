@@ -42,6 +42,7 @@ export type ConversationPermissionMode = 'default' | 'auto-review' | 'full-acces
 
 export interface ConversationContextSnapshot {
   activity: 'idle' | 'working' | 'waiting' | 'compacting' | 'unknown';
+  agentVersion?: string;
   usedTokens?: number;
   totalTokens?: number;
   cwd?: string;
@@ -151,7 +152,9 @@ function context(value: ConversationContextSnapshot | null): ConversationContext
     || (value.access !== undefined && !['read-only', 'workspace-write', 'full-access'].includes(value.access))) {
     return undefined;
   }
-  return structuredClone(value);
+  const { agentVersion, ...snapshot } = structuredClone(value);
+  if (text(agentVersion, 64) && /^v?\d[\w.+-]*$/.test(agentVersion)) return { ...snapshot, agentVersion };
+  return snapshot;
 }
 
 function permission(

@@ -805,6 +805,7 @@ export default {
 'chat.status.branch': 'Branch',
 'chat.status.access': 'Access',
 'chat.status.permissionMode': 'Permissions',
+'chat.status.agentVersion': '{agent} version',
 'chat.status.sessionId': 'Session ID',
 'chat.status.copyDirectory': 'Copy directory',
 'chat.status.copyWorktree': 'Copy Worktree path',

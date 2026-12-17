@@ -110,8 +110,10 @@ function contextSnapshot(value: unknown): ConversationContextSnapshot {
   const totalTokens = typeof usage?.totalTokens === 'number' ? usage.totalTokens : undefined;
   const cwd = string(settings.cwd);
   const branch = string(status.gitBranch);
+  const agentVersion = string(status.agentVersion);
   return {
     activity,
+    ...(agentVersion ? { agentVersion } : {}),
     ...(usedTokens === undefined ? {} : { usedTokens }),
     ...(totalTokens === undefined ? {} : { totalTokens }),
     ...(cwd === undefined ? {} : { cwd }),
@@ -237,7 +239,7 @@ export function createCodexConversationControls(
   const status = (run: AgentRunLease): Promise<unknown> => {
     const { pane, threadId } = target(run);
     const binding = codexRunBinding(run);
-    const key = `${pane}\0${threadId}`;
+    const key = `${pane}\0${threadId}\0${run.ref.runId}`;
     if (cached?.key === key && cached.owner === binding?.signal && cached.expiresAt >= now()) return cached.value;
     const value = app.status(pane, threadId, ...codexBindingArgs(binding));
     cached = { key, owner: binding?.signal, expiresAt: now() + 100, value };

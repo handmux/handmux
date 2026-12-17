@@ -6021,6 +6021,7 @@ export default function App() {
                   ? <AgentConversationActionControls controller={agentConversationControls}
                     key={JSON.stringify([normalizedConversationIdentity.agentId, normalizedConversationIdentity.paneId, normalizedConversationIdentity.sessionId])}
                     sessionId={normalizedConversationIdentity.sessionId}
+                    agentLabel={currentAgentDescriptor?.id === normalizedConversationIdentity.agentId ? currentAgentDescriptor.label : undefined}
                     showPermission={conversationControlCapabilities && conversationControlCapabilities.conversationPermission === true}
                     showContext={conversationControlCapabilities && (conversationControlCapabilities.conversationContext === true
                       || conversationControlCapabilities.conversationCommands === true

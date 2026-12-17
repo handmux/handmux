@@ -71,6 +71,7 @@ export type ConversationPermissionMode = 'default' | 'auto-review' | 'full-acces
 
 export interface ConversationContextSnapshot {
   activity: ConversationActivity;
+  agentVersion?: string;
   usedTokens?: number;
   totalTokens?: number;
   cwd?: string;
@@ -302,6 +303,7 @@ function parseContext(value: unknown): ConversationContextSnapshot | null | unde
   const activities = ['idle', 'working', 'waiting', 'compacting', 'unknown'] as const;
   const activity = activities.find((candidate) => candidate === root?.activity);
   if (!root || !activity) return undefined;
+  const agentVersion = text(root.agentVersion, 64);
   const usedTokens = root.usedTokens === undefined ? undefined : finite(root.usedTokens);
   const totalTokens = root.totalTokens === undefined ? undefined : finite(root.totalTokens);
   const cwd = root.cwd === undefined ? undefined : text(root.cwd);
@@ -314,6 +316,7 @@ function parseContext(value: unknown): ConversationContextSnapshot | null | unde
     || (root.access !== undefined && access === undefined)) return undefined;
   return {
     activity,
+    ...(agentVersion && /^v?\d[\w.+-]*$/.test(agentVersion) ? { agentVersion } : {}),
     ...(usedTokens === undefined ? {} : { usedTokens }),
     ...(totalTokens === undefined ? {} : { totalTokens }),
     ...(cwd === undefined ? {} : { cwd }),
