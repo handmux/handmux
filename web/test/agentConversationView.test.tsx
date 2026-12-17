@@ -3287,6 +3287,46 @@ describe('generic Agent Conversation UI', () => {
     expect(container.querySelector('.chat-scroll')).toBeTruthy();
   });
 
+  it('holds the visible message across layout shifts until the reader returns to latest', () => {
+    const setReadingAnchor = vi.fn();
+    const first = controller({ setReadingAnchor, items: ['above', 'reading', 'latest'].map(key => ({
+      key, provisional: false, item: {
+        id: key, sessionId: 'session-1', status: 'complete', kind: 'message', role: 'assistant',
+        content: [{ type: 'text', text: key }],
+      },
+    })) });
+    const { container, rerender } = render(<AgentConversationView conversation={first} />);
+    const scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+    Object.defineProperties(scroll, { clientHeight: { value: 300 }, scrollHeight: { value: 1200 } });
+    let shift = 0;
+    scroll.querySelectorAll<HTMLElement>('.chat-entry-row').forEach((row, i) => {
+      row.getBoundingClientRect = () => {
+        const top = 300 * i + (i ? shift : 0) - scroll.scrollTop;
+        return new DOMRect(0, top, 100, 300);
+      };
+    });
+    scroll.scrollTop = 900;
+    fireEvent.scroll(scroll);
+    scroll.scrollTop = 340;
+    fireEvent.scroll(scroll);
+    // The compositor can scroll ahead of the next main-thread scroll event.
+    scroll.scrollTop = 400;
+    rerender(<AgentConversationView conversation={{ ...first, items: [...first.items] }} />);
+    expect(scroll.scrollTop).toBe(400);
+    shift = 85;
+    rerender(<AgentConversationView conversation={{ ...first, items: [...first.items] }} />);
+    expect(scroll.scrollTop).toBe(485);
+    expect(setReadingAnchor).toHaveBeenLastCalledWith('reading');
+    shift = 50;
+    const img = document.createElement('img');
+    scroll.querySelector('.chat-md')!.append(img);
+    fireEvent.load(img);
+    expect(scroll.scrollTop).toBe(450);
+    fireEvent.click(container.querySelector('.new-output')!);
+    expect(setReadingAnchor).toHaveBeenLastCalledWith(null);
+    expect(scroll.scrollTop).toBe(1200);
+  });
+
   it('keeps the reading position when an older page is prepended', () => {
     const current = {
       key: 'current', provisional: false,

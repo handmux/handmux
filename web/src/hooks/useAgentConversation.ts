@@ -79,6 +79,7 @@ export interface AgentConversationController {
   canonicalItems?: AgentConversationViewItem[];
   hasMore: boolean;
   atLatest?: boolean;
+  setReadingAnchor?(key: string | null): void;
   loadingOlder: boolean;
   sending: boolean;
   interrupting: boolean;
@@ -487,11 +488,23 @@ export function useAgentConversation(
   }>({ events: [], frame: null });
   const latestProjectionRef = useRef(emptyAgentConversationProjection());
   const atLatestRef = useRef(true);
+  const readingAnchor = useRef<string | null>(null);
+  const setReadingAnchor = useCallback((key: string | null) => { readingAnchor.current = key; }, []);
   const loadOlderInFlightRef = useRef<object | null>(null);
   const publishVisible = useCallback((next: AgentConversationProjection): void => {
     projectionRef.current = next;
     setProjection(next);
   }, []);
+  // Use the same detached history window as backward paging, but only when a
+  // background update would evict the durable row the user is actually reading.
+  const protectReader = useCallback((next: AgentConversationProjection): void => {
+    const key = readingAnchor.current;
+    if (!atLatestRef.current || !key || next.slots.some(slot => slot.key === key)
+      || !projectionRef.current.slots.some(slot => slot.key === key && !slot.live)) return;
+    atLatestRef.current = false;
+    setAtLatest(false);
+    publishVisible(discardAgentConversationDrafts(projectionRef.current));
+  }, [publishVisible]);
   const publishLatest = useCallback((next: AgentConversationProjection, awaitingPage = false): void => {
     latestProjectionRef.current = next;
     if (atLatestRef.current && !awaitingPage) publishVisible(next);
@@ -507,12 +520,16 @@ export function useAgentConversation(
     let next = previous;
     for (const delta of takePendingDeltas()) next = applyAgentConversationEvent(next, delta);
     if (event) next = applyAgentConversationEvent(next, event);
-    if (next !== previous) publishLatest(trimLatestProjection(next));
-  }, [publishLatest, takePendingDeltas]);
+    if (next === previous) return;
+    const trimmed = trimLatestProjection(next);
+    if (trimmed !== next) protectReader(trimmed);
+    publishLatest(trimmed);
+  }, [protectReader, publishLatest, takePendingDeltas]);
   const applyLatestPage = useCallback((value: ConversationPage, options: {
     streamSequence?: number;
     historyBarrier?: boolean;
     follow?: boolean;
+    expiredCursor?: boolean;
   } = {}): void => {
     const previousPage = pageRef.current;
     const previousViewId = projectionViewIdRef.current;
@@ -530,7 +547,7 @@ export function useAgentConversation(
       options.streamSequence ?? previous.lastSequence,
       previous,
       {
-        retainHistoricalPrefix: sameView && !options.follow,
+        retainHistoricalPrefix: sameView && !options.follow && !options.expiredCursor,
         pageStartUnchanged: !atLatestRef.current || hasPageStart(previousPage, previous),
         historyBarrier: options.historyBarrier ?? false,
         retainUnmatchedLive: sameView,
@@ -544,20 +561,24 @@ export function useAgentConversation(
       }
     }
     projectionViewIdRef.current = value.viewId;
-    if (options.follow) {
+    if (options.follow || !sameView) {
+      readingAnchor.current = null;
       atLatestRef.current = true;
       setAtLatest(true);
+    } else if (value.hasMore && !keepsHistoryStart) {
+      protectReader(next);
     }
     publishLatest(applyCanonicalConversationAnswers(next, value.items));
     if (!atLatestRef.current) {
       if (previousPage?.viewId === value.viewId) {
         const visible = applyCanonicalConversationAnswers(projectionRef.current, value.items);
         if (visible !== projectionRef.current) publishVisible(visible);
-        setPage(previousPage);
+        if (options.expiredCursor) pageRef.current = { ...previousPage, hasMore: false };
+        setPage(pageRef.current);
       }
       return;
     }
-    const retainCursor = keepsHistoryStart && previousPage?.viewId === value.viewId
+    const retainCursor = !options.expiredCursor && keepsHistoryStart && previousPage?.viewId === value.viewId
       && previousPage.historyStartId === historyStartId(next);
     const revertMessageIds = confirmedPrompts(previousPage, value, next);
     const nextPage: PageState = retainCursor ? {
@@ -575,7 +596,7 @@ export function useAgentConversation(
     setPage(nextPage);
     canonicalReadyRef.current = true;
     setCanonicalReady(true);
-  }, [applyLiveEvents, publishLatest, publishVisible, takePendingDeltas]);
+  }, [applyLiveEvents, protectReader, publishLatest, publishVisible, takePendingDeltas]);
   const loadLatestInFlightRef = useRef<{
     promise: Promise<void>;
     forced: boolean;
@@ -686,6 +707,7 @@ export function useAgentConversation(
       reconnectNoticeTimer = null;
     };
     if (!preserveProjection) {
+      readingAnchor.current = null;
       projectionViewIdRef.current = null;
       atLatestRef.current = true;
       publishLatest(emptyAgentConversationProjection());
@@ -1567,7 +1589,7 @@ export function useAgentConversation(
   }, [activeDescriptor, recoverRun, run, assertAccess]);
 
   const loadLatest = useCallback((
-    options: { force?: boolean } = {},
+    options: { force?: boolean; expiredCursor?: boolean } = {},
   ): Promise<void> => {
     if (accessRef.current.access?.allowed === false) return Promise.resolve();
     const invocationGeneration = generationRef.current;
@@ -1609,7 +1631,7 @@ export function useAgentConversation(
             if (forced) throw new Error('Authoritative latest read was not applied');
             return;
           }
-          applyLatestPage(result.page, { follow: true });
+          applyLatestPage(result.page, options.expiredCursor ? { expiredCursor: true } : { follow: true });
           setStatus('ready');
           setError(null);
         } catch (cause) {
@@ -1658,7 +1680,7 @@ export function useAgentConversation(
       if (!current() || !hasPageStart(requestedPage, projectionRef.current)) return;
       if (result?.status !== 'ok') {
         // Read the current history once. The old cursor cannot safely cross this boundary.
-        await loadLatest({ force: true });
+        await loadLatest({ force: true, expiredCursor: true });
         return;
       }
       const expanded = prependAgentConversationItems(projectionRef.current, result.page.items);
@@ -1772,6 +1794,7 @@ export function useAgentConversation(
     hasMore: stateMatchesIdentity && access?.allowed !== false && page?.hasMore === true
       && hasPageStart(page, projection),
     atLatest: stateMatchesIdentity ? atLatest : true,
+    setReadingAnchor,
     loadingOlder: stateMatchesIdentity && loadingOlder,
     sending: stateMatchesIdentity
       ? sending : activeOperationKey !== null && sendBusyRef.current.has(activeOperationKey),

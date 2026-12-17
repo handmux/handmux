@@ -120,7 +120,9 @@ describe('useAgentConversation', () => {
     });
   });
 
-  it.each(['replaced view', 'expired cursor'])('resumes paging after a %s by fetching the latest page once', async (caseType) => {
+  it.each(['replaced view', 'expired cursor', 'same view while reading'])('recovers paging after a %s', async (caseType) => {
+    const sameView = caseType === 'same view while reading';
+    const viewId = sameView ? 'view-1' : 'view-2';
     const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const item = (id: string) => ({ id, sessionId: run.sessionId, status: 'complete' as const,
       kind: 'message' as const, role: 'assistant' as const, content: [{ type: 'text' as const, text: id }] });
@@ -135,13 +137,16 @@ describe('useAgentConversation', () => {
     if (caseType === 'expired cursor') {
       pages.mockRejectedValueOnce(new ApiError('conversation page stale', 409, 'conversation page stale'));
     } else {
-      pages.mockResolvedValueOnce({ status: 'stale', currentViewId: 'view-2', currentHistoryVersion: 'history-2' });
+      pages.mockResolvedValueOnce({ status: 'stale', currentViewId: viewId, currentHistoryVersion: 'history-2' });
     }
-    pages.mockResolvedValueOnce({ status: 'ok', page: {
-      sessionId: run.sessionId, viewId: 'view-2', historyVersion: 'history-2',
+    const latest = { status: 'ok' as const, page: {
+      sessionId: run.sessionId, viewId, historyVersion: 'history-2',
       items: [item('latest view')], previousCursor: 'new cursor', hasMore: true,
-    } }).mockResolvedValueOnce({ status: 'ok', page: {
-      sessionId: run.sessionId, viewId: 'view-2', historyVersion: 'history-2',
+    } };
+    pages.mockResolvedValueOnce(latest);
+    if (sameView) pages.mockResolvedValueOnce(latest);
+    pages.mockResolvedValueOnce({ status: 'ok', page: {
+      sessionId: run.sessionId, viewId, historyVersion: 'history-2',
       items: [item('older history')], hasMore: false,
     } });
     const live = deferred<void>();
@@ -152,11 +157,21 @@ describe('useAgentConversation', () => {
 
     const { result, unmount } = renderHook(() => useAgentConversation(run));
     await waitFor(() => expect(result.current.hasMore).toBe(true));
+    result.current.setReadingAnchor?.('durable:old view');
     await act(async () => { await result.current.loadOlder(); });
+    expect(pages).toHaveBeenCalledTimes(3);
+    if (sameView) {
+      expect(result.current.items[0]?.key).toBe('durable:old view');
+      expect(result.current.atLatest).toBe(false);
+      expect(result.current.hasMore).toBe(false);
+      await act(async () => { await result.current.loadOlder(); });
+      expect(pages).toHaveBeenCalledTimes(3);
+      await act(async () => { await result.current.loadLatest?.(); });
+    }
     expect(result.current.atLatest).toBe(true);
     expect(result.current.hasMore).toBe(true);
     expect(result.current.items[0]?.item).toMatchObject({ id: 'latest view' });
-    expect(pages).toHaveBeenCalledTimes(3);
+    expect(pages).toHaveBeenCalledTimes(sameView ? 4 : 3);
 
     await act(async () => { await result.current.loadOlder(); });
     expect(pages).toHaveBeenLastCalledWith(run, expect.objectContaining({ before: 'new cursor' }));
@@ -2403,10 +2418,14 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
-  it.each(['a stream gap', 'a stream gap with an older page in flight', 'a stream gap at capacity', 'a live trim at capacity'])('can page back after %s', async (scenario) => {
+  it.each([
+    'a stream gap', 'a stream gap with an older page in flight', 'a stream gap at capacity',
+    'a live trim at capacity', 'a gap while reading', 'a trim while reading',
+  ])('can page back after %s', async (scenario) => {
     const run = { agentId: 'codex', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const hasOlderRead = scenario === 'a stream gap with an older page in flight';
-    const liveTrim = scenario === 'a live trim at capacity';
+    const reading = scenario.endsWith('while reading');
+    const liveTrim = scenario === 'a live trim at capacity' || scenario === 'a trim while reading';
     const atLimit = liveTrim || scenario === 'a stream gap at capacity';
     const initialEnd = atLimit ? 1000 : hasOlderRead ? 80 : 50;
     const latestStart = atLimit ? 952 : 131;
@@ -2454,6 +2473,7 @@ describe('useAgentConversation', () => {
       expect(result.current.atLatest).toBe(true);
       expect(result.current.hasMore).toBe(false);
     }
+    if (reading) result.current.setReadingAnchor?.('durable:1');
     let loadingOldPage: Promise<void> | undefined;
     if (hasOlderRead) act(() => { loadingOldPage = result.current.loadOlder(); });
     advanced = true;
@@ -2477,6 +2497,13 @@ describe('useAgentConversation', () => {
         oldRead.resolve(page(1, 30, 'history-1'));
         await loadingOldPage;
       });
+    }
+    if (reading) {
+      expect(result.current.items[0]?.key).toBe('durable:1');
+      expect(result.current.atLatest).toBe(false);
+      result.current.setReadingAnchor?.(null);
+      await act(async () => { await result.current.loadLatest?.(); });
+      expect(result.current.atLatest).toBe(true);
     }
     expect(result.current.items).toHaveLength(50);
     expect(result.current.items[0]?.item).toMatchObject({ id: String(latestStart) });
@@ -2547,6 +2574,7 @@ describe('useAgentConversation', () => {
     expect(result.current.items.map(({ item: value }) => 'id' in value ? value.id : null))
       .toEqual(['older-1', 'recent-1', 'recent-2']);
 
+    result.current.setReadingAnchor?.('durable:older-1');
     if (refresh === 'a foreground reconnect') {
       act(() => { window.dispatchEvent(new Event('pageshow')); });
       await waitFor(() => expect(result.current.items).toHaveLength(4));

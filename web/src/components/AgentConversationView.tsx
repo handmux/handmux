@@ -65,24 +65,22 @@ function withinBottomJumpThreshold(element: HTMLElement): boolean {
   return distance <= BOTTOM_JUMP_THRESHOLD_PX;
 }
 
-interface PageAnchor {
-  firstKey: string;
-  element: HTMLElement | null;
-  offset: number;
-  scrollTop: number;
-  scrollHeight: number;
-}
-
-function visiblePageAnchor(element: HTMLElement): { element: HTMLElement | null; offset: number } {
+// Rows are laid out in document order. Locate the first visible row without
+// measuring every message in a long conversation on each scroll event.
+function visiblePageAnchor(element: HTMLElement) {
   const viewportTop = element.getBoundingClientRect().top;
-  const children = (Array.from(element.children) as HTMLElement[])
-    .filter((child) => !child.classList.contains('chat-history-slot'));
-  const visible = children.find((child) => child.getBoundingClientRect().bottom > viewportTop + 1)
-    || children[0] || null;
-  return {
-    element: visible,
-    offset: visible ? visible.getBoundingClientRect().top - viewportTop : 0,
-  };
+  const rows = element.children;
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (rows[mid]!.getBoundingClientRect().bottom <= viewportTop + 1) low = mid + 1;
+    else high = mid;
+  }
+  let row = rows.item(low);
+  while (row && !row.hasAttribute('data-completed-entry-key')) row = row.nextElementSibling;
+  if (!(row instanceof HTMLElement)) return null;
+  return { row, offset: row.getBoundingClientRect().top - viewportTop, scrollTop: element.scrollTop };
 }
 
 export function AgentConversationErrorView({
@@ -170,7 +168,7 @@ export default function AgentConversationView({
   const olderRequestVisibleCountRef = useRef<number | null>(null);
   const olderRequestFirstKeyRef = useRef<string | null>(null);
   const visibleMessageCountRef = useRef(0);
-  const pageAnchorRef = useRef<PageAnchor | null>(null);
+  const pageAnchorRef = useRef<ReturnType<typeof visiblePageAnchor>>(null);
   const [settledRequest, setSettledRequest] = useState(0);
   const [pageError, setPageError] = useState<string | null>(null);
   const [historyFitsViewport, setHistoryFitsViewport] = useState(false);
@@ -236,6 +234,12 @@ export default function AgentConversationView({
     setOutgoingCheckError(null);
   }, [sessionId]);
 
+  const rememberPosition = useCallback((element: HTMLElement | null): void => {
+    const anchor = element && visiblePageAnchor(element);
+    pageAnchorRef.current = anchor;
+    conversationRef.current.setReadingAnchor?.(anchor?.row.dataset.completedEntryKey ?? null);
+  }, []);
+  useLayoutEffect(() => () => rememberPosition(null), [rememberPosition, sessionId]);
   const enterReadingMode = (): void => {
     readingRef.current = true;
     stickBottomRef.current = false;
@@ -469,7 +473,7 @@ export default function AgentConversationView({
   const scrollToBottom = useCallback((): void => {
     if (completedEntryRequest > 0) consumeCompletedEntry(completedEntryRequest);
     const element = scrollRef.current;
-    pageAnchorRef.current = null;
+    rememberPosition(null);
     if (element) {
       element.scrollTop = element.scrollHeight;
       lastScrollTopRef.current = element.scrollTop;
@@ -480,65 +484,40 @@ export default function AgentConversationView({
     if (conversationRef.current.atLatest === false) {
       void conversationRef.current.loadLatest?.().catch(() => {});
     }
-  }, [completedEntryRequest, consumeCompletedEntry]);
+  }, [completedEntryRequest, consumeCompletedEntry, rememberPosition]);
   const requestOlder = useCallback((): void => {
     const element = scrollRef.current;
     const firstKey = conversation.items[0]?.key;
     if (!element || !firstKey || !conversation.hasMore || conversation.loadingOlder
       || requestInFlightRef.current) return;
-    const visible = visiblePageAnchor(element);
-    pageAnchorRef.current = {
-      firstKey,
-      element: visible.element,
-      offset: visible.offset,
-      scrollTop: element.scrollTop,
-      scrollHeight: element.scrollHeight,
-    };
+    enterReadingMode();
+    rememberPosition(element);
     requestInFlightRef.current = true;
     olderRequestVisibleCountRef.current = visibleMessageCountRef.current;
     olderRequestFirstKeyRef.current = firstKey;
     setPageError(null);
     void conversation.loadOlder().catch(() => {
-      pageAnchorRef.current = null;
       setPageError(t('agentConversation.loadOlderFailed'));
     }).finally(() => {
       requestInFlightRef.current = false;
       setSettledRequest((value) => value + 1);
     });
-  }, [conversation]);
+  }, [conversation, rememberPosition]);
 
-  useLayoutEffect(() => {
-    const anchor = pageAnchorRef.current;
-    const element = scrollRef.current;
-    if (!anchor || !element || conversation.items[0]?.key === anchor.firstKey) return;
-    if (!conversation.items.some((item) => item.key === anchor.firstKey)) {
-      // The page was rebased or the user switched conversations while the request was in flight.
-      // This anchor belongs to the abandoned list and must never affect a later matching item id.
-      pageAnchorRef.current = null;
-      return;
-    }
-    const viewportTop = element.getBoundingClientRect().top;
-    const delta = anchor.element && element.contains(anchor.element)
-      ? anchor.element.getBoundingClientRect().top - viewportTop - anchor.offset
-      : element.scrollHeight - anchor.scrollHeight;
-    element.scrollTop = Math.max(0, anchor.scrollTop + delta);
-    lastScrollTopRef.current = element.scrollTop;
-    pageAnchorRef.current = null;
-  }, [conversation.items]);
   useLayoutEffect(() => {
     if (!completedEntryPending || completedEntryResolution?.kind !== 'target') return;
     const element = scrollRef.current;
     if (!element) return;
     const positionedTop = positionCompletedEntry(element, completedEntryResolution);
     if (positionedTop == null) return;
-    pageAnchorRef.current = null;
+    rememberPosition(element);
     readingRef.current = true;
     stickBottomRef.current = false;
     lastScrollTopRef.current = positionedTop;
     setAtBottom(withinBottomJumpThreshold(element));
     consumeCompletedEntry(completedEntryRequest);
   }, [completedEntryPending, completedEntryRequest, completedEntryResolution,
-    consumeCompletedEntry, conversation.items]);
+    consumeCompletedEntry, conversation.items, rememberPosition]);
   useEffect(() => {
     if (!completedEntryPending || completedEntryResolution?.kind !== 'fallback') return;
     consumeCompletedEntry(completedEntryRequest);
@@ -558,15 +537,25 @@ export default function AgentConversationView({
       lastScrollTopRef.current = element.scrollTop;
       setAtBottom(true);
     } else if (element && !pointerGestureActiveRef.current) {
+      const anchor = pageAnchorRef.current;
+      if (anchor && element.contains(anchor.row)) {
+        // React keeps the row keyed by message ID. Correct only the remaining
+        // displacement after any native scroll anchoring, before the next paint.
+        const delta = anchor.row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
+        const scrolled = element.scrollTop - anchor.scrollTop;
+        if (scrolled && Math.abs(delta + scrolled) < 1) {
+          // Only the viewport moved. A native scroll can precede its scroll event.
+          rememberPosition(element);
+        } else if (scrolled || Math.abs(delta) >= 1) {
+          if (Math.abs(delta) >= 1) element.scrollTop += delta;
+          anchor.scrollTop = element.scrollTop;
+          lastScrollTopRef.current = element.scrollTop;
+        }
+      } else rememberPosition(element);
       setAtBottom(withinBottomJumpThreshold(element));
     }
-  }, []);
+  }, [rememberPosition]);
   useLayoutEffect(syncTranscriptPosition, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
-  useEffect(() => {
-    const anchor = pageAnchorRef.current;
-    if (!conversation.loadingOlder && !requestInFlightRef.current && anchor
-      && conversation.items[0]?.key === anchor.firstKey) pageAnchorRef.current = null;
-  }, [conversation.items, conversation.loadingOlder, settledRequest]);
   useEffect(() => {
     // Pagination counts normalized items, while tool results are intentionally latent in the
     // transcript. If a page adds only those hidden rows, there is no new DOM height to generate
@@ -710,19 +699,6 @@ export default function AgentConversationView({
           const previousTop = lastScrollTopRef.current;
           const movingDown = element.scrollTop > previousTop + 1;
           lastScrollTopRef.current = element.scrollTop;
-          const anchor = pageAnchorRef.current;
-          if (anchor) {
-            if (anchor.element && element.contains(anchor.element)) {
-              anchor.offset = anchor.element.getBoundingClientRect().top
-                - element.getBoundingClientRect().top;
-            } else {
-              const visible = visiblePageAnchor(element);
-              anchor.element = visible.element;
-              anchor.offset = visible.offset;
-            }
-            anchor.scrollTop = element.scrollTop;
-            anchor.scrollHeight = element.scrollHeight;
-          }
           const bottomDistance = Math.max(
             0, element.scrollHeight - element.scrollTop - element.clientHeight,
           );
@@ -731,10 +707,12 @@ export default function AgentConversationView({
           // new bottom. That native scroll is neither reading nor a history request.
           const movingUp = !atTrueBottom && element.scrollTop < previousTop - 1;
           if (movingUp) enterReadingMode();
-          else if (atTrueBottom && movingDown && Date.now() - lastScrollGestureAtRef.current < 5_000) {
+          else if (atLatestWindow && atTrueBottom && movingDown && Date.now() - lastScrollGestureAtRef.current < 5_000) {
             readingRef.current = false;
             stickBottomRef.current = true;
+            rememberPosition(null);
           }
+          if (readingRef.current) rememberPosition(element);
           setAtBottom(bottomDistance <= BOTTOM_JUMP_THRESHOLD_PX);
           if (movingUp && element.scrollTop <= HISTORY_TOP_TRIGGER_PX) requestOlder();
         }}>
