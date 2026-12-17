@@ -19,6 +19,34 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.40.0',
+    date: '2026-12-17',
+    highlight: {
+      zh: '对话里看图、一键复制回答，手机上读源码',
+      en: 'View diagrams, copy Markdown replies and read source files',
+    },
+    items: {
+      zh: [
+        '对话中的 Mermaid 图表可全屏缩放、拖动，也可切换到源码查看和复制。',
+        '一键复制完整回答的 Markdown 原文。长回答读到中间可跳回开头。Codex 提供相应信息时可查看本轮开始时间、回答完成时间、耗时和状态。',
+        '从文件列表打开源码和配置文件，支持行号、语法高亮、搜索和自动换行。预览时可下载原文件。',
+        'Git 差异支持 Java、SQL、YAML 等更多语言的语法高亮。大文件仍可按纯文本阅读。',
+        '项目中的 Agent 和终端标签一起显示。手动调整本地终端行数后自动适配高度。',
+        '修复刷新后阅读位置跳动、回答生成时横滑中断和首条提问顺序异常的问题。',
+        '修复文件打开卡住、预览失败后多按一次返回和 macOS 临时目录路径解析错误的问题。',
+      ],
+      en: [
+        'Zoom and pan Mermaid diagrams in replies, or switch to the source to view and copy it.',
+        'Copy a full Markdown reply or jump to the start of a long answer. Codex shows the turn start, answer completion time, duration and status when available.',
+        'Open source and configuration files with line numbers, highlighting, search and wrapping. Download originals from the preview.',
+        'Git diffs highlight more languages including Java, SQL and YAML. Large files remain readable as plain text.',
+        'Project tabs show agents and terminals together. Local terminals fit their height after manual row changes.',
+        'Fixed reading position jumps, interrupted horizontal scrolling during streaming and the order of the first question and reply.',
+        'Fixed stalled file links, extra Back steps after failed previews and incorrect macOS temporary paths.',
+      ],
+    },
+  },
+  {
     version: '0.39.0',
     date: '2026-12-16',
     highlight: {
