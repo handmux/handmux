@@ -190,8 +190,10 @@ function DiagnosticsPage({ serverVersion }: { serverVersion: string | null | und
     [t('diagnostics.storage'), availability(snapshot.storage)],
   ] as const;
   const errors = snapshot.errors.length ? snapshot.errors : [t('diagnostics.empty')];
+  const layouts = snapshot.keyboardLayouts ?? [];
   const report = [
     'Handmux', ...[...basic, ...checks].map(([label, value]) => `${label}: ${value}`),
+    ...(layouts.length ? ['', t('diagnostics.keyboard'), ...layouts] : []),
     '', t('diagnostics.errors'), ...errors,
   ].join('\n');
   const copy = async () => {
@@ -222,6 +224,9 @@ function DiagnosticsPage({ serverVersion }: { serverVersion: string | null | und
       <SettingsGroup title={t('diagnostics.checks')}>
         {checks.map(([label, value]) => <SettingsValueRow key={label} label={label} value={value} />)}
       </SettingsGroup>
+      {layouts.length > 0 && <SettingsGroup title={t('diagnostics.keyboard')}>
+        {layouts.map((layout, index) => <div key={index} className="settings-page-row diagnostics-error">{layout}</div>)}
+      </SettingsGroup>}
       <SettingsGroup title={t('diagnostics.errors')}>
         {errors.map((error, index) => <div key={index} className="settings-page-row diagnostics-error">{error}</div>)}
       </SettingsGroup>

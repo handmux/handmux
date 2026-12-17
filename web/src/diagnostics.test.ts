@@ -1,9 +1,37 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { collectDiagnostics, installDiagnostics } from './diagnostics.js';
+import { collectDiagnostics, installDiagnostics, recordKeyboardLayout } from './diagnostics.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('retains only numeric keyboard geometry for the last five focused samples in memory', () => {
+  const stop = installDiagnostics();
+  const app = document.createElement('div');
+  const field = document.createElement('textarea');
+  app.className = 'app';
+  field.className = 'cc-text secret-class';
+  field.value = 'secret text';
+  app.append(field);
+  document.body.append(app);
+  try {
+    vi.stubGlobal('visualViewport', { height: 405, offsetTop: 154, pageTop: 154 });
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    field.focus();
+    for (let i = 1; i <= 6; i++) recordKeyboardLayout(field, i);
+    field.blur();
+    recordKeyboardLayout(field, 7);
+    expect(write).not.toHaveBeenCalled();
+    const { keyboardLayouts } = collectDiagnostics();
+    expect(keyboardLayouts).toHaveLength(5);
+    expect(keyboardLayouts[0]).toMatch(/agent .*visible=405 inset=6 pageTop=154/);
+    expect(keyboardLayouts.join('')).not.toContain('secret');
+  } finally {
+    app.remove();
+    stop();
+  }
+  expect(collectDiagnostics().keyboardLayouts).toEqual([]);
 });
 
 it('reports only known UA fields and checks APIs without reading the clipboard or retaining the UUID', () => {

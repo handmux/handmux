@@ -1,4 +1,10 @@
 import { useEffect, useState } from 'react';
+import { isStandalone } from '../push.js';
+
+export const isIPhonePwa = () => /iPhone/.test(navigator.userAgent) && isStandalone();
+// WebKit can report the last resize before committing the keyboard animation.
+// Read once more after it settles, replacing the pending check on each resize.
+export const KEYBOARD_SETTLE_MS = 450;
 
 // True while the on-screen keyboard is up. `fullHeight` is the last keyboard-down viewport height:
 // some mobile browsers shrink window.innerHeight together with visualViewport.height, so comparing only
@@ -50,14 +56,21 @@ export function useKeyboardInset(onVisibilityChange?: (visible: boolean) => void
       onVisibilityChange?.(keyboardVisible);
     };
     update();
-    viewport.addEventListener('resize', update);
+    let settle: number | undefined;
+    const resize = isIPhonePwa() ? () => {
+      update();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(update, KEYBOARD_SETTLE_MS);
+    } : update;
+    viewport.addEventListener('resize', resize);
     // The layout viewport can resize after the visual viewport sends its final resize event.
-    window.addEventListener('resize', update);
+    window.addEventListener('resize', resize);
     // Deliberately do not subscribe to visualViewport.scroll. offsetTop churn during focus scrolling
     // must not move the whole app or change keyboard geometry.
     return () => {
-      viewport.removeEventListener('resize', update);
-      window.removeEventListener('resize', update);
+      window.clearTimeout(settle);
+      viewport.removeEventListener('resize', resize);
+      window.removeEventListener('resize', resize);
     };
   }, [onVisibilityChange]);
   return inset;

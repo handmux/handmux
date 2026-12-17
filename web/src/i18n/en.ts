@@ -1488,6 +1488,7 @@ export default {
   'diagnostics.available': 'Available',
   'diagnostics.unavailable': 'Unavailable',
   'diagnostics.failed': 'Call failed',
+  'diagnostics.keyboard': 'Recent keyboard layouts',
   'diagnostics.errors': 'Recent errors',
   'diagnostics.empty': 'No errors recorded',
   'diagnostics.privacy': 'Errors stay in memory until you reload this page. Diagnostics are never uploaded automatically.',

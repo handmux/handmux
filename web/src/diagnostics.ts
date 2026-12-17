@@ -1,5 +1,24 @@
 // Keep only the shareable representation. Raw errors, URLs and user agents never enter the log.
 const recent: string[] = [];
+const keyboardLayouts: string[] = [];
+
+// Keep only a few settled measurements. Never include text, DOM identifiers or URLs.
+export function recordKeyboardLayout(editor: HTMLElement, inset: number): void {
+  const app = editor.closest<HTMLElement>('.app');
+  const vv = window.visualViewport;
+  if (!app || !vv || document.activeElement !== editor) return;
+  const px = (n: number) => Number.isFinite(n) ? Math.round(n) : '–';
+  const kind = editor.classList.contains('cc-text') ? 'agent' : 'terminal';
+  keyboardLayouts.unshift([
+    new Date().toISOString(), kind,
+    `layout=${px(window.innerHeight)} visible=${px(vv.height)} inset=${px(inset)}`,
+    `pageTop=${px(vv.pageTop)} offsetTop=${px(vv.offsetTop)} scrollY=${px(window.scrollY)}`,
+    `shift=${px(parseFloat(app.style.translate.split(' ')[1] ?? '0'))} appScroll=${px(app.scrollTop)}`,
+    `appBottom=${px(app.getBoundingClientRect().bottom)} inputBottom=${px(editor.getBoundingClientRect().bottom)}`,
+  ].join(' '));
+  keyboardLayouts.length = Math.min(5, keyboardLayouts.length);
+}
+
 const errorTypes = new Set(['Error', 'TypeError', 'ReferenceError', 'RangeError', 'SyntaxError', 'URIError',
   'EvalError', 'AggregateError', 'AbortError', 'SecurityError', 'QuotaExceededError', 'NotAllowedError']);
 
@@ -37,6 +56,7 @@ export function installDiagnostics() {
     window.removeEventListener('error', record);
     window.removeEventListener('unhandledrejection', record);
     recent.length = 0;
+    keyboardLayouts.length = 0;
   };
 }
 
@@ -97,6 +117,7 @@ export function collectDiagnostics() {
     clipboard: probe(() => typeof navigator.clipboard?.writeText === 'function', false),
     storage: probe(storageAvailable, false),
     errors: [...recent],
+    keyboardLayouts: [...keyboardLayouts],
   };
 }
 

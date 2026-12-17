@@ -1485,6 +1485,7 @@ export default {
   'diagnostics.available': '可用',
   'diagnostics.unavailable': '不可用',
   'diagnostics.failed': '调用失败',
+  'diagnostics.keyboard': '最近的键盘布局',
   'diagnostics.errors': '最近的异常',
   'diagnostics.empty': '暂未记录到异常',
   'diagnostics.privacy': '异常记录仅保存在当前页面的内存中，刷新后清空。诊断信息不会自动上传。',

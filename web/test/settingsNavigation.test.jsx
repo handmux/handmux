@@ -72,7 +72,7 @@ describe('Settings full-screen navigation', () => {
     collectDiagnostics.mockReturnValueOnce({
       os: 'Android', browser: 'Chrome', engine: 'Chromium', screen: '360 × 740',
       standalone: true, secure: false, uuid: 'failed', websocket: true, clipboard: false,
-      storage: true, errors: [],
+      storage: true, errors: [], keyboardLayouts: ['terminal visible=405 inset=439'],
     });
     copyText.mockResolvedValueOnce(false);
     act(() => root.render(<Settings open onClose={vi.fn()} termRef={termRef}
@@ -85,6 +85,8 @@ describe('Settings full-screen navigation', () => {
     expect(manual.value).not.toContain('secret');
     expect(manual.value).toContain('调用失败');
     expect(manual.value).toContain('PWA');
+    expect(container.textContent).toContain('最近的键盘布局');
+    expect(manual.value).toContain('terminal visible=405 inset=439');
   });
 
   it('uses a full-screen grouped page instead of the centered settings modal', () => {

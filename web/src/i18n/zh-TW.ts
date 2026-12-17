@@ -464,6 +464,7 @@ export default {
   'diagnostics.available': '可用',
   'diagnostics.unavailable': '無法使用',
   'diagnostics.failed': '呼叫失敗',
+  'diagnostics.keyboard': '最近的鍵盤佈局',
   'diagnostics.errors': '最近的錯誤',
   'diagnostics.empty': '尚未記錄到錯誤',
   'diagnostics.privacy': '錯誤記錄僅保留在目前頁面的記憶體中，重新整理後即清除。診斷資訊不會自動上傳。',

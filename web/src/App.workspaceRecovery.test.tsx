@@ -1,6 +1,7 @@
 import { recordProjectTerminal, removeProjectTerminal } from './projectTask/useProjectTerminals.js';
 import {removeProjectAgentRecord, PROJECT_AGENT_CHANGE_EVENT} from './projectTask/useProjectAgents.js';
 import { applyAuthStatus } from './authSession.js';
+import * as diagnostics from './diagnostics.js';
 import { clearConversationDraftSends, getConversationDraft, saveConversationDraft } from './conversationDraftStore.js';
 import { StrictMode, type ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -5854,6 +5855,47 @@ describe('project ordinary terminal composition',()=>{
   expect(app.style.transform).toBe('');
   expect(app.style.translate).toBe('');
   expect(editor.value).toBe('a');
+
+  // A subsequent opening can report the new height before the focus pan is
+  // visible to JavaScript. WebKit need not send another scroll event.
+  const record = vi.spyOn(diagnostics, 'recordKeyboardLayout').mockImplementation(() => {});
+  vi.stubGlobal('scrollY', 0);
+  Object.assign(vv, { height: height - 368, pageTop: 0, offsetTop: 0 });
+  act(() => vv.dispatchEvent(new Event('resize')));
+  await flush(50);
+  Object.assign(vv, { pageTop: 310, offsetTop: 310 });
+  await flush(450);
+  check();
+  expect(record).toHaveBeenCalledOnce();
+  expect(record).toHaveBeenCalledWith(editor, 368);
+
+  // Scroll can also be dispatched just before the offset becomes readable.
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  Object.assign(vv, { pageTop: 110, offsetTop: 110 });
+  await flush(40);
+  check();
+  expect(record).toHaveBeenCalledOnce();
+
+  // A scroll alone can precede the final pan by several frames.
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  await flush(50);
+  Object.assign(vv, { pageTop: 270, offsetTop: 270 });
+  await flush(450);
+  check();
+  expect(record).toHaveBeenCalledTimes(2);
+  act(() => vv.dispatchEvent(new Event('resize')));
+  await flush(50);
+  vv.height = height - 418;
+  await flush(450);
+  expect(app.style.transform).toBe('translateY(-418px)');
+  expect(app.getBoundingClientRect().bottom - vv.offsetTop).toBe(vv.height);
+  record.mockClear();
+  act(() => vv.dispatchEvent(new Event('scroll')));
+  act(() => { vv.height = height; vv.dispatchEvent(new Event('resize')); });
+  await flush(500);
+  expect(app.style.translate).toBe('');
+  expect(app.style.transform).toBe('');
+  expect(record).not.toHaveBeenCalled();
  });
  it.each([['iPhone', false], ['Android', true]] as const)('leaves %s standalone=%s keyboard layout unchanged', async (ua, standalone) => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua);
@@ -5869,6 +5911,10 @@ describe('project ordinary terminal composition',()=>{
     vv.dispatchEvent(new Event('resize'));
   });
   act(() => vv.dispatchEvent(new Event('scroll')));
+  expect(app.style.transform).toBe('translateY(-368px)');
+  expect(app.style.translate).toBe('');
+  vv.height -= 50;
+  await flush(500);
   expect(app.style.transform).toBe('translateY(-368px)');
   expect(app.style.translate).toBe('');
  });

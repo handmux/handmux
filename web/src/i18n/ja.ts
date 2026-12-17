@@ -466,6 +466,7 @@ export default {
   'diagnostics.available': '利用可能',
   'diagnostics.unavailable': '利用不可',
   'diagnostics.failed': '呼び出しに失敗',
+  'diagnostics.keyboard': '最近のキーボード配置',
   'diagnostics.errors': '最近のエラー',
   'diagnostics.empty': '記録されたエラーはありません',
   'diagnostics.privacy': 'エラーはこのページのメモリ内にのみ記録され、再読み込みで消去されます。診断情報は自動送信されません。',

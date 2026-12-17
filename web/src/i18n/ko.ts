@@ -466,6 +466,7 @@ export default {
   'diagnostics.available': '사용 가능',
   'diagnostics.unavailable': '사용 불가',
   'diagnostics.failed': '호출 실패',
+  'diagnostics.keyboard': '최근 키보드 레이아웃',
   'diagnostics.errors': '최근 오류',
   'diagnostics.empty': '기록된 오류가 없습니다',
   'diagnostics.privacy': '오류 기록은 현재 페이지의 메모리에만 보관되며 새로고침하면 지워집니다. 진단 정보는 자동으로 전송되지 않습니다.',
