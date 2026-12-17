@@ -3280,9 +3280,10 @@ describe('generic Agent Conversation UI', () => {
       let shift = 0;
       let viewportHeight = 300;
       Object.defineProperties(viewport, { clientHeight: { get: () => viewportHeight }, scrollHeight: { value: 1200 } });
-      Object.defineProperty(row, 'offsetHeight', { get: () => height });
-      viewport.getBoundingClientRect = () => new DOMRect(0, 50, 100, 300);
-      row.getBoundingClientRect = () => new DOMRect(0, 350 + shift - viewport.scrollTop, 100, height);
+      viewport.getBoundingClientRect = () => new DOMRect(0, 50, 100, viewportHeight);
+      row.getBoundingClientRect = () => new DOMRect(0, 350 + shift - viewport.scrollTop, 100, height + 18);
+      row.querySelector('.chat-them')!.getBoundingClientRect = () =>
+        new DOMRect(0, 350 + shift - viewport.scrollTop, 100, height);
       const resize = observed.get(viewport)!;
       const jump = () => container.querySelector('.chat-answer-start');
       const move = (top: number) => {
@@ -3293,9 +3294,9 @@ describe('generic Agent Conversation UI', () => {
       expect(observed.get(row)).toBe(resize);
       expect(jump()).toBeNull();
       height = 900;
-      move(323);
+      move(300);
       expect(jump()).toBeNull();
-      move(324);
+      move(301);
       expect(jump()?.parentElement).toBe(viewport.parentElement);
       viewportHeight = 900;
       act(() => resize([], {} as ResizeObserver));
@@ -3307,7 +3308,9 @@ describe('generic Agent Conversation UI', () => {
       expect(actions.firstElementChild?.classList.contains('chat-ts')).toBe(true);
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
         .toEqual(['复制回答 Markdown', '回答信息']);
-      move(900);
+      move(900); // The answer ends exactly at the bottom, with the footer still below.
+      expect(jump()).toBeNull();
+      move(899);
       fireEvent.click(screen.getByRole('button', { name: '跳转到开头' }));
       expect(jump()).toBeNull();
       expect(viewport.scrollTop).toBe(292);
@@ -3920,7 +3923,8 @@ describe('generic Agent Conversation UI', () => {
     fireEvent.scroll(scroll);
     const input = screen.getByRole('textbox', { name: '消息输入' });
     const button = screen.getByRole('button', { name: '回到最新' });
-    expect(button.textContent).toBe('↓ 回到底部');
+    expect(button.textContent).toBe('回到底部');
+    expect(button.querySelector('svg')).toBeTruthy();
     input.focus();
     expect(fireEvent.pointerDown(button)).toBe(false);
     fireEvent.click(button);
@@ -3934,7 +3938,8 @@ describe('generic Agent Conversation UI', () => {
     render(<AgentConversationView conversation={conversation} />);
 
     const button = screen.getByRole('button', { name: '回到最新' });
-    expect(button.textContent).toBe('↓ 回到最新');
+    expect(button.textContent).toBe('回到最新');
+    expect(button.querySelector('svg')).toBeTruthy();
     fireEvent.click(button);
     expect(loadLatest).toHaveBeenCalledOnce();
   });

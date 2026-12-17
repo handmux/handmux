@@ -84,11 +84,13 @@ function visiblePageAnchor(element: HTMLElement) {
 }
 
 function answerStartTarget(viewport: HTMLElement, anchor: ReturnType<typeof visiblePageAnchor>) {
-  if (!anchor || anchor.offset > -24 || !viewport.clientHeight) return null;
-  const height = anchor.row.offsetHeight;
-  // Keep the entire hint over the answer it points to, even between two replies.
-  if (height <= viewport.clientHeight || anchor.offset + height < 40) return null;
-  return Array.from(anchor.row.children).some(child => child.classList.contains('chat-answer-actions'))
+  if (!anchor || anchor.offset >= 0 || !viewport.clientHeight) return null;
+  const children = Array.from(anchor.row.children);
+  if (!children.some(child => child.classList.contains('chat-answer-actions'))) return null;
+  // Only the answer body counts, not its attachments or action bar.
+  const body = children.find(child => child.classList.contains('chat-them'))?.getBoundingClientRect();
+  const top = viewport.getBoundingClientRect().top;
+  return body && body.top < top && body.bottom > top + viewport.clientHeight
     ? anchor.row.dataset.completedEntryKey ?? null : null;
 }
 
@@ -125,7 +127,7 @@ function AnswerStartHint({ scrollRef, onJump }: {
     };
   }, [scrollRef]);
   if (!target) return null;
-  return <button type="button" className="chat-answer-start"
+  return <button type="button" className="chat-jump chat-answer-start"
     onPointerDown={event => {
       if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
     }}
@@ -935,11 +937,11 @@ export default function AgentConversationView({
       {hasTimeline && <AnswerStartHint key={sessionId} scrollRef={scrollRef}
         onJump={key => readEntry({ kind: 'target', key, edge: 'start' }, 8)} />}
       {(!atBottom || !atLatestWindow) && (
-        <button type="button" className="new-output" aria-label={t('chat.scroll.latest')}
+        <button type="button" className="chat-jump new-output" aria-label={t('chat.scroll.latest')}
           onPointerDown={(event) => {
             if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
           }}
-          onClick={scrollToBottom}>{t(atLatestWindow
+          onClick={scrollToBottom}><ArrowUpToLineIcon />{t(atLatestWindow
             ? 'chat.scroll.bottom' : 'chat.scroll.reloadLatest')}</button>
       )}
       {compactionDetail && (
