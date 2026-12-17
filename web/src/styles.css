@@ -3905,6 +3905,23 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .chat-ts.ts-me { align-self: flex-end; }
 .chat-ts.ts-them { align-self: flex-start; }
+.chat-answer-actions {
+  align-self: stretch; display: flex; align-items: center; margin: -6px -8px -4px;
+  color: var(--ct-muted); user-select: none;
+}
+.chat-answer-actions .chat-ts { align-self: center; margin: 0; }
+.chat-answer-actions button {
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0;
+  border-radius: 12px; background: transparent; color: inherit; touch-action: manipulation;
+}
+.chat-answer-actions button:active, .chat-answer-actions button[aria-expanded="true"] {
+  color: var(--ct-ink); background: var(--ct-chip);
+}
+.chat-answer-start { margin-left: auto; }
+.chat-answer-actions svg { width: 17px; height: 17px; }
+.cc-context-popover.chat-answer-info {
+  position: fixed; right: auto; bottom: auto; width: max-content; max-width: calc(100vw - 16px);
+}
 /* ESC-interrupt hint — a quiet centered grey line (an expected user action, not an error → muted, never
    red), flanked by faint hairlines so it reads as a soft break in the stream. */
 .chat-interrupt {

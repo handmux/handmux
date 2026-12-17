@@ -65,6 +65,12 @@ export interface ConversationTimelineMessage extends ConversationPlan {
   ts?: string;
   streaming?: boolean;
   completed?: boolean;
+  answerInfo?: {
+    phase?: 'commentary' | 'partial_answer' | 'final_answer';
+    completedAtMs?: number;
+    durationMs?: number;
+    status?: 'completed' | 'failed' | 'interrupted' | 'inProgress';
+  };
   tool?: ConversationToolProjection;
   goal?: ConversationGoal;
   event?: string;

@@ -11,6 +11,7 @@ import { AgentRunRuntime } from '../src/agent-runtime/run.js';
 import { createCodexConversationAdapter } from '../src/agents/codexConversation.js';
 import { codexQuestions } from '../src/agents/codexAsyncQuestions.js';
 import type { CodexAnswerEntry, CodexQuestion } from '../src/agents/codexAsyncQuestions.js';
+import type { CodexAnswerInfo } from '../src/codexAppServer.js';
 import type { CodexTranscriptMessage } from '../src/codexTranscriptParse.js';
 import type { TranscriptReader } from '../src/transcriptReader.js';
 import { createTranscriptReader, transcriptReader } from '../src/transcriptReader.js';
@@ -29,11 +30,12 @@ function appHarness() {
   const close = vi.fn();
   const app = {
     revertConversation: vi.fn(),
+    conversationAnswerInfo: vi.fn(() => new Map<string, CodexAnswerInfo>()),
     discover: vi.fn(async () => ({ managed: true, threadId: 'thread-1' })),
     conversationHistoryMetadata: vi.fn(async (_pane?: string, _thread?: string, _refresh?: boolean):
       Promise<{ path: string; historyMode: 'paginated' } | null> => null),
     listConversationHistoryItems: vi.fn(async (_pane?: string, _thread?: string, _request?: { limit: number; cursor?: string }): Promise<{
-      data: Array<{ turnId: string; item: Record<string, unknown>; startedAtMs?: number }>;
+      data: Array<{ turnId: string; item: Record<string, unknown>; startedAtMs?: number; completedAtMs?: number }>;
       nextCursor: string | null;
     }> => ({ data: [], nextCursor: null })),
     observeConversation: vi.fn(async (
@@ -100,6 +102,26 @@ async function setup(
 }
 
 describe('Codex Conversation adapter', () => {
+  it('adds App Server details by exact ID without modifying the history version or using rollout metadata', async () => {
+    const { lease, service, harness: { app } } = await setup(['a', 'b'].map((itemId, i) => ({
+      i, id: 'codex:t:' + itemId, itemId, turnId: 't', type: 'text', role: 'assistant', text: 'same', ts: undefined,
+      phase: 'commentary', completedAtMs: 123,
+    })));
+    const before = await service.readPage(lease.ref, { limit: 10 });
+    if (before.status !== 'ok') throw new Error('expected history');
+    expect(before.page.items[1]).not.toHaveProperty('extensions');
+    const info = { phase: 'final_answer', durationMs: 430, status: 'completed' } as const;
+    app.conversationAnswerInfo.mockReturnValue(new Map([['codex:t:b', info]]));
+    const after = await service.readPage(lease.ref, { limit: 10 });
+    expect(app.conversationAnswerInfo).toHaveBeenCalledWith('thread-1', new Set(['t']));
+    expect(after).toMatchObject({ page: { historyVersion: before.page.historyVersion, items: [
+      { id: 'codex:t:a' }, { id: 'codex:t:b', extensions: { 'conversation.answerInfo': info } },
+    ] } });
+    if (after.status !== 'ok') throw new Error('expected history');
+    expect(after.page.items[0]).not.toHaveProperty('extensions');
+    expect(before.page.items[1]).not.toHaveProperty('extensions');
+  });
+
   it('shares native history reads with revert checks only within the current page request', async () => {
     const { harness: { app }, lease, service } = await setup();
     const metadata = { path: '/fixture/replacement.jsonl', historyMode: 'paginated', revert: true } as const;
@@ -144,7 +166,8 @@ describe('Codex Conversation adapter', () => {
       return replacementMetadata;
     });
     harness.app.listConversationHistoryItems.mockResolvedValue({ nextCursor: null, data: [
-      { turnId: 'new', item: { id: 'new-reply', type: 'agentMessage', text: 'new reply' } },
+      { turnId: 'new', startedAtMs: 1, completedAtMs: 9,
+        item: { id: 'new-reply', type: 'agentMessage', text: 'new reply', phase: 'final_answer' } },
       { turnId: 'new', item: { id: 'command', type: 'commandExecution', command: 'pwd', status: 'completed', aggregatedOutput: 'result' } },
       { turnId: 'new', item: { id: 'new-prompt', type: 'userMessage', content: [{ type: 'text', text: 'edited prompt' }] } },
       { turnId: 'retained', item: { id: 'retained', type: 'agentMessage', text: 'retained' } },
@@ -156,6 +179,7 @@ describe('Codex Conversation adapter', () => {
       'codex:retained:retained', 'codex:new:new-prompt', 'codex:new:command:call',
       'codex:new:command:result', 'codex:new:new-reply',
     ]);
+    expect(after.page.items.at(-1)?.extensions?.['conversation.answerInfo']).toEqual({ phase: 'final_answer', completedAtMs: 9 });
     expect(after.page.viewId).not.toBe(before.page.viewId);
     expect(stale).toMatchObject({
       status: 'stale', currentViewId: after.page.viewId,
@@ -1391,6 +1415,7 @@ describe('Codex Conversation adapter', () => {
     const events: ConversationEvent[] = [];
     await service.open(lease, {}, (event) => { events.push(event); });
     await new Promise((resolve) => setTimeout(resolve, 0));
+    harness.app.conversationAnswerInfo.mockReturnValue(new Map([['codex:turn-1:agent-1', { phase: 'final_answer' }]]));
     // The user record commonly lands before the final assistant record. This intermediate token must
     // not replace the already-settled live reply with a page that does not contain it yet.
     durable.push({
@@ -1415,6 +1440,7 @@ describe('Codex Conversation adapter', () => {
       type: 'item.settled', durableItemId: 'codex:turn-1:agent-1',
       item: {
         kind: 'message', role: 'assistant', groupingId: 'turn-1',
+        extensions: { 'conversation.answerInfo': { phase: 'final_answer' } },
         content: [{ type: 'text', text: 'Hello' }],
       },
     });

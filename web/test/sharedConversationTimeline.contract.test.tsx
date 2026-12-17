@@ -9,6 +9,21 @@ afterEach(cleanup);
 
 const sourceCreatedAt = new Date(2026, 7, 29, 9, 7).getTime();
 
+it('keeps reported answer metadata separate from message creation and inferred status', () => {
+  const project = (role: 'user' | 'assistant', data: Record<string, string | number>) =>
+    projectConversationMessages([{ key: 'a', provisional: false, item: {
+      id: 'a', sessionId: 's', status: 'complete', kind: 'message', role, sourceCreatedAt,
+      content: [{ type: 'text', text: '**answer**' }],
+      extensions: { 'conversation.answerInfo': data },
+    } }])[0]!;
+  const info = { phase: 'final_answer', completedAtMs: sourceCreatedAt + 1000, durationMs: 1250, status: 'completed' };
+  expect(project('assistant', info).answerInfo).toEqual(info);
+  expect(project('user', info).answerInfo).toBeUndefined();
+  expect(project('assistant', { phase: 'commentary', durationMs: -1, completedAtMs: 9e15, status: 'other' })
+    .answerInfo).toEqual({ phase: 'commentary' });
+  expect(project('assistant', { model: 'unknown', completedAtMs: 'bad' }).answerInfo).toBeUndefined();
+});
+
 function transcript(): AgentConversationController['items'] {
   return [
     {

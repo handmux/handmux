@@ -30,9 +30,9 @@ import {
   createCodexTranscriptParser,
 } from '../codexTranscriptParse.js';
 import type { CodexTranscriptMessage } from '../codexTranscriptParse.js';
-import { projectCodexHistoryItem } from '../codexAppServer.js';
+import { codexAnswerInfo, projectCodexHistoryItem } from '../codexAppServer.js';
 import type {
-  CodexConversationHistoryMetadata, CodexConversationHistoryPage, CodexConversationRevertGuard,
+  CodexAnswerInfo, CodexConversationHistoryMetadata, CodexConversationHistoryPage, CodexConversationRevertGuard,
 } from '../codexAppServer.js';
 import { projectCodexConversationMutation } from '../codexConversationProjection.js';
 import { captureCodexRunBinding, codexBindingArgs, CodexStaleBindingError } from '../codexAppServer.js';
@@ -97,6 +97,7 @@ interface CodexConversationApp extends CodexRunBindingSource {
     onQuestionAnswers?: (answers: CodexAnswerEntry[]) => void,
   ): Promise<{ cursor: number; close(): unknown }>;
   conversationHistoryMetadata?(pane: string, threadId: string, refresh?: boolean): Promise<CodexConversationHistoryMetadata | null>;
+  conversationAnswerInfo?(threadId: string, turnIds: ReadonlySet<string>): ReadonlyMap<string, CodexAnswerInfo> | undefined;
   listConversationHistoryItems?(pane: string, threadId: string, request: {
     path: string; limit: number; cursor?: string;
   }): Promise<CodexConversationHistoryPage>;
@@ -210,6 +211,7 @@ interface CodexNativeCompactionRead {
 }
 
 interface CodexNativeHistoryRow {
+  answerInfo?: CodexAnswerInfo;
   item: ConversationItem;
   compaction?: CodexTranscriptMessage;
   nativeCursor?: string;
@@ -1075,7 +1077,7 @@ export function createCodexConversationAdapter({
   }>();
   async function* nativeHistoryMessages(
     sessionId: string, source: CodexNativeHistorySource, cursor?: string, readSignal?: AbortSignal,
-  ): AsyncGenerator<{ message: CodexTranscriptMessage; nativeCursor?: string }> {
+  ): AsyncGenerator<{ message: CodexTranscriptMessage; nativeCursor?: string; answerInfo?: CodexAnswerInfo }> {
     const list = app.listConversationHistoryItems!;
     const seenCursors = new Set<string>();
     let batch = readSignal && pageReads.get(readSignal);
@@ -1115,7 +1117,8 @@ export function createCodexConversationAdapter({
               question.answered = true;
             }
           }
-          yield { message, ...(cursor === undefined ? {} : { nativeCursor: cursor }) };
+          const answerInfo = codexAnswerInfo(entry.item, entry.completedAtMs);
+          yield { message, ...(answerInfo ? { answerInfo } : {}), ...(cursor === undefined ? {} : { nativeCursor: cursor }) };
         }
       }
       if (page.nextCursor === null) return;
@@ -1217,7 +1220,7 @@ export function createCodexConversationAdapter({
     const seenItems = new Set<string>();
     const suppressedCompactorItems = suppressedCompactorItemsBySession.get(sessionId) ?? new Set<string>();
     let pastAnchor = anchor === undefined;
-    for await (const { message, nativeCursor } of nativeHistoryMessages(sessionId, source, anchor?.precedingId, readSignal)) {
+    for await (const { message, nativeCursor, answerInfo } of nativeHistoryMessages(sessionId, source, anchor?.precedingId, readSignal)) {
       const hidden = hiddenCompactorId(message, suppressedCompactorItems);
       if (hidden) {
         if (hidden === anchor?.firstId) pastAnchor = true;
@@ -1230,7 +1233,7 @@ export function createCodexConversationAdapter({
           if (item.id === anchor?.firstId) pastAnchor = true;
           continue;
         }
-        rows.push({ item, ...(message.type === 'compact' ? { compaction: message } : {}),
+        rows.push({ item, ...(answerInfo ? { answerInfo } : {}), ...(message.type === 'compact' ? { compaction: message } : {}),
           ...(nativeCursor === undefined ? {} : { nativeCursor }) });
         if (rows.length > limit) return rows;
       }
@@ -1618,6 +1621,24 @@ export function createCodexConversationAdapter({
     }
   }
 
+  // Decorate only outbound items. Changes to the live App Server projection must never
+  // invalidate durable history tokens or trigger another reconciliation.
+  function withAnswerInfo(sessionId: string, items: ConversationItem[], rows?: CodexNativeHistoryRow[]): ConversationItem[] {
+    const turns = new Set<string>();
+    for (const item of items) {
+      if (item.kind === 'message' && item.role === 'assistant' && !item.questions && item.groupingId) turns.add(item.groupingId);
+    }
+    if (!turns.size) return items;
+    const answers = app.conversationAnswerInfo?.(sessionId, turns);
+    return items.map((item, index) => {
+      if (item.kind !== 'message' || item.role !== 'assistant' || item.questions) return item;
+      const cached = answers?.get(item.id);
+      const native = rows?.[index]?.answerInfo;
+      if (!cached && !native) return item;
+      return { ...item, extensions: { ...item.extensions, 'conversation.answerInfo': { ...cached, ...native } } };
+    });
+  }
+
   async function readPage(
     session: AgentSessionRef,
     request: ConversationAdapterPageRequest,
@@ -1665,7 +1686,7 @@ export function createCodexConversationAdapter({
           const hasMore = rows.length > request.limit;
           releaseOpening();
           return {
-            ...base, items: items.reverse(), hasMore,
+            ...base, items: withAnswerInfo(session.sessionId, items, visible).reverse(), hasMore,
             ...(hasMore && oldest ? { previousSourceCursor: JSON.stringify([
               snapshot.sourceViewId, oldest.item.id, ...(oldest.nativeCursor === undefined ? [] : [oldest.nativeCursor]),
             ]) } : {}),
@@ -1706,7 +1727,7 @@ export function createCodexConversationAdapter({
     const fallback = precedingId ?? (followingId === undefined ? undefined : { followingId });
     const page = {
       ...base,
-      items: items.slice(start, end),
+      items: withAnswerInfo(session.sessionId, items.slice(start, end)),
       ...(hasMore ? { previousSourceCursor: JSON.stringify([
         snapshot.sourceViewId, items[start]!.id, ...(fallback === undefined ? [] : [fallback]),
       ]) } : {}),
@@ -1969,7 +1990,7 @@ export function createCodexConversationAdapter({
         }
         await emit({
           type: 'item.settled', provisionalId, durableItemId: provisionalId,
-          item,
+          item: withAnswerInfo(sessionId, [item])[0]!,
         });
       };
       const process = async (value: unknown, suppressMutation = false): Promise<void> => {

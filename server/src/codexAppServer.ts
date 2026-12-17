@@ -306,6 +306,32 @@ export interface CodexConversationHistoryEntry {
   turnId: string;
   item: Record<string, unknown>;
   startedAtMs?: number;
+  completedAtMs?: number;
+}
+
+export type CodexAnswerInfo = {
+  phase?: 'commentary' | 'partial_answer' | 'final_answer';
+  completedAtMs?: number;
+  durationMs?: number;
+  status?: 'completed' | 'failed' | 'interrupted';
+};
+
+export function codexAnswerInfo(item: AppItem, completedAtMs?: unknown, turn?: AppTurn): CodexAnswerInfo | undefined {
+  if (item.type !== 'agentMessage' || item.delivery === 'async') return;
+  const info: CodexAnswerInfo = {};
+  const { phase } = item;
+  if (phase === 'commentary' || phase === 'partial_answer' || phase === 'final_answer') info.phase = phase;
+  const status = turn?.status;
+  if (status === 'completed' || status === 'failed' || status === 'interrupted') {
+    info.status = status;
+    const duration = turn?.durationMs;
+    if (typeof duration === 'number' && Number.isSafeInteger(duration) && duration >= 0) info.durationMs = duration;
+  }
+  const timestamp = item.completedAtMs ?? completedAtMs;
+  if (typeof timestamp === 'number' && Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 8.64e15) {
+    info.completedAtMs = timestamp;
+  }
+  return Object.keys(info).length ? info : undefined;
 }
 
 export interface CodexConversationHistoryPage {
@@ -1079,7 +1105,13 @@ function mergeTurnWithLive(
   if (!previous) return fresh;
   const previousById = new Map((previous.items || []).filter((item) => item?.id).map((item) => [item.id, item]));
   const freshItems = (Array.isArray(fresh?.items) ? fresh.items : []).map((item) => {
-    const stableId = previousById.get(item?.id)?._handmuxId;
+    const prior = previousById.get(item?.id);
+    // A turn summary can omit detail delivered earlier by item/completed. Only
+    // carry it across exact native IDs, never a content-based canonical match.
+    if (prior?.type === 'agentMessage' && item.type === 'agentMessage') {
+      item = { ...item, phase: item.phase ?? prior.phase, completedAtMs: item.completedAtMs ?? prior.completedAtMs };
+    }
+    const stableId = prior?._handmuxId;
     return stableId && !item._handmuxId ? { ...item, _handmuxId: stableId } : item;
   });
   if (!liveIds?.size) return { ...previous, ...fresh, items: freshItems };
@@ -1396,7 +1428,10 @@ class CodexAppConnection {
       : rawParams;
     if (!params.threadId) return;
     if ((message.method === 'item/started' || message.method === 'item/completed') && params.item) {
-      this.upsertLiveItem(params.threadId, params.turnId, params.item);
+      const item = message.method === 'item/completed' && params.item.type === 'agentMessage'
+        && params.item.completedAtMs == null && typeof params.completedAtMs === 'number'
+        ? { ...params.item, completedAtMs: params.completedAtMs } : params.item;
+      this.upsertLiveItem(params.threadId, params.turnId, item);
       const state = this.state(params.threadId);
       if (params.item.type === 'contextCompaction' && params.turnId && params.item.id) {
         if (message.method === 'item/started') {
@@ -4203,7 +4238,8 @@ export function createCodexAppServer({
             throw new Error('Codex App Server returned an invalid history item');
           }
           return { turnId: entry.turnId, item,
-            ...(typeof entry.startedAtMs === 'number' ? { startedAtMs: entry.startedAtMs } : {}) };
+            ...(typeof entry.startedAtMs === 'number' ? { startedAtMs: entry.startedAtMs } : {}),
+            ...(typeof entry.completedAtMs === 'number' ? { completedAtMs: entry.completedAtMs } : {}) };
         }),
         nextCursor,
       };
@@ -4269,6 +4305,22 @@ export function createCodexAppServer({
         receipts: client.submissionReceiptsFor(threadId),
         revision: state.revision,
       };
+    },
+    conversationAnswerInfo(threadId: string, turnIds: ReadonlySet<string>) {
+      const matches = [...connections.values()].filter((client) => !client.closed && client.isCurrentThread(threadId));
+      if (matches.length !== 1) return;
+      const turns = matches[0]!.threadState.get(threadId)?.thread?.turns;
+      const answers = new Map<string, CodexAnswerInfo>();
+      for (const turn of turns ?? []) {
+        if (!turn.id || !turnIds.has(turn.id)) continue;
+        for (const item of turn.items ?? []) {
+          const info = codexAnswerInfo(item, undefined, turn);
+          if (!info) continue;
+          const id = codexItemMessageId(turn.id, item.id);
+          if (id) answers.set(id, info);
+        }
+      }
+      return answers;
     },
     currentQuestion(pane: string, threadId: string, questionId: string, durable?: CodexQuestion, sourceViewId?: string) {
       const client = connections.get(pane);

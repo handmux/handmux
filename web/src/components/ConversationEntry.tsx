@@ -12,6 +12,7 @@ import type { ConversationContentBlock } from '../agentConversationTypes.js';
 import type { ReactNode } from 'react';
 import CompactionDetail, { CompactionBanner } from './CompactionDetail.js';
 import { useChatMermaid } from './ChatMermaid.js';
+import { AnswerActions } from './AnswerActions.js';
 import { ReplyIcon } from './icons.js';
 
 type TranscriptMessage = ConversationTimelineMessage;
@@ -64,25 +65,29 @@ export function timeStampedIndices(
   messages: TranscriptMessage[],
   turnInProgress = false,
   activeTurnId: string | null = null,
-): Set<number> {
-  const set = new Set<number>();
+) {
+  const timestamped = new Set<number>();
+  const interrupted = new Set<number>();
   let lastAiText = -1;
   const addAiTime = (index: number, trailing: boolean): void => {
     if (turnInProgress && (
       activeTurnId ? messages[index]?.turnId === activeTurnId : trailing
     )) return;
-    set.add(index);
+    timestamped.add(index);
   };
   messages.forEach((message, index) => {
     if (message.type === 'text' && message.role === 'user') {
-      set.add(index);
+      timestamped.add(index);
       if (lastAiText >= 0) { addAiTime(lastAiText, false); lastAiText = -1; }
     } else if (message.type === 'text') {
       lastAiText = index;
+    } else if (message.type === 'interrupt' && lastAiText >= 0) {
+      const reply = messages[lastAiText];
+      if (!message.turnId || !reply?.turnId || message.turnId === reply.turnId) interrupted.add(lastAiText);
     }
   });
   if (lastAiText >= 0) addAiTime(lastAiText, true);
-  return set;
+  return { timestamped, interrupted };
 }
 
 export function formatMessageTime(iso?: string): string | null {
@@ -101,11 +106,20 @@ export function formatMessageTime(iso?: string): string | null {
   }).format(value)} ${hm}`;
 }
 
-export function MessageTime({ message }: { message: TranscriptMessage }) {
+export function MessageFooter({ message, interrupted, onJumpToStart }: {
+  message: TranscriptMessage;
+  interrupted: boolean;
+  onJumpToStart: () => void;
+}) {
   const label = formatMessageTime(message.ts);
-  return label
+  const timestamp = label
     ? <div className={`chat-ts ${message.role === 'user' ? 'ts-me' : 'ts-them'}`}>{label}</div>
     : null;
+  const info = message.answerInfo;
+  if (interrupted || message.role !== 'assistant' || !message.completed || message.streaming || message.conversationStatus
+    || message.questions?.length || !message.text?.trim() || (info?.phase && info.phase !== 'final_answer')
+    || (info?.status && info.status !== 'completed')) return timestamp;
+  return <AnswerActions text={message.text} info={info} onJumpToStart={onJumpToStart}>{timestamp}</AnswerActions>;
 }
 
 function messageResources(message: TranscriptMessage) {

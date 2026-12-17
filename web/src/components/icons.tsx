@@ -83,6 +83,10 @@ export function ImageIcon() {
   );
 }
 
+export function ArrowUpToLineIcon() {
+  return <svg {...base}><path d="M5 3h14M12 21V7m-6 6 6-6 6 6" /></svg>;
+}
+
 // ↑ go to the parent directory.
 export function ArrowUpIcon() {
   return (
@@ -271,7 +275,11 @@ export function UploadIcon() {
   );
 }
 
-// ⧉ 复制(两片叠放的纸)——拷贝文件绝对路径到剪贴板。
+export function InfoIcon() {
+  return <svg {...base}><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>;
+}
+
+// ⧉ 复制（两片叠放的纸）
 export function CopyIcon() {
   return (
     <svg {...base}>

@@ -106,6 +106,20 @@ function baseMessage(value: AgentConversationViewItem, index: number) {
   };
 }
 
+function reportedAnswerInfo(value: JsonValue | undefined): TranscriptMessage['answerInfo'] {
+  const data = jsonRecord(value);
+  if (!data) return undefined;
+  const { phase, completedAtMs, durationMs, status } = data;
+  const info: NonNullable<TranscriptMessage['answerInfo']> = {};
+  if (phase === 'commentary' || phase === 'partial_answer' || phase === 'final_answer') info.phase = phase;
+  if (typeof completedAtMs === 'number' && completedAtMs > 0 && Number.isFinite(new Date(completedAtMs).getTime())) {
+    info.completedAtMs = completedAtMs;
+  }
+  if (typeof durationMs === 'number' && Number.isSafeInteger(durationMs) && durationMs >= 0) info.durationMs = durationMs;
+  if (status === 'completed' || status === 'failed' || status === 'interrupted' || status === 'inProgress') info.status = status;
+  return Object.keys(info).length ? info : undefined;
+}
+
 function itemStatus(item: NormalizedItem) {
   if (!('status' in item) || item.status === 'complete') return {};
   return {
@@ -272,8 +286,10 @@ export function projectConversationMessages(
     const item = value.item;
     const base = baseMessage(value, index);
     if (item.kind === 'message') {
+      const answerInfo = item.role === 'assistant' && reportedAnswerInfo(item.extensions?.['conversation.answerInfo']);
       return [{
         ...base,
+        ...(answerInfo ? { answerInfo } : {}),
         type: 'text', role: item.role,
         text: conversationContentText(item.content),
         ...(item.questions ? { questions: item.questions } : {}),

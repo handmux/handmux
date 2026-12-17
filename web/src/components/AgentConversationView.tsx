@@ -27,7 +27,7 @@ import { CheckIcon } from './icons.js';
 import {
   CompactionDetail,
   ConversationEntry,
-  MessageTime,
+  MessageFooter,
   TypingDots,
   TypingIndicator,
   timeStampedIndices,
@@ -412,7 +412,7 @@ export default function AgentConversationView({
     () => runningConversationTools(messages, timelineWorking),
     [messages, timelineWorking],
   );
-  const timestamped = useMemo(
+  const { timestamped, interrupted } = useMemo(
     () => timeStampedIndices(messages, timelineWorking),
     [messages, timelineWorking],
   );
@@ -504,20 +504,23 @@ export default function AgentConversationView({
     });
   }, [conversation, rememberPosition]);
 
-  useLayoutEffect(() => {
-    if (!completedEntryPending || completedEntryResolution?.kind !== 'target') return;
+  const readEntry = useCallback((target: Parameters<typeof positionCompletedEntry>[1], inset?: number) => {
     const element = scrollRef.current;
-    if (!element) return;
-    const positionedTop = positionCompletedEntry(element, completedEntryResolution);
-    if (positionedTop == null) return;
+    if (!element) return false;
+    const positionedTop = positionCompletedEntry(element, target, inset);
+    if (positionedTop == null) return false;
     rememberPosition(element);
     readingRef.current = true;
     stickBottomRef.current = false;
     lastScrollTopRef.current = positionedTop;
     setAtBottom(withinBottomJumpThreshold(element));
-    consumeCompletedEntry(completedEntryRequest);
+    return true;
+  }, [rememberPosition]);
+  useLayoutEffect(() => {
+    if (!completedEntryPending || completedEntryResolution?.kind !== 'target') return;
+    if (readEntry(completedEntryResolution)) consumeCompletedEntry(completedEntryRequest);
   }, [completedEntryPending, completedEntryRequest, completedEntryResolution,
-    consumeCompletedEntry, conversation.items, rememberPosition]);
+    consumeCompletedEntry, conversation.items, readEntry]);
   useEffect(() => {
     if (!completedEntryPending || completedEntryResolution?.kind !== 'fallback') return;
     consumeCompletedEntry(completedEntryRequest);
@@ -794,7 +797,8 @@ export default function AgentConversationView({
                 )}
                 {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
                 onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />}
-              {timestamped.has(index) && <MessageTime message={message} />}
+              {timestamped.has(index) && <MessageFooter message={message} interrupted={interrupted.has(index)}
+                onJumpToStart={() => readEntry({ kind: 'target', key, edge: 'start' }, 8)} />}
               {outgoing && (
                 <div className={`chat-optimistic-state is-${outgoing.status}`}>
                   <span role="status">{t(outgoing.status === 'sending'

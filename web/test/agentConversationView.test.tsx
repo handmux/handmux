@@ -30,6 +30,7 @@ import {
 } from '../src/hooks/useAgentConversation.js';
 import type { AgentConversationControlsController } from '../src/hooks/useAgentConversationControls.js';
 import type { AgentSessionControlController } from '../src/hooks/useAgentSessionControl.js';
+import * as clipboard from '../src/clipboard.js';
 import { projectConversationMessages } from '../src/conversationPresentation.js';
 import { getConversationDraft, saveConversationDraft } from '../src/conversationDraftStore.js';
 import { revertAgentConversationMessage } from '../src/agentConversationApi.js';
@@ -3220,6 +3221,135 @@ describe('generic Agent Conversation UI', () => {
     })} />);
 
     await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(2));
+  });
+
+  it('copies the original final Markdown and shows only reported answer facts in a dismissible popover', async () => {
+    const markdown = '**结果** [文档](https://example.com)\n\n```js\n1 + 2\n```\n';
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { container } = render(<AgentConversationView conversation={controller({
+      items: [{ key: 'answer', provisional: false, item: {
+        id: 'answer', sessionId: 'session-1', status: 'complete', kind: 'message',
+        role: 'assistant', content: [{ type: 'text', text: markdown }], sourceCreatedAt: Date.now(),
+        extensions: { 'conversation.answerInfo': { phase: 'final_answer', durationMs: 12345, status: 'completed' } },
+      } }],
+    })} />);
+    const button = screen.getByRole('button', { name: '复制回答 Markdown' });
+    fireEvent.click(button);
+    expect(await screen.findByText('复制失败，请再试一次。')).toBeTruthy();
+    fireEvent.click(button);
+    expect(await screen.findByRole('button', { name: '已复制' })).toBe(button);
+    expect(copy).toHaveBeenCalledWith(markdown);
+    const info = screen.getByRole('button', { name: '回答信息' });
+    const scroll = container.querySelector('.chat-scroll') as HTMLElement;
+    scroll.scrollTop = 42;
+    fireEvent.click(info);
+    const panel = screen.getByRole('group', { name: '回答信息' });
+    expect(panel.textContent).toContain('本轮耗时12.345秒');
+    expect(panel.textContent).toContain('状态已完成');
+    expect(panel.textContent).not.toContain('完成时间');
+    expect(scroll.scrollTop).toBe(42);
+    fireEvent.click(document.querySelector('.cc-context-backdrop')!);
+    expect(panel.isConnected).toBe(false);
+    await waitFor(() => expect(history.state).toEqual(initialHistoryState));
+    fireEvent.click(info);
+    history.back();
+    await waitFor(() => expect(info.getAttribute('aria-expanded')).toBe('false'));
+  });
+
+  it('jumps within the transcript only for answers taller than the viewport and keeps the reading anchor', () => {
+    const observed = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) { observed.set(element, this.callback); }
+      disconnect() {}
+    });
+    try {
+      const setReadingAnchor = vi.fn();
+      const conversation = controller({ setReadingAnchor, items: ['question', 'answer'].map(key => ({
+        key, provisional: false, item: {
+          id: key, sessionId: 'session-1', status: 'complete', kind: 'message',
+          role: key === 'question' ? 'user' : 'assistant', content: [{ type: 'text', text: key }],
+        },
+      })) });
+      const { container, rerender } = render(<AgentConversationView conversation={conversation} />);
+      const viewport = container.querySelector<HTMLElement>('.chat-scroll')!;
+      const row = container.querySelector<HTMLElement>('[data-completed-entry-key="answer"]')!;
+      let height = 300;
+      let shift = 0;
+      Object.defineProperties(viewport, { clientHeight: { value: 300 }, scrollHeight: { value: 1200 } });
+      Object.defineProperty(row, 'offsetHeight', { get: () => height });
+      viewport.getBoundingClientRect = () => new DOMRect(0, 50, 100, 300);
+      row.getBoundingClientRect = () => new DOMRect(0, 350 + shift - viewport.scrollTop, 100, height);
+      const resize = observed.get(row)!;
+      expect(observed.get(viewport)).toBe(resize);
+      act(() => resize([], {} as ResizeObserver));
+      expect(container.querySelector('.chat-answer-start')).toBeNull();
+      height = 900;
+      act(() => resize([], {} as ResizeObserver));
+      viewport.scrollTop = 900;
+      fireEvent.click(screen.getByRole('button', { name: '回到本条回答开头' }));
+      expect(viewport.scrollTop).toBe(292);
+      expect(setReadingAnchor).toHaveBeenLastCalledWith('answer');
+      shift = 70;
+      rerender(<AgentConversationView conversation={{ ...conversation, items: [...conversation.items] }} />);
+      expect(viewport.scrollTop).toBe(362);
+      expect(observed.get(row)).toBe(resize);
+      fireEvent.click(container.querySelector('.new-output')!);
+      expect(setReadingAnchor).toHaveBeenLastCalledWith(null);
+      expect(viewport.scrollTop).toBe(1200);
+      height = 250;
+      act(() => resize([], {} as ResizeObserver));
+      expect(container.querySelector('.chat-answer-start')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the timestamp without answer actions on an interrupted legacy turn', () => {
+    const { container } = render(<AgentConversationView conversation={controller({
+      items: [
+        { key: 'ask', provisional: false, item: {
+          id: 'ask', sessionId: 'session-1', status: 'complete', kind: 'message',
+          role: 'user', content: [{ type: 'text', text: '检查一下' }],
+        } },
+        { key: 'progress', provisional: false, item: {
+          id: 'progress', sessionId: 'session-1', status: 'complete', kind: 'message',
+          role: 'assistant', content: [{ type: 'text', text: '正在检查' }], sourceCreatedAt: Date.now(),
+        } },
+        { key: 'stop', provisional: false, item: {
+          id: 'stop', sessionId: 'session-1', status: 'complete', kind: 'interrupt', actor: 'user',
+        } },
+      ],
+    })} />);
+    expect(container.querySelector('[data-completed-entry-key="progress"] .chat-ts')).toBeTruthy();
+    expect(container.querySelector('.chat-answer-actions')).toBeNull();
+  });
+
+  it('only offers copy on the last completed reply without a phase, never on partial or failed answers', () => {
+    const reply = (id: string, facts: Record<string, string> = {}) => ({
+      key: id, provisional: false,
+      item: {
+        id, sessionId: 'session-1', status: 'complete' as const, kind: 'message' as const,
+        role: 'assistant' as const, content: [{ type: 'text' as const, text: id }],
+        extensions: { 'conversation.answerInfo': facts },
+      },
+    });
+    const user = (id: string) => {
+      const { item, ...rest } = reply(id);
+      return { ...rest, item: { ...item, role: 'user' as const } };
+    };
+    const { container } = render(<AgentConversationView conversation={controller({
+      items: [
+        reply('note'), reply('done'), user('a'), reply('comment', { phase: 'commentary' }),
+        user('b'), reply('partial', { phase: 'partial_answer' }),
+        user('c'), reply('error', { status: 'failed' }), user('d'),
+        { ...reply('live', { phase: 'final_answer' }), provisional: true },
+      ],
+    })} />);
+    const copy = screen.getByRole('button', { name: '复制回答 Markdown' });
+    expect(container.querySelectorAll('.chat-answer-actions')).toHaveLength(1);
+    expect(copy.closest('[data-completed-entry-key]')?.getAttribute('data-completed-entry-key')).toBe('done');
+    expect(screen.queryByRole('button', { name: '回答信息' })).toBeNull();
   });
 
   it('uses the shared working state when no provider provisional item exists', () => {

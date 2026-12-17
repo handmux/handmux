@@ -1143,7 +1143,7 @@ describe('Codex App Server client', () => {
 
   it.each(['codex-cli/0.176.0', 'handmux/0.172.0 (Mac OS)'])('invalidates cached history on the native thread/reverted notification from %s', async (userAgent) => {
     let path = '/sessions/original.jsonl';
-    const nativeItem = { turnId: 'revised-turn', item: { id: 'reply', type: 'agentMessage', text: 'new' }, startedAtMs: 1 };
+    const nativeItem = { turnId: 'revised-turn', item: { id: 'reply', type: 'agentMessage', text: 'new' }, startedAtMs: 1, completedAtMs: 5 };
     let releaseOldPage!: (result: unknown) => void;
     let oldPage: Promise<unknown> | null = new Promise((resolve) => { releaseOldPage = resolve; });
     const proxy = fakeProxy({ userAgent,
@@ -1327,6 +1327,39 @@ describe('Codex App Server client', () => {
       lastPlan: { turnId: 'turn-plan', steps: expect.any(Array) },
     });
     app.close();
+  });
+
+  it('uses only matched native message and turn fields for reply details', async () => {
+    const proxy = fakeProxy();
+    const app = createCodexAppServer({ home: '/home/test', exists: () => true, connect: () => proxy.ws });
+    try {
+      await app.subscribe('%1', 'thread-1', () => {});
+      const turns = new Set(['turn-live']);
+      proxy.push({ jsonrpc: '2.0', method: 'item/completed', params: {
+        threadId: 'thread-1', turnId: 'turn-live', completedAtMs: 1234,
+        item: { id: 'a', type: 'agentMessage', text: 'answer', phase: 'final_answer', durationMs: 111, status: 'completed' },
+      } });
+      await vi.waitFor(() => expect(app.conversationAnswerInfo('thread-1', turns)?.get('codex:turn-live:a'))
+        .toEqual({ phase: 'final_answer', completedAtMs: 1234 }));
+      expect(app.conversationAnswerInfo('thread-other', turns)).toBeUndefined();
+      expect(app.conversationAnswerInfo('thread-1', new Set())?.size).toBe(0);
+      proxy.push({ jsonrpc: '2.0', method: 'turn/completed', params: {
+        threadId: 'thread-1', turn: { id: 'turn-live', status: 'completed', durationMs: 450, completedAt: 2, items: [
+          { id: 'a', type: 'agentMessage', text: 'answer' },
+          { id: 'b', type: 'agentMessage', text: 'early', phase: 'commentary' },
+          { id: 'c', type: 'userMessage' },
+          { id: 'd', type: 'agentMessage', text: 'final', phase: 'final_answer' },
+        ] },
+      } });
+      const turn = { status: 'completed', durationMs: 450 };
+      await vi.waitFor(() => expect(Object.fromEntries(app.conversationAnswerInfo('thread-1', turns)!)).toEqual({
+        'codex:turn-live:a': { ...turn, phase: 'final_answer', completedAtMs: 1234 },
+        'codex:turn-live:b': { ...turn, phase: 'commentary' },
+        'codex:turn-live:d': { ...turn, phase: 'final_answer' },
+      }));
+    } finally {
+      app.close();
+    }
   });
 
   it('streams agent message deltas only to the matching thread and closes subscribers with the connection', async () => {
