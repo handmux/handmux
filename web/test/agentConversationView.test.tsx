@@ -3619,7 +3619,7 @@ describe('generic Agent Conversation UI', () => {
     expect(duringLayout).toBe(900);
   });
 
-  it('keeps following when a diagram shrinks the transcript, but respects readers as images load', () => {
+  it.each(['image', 'math'])('keeps following layout changes for %s while respecting readers', media => {
     const first = controller({ hasMore: true, loadOlder: vi.fn(async () => {}), items: [{
       key: 'reply', provisional: false,
       item: {
@@ -3646,13 +3646,15 @@ describe('generic Agent Conversation UI', () => {
     expect(top).toBe(250);
     const img = document.createElement('img');
     container.querySelector('.chat-md')!.append(img);
+    const resize = () => media === 'image' ? fireEvent.load(img)
+      : fireEvent(img.parentElement!, new Event('handmux-math-rendered', { bubbles: true }));
     height = 800;
-    fireEvent.load(img);
+    resize();
     expect(top).toBe(400);
     top = 200;
     fireEvent.scroll(scroll);
     height = 950;
-    fireEvent.load(img);
+    resize();
     expect(top).toBe(200);
   });
 

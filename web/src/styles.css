@@ -3086,6 +3086,11 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .doc-md .md-footnotes ol { margin: 0; padding-left: 1.4em; }
 .doc-md .md-footnotes li { margin: .2em 0; }
 .doc-md .md-fn-back { text-decoration: none; }
+/* Center short formulas and keep the beginning of wide ones reachable on mobile. */
+[data-md-math="display"] { display: block; max-width: 100%; overflow-x: auto; padding: .25em 0; }
+[data-md-math="display"] > .katex-display { width: max-content; min-width: 100%; margin: 0; }
+[data-md-math] .katex { font-size: 1.1em; }
+
 /* Wide tables scroll inside their own box (see markdown.ts wrapTables) instead of widening the doc, and
    the box fades its edge while there is more table beyond it. Kept subtle on purpose: a 14px hint, not a
    scrim. `th` keeps its own solid background, so the header edge stays crisp. */

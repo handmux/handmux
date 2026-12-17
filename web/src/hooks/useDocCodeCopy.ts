@@ -1,6 +1,7 @@
 import { useLayoutEffect } from 'react';
 import type { RefObject } from 'react';
 import { copyTextForRange } from '../conversationSelection.js';
+import { enhanceMath } from '../markdownMath.js';
 import { tableMarkdown } from '../tableMarkdown.js';
 import { copyText } from '../clipboard.js';
 import { t } from '../i18n';
@@ -76,7 +77,11 @@ function patchAssistant(live: Element, staged: Element, targets: CopyTargets) {
     }
     const previous = current;
     current = previous.nextSibling;
-    const hasControls = next instanceof Element && next.querySelector('.doc-code-copy');
+    // A typeset formula has different children from the incoming source. Retain the
+    // live subtree while its source matches, including its horizontal scroll position.
+    if (next instanceof HTMLElement && next.dataset.mdMath && previous instanceof HTMLElement
+      && previous.dataset.mdSource === next.dataset.mdSource && previous.tagName === next.tagName) continue;
+    const hasControls = next instanceof Element && next.querySelector('.doc-code-copy, [data-md-math]');
     if (next instanceof Element && previous instanceof Element
       && (hasControls || next.matches('.md-table-scroll, .doc-code-scroll, table, tbody, pre, code'))
       && previous.cloneNode(false).isEqualNode(next.cloneNode(false))) {
@@ -157,6 +162,7 @@ export function useDocCodeCopy(
       }
       patchAssistant(live, root, targets);
     }
+    if (html.includes('data-md-math')) void enhanceMath(live);
     return () => cleanups.forEach(cleanup => cleanup());
   }, [html, enabled, rootRef, mode]);
 }

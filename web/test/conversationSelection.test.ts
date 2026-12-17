@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { renderMarkdown } from '../src/markdown.js';
+import { enhanceMath } from '../src/markdownMath.js';
+import { tableMarkdown } from '../src/tableMarkdown.js';
 import {
   conversationTextMap,
   copyTextForRange,
@@ -12,6 +15,20 @@ import {
 } from '../src/conversationSelection.js';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('copies typeset formulas once, preserving TeX in selections and tables', async () => {
+  const source = String.raw`$x_1^2+\frac{1}{2}$`;
+  const root = rootWith(renderMarkdown(`值 ${source}。\n\n| A |\n|---|\n| ${source} |`));
+  await enhanceMath(root);
+  expect(root.querySelectorAll('.katex')).toHaveLength(2);
+  const paragraph = root.querySelector('p')!;
+  const range = document.createRange();
+  range.selectNodeContents(paragraph);
+  expect(conversationTextMap(paragraph).text).toBe(`值 ${source}。`);
+  expect(copyTextForRange(range)).toBe(`值 ${source}。`);
+  expect(tableMarkdown(root.querySelector('table')!)).toBe(`| A |\n| --- |\n| ${source} |`);
+  root.remove();
+});
 
 function rootWith(html: string): HTMLElement {
   const root = document.createElement('div');

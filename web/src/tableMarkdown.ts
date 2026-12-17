@@ -6,6 +6,7 @@ function inline(node: Node, literal = false): string {
     return literal ? text : text.replace(/&/g, '&amp;').replace(/[\\`*_~[\]<>]/g, '\\$&');
   }
   if (!(node instanceof Element)) return '';
+  if (node instanceof HTMLElement && node.dataset.mdMath) return node.dataset.mdSource ?? '';
   if (node.tagName === 'BR') return '<br>';
   const code = node.tagName === 'CODE';
   const text = Array.from(node.childNodes, child => inline(child, literal || code)).join('');

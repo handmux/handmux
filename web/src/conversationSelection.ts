@@ -17,7 +17,8 @@ export interface ConversationTextMap {
 const invisibleText = (node: Text, root: HTMLElement): boolean => {
   const parent = node.parentElement;
   if (!parent || !root.contains(parent)) return true;
-  return !!parent.closest('[aria-hidden="true"], .chat-copy-ignore');
+  // KaTeX includes both the presentation tree and a TeX annotation. Count only the latter.
+  return !!parent.closest('[aria-hidden="true"], .chat-copy-ignore, [data-md-math] semantics > :not(annotation)');
 };
 
 export function conversationTextMap(root: HTMLElement): ConversationTextMap {
@@ -400,6 +401,7 @@ export function copyTextForRange(range: Range, includeEnclosingListItem = false)
   ]);
   const read = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return (node as Text).data;
+    if (node instanceof Element && node.matches('[data-md-math] semantics > :not(annotation)')) return '';
     if (node instanceof HTMLElement && (
       node.matches('[aria-hidden="true"], .chat-copy-ignore')
       || node.hidden

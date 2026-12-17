@@ -14,6 +14,7 @@ import DOMPurify from 'dompurify';
 import { findOutputLinks } from './docDecorations.js';
 import { isAbsolute, joinPath } from './docPath.js';
 import { applyFootnotes, stripFootnoteDefs } from './docFootnotes.js';
+import { markdownMath, mayHaveMath, prepareMath } from './markdownMath.js';
 import { prepareMermaid } from './docMermaid.js';
 import { t } from './i18n';
 
@@ -34,7 +35,8 @@ function isPreviewableCitationPath(path: string): boolean {
 
 // Parse citations as inline Markdown tokens so code examples, link destinations and literal
 // filenames survive Markdown parsing. Only the assistant renderer enables the extension.
-const assistantMarkdown = new Marked({ extensions: [{
+const mathMarkdown = new Marked(markdownMath);
+const assistantMarkdown = new Marked(markdownMath, { extensions: [{
   name: 'fileCitation',
   level: 'inline',
   start: (source) => source.indexOf(FILE_CITATION_OPEN),
@@ -206,7 +208,7 @@ function linkify(root: HTMLElement): void {
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
-    if (node.parentElement?.closest('a, [data-handmux-file-citation]')) continue;
+    if (node.parentElement?.closest('a, [data-handmux-file-citation], [data-md-math]')) continue;
     // Leave literal examples and unfinished streamed citations intact instead of linking partial paths.
     const citationStart = node.data.indexOf(FILE_CITATION_OPEN);
     const links = findOutputLinks(citationStart < 0 ? node.data : node.data.slice(0, citationStart));
@@ -242,7 +244,8 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
   // Footnote definitions are lifted BEFORE parsing: left in place, marked renders `[^1]` as a link to
   // the definition text and swallows the definition line (see docFootnotes.ts).
   const { source: body, notes } = stripFootnoteDefs(stripFrontmatter(source || ''));
-  const parser = options.assistant && body.includes(FILE_CITATION_OPEN) ? assistantMarkdown : marked;
+  const math = mayHaveMath(body);
+  const parser = options.assistant && body.includes(FILE_CITATION_OPEN) ? assistantMarkdown : math ? mathMarkdown : marked;
   // Marked accepts an unfinished fence at EOF. Only a matching closer in the actual
   // Markdown token makes a streamed diagram ready. Never trust markers in raw HTML.
   let marker = '';
@@ -259,7 +262,8 @@ export function renderMarkdown(source: string, options: RenderMarkdownOptions = 
     async: false,
     ...(options.assistant && /mermaid/i.test(body) ? { walkTokens: collectDiagram } : {}),
   });
-  root.innerHTML = DOMPurify.sanitize(html as string, { FORBID_ATTR: ['data-chat-mermaid'] });
+  root.innerHTML = DOMPurify.sanitize(html as string, { FORBID_ATTR: ['data-chat-mermaid', 'data-md-math', 'data-md-source'] });
+  if (math) prepareMath(root);
   if (marker) {
     for (const code of root.querySelectorAll<HTMLElement>(`pre > code.language-${marker}`)) {
       code.className = 'language-mermaid';

@@ -32,6 +32,7 @@ import {
   TypingIndicator,
   timeStampedIndices,
 } from './ConversationEntry.js';
+import { MATH_RENDERED } from '../markdownMath.js';
 import { outputLinkFromAnchor } from '../markdown.js';
 import type { ConversationOutputLink } from '../markdown.js';
 import {
@@ -711,6 +712,20 @@ export default function AgentConversationView({
   const hasTimeline = canonicalReady && (visibleMessageCount > 0 || timelineWorking
     || liveCompacting || conversation.hasMore
     || conversation.loadingOlder || !!pageError || reloadRequired) && !locatingCompletedEntry;
+  // The lazy typesetter and inline diagrams finish after the message layout.
+  const syncMarkdownLayout = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    syncTranscriptPosition();
+    if (conversation.hasMore) setHistoryFitsViewport(element.clientHeight > 0 && element.scrollHeight <= element.clientHeight);
+  }, [conversation.hasMore, syncTranscriptPosition]);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    element.addEventListener(MATH_RENDERED, syncMarkdownLayout);
+    return () => element.removeEventListener(MATH_RENDERED, syncMarkdownLayout);
+  }, [hasTimeline, syncMarkdownLayout]);
+
   return (<>
     <div className="chat-view agent-conversation-view" ref={viewRef} onClick={onOutputLinkClick}
       onPointerDown={copy.onPointerDown} onPointerMove={copy.onPointerMove}
@@ -733,8 +748,7 @@ export default function AgentConversationView({
           // Inline diagrams acquire their final height after the message update.
           const element = event.currentTarget;
           if (!(event.target instanceof HTMLImageElement) || !element.contains(event.target)) return;
-          syncTranscriptPosition();
-          if (conversation.hasMore) setHistoryFitsViewport(element.clientHeight > 0 && element.scrollHeight <= element.clientHeight);
+          syncMarkdownLayout();
         }}
         onPointerUp={endTranscriptGesture}
         onPointerCancel={endTranscriptGesture}
