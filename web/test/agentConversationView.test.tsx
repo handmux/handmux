@@ -3308,7 +3308,7 @@ describe('generic Agent Conversation UI', () => {
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
         .toEqual(['复制回答 Markdown', '回答信息']);
       move(900);
-      fireEvent.click(screen.getByRole('button', { name: '回到回答开头' }));
+      fireEvent.click(screen.getByRole('button', { name: '跳转到开头' }));
       expect(jump()).toBeNull();
       expect(viewport.scrollTop).toBe(292);
       expect(setReadingAnchor).toHaveBeenLastCalledWith('answer');
