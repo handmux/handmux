@@ -1,5 +1,7 @@
 import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { constants } from 'node:os';
+import { basename } from 'node:path';
 import type { ProcessTable, ProcessRow } from './localProcess.js';
 
 // Darwin's public sys/sysctl.h and sys/proc_info.h layout is identical on x86_64 and arm64.
@@ -11,11 +13,13 @@ const S_IFCHR = 0o020000;
 
 export function darwinProcessTable(): ProcessTable {
   const koffi = createRequire(import.meta.url)('koffi') as {
+    errno(): number;
     load(path: string): { func<T = number>(signature: string): (...args: (number | ArrayBufferView | null)[]) => T };
   };
   const lib = koffi.load('/usr/lib/libSystem.B.dylib');
   const read = lib.func('int proc_pidinfo(int, int, uint64_t, void *, int)');
   const path = lib.func('int proc_pidpath(int, void *, uint32_t)');
+  const name = lib.func('int proc_name(int, void *, uint32_t)');
   const list = lib.func('int proc_listpids(uint32_t, uint32_t, void *, int)');
   const devname = lib.func<string | null>('const char *devname(int, uint16_t)');
   const sysctl = lib.func('int sysctl(const int *, uint32_t, void *, size_t *, void *, size_t)');
@@ -23,7 +27,7 @@ export function darwinProcessTable(): ProcessTable {
   const size = new BigUint64Array(1);
   const bsd = Buffer.alloc(648);
   const file = Buffer.alloc(4096);
-  function argv(pid: number): string {
+  function processArgs(pid: number, field: 'argv' | 'executable'): string {
     // KERN_PROCARGS2 contains argc, executable name, padding, argv, then environment.
     // Decode exactly argc elements, never serialize the tail or keep it between probes.
     size[0] = BigInt(args.length);
@@ -34,6 +38,14 @@ export function darwinProcessTable(): ProcessTable {
       const count = data.readInt32LE(0);
       const pathEnd = data.indexOf(0, 4);
       if (pathEnd < 0 || count < 1) return '';
+      if (field === 'executable') {
+        // An upgrade can unlink a running image. Use only the saved exec path before
+        // argv[0], and reject aliases whose basename disagrees with the kernel name.
+        const saved = data.toString('utf8', 4, pathEnd);
+        const length = name(pid, file, file.length);
+        return saved.startsWith('/') && length > 0 && basename(saved) === file.toString('utf8', 0, length)
+          ? saved : '';
+      }
       // argc is a 4-byte prefix. The saved executable path (including NUL) occupies
       // whole pointer-sized slots. Skipping all zeros would skip an empty argv[0]
       // too, and the argc loop would then read into the environment.
@@ -78,11 +90,12 @@ export function darwinProcessTable(): ProcessTable {
   }
 
   return {
-    info, argv,
+    info, argv: pid => processArgs(pid, 'argv'),
     file(pid, kind) {
       if (kind === 'txt') {
         const length = path(pid, file, file.length);
-        return length > 0 ? file.toString('utf8', 0, length) : '';
+        if (length > 0) return file.toString('utf8', 0, length);
+        return koffi.errno() === constants.errno.ENOENT ? processArgs(pid, 'executable') : '';
       }
       // proc_vnodepathinfo.pvi_cdir.vip_path is the first 1024-byte path after vnode_info.
       if (read(pid, PROC_PIDVNODEPATHINFO, 0, file, file.length) !== 2352) return '';

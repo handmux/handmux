@@ -6,6 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复 macOS 更新 Codex 后，仍在运行的旧会话可以使用终端，但项目对话一直显示「正在连接对话」的问题。
 - 在 iPhone 主屏幕应用中，键盘展开后会复核终端和 Agent 对话输入区的位置，减少输入框移出屏幕或与键盘之间出现大块空白的情况。「设置 → 关于 → 诊断信息」可查看最近五次键盘布局测量，刷新后清空。仅在本页内存中保留布局数据，不记录输入内容或自动上传。
 
 ## [0.40.0] - 2026-12-17

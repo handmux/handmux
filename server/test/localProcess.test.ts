@@ -66,6 +66,33 @@ describe('native probes', () => {
       expect(commands).toEqual(['', 'cat -']);
     });
 
+  it.runIf(process.platform === 'darwin' && optionalNativeInstalled)(
+    'retains an unlinked Darwin executable without trusting argv[0] or a misleading launch symlink', async () => {
+      const table = darwinProcessTable();
+      const root = await fs.mkdtemp(join(realpathSync(tmpdir()), 'local-proc-'));
+      const binary = join(root, 'reader');
+      const alias = join(root, 'other');
+      try {
+        await fs.copyFile('/bin/cat', binary);
+        await fs.symlink(binary, alias);
+        const children = [binary, alias].map(file => spawn(file, ['-'], { argv0: alias }));
+        const exits = children.map(child => once(child, 'exit'));
+        try {
+          for (const child of children) {
+            const ready = once(child.stdout, 'data');
+            child.stdin.write('ready');
+            await ready;
+            expect(await table.file(child.pid!, 'txt')).toBe(binary);
+          }
+          await fs.unlink(binary);
+          expect(await Promise.all(children.map(child => table.file(child.pid!, 'txt')))).toEqual([binary, '']);
+        } finally {
+          for (const child of children) child.stdin.end();
+          await Promise.all(exits);
+        }
+      } finally { await fs.rm(root, { recursive: true, force: true }); }
+    });
+
   it('shares simultaneous Linux scans, handles parenthesized comm and distinguishes back/foreground and stopped processes', async () => {
     const root = await fs.mkdtemp(join(tmpdir(), 'local-proc-'));
     const table = linuxProcessTable(root);
