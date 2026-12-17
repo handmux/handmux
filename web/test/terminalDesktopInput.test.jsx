@@ -373,6 +373,46 @@ describe('desktop terminal input', () => {
       expect(mocks.instances).toHaveLength(1); // no remount or pane switch required
     });
 
+    it.each([true, false])('refreshes manual grid changes without pinning a font in stream=%s', async (stream) => {
+      clearFont();
+      let callbacks;
+      const resync = vi.fn();
+      mocks.openTerminalStream.mockImplementation(options => {
+        callbacks = options;
+        return { pause: vi.fn(), suspend: vi.fn(), resync, close: vi.fn() };
+      });
+      mocks.getHistory.mockResolvedValue(capture(24));
+      const ref = { current: null };
+      render(<Terminal pane="%resize" stream={stream} ref={ref} />);
+      if (stream) await seed(callbacks, 24);
+      else await settleFit();
+      const term = mocks.instances.at(-1);
+      const resize = async (axis, height, width) => {
+        const frame = { ...capture(height), width };
+        if (!stream) mocks.getHistory.mockResolvedValue(frame);
+        act(() => ref.current.refreshGrid(axis));
+        if (stream) {
+          expect(resync).toHaveBeenCalledOnce();
+          resync.mockClear();
+          await act(async () => callbacks.onSeed(frame));
+          await act(async () => callbacks.onReady({ cur: frame.cur }));
+        }
+        await settleFit();
+      };
+      await resize('height', 48, 80);
+      expect(ref.current.getFontSize()).toEqual({ size: 8, auto: true });
+      await resize('height', 16, 80);
+      expect(ref.current.getFontSize()).toEqual({ size: 24, auto: true });
+      expect(getFont()).toBeNull();
+      act(() => ref.current.setFontSize(12));
+      await resize('width', 16, 92);
+      expect(term.cols).toBe(92);
+      expect(term.options.fontSize).toBe(12);
+      await resize('height', 48, 92);
+      expect(term.options.fontSize).toBe(8);
+      expect(getFont()).toBe(12);
+    });
+
     it.each([true, false])('fits a 75-row Rex pane from 8px in stream=%s', async (stream) => {
       viewportHeight = 564;
       setFont(8);

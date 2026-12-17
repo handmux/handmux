@@ -3169,7 +3169,9 @@ export default function App() {
   }, []);
 
   const refreshWindowGeometry = useCallback(async (windowId: string, sessionId: string) => {
+    const revision = windowGeometryRevisionRef.current.get(windowId);
     const [windows, panes] = await Promise.all([getWindows(sessionId, { fresh: true }), getPanes(windowId, { fresh: true })]);
+    if (revision !== windowGeometryRevisionRef.current.get(windowId)) return null;
     refreshWindows(sessionId, windows);
     refreshPanes(windowId, panes);
     const freshWindow = windows.find((window) => window.id === windowId);
@@ -3358,32 +3360,57 @@ export default function App() {
     });
   }, []);
 
+  const readResizedPanes = useCallback(async (windowId: string) => {
+    const revision = windowGeometryRevisionRef.current.get(windowId);
+    const panes = await getPanes(windowId, { fresh: true });
+    if (revision !== windowGeometryRevisionRef.current.get(windowId)) return null;
+    refreshPanes(windowId, panes);
+    return panes;
+  }, [refreshPanes]);
+
+  // Neighboring splits may resize the visible pane. Consecutive readbacks can arrive
+  // before React commits either, so keep the last accepted dimensions for overlapping steps.
+  const lastResizedPane = useRef<HostPane | null>(null);
+  const watchGridResize = useCallback((windowId: string, sessionId?: string) => {
+    const opened = currentRef.current;
+    const terminal = termRef.current;
+    if (!terminal || opened?.window.id !== windowId || (sessionId && opened.session.id !== sessionId)) return;
+    const atStart = lastResizedPane.current;
+    return (panes: readonly HostPane[], showSize = true) => {
+      const active = currentRef.current;
+      if (termRef.current !== terminal || active?.paneId !== opened.paneId
+        || active.window.id !== windowId || active.session.id !== opened.session.id) return;
+      const pane = panes.find(item => item.id === opened.paneId);
+      if (pane?.width == null || pane.height == null) return;
+      const latest = lastResizedPane.current;
+      const before = latest !== atStart && latest?.id === pane.id ? latest : opened.panes.find(item => item.id === pane.id);
+      lastResizedPane.current = pane;
+      if (showSize) terminal.flash({ cols: pane.width, rows: pane.height });
+      if (pane.height !== before?.height) terminal.refreshGrid('height');
+      else if (pane.width !== before?.width) terminal.refreshGrid('width');
+    };
+  }, []);
+
   // Window resizing changes the total grid; tmux redistributes the change through the current layout.
   const resizeManagedWindowDimension = async (win: HostWindow, axis: 'width' | 'height', delta: number, displayedSize: number) => {
     if (!Number.isFinite(displayedSize) || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
     const size = axis === 'width' ? clampCols(displayedSize + delta) : clampRows(displayedSize + delta);
+    const sessionId = win.manageSessionId ?? current?.session?.id;
+    const resized = watchGridResize(win.id, sessionId);
     setManagedWindowDimension(win.id, axis, size);
     setWindowResizePending((count) => count + 1);
     try {
       await resizeWindow(win.id, axis === 'width' ? size : null, axis === 'height' ? size : null);
       windowGeometryRevisionRef.current.set(win.id, (windowGeometryRevisionRef.current.get(win.id) ?? 0) + 1);
-      const sessionId = win.manageSessionId ?? current?.session?.id;
       if (sessionId) {
-        const { panes } = await refreshWindowGeometry(win.id, sessionId);
-        const opened = currentRef.current;
-        if (opened?.session.id === sessionId && opened.window.id === win.id) {
-          const pane = panes.find((item) => item.id === opened.paneId);
-          termRef.current?.flash?.(pane?.width != null && pane.height != null
-            ? { cols: pane.width, rows: pane.height }
-            : undefined);
-        }
+        const fresh = await refreshWindowGeometry(win.id, sessionId);
+        if (fresh) resized?.(fresh.panes);
       }
     } catch (e) {
       if (handledAuth(e)) return;
       try {
-        const sessionId = win.manageSessionId ?? current?.session?.id;
         if (!sessionId) return;
-        const { window: fresh } = await refreshWindowGeometry(win.id, sessionId);
+        const fresh = (await refreshWindowGeometry(win.id, sessionId))?.window;
         if (fresh?.[axis] !== undefined) setManagedWindowDimension(win.id, axis, fresh[axis]!);
       } catch (refreshError) { handledAuth(refreshError); }
     } finally { setWindowResizePending((count) => Math.max(0, count - 1)); }
@@ -3393,23 +3420,20 @@ export default function App() {
     const sessionId = win.manageSessionId ?? current?.session?.id;
     const sessionName = win.manageSessionName ?? current?.session?.name;
     if (!sessionId || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
+    const resized = watchGridResize(win.id, sessionId);
     try {
       await restoreWindowSize(win.id);
       windowGeometryRevisionRef.current.set(win.id, (windowGeometryRevisionRef.current.get(win.id) ?? 0) + 1);
-      const { window: fresh, panes, windows } = await refreshWindowGeometry(win.id, sessionId);
+      const geometry = await refreshWindowGeometry(win.id, sessionId);
+      if (!geometry) return;
+      const { window: fresh, panes, windows } = geometry;
       if (fresh && sessionName) {
         setManageWindow(managed => managed?.id === win.id && managed.projectSizeOwner === win.projectSizeOwner
           ? { ...managed, ...managedWindow({ ...hostWindow(fresh), panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) },
             { id: sessionId, name: sessionName }, windows.map(hostWindow)) }
           : managed);
       }
-      const opened = currentRef.current;
-      if (opened?.session.id === sessionId && opened.window.id === win.id) {
-        const pane = panes.find((item) => item.id === opened.paneId);
-        termRef.current?.flash?.(pane?.width != null && pane.height != null
-          ? { cols: pane.width, rows: pane.height }
-          : undefined);
-      }
+      resized?.(panes);
       setDrawerWindowOrderVersion((version) => version + 1);
     } catch (e) { handledAuth(e); }
   };
@@ -3438,6 +3462,7 @@ export default function App() {
       if (!isOpen()) return;
       const panes = currentRef.current?.panes ?? [];
       if (rexPaneSizeOwners(panes, panes.find(pane => pane.id === paneId), flow.restore?.dividers).size) return;
+      const resized = watchGridResize(flow.windowId);
       setPaneSplitError(null);
       let error: string | null = null;
       try {
@@ -3459,6 +3484,7 @@ export default function App() {
         const isCurrentReadback = windowGeometryRevisionRef.current.get(flow.windowId) === readbackRevision;
         if (isCurrentReadback) {
           refreshPanes(flow.windowId, panes);
+          if (!error) resized?.(panes, false);
           if (error && flow.restore && rexGridRestoreChanged(flow.restore, panes)) flow.restore = null;
           if (error === t('resize.rexSizeUnknown') && rexPaneSizeOwners(
             panes, panes.find(pane => pane.id === paneId), flow.restore?.dividers,
@@ -3473,7 +3499,7 @@ export default function App() {
         setPaneLayoutRestoreReady(!!flow.restore);
       }
     }).finally(() => setPaneResizePending(count => count - 1));
-  }, [managePane, handledAuth, refreshPanes]);
+  }, [managePane, handledAuth, refreshPanes, watchGridResize]);
 
   const resizeManagedPaneDimension = useCallback(async (axis: PaneResizeAxis, delta: number, displayedValue: number) => {
     const windowId = current?.window?.id;
@@ -3481,6 +3507,7 @@ export default function App() {
     const canResize = axis === 'width' ? canResizePaneWidth : canResizePaneHeight;
     if (!windowId || !pane || !canResize(current.panes, pane.id) || !Number.isFinite(displayedValue)) return;
     const size = axis === 'width' ? clampCols(displayedValue + delta) : clampRows(displayedValue + delta);
+    const resized = watchGridResize(windowId);
     if (axis === 'width') setManagedPaneWidth(size);
     else setManagedPaneHeight(size);
     setPaneResizePending((count) => count + 1);
@@ -3504,27 +3531,24 @@ export default function App() {
       }
       await resizePane(pane.id, axis === 'width' ? size : null, axis === 'height' ? size : undefined);
       windowGeometryRevisionRef.current.set(windowId, (windowGeometryRevisionRef.current.get(windowId) ?? 0) + 1);
-      const panes = await getPanes(windowId, { fresh: true });
-      refreshPanes(windowId, panes);
+      const panes = await readResizedPanes(windowId);
+      if (!panes) return;
       const freshPane = panes.find((item) => item.id === pane.id);
       setManagedPaneWidth(freshPane?.width ?? null);
       setManagedPaneHeight(freshPane?.height ?? null);
-      if (current.window.id === windowId && pane.id === current.paneId
-        && freshPane?.width != null && freshPane.height != null) {
-        termRef.current?.flash?.({ cols: freshPane.width, rows: freshPane.height });
-      }
+      resized?.(panes, pane.id === current.paneId);
     } catch (e) {
       if (handledAuth(e)) return;
       try {
-        const panes = await getPanes(windowId, { fresh: true });
-        refreshPanes(windowId, panes);
+        const panes = await readResizedPanes(windowId);
+        if (!panes) return;
         const freshPane = panes.find((item) => item.id === pane.id);
         setManagedPaneWidth(freshPane?.width ?? null);
         setManagedPaneHeight(freshPane?.height ?? null);
       }
       catch (refreshError) { handledAuth(refreshError); }
     } finally { setPaneResizePending((count) => Math.max(0, count - 1)); }
-  }, [current, managePane, refreshPanes, handledAuth]);
+  }, [current, managePane, readResizedPanes, handledAuth, watchGridResize]);
 
   const restoreManagedPaneLayout = useCallback(async () => {
     if (isRexPaneAddress(managePane)) {
@@ -3535,24 +3559,22 @@ export default function App() {
     const windowId = current?.window?.id;
     if (!windowId) return;
     const saved = savedLayoutsRef.current.get(windowId);
+    const resized = watchGridResize(windowId);
     const layout = saved && await saved;
     if (!layout) return;
     try {
       await applyWindowLayout(windowId, layout);
       windowGeometryRevisionRef.current.set(windowId, (windowGeometryRevisionRef.current.get(windowId) ?? 0) + 1);
-      const panes = await getPanes(windowId, { fresh: true });
-      refreshPanes(windowId, panes);
+      const panes = await readResizedPanes(windowId);
+      if (!panes) return;
       const restoredPane = panes.find((item) => item.id === managePane);
       setManagedPaneWidth(restoredPane?.width ?? null);
       setManagedPaneHeight(restoredPane?.height ?? null);
-      const currentPane = panes.find((item) => item.id === current?.paneId);
-      if (current?.window?.id === windowId && currentPane?.width != null && currentPane.height != null) {
-        termRef.current?.flash?.({ cols: currentPane.width, rows: currentPane.height });
-      }
+      resized?.(panes);
       savedLayoutsRef.current.delete(windowId);
       setPaneLayoutRestoreReady(false);
     } catch (e) { handledAuth(e); }
-  }, [current, managePane, refreshPanes, handledAuth, resizeManagedRexGrid]);
+  }, [current, managePane, readResizedPanes, handledAuth, resizeManagedRexGrid, watchGridResize]);
 
   // Split `paneId` into two (dir 'h' left|right, 'v' top/bottom); jump the phone to the new pane. The
   // decision logic (call the api, refetch, pick the new pane) lives in paneActions.js — unit-tested there.

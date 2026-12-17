@@ -160,6 +160,7 @@ const windowBar = vi.hoisted((): { props: WindowBarProps | null; lastProps:Windo
 const terminal = vi.hoisted(() => ({
   props: null as TerminalProps | null,
   flash: vi.fn(),
+  refreshGrid: vi.fn(),
   focusInput: vi.fn(),
   blurInput: vi.fn(),
   forwardPageKey: vi.fn(),
@@ -283,6 +284,7 @@ vi.mock('./components/Terminal.jsx', async () => {
       terminal.props = props;
       useImperativeHandle(ref, () => ({
         flash: terminal.flash,
+        refreshGrid: terminal.refreshGrid,
         focusInput: () => {
           terminal.focusInput();
           props.onInputFocusChange?.(true);
@@ -469,6 +471,7 @@ beforeEach(() => {
   terminal.props = null;
   terminal.focusInput.mockReset();
   terminal.flash.mockReset();
+  terminal.refreshGrid.mockReset();
   terminal.blurInput.mockReset();
   terminal.forwardPageKey.mockReset();
   bottomDock.focusComposer.mockReset();
@@ -1956,12 +1959,14 @@ describe('App management dimensions', () => {
     expect(screen.getByRole('button', { name: /左右分屏/ }).closest('.sheet-row'))
       .toBe(screen.getByRole('button', { name: /上下分屏/ }).closest('.sheet-row'));
     api.getWindows.mockResolvedValueOnce([{ ...loneWindow, width: 81 }]);
+    api.getPanes.mockResolvedValueOnce([{ ...lonePane[0], width: 81 }]);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '窗口宽度 +1' }));
       await flush();
     });
 
     expect(api.resizeWindow).toHaveBeenCalledWith('@1', 81, null);
+    expect(terminal.refreshGrid).toHaveBeenCalledWith('width');
     expect(screen.getByText('81 列')).toBeTruthy();
   });
 
@@ -1980,6 +1985,78 @@ describe('App management dimensions', () => {
     expect(screen.getByText('25 行')).toBeTruthy();
     expect(windowBarProps().panes.find((pane) => pane.id === '%1')).toMatchObject({ height: 12 });
     expect(terminal.flash).toHaveBeenCalledWith({ cols: 39, rows: 12 });
+    expect(terminal.refreshGrid).toHaveBeenCalledWith('height');
+  });
+
+  it('refreshes the displayed pane when its neighbor takes columns', async () => {
+    await renderManagedSession();
+    await act(async () => { await windowBarProps().onManagePane('%2'); });
+    api.getPanes.mockResolvedValueOnce(stalePanes.map(pane => ({
+      ...pane, width: pane.id === '%1' ? 38 : 41,
+    })));
+    fireEvent.click(screen.getByRole('button', { name: '分屏宽度 +1' }));
+    await flush();
+    expect(terminal.refreshGrid).toHaveBeenCalledWith('width');
+  });
+
+  it('ignores a manual size readback after switching panes', async () => {
+    await renderManagedSession();
+    await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
+    const pending = deferred<typeof stalePanes>();
+    api.getPanes.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole('button', { name: '窗口高度 +1' }));
+    await flush();
+    act(() => windowBarProps().onSelectPane('%2'));
+    await act(async () => pending.resolve(stalePanes.map(pane => ({...pane, height: 25}))));
+    expect(terminal.refreshGrid).not.toHaveBeenCalled();
+    expect(terminal.flash).not.toHaveBeenCalled();
+  });
+
+  it.each(['pane', 'window'])('drops a late %s readback after a newer size was accepted', async target => {
+    await renderManagedSession();
+    await act(async () => {
+      if (target === 'pane') await windowBarProps().onManagePane('%1');
+      else await windowBarProps().onManageWindow(staleWindow);
+    });
+    const step = screen.getByRole('button', { name: target === 'pane' ? '分屏宽度 +1' : '窗口宽度 +1' });
+    const late = deferred<typeof stalePanes>();
+    api.getPanes.mockReturnValueOnce(late.promise);
+    api.getWindows.mockResolvedValueOnce([{ ...staleWindow, width: 81 }]);
+    fireEvent.click(step);
+    await flush();
+    api.getPanes.mockResolvedValueOnce(stalePanes.map(pane => ({ ...pane, width: 41 })));
+    api.getWindows.mockResolvedValueOnce([{ ...staleWindow, width: 82 }]);
+    fireEvent.click(step);
+    await flush();
+    await act(async () => late.resolve(stalePanes.map(pane => ({ ...pane, width: 40 }))));
+    expect(windowBarProps().panes[0]?.width).toBe(41);
+    expect(screen.getByText(target === 'pane' ? '41 列' : '82 列')).toBeTruthy();
+    expect(terminal.refreshGrid).toHaveBeenCalledOnce();
+  });
+
+  it('fits both accepted row counts when a second click returns to the initial height', async () => {
+    await renderManagedSession();
+    await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
+    const first = deferred<typeof stalePanes>();
+    const second = deferred();
+    api.getPanes.mockReturnValueOnce(first.promise);
+    api.getWindows.mockResolvedValueOnce([{ ...staleWindow, height: 25 }]);
+    fireEvent.click(screen.getByRole('button', { name: '窗口高度 +1' }));
+    await flush();
+    api.resizeWindow.mockReturnValueOnce(second.promise);
+    fireEvent.click(screen.getByRole('button', { name: '窗口高度 −1' }));
+    await flush();
+    await act(async () => {
+      first.resolve(stalePanes.map(pane => ({ ...pane, height: 25 })));
+      // Accept both readbacks in a single React batch.
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(terminal.refreshGrid).toHaveBeenCalledWith('height');
+      second.resolve({ ok: true });
+    });
+    await flush();
+    expect(terminal.refreshGrid.mock.calls).toEqual([['height'], ['height']]);
   });
 
   it('refreshes the pane dimensions from tmux before opening split management', async () => {
@@ -2015,6 +2092,7 @@ describe('App management dimensions', () => {
     });
     expect(windowBarProps().panes.find((pane) => pane.id === '%1')?.width).toBe(42);
     await act(async () => { resolveOld(stalePanes); await flush(); });
+    expect(terminal.refreshGrid).toHaveBeenLastCalledWith('width');
     expect(windowBarProps().panes.find((pane) => pane.id === '%1')?.width).toBe(42);
     expect(api.getPanes).toHaveBeenLastCalledWith('@1', { fresh: true });
     await act(async () => {
@@ -2095,6 +2173,7 @@ describe('App management dimensions', () => {
       fireEvent.click(screen.getAllByRole('button', { name: target === 'pane' ? /恢复分屏比例/ : /恢复自动尺寸/ })[0]!);
       await flush();
     });
+    expect(terminal.refreshGrid).toHaveBeenLastCalledWith('width');
     expect(windowBarProps().panes.find((pane) => pane.id === '%1')?.width).toBe(42);
     await act(async () => { resolveOld(stalePanes); await flush(); });
     expect(windowBarProps().panes.find((pane) => pane.id === '%1')?.width).toBe(42);
@@ -2153,6 +2232,7 @@ describe('App management dimensions', () => {
       await flush();
     });
     expect(api.resizePane).toHaveBeenCalledWith('%1', null, 13);
+    expect(terminal.refreshGrid).toHaveBeenCalledWith('height');
     expect(screen.getByText('13 行')).toBeTruthy();
     expect(windowBarProps().panes.find((pane) => pane.id === '%1')).toMatchObject({ height: 13 });
 
@@ -2279,6 +2359,7 @@ describe('App management dimensions', () => {
       await flush();
     });
     expect(api.resizeRexGrid).toHaveBeenLastCalledWith(first, { axis: 'width', id: split, delta: 10 });
+    expect(terminal.refreshGrid).toHaveBeenCalledWith('width');
     expect(screen.getByText('94 列')).toBeTruthy();
     expect(windowBarProps().panes[0]?.layout).toMatchObject({ width: .6 });
     await act(async () => { oldMap.resolve(panes(.5, 84)); await pendingMap; });
@@ -2306,6 +2387,7 @@ describe('App management dimensions', () => {
     expect(screen.queryByRole('button', { name: '恢复分屏布局' })).toBeNull();
     expect(windowBarProps().panes[0]?.width).toBe(84);
     expect(terminal.flash).not.toHaveBeenCalled();
+    expect(terminal.refreshGrid).toHaveBeenCalledTimes(2);
   });
 
   it('locks the Rex size controls when an earlier divider to restore gains an owner', async () => {
@@ -5397,14 +5479,18 @@ describe('project ordinary terminal composition',()=>{
   expect(sheet.getByText('100 列')).toBeTruthy();
   expect(sheet.getByText('34 行')).toBeTruthy();
   reportWindow({ ...size, width: 101 });
+  api.getPanes.mockResolvedValue([{ ...f.pane, id: target.paneId, width: 101, height: f.pane.height }]);
   fireEvent.click(sheet.getByRole('button', {name:'窗口宽度 +1'}));
   await flush();
   expect(api.resizeWindow).toHaveBeenLastCalledWith(target.windowId, 101, null);
   reportWindow({ ...size, width: 101, height: 44 });
+  api.getPanes.mockResolvedValue([{ ...f.pane, id: target.paneId, width: 101, height: 44 }]);
   fireEvent.click(sheet.getByRole('button', {name:'窗口高度 +10'}));
   await flush();
   expect(api.resizeWindow).toHaveBeenLastCalledWith(target.windowId, null, 44);
+  expect(terminal.refreshGrid.mock.calls).toEqual(kind === 'terminal' ? [['width'], ['height']] : []);
   reportWindow(size);
+  api.getPanes.mockResolvedValue([f.pane]);
   fireEvent.click(sheet.getAllByRole('button', {name:'恢复自动尺寸'})[0]!);
   await flush();
   expect(api.restoreWindowSize).toHaveBeenCalledWith(target.windowId);

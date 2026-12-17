@@ -87,6 +87,7 @@ export interface TerminalProps {
 export interface TerminalHandle {
   getSize(): { cols: number; rows: number } | null;
   flash(size?: { cols: number; rows: number }): void;
+  refreshGrid(axis: 'width' | 'height'): void;
   getFontSize(): { size: number; auto: boolean } | null;
   setFontSize(size: number): number | null;
   autoFont(): void;
@@ -259,8 +260,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   // after changing the size from outside the effect scope.
   const fitRef = useRef<(() => void) | null>(null);
   const settleLayoutFitRef = useRef<(() => void) | null>(null);
-  // Bridge the pager's fit-height button to its pane-local fresh-frame fit request.
-  const fitScreenRequestRef = useRef<(() => void) | null>(null);
+  // The pager and explicit grid changes both need a frame newer than the request.
+  const fitScreenRequestRef = useRef<((reason: 'pager' | 'width' | 'height') => void) | null>(null);
   // One-shot flag: the keyboard just collapsed → the next fit keeps the cursor in view (scroll-into-view)
   // instead of jumping to the first line, so you don't lose your editing spot. Set in the inset effect.
   const collapseKeepCursorRef = useRef(false);
@@ -285,6 +286,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       return term ? { cols: term.cols, rows: term.rows } : null;
     },
     flash,
+    refreshGrid: axis => fitScreenRequestRef.current?.(axis),
     // Settings-modal font controls (A−/A+/自适应). The two-finger pinch still works the same;
     // these are just an explicit way to drive the same persisted size.
     getFontSize: () => {
@@ -412,6 +414,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     let fitScreenPending = false;
     let fitScreenVerifying = false;
     let fitRequestPending = false;
+    let fitReason: 'pager' | 'width' | 'height' = 'pager';
     let fitRequestVersion = 0;
     let streamSeedFitVersion = 0;
     let hadDesktopSelection = false;
@@ -824,8 +827,8 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (insetRef.current === 0) fullAvailRef.current = avail; // remember the real keyboard-down usable height
       const cellH = curH / term.rows;
 
-      // "适配高度" (pager button): size the font so the WHOLE pane (paneRows) fits the screen with no
-      // scrollback (⇒ the cursor is always addressable), pinned as a manual size. Two steps:
+      // Fit the whole pane after a row change or the pager's "适配高度". Only the pager
+      // should pin a manual font preference across panes. Two steps:
       //  1) jump to a linear estimate against the real keyboard-DOWN usable height (fullAvailRef — NOT the
       //     tiny keyboard-up slice `avail`, NOT clientHeight which over-counts the strip under the dock);
       //  2) verify against the ACTUAL cell height and shrink a step at a time until all paneRows fit —
@@ -835,7 +838,6 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         const cur = term.options.fontSize || 14;
         const est = Math.max(MIN_FIT_FONT_SIZE, Math.min(40, Math.round(cur * (fullAvailRef.current || avail) / (paneRows * cellH))));
         fitScreenVerifying = true;
-        fontRef.current = est; setFont(est); // pin manual so auto-shrink won't fight it
         if (est !== cur) {
           term.options.fontSize = est;
           requestAnimationFrame(() => fit(pass, generation));
@@ -846,13 +848,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         const rows = Math.floor((fullAvailRef.current || avail) / cellH); // rows that actually fit now
         const cur = term.options.fontSize || 14;
         if (rows < paneRows && cur > MIN_FIT_FONT_SIZE) { // a row is still cut → shrink one and re-check
-          fontRef.current = cur - 1; setFont(cur - 1);
           term.options.fontSize = cur - 1;
           requestAnimationFrame(() => fit(pass, generation));
           return;
         }
         fitScreenVerifying = false; // all paneRows fit (or hit the min font) → settle
-        fontRef.current = cur; setFont(cur);
+        if (fitReason === 'pager') { fontRef.current = cur; setFont(cur); }
       }
 
       // Auto font-shrink only when the keyboard is down. Keyboard up keeps the font and just drops rows
@@ -1394,7 +1395,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       if (!recoveringInBackground) {
         if (fitRequestPending) {
           fitRequestPending = false;
-          fitScreenPending = true;
+          fitScreenPending = fitReason !== 'width';
           streamSeedNeedsFit = true; // identical dimensions/content still need the requested fit
         }
         if (streamSeedNeedsFit) scheduleFit();
@@ -1470,7 +1471,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
           && Number.isFinite(hist.height) && hist.height > 0;
         if (fitFreshFrame) {
           fitRequestPending = false;
-          fitScreenPending = true;
+          fitScreenPending = fitReason !== 'width';
         }
         // A desktop wheel stream remains live while the request is in flight. Preserve the position the
         // user has reached NOW, not the stale position from request start (notably after reversing direction).
@@ -1698,7 +1699,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
             }
             paneRows = frame.paneRows;
             fitRequestPending = false;
-            fitScreenPending = true;
+            fitScreenPending = fitReason !== 'width';
           }
           scheduleFit();
         }
@@ -1787,7 +1788,9 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       startLoop();
     };
     wakeRef.current = wake;
-    fitScreenRequestRef.current = () => {
+    fitScreenRequestRef.current = reason => {
+      // A column step immediately following a row step still needs to finish the row fit.
+      if (reason !== 'width' || !(fitRequestPending || fitScreenPending || fitScreenVerifying)) fitReason = reason;
       fitRequestVersion += 1;
       fitGeneration += 1; // invalidate already queued fits/paints before requesting current pane geometry
       fitScreenPending = false;
@@ -1981,7 +1984,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
 
   // 定位 toggle: turn the cursor-line highlight on/off and apply it right away (locateRef redraws it).
   const toggleLocate = () => { const v = !locateOn; setLocateOn(v); locateOnRef.current = v; locateRef.current?.(); };
-  const fitScreen = () => fitScreenRequestRef.current?.();
+  const fitScreen = () => fitScreenRequestRef.current?.('pager');
 
   // Copy the live selection, then drop the highlight + bubble. navigator.clipboard only exists in
   // a secure context (https/localhost); over plain http we fall back to a throwaway textarea +
