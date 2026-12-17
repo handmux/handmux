@@ -3905,19 +3905,20 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .chat-ts.ts-me { align-self: flex-end; }
 .chat-ts.ts-them { align-self: flex-start; }
+/* Use the existing 8px gaps for the tap targets without overlapping either message. */
 .chat-answer-actions {
-  align-self: flex-start; display: flex; align-items: center; margin: -6px 0 -4px;
+  align-self: flex-start; display: flex; align-items: center; margin: -8px 0 -6px;
   color: var(--ct-muted); user-select: none;
 }
 .chat-answer-actions .chat-ts { align-self: center; margin: 0; }
 .chat-answer-actions button {
-  display: grid; place-items: center; width: 34px; height: 44px; padding: 0; border: 0;
-  border-radius: 12px; background: transparent; color: inherit; touch-action: manipulation;
+  display: grid; place-items: center; width: 34px; height: 24px; padding: 0; border: 0;
+  border-radius: 6px; background: transparent; color: inherit; touch-action: manipulation;
 }
 .chat-answer-actions button:active, .chat-answer-actions button[aria-expanded="true"] {
   color: var(--ct-ink); background: var(--ct-chip);
 }
-.chat-answer-actions svg { width: 17px; height: 17px; }
+.chat-answer-actions svg { width: 14px; height: 14px; }
 .cc-context-popover.chat-answer-info {
   position: fixed; right: auto; bottom: auto; width: max-content; max-width: calc(100vw - 16px);
 }
