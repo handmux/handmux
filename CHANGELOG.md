@@ -15,6 +15,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 「查看回答」中手动输入的答案也会像选中的选项一样高亮显示。
+
 - 确认删除项目时会一并关闭项目管理的 Agent 和终端，包括托管进来的会话。仅从本机移除项目或归档项目时，运行中的会话会保留。
 - 文档下载结果改为浮动通知，避免挤动「更多」菜单里的按钮。
 - 「绑定会话」在未绑定项目的设备上也会隐藏保留 HandMux 自动生成名称的项目 Agent 和终端会话。

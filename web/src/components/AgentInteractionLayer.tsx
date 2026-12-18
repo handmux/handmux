@@ -176,7 +176,7 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
                   {options.map((label, i) => <Choice key={i} option={{ id: String(i), label }} active={i === selected} />)}
                 </div>}
                 {answer === undefined ? <p className="chat-gate-hint">{t('agentConversation.answerUnavailable')}</p>
-                  : (selected === undefined || selected < 0) && <div className="agent-interaction-input">{answer}</div>}
+                  : (selected === undefined || selected < 0) && <div className="agent-interaction-input on">{answer}</div>}
               </section>;
             })}
           </div>

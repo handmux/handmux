@@ -173,7 +173,7 @@ describe('shared Conversation Timeline contract', () => {
       clientRequestId: 'question-answer:region', text: 'a draft', owner: 'timeline', status: 'unknown', createdAt: 1,
     }] }} />);
     fireEvent.click(screen.getByRole('button', { name: '已回答 Which?' }));
-    expect(screen.getByText('Other route')).toBeTruthy();
+    expect(screen.getByText('Other route').classList.contains('on')).toBe(true);
     expect(screen.getByRole('radio', { checked: false })).toBeTruthy();
     expect(screen.queryByText('a draft')).toBeNull();
     expect(screen.queryByRole('textbox')).toBeNull();

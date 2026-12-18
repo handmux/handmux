@@ -4446,7 +4446,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   min-height: 44px; padding: 8px 12px; border: 1px solid var(--ct-chip-line); border-radius: 10px;
   background: var(--ct-chip); color: var(--ct-ink); touch-action: manipulation; transition: background .12s, border-color .12s;
 }
-.chat-gate-opt.on { background: color-mix(in srgb, var(--ct-accent) 16%, transparent); border-color: var(--ct-accent); }
+.chat-gate-opt.on, .agent-interaction-input.on { background: color-mix(in srgb, var(--ct-accent) 16%, transparent); border-color: var(--ct-accent); }
 .chat-gate-opt-label {
   overflow: hidden; font-size: 15px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
