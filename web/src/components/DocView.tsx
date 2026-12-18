@@ -388,11 +388,17 @@ export default function DocView({
   // same mechanics as Dropdown), on Back, or on the ✕.
   useEffect(() => {
     if (!infoOpen) return undefined;
-    const onPointerDown = (event: PointerEvent): void => {
+    const onOutside = (event: Event): void => {
+      // Keep the frame inert through pointerup. Chromium can retarget the same tap into it.
+      if (event.type === 'pointerdown' && event.target instanceof Element && event.target.closest('.doc-html-viewport')) return;
       if (!(event.target instanceof Node) || !infoRef.current?.contains(event.target)) setInfoOpen(false);
     };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('click', onOutside, true);
+    return () => {
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('click', onOutside, true);
+    };
   }, [infoOpen]);
 
   useEffect(() => () => {
@@ -719,7 +725,9 @@ export default function DocView({
       {toolbar}
       <div className="doc-html-scroll">
         <div className="doc-html-viewport" style={{ width: htmlViewport?.width }}>
-          {htmlViewport?.editor ?? <iframe className="doc-iframe" sandbox="allow-scripts" srcDoc={content || ''} title={name} />}
+          {/* Frame events never reach the reader. Let the viewport receive the dismissing tap. */}
+          {htmlViewport?.editor ?? <iframe className="doc-iframe" sandbox="allow-scripts" srcDoc={content || ''} title={name}
+            style={infoOpen ? { pointerEvents: 'none' } : undefined} />}
         </div>
       </div>
     </div>

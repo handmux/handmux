@@ -153,6 +153,26 @@ describe('DocView', () => {
     expect(f.getAttribute('sandbox')).toBe('allow-scripts');
     expect(f.getAttribute('srcdoc')).toContain('<h1>hi</h1>');
   });
+  it('lets a tap on the HTML viewport dismiss file info without replacing the frame', async () => {
+    await render({ type: 'html', name: 'r.html', content: '<button>test</button>' });
+    const frame = container.querySelector('.doc-iframe');
+    await click(container.querySelector('.doc-info > button'));
+    await click(container.querySelector('.doc-info-title'));
+    expect(frame.style.pointerEvents).toBe('none');
+    await act(() => frame.parentElement.dispatchEvent(new Event('pointerdown', { bubbles: true })));
+    expect(frame.style.pointerEvents).toBe('none');
+    await click(frame.parentElement);
+    expect(container.querySelector('.doc-info-pop')).toBeNull();
+    expect(container.querySelector('.doc-iframe')).toBe(frame);
+    expect(frame.style.pointerEvents).toBe('');
+  });
+  it.each(['markdown', 'text'])('dismisses file info on an outside click without pointerdown in %s', async type => {
+    await render({ type, name: 'file', content: 'hello' });
+    await click(container.querySelector('.doc-info > button'));
+    expect(container.querySelector('.doc-info-pop')).not.toBeNull();
+    await click(container.querySelector('.doc-md-wrap'));
+    expect(container.querySelector('.doc-info-pop')).toBeNull();
+  });
   it('renders an image (ImageViewer) with the object-URL and a zoom pill', async () => {
     await render({ type: 'image', name: 'a.png', content: 'blob:fake' });
     const img = container.querySelector('img.doc-image');
