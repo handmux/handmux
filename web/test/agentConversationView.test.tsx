@@ -3272,6 +3272,34 @@ describe('generic Agent Conversation UI', () => {
     expect(screen.getByRole('group', { name: '回答信息' }).textContent).toBe('本轮耗时' + expected);
   });
 
+  it('jumps to the start during output and only follows new text again after returning to the bottom', () => {
+    const reply = (text: string) => controller({ items: [{
+      key: 'stream', provisional: true, live: true,
+      item: { kind: 'message', role: 'assistant', content: [{ type: 'text', text }] },
+    }] });
+    const { container, rerender } = render(<AgentConversationView conversation={reply('first')} />);
+    const viewport = container.querySelector<HTMLElement>('.chat-scroll')!;
+    const row = viewport.querySelector<HTMLElement>('[data-completed-entry-key="stream"]')!;
+    let height = 900;
+    Object.defineProperties(viewport, { clientHeight: { value: 300 }, scrollHeight: { get: () => height + 112 } });
+    viewport.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300);
+    row.getBoundingClientRect = () => new DOMRect(0, 100 - viewport.scrollTop, 300, height);
+    row.querySelector('.chat-them')!.getBoundingClientRect = row.getBoundingClientRect;
+    viewport.scrollTop = viewport.scrollHeight - viewport.clientHeight;
+    fireEvent.scroll(viewport);
+    expect(row.querySelector('.chat-answer-actions')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '跳转到开头' }));
+    expect(viewport.scrollTop).toBe(92);
+    height += 200;
+    rerender(<AgentConversationView conversation={reply('first second')} />);
+    expect(viewport.scrollTop).toBe(92);
+    expect(container.querySelector('.chat-answer-start')).toBeNull();
+    fireEvent.click(container.querySelector('.new-output')!);
+    height += 200;
+    rerender(<AgentConversationView conversation={reply('first second third')} />);
+    expect(viewport.scrollTop).toBe(viewport.scrollHeight);
+  });
+
   it('floats a jump control only while reading inside a completed long answer and keeps the reading anchor', () => {
     const observed = new Map<Element, ResizeObserverCallback>();
     vi.stubGlobal('ResizeObserver', class {

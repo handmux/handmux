@@ -156,10 +156,8 @@ function anchorMotion(element: HTMLElement, anchor: NonNullable<ReturnType<typeo
 
 function answerStartTarget(viewport: HTMLElement, anchor: ReturnType<typeof visiblePageAnchor>) {
   if (!anchor || anchor.offset >= 0 || !viewport.clientHeight) return null;
-  const children = Array.from(anchor.row.children);
-  if (!children.some(child => child.classList.contains('chat-answer-actions'))) return null;
-  // Only the answer body counts, not its attachments or action bar.
-  const body = children.find(child => child.classList.contains('chat-them'))?.getBoundingClientRect();
+  if (anchor.row.dataset.messageRole !== 'assistant') return null;
+  const body = anchor.row.querySelector(':scope > .chat-them')?.getBoundingClientRect();
   const top = viewport.getBoundingClientRect().top;
   if (!body || body.height <= viewport.clientHeight || body.top >= top || body.bottom <= top) return null;
   // Keep the shortcut through the footer and bottom padding until the next row enters.
@@ -896,7 +894,8 @@ export default function AgentConversationView({
           const plan = historicalPlans.get(index);
           const outgoing = outgoingByKey.get(key);
           return (
-            <div key={key} className="chat-entry-row" data-completed-entry-key={key}>
+            <div key={key} className="chat-entry-row" data-completed-entry-key={key}
+              data-message-role={message.type === 'text' ? message.role : undefined}>
               {message.questions ? message.questions.map((question) => {
                 const status = questionStatus(question);
                 const attempt = questionAttempt(question.id);
