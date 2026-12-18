@@ -55,6 +55,10 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      - run: npx playwright install --with-deps chromium webkit
+        working-directory: web
+      - run: npm run test:conversation-browser
+        working-directory: web
 
   package:
     runs-on: ubuntu-latest
