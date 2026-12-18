@@ -15,6 +15,8 @@ interface Diagram {
   source: string;
   image: Promise<string>;
   showSource: boolean;
+  removeControls?: () => void;
+  error?: HTMLElement;
 }
 
 // Mermaid normally exports a responsive SVG (width="100%"). As a standalone image
@@ -53,36 +55,43 @@ function DiagramViewer({ url, onClose }: { url: string; onClose: () => void }) {
 }
 
 // Run after useDocCodeCopy so source and diagram share one copy button.
-// Cache each fence's render and view choice, clearing its controls before the next patch.
+// Keep completed previews and their listeners for as long as the fence stays mounted.
 export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string) {
-  const cache = useRef<Diagram[]>([]);
+  const cache = useRef(new Map<HTMLElement, Diagram>());
   const [viewer, setViewer] = useState<string | null>(null);
   useLayoutEffect(() => {
     const previous = cache.current;
-    cache.current = [];
-    if (!root.current || !html.includes('data-chat-mermaid')) return;
+    cache.current = new Map();
+    if (!root.current || !html.includes('data-chat-mermaid')) {
+      // Rendering can be disabled without changing the Markdown itself.
+      for (const diagram of previous.values()) diagram.removeControls?.();
+      return;
+    }
     let disposed = false;
-    const cleanups: Array<() => void> = [];
     for (const code of root.current.querySelectorAll<HTMLElement>('pre > code[data-chat-mermaid]')) {
       const scroller = code.closest<HTMLElement>('.doc-code-scroll');
       const shell = scroller?.parentElement;
       if (!scroller || !shell) continue;
       const source = code.textContent ?? '';
-      const cached = previous[cache.current.length];
+      const cached = previous.get(code);
       const diagram: Diagram = cached?.source === source ? cached : {
         source,
         showSource: false,
         // An SVG image cannot execute scripts or navigate via diagram links.
         image: renderMermaidSvg(source).then(diagramUrl),
       };
-      cache.current.push(diagram);
+      cache.current.set(code, diagram);
+      if (diagram.error) {
+        shell.after(diagram.error);
+        continue;
+      }
+      if (diagram.removeControls) continue;
       const fail = (reason: string) => {
-        if (disposed) return;
         const note = document.createElement('div');
         note.className = 'md-mermaid-error chat-copy-ignore';
         note.textContent = t('doc.mermaidFailedDetails', { reason });
         shell.after(note);
-        cleanups.push(() => note.remove());
+        diagram.error = note;
       };
       void diagram.image.then(url => {
         if (disposed) return;
@@ -93,12 +102,6 @@ export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string
         preview.onclick = () => setViewer(url);
         const img = document.createElement('img');
         img.alt = 'Mermaid';
-        img.onerror = () => {
-          scroller.hidden = false;
-          preview.remove();
-          toggle.remove();
-          fail(t('imageviewer.loadFailed'));
-        };
         const toggle = document.createElement('button');
         toggle.type = 'button';
         toggle.className = 'chat-mermaid-toggle chat-copy-ignore';
@@ -113,20 +116,28 @@ export function useChatMermaid(root: RefObject<HTMLElement | null>, html: string
         };
         toggle.onclick = () => { diagram.showSource = !diagram.showSource; update(); };
         update();
-        img.src = url;
-        preview.append(img);
-        shell.prepend(toggle, preview);
-        cleanups.push(() => {
+        diagram.removeControls = () => {
           img.onerror = null;
           scroller.hidden = false;
           preview.remove();
           toggle.remove();
-        });
-      }, error => fail(error instanceof Error ? error.message : t('doc.mermaidLoadFailed')));
+        };
+        img.onerror = () => {
+          if (!root.current?.contains(img)) return;
+          diagram.removeControls?.();
+          delete diagram.removeControls;
+          fail(t('imageviewer.loadFailed'));
+        };
+        img.src = url;
+        preview.append(img);
+        shell.prepend(toggle, preview);
+      }, error => {
+        if (!disposed) fail(error instanceof Error ? error.message : t('doc.mermaidLoadFailed'));
+      });
     }
     return () => {
       disposed = true;
-      cleanups.forEach(cleanup => cleanup());
+      for (const diagram of cache.current.values()) diagram.error?.remove();
     };
   }, [root, html]);
   return viewer && <DiagramViewer url={viewer} onClose={() => setViewer(null)} />;

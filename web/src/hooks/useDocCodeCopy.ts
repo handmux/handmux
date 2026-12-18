@@ -70,6 +70,17 @@ type CopyTargets = WeakMap<Node, { current: Node }>;
 // point at the retained live source, including when it sits inside a quote.
 function patchAssistant(live: Element, staged: Element, targets: CopyTargets) {
   let current = live.firstChild;
+  // Mermaid prepends controls and may hide the source. For an unchanged fence,
+  // leave those controls mounted and patch the source and copy button as usual.
+  if (live.firstElementChild?.classList.contains('chat-mermaid-toggle')) {
+    const source = live.querySelector<HTMLElement>(':scope > .doc-code-scroll');
+    const incoming = staged.firstElementChild;
+    if (source && incoming instanceof HTMLElement && incoming.querySelector('pre > code[data-chat-mermaid]')
+      && source.firstElementChild?.isEqualNode(incoming.firstElementChild)) {
+      current = source;
+      incoming.hidden = source.hidden;
+    }
+  }
   for (const next of Array.from(staged.childNodes)) {
     if (!current) {
       live.append(next);

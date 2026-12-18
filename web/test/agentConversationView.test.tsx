@@ -3513,6 +3513,18 @@ describe('generic Agent Conversation UI', () => {
       shift = 0;
       rerender(<AgentConversationView conversation={reply(marker + '--')} />);
       expect(visibleTop()).toBe(-10);
+      // In the gap above item 8, keep that first visible item, not the entire list.
+      if (kind === 'list') {
+        shift = 64;
+        scroll.scrollTop = 459;
+        fireEvent.scroll(scroll);
+        expect(visibleTop()).toBe(5);
+        shift = 0;
+        rerender(<AgentConversationView conversation={reply(marker + '----')} />);
+        expect(visibleTop()).toBe(5);
+        scroll.scrollTop = 410;
+        fireEvent.scroll(scroll);
+      }
       // The browser already applied part of the next displacement.
       shift = 90;
       scroll.scrollTop += 30;
@@ -3543,7 +3555,7 @@ describe('generic Agent Conversation UI', () => {
     expect(scroll.scrollTop).toBe(410);
   });
 
-  it.each(['header', 'browser scroll'] as const)(
+  it.each(['header', 'browser scroll', 'scroll up', 'scroll down'] as const)(
     'preserves reading position when a streamed table changes the %s', mode => {
       const reply = (tail: string) => controller({items: [{
         key: 'stream', provisional: true, live: true,
@@ -3573,7 +3585,7 @@ describe('generic Agent Conversation UI', () => {
         if (this === scroll) return new DOMRect(0, 0, 300, 300);
         if (this.matches('thead, .chat-copy-ignore')) return new DOMRect(0, 100 - scroll.scrollTop, 300, 50);
         if (this instanceof HTMLTableRowElement) {
-          const extra = mode === 'header' && patched() ? 36 : 0;
+          const extra = mode !== 'browser scroll' && patched() ? 36 : 0;
           return new DOMRect(0, 100 + this.rowIndex * 50 + (this.rowIndex ? extra : 0) - scroll.scrollTop,
             300, this.rowIndex ? 50 : 50 + extra);
         }
@@ -3584,8 +3596,11 @@ describe('generic Agent Conversation UI', () => {
       const reading = mode === 'header' ? 110 : 410;
       scroll.scrollTop = reading;
       fireEvent.scroll(scroll);
+      // The compositor moved before the scroll event, just as the header grew.
+      const movement = mode === 'scroll up' ? -8 : mode === 'scroll down' ? 12 : 0;
+      scroll.scrollTop += movement;
       rerender(<AgentConversationView conversation={reply('| next | row |')} />);
-      expect(scroll.scrollTop).toBe(reading);
+      expect(scroll.scrollTop).toBe(reading + movement + (movement ? 36 : 0));
     },
   );
 

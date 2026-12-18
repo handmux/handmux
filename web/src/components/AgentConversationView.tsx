@@ -94,7 +94,8 @@ function markdownAnchor(row: HTMLElement, viewportTop: number) {
     if (index === end) break;
     const node = children[index]!;
     const offset = node.getBoundingClientRect().top - viewportTop;
-    if ((path.length && offset > 1) || node.classList.contains('chat-copy-ignore')) break;
+    // In a gap between siblings, anchor the first visible sibling.
+    if ((path.length && index === 0 && offset > 1) || node.classList.contains('chat-copy-ignore')) break;
     const { display, position } = getComputedStyle(node);
     if (!display || display.startsWith('inline') || display === 'table-cell' || display === 'none'
       || position === 'absolute' || position === 'fixed') break;
@@ -142,6 +143,15 @@ function visiblePageAnchor(element: HTMLElement, reading = false) {
     row, offset: row.getBoundingClientRect().top - viewportTop, scrollTop: element.scrollTop,
     block: reading ? markdownAnchor(row, viewportTop) : null,
   };
+}
+
+function anchorMotion(element: HTMLElement, anchor: NonNullable<ReturnType<typeof visiblePageAnchor>>) {
+  const viewportTop = element.getBoundingClientRect().top;
+  const block = anchor.block?.();
+  const delta = (block?.node ?? anchor.row).getBoundingClientRect().top - viewportTop
+    - (block?.offset ?? anchor.offset);
+  const scrolled = element.scrollTop - anchor.scrollTop;
+  return { viewportTop, block, delta, scrolled, scrollOnly: Math.abs(delta + scrolled) < 1 };
 }
 
 function answerStartTarget(viewport: HTMLElement, anchor: ReturnType<typeof visiblePageAnchor>) {
@@ -288,7 +298,6 @@ export default function AgentConversationView({
   const olderRequestFirstKeyRef = useRef<string | null>(null);
   const visibleMessageCountRef = useRef(0);
   const pageAnchorRef = useRef<ReturnType<typeof visiblePageAnchor>>(null);
-  const beforeLayoutTopRef = useRef<number>();
   const [settledRequest, setSettledRequest] = useState(0);
   const [pageError, setPageError] = useState<string | null>(null);
   const [historyFitsViewport, setHistoryFitsViewport] = useState(false);
@@ -653,7 +662,7 @@ export default function AgentConversationView({
     const timer = window.setTimeout(() => setShowEntrySpinner(true), HISTORY_SPINNER_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [locatingCompletedEntry]);
-  const syncTranscriptPosition = useCallback((beforeLayoutTop?: number) => {
+  const syncTranscriptPosition = useCallback((afterPatch = false) => {
     const element = scrollRef.current;
     if (element && !pointerGestureActiveRef.current && stickBottomRef.current && !readingRef.current) {
       element.scrollTop = element.scrollHeight;
@@ -664,15 +673,8 @@ export default function AgentConversationView({
       if (anchor && element.contains(anchor.row)) {
         // React keeps the row keyed by message ID. Correct only the remaining
         // displacement after any native scroll anchoring, before the next paint.
-        const viewportTop = element.getBoundingClientRect().top;
-        const block = anchor.block?.();
-        const delta = (block?.node ?? anchor.row).getBoundingClientRect().top - viewportTop
-          - (block?.offset ?? anchor.offset);
-        const scrolled = element.scrollTop - anchor.scrollTop;
-        if (scrolled && Math.abs(delta + scrolled) < 1 && beforeLayoutTop !== anchor.scrollTop) {
-          // Respect a user scroll ahead of its event, but discard any additional
-          // viewport shift caused by WebKit while patching the Markdown.
-          if (beforeLayoutTop !== undefined && beforeLayoutTop !== element.scrollTop) element.scrollTop = beforeLayoutTop;
+        const { viewportTop, block, delta, scrolled, scrollOnly } = anchorMotion(element, anchor);
+        if (!afterPatch && scrolled && scrollOnly) {
           rememberPosition(element);
         } else if (scrolled || Math.abs(delta) >= 1) {
           if (Math.abs(delta) >= 1) element.scrollTop += delta;
@@ -685,13 +687,17 @@ export default function AgentConversationView({
     }
   }, [rememberPosition]);
   useLayoutEffect(() => {
-    syncTranscriptPosition(beforeLayoutTopRef.current);
-    beforeLayoutTopRef.current = undefined;
+    syncTranscriptPosition(true);
     return () => {
-      // Before the child layout effect patches the DOM, sample readers only.
-      if (readingRef.current && !pointerGestureActiveRef.current) beforeLayoutTopRef.current = scrollRef.current?.scrollTop;
+      // Native scrolling can precede its event. Capture that movement against
+      // the old Markdown so the upcoming reflow correction never undoes it.
+      const element = scrollRef.current;
+      const anchor = pageAnchorRef.current;
+      if (readingRef.current && !pointerGestureActiveRef.current && element && anchor
+        && element.scrollTop !== anchor.scrollTop && element.contains(anchor.row)
+        && anchorMotion(element, anchor).scrollOnly) rememberPosition(element);
     };
-  }, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
+  }, [conversation.items, locatingCompletedEntry, rememberPosition, syncTranscriptPosition]);
   useEffect(() => {
     // Pagination counts normalized items, while tool results are intentionally latent in the
     // transcript. If a page adds only those hidden rows, there is no new DOM height to generate
