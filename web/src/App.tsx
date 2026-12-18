@@ -248,6 +248,13 @@ interface NewWindowTarget {
   cwdPaneId?: string;
 }
 
+interface ProjectCreationTarget {
+  project: Project;
+  navigationEpoch: number;
+  bindingGeneration: number;
+  requireBound: boolean;
+}
+
 interface ProjectAdoptionTarget {
   id: string; kind: 'agent'|'terminal'; project: Project; navigationEpoch: number; bindingGeneration: number; account: number;
   edit?: {kind:'agent';role:ProjectAgentRole}|{kind:'terminal';snapshot:ProjectTerminalSnapshot;initialName:string;initialDescription:string};
@@ -645,7 +652,9 @@ export default function App() {
     if(document.activeElement instanceof HTMLElement)document.activeElement.blur();
     setProjectDeleteError(null);setProjectRoleMenu({project,role,roles,terminals,sizeMenu:Symbol(),openedEpoch:sessionSelectionRef.current});
   };
-  const [projectRoleSheet, setProjectRoleSheet] = useState<{project: Project; role: ProjectAgentRole | null} | null>(null);
+  const [projectRoleSheet, setProjectRoleSheet] = useState<
+    (ProjectCreationTarget & {role: null}) | {project: Project; role: ProjectAgentRole} | null
+  >(null);
   const restoringProjectRoleHistory=useRef(false);
   useBackButton(!!projectRoleMenu, () => {
     if(restoringProjectRoleHistory.current){restoringProjectRoleHistory.current=false;return;}
@@ -707,9 +716,7 @@ export default function App() {
   projectAdoptionRef.current = projectAdoption;
   const closeProjectAdoption = (): void => { projectAdoptionRef.current = null; setProjectAdoption(null); };
   const projectTerminalNavigationRef = useRef<{id: string; epoch: number} | null>(null);
-  const [projectNewTerminal, setProjectNewTerminal] = useState<{
-    project: Project; requestId: string; navigationEpoch: number; bindingGeneration: number;
-  } | null>(null);
+  const [projectNewTerminal, setProjectNewTerminal] = useState<(ProjectCreationTarget & {requestId: string}) | null>(null);
   const projectNewTerminalRef = useRef(projectNewTerminal);
   projectNewTerminalRef.current = projectNewTerminal;
   const [projectTerminalMenu, setProjectTerminalMenu] = useState<{
@@ -2449,9 +2456,19 @@ export default function App() {
     projectPagePreferencesDirty.current = true;
   };
 
+  const projectCreationTarget = (project: Project): ProjectCreationTarget => ({
+    project, navigationEpoch: sessionSelectionRef.current,
+    bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0,
+    requireBound: perspectiveRef.current !== 'project' || projectSelectionRef.current?.projectId !== project.id,
+  });
+  const canOpenCreatedItem = (target: ProjectCreationTarget): boolean =>
+    target.navigationEpoch === sessionSelectionRef.current
+    && target.bindingGeneration === (projectBindingGenerationRef.current.get(target.project.id) ?? 0)
+    && (!target.requireBound || getBoundProjects().includes(target.project.id));
+
   const openNewProjectAgent = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    setProjectRoleSheet({project, role: null});
+    setProjectRoleSheet({...projectCreationTarget(project), role: null});
     setProjectAddTarget(null);
   };
   const openProjectAdoption = (project: Project, kind:'agent'|'terminal'): void => {
@@ -2524,9 +2541,7 @@ export default function App() {
   };
   const openNewProjectTerminal = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    setProjectNewTerminal({project, requestId: createRequestId('terminal'),
-      navigationEpoch: sessionSelectionRef.current,
-      bindingGeneration: projectBindingGenerationRef.current.get(project.id) ?? 0});
+    setProjectNewTerminal({...projectCreationTarget(project), requestId: createRequestId('terminal')});
     setProjectAddTarget(null);
   };
 
@@ -2569,15 +2584,11 @@ export default function App() {
       name, ...(cwd ? {cwd} : {}), ...(cmd ? {cmd} : {}), requestId: target.requestId,
     });
     projectTerminals.record(snapshot);
-    if (projectNewTerminalRef.current?.requestId === target.requestId) {
-      setProjectNewTerminal(null);
-      projectNewTerminalRef.current = null;
-    }
-    if (target.navigationEpoch === sessionSelectionRef.current && perspectiveRef.current === 'project'
-      && projectSelectionRef.current?.projectId === target.project.id
-      && target.bindingGeneration === (projectBindingGenerationRef.current.get(target.project.id) ?? 0)
-      && snapshot.runtime.status !== 'exited') {
-      await enterProjectTerminal(target.project, snapshot);
+    if (projectNewTerminalRef.current?.requestId !== target.requestId) return;
+    setProjectNewTerminal(null);
+    projectNewTerminalRef.current = null;
+    if (snapshot.runtime.status !== 'exited' && canOpenCreatedItem(target)) {
+      await enterProjectTerminal(target.project, snapshot, {requireBound: target.requireBound});
     }
   };
 
@@ -5530,7 +5541,13 @@ export default function App() {
         onClose={closeProjectTerminalRename} onSubmit={submitProjectTerminalRename}/>}
       {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
         project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
-        onSaved={role => { recordProjectRole(role); setProjectRoleSheet(null); }} />}
+        onSaved={role => {
+          recordProjectRole(role);
+          setProjectRoleSheet(null);
+          if (projectRoleSheet.role === null && canOpenCreatedItem(projectRoleSheet)) {
+            void enterProjectAgent(projectRoleSheet.project, role, {requireBound: projectRoleSheet.requireBound});
+          }
+        }} />}
       {projectAdoption&&!projectAdoption.edit&&(projectAdoption.kind==='agent'
         ?<AdoptProjectItemSheet key={projectAdoption.id} project={projectAdoption.project} kind="agent" onClose={closeProjectAdoption}
           onRecorded={role=>recordAdoptedProjectAgent(projectAdoption,role)} onAdopted={role=>editAdoptedProjectAgent(projectAdoption.id,role)}/>

@@ -29,7 +29,7 @@ type MockTerminalProps = TerminalProps & {
 };
 
 const projectTerminalApi=vi.hoisted(()=>({listProjectTerminals:vi.fn(),getProjectTerminal:vi.fn(),createProjectTerminal:vi.fn(),renameProjectTerminal:vi.fn(),closeProjectTerminal:vi.fn(),listProjectTerminalCandidates:vi.fn(),adoptProjectTerminal:vi.fn()}));
-const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),restartProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),deleteProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
+const projectRoleApi = vi.hoisted(()=>({getProject:vi.fn(),updateProject:vi.fn(),getProjectAgent:vi.fn(),createProjectAgent:vi.fn(),listProjectAgents:vi.fn(),getProjectAgentRuntime:vi.fn(),getProjectResourceStatus:vi.fn(),startProjectAgent:vi.fn(),restartProjectAgent:vi.fn(),stopProjectAgent:vi.fn(),deleteProjectAgent:vi.fn(),listProjectAgentCandidates:vi.fn(),adoptProjectAgent:vi.fn(),updateProjectAgent:vi.fn()}));
 vi.mock('./projectTask/api.js',async(importOriginal)=>({...await importOriginal<typeof import('./projectTask/api.js')>(),...projectRoleApi,...projectTerminalApi}));
 const projectGuideProbe=vi.hoisted(()=>({render:vi.fn()}));
 vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
@@ -6100,12 +6100,40 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();
   expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(f.project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
  });
- it.each(['background','late'])('does not let $0 project terminal creation steal the visible selection',async(mode)=>{
+ it('opens a newly saved Agent without starting it',async()=>{
+  const f=await terminalFixture();
+  const role={id:'created-role',projectId:f.project.id,name:'Builder',agentId:'codex',version:1};
+  api.getAgentCatalog.mockResolvedValue([{id:'codex',label:'Codex',capabilities:{cliLaunch:true}}]);
+  projectRoleApi.createProjectAgent.mockResolvedValue(role);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'stopped',canStart:true,agentId:'codex',roleVersion:1,continuity:'new'});
+  act(()=>windowBarProps().onNewWindow());
+  fireEvent.click(screen.getByRole('button',{name:'新建 Agent'}));await flush();
+  fireEvent.change(requiredElement(document,'#project-agent-name'),{target:{value:role.name}});
+  fireEvent.click(screen.getByRole('button',{name:'Agent 类型'}));
+  fireEvent.click(screen.getByRole('option',{name:'Codex'}));
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  fireEvent.click(within(screen.getByRole('dialog',{name:'添加 Agent'})).getByRole('button',{name:'保存'}));await flush();
+  expect(windowBarProps().currentWindowId).toBe(role.id);
+  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
+ });
+ it('opens a terminal created from another bound project in the drawer',async()=>{
+  const f=await terminalFixture(),other={...f.project,id:'other-project',name:'Other project'};
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify([f.project.id,other.id]));
+  act(()=>{roleEntry.drawer!.onAddProjectItem!(other)});
+  fireEvent.click(screen.getByRole('button',{name:'添加终端'}));
+  const created={...f.snapshot,terminal:{...f.terminalResource,id:'created',projectId:other.id}};
+  projectTerminalApi.createProjectTerminal.mockResolvedValue(created);
+  projectTerminalApi.getProjectTerminal.mockResolvedValue(created);
+  projectTerminalApi.listProjectTerminals.mockResolvedValue([created]);
+  fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();
+  expect(windowBarProps().currentWindowId).toBe(created.terminal.id);
+ });
+ it.each(['unbound','late'])('does not let $0 project terminal creation steal the visible selection',async(mode)=>{
   const f=await terminalFixture(),other={...f.project,id:'other-project',name:'Other project'};const created=deferred();
-  act(()=>{roleEntry.drawer!.onAddProjectItem!(mode==='background'?other:f.project)});fireEvent.click(screen.getByRole('button',{name:'添加终端'}));projectTerminalApi.createProjectTerminal.mockReturnValue(created.promise);
+  act(()=>{roleEntry.drawer!.onAddProjectItem!(mode==='unbound'?other:f.project)});fireEvent.click(screen.getByRole('button',{name:'添加终端'}));projectTerminalApi.createProjectTerminal.mockReturnValue(created.promise);
   fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();
   if(mode==='late'){act(()=>{windowBarProps().onSelectWindow({id:f.terminalResource.id,name:'debug',panes:0})});await flush();}
-  await act(async()=>{created.resolve({...f.snapshot,terminal:{...f.terminalResource,id:'created',projectId:mode==='background'?other.id:f.project.id,name:'created'}})});await flush();
+  await act(async()=>{created.resolve({...f.snapshot,terminal:{...f.terminalResource,id:'created',projectId:mode==='unbound'?other.id:f.project.id,name:'created'}})});await flush();
   expect(windowBarProps().currentWindowId).toBe(f.terminalResource.id);expect(terminalProps().pane).toBe(f.pane.id);
  });
  it('keeps the exact terminal disabled during close and returns to the project empty state after confirmation',async()=>{
