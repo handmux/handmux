@@ -16,6 +16,11 @@ import { ChevronRightIcon, CommandIcon, PlusIcon, XIcon } from './icons.jsx';
 // regex is needed on that path.
 const NEW_NAME_RE = /^[A-Za-z0-9-]{1,16}$/;
 
+// Project-created sessions use an operation UUID. Adopted panes use a readable
+// name and the first eight hex digits. These can outlive the ownership marker.
+// Only hide them in this picker: a name alone never establishes ownership.
+const PROJECT_SESSION_NAME = /^hm-[at]-(?:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[\p{L}\p{N}-]{1,48}-[0-9a-f]{8})$/u;
+
 interface HostSession extends TerminalSessionIdentity {
   projectOwned?: boolean;
   id?: string;
@@ -104,7 +109,8 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
 
   if (!open) return null;
 
-  const avail = sessions.filter((s) => !s.projectOwned && !bound.includes(s.name)); // 已绑定的不再展示
+  const avail = sessions.filter(s => !s.projectOwned && !bound.includes(s.name)
+    && (s.backend === 'rex' || !PROJECT_SESSION_NAME.test(s.name)));
 
   const bindExisting = async (session: HostSession): Promise<void> => {
     if (busy) return;

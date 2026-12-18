@@ -10,6 +10,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 「绑定会话」在未绑定项目的设备上也会隐藏保留 HandMux 自动生成名称的项目 Agent 和终端会话。
 - 修复在 HTML 预览中点击正文无法收起右上角「更多」菜单的问题。
 
 ## [0.40.1] - 2026-12-18
