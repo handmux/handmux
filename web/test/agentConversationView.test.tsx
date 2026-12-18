@@ -3471,6 +3471,95 @@ describe('generic Agent Conversation UI', () => {
     expect(container.querySelector('.chat-scroll')).toBeTruthy();
   });
 
+  it.each(['list', 'table', 'paragraph'] as const)(
+    'keeps the visible %s inside a streaming reply steady across repeated reflow', kind => {
+      const part = kind === 'list' ? 'li' : kind === 'table' ? 'tbody tr' : 'p';
+      const prefix = kind === 'table' ? '| name | value |\n|---|---|\n' : '';
+      const rows = Array.from({length: 20}, (_, i) =>
+        kind === 'list' ? '- item ' + i + '\n' : kind === 'table' ? '| item | ' + i + ' |\n' : 'item ' + i + '\n\n');
+      const reply = (suffix: string) => controller({items: [{
+        key: 'stream', provisional: true, live: true,
+        item: {kind: 'message', role: 'assistant', content: [{type: 'text', text: prefix + rows.join('') + suffix}]},
+      }]});
+      const {container, rerender} = render(<AgentConversationView conversation={reply('')} />);
+      const scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+      Object.defineProperties(scroll, {clientHeight: {value: 300}, scrollHeight: {value: 1200}});
+      // jsdom has no layout. Only content above item 8 changes height, not the message origin.
+      let shift = 0;
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+        if (this === scroll) return new DOMRect(0, 0, 300, 300);
+        if (this.matches('thead tr')) return new DOMRect(0, -scroll.scrollTop, 300, 30);
+        if (this.matches(part)) {
+          const index = Array.from(this.parentElement!.children).indexOf(this);
+          return new DOMRect(0, index * 50 + (index >= 8 ? shift : 0) - scroll.scrollTop, 300, 50);
+        }
+        return new DOMRect(0, -scroll.scrollTop, 300, 1200);
+      });
+      const visibleTop = () => scroll.querySelectorAll(part)[8]!.getBoundingClientRect().top;
+      scroll.scrollTop = 900;
+      fireEvent.scroll(scroll);
+      scroll.scrollTop = 410;
+      fireEvent.scroll(scroll);
+      expect(visibleTop()).toBe(-10);
+      shift = 64;
+      rerender(<AgentConversationView conversation={reply('\n-')} />);
+      expect(visibleTop()).toBe(-10);
+      shift = 0;
+      rerender(<AgentConversationView conversation={reply('\n--')} />);
+      expect(visibleTop()).toBe(-10);
+      // The browser already applied part of the next displacement.
+      shift = 90;
+      scroll.scrollTop += 30;
+      rerender(<AgentConversationView conversation={reply('\n---')} />);
+      expect(visibleTop()).toBe(-10);
+    },
+  );
+
+  it.each(['header', 'browser scroll'] as const)(
+    'preserves reading position when a streamed table changes the %s', mode => {
+      const reply = (tail: string) => controller({items: [{
+        key: 'stream', provisional: true, live: true,
+        item: {kind: 'message', role: 'assistant', content: [{type: 'text',
+          text: '| a | b |\n|---|---|\n' + '| A | B |\n'.repeat(25) + tail}]},
+      }]});
+      const {container, rerender} = render(<AgentConversationView conversation={reply('')} />);
+      const scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+      let top = 0;
+      let adjusted = false;
+      const patched = () => scroll.textContent!.includes('next');
+      Object.defineProperties(scroll, {
+        clientHeight: {value: 300}, scrollHeight: {value: 1400},
+        scrollTop: {
+          get() {
+            // WebKit can move the viewport during DOM mutation, before the scroll event.
+            if (mode === 'browser scroll' && !adjusted && patched()) {
+              adjusted = true;
+              top += 333;
+            }
+            return top;
+          },
+          set(value: number) { top = value; },
+        },
+      });
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+        if (this === scroll) return new DOMRect(0, 0, 300, 300);
+        if (this instanceof HTMLTableRowElement) {
+          const extra = mode === 'header' && patched() ? 36 : 0;
+          return new DOMRect(0, 100 + this.rowIndex * 50 + (this.rowIndex ? extra : 0) - scroll.scrollTop,
+            300, this.rowIndex ? 50 : 50 + extra);
+        }
+        return new DOMRect(0, -scroll.scrollTop, 300, 1400);
+      });
+      scroll.scrollTop = 1100;
+      fireEvent.scroll(scroll);
+      const reading = mode === 'header' ? 110 : 410;
+      scroll.scrollTop = reading;
+      fireEvent.scroll(scroll);
+      rerender(<AgentConversationView conversation={reply('| next | row |')} />);
+      expect(scroll.scrollTop).toBe(reading);
+    },
+  );
+
   it('holds the visible message across layout shifts until the reader returns to latest', () => {
     const setReadingAnchor = vi.fn();
     const first = controller({ setReadingAnchor, items: ['above', 'reading', 'latest'].map(key => ({

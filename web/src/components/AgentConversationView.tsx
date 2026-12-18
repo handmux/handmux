@@ -66,11 +66,9 @@ function withinBottomJumpThreshold(element: HTMLElement): boolean {
   return distance <= BOTTOM_JUMP_THRESHOLD_PX;
 }
 
-// Rows are laid out in document order. Locate the first visible row without
-// measuring every message in a long conversation on each scroll event.
-function visiblePageAnchor(element: HTMLElement) {
-  const viewportTop = element.getBoundingClientRect().top;
-  const rows = element.children;
+// Rows and Markdown blocks are laid out in document order. Avoid measuring
+// every message or list item on each scroll event.
+function firstVisibleIndex(rows: HTMLCollection, viewportTop: number) {
   let low = 0;
   let high = rows.length;
   while (low < high) {
@@ -78,10 +76,51 @@ function visiblePageAnchor(element: HTMLElement) {
     if (rows[mid]!.getBoundingClientRect().bottom <= viewportTop + 1) low = mid + 1;
     else high = mid;
   }
-  let row = rows.item(low);
+  return low;
+}
+
+function markdownItems(block: Element) {
+  if (block.matches('ul, ol')) return block.children;
+  if (!block.classList.contains('chat-copy-block')) return;
+  return block.querySelector<HTMLTableElement>(':scope > .md-table-scroll > table')?.rows;
+}
+
+// A long answer can reflow above the reader without moving its message row.
+// Appending Markdown can replace a whole list, so retain its position as well.
+function markdownAnchor(row: HTMLElement, viewportTop: number) {
+  const body = row.querySelector(':scope > .chat-md');
+  if (!body) return null;
+  const index = firstVisibleIndex(body.children, viewportTop);
+  const block = body.children.item(index);
+  if (!block) return null;
+  const items = markdownItems(block);
+  const itemIndex = items ? firstVisibleIndex(items, viewportTop) : -1;
+  const blockTag = block.tagName;
+  const useItem = !!items && itemIndex < items.length;
+  let target = useItem ? items[itemIndex]! : block;
+  const offset = target.getBoundingClientRect().top - viewportTop;
+  const resolve = () => {
+    if (row.contains(target)) return target;
+    const next = body.children.item(index);
+    if (!next || next.tagName !== blockTag || !row.contains(next)) return null;
+    const replacement = useItem ? markdownItems(next)?.item(itemIndex) : next;
+    if (replacement?.tagName !== target.tagName) return null;
+    target = replacement;
+    return target;
+  };
+  return { offset, resolve };
+}
+
+function visiblePageAnchor(element: HTMLElement, reading = false) {
+  const viewportTop = element.getBoundingClientRect().top;
+  const rows = element.children;
+  let row = rows.item(firstVisibleIndex(rows, viewportTop));
   while (row && !row.hasAttribute('data-completed-entry-key')) row = row.nextElementSibling;
   if (!(row instanceof HTMLElement)) return null;
-  return { row, offset: row.getBoundingClientRect().top - viewportTop, scrollTop: element.scrollTop };
+  return {
+    row, offset: row.getBoundingClientRect().top - viewportTop, scrollTop: element.scrollTop,
+    block: reading ? markdownAnchor(row, viewportTop) : null,
+  };
 }
 
 function answerStartTarget(viewport: HTMLElement, anchor: ReturnType<typeof visiblePageAnchor>) {
@@ -228,6 +267,7 @@ export default function AgentConversationView({
   const olderRequestFirstKeyRef = useRef<string | null>(null);
   const visibleMessageCountRef = useRef(0);
   const pageAnchorRef = useRef<ReturnType<typeof visiblePageAnchor>>(null);
+  const beforeLayoutTopRef = useRef<number>();
   const [settledRequest, setSettledRequest] = useState(0);
   const [pageError, setPageError] = useState<string | null>(null);
   const [historyFitsViewport, setHistoryFitsViewport] = useState(false);
@@ -294,7 +334,7 @@ export default function AgentConversationView({
   }, [sessionId]);
 
   const rememberPosition = useCallback((element: HTMLElement | null): void => {
-    const anchor = element && visiblePageAnchor(element);
+    const anchor = element && visiblePageAnchor(element, true);
     pageAnchorRef.current = anchor;
     conversationRef.current.setReadingAnchor?.(anchor?.row.dataset.completedEntryKey ?? null);
   }, []);
@@ -592,7 +632,7 @@ export default function AgentConversationView({
     const timer = window.setTimeout(() => setShowEntrySpinner(true), HISTORY_SPINNER_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [locatingCompletedEntry]);
-  const syncTranscriptPosition = useCallback(() => {
+  const syncTranscriptPosition = useCallback((beforeLayoutTop?: number) => {
     const element = scrollRef.current;
     if (element && !pointerGestureActiveRef.current && stickBottomRef.current && !readingRef.current) {
       element.scrollTop = element.scrollHeight;
@@ -603,13 +643,19 @@ export default function AgentConversationView({
       if (anchor && element.contains(anchor.row)) {
         // React keeps the row keyed by message ID. Correct only the remaining
         // displacement after any native scroll anchoring, before the next paint.
-        const delta = anchor.row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
+        const viewportTop = element.getBoundingClientRect().top;
+        const block = anchor.block?.resolve();
+        const delta = (block ?? anchor.row).getBoundingClientRect().top - viewportTop
+          - (block ? anchor.block!.offset : anchor.offset);
         const scrolled = element.scrollTop - anchor.scrollTop;
-        if (scrolled && Math.abs(delta + scrolled) < 1) {
-          // Only the viewport moved. A native scroll can precede its scroll event.
+        if (scrolled && Math.abs(delta + scrolled) < 1 && beforeLayoutTop !== anchor.scrollTop) {
+          // Respect a user scroll ahead of its event, but discard any additional
+          // viewport shift caused by WebKit while patching the Markdown.
+          if (beforeLayoutTop !== undefined && beforeLayoutTop !== element.scrollTop) element.scrollTop = beforeLayoutTop;
           rememberPosition(element);
         } else if (scrolled || Math.abs(delta) >= 1) {
           if (Math.abs(delta) >= 1) element.scrollTop += delta;
+          if (block) anchor.offset = anchor.row.getBoundingClientRect().top - viewportTop;
           anchor.scrollTop = element.scrollTop;
           lastScrollTopRef.current = element.scrollTop;
         }
@@ -617,7 +663,14 @@ export default function AgentConversationView({
       setAtBottom(withinBottomJumpThreshold(element));
     }
   }, [rememberPosition]);
-  useLayoutEffect(syncTranscriptPosition, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
+  useLayoutEffect(() => {
+    syncTranscriptPosition(beforeLayoutTopRef.current);
+    beforeLayoutTopRef.current = undefined;
+    return () => {
+      // Before the child layout effect patches the DOM, sample readers only.
+      if (readingRef.current && !pointerGestureActiveRef.current) beforeLayoutTopRef.current = scrollRef.current?.scrollTop;
+    };
+  }, [conversation.items, locatingCompletedEntry, syncTranscriptPosition]);
   useEffect(() => {
     // Pagination counts normalized items, while tool results are intentionally latent in the
     // transcript. If a page adds only those hidden rows, there is no new DOM height to generate
