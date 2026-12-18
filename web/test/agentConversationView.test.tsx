@@ -3295,7 +3295,7 @@ describe('generic Agent Conversation UI', () => {
       let height = 300;
       let shift = 0;
       let viewportHeight = 300;
-      Object.defineProperties(viewport, { clientHeight: { get: () => viewportHeight }, scrollHeight: { value: 1200 } });
+      Object.defineProperties(viewport, { clientHeight: { get: () => viewportHeight }, scrollHeight: { get: () => 1230 + shift } });
       viewport.getBoundingClientRect = () => new DOMRect(0, 50, 100, viewportHeight);
       row.getBoundingClientRect = () => new DOMRect(0, 350 + shift - viewport.scrollTop, 100, height + 18);
       row.querySelector('.chat-them')!.getBoundingClientRect = () =>
@@ -3325,8 +3325,11 @@ describe('generic Agent Conversation UI', () => {
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
         .toEqual(['复制回答 Markdown', '回答信息']);
       move(900); // The answer ends exactly at the bottom, with the footer still below.
-      expect(jump()).toBeNull();
-      move(899);
+      expect(jump()).toBeTruthy();
+      move(918); // The action bar is visible.
+      expect(jump()).toBeTruthy();
+      move(930); // At the scroll limit, including bottom padding.
+      expect(jump()).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: '跳转到开头' }));
       expect(jump()).toBeNull();
       expect(viewport.scrollTop).toBe(292);
@@ -3337,7 +3340,10 @@ describe('generic Agent Conversation UI', () => {
       expect(observed.get(row)).toBe(resize);
       fireEvent.click(container.querySelector('.new-output')!);
       expect(setReadingAnchor).toHaveBeenLastCalledWith(null);
-      expect(viewport.scrollTop).toBe(1200);
+      expect(viewport.scrollTop).toBe(1300);
+      const following = document.createElement('div');
+      following.getBoundingClientRect = () => new DOMRect(0, row.getBoundingClientRect().bottom + 12, 100, 400);
+      row.after(following);
       move(900);
       expect(jump()).toBeTruthy();
       move(1231); // Only 39px remain above the next message.

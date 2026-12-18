@@ -161,8 +161,11 @@ function answerStartTarget(viewport: HTMLElement, anchor: ReturnType<typeof visi
   // Only the answer body counts, not its attachments or action bar.
   const body = children.find(child => child.classList.contains('chat-them'))?.getBoundingClientRect();
   const top = viewport.getBoundingClientRect().top;
-  return body && body.top < top && body.bottom > top + viewport.clientHeight
-    ? anchor.row.dataset.completedEntryKey ?? null : null;
+  if (!body || body.height <= viewport.clientHeight || body.top >= top || body.bottom <= top) return null;
+  // Keep the shortcut through the footer and bottom padding until the next row enters.
+  const next = anchor.row.nextElementSibling;
+  if (next && next.getBoundingClientRect().top < top + viewport.clientHeight) return null;
+  return anchor.row.dataset.completedEntryKey ?? null;
 }
 
 // Keep scroll-driven changes local to this floating control. Only the viewport
