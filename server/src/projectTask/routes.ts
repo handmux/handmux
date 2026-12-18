@@ -103,10 +103,16 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
   router.post('/projects/:id/archive', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = bodyRecord(req.body);
-      onlyFields(body, ['expectedVersion']);
+      onlyFields(body, ['expectedVersion', 'closeSessions']);
+      if (body.closeSessions !== undefined && body.closeSessions !== true) {
+        throw new ProjectTaskError('PROJECT_VALIDATION', 400, 'closeSessions must be true when provided');
+      }
+      if (body.closeSessions && (!agentLaunch || !terminals)) {
+        throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED', 409, 'Session management is unavailable');
+      }
       const id = req.params.id ?? '';
-      const input = { expectedVersion: body.expectedVersion };
-      res.json(agentLaunch ? await agentLaunch.archiveProject(id, input, terminals?.confirmPendingAdoptions)
+      const input = { expectedVersion: body.expectedVersion, closeSessions: body.closeSessions === true };
+      res.json(agentLaunch ? await agentLaunch.archiveProject(id, input, terminals)
         : await runtime.requireStore().archiveProject(id, input));
     } catch (error) { forward(error, next); }
   });

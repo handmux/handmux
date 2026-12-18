@@ -1,3 +1,4 @@
+import type { ProjectTerminalRuntime } from './terminalRuntime.js';
 import type { ProjectCarrierRead } from '../agent-runtime/ownedProjectTmux.js';
 import type {PaneAdoption} from '../agent-runtime/adoptPane.js';
 import {AgentLaunchNotCreatedError} from '../agent-runtime/cliLaunch.js';
@@ -246,7 +247,7 @@ export function createProjectAgentLaunchService(options: {
  }
  return {
   ...createAgentAdoption(options,reconcile),
-  async archiveProject(projectId:string,input:{expectedVersion?:unknown},confirmTerminals?:(projectId:string)=>Promise<void>) {
+  async archiveProject(projectId:string,input:{expectedVersion?:unknown;closeSessions?:boolean},terminals?:ProjectTerminalRuntime|null) {
    return options.lock.withLock({operationId:'archive-project-'+projectId},async()=>{
     const projects=options.runtime.requireStore();
     const launches=store();
@@ -264,9 +265,25 @@ export function createProjectAgentLaunchService(options: {
      if(latest?.operationId===intent.operationId && !latest.target)
       launches.put({...latest,target:observed.target,phase:'observed'},intent.operationId);
     }
-    await confirmTerminals?.(projectId);
+    await terminals?.confirmPendingAdoptions(projectId);
     assertRequestAuthority();
-    return projects.archiveProject(projectId,input);
+    // Older clients confirmed removing configuration only. They never authorize session termination.
+    if(input.closeSessions!==true)return projects.archiveProject(projectId,input);
+    if(!terminals)throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Session management is unavailable');
+    const check=async()=>{
+     assertRequestAuthority();
+     projects.assertArchivable(projectId,expectedVersion);
+    };
+    await check();
+    // The workspace lock excludes creation, transfer and replacement throughout both passes.
+    // Check every target before touching the first one. A partial failure retains all receipts
+    // so a retry can distinguish sessions we already closed from unverified launch attempts.
+    const stops=[];
+    for(const intent of launches.list(projectId))stops.push(await prepareAgentStop(intent,check));
+    stops.push(...await terminals.prepareProjectStops(projectId,check));
+    for(const stop of stops)await stop();
+    assertRequestAuthority();
+    return projects.archiveProject(projectId,input,true);
    });
   },
   executionTarget,
@@ -515,6 +532,49 @@ export function createProjectAgentLaunchService(options: {
     } finally {release?.();}
    }));
  }
+ async function prepareAgentStop(intent:ProjectAgentLaunchIntent,check:()=>Promise<void>):Promise<()=>Promise<void>>{
+   const observed=await options.carrier.read(intent);
+   assertRequestAuthority();
+   if(observed.kind!=='owned'){
+    if(intent.adoption?.operationId===intent.operationId && !intent.target && await options.carrier.adoption?.discardStaging(intent))
+     return async()=>{};
+    assertAgentGone(intent,observed);
+    return async()=>{};
+   }
+   const checkRun=()=>{
+    const lease=options.currentRun(observed.target.paneId);
+    if(lease && (lease.signal.aborted || lease.ref.agentId!==intent.agentId || !lease.process
+     || (intent.process && !sameProcess(lease.process,intent.process))))
+     throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent process identity changed; refresh before deleting');
+   };
+   checkRun();
+   const current=()=>{
+    const latest=store().get(intent.roleId);
+    if(!latest || latest.operationId!==intent.operationId || latest.ownerToken!==intent.ownerToken)
+     throw new ProjectTaskError('VERSION_CONFLICT',409,'Project Agent launch changed');
+    return latest;
+   };
+   // Freeze even a recovered create response before any destruction. Preserve it on unknown stop.
+   const pinned={...current(),target:observed.target};
+   store().put(pinned,intent.operationId);
+   return async()=>{
+    const result=await options.carrier.destroy(pinned,async()=>{
+     await check();assertRequestAuthority();current();checkRun();
+    });
+    assertRequestAuthority();
+    assertAgentGone(pinned,result);
+   };
+ }
+ function assertAgentGone(intent:ProjectAgentLaunchIntent,observed:CarrierObservation):void{
+   if(observed.kind==='mismatch')throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent terminal identity changed; refresh its status before deleting');
+   if(observed.kind==='missing' && !intent.target && intent.phase==='dispatched'){
+    // A never-observed dispatched create can still be in flight outside this server after a crash.
+    throw new ProjectTaskError('PROJECT_AGENT_LAUNCH_UNCONFIRMED',409,'Agent launch was never confirmed. Check the original tmux server before retrying deletion.');
+   }
+   if(observed.kind!=='missing'){
+    throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Agent stop could not be confirmed; configuration is kept. Retry reading its status');
+   }
+ }
  async function remove(projectId:string,roleId:string,input:Record<string,unknown>):Promise<void>{
    const expectedVersion=requireExpectedVersion(input.expectedVersion,'PROJECT_AGENT_VALIDATION');
    const configOnly=input.configOnly;
@@ -531,36 +591,8 @@ export function createProjectAgentLaunchService(options: {
     // A pending move may still own a staging pane. Keep the reservation until it is reconciled.
     if(configOnly && pendingAdoption)throw new ProjectTaskError('PROJECT_AGENT_ADOPTION_PENDING',409,'Finish the pending Agent move or use normal deletion first');
     if(intent && !configOnly){
-     const checkRun=()=>{
-      const paneId=intent.target?.paneId;if(!paneId)return;
-      const lease=options.currentRun(paneId);
-      if(lease && (lease.signal.aborted || lease.ref.agentId!==intent.agentId || !lease.process
-       || (intent.process && (lease.process.pid!==intent.process.pid || lease.process.startedAt!==intent.process.startedAt || lease.process.tty!==intent.process.tty))))
-       throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent process identity changed; refresh before deleting');
-     };
-     let observed=await options.carrier.read(intent);assertRequestAuthority();
-     if(pendingAdoption && observed.kind!=='owned' && await options.carrier.adoption?.discardStaging(intent)) {
-      await check(); assertRequestAuthority();
-      await options.runtime.requireStore().deleteProjectAgent(projectId,roleId,expectedVersion);
-      return;
-     }
-     if(observed.kind==='owned'){
-      intent.target=observed.target;checkRun();
-      // Freeze even a recovered create response before any destruction. Preserve it on unknown stop.
-      const latest=store().get(roleId);
-      if(!latest || latest.operationId!==intent.operationId)throw new Error('Project Agent launch changed');
-      const pinned={...latest,target:observed.target};
-      store().put(pinned,intent.operationId);
-      observed=await options.carrier.destroy(pinned,async()=>{await check();assertRequestAuthority();checkRun();});assertRequestAuthority();
-     }
-     if(observed.kind==='mismatch')throw new ProjectTaskError('PROJECT_AGENT_IDENTITY_MISMATCH',409,'Agent terminal identity changed; refresh its status before deleting');
-     if(observed.kind==='missing' && !intent.target && intent.phase==='dispatched'){
-      // A never-observed dispatched create can still be in flight outside this server after a crash.
-      throw new ProjectTaskError('PROJECT_AGENT_LAUNCH_UNCONFIRMED',409,'Agent launch was never confirmed. Check the original tmux server before retrying deletion.');
-     }
-     if(observed.kind!=='missing'){
-      throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Agent stop could not be confirmed; configuration is kept. Retry reading its status');
-     }
+     const stop=await prepareAgentStop(intent,check);
+     await stop();
     }
     await check();assertRequestAuthority();
     await options.runtime.requireStore().deleteProjectAgent(projectId,roleId,expectedVersion);

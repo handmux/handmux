@@ -117,6 +117,28 @@ export function createProjectTerminalRuntime(options: {
         }
         return snapshot(intent, await options.carrier.read(intent));
     }
+    function assertGone(intent: ProjectTerminalIntent, observation: CarrierObservation) {
+        if (observation.kind !== 'missing' || !intent.target)
+            throw new PublicApiError(409, 'PROJECT_TERMINAL_STOP_UNCONFIRMED', 'Terminal stop could not be confirmed; refresh its status before closing');
+    }
+    async function prepareStop(intent: ProjectTerminalIntent, check: () => Promise<void>): Promise<() => Promise<void>> {
+        const observation = await options.carrier.read(intent);
+        assertRequestAuthority();
+        if (observation.kind !== 'owned') {
+            if (intent.adoption && !intent.target && await options.carrier.adoption?.discardStaging(intent))
+                return async () => {};
+            assertGone(intent, observation);
+            return async () => {};
+        }
+        intent.target = observation.target;
+        intent.phase = 'observed';
+        store().put(intent);
+        return async () => {
+            const result = await options.carrier.destroy(intent, check);
+            assertRequestAuthority();
+            assertGone(intent, result);
+        };
+    }
     return {
         ...createTerminalAdoption(options, active, snapshot),
         readSelection,
@@ -203,6 +225,21 @@ export function createProjectTerminalRuntime(options: {
                 return { ...pinned.terminal };
             });
         },
+        // The archive operation holds the workspace lock. Mark terminal receipts closed
+        // together with the project in the final transaction, never during preflight.
+        async prepareProjectStops(projectId: string, check: () => Promise<void>) {
+            const stops = [];
+            for (const intent of store().list(projectId)) {
+                const { id, version } = intent.terminal;
+                stops.push(await prepareStop(intent, async () => {
+                    await check();
+                    const current = requireIntent(projectId, id);
+                    if (current.closedAt || current.terminal.version !== version || current.operationId !== intent.operationId)
+                        throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal changed; refresh before closing');
+                }));
+            }
+            return stops;
+        },
         async close(projectId: string, id: string, input: Record<string, unknown>): Promise<void> {
             const expected = requireExpectedVersion(input.expectedVersion);
             return options.lock.withLock({ operationId: `project-terminal-${id}` }, async () => {
@@ -212,23 +249,8 @@ export function createProjectTerminalRuntime(options: {
                 const intent = requireIntent(projectId, id);
                 if (intent.closedAt)
                     return;
-                let observation = await options.carrier.read(intent);
-                assertRequestAuthority();
-                if (intent.adoption && !intent.target && observation.kind !== 'owned' && await options.carrier.adoption?.discardStaging(intent)) {
-                    await check();
-                    // Retain the request receipt so a queued retry cannot move the original shell after closure.
-                    intent.closedAt = new Date().toISOString();
-                    store().put(intent);
-                    return;
-                }
-                if (observation.kind === 'owned') {
-                    intent.target = observation.target;
-                    intent.phase = 'observed';
-                    store().put(intent);
-                    observation = await options.carrier.destroy(intent, check);
-                }
-                if (observation.kind !== 'missing' || !intent.target)
-                    throw new PublicApiError(409, 'PROJECT_TERMINAL_STOP_UNCONFIRMED', 'Terminal stop could not be confirmed; refresh its status before closing');
+                const stop = await prepareStop(intent, check);
+                await stop();
                 await check();
                 intent.closedAt = new Date().toISOString();
                 store().put(intent);

@@ -52,8 +52,11 @@ export async function updateProject(id:string,input:{name?:string;description?:s
 }
 export const renameProject = (id:string,name:string,expectedVersion:number):Promise<Project> => updateProject(id,{name},expectedVersion);
 
-export const archiveProject = async (id: string, expectedVersion: number): Promise<Project> => (
-  project(await requestJson(`/api/projects/${encodeURIComponent(id)}/archive`, json('POST', { expectedVersion })))
+export const archiveProject = async (id: string, expectedVersion: number, options?: { closeSessions: true }): Promise<Project> => (
+  project(await requestJson(`/api/projects/${encodeURIComponent(id)}/archive`, {
+    ...json('POST', { expectedVersion, closeSessions: options?.closeSessions }),
+    timeoutMs: 30000,
+  }))
 );
 
 export async function listTasks(

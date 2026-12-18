@@ -335,11 +335,12 @@ export default function Drawer({
     if (projectActionBusyRef.current) return;
     projectActionBusyRef.current = true; setProjectDeleteBusy(true); setProjectDeleteError(null);
     try {
-      await archiveProject(project.id, project.version);
+      await archiveProject(project.id, project.version, { closeSessions: true });
       projectAgents.removeProject(project.id);
     } catch (error) {
       await refreshConflict(project, error);
-      setProjectDeleteError({id: project.id, message: error instanceof Error ? error.message : String(error)});
+      const detail = error instanceof Error ? error.message : String(error);
+      setProjectDeleteError({id: project.id, message: detail + ' ' + t('project.deleteRetry')});
     } finally { projectActionBusyRef.current = false; setProjectDeleteBusy(false); }
   };
   const moveProject = (id: string, direction: 'up' | 'down'): void => {

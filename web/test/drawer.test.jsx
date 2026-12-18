@@ -1445,11 +1445,11 @@ describe('shared project deletion',()=>{
  it('keeps local unbind separate and confirms deletion before removing catalog and own binding',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});await projectMenu();
   expect(actionButton('从本机移除')).toBeTruthy();await clickAction('删除项目');expect(archiveProject).not.toHaveBeenCalled();
-  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目及相关Agent配置吗？此操作不会删除项目文件和代码。');
+  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将关闭项目内所有 Agent 和终端（含托管），保留文件和代码。');
   await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
   archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('删除项目');
-  await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1);
+  await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1,{closeSessions:true});
   expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects'))).toEqual(['p2']);
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
   listProjects.mockResolvedValue([secondProject]);await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list')).toBeNull();expect(container.textContent).not.toContain('demo');
@@ -1469,8 +1469,9 @@ describe('shared project deletion',()=>{
   archiveProject.mockRejectedValueOnce(failure).mockResolvedValue({...project,archivedAt:'now',version:3});getProject.mockResolvedValue({...project,version:2});
   await projectMenu();await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
   expect(projectNames()).toEqual(['demo','Other']);expect(container.querySelector('[role="alert"]').textContent).toContain(failure.message);
+  expect(container.querySelector('[role="alert"]').textContent).toContain('部分会话可能已关闭');
   expect(actionButton('删除项目').disabled).toBe(false);await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
-  expect(archiveProject).toHaveBeenLastCalledWith('p1',conflict?2:1);expect(projectNames()).toEqual(['Other']);
+  expect(archiveProject).toHaveBeenLastCalledWith('p1',conflict?2:1,{closeSessions:true});expect(projectNames()).toEqual(['Other']);
  });
 });
 
@@ -1484,7 +1485,7 @@ describe('project menu summary',()=>{
   expect(summary.querySelector('button,svg')).toBeNull();
   expect(summary.compareDocumentPosition(container.querySelector('.sheet-action')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await clickAction('删除项目');expect(summary.children[0].textContent).toBe(path);
-  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目及相关Agent配置吗？此操作不会删除项目文件和代码。');expect(archiveProject).not.toHaveBeenCalled();
+  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将关闭项目内所有 Agent 和终端（含托管），保留文件和代码。');expect(archiveProject).not.toHaveBeenCalled();
  });
  it('leaves the terminal menu presentation without project metadata',async()=>{
   await render();await waitForSessions();await act(async()=>container.querySelector('.session-section-menu').click());

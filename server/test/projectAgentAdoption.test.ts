@@ -294,6 +294,55 @@ it('keeps a surviving shell accessible in the terminal perspective after startin
   expect((await f.run(['display-message', '-p', '-t', source.ref.paneId, '#{window_name}'])).trim()).toBe('Driver');
 });
 
+it('closes only the current project sessions after explicit deletion confirmation', async () => {
+  const f = await fixture();
+  const sibling = await f.pane(['new-session', '-d', '-s', 'source'], 'keep');
+  const agent = await f.pane(['split-window', '-h', '-d', '-t', sibling.ref.paneId], 'move');
+  await f.adopt(agent.ref.paneId, agent.ref.runId, 'agent').expect(200);
+  const shell = (await f.run(['new-session', '-d', '-s', 'work', '-P', '-F', '#{pane_id}', '/bin/sh', '-i'])).trim();
+  const choice = (await f.terminals.candidates(f.projectId)).find(row => row.paneId === shell)!;
+  await f.terminals.adopt(f.projectId, { ...choice, requestId: 'shell' });
+  await f.terminals.create(f.projectId, { requestId: 'created' });
+  const archive = (expectedVersion = 1, closeSessions: unknown = true) =>
+    f.auth(request(f.app).post(f.base + '/archive')).send({ expectedVersion, closeSessions });
+  await archive(1, 'true').expect(400);
+  await archive(2).expect(409);
+  expect(await f.sessions()).toHaveLength(4);
+  await archive().expect(200);
+  await archive().expect(200);
+  expect((await f.run(['list-panes', '-a', '-F', '#{pane_id}'])).trim()).toBe(sibling.ref.paneId);
+  expect((await f.roles.getProject(f.projectId)).archivedAt).toBeTruthy();
+});
+
+it('checks pending deliveries and every identity before closing, then preserves receipts for retry', async () => {
+  const f = await fixture();
+  const role = await f.roles.createProjectAgent(f.projectId, { name: 'Dev', agentId: 'codex' });
+  await f.launch.start(f.projectId, role.id, { expectedVersion: 1, requestId: 'agent' });
+  await f.terminals.create(f.projectId, { requestId: 'terminal' });
+  const archive = () => f.auth(request(f.app).post(f.base + '/archive')).send({ expectedVersion: 1, closeSessions: true });
+  const destroy = vi.spyOn(f.carrier, 'destroy');
+  const task = await f.roles.createTask({ projectId: f.projectId, title: 'Queue', status: 'draft' });
+  const db = f.runtime.requireDatabase();
+  db.prepare(`INSERT INTO project_task_executions(id,task_id,project_id,role_id,request_id,phase,record_json)
+    VALUES ('e',?,?,?,'request','queued','{}')`).run(task.id, f.projectId, role.id);
+  await archive().expect(409);
+  db.exec("UPDATE project_task_executions SET closed_at='done' WHERE id='e'");
+  vi.spyOn(f.terminalCarrier, 'read').mockResolvedValueOnce({kind: 'mismatch'});
+  await archive().expect(409);
+  expect(destroy).not.toHaveBeenCalled();
+  expect(await f.sessions()).toHaveLength(2);
+  vi.spyOn(f.terminalCarrier, 'destroy').mockResolvedValueOnce({kind: 'unknown'});
+  await archive().expect(409);
+  expect(await f.sessions()).toHaveLength(1);
+  expect((await f.roles.getProject(f.projectId)).archivedAt).toBeNull();
+  expect(await f.roles.listProjectAgents(f.projectId)).toHaveLength(1);
+  expect(await f.terminals.list(f.projectId)).toHaveLength(1);
+  await archive().expect(200);
+  expect(destroy).toHaveBeenCalledTimes(1);
+  expect(await f.sessions()).toHaveLength(0);
+  expect(db.prepare('SELECT count(*) AS n FROM project_terminals WHERE closed_at IS NULL').get()?.n).toBe(0);
+});
+
 it('releases the retained Agent to terminal selection on project archive and permits adopting it again', async () => {
   const f = await fixture();
   const source = await f.pane(['new-session', '-d', '-s', '研发', '-n', '评审'], 'solo');

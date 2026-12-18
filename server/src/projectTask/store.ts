@@ -74,7 +74,8 @@ export interface ProjectTaskStore extends ProjectAgentStore, ProjectTasksStore {
   getProject(id: string): Promise<Project>;
   createProject(input: { name?: unknown; rootPath?: unknown; description?: unknown }): Promise<Project>;
   updateProject(id: string, input: { name?: unknown; description?: unknown; expectedVersion?: unknown }): Promise<Project>;
-  archiveProject(id: string, input: { expectedVersion?: unknown }): Promise<Project>;
+  assertArchivable(id: string, expectedVersion: number): void;
+  archiveProject(id: string, input: { expectedVersion?: unknown }, sessionsClosed?: boolean): Promise<Project>;
   listTasks(options: { projectId?: unknown; bucket?: unknown }): Promise<Task[]>;
   getTask(id: string): Promise<Task>;
   createTask(input: Record<string, unknown>): Promise<Task>;
@@ -321,9 +322,26 @@ export function createProjectTaskStore(
     if(db.prepare("SELECT id FROM project_task_executions WHERE task_id=? AND closed_at IS NULL AND phase IN ('queued','dispatching','unknown','accepted') LIMIT 1").get(id) || db.prepare('SELECT id FROM tasks WHERE id=? AND continuation_pending=1').get(id))
       throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Use the project task actions to change a task with execution history');
   };
+  // Run before any destructive tmux operation, then again inside the archive transaction.
+  function assertArchivable(id: string, expectedVersion: number): void {
+    const current = requireProject(id);
+    if (current.archivedAt || current.version !== expectedVersion) {
+      throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project changed; refresh before archiving');
+    }
+    if(db.prepare("SELECT e.id FROM project_task_executions e JOIN tasks t ON t.id=e.task_id WHERE e.project_id=? AND e.closed_at IS NULL AND e.phase IN ('queued','dispatching','unknown') LIMIT 1").get(id))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before archiving this project');
+    const pendingMove=db.prepare(`SELECT 1 FROM project_agent_launches l
+      JOIN project_agent_roles r ON r.id=l.role_id WHERE r.project_id=?
+      AND json_extract(l.record_json,'$.adoption.operationId')=l.operation_id
+      AND json_extract(l.record_json,'$.target') IS NULL LIMIT 1`).get(id);
+    const pendingTerminal=db.prepare(`SELECT 1 FROM project_terminals WHERE project_id=? AND closed_at IS NULL
+      AND json_extract(record_json,'$.adoption') IS NOT NULL AND json_extract(record_json,'$.target') IS NULL LIMIT 1`).get(id);
+    if(pendingTerminal)throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending terminal move before deleting this project');
+    if(pendingMove) throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending Agent move before deleting this project');
+  }
   const agents = createProjectAgentStore(db, { requireProject, randomUUID, now, notifyWrite });
   return {
     ...agents,
+    assertArchivable,
     ...createProjectTasksStore(db, {requireProject, randomUUID, now, notifyWrite}),
     async listProjects({ archived = false } = {}): Promise<Project[]> {
       const rows = db.prepare(`
@@ -403,24 +421,17 @@ export function createProjectTaskStore(
       return requireProject(id);
     },
 
-    async archiveProject(id, input): Promise<Project> {
+    async archiveProject(id, input, sessionsClosed = false): Promise<Project> {
       const expectedVersion = requireExpectedVersion(input.expectedVersion);
       const timestamp = now().toISOString();
       transaction(() => {
         const current = requireProject(id);
         if (current.archivedAt) return;
-        if (current.version !== expectedVersion) {
-          throw new ProjectTaskError('VERSION_CONFLICT', 409, 'Project changed; refresh before archiving');
+        assertArchivable(id, expectedVersion);
+        if (sessionsClosed) {
+          db.prepare(`UPDATE project_terminals SET closed_at=?,record_json=json_set(record_json,'$.closedAt',?)
+            WHERE project_id=? AND closed_at IS NULL`).run(timestamp, timestamp, id);
         }
-        if(db.prepare("SELECT e.id FROM project_task_executions e JOIN tasks t ON t.id=e.task_id WHERE e.project_id=? AND e.closed_at IS NULL AND e.phase IN ('queued','dispatching','unknown') LIMIT 1").get(id))throw new ProjectTaskError('TASK_TRANSITION_INVALID',409,'Cancel or reconcile pending task messages before archiving this project');
-        const pendingMove=db.prepare(`SELECT 1 FROM project_agent_launches l
-          JOIN project_agent_roles r ON r.id=l.role_id WHERE r.project_id=?
-          AND json_extract(l.record_json,'$.adoption.operationId')=l.operation_id
-          AND json_extract(l.record_json,'$.target') IS NULL LIMIT 1`).get(id);
-        const pendingTerminal=db.prepare(`SELECT 1 FROM project_terminals WHERE project_id=? AND closed_at IS NULL
-          AND json_extract(record_json,'$.adoption') IS NOT NULL AND json_extract(record_json,'$.target') IS NULL LIMIT 1`).get(id);
-        if(pendingTerminal)throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending terminal move before deleting this project');
-        if(pendingMove) throw new ProjectTaskError('PROJECT_AGENT_STOP_UNCONFIRMED',409,'Finish or remove the pending Agent move before deleting this project');
         db.prepare('DELETE FROM project_agent_roles WHERE project_id = ?').run(id);
         const result = db.prepare(`
           UPDATE projects SET archived_at = ?, version = version + 1, updated_at = ?
