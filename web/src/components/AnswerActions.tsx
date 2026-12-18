@@ -99,12 +99,12 @@ export function AnswerActions({ text, info, children }: {
     if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
   }}>
     {children}
-    {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
-      aria-expanded={open} onClick={() => setOpen(!open)}><InfoIcon /></button>}
     <button type="button" aria-label={t(copied ? 'common.copied' : 'chat.answer.copy')}
       onClick={async () => setCopied(await copyText(text))}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </button>
+    {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
+      aria-expanded={open} onClick={() => setOpen(!open)}><InfoIcon /></button>}
     {showInfo && open && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(false)} />}
     {copied === false && <OverlayPortal><div role="status" className="doc-toast">{t('common.copyFailed')}</div></OverlayPortal>}
   </div>;
