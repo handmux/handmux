@@ -129,7 +129,7 @@ import DirPicker from './components/DirPicker.jsx';
 import DocLinkPopover from './components/DocLinkPopover.jsx';
 import IdeaPanel from './components/IdeaPanel.jsx';
 import Changelog from './components/Changelog.jsx';
-import { FolderIcon, ChevronRightIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, PlayIcon, StopIcon, XIcon } from './components/icons.jsx';
+import { FolderIcon, HomeIcon, CommandIcon, TerminalMark, AgentMark, BulbIcon, MonitorIcon, GlobeIcon, GitIcon, GaugeIcon, ArrowUpIcon, PencilIcon, SplitHIcon, SplitVIcon, PaneMapIcon, PlayIcon, StopIcon, XIcon } from './components/icons.jsx';
 import { useKeyboardInset } from './hooks/useKeyboardInset.js';
 import { useWorkspaceViewport } from './hooks/useWorkspaceViewport.js';
 import { useAsrAvailable } from './voice/useAsrAvailable.js';
@@ -5773,7 +5773,7 @@ export default function App() {
             className="win-tab project-home-tab"
             aria-label={t('project.page.back')} title={t('project.page.back')}
             onClick={returnToProject}>
-            <ChevronRightIcon />
+            <HomeIcon />
           </button>}
           trackWindowId={projectRoleMenu&&projectRoleMenu.project.id===selectedProjectId?projectRoleMenu.role.id:projectTerminalMenu&&projectTerminalMenu.project.id===selectedProjectId?projectTerminalMenu.snapshot.terminal.id:null}
           windowAgents={Object.fromEntries(projectTabRoles.map(role=>[role.id,role.agentId]))}

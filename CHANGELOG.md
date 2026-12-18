@@ -8,6 +8,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 - 助手回复和 Markdown 文件预览支持行内和独立数学公式。长公式可左右滑动，复制整条回复时保留公式源码。
 
+### Changed
+
+- 项目标签栏的返回按钮改用小房子图标。回答末尾的信息按钮在左，复制按钮在右。
+
 ### Fixed
 
 - 确认删除项目时会一并关闭项目管理的 Agent 和终端，包括托管进来的会话。仅从本机移除项目或归档项目时，运行中的会话会保留。

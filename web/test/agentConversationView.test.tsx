@@ -3323,7 +3323,7 @@ describe('generic Agent Conversation UI', () => {
       const actions = row.querySelector('.chat-answer-actions')!;
       expect(actions.firstElementChild?.classList.contains('chat-ts')).toBe(true);
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
-        .toEqual(['复制回答 Markdown', '回答信息']);
+        .toEqual(['回答信息', '复制回答 Markdown']);
       move(900); // The answer ends exactly at the bottom, with the footer still below.
       expect(jump()).toBeNull();
       move(899);
