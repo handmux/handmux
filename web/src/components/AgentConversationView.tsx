@@ -288,8 +288,8 @@ export default function AgentConversationView({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<HTMLDivElement>(null);
-  const stickBottomRef = useRef(true);
-  const readingRef = useRef(false);
+  // A reading gesture can start before its first scroll provides a visible anchor.
+  const positionRef = useRef<'following' | ReturnType<typeof visiblePageAnchor>>('following');
   const pointerGestureActiveRef = useRef(false);
   const pointerStartYRef = useRef(0);
   const lastScrollTopRef = useRef(0);
@@ -298,7 +298,6 @@ export default function AgentConversationView({
   const olderRequestVisibleCountRef = useRef<number | null>(null);
   const olderRequestFirstKeyRef = useRef<string | null>(null);
   const visibleMessageCountRef = useRef(0);
-  const pageAnchorRef = useRef<ReturnType<typeof visiblePageAnchor>>(null);
   const [settledRequest, setSettledRequest] = useState(0);
   const [pageError, setPageError] = useState<string | null>(null);
   const [historyFitsViewport, setHistoryFitsViewport] = useState(false);
@@ -366,13 +365,12 @@ export default function AgentConversationView({
 
   const rememberPosition = useCallback((element: HTMLElement | null): void => {
     const anchor = element && visiblePageAnchor(element, true);
-    pageAnchorRef.current = anchor;
+    positionRef.current = element ? anchor : 'following';
     conversationRef.current.setReadingAnchor?.(anchor?.row.dataset.completedEntryKey ?? null);
   }, []);
   useLayoutEffect(() => () => rememberPosition(null), [rememberPosition, sessionId]);
   const enterReadingMode = (): void => {
-    readingRef.current = true;
-    stickBottomRef.current = false;
+    if (positionRef.current === 'following') positionRef.current = null;
   };
 
   const copy = useConversationLongPressCopy({
@@ -600,27 +598,27 @@ export default function AgentConversationView({
   const locatingCompletedEntry = completedEntryPending && conversation.status === 'ready'
     && completedEntryCanonicalReady && !completedEntryRefreshed;
 
-  const scrollToBottom = useCallback((): void => {
-    if (completedEntryRequest > 0) consumeCompletedEntry(completedEntryRequest);
+  const pinToBottom = useCallback(() => {
     const element = scrollRef.current;
-    rememberPosition(null);
     if (element) {
       element.scrollTop = element.scrollHeight;
       lastScrollTopRef.current = element.scrollTop;
     }
-    readingRef.current = false;
-    stickBottomRef.current = true;
     setAtBottom(true);
+  }, []);
+  const scrollToBottom = useCallback((): void => {
+    if (completedEntryRequest > 0) consumeCompletedEntry(completedEntryRequest);
+    rememberPosition(null);
+    pinToBottom();
     if (conversationRef.current.atLatest === false) {
       void conversationRef.current.loadLatest?.().catch(() => {});
     }
-  }, [completedEntryRequest, consumeCompletedEntry, rememberPosition]);
+  }, [completedEntryRequest, consumeCompletedEntry, rememberPosition, pinToBottom]);
   const requestOlder = useCallback((): void => {
     const element = scrollRef.current;
     const firstKey = conversation.items[0]?.key;
     if (!element || !firstKey || !conversation.hasMore || conversation.loadingOlder
       || requestInFlightRef.current) return;
-    enterReadingMode();
     rememberPosition(element);
     requestInFlightRef.current = true;
     olderRequestVisibleCountRef.current = visibleMessageCountRef.current;
@@ -640,8 +638,6 @@ export default function AgentConversationView({
     const positionedTop = positionCompletedEntry(element, target, inset);
     if (positionedTop == null) return false;
     rememberPosition(element);
-    readingRef.current = true;
-    stickBottomRef.current = false;
     lastScrollTopRef.current = positionedTop;
     setAtBottom(withinBottomJumpThreshold(element));
     return true;
@@ -665,36 +661,31 @@ export default function AgentConversationView({
   }, [locatingCompletedEntry]);
   const syncTranscriptPosition = useCallback((afterPatch = false) => {
     const element = scrollRef.current;
-    if (element && !pointerGestureActiveRef.current && stickBottomRef.current && !readingRef.current) {
-      element.scrollTop = element.scrollHeight;
-      lastScrollTopRef.current = element.scrollTop;
-      setAtBottom(true);
-    } else if (element && !pointerGestureActiveRef.current) {
-      const anchor = pageAnchorRef.current;
-      if (anchor && element.contains(anchor.row)) {
-        // React keeps the row keyed by message ID. Correct only the remaining
-        // displacement after any native scroll anchoring, before the next paint.
-        const { viewportTop, block, delta, scrolled, scrollOnly } = anchorMotion(element, anchor);
-        if (!afterPatch && scrolled && scrollOnly) {
-          rememberPosition(element);
-        } else if (scrolled || Math.abs(delta) >= 1) {
-          if (Math.abs(delta) >= 1) element.scrollTop += delta;
-          if (block) anchor.offset = anchor.row.getBoundingClientRect().top - viewportTop;
-          anchor.scrollTop = element.scrollTop;
-          lastScrollTopRef.current = element.scrollTop;
-        }
-      } else rememberPosition(element);
-      setAtBottom(withinBottomJumpThreshold(element));
-    }
-  }, [rememberPosition]);
+    if (!element || pointerGestureActiveRef.current) return;
+    const anchor = positionRef.current;
+    if (anchor === 'following') return pinToBottom();
+    if (anchor && element.contains(anchor.row)) {
+      // Correct only the remaining displacement after native scroll anchoring.
+      const { viewportTop, block, delta, scrolled, scrollOnly } = anchorMotion(element, anchor);
+      if (!afterPatch && scrolled && scrollOnly) {
+        rememberPosition(element);
+      } else if (scrolled || Math.abs(delta) >= 1) {
+        if (Math.abs(delta) >= 1) element.scrollTop += delta;
+        if (block) anchor.offset = anchor.row.getBoundingClientRect().top - viewportTop;
+        anchor.scrollTop = element.scrollTop;
+        lastScrollTopRef.current = element.scrollTop;
+      }
+    } else rememberPosition(element);
+    setAtBottom(withinBottomJumpThreshold(element));
+  }, [rememberPosition, pinToBottom]);
   useLayoutEffect(() => {
     syncTranscriptPosition(true);
     return () => {
       // Native scrolling can precede its event. Capture that movement against
       // the old Markdown so the upcoming reflow correction never undoes it.
       const element = scrollRef.current;
-      const anchor = pageAnchorRef.current;
-      if (readingRef.current && !pointerGestureActiveRef.current && element && anchor
+      const anchor = positionRef.current;
+      if (anchor && anchor !== 'following' && !pointerGestureActiveRef.current && element
         && element.scrollTop !== anchor.scrollTop && element.contains(anchor.row)
         && anchorMotion(element, anchor).scrollOnly) rememberPosition(element);
     };
@@ -752,10 +743,28 @@ export default function AgentConversationView({
     return () => observer.disconnect();
   }, [conversation.hasMore, conversation.items]);
 
+  const onTranscriptScroll = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const movement = element.scrollTop - lastScrollTopRef.current;
+    lastScrollTopRef.current = element.scrollTop;
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+    const atEnd = distance <= BOTTOM_REJOIN_PX;
+    // A shrinking diagram can clamp the viewport to the bottom without a gesture.
+    const movingUp = !atEnd && movement < -1;
+    if (atLatestWindow && atEnd && movement > 1 && Date.now() - lastScrollGestureAtRef.current < 5_000) {
+      rememberPosition(null);
+    } else if (movingUp || positionRef.current !== 'following') {
+      rememberPosition(element);
+    }
+    setAtBottom(distance <= BOTTOM_JUMP_THRESHOLD_PX);
+    if (movingUp && element.scrollTop <= HISTORY_TOP_TRIGGER_PX) requestOlder();
+  };
+
   const endTranscriptGesture = () => {
     pointerGestureActiveRef.current = false;
     copy.cancel();
-    if (stickBottomRef.current && !readingRef.current) scrollToBottom();
+    if (positionRef.current === 'following') scrollToBottom();
     else syncTranscriptPosition(); // Apply layout shifts deferred while the reader was holding a message.
   };
 
@@ -841,29 +850,7 @@ export default function AgentConversationView({
             if ((scrollRef.current?.scrollTop ?? Infinity) <= HISTORY_TOP_TRIGGER_PX) requestOlder();
           }
         }}
-        onScroll={() => {
-          const element = scrollRef.current;
-          if (!element) return;
-          const previousTop = lastScrollTopRef.current;
-          const movingDown = element.scrollTop > previousTop + 1;
-          lastScrollTopRef.current = element.scrollTop;
-          const bottomDistance = Math.max(
-            0, element.scrollHeight - element.scrollTop - element.clientHeight,
-          );
-          const atTrueBottom = bottomDistance <= BOTTOM_REJOIN_PX;
-          // A source block shrinking to a shorter diagram clamps scrollTop at the
-          // new bottom. That native scroll is neither reading nor a history request.
-          const movingUp = !atTrueBottom && element.scrollTop < previousTop - 1;
-          if (movingUp) enterReadingMode();
-          else if (atLatestWindow && atTrueBottom && movingDown && Date.now() - lastScrollGestureAtRef.current < 5_000) {
-            readingRef.current = false;
-            stickBottomRef.current = true;
-            rememberPosition(null);
-          }
-          if (readingRef.current) rememberPosition(element);
-          setAtBottom(bottomDistance <= BOTTOM_JUMP_THRESHOLD_PX);
-          if (movingUp && element.scrollTop <= HISTORY_TOP_TRIGGER_PX) requestOlder();
-        }}>
+        onScroll={onTranscriptScroll}>
         {reloadRequired && (
           <div className="chat-turn-notice is-warning" role="status"
             data-conversation-copy-root data-conversation-copy-id="conversation:reload-required">

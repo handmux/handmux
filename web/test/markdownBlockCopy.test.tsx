@@ -54,6 +54,33 @@ describe('assistant block copy', () => {
     expect(container.querySelectorAll(selector + ', button')).toHaveLength(0);
   });
 
+  it('leaves completed blocks and copy feedback untouched while text streams below', async () => {
+    const message = '    first\n\n| a |\n| --- |\n| 1 |\n\n> quote\n\n';
+    const view = (tail: string) => <StrictMode><AssistantMarkdown copyId="test" streaming text={message + tail} /></StrictMode>;
+    const { container, rerender } = render(view('text'));
+    const controls = Array.from(container.querySelectorAll('button'));
+    expect(controls).toHaveLength(3);
+    fireEvent.click(controls[0]!);
+    await act(async () => {});
+    const observer = new MutationObserver(() => {});
+    for (const button of controls) observer.observe(button.parentElement!, { childList: true, subtree: true });
+    rerender(view('text continues'));
+    expect(observer.takeRecords()).toHaveLength(0);
+    observer.disconnect();
+    expect(controls[0]!.title).toBe(t('common.copied'));
+    controls.forEach(button => fireEvent.click(button));
+    expect(copyText).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps the completed prefix of a growing list connected', () => {
+    const view = (tail: string) => <AssistantMarkdown copyId="list" streaming text={'- first\n- second' + tail} />;
+    const { container, rerender } = render(view(''));
+    const first = container.querySelector('li')!;
+    rerender(view(' item\n- third'));
+    expect(container.querySelector('li')).toBe(first);
+    expect(container.querySelector('li:last-child')?.textContent).toBe('third');
+  });
+
   it('skips hidden blocks and excludes hidden text from every copy action', () => {
     const text = [
       '> hi <span style="display:none">secret</span>',

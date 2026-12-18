@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import { copyTextForRange } from '../conversationSelection.js';
 import { enhanceMath } from '../markdownMath.js';
@@ -66,21 +66,10 @@ function visibleCopy<T extends HTMLElement>(block: T): T | null {
 type CopyTargets = WeakMap<Node, { current: Node }>;
 
 // Keep native touch scrolling alive. WebKit can also reset scrollLeft when the
-// scroller stays mounted but its table is replaced. Each fresh copy button must
-// point at the retained live source, including when it sits inside a quote.
+// scroller stays mounted but its table is replaced. Compare generated blocks by
+// source so copy feedback and rendered diagrams remain untouched across deltas.
 function patchAssistant(live: Element, staged: Element, targets: CopyTargets) {
   let current = live.firstChild;
-  // Mermaid prepends controls and may hide the source. For an unchanged fence,
-  // leave those controls mounted and patch the source and copy button as usual.
-  if (live.firstElementChild?.classList.contains('chat-mermaid-toggle')) {
-    const source = live.querySelector<HTMLElement>(':scope > .doc-code-scroll');
-    const incoming = staged.firstElementChild;
-    if (source && incoming instanceof HTMLElement && incoming.querySelector('pre > code[data-chat-mermaid]')
-      && source.firstElementChild?.isEqualNode(incoming.firstElementChild)) {
-      current = source;
-      incoming.hidden = source.hidden;
-    }
-  }
   for (const next of Array.from(staged.childNodes)) {
     if (!current) {
       live.append(next);
@@ -88,13 +77,19 @@ function patchAssistant(live: Element, staged: Element, targets: CopyTargets) {
     }
     const previous = current;
     current = previous.nextSibling;
+    // The copy button is always last, even when preview controls are prepended.
+    const existing = previous.lastChild && targets.get(previous.lastChild);
+    const incoming = next.lastChild && targets.get(next.lastChild);
+    if (existing && incoming && existing.current.isEqualNode(incoming.current)) continue;
     // A typeset formula has different children from the incoming source. Retain the
     // live subtree while its source matches, including its horizontal scroll position.
     if (next instanceof HTMLElement && next.dataset.mdMath && previous instanceof HTMLElement
       && previous.dataset.mdSource === next.dataset.mdSource && previous.tagName === next.tagName) continue;
+    if (previous.isEqualNode(next) && !targets.has(next)) continue;
     const hasControls = next instanceof Element && next.querySelector('.doc-code-copy, [data-md-math]');
     if (next instanceof Element && previous instanceof Element
-      && (hasControls || next.matches('.md-table-scroll, .doc-code-scroll, table, tbody, pre, code'))
+      && (hasControls || next.firstElementChild?.isEqualNode(previous.firstElementChild)
+        || next.matches('.md-table-scroll, .doc-code-scroll, table, tbody, pre, code'))
       && previous.cloneNode(false).isEqualNode(next.cloneNode(false))) {
       patchAssistant(previous, next, targets);
     } else if ((next instanceof Element && next.matches('.doc-code-copy')) || !previous.isEqualNode(next)) {
@@ -117,15 +112,21 @@ export function useDocCodeCopy(
   enabled: boolean,
   mode: 'document' | 'assistant' = 'document',
 ): void {
+  const bindings = useRef(new Map<HTMLButtonElement, { current: Node; dispose: () => void }>());
+  useLayoutEffect(() => () => {
+    for (const binding of bindings.current.values()) binding.dispose();
+    bindings.current.clear();
+  }, [rootRef, enabled, mode]);
   useLayoutEffect(() => {
     const live = rootRef.current;
     if (!live || !enabled) return;
     const assistant = mode === 'assistant';
     const root = assistant ? document.createElement('div') : live;
     if (assistant) root.innerHTML = html;
-    const targets: CopyTargets = new WeakMap();
+    const targets: CopyTargets = new WeakMap(bindings.current);
+    const pending: Array<() => void> = [];
     const cleanups: Array<() => void> = [];
-    function wrap<T extends HTMLElement>(source: T, label: string, text: (copy: T) => string, block: HTMLElement = source) {
+    const wrap = <T extends HTMLElement>(source: T, label: string, text: (copy: T) => string, block: HTMLElement = source) => {
       if (hidden(source, source.style)) return;
       const shell = document.createElement('div');
       const button = document.createElement('button');
@@ -145,12 +146,17 @@ export function useDocCodeCopy(
       }
       const target = { current: source };
       targets.set(source, target);
-      cleanups.push(bindBlockCopy(button, () => {
-        const copy = visibleCopy(target.current);
-        return copy ? text(copy) : '';
-      }, label));
-      if (!assistant) cleanups.push(shell.replaceWith.bind(shell, block));
-    }
+      targets.set(button, target);
+      pending.push(() => {
+        if (!live.contains(button)) return;
+        const unbind = bindBlockCopy(button, () => {
+          const copy = visibleCopy(target.current);
+          return copy ? text(copy) : '';
+        }, label);
+        if (assistant) bindings.current.set(button, { current: target.current, dispose: unbind });
+        else cleanups.push(unbind, shell.replaceWith.bind(shell, block));
+      });
+    };
     for (const pre of root.querySelectorAll('pre')) {
       wrap(pre, t('doc.copyCode'), copy => copy.textContent || '');
     }
@@ -172,7 +178,13 @@ export function useDocCodeCopy(
         });
       }
       patchAssistant(live, root, targets);
+      for (const [button, { dispose }] of bindings.current) {
+        if (live.contains(button)) continue;
+        dispose();
+        bindings.current.delete(button);
+      }
     }
+    pending.forEach(bind => bind());
     if (html.includes('data-md-math')) void enhanceMath(live);
     return () => cleanups.forEach(cleanup => cleanup());
   }, [html, enabled, rootRef, mode]);
