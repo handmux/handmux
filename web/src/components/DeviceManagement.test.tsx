@@ -1,3 +1,4 @@
+import { OverlayProvider } from '../overlays/OverlayHost.js';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DeviceManagement from './DeviceManagement.js';
@@ -56,7 +57,7 @@ describe('compact device management', () => {
     vi.mocked(api.list).mockResolvedValue({ devices: [other], currentDeviceId: current.id, trustedOrigins: [origin], serverTime: now });
     const inspect = vi.spyOn(api, 'inspectTrustedOriginRemoval').mockResolvedValue({ affectedDevices: [{ id: other.id, name: other.name, browser_summary: other.browser_summary }] });
     const remove = vi.spyOn(api, 'removeTrustedOrigin').mockResolvedValue({ trustedOrigins: [], serverTime: now });
-    render(<DeviceManagement onLoggedOut={vi.fn()} />); await flush();
+    render(<DeviceManagement onLoggedOut={vi.fn()} />, {wrapper: OverlayProvider}); await flush();
     expect(document.querySelectorAll('.device-origin-list > .device-origin-row')).toHaveLength(3);
     expect(screen.getByText(t('devices.trustedOriginLabel', { n: 1 }))).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: `${t('common.delete')} ${origin}` })); await flush();
@@ -69,6 +70,7 @@ describe('compact device management', () => {
     fireEvent.click(screen.getByRole('button', { name: `${t('common.delete')} ${origin}` })); await flush();
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('devices.removeOriginConfirm') })); await flush();
     expect(remove).toHaveBeenCalledWith(origin);
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe(t('devices.originRemoved'));
   });
 
   it('shows the CLI-only disable guidance inline when protection is enabled', async () => {
@@ -194,9 +196,10 @@ describe('compact device management', () => {
   it('requires confirmation before removing another device and uses actual logout for the current device', async () => {
     const revoke = vi.spyOn(api, 'revoke').mockResolvedValue({ device: { ...other, status: 'revoked' }, serverTime: now });
     const loggedOut = vi.fn(); const fetcher = vi.fn(async () => ({ ok: true, json: async () => ({ mode: 'trusted-device', authenticated: false, serverTime: now }) })); vi.stubGlobal('fetch', fetcher);
-    render(<DeviceManagement onLoggedOut={loggedOut} />); await flush(); fireEvent.click(screen.getByRole('button', { name: new RegExp(other.name) }));
+    render(<DeviceManagement onLoggedOut={loggedOut} />, {wrapper: OverlayProvider}); await flush(); fireEvent.click(screen.getByRole('button', { name: new RegExp(other.name) }));
     fireEvent.click(screen.getByRole('button', { name: t('devices.revoke') })); expect(revoke).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('devices.revoke') })); await flush(); expect(revoke).toHaveBeenCalledWith(other.id);
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe(t('devices.accessRevoked'));
     fireEvent.click(screen.getByRole('button', { name: new RegExp(current.name) })); fireEvent.click(screen.getByRole('button', { name: t('devices.logout') }));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: t('devices.logout') })); await flush();
     expect(fetcher).toHaveBeenCalledWith('/api/auth/logout', expect.objectContaining({ method: 'POST' })); expect(loggedOut).toHaveBeenCalledOnce();

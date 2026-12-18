@@ -1120,17 +1120,20 @@ function AppContent() {
   const closeNotifDetail = () => window.history.back(); // route the ‹ through Back → the popstate handler
   const closeNotifInbox = () => { setNotifDetailId(null); setNotifInboxOpen(false); }; // ⌄ collapse → cleanup unwinds
   const markAllNotifRead = () => { notifItems.forEach((n) => addReadInboxId(n.id)); setReadIds(getReadInboxIds()); };
+  const notifDeletion = useToast();
   const deleteNotifItem = async (id: string): Promise<boolean> => {
     if (notifDeleteRef.current) return false;
+    notifDeletion.dismiss();
     notifDeleteRef.current = true;
     notifMutationRef.current += 1;
     setNotifDeletingId(id); setNotifError('');
     try {
       await deleteNotification(id);
+      notifDeletion.success(t('pushInbox.deleted'));
       setNotifItems((cur) => cur.filter((n) => n.id !== id));
       return true;
     } catch (e) {
-      if (!handledAuth(e)) toast.error(t('pushInbox.deleteFailed'));
+      if (!handledAuth(e)) notifDeletion.error(t('pushInbox.deleteFailed'));
       return false;
     } finally {
       // Also invalidate refreshes that started WHILE the DELETE was in flight; an early GET response must
@@ -1241,8 +1244,10 @@ function AppContent() {
   // Shared catch prelude: bounce to the token prompt on an auth failure, and report whether it WAS one so
   // each handler keeps its own non-auth control flow (swallow / return / rethrow). See authGuard.js.
   const handledAuth = useCallback((error: unknown) => authHandled(error, onAuthFail), [onAuthFail]);
+  const projectRemoval = useToast();
   const reportNavigationError = useCallback((error: unknown, fallback = t('app.workspaceOpenFailed')) => {
     if (handledAuth(error)) return;
+    projectRemoval.dismiss();
     const epoch = sessionSelectionRef.current;
     const retry = navigationRetryRef.current;
     setNavigationError({
@@ -1252,7 +1257,7 @@ function AppContent() {
         if (epoch === sessionSelectionRef.current && navigationRetryRef.current === retry) retry();
       } : null,
     });
-  }, [handledAuth]);
+  }, [handledAuth, projectRemoval]);
   const fetchDiscoverySnapshot = useCallback(async () => {
     const epoch = sessionSelectionRef.current, selected = projectSelectionRef.current;
     const owner = selected?.roleId ? projectReadOwner(selected, epoch) : null;
@@ -1843,13 +1848,21 @@ function AppContent() {
     if (!handledAuth(error)) toast.warning(t('app.windowRefreshFailed'));
     return null;
   }, [handledAuth, toast]);
-  const forgetDeletedSession = useCallback((name: string) => {
-    try { setBound(removeBoundSession(name)); void reportBound(); }
-    catch {
+  const unbinding = useToast();
+  const sessionDeletion = useToast();
+  const windowDeletion = useToast();
+  const paneClosure = useToast();
+  const forgetDeletedSession = useCallback((name: string, feedback: ReturnType<typeof useToast>, message: string) => {
+    try {
+      setBound(removeBoundSession(name));
+      void reportBound();
+    } catch {
       setBound(items => items.filter(item => item !== name));
-      toast.warning(t('app.bindingNotSaved'));
+      feedback.warning(t('app.bindingNotSaved'));
+      return;
     }
-  }, [toast]);
+    feedback.success(message);
+  }, []);
 
   const migrateWindowIdeas = useCallback((move: () => void) => {
     try { move(); }
@@ -1927,6 +1940,7 @@ function AppContent() {
     const sessionId = w?.manageSessionId ?? session?.id;
     const sessionName = w?.manageSessionName ?? session?.name;
     if (!w || !sessionId || !sessionName) return;
+    windowDeletion.dismiss();
     const rex = isRexWindowAddress(w.id);
     const navigationEpoch = sessionSelectionRef.current;
     const windowEpoch = windowSwitchRef.current;
@@ -1951,32 +1965,62 @@ function AppContent() {
           if (handledAuth(refreshError)) return;
         }
       }
-      toast.error(t('app.deleteFailed'));
+      windowDeletion.error(t('app.deleteFailed'));
       setManageWindow(existing => ownsMenu(existing) ? null : existing);
       return;
     }
     setManageWindow(existing => ownsMenu(existing) ? null : existing);
     setDrawerWindowOrderVersion(version => version + 1);
+    const refreshFailed = (error: unknown) => {
+      if (!handledAuth(error)) windowDeletion.warning(t('app.windowRefreshFailed'));
+      return null;
+    };
+    // tmux only confirms kill-window. Recheck the complete roster and this session's
+    // windows once, since another client can open a window while the menu is up.
+    let remaining;
     if (lastWindow) {
-      // Session is gone now — unpin it from this device and clear the view (same as unbind).
-      forgetDeletedSession(sessionName);
-      if (navigationEpoch===sessionSelectionRef.current)
-        setCurrent(c=>c?.session.id===sessionId?null:c);
+      if (!rex) {
+        const rows = await getSessionTopology([sessionId], { fresh: true }).catch(refreshFailed);
+        if (!rows) return;
+        const row = rows.find(item => item.session.id === sessionId || item.session.name === sessionName);
+        if (row) {
+          if (row.session.id !== sessionId || row.session.name !== sessionName || row.session.projectOwned) {
+            windowDeletion.warning(t('app.windowRefreshFailed'));
+            return;
+          }
+          remaining = row.windows;
+        }
+      }
+      if (!remaining) {
+        forgetDeletedSession(sessionName, windowDeletion, t('app.lastWindowDeleted'));
+        if (navigationEpoch === sessionSelectionRef.current)
+          setCurrent(c => c?.session.id === sessionId ? null : c);
+        return;
+      }
+    }
+    const windows = remaining ?? await getWindows(sessionId, { fresh: true }).catch(refreshFailed);
+    if (!windows || navigationEpoch !== sessionSelectionRef.current) return;
+    if (!windows.length || windows.some(window => window.id === w.id)) {
+      windowDeletion.warning(t('app.windowRefreshFailed'));
       return;
     }
-    const windows = await getWindows(sessionId, { fresh: true }).catch(windowRefreshFailed);
-    if (!windows || navigationEpoch !== sessionSelectionRef.current) return;
-    const active = rex ? currentRef.current : current;
-    if (active?.session.id === sessionId && w.id === active.window.id && (rex || windows.length)) {
+    const active = currentRef.current;
+    if (active?.session.id === sessionId && w.id === active.window.id) {
       const next = windows.find(x => x.active && (!rex || x.panes > 0)) ?? windows.find(x => !rex || x.panes > 0);
       if (!next) {
         if (rex && windowEpoch === windowSwitchRef.current) {
           setCurrent(existing => existing?.session.id === sessionId && existing.window.id === w.id ? null : existing);
         }
+        windowDeletion.success(t('app.windowDeleted'));
         return;
       }
-      const panes = await getPanes(next.id, { fresh: true }).catch(windowRefreshFailed);
-      if (!panes?.length || navigationEpoch !== sessionSelectionRef.current || (rex && windowEpoch !== windowSwitchRef.current)) return;
+      const panes = next.paneList?.length && next.paneList.length >= next.panes
+        ? next.paneList : await getPanes(next.id, { fresh: true }).catch(refreshFailed);
+      if (!panes || navigationEpoch !== sessionSelectionRef.current || windowEpoch !== windowSwitchRef.current) return;
+      if (!panes.length) {
+        windowDeletion.warning(t('app.windowRefreshFailed'));
+        return;
+      }
       const paneId = pickId(panes, getLastPane(next.id));
       setCurrent((c) => {
         if (c?.session.id !== sessionId) return c;
@@ -1988,7 +2032,8 @@ function AppContent() {
     } else if (session?.id === sessionId) {
       setCurrent((c) => (c && c.session.id === sessionId ? withNavigationWindows(c, windows) : c));
     }
-  }, [manageWindow, current, handledAuth, toast, forgetDeletedSession, windowRefreshFailed]);
+    windowDeletion.success(t('app.windowDeleted'));
+  }, [manageWindow, current, handledAuth, windowDeletion, forgetDeletedSession]);
 
   // Nudge the long-pressed window one slot left/right by swapping it with its neighbour. tmux window
   // index is shared, so the PC's order follows (same opt-in family as 适配宽度). The sheet stays open —
@@ -2248,16 +2293,17 @@ function AppContent() {
 
   const deleteSessionFromDrawer = useCallback(async (session: HostSession): Promise<void> => {
     if (session.projectOwned) return;
+    sessionDeletion.dismiss();
     const { name } = session;
     try {
       await deleteSession(session.id, session.backend === 'rex' ? undefined : session);
-      forgetDeletedSession(name);
+      forgetDeletedSession(name, sessionDeletion, t('app.sessionDeleted'));
       setCurrent((existing) => (existing?.session.id === session.id ? null : existing));
     } catch (error) {
-      if (!handledAuth(error)) toast.error(t(error instanceof ApiError && error.status === 412
+      if (!handledAuth(error)) sessionDeletion.error(t(error instanceof ApiError && error.status === 412
         ? 'app.workspaceSessionGone' : 'app.deleteFailed'));
     }
-  }, [handledAuth, toast, forgetDeletedSession]);
+  }, [handledAuth, sessionDeletion, forgetDeletedSession]);
 
   const moveSessionFromDrawer = useCallback((name: string, direction: 'up' | 'down', neighbor?: string): void => {
     try { setBound(moveBoundSessionInStorage(name, direction, neighbor)); }
@@ -2754,6 +2800,7 @@ function AppContent() {
     try {
       await closeProjectTerminal(target.project.id, target.snapshot.terminal.id, target.snapshot.terminal.version);
       closed = true;
+      if (epoch === sessionSelectionRef.current) projectRemoval.success(t('project.terminal.closed'));
       leaveProjectTerminal(target.project, target.snapshot.terminal.id, target.items, epoch);
       setProjectTerminalMenu(current => current?.snapshot.terminal.id === target.snapshot.terminal.id ? null : current);
     } catch (error) {
@@ -2819,6 +2866,8 @@ function AppContent() {
     try {
       try {await deleteProjectAgent(target.project.id,target.role.id,target.role.version,options);}
       catch(error){if(!(error instanceof ApiError && error.code==='PROJECT_AGENT_NOT_FOUND'))throw error;}
+      if (navigationEpoch === sessionSelectionRef.current)
+        projectRemoval.success(t(options?.configOnly ? 'project.agent.configDeleted' : 'project.agent.deleted'));
       const all=projectItems(target.project.id,target.roles,target.terminals??[]);const remaining=all.filter(item=>item.id!==target.role.id&&(item.kind==='terminal'||!projectAgent.isRemoved(target.project.id,item.id)));
       if(navigationEpoch===sessionSelectionRef.current && perspectiveRef.current==='project'
         && projectSelectionRef.current?.projectId===target.project.id && projectSelectionRef.current.roleId===target.role.id){
@@ -3200,8 +3249,9 @@ function AppContent() {
   },[beginNavigation,invalidateProjectTarget]);
 
   const unbindSession = useCallback((name: string) => {
+    unbinding.dismiss();
     try { setBound(removeBoundSession(name)); }
-    catch { toast.error(t('app.bindingNotSaved')); return; }
+    catch { unbinding.error(t('app.bindingNotSaved')); return; }
     reportBound();
     const retryOwner=bindingRetryOwnerRef.current;
     const supersededBinding=retryOwner?.name===name && !retryOwner.isOwner();
@@ -3220,7 +3270,8 @@ function AppContent() {
     }
     // If the open session was the one removed, fall back to the empty state.
     setCurrent((c) => (c && c.session.name === name ? null : c));
-  }, [toast]);
+    unbinding.success(t('app.sessionUnbound'));
+  }, [unbinding]);
 
   const selectPane = useCallback((paneId: string) => {
     // Selecting a pane is also a navigation decision. Cancel an older in-flight Window switch so its
@@ -3738,8 +3789,9 @@ function AppContent() {
   const closeManagedPane = useCallback(async () => {
     const paneId = managePane;
     const windowId = current?.window?.id;
-      const viewedPaneId = current?.paneId ?? null;
+    const viewedPaneId = current?.paneId ?? null;
     if (!paneId || !windowId) return;
+    paneClosure.dismiss();
     const navigationEpoch = sessionSelectionRef.current;
     const windowEpoch = windowSwitchRef.current;
     const rexFlow = isRexPaneAddress(paneId) ? rexPaneResizeRef.current : null;
@@ -3758,20 +3810,37 @@ function AppContent() {
       setManagedPaneHeight(null);
       setPaneLayoutRestoreReady(false);
     }
+    let closeAccepted = false;
     try {
       const { panes, selectPaneId } = await runClosePane({
-        paneId, windowId, viewedPaneId, api: { closePane: apiClosePane }, getPanes, pickId,
+        paneId, windowId, viewedPaneId, getPanes, pickId,
+        api: { closePane: async id => { await apiClosePane(id); closeAccepted = true; } },
       });
-      if (!panes.some(pane => pane.id === paneId)) forgetPaneAgent(paneId);
+      if (!panes.length) {
+        finishClose();
+        paneClosure.warning(t('pane.closeUnconfirmed'));
+        return;
+      }
+      const closed = !panes.some(pane => pane.id === paneId);
+      if (closed) forgetPaneAgent(paneId);
       if (navigationEpoch !== sessionSelectionRef.current) return;
       finishClose();
       refreshPanes(windowId, panes);
       setDrawerWindowOrderVersion((version) => version + 1);
       if (isRexWindowAddress(windowId) && windowEpoch !== windowSwitchRef.current) return;
+      if (!closed) {
+        paneClosure.warning(t('pane.closeUnconfirmed'));
+        return;
+      }
       if (selectPaneId) selectPane(selectPaneId);
+      paneClosure.success(t('pane.closed'));
     } catch (error) {
       finishClose();
       if (handledAuth(error)) return;
+      if (closeAccepted) {
+        paneClosure.warning(t('pane.closeUnconfirmed'));
+        return;
+      }
       if (error instanceof ApiError && error.code === 'REX_LAST_PANE') {
         try {
           const panes = await getPanes(windowId, { fresh: true });
@@ -3782,12 +3851,12 @@ function AppContent() {
         } catch (refreshError) {
           if (handledAuth(refreshError)) return;
         }
-        toast.info(t('pane.lastPane'));
+        paneClosure.info(t('pane.lastPane'));
         return;
       }
-      toast.error(t('pane.closeFailed'));
+      paneClosure.error(t('pane.closeFailed'));
     }
-  }, [managePane, current, refreshPanes, selectPane, handledAuth, toast, closePaneManagement, forgetPaneAgent]);
+  }, [managePane, current, refreshPanes, selectPane, handledAuth, paneClosure, closePaneManagement, forgetPaneAgent]);
 
   // Split a SINGLE-pane window straight from its manage sheet — works whether or not it's the open
   // window (a background window has no map to long-press). We split its active pane, then switch the
@@ -5478,7 +5547,6 @@ function AppContent() {
         onSelectProjectTerminal={(project,snapshot)=>{void enterProjectTerminal(project,snapshot,{requireBound:true});}}
         onManageProjectTerminal={openProjectTerminalMenu}
         onUnbindProject={unbindProject}
-        onProjectBindingNotSaved={() => toast.warning(t('project.bindingTemporary'))}
         onProjectAgentSaved={recordProjectRole}
         onManageProjectAgent={openProjectRoleMenu}
         onSelectSession={(selection) => {
@@ -6104,6 +6172,7 @@ function AppContent() {
                 </>}
                 queueContent={conversationSendable
                   ? <AgentConversationQueueControl controller={agentConversationControls}
+                    key={JSON.stringify([composerIdentity.agentId, composerIdentity.paneId, composerIdentity.sessionId])}
                     conversation={projectedConversation}
                     items={conversationSubmissionProjection.queue}
                     activity={serverConversationActivity}

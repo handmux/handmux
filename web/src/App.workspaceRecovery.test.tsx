@@ -39,12 +39,17 @@ vi.mock('./projectTask/ProjectAgentStartupGuide.js',async(importOriginal)=>{
  }};
 });
 const roleEntry = vi.hoisted(()=>({
+ notifInbox:null as ComponentProps<typeof import('./components/InboxPage.js').default> | null,
  drawer:null as ComponentProps<typeof import('./components/Drawer.js').default> | null,
  inbox:null as ComponentProps<typeof import('./components/Inbox.js').default> | null,
 }));
 vi.mock('./components/Drawer.jsx',async(importOriginal)=>{
  const original=await importOriginal<typeof import('./components/Drawer.js')>();
  return {...original,default:(props:ComponentProps<typeof original.default>)=>{roleEntry.drawer=props;return <original.default {...props}/>}};
+});
+vi.mock('./components/InboxPage.jsx',async(importOriginal)=>{
+ const original=await importOriginal<typeof import('./components/InboxPage.js')>();
+ return {...original,default:(props:ComponentProps<typeof original.default>)=>{roleEntry.notifInbox=props;return <original.default {...props}/>}};
 });
 vi.mock('./components/Inbox.jsx',async(importOriginal)=>{
  const original=await importOriginal<typeof import('./components/Inbox.js')>();
@@ -79,6 +84,7 @@ const api = vi.hoisted(() => ({
   fetchImageUrl: vi.fn(),
   renameSession: vi.fn(),
   deleteWindow: vi.fn(),
+  deleteSession: vi.fn(),
   createWindow: vi.fn(),
   closePane: vi.fn(),
   renameWindow: vi.fn(),
@@ -1952,6 +1958,125 @@ describe('App management dimensions', () => {
     expect(windowBar.props).toBeTruthy();
     return view;
   }
+
+  it('reports a confirmed notification deletion', async () => {
+    await renderManagedSession();
+    await act(async () => { await roleEntry.notifInbox!.onDelete('notification-id'); });
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('通知已删除');
+  });
+
+  it.each(['unbind', 'delete', 'rejected', 'cancel', 'storage'] as const)(
+    'only reports a completed drawer session removal (%s)', async outcome => {
+      await renderManagedSession();
+      fireEvent.click(requiredElement(document, '.hamburger'));
+      await flush();
+      fireEvent.click(screen.getByRole('button', { name: 'current 更多操作' }));
+      if (outcome === 'unbind') {
+        fireEvent.click(screen.getByRole('button', { name: '解绑' }));
+        await flush();
+        expect(api.deleteSession).not.toHaveBeenCalled();
+        expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('会话已从本机解绑');
+        expect(getBoundSessions()).toEqual([]);
+        return;
+      }
+      fireEvent.click(screen.getByRole('button', { name: '删除会话' }));
+      expect(api.deleteSession).not.toHaveBeenCalled();
+      expect(document.querySelector('.action-toast')).toBeNull();
+      if (outcome === 'cancel') {
+        act(() => roleEntry.drawer!.onClose());
+        await flush();
+        expect(api.deleteSession).not.toHaveBeenCalled();
+        expect(document.querySelector('.action-toast')).toBeNull();
+        return;
+      }
+      if (outcome === 'rejected') api.deleteSession.mockRejectedValueOnce(Error('offline'));
+      else api.deleteSession.mockResolvedValueOnce(undefined);
+      const setItem = Storage.prototype.setItem;
+      const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key: string, value: string) {
+        if (outcome === 'storage' && key === 'tw_bound') throw new DOMException('Full', 'QuotaExceededError');
+        setItem.call(this, key, value);
+      });
+      try {
+        fireEvent.click(screen.getByRole('button', { name: '确认删除整个会话？再点一次' }));
+        await flush();
+        expect(api.deleteSession).toHaveBeenCalledOnce();
+        if (outcome === 'delete') {
+          expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('会话已删除');
+          expect(getBoundSessions()).toEqual([]);
+        } else {
+          expect(document.querySelector('.action-toast.is-success')).toBeNull();
+          expect(requiredElement(document, '.action-toast').textContent).toContain(outcome === 'storage' ? '无法保存绑定变更' : '删除失败');
+          expect(getBoundSessions()).toEqual([session.name]);
+        }
+      } finally { spy.mockRestore(); }
+    });
+
+  it.each(['gone', 'survived', 'replaced', 'unavailable', 'incomplete'] as const)(
+    'verifies the tmux session after a last-window delete (%s)', async outcome => {
+      await renderManagedSession();
+      const next = { ...staleWindow, id: '@2', paneList: stalePanes };
+      await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
+      const confirm = () => {
+        fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
+        fireEvent.click(screen.getByRole('button', { name: '这是最后一个窗口,删除将关闭整个会话!再点一次' }));
+      };
+      if (outcome === 'gone') {
+        api.deleteWindow.mockRejectedValueOnce(Error('offline'));
+        confirm();
+        await flush();
+        expect(requiredElement(document, '.action-toast.is-error').textContent).toContain('删除失败');
+        await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
+      }
+      api.deleteWindow.mockResolvedValueOnce(undefined);
+      api.getSessionTopology.mockClear();
+      if (outcome === 'unavailable') api.getSessionTopology.mockRejectedValueOnce(Error('offline'));
+      else api.getSessionTopology.mockResolvedValueOnce(outcome === 'gone' ? [] : [{
+        session: outcome === 'replaced' ? { ...session, id: '$9' } : session,
+        windows: outcome === 'survived' ? [next] : [],
+      }]);
+      confirm();
+      await flush();
+      expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], { fresh: true });
+      expect(getBoundSessions()).toEqual(outcome === 'gone' ? [] : [session.name]);
+      if (outcome === 'gone') {
+        expect(requiredElement(document, '.action-toast.is-success').textContent).toContain('会话已关闭');
+      } else if (outcome === 'survived') {
+        expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('窗口已删除');
+        expect(windowBarProps().currentWindowId).toBe(next.id);
+      } else {
+        expect(requiredElement(document, '.action-toast.is-warning').textContent).toContain('暂时无法刷新');
+        expect(windowBarProps().currentWindowId).toBe(staleWindow.id);
+      }
+    });
+
+  it.each(['closed', 'rejected', 'readback', 'stale', 'empty'] as const)(
+    'only reports a confirmed pane close (%s)', async outcome => {
+      await renderManagedSession();
+      await act(async () => { await windowBarProps().onManagePane('%2'); });
+      if (outcome === 'rejected') api.closePane.mockRejectedValueOnce(Error('offline'));
+      else api.closePane.mockResolvedValueOnce({ ok: true });
+      if (outcome === 'closed') api.getPanes.mockResolvedValue([stalePanes[0]]);
+      if (outcome === 'empty') {
+        localStorage.setItem('tw_chat_agent_%2', 'codex');
+        api.getPanes.mockResolvedValueOnce([]);
+      }
+      if (outcome === 'readback') api.getPanes.mockRejectedValueOnce(Error('offline'));
+      fireEvent.click(screen.getByRole('button', { name: '关闭此分屏' }));
+      expect(document.querySelector('.action-toast')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '确认关闭此分屏？再点一次' }));
+      await flush();
+      expect(api.closePane).toHaveBeenCalledWith('%2');
+      if (outcome === 'empty') {
+        expect(localStorage.getItem('tw_chat_agent_%2')).toBe('codex');
+        expect(windowBarProps().windows[0]?.panes).toBe(2);
+      }
+      if (outcome === 'closed') {
+        expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('分屏已关闭');
+      } else {
+        expect(document.querySelector('.action-toast.is-success')).toBeNull();
+        expect(requiredElement(document, '.action-toast').textContent).toContain(outcome === 'rejected' ? '关闭失败' : '暂时无法确认');
+      }
+    });
 
   it('refreshes the renamed window when moving ideas exceeds storage quota', async () => {
     const ideas = [{ id: 'one', text: 'Idea' }];
@@ -5159,6 +5284,19 @@ describe('project role Window prepare and atomic publication',()=>{
   fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
   expect(screen.queryByRole('button',{name:'重启会话'})).toBeNull();
  });
+ it('confirms Agent deletion only after the server accepts it',async()=>{
+  const f=await setup('chat','terminal');
+  projectRoleApi.deleteProjectAgent.mockResolvedValue(undefined);
+  projectRoleApi.listProjectAgents.mockResolvedValue([f.roleA]);
+  act(()=>roleEntry.drawer!.onManageProjectAgent!(f.project as Project,f.roleB as ProjectAgentRole,[]));
+  await flush();
+  const sheet=within(screen.getByRole('dialog',{name:f.roleB.name}));
+  fireEvent.click(sheet.getByRole('button',{name:'删除 Agent'}));
+  expect(document.querySelector('.action-toast.is-success')).toBeNull();
+  fireEvent.click(sheet.getByRole('button',{name:/确认删除并结束运行/}));
+  await flush();
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('Agent 已删除');
+ });
  it.each([
   ['PROJECT_AGENT_LAUNCH_UNCONFIRMED','上次启动结果未确认'],
   ['PROJECT_AGENT_STOP_UNCONFIRMED','无法确认 Agent 已停止'],
@@ -5191,6 +5329,7 @@ describe('project role Window prepare and atomic publication',()=>{
   projectRoleApi.listProjectAgents.mockResolvedValue([f.roleB]);
   fireEvent.click(sheet.getByRole('button',{name:/确认仅删除配置/}));
   await flush();
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('已移除 Agent 配置');
   expect(projectRoleApi.deleteProjectAgent).toHaveBeenLastCalledWith(f.project.id,f.roleA.id,1,{configOnly:true});
   expect(projectRoleApi.stopProjectAgent).not.toHaveBeenCalled();
   expect(screen.queryByRole('dialog',{name:f.roleA.name})).toBeNull();
@@ -6419,6 +6558,7 @@ describe('project ordinary terminal composition',()=>{
   api.getSessionTopology.mockResolvedValue([{session,windows:[win]}]);api.getPanes.mockResolvedValue([pane]);api.getWindows.mockResolvedValue([win]);projectTerminalApi.closeProjectTerminal.mockResolvedValue(undefined);
   act(()=>roleEntry.drawer!.onManageProjectTerminal!(f.project,f.snapshot as any,[{kind:'terminal',id:f.terminalResource.id,name:'debug',snapshot:f.snapshot as any},{kind:'agent',id:role.id,name:role.name,role}]));
   fireEvent.click(requiredElement(document,'.sheet-action.danger'));fireEvent.click(screen.getByRole('button',{name:'确认关闭此终端？终端内正在运行的程序将结束。'}));await flush();await flush();
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('终端已关闭');
   expect(windowBarProps().currentWindowId).toBe(role.id);expect(terminalProps().pane).toBe(pane.id);expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(projectTerminalApi.closeProjectTerminal).toHaveBeenCalledWith(f.project.id,f.terminalResource.id,1);
  });
 
@@ -7218,12 +7358,13 @@ it('shows Rex automatic names in the drawer and management sheet without pre-fil
   expect(api.renameWindow).toHaveBeenCalledWith(generated.id, 'dev');
 });
 
-it.each(['mutation','readback'])('distinguishes a failed window delete from a failed refresh (%s)', async failure => {
+it.each(['mutation','readback','stale'])('distinguishes a failed window delete from a failed refresh (%s)', async failure => {
   const { only } = rexManagementWorkspace();
   await renderApp();
   await act(async () => { await windowBarProps().onManageWindow(only); });
   if (failure === 'mutation') api.deleteWindow.mockRejectedValueOnce(Error('offline'));
-  else api.deleteWindow.mockImplementationOnce(async () => { api.getWindows.mockRejectedValueOnce(Error('offline')); });
+  else if (failure === 'readback') api.deleteWindow.mockImplementationOnce(async () => { api.getWindows.mockRejectedValueOnce(Error('offline')); });
+  else api.deleteWindow.mockResolvedValueOnce(undefined);
   fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
   fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
   await flush();
@@ -7244,12 +7385,14 @@ it('refreshes Rex window scope after a conflict and requires a fresh whole-sessi
   fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
   await flush();
   expect(api.deleteWindow.mock.calls).toEqual([[only.id, 'window']]);
+  expect(document.querySelector('.action-toast.is-success')).toBeNull();
   expect(api.getWindows).toHaveBeenCalledWith(session.id, {fresh: true});
   fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
   expect(api.deleteWindow).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: '这是最后一个窗口,删除将关闭整个会话!再点一次' }));
   await flush();
   expect(api.deleteWindow).toHaveBeenLastCalledWith(only.id, 'session');
+  expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('最后一个窗口已删除，会话已关闭');
   expect(getBoundSessions()).toEqual(['shared']);
   expect(screen.queryByRole('button', { name: mixed.name })).toBeNull();
 });
@@ -7280,6 +7423,7 @@ it('retains known terminal marks for other Rex windows when the current window c
   await flush();
 
   expect(windowBarProps().currentWindowId).toBe(survivor.id);
+  expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('窗口已删除');
   expect(windowBarProps().windowAgents?.[background.id]).toBeNull();
 });
 

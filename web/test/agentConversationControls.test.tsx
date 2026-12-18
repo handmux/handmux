@@ -468,10 +468,11 @@ describe('Agent Conversation controls UI', () => {
   it('removes local Queue ownership only after an explicit delete succeeds', async () => {
     const removeQueueSubmission = vi.fn();
     render(<AgentConversationQueueControl controller={controller()}
-      conversation={{ items: [], localSubmissions: [], removeQueueSubmission } as never} />);
+      conversation={{ items: [], localSubmissions: [], removeQueueSubmission } as never} />, {wrapper: OverlayProvider});
     fireEvent.click(screen.getByRole('button', { name: '删除排队消息' }));
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect(removeQueueSubmission).toHaveBeenCalledWith('q1'));
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('排队消息已删除');
   });
 
   it('keeps dispatching Queue rows visible but removes edit, steer, and delete actions', () => {

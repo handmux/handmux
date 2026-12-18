@@ -6,7 +6,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
-- 统一文档、文件、图片下载及会话操作的浮动提示。下载交给浏览器后，菜单按钮保持原位。
+- 统一文档、文件、图片下载及会话操作的浮动提示。下载交给浏览器后，菜单按钮保持原位。解绑会话、移除项目、删除窗口和关闭分屏等操作完成后会提示结果。
 
 ### Fixed
 

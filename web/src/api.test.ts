@@ -78,6 +78,15 @@ describe('workspace restore api', () => {
     expect(fetchMock.mock.calls[2]?.[1].body).toBe(JSON.stringify(request));
   });
 
+  it('distinguishes a missing session from an invalid fresh roster', async () => {
+    for (const body of [{}, [{ session: null, windows: [] }], [{ session: { id: '$7', name: 'a' } }]]) {
+      vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, body)));
+      await expect(getSessionTopology(['$7'], { fresh: true })).rejects.toThrow('session topology');
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, [])));
+    await expect(getSessionTopology(['$7'], { fresh: true })).resolves.toEqual([]);
+  });
+
   it('requests fresh topology and preserves logical identity for direct entry', async () => {
     const session = { id: '$7', name: 'a', logicalId: 'abc' };
     const fetchMock = vi.fn().mockResolvedValueOnce(jsonRes(200, [{ session, windows: [] }]));

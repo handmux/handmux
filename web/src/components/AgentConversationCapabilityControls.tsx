@@ -298,6 +298,7 @@ export function AgentConversationQueueControl({
   chatTone?: string;
   keyboardInset?: number;
 }) {
+  const deletion = useToast();
   const queue = controller.snapshot?.queue;
   const session = (conversation?.displayDescriptor ?? conversation?.descriptor)?.session;
   const currentActivity = activity ?? controller.snapshot?.activity
@@ -623,6 +624,7 @@ export function AgentConversationQueueControl({
               const submissionId = queueSubmissionId(deleting);
               void controller.queueAction('remove', deleting.id).then(() => {
                 conversation?.removeQueueSubmission?.(submissionId);
+                deletion.success(t('chat.queue.deleted'));
                 setDeleting(null);
               })
                 .catch(() => setDeleteError(t('chat.queue.actionFailed')));

@@ -112,8 +112,8 @@ function OriginRemoveConfirm({ origin, devices, currentDeviceId, busy, error, on
   </div>;
 }
 
-function DeviceDetail({ device: initial, current, now, onClose, onChanged, onLoggedOut }: {
-  device: ManagedDevice; current: boolean; now: number; onClose: () => void; onChanged: () => void; onLoggedOut: () => void;
+function DeviceDetail({ device: initial, current, now, onClose, onChanged, onRevoked, onLoggedOut }: {
+  device: ManagedDevice; current: boolean; now: number; onClose: () => void; onChanged: () => void; onRevoked: () => void; onLoggedOut: () => void;
 }) {
   const [device, setDevice] = useState(initial); const [name, setName] = useState(initial.name);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [conflict, setConflict] = useState(false);
@@ -137,7 +137,7 @@ function DeviceDetail({ device: initial, current, now, onClose, onChanged, onLog
   };
   const revoke = async () => {
     setBusy(true); setError('');
-    try { if (current) { await logoutDevice(); onLoggedOut(); } else { await api.revoke(device.id); onChanged(); onClose(); } }
+    try { if (current) { await logoutDevice(); onLoggedOut(); } else { await api.revoke(device.id); onRevoked(); } }
     catch (e) { setError(current ? t('auth.logoutError') : deviceErrorCopy(e)); } finally { setBusy(false); }
   };
   const copyId = async () => {
@@ -334,6 +334,7 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
   const [originHelp, setOriginHelp] = useState<'public' | 'preview' | null>(null);
   const [originRemoval, setOriginRemoval] = useState<{ origin: string; devices: Array<{ id: string; name: string; browser_summary: string }> } | null>(null);
   const [now, setNow] = useState(Date.now()); const offset = useRef(0); const alive = useRef(true); const requestId = useRef(0);
+  const removal = useToast();
   const load = useCallback(async () => {
     if (!isDeviceAuth()) return;
     const id = ++requestId.current; setLoading(true);
@@ -341,6 +342,11 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
     catch (e) { if (alive.current && id === requestId.current) setError(deviceErrorCopy(e)); }
     finally { if (alive.current && id === requestId.current) setLoading(false); }
   }, []);
+  const onRevoked = () => {
+    setSelected(null);
+    removal.success(t('devices.accessRevoked'));
+    void load();
+  };
   useEffect(() => {
     alive.current = true; void load();
     const refresh = () => { if (!document.hidden) void load(); };
@@ -375,7 +381,7 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
     <div className="settings-page-list">
       {devices.length ? devices.map(d => <button className="settings-page-row device-row" key={d.id} onClick={() => setSelected(d)}><span className="device-row-copy"><span className="device-row-main"><span>{d.name}</span></span><span className="device-row-secondary"><span>{d.browser_summary}</span><span>{remainingExpiry(d, now)}</span></span></span><span className="settings-page-chevron" aria-hidden="true">›</span></button>) : <p className="device-empty" role="status">{t('devices.noHistory')}</p>}
     </div>
-    {selected && <DeviceDetail key={selected.id} device={selected} current={false} now={now} onClose={() => setSelected(null)} onChanged={() => { void load(); }} onLoggedOut={onLoggedOut} />}
+    {selected && <DeviceDetail key={selected.id} device={selected} current={false} now={now} onClose={() => setSelected(null)} onChanged={() => { void load(); }} onRevoked={onRevoked} onLoggedOut={onLoggedOut} />}
   </section>;
   const enableDeviceProtection = async () => {
     if (busy) return;
@@ -404,7 +410,7 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
   const confirmRemoveTrustedOrigin = async () => {
     if (!originRemoval || originBusy) return;
     setOriginBusy(true); setError('');
-    try { await api.removeTrustedOrigin(originRemoval.origin); setOriginRemoval(null); await load(); }
+    try { await api.removeTrustedOrigin(originRemoval.origin); setOriginRemoval(null); removal.success(t('devices.originRemoved')); await load(); }
     catch (e) { setError(deviceErrorCopy(e)); }
     finally { setOriginBusy(false); }
   };
@@ -463,7 +469,7 @@ export default function DeviceManagement({ onLoggedOut, historyPage = false, onO
       </>}
     </section>
     {error && <div className="device-feedback"><p role="alert">{error}</p><button type="button" disabled={loading} onClick={() => { void load(); }}>{t('common.retry')}</button></div>}
-    {selected && <DeviceDetail key={selected.id} device={selected} current={selected.id === data?.currentDeviceId} now={now} onClose={() => setSelected(null)} onChanged={() => { void load(); }} onLoggedOut={onLoggedOut} />}
+    {selected && <DeviceDetail key={selected.id} device={selected} current={selected.id === data?.currentDeviceId} now={now} onClose={() => setSelected(null)} onChanged={() => { void load(); }} onRevoked={onRevoked} onLoggedOut={onLoggedOut} />}
     {adding && <AddDevice onClose={() => setAdding(false)} onAdded={() => { setAdding(false); void load(); }} />}
     {selfSheet && <DeviceSheet title={t('devices.addSelfTitle')} onClose={() => { if (!busy) setSelfSheet(false); }}><p className="device-sheet-note">{t('devices.addSelfOrigin', { origin: currentOrigin })}</p><label className="device-field">{t('devices.name')}<input disabled={busy} value={selfName} onChange={e => setSelfName(e.target.value)} /></label><ExpiryPicker value={selfExpire} custom={selfCustom} onChange={setSelfExpire} onCustom={setSelfCustom} disabled={busy} /><button className="fontbtn device-save" disabled={busy || !validName(selfName) || !validExpire(selfExpire === 'custom' ? selfCustom : selfExpire)} onClick={() => { void addSelf(); }}>{t(busy ? 'common.loading' : 'devices.addSelf')}</button>{error && <p role="alert">{error}</p>}</DeviceSheet>}
     {originHelp && <DeviceSheet title={originHelp === 'public' ? t('devices.publicUrlLabel') : t('devices.previewDomainLabel')} onClose={() => setOriginHelp(null)}><p className="device-sheet-note">{t(originHelp === 'public' ? 'devices.publicUrlInfo' : 'devices.previewDomainInfo')}</p></DeviceSheet>}

@@ -379,11 +379,19 @@ export const getSessionTopology = async (sessionIds?: readonly string[], options
       : '?sessionsOnly=1';
   const fresh = options?.fresh ? `${query ? '&' : '?'}fresh=1` : '';
   const value = await req(`/api/sessions/topology${query}${fresh}`);
-  if (!Array.isArray(value)) return [];
+  // A fresh roster can authorize dropping a local binding. A malformed response
+  // must never count as proof that a session disappeared.
+  if (!Array.isArray(value)) {
+    if (options?.fresh) throw new Error('Invalid session topology');
+    return [];
+  }
   return value.flatMap((row): TmuxSessionTopology[] => {
     const item = recordOf(row);
     const session = parseSessions([item?.session])[0];
-    if (!session || !Array.isArray(item?.windows)) return [];
+    if (!session || !Array.isArray(item?.windows)) {
+      if (options?.fresh) throw new Error('Incomplete session topology');
+      return [];
+    }
     return [{ session, windows: parseWindows(item.windows) }];
   });
 };

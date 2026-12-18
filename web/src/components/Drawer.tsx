@@ -1,3 +1,4 @@
+import { useToast } from '../overlays/Toast.js';
 import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
 import {projectItems,type ProjectItem} from '../projectTask/projectItems.js';
@@ -179,7 +180,6 @@ interface DrawerProps {
   onProjectAgentSaved?: (role: ProjectAgentRole) => void;
   onUnbind: (name: string) => void;
   onUnbindProject?: (projectId:string) => void;
-  onProjectBindingNotSaved?: () => void;
   onBind: () => void;
   onClose: () => void;
   orphans?: DrawerOrphan[];
@@ -230,7 +230,7 @@ export interface DrawerSelection {
 export default function Drawer({
   savedProject, open, onOpen = () => {}, currentSessionName: selectedSessionName, currentSessionId, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
-  onProjectBindingNotSaved, onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
+  onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX, projectInboxViews = EMPTY_PROJECT_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
   navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
@@ -281,12 +281,19 @@ export default function Drawer({
   const projectAgents = useProjectAgents(orderedProjects.map(project => project.id), open && rootView === 'project');
   const terminals=useProjectTerminals(orderedProjects.map(project=>project.id),open&&rootView==='project');
   const agentProject = agentTarget ? projectById.get(agentTarget.projectId) : undefined;
+  const projectToast = useToast();
+  const deletionToast = useToast();
+  const localRemoval = useRef<string | null>(null);
   const previousBindings = useRef(boundProjectIds);
   useEffect(() => {
     const changed = previousBindings.current !== boundProjectIds;
     previousBindings.current = boundProjectIds;
+    if (changed) projectToast.dismiss();
+    const removed = localRemoval.current;
+    localRemoval.current = null;
     try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); }
-    catch { if (changed) onProjectBindingNotSaved?.(); return; }
+    catch { if (changed) projectToast.warning(t('project.bindingTemporary')); return; }
+    if (removed && !boundProjectIds.includes(removed)) projectToast.success(t('project.unbound'));
     void reportBound();
   }, [boundProjectIds]);
   const bindProject = (project: Project): void => {
@@ -346,6 +353,7 @@ export default function Drawer({
       if (mode === 'archiveOnly') await archiveProject(project.id, project.version);
       else await archiveProject(project.id, project.version, { closeSessions: true });
       projectAgents.removeProject(project.id);
+      deletionToast.success(t(mode === 'archiveOnly' ? 'project.archived' : 'project.deleted'));
     } catch (error) {
       await refreshConflict(project, error);
       const detail = error instanceof Error ? error.message : String(error);
@@ -1434,7 +1442,10 @@ export default function Drawer({
             {key:'move-project-down',icon:<span className="drawer-order-icon-down"><ArrowUpIcon /></span>,label:t('app.moveRight'),disabled:projectDeleteBusy || menuProjectIndex >= orderedProjects.length-1,onClick:()=>moveProject(menuProject.id,'down')},
           ]] : []),
           {key:'rename',icon:<PencilIcon />,label:t('common.rename'),disabled:projectDeleteBusy,onClick:()=>{setRenameTarget(menuProject);setMenuProjectId(null);}},
-          {key:'unbind',icon:<XIcon />,label:t('project.unbind'),disabled:projectDeleteBusy,onClick:()=>unbindProject(menuProject.id)},
+          {key:'unbind',icon:<XIcon />,label:t('project.unbind'),disabled:projectDeleteBusy,onClick:()=>{
+            localRemoval.current = menuProject.id;
+            unbindProject(menuProject.id);
+          }},
           {key:'delete',icon:<XIcon />,label:t('project.delete'),danger:true,confirm:true,confirmLabel:t('project.deleteConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject,'delete')},
           ...(canArchiveOnly(menuProject) ? [{key:'archive-only',icon:<FolderIcon />,label:t('project.archiveOnly'),danger:true,confirm:true,
             confirmLabel:t('project.archiveOnlyConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject,'archiveOnly')}] : []),

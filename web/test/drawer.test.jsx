@@ -1,3 +1,4 @@
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, useLayoutEffect } from 'react';
@@ -85,7 +86,7 @@ function PageLockedDrawer(props) {
 }
 
 const render = async (props, Component = Drawer) => {
-  await act(async () => { root.render(<Component {...base} {...props} />); });
+  await act(async () => { root.render(<OverlayProvider><Component {...base} {...props} /></OverlayProvider>); });
 };
 
 const shellWindow=(id,name,paneId=`%${id.slice(1)}`)=>({id,name,panes:1,activePaneId:paneId,paneList:[{id:paneId,command:'zsh',agent:null,active:true}]});
@@ -1359,6 +1360,7 @@ describe('project row menu',()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
   await projectMenu();await clickAction('从本机移除');expect(projectNames()).toEqual(['Other']);expect(archiveProject).not.toHaveBeenCalled();
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已从本机移除');
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
   await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list').textContent).toContain('demo');
  });
@@ -1421,7 +1423,6 @@ describe('device project bindings',()=>{
   await act(async()=>container.querySelector('.drawer-bind').click());expect([...container.querySelectorAll('.bind-session-list .bind-session-row')].map(button=>button.textContent)).toEqual(['Other']);
  });
  it('only reports a project storage failure after a user changes device bindings',async()=>{
-  const warn=vi.fn();
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1']));
   listProjects.mockResolvedValue([project]);
   const save=Storage.prototype.setItem;
@@ -1430,16 +1431,18 @@ describe('device project bindings',()=>{
    save.call(this,key,value);
   });
   try {
-   await render({rootView:'project',onProjectBindingNotSaved:warn});
-   expect(warn).not.toHaveBeenCalled();
+   await render({rootView:'project'});
+   expect(document.querySelector('.action-toast')).toBeNull();
    await projectMenu();await clickAction('从本机移除');
-   expect(warn).toHaveBeenCalledOnce();
+   expect(document.querySelector('.action-toast.is-warning')?.textContent).toContain('项目列表变更仅本次有效');
+   expect(document.querySelector('.action-toast.is-success')).toBeNull();
    expect(projectNames()).toEqual([]);
   } finally {write.mockRestore();}
  });
  it('unbinds only this device and offers the same catalog identity for rebind',async()=>{
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1']));listProjects.mockResolvedValue([project]);await render({rootView:'project'});
   const otherDeviceStorage=JSON.stringify(['p1']);await projectMenu();await clickAction('从本机移除');expect(projectNames()).toEqual([]);
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已从本机移除');
   expect(archiveProject).not.toHaveBeenCalled();const thisDeviceStorage=localStorage.getItem('handmux.drawer.bound-projects');
   await act(async()=>root.unmount());root=createRoot(container);localStorage.setItem('handmux.drawer.bound-projects',otherDeviceStorage);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);
   await act(async()=>root.unmount());root=createRoot(container);localStorage.setItem('handmux.drawer.bound-projects',thisDeviceStorage);await render({rootView:'project'});expect(projectNames()).toEqual([]);
@@ -1473,6 +1476,7 @@ describe('shared project deletion',()=>{
   expect(container.querySelector('.sheet-action.armed').textContent).toMatch(/所有设备.*Agent 配置.*保留.*会话.*文件/);
   await act(async()=>container.querySelector('.sheet-action.armed').click());
   expect(archiveProject).toHaveBeenLastCalledWith('p1',1);
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已归档，保留运行中的会话和文件');
   expect(projectNames()).toEqual(['Other']);
  });
  it.each(['PROJECT_TERMINAL_STOP_UNCONFIRMED','PROJECT_AGENT_STOP_UNCONFIRMED','TASK_TRANSITION_INVALID'])(
@@ -1492,6 +1496,7 @@ describe('shared project deletion',()=>{
   archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('删除项目');
   await act(async()=>container.querySelector('.sheet-action.armed').click());expect(archiveProject).toHaveBeenCalledWith('p1',1,{closeSessions:true});
   expect(JSON.parse(localStorage.getItem('handmux.drawer.bound-projects'))).toEqual(['p2']);
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已删除');
   await act(async()=>resolve([project,secondProject]));expect(projectNames()).toEqual(['Other']);
   listProjects.mockResolvedValue([secondProject]);await act(async()=>container.querySelector('.drawer-bind').click());expect(container.querySelector('.bind-session-list')).toBeNull();expect(container.textContent).not.toContain('demo');
  });
