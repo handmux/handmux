@@ -164,6 +164,31 @@ describe('shared Conversation Timeline contract', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it.each([true, false])('preserves multiline drafts, submissions and reviews with options=%s', async hasOptions => {
+    const conversation = controller('other-agent');
+    const question = { id: 'region', prompt: 'Which?', ...(hasOptions ? { options: ['North'] } : {}) };
+    const answer = '第一行\n第二行\n\n第四行\n第五行';
+    conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant', content: [],
+      questions: [question] } }];
+    const view = render(<AgentConversationView conversation={conversation} />);
+    const open = () => fireEvent.click(screen.getByRole('button', { name: '回答 Which?' }));
+    open();
+    const field = screen.getByRole('textbox');
+    expect(field).toBeInstanceOf(HTMLTextAreaElement);
+    fireEvent.change(field, { target: { value: answer } });
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    open();
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(answer);
+    fireEvent.click(screen.getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(conversation.send).toHaveBeenCalledWith(answer, { questionId: 'region' });
+    view.rerender(<AgentConversationView conversation={{ ...conversation, items: [{ key: 'q', provisional: false,
+      item: { kind: 'message', role: 'assistant', content: [], questions: [{ ...question, answered: true }],
+        extensions: { 'conversation.questionReplies': [{ questionId: 'region', prompt: 'Which?', answer }] } } }] }} />);
+    fireEvent.click(screen.getByRole('button', { name: '已回答 Which?' }));
+    expect(screen.getByRole('dialog').querySelector('.chat-answer-text')?.textContent).toBe(answer);
+  });
+
   it('shows a live freeform answer, never the local draft, before its user message arrives', () => {
     const conversation = controller('other-agent');
     conversation.items = [{ key: 'q', provisional: false, item: { kind: 'message', role: 'assistant', content: [],

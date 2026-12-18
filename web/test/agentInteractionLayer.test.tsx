@@ -84,6 +84,7 @@ describe('AgentInteractionLayer', () => {
     const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认' });
     const blue = screen.getByRole('radio', { name: 'Blue' });
     const other = screen.getByRole<HTMLInputElement>('textbox', { name: '输入其他回答' });
+    expect(other).toBeInstanceOf(HTMLInputElement);
     expect(document.activeElement).not.toBe(other);
 
     fireEvent.change(other, { target: { value: '   ' } });
@@ -182,7 +183,8 @@ describe('AgentInteractionLayer', () => {
     const value = controller([interaction], { respond });
     const { container, rerender } = render(<AgentInteractionLayer controller={value} />);
     const password = screen.getByLabelText('Password') as HTMLInputElement;
-    const other = screen.getByLabelText('Choose or enter') as HTMLInputElement;
+    const other = screen.getByLabelText('Choose or enter') as HTMLTextAreaElement;
+    expect(other).toBeInstanceOf(HTMLTextAreaElement);
     const blue = screen.getByRole('radio', { name: 'Blue Calm' });
     const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认' });
     expect(password.type).toBe('password');
@@ -193,7 +195,7 @@ describe('AgentInteractionLayer', () => {
     act(() => other.focus());
     expect(blue.getAttribute('aria-checked')).toBe('false');
     expect(confirm.disabled).toBe(true);
-    fireEvent.change(other, { target: { value: 'Mauve' } });
+    fireEvent.change(other, { target: { value: 'Mauve\nBlue' } });
     expect(container.textContent).not.toContain('correct horse battery staple');
     fireEvent.click(confirm);
     rerender(<AgentInteractionLayer controller={{ ...value, respondingId: interaction.id }} />);
@@ -202,12 +204,12 @@ describe('AgentInteractionLayer', () => {
     expect(other.disabled).toBe(false);
     expect(other.getAttribute('aria-readonly')).toBe('true');
     fireEvent.change(other, { target: { value: 'modified while sending' } });
-    expect(other.value).toBe('Mauve');
+    expect(other.value).toBe('Mauve\nBlue');
 
     await waitFor(() => expect(value.respond).toHaveBeenCalledWith(interaction, {
       type: 'form', answers: {
         'field:0': ' correct horse battery staple ',
-        'field:1': 'Mauve',
+        'field:1': 'Mauve\nBlue',
       },
     }));
     await act(async () => { finish(); });

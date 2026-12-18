@@ -4540,6 +4540,12 @@ button.cmd-text { background: none; border: none; text-align: left; }
   border: 1px solid var(--ct-chip-line); border-radius: 10px; outline: none;
   background: var(--ct-chip); color: var(--ct-ink); font: inherit;
 }
+/* Four lines plus vertical padding and borders, shared by editing and review.
+   Older browsers use the textarea's four rows instead of growing with content. */
+.chat-answer-text {
+  max-height: calc(6em + 20px); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+textarea.chat-answer-text { field-sizing: content; }
 .agent-interaction-input:focus, .chat-gate-input:focus { border-color: var(--ct-accent); }
 .codex-input-gate { max-height: min(78dvh, 680px); overflow-y: auto; overscroll-behavior: contain; }
 .codex-input-question + .codex-input-question {
@@ -5631,6 +5637,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .project-settings-guideline-row svg { flex: none; width: 16px; height: 16px; color: var(--project-muted); }
 .project-settings-guideline-row:active { background: var(--project-selected); }
 /* Standard multiline forms share the existing field typography; dedicated composers keep their metrics. */
-textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog textarea, .chat-gate-input {
+textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog textarea, .chat-gate-input, .chat-answer-text {
   font-family: -apple-system, system-ui, sans-serif; font-size: 16px; line-height: 1.5; border-radius: 8px;
 }

@@ -19,13 +19,16 @@ function responseValue(
   selected: string[],
   text: string,
   answers: Record<string, string>,
+  conversationQuestion: boolean,
 ): AgentInteractionValue | null {
   if (interaction.type === 'approval') {
     return selected[0] ? { type: 'approval', optionId: selected[0] } : null;
   }
   if (isClarification(interaction)) {
+    // Conversation replies use the message transport. Terminal menus verify a single line.
+    const printable = conversationQuestion ? text.replaceAll('\n', '') : text;
     if (interaction.allowOther && text.trim() && text.length <= MAX_OTHER_LENGTH
-      && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(text)) return { type: 'text', text };
+      && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(printable)) return { type: 'text', text };
     if (!interaction.options?.some((option) => option.id === selected[0])) return null;
   }
   if (interaction.type === 'select' || interaction.type === 'multi_select') {
@@ -110,7 +113,7 @@ interface InteractionProps {
   errorCode?: AgentInteractionController['error'];
   onRespond(value: AgentInteractionValue): Promise<void>;
   onOpenTerminal?: () => void;
-  textQuestion?: boolean;
+  conversationQuestion?: boolean;
   initialText?: string;
   initialOption?: string;
   onClose?: () => void;
@@ -134,7 +137,7 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const reviewing = 'review' in props;
   if (!reviewing && !props.interaction) return null;
-  const promptId = !reviewing && (props.textQuestion || isClarification(props.interaction!)) ? dialogTitleId : undefined;
+  const promptId = !reviewing && (props.conversationQuestion || isClarification(props.interaction!)) ? dialogTitleId : undefined;
   const close = props.onClose;
   const title = reviewing ? t('agentConversation.reviewTitle') : close ? t('agentConversation.answerTitle')
     : props.interaction?.type === 'approval' || props.interaction?.intent?.endsWith('_approval')
@@ -176,7 +179,7 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
                   {options.map((label, i) => <Choice key={i} option={{ id: String(i), label }} active={i === selected} />)}
                 </div>}
                 {answer === undefined ? <p className="chat-gate-hint">{t('agentConversation.answerUnavailable')}</p>
-                  : (selected === undefined || selected < 0) && <div className="agent-interaction-input on">{answer}</div>}
+                  : (selected === undefined || selected < 0) && <div className="agent-interaction-input chat-answer-text on">{answer}</div>}
               </section>;
             })}
           </div>
@@ -187,7 +190,7 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
 }
 
 function EditableInteraction({
-  busy, errorCode, onRespond, textQuestion = false, initialText = '', lockedText, checkingDelivery = false,
+  busy, errorCode, onRespond, conversationQuestion = false, initialText = '', lockedText, checkingDelivery = false,
   onOpenTerminal, interaction, promptId, initialOption, onDraft,
 }: InteractionProps & { promptId: string | undefined }) {
   const [selected, setSelected] = useState<string[]>(() => initialOption ? [initialOption] : []);
@@ -216,8 +219,8 @@ function EditableInteraction({
   const isResponding = (): boolean => busy || responseRef.current?.id === interaction.id;
   const editingLocked = busy || lockedText !== undefined;
   const canEdit = (): boolean => lockedText === undefined && !isResponding();
-  const clarification = textQuestion || isClarification(interaction);
-  const value = lockedText === undefined ? responseValue(interaction, selected, text, answers)
+  const clarification = conversationQuestion || isClarification(interaction);
+  const value = lockedText === undefined ? responseValue(interaction, selected, text, answers, conversationQuestion)
     : { type: 'text' as const, text: lockedText };
   const standaloneSelectField = interaction.type === 'form'
     && interaction.fields?.length === 1
@@ -272,6 +275,7 @@ function EditableInteraction({
       respond({ type: 'form', answers: nextAnswers });
     }
   };
+  const OtherField = conversationQuestion ? 'textarea' : 'input';
   const otherLabel = t('agentConversation.interactionOther');
   const clearSelectedOption = (): void => {
     if (canEdit() && selected.length) {
@@ -287,7 +291,7 @@ function EditableInteraction({
   };
   const content = (
     <>
-      <div className="chat-gate-prompt" id={promptId}>{textQuestion ? interaction.prompt : interactionPrompt(interaction)}</div>
+      <div className="chat-gate-prompt" id={promptId}>{conversationQuestion ? interaction.prompt : interactionPrompt(interaction)}</div>
       <InteractionDetails interaction={interaction} />
       {interaction.options && (
         <div className="chat-gate-options" role={interaction.type === 'multi_select'
@@ -300,7 +304,9 @@ function EditableInteraction({
         </div>
       )}
       {clarification && interaction.allowOther && (
-        <input type="text" className="agent-interaction-input" aria-label={otherLabel}
+        <OtherField {...(conversationQuestion ? { rows: 4 } : {})}
+          className={conversationQuestion ? 'agent-interaction-input chat-answer-text' : 'agent-interaction-input'}
+          aria-label={otherLabel}
           placeholder={otherLabel} value={lockedText === undefined ? text
             : interaction.options?.some((option) => option.label === lockedText) ? '' : lockedText}
           maxLength={MAX_OTHER_LENGTH} aria-readonly={editingLocked}
@@ -314,14 +320,16 @@ function EditableInteraction({
     <>
       {clarification ? <div className="agent-interaction-form">{content}</div> : content}
       {(interaction.type === 'text' || interaction.type === 'editor') && (
-        <textarea aria-labelledby={promptId} ref={textInputRef} className="chat-gate-input" value={lockedText ?? text} aria-readonly={editingLocked}
-          rows={interaction.type === 'editor' ? 4 : 2}
+        <textarea aria-labelledby={promptId} ref={textInputRef} className={conversationQuestion ? 'chat-gate-input chat-answer-text' : 'chat-gate-input'}
+          value={lockedText ?? text} aria-readonly={editingLocked}
+          rows={conversationQuestion || interaction.type === 'editor' ? 4 : 2}
           onBeforeInput={(event) => { if (!canEdit()) event.preventDefault(); }}
           onChange={(event) => editText(event.target.value)} />
       )}
       {interaction.type === 'form' && interaction.fields && (
         <div className="agent-interaction-form">
           {interaction.fields.map((field) => {
+            const Field = field.type === 'secret' ? 'input' : 'textarea';
             const answer = answers[field.id] ?? '';
             const optionIds = new Set(field.options?.map((option) => option.id) ?? []);
             const otherValue = optionIds.has(answer) ? '' : answer;
@@ -349,10 +357,10 @@ function EditableInteraction({
                   ))}
                 </div>}
                 {(field.type !== 'select' || field.allowOther) && (
-                  <input className="agent-interaction-input"
-                    aria-label={field.prompt}
-                    type={field.type === 'secret' ? 'password' : 'text'}
-                    autoComplete={field.type === 'secret' ? 'off' : undefined}
+                  <Field aria-label={field.prompt}
+                    {...(field.type === 'secret'
+                      ? { type: 'password', autoComplete: 'off', className: 'agent-interaction-input' }
+                      : { rows: 4, className: 'agent-interaction-input chat-answer-text' })}
                     value={field.type === 'select' ? otherValue : answer}
                     aria-readonly={busy}
                     placeholder={field.type === 'select'

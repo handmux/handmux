@@ -1090,7 +1090,7 @@ export default function AgentConversationView({
       onDraft={(draft) => answerDrafts.set(openQuestion.id, draft)}
       {...(openQuestionAttempt?.status === 'unknown' ? { lockedText: openQuestionAttempt.text } : {})}
       checkingDelivery={openQuestionAttempt?.retryExpired === true}
-      textQuestion={!openQuestion.options?.length} interaction={{
+      conversationQuestion interaction={{
         id: openQuestion.id, type: openQuestion.options?.length ? 'select' : 'text',
         intent: 'input_request', prompt: openQuestion.prompt,
         ...(openQuestion.options?.length ? { allowOther: true,
