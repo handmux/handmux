@@ -4,6 +4,15 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Changed
+
+- 统一文档、文件、图片下载及会话操作的浮动提示。下载交给浏览器后，菜单按钮保持原位。
+
+### Fixed
+
+- 复制失败时保留可重试的选区或提供手动复制入口。设备存储空间不足时，保留未保存的快捷命令和想法。
+- 新窗口已创建但暂时打不开时，提示刷新列表，避免重复创建。
+
 ## [0.41.0] - 2026-12-19
 
 ### Added

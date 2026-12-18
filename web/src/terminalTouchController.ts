@@ -40,6 +40,7 @@ export interface TerminalTouchControllerOptions {
   getAltScreen: () => boolean;
   getMouseAware: () => boolean;
   getMousePoint?: (x: number, y: number) => TerminalMousePoint | undefined;
+  onInputError?: (error: unknown) => void;
   onActivity: () => void;
   onUserScroll: () => void;
   showScrollPosition: () => void;
@@ -66,6 +67,7 @@ export function createTerminalTouchController({
   getAltScreen,
   getMouseAware,
   getMousePoint,
+  onInputError,
   onActivity,
   onUserScroll,
   showScrollPosition,
@@ -173,8 +175,8 @@ export function createTerminalTouchController({
       if (mouse) await scrollPane(pane, direction, count, point);
       else await sendKeys(pane, Array(count).fill(direction === 'up' ? 'Up' : 'Down'));
       wake();
-    } catch {
-      // A later gesture can retry after a transient network failure.
+    } catch (error) {
+      onInputError?.(error);
     } finally {
       wheelBusy = false;
       if (wheelPending) void flushWheel();

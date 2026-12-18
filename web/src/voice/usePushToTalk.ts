@@ -41,7 +41,8 @@ export interface PushToTalkDependencies {
 }
 
 export interface UsePushToTalkOptions {
-  onText: (text: string) => void;
+  /** False when the recording owner has changed or already sent the partial. */
+  onText: (text: string) => void | boolean;
   mode?: AsrMode;
   deps?: PushToTalkDependencies;
 }
@@ -155,15 +156,17 @@ export function usePushToTalk({
   // frame, the finalize watchdog, and an unexpected ws close — so none of those can strand the hook in
   // recording/finalizing (which leaves the input box readOnly + unresponsive). Idempotent: a no-op once
   // already idle, so the ws.close() inside cleanup re-firing onclose can't double-commit.
-  const finish = useCallback((): void => {
+  const finish = useCallback((interrupted = false): void => {
     if (stateRef.current === 'idle') return;
-    onTextRef.current?.(partialRef.current);
+    const text = partialRef.current;
+    if (!text.trim()) showError(t(interrupted ? 'mic.error.network' : 'mic.error.noSpeech'));
+    else if (onTextRef.current(text) !== false && interrupted) showError(t('mic.error.incomplete'));
     setPartial(''); setPhase('idle'); cleanup();
-  }, [cleanup, setPhase]);
+  }, [cleanup, setPhase, showError]);
 
   const startFinalizeTimer = useCallback((): void => {
     if (finalizeTimer.current !== null) return;
-    finalizeTimer.current = setTimeout(finish, FINALIZE_MS);
+    finalizeTimer.current = setTimeout(() => finish(true), FINALIZE_MS);
   }, [finish]);
 
   const flush = useCallback((): void => {
@@ -216,7 +219,7 @@ export function usePushToTalk({
         // A socket stuck in CONNECTING cannot receive the end frame; still guarantee the composer unlocks.
         startFinalizeTimer();
       }
-      else finish();
+      else finish(true);
     } catch (cause) {
       if (!isCurrent()) return;
       showError(voiceErrorText(cause));
@@ -274,11 +277,16 @@ export function usePushToTalk({
         }
         else if (result.final) finish();
       };
-      ws.onerror = () => { if (!isCurrent()) return; showError(t('mic.error.network')); setPhase('error'); cleanup(); };
+      ws.onerror = () => {
+        if (!isCurrent()) return;
+        if (partialRef.current.trim()) { finish(true); return; }
+        showError(t('mic.error.network'));
+        setPhase('error'); cleanup();
+      };
       // An unexpected close mid-session must not strand us in recording/finalizing — salvage + reset.
       // (Our own cleanup() also closes the ws, but finish() is idempotent once idle, so that's a no-op.)
       ws.onclose = () => {
-        if (isCurrent() && (stateRef.current === 'recording' || stateRef.current === 'finalizing')) finish();
+        if (isCurrent() && (stateRef.current === 'recording' || stateRef.current === 'finalizing')) finish(true);
       };
       setPhase('recording');
       flush();

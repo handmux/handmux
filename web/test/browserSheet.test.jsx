@@ -3,6 +3,7 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import BrowserSheet from '../src/components/BrowserSheet.jsx';
 import * as browserApi from '../src/api.js';
 
@@ -37,10 +38,10 @@ const browser = (overrides = {}) => ({
   setEnabled: vi.fn(),
   setPersistProxyLogin: vi.fn(),
   setProxyLoginRetentionDays: vi.fn(),
-  setProxyLoginPolicy: vi.fn(),
+  setProxyLoginPolicy: vi.fn(async () => true),
   setHistoryMode: vi.fn(),
   recordStaticHistory: vi.fn(),
-  clearProxyLogin: vi.fn(),
+  clearProxyLogin: vi.fn(async () => true),
   deleteHistory: vi.fn(),
   navigateTab: vi.fn(),
   ensureBinding: vi.fn(),
@@ -83,7 +84,7 @@ const staticPreview = (overrides = {}) => ({
 });
 
 const render = (model, preview) => act(() => root.render(
-  <BrowserSheet browser={model} staticPreview={preview} />,
+  <OverlayProvider><BrowserSheet browser={model} staticPreview={preview} /></OverlayProvider>,
 ));
 const click = (node) => act(() => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
@@ -552,6 +553,47 @@ describe('BrowserSheet', () => {
     await render(browser({ historyActive: true, activeId: null }), preview);
     click(document.querySelector('.browser-tab-wrap.static .browser-tab-close'));
     expect(preview.closeTab).toHaveBeenCalledWith('main-3');
+  });
+
+  it('retries a failed directory from a web page without reloading the page', async () => {
+    const model = browser();
+    const preview = staticPreview({ failedDirectory: '/site', error: new Error('directory not found') });
+    await render(model, preview);
+    expect(document.querySelector('.browser-error').textContent).toContain('directory not found');
+    await clickAndFlush(document.querySelector('.browser-error button'));
+    expect(preview.startPreview).toHaveBeenCalledWith('/site');
+    expect(model.navigateTab).not.toHaveBeenCalled();
+  });
+
+  it('reports an unconfirmed release even when another web page is visible', async () => {
+    const tab = { name: 'main-3', dir: '/home/u/site', kind: 'static', status: 'ready', url: '/preview/' };
+    let finish;
+    const preview = staticPreview({ selected: true, shownPreview: tab, tabs: [tab],
+      closeTab: vi.fn(() => new Promise(resolve => { finish = resolve; })) });
+    const model = browser();
+    await render(model, preview);
+    await clickAndFlush(document.querySelector('.browser-tab-wrap.static .browser-tab-close'));
+    await render(model, staticPreview());
+    await act(async () => finish(false));
+    expect(document.querySelector('.action-toast.is-warning').textContent).toContain('释放');
+    expect(document.querySelector('.browser-error')).toBeNull();
+  });
+
+  it('retries clearing exactly the same site without navigating the page', async () => {
+    const model = browser();
+    model.clearProxyLogin.mockResolvedValueOnce(false);
+    await render(model);
+    click(document.querySelector('button[aria-label="网页预览器菜单"]'));
+    click(document.querySelector('.browser-site-cookie-row .browser-options-danger'));
+    await clickAndFlush([...document.querySelectorAll('.browser-profile-confirm button')]
+      .find(node => node.textContent === '确认'));
+    expect(document.querySelector('.browser-options-card [role="alert"]').textContent).toContain('清理未完全成功');
+    await clickAndFlush(document.querySelector('.browser-options-card [role="alert"] button'));
+    expect(model.clearProxyLogin.mock.calls).toEqual([['https://a.example'], ['https://a.example']]);
+    expect(document.querySelector('.browser-options-card [role="alert"]')).toBeNull();
+    expect(document.querySelector('.action-toast.is-success').textContent).toContain('已清理');
+    expect(model.navigateTab).not.toHaveBeenCalled();
+    expect(model.recoverBinding).not.toHaveBeenCalled();
   });
 
   it('shows the actual static registration error with retry', async () => {
@@ -1457,7 +1499,7 @@ describe('BrowserSheet', () => {
     click(document.querySelector('.browser-profile-confirm button'));
     click([...card.querySelectorAll('button')].find((node) => node.textContent === '清理本站代理 Cookie'));
     expect(document.querySelector('.browser-profile-confirm').textContent).toContain('父域 Cookie');
-    click([...document.querySelectorAll('.browser-profile-confirm button')]
+    await clickAndFlush([...document.querySelectorAll('.browser-profile-confirm button')]
       .find((node) => node.textContent === '确认'));
     expect(model.clearProxyLogin).toHaveBeenCalledWith('https://a.example');
   });
@@ -1498,7 +1540,7 @@ describe('BrowserSheet', () => {
     expect(persistenceTitle.querySelector('.settings-close').parentElement).toBe(persistenceTitle);
     expect(card.querySelector('.browser-retention')).toBeNull();
     expect(card.querySelector('.browser-profile-retention-trigger')).toBeNull();
-    click(persistence.querySelector('input'));
+    await clickAndFlush(persistence.querySelector('input'));
     expect(model.setProxyLoginPolicy).toHaveBeenCalledWith({ persist: true, retentionDays: null });
 
     click(card.querySelector('.browser-title-help'));
@@ -1509,7 +1551,7 @@ describe('BrowserSheet', () => {
 
     click([...card.querySelectorAll('button')].find((node) => node.textContent === '清理全部代理 Cookie'));
     expect(document.querySelector('.browser-profile-confirm').textContent).toContain('当前设备');
-    click([...document.querySelectorAll('.browser-profile-confirm button')]
+    await clickAndFlush([...document.querySelectorAll('.browser-profile-confirm button')]
       .find((node) => node.textContent === '确认'));
     expect(model.clearProxyLogin).toHaveBeenCalledWith(null);
   });
@@ -1523,7 +1565,7 @@ describe('BrowserSheet', () => {
     });
     await render(model);
     click(document.querySelector('button[aria-label="网页预览器菜单"]'));
-    click(document.querySelector('.browser-profile-persist input'));
+    await clickAndFlush(document.querySelector('.browser-profile-persist input'));
 
     expect(model.setProxyLoginPolicy).toHaveBeenCalledWith({ persist: false, retentionDays: null });
     expect(document.querySelector('.browser-profile-confirm')).toBeNull();

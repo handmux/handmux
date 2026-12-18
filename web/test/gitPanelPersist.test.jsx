@@ -121,6 +121,23 @@ describe('GitPanel persistence across close→reopen', () => {
     expect(gitStatus).toHaveBeenCalledWith('/home/u/other');
   });
 
+  it('clears a failed bind when the next directory is valid', async () => {
+    await render({ open: true });
+    await settle();
+    const pick = async () => {
+      click(q('.git-tab-add'));
+      await settle();
+      click(q('.browse-pick-confirm'));
+      await settle();
+    };
+    gitRepos.mockRejectedValueOnce(new Error('read failed'));
+    await pick();
+    expect(q('.git-error')).not.toBeNull();
+    await pick();
+    expect(q('.git-error')).toBeNull();
+    expect(qa('.git-tab-label')).toEqual(['proj']);
+  });
+
   it('a repo added via the + picker APPENDS (not overwrite) and survives reopen', async () => {
     await render({ open: true });
     await settle();

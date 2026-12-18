@@ -466,7 +466,7 @@ describe('useBrowser device ownership', () => {
 
     expect(saved).toBe(false);
     expect(result.current.persistProxyLogin).toBe(false);
-    expect(result.current.error?.message).toBe(t('browser.profileSaveFailed'));
+    expect(result.current.error).toBeNull(); // a failed setting must not turn into a page navigation error
   });
 
   it('rejects a malformed proxy binding before it enters tab state', async () => {

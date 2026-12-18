@@ -722,8 +722,13 @@ export function removeFavorite(cmd: string): string[] {
 
 // Last startup command picked when creating a new window/session, so it defaults to your usual next
 // time (e.g. "claude"). '' = plain shell. Stored globally; not session-scoped.
-export const getLastStartupCmd = () => localStorage.getItem(STARTUP_CMD_KEY) || '';
-export const setLastStartupCmd = (cmd: string) => localStorage.setItem(STARTUP_CMD_KEY, cmd || '');
+// Remembering the launcher is optional. A denied preference must not block creating a window or session.
+export function getLastStartupCmd(): string {
+  try { return localStorage.getItem(STARTUP_CMD_KEY) || ''; } catch { return ''; }
+}
+export function setLastStartupCmd(cmd: string): void {
+  try { localStorage.setItem(STARTUP_CMD_KEY, cmd || ''); } catch { /* best effort */ }
+}
 
 // Orphan-takeover: whether to SIGTERM the original process after resuming it in tmux. Defaults ON
 // (a resumed session shares the same jsonl with no lock — two writers corrupt history), remembered

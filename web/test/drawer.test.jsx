@@ -1420,6 +1420,23 @@ describe('device project bindings',()=>{
   await act(async()=>root.unmount());root=createRoot(container);await render({rootView:'project'});expect(projectNames()).toEqual(['demo']);
   await act(async()=>container.querySelector('.drawer-bind').click());expect([...container.querySelectorAll('.bind-session-list .bind-session-row')].map(button=>button.textContent)).toEqual(['Other']);
  });
+ it('only reports a project storage failure after a user changes device bindings',async()=>{
+  const warn=vi.fn();
+  localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1']));
+  listProjects.mockResolvedValue([project]);
+  const save=Storage.prototype.setItem;
+  const write=vi.spyOn(Storage.prototype,'setItem').mockImplementation(function(key,value){
+   if(key==='handmux.drawer.bound-projects')throw Error('quota');
+   save.call(this,key,value);
+  });
+  try {
+   await render({rootView:'project',onProjectBindingNotSaved:warn});
+   expect(warn).not.toHaveBeenCalled();
+   await projectMenu();await clickAction('从本机移除');
+   expect(warn).toHaveBeenCalledOnce();
+   expect(projectNames()).toEqual([]);
+  } finally {write.mockRestore();}
+ });
  it('unbinds only this device and offers the same catalog identity for rebind',async()=>{
   localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['p1']));listProjects.mockResolvedValue([project]);await render({rootView:'project'});
   const otherDeviceStorage=JSON.stringify(['p1']);await projectMenu();await clickAction('从本机移除');expect(projectNames()).toEqual([]);

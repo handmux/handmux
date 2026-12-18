@@ -354,15 +354,16 @@ function AgentConversationComposer({
     mode: voiceMode,
     onText: (text) => {
       const anchor = voiceAnchorRef.current;
-      if (!anchor || anchor.owner !== textOwner || !mountedRef.current || textOwnerRef.current !== textOwner) return;
+      if (!anchor || anchor.owner !== textOwner || !mountedRef.current || textOwnerRef.current !== textOwner) return false;
       const { head, tail } = anchor;
       const next = head + text + tail;
       if (draftLockedRef.current) {
         deferText(next);
-        return;
+        return true;
       }
       setValue(next);
       saveDraft(next);
+      return true;
     },
   });
   const recording = voice.state === 'recording' || voice.state === 'finalizing';

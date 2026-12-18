@@ -12,7 +12,7 @@ import {
   AgentConversationContextControl,
   AgentConversationPermissionControl,
 } from '../src/components/AgentConversationCapabilityControls.js';
-import { OverlayPortal } from '../src/overlays/OverlayHost.js';
+import { OverlayPortal, OverlayProvider } from '../src/overlays/OverlayHost.js';
 import {
   resolveConversationCopyBlock,
   ToolBody,
@@ -76,7 +76,10 @@ function restoreRealTimers() {
 }
 
 let initialHistoryState: unknown;
-beforeEach(() => { initialHistoryState = history.state; });
+beforeEach(() => {
+  initialHistoryState = history.state;
+  vi.stubGlobal('isSecureContext', true);
+});
 afterEach(async () => {
   cleanup();
   document.querySelector('[data-conversation-font-test-styles]')?.remove();
@@ -87,6 +90,7 @@ afterEach(async () => {
   voice.start.mockClear();
   voice.stop.mockClear();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   await waitFor(() => expect(history.state).toEqual(initialHistoryState));
 });
 
@@ -626,7 +630,7 @@ describe('generic Agent Conversation UI', () => {
             level: 'error', message: '请求失败，请稍后重试',
           },
         }],
-      })} />);
+      })} />, { wrapper: OverlayProvider });
       const error = container.querySelector('.chat-turn-error') as HTMLElement;
       Object.defineProperty(error, 'innerText', {
         value: '请求失败，请稍后重试', configurable: true,
@@ -641,9 +645,14 @@ describe('generic Agent Conversation UI', () => {
       fireEvent(copy, pointerDown);
       fireEvent.pointerUp(copy, { pointerType: 'touch', clientX: 80, clientY: 100 });
       expect(screen.getByRole('button', { name: '复制' })).toBe(copy);
-      fireEvent.click(copy);
-      await act(async () => { await Promise.resolve(); });
+      writeText.mockRejectedValueOnce(new Error('denied'));
+      await act(async () => { fireEvent.click(copy); });
+      expect(screen.getByRole('alert').textContent).toContain('复制失败');
+      expect(document.getSelection()?.toString()).toBe('请求');
+      await act(async () => { fireEvent.click(copy); });
       expect(writeText).toHaveBeenCalledWith('请求');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.queryByRole('button', { name: '复制' })).toBeNull();
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         value: originalClipboard, configurable: true,
@@ -3232,7 +3241,7 @@ describe('generic Agent Conversation UI', () => {
         role: 'assistant', content: [{ type: 'text', text: markdown }], sourceCreatedAt: Date.now(),
         extensions: { 'conversation.answerInfo': { phase: 'final_answer', turnStartedAtMs: new Date(2026, 11, 17, 20, 30, 12).getTime(), durationMs: 12345, status: 'completed' } },
       } }],
-    })} />);
+    })} />, { wrapper: OverlayProvider });
     const button = screen.getByRole('button', { name: '复制回答 Markdown' });
     fireEvent.click(button);
     expect(await screen.findByText('复制失败，请再试一次。')).toBeTruthy();
@@ -4130,7 +4139,62 @@ describe('generic Agent Conversation UI', () => {
     expect(scroll.scrollTop).toBe(1_000);
   });
 
-  it('keeps return-to-latest available when the bounded history window no longer owns the tail', () => {
+  it.each([
+    { switched: false, failed: false }, { switched: false, failed: true },
+    { switched: true, failed: false }, { switched: true, failed: true },
+  ])('owns a pending manual jump by session across discovery refresh ($switched, $failed)', async ({ switched, failed }) => {
+    const pending = deferred();
+    const loadLatest = vi.fn(async () => {
+      await pending.promise;
+      if (failed) throw new Error('offline');
+    });
+    const initial = controller({ atLatest: false, loadLatest, items: [{
+      key: 'history', provisional: false, item: {
+        id: 'history', sessionId: 'session-1', status: 'complete', kind: 'message',
+        role: 'assistant', content: [{ type: 'text', text: 'History' }],
+      },
+    }] });
+    const { container, rerender } = render(<AgentConversationView conversation={initial} />, { wrapper: OverlayProvider });
+    const scroll = container.querySelector<HTMLDivElement>('.chat-scroll')!;
+    Object.defineProperty(scroll, 'scrollHeight', { value: 1_000 });
+    scroll.scrollTop = 320;
+    fireEvent.scroll(scroll);
+    fireEvent.click(screen.getByRole('button', { name: '回到最新' }));
+    expect(loadLatest).toHaveBeenCalledOnce();
+    const sessionId = switched ? 'session-2' : 'session-1';
+    rerender(<AgentConversationView conversation={{
+      ...initial, descriptor: { ...initial.descriptor!, session: { agentId: 'pi', sessionId } },
+      loadLatest: switched ? loadLatest : vi.fn(async () => {}),
+    }} />);
+    await act(async () => pending.resolve());
+    expect(scroll.scrollTop).toBe(!switched && !failed ? 1_000 : 320);
+    expect(!!screen.queryByRole('alert')).toBe(!switched && failed);
+  });
+
+  it('keeps the jump available after a failed manual request and clears the error on retry', async () => {
+    const loadLatest = vi.fn(async () => {}).mockRejectedValueOnce(new Error('private'));
+    const conversation = controller({ atLatest: false, loadLatest, items: [{
+      key: 'history', provisional: false, item: {
+        id: 'history', sessionId: 'session-1', status: 'complete', kind: 'message',
+        role: 'assistant', content: [{ type: 'text', text: 'History' }],
+      },
+    }] });
+    const { container } = render(<AgentConversationView conversation={conversation} />, { wrapper: OverlayProvider });
+    const scroll = container.querySelector('.chat-scroll') as HTMLDivElement;
+    Object.defineProperty(scroll, 'scrollHeight', { value: 1_000 });
+    scroll.scrollTop = 320;
+    fireEvent.scroll(scroll);
+    const button = screen.getByRole('button', { name: '回到最新' });
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole('alert').textContent).toContain('未能加载最新消息');
+    expect(scroll.scrollTop).toBe(320);
+    await act(async () => { fireEvent.click(button); });
+    expect(scroll.scrollTop).toBe(1_000);
+    expect(loadLatest).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps return-to-latest available when the bounded history window no longer owns the tail', async () => {
     const loadLatest = vi.fn(async () => {});
     const conversation = controller({ atLatest: false, loadLatest });
     render(<AgentConversationView conversation={conversation} />);
@@ -4138,7 +4202,7 @@ describe('generic Agent Conversation UI', () => {
     const button = screen.getByRole('button', { name: '回到最新' });
     expect(button.textContent).toBe('回到最新');
     expect(button.querySelector('svg')).toBeTruthy();
-    fireEvent.click(button);
+    await act(async () => { fireEvent.click(button); });
     expect(loadLatest).toHaveBeenCalledOnce();
   });
 

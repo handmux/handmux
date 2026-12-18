@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { copyText } from '../clipboard.js';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCopyFeedback } from '../hooks/useCopyFeedback.js';
 import type { ConversationTimelineMessage } from '../conversationTimelineTypes.js';
 import { shouldKeepKeyboard } from '../dockKeyboard.js';
 import { useBackButton } from '../hooks/useBackButton.js';
@@ -88,24 +88,18 @@ export function AnswerActions({ text, info, children }: {
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (copied === null) return;
-    const timer = window.setTimeout(() => setCopied(null), copied ? 1500 : 2500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+  const { copied, copy } = useCopyFeedback(text);
   const showInfo = info && (info.turnStartedAtMs !== undefined || info.completedAtMs !== undefined || info.durationMs !== undefined || info.status === 'completed');
   return <div className="chat-answer-actions chat-copy-ignore" onPointerDown={event => {
     if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
   }}>
     {children}
     <button type="button" aria-label={t(copied ? 'common.copied' : 'chat.answer.copy')}
-      onClick={async () => setCopied(await copyText(text))}>
+      onClick={() => { void copy(text); }}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </button>
     {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
       aria-expanded={open} onClick={() => setOpen(!open)}><InfoIcon /></button>}
     {showInfo && open && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(false)} />}
-    {copied === false && <OverlayPortal><div role="status" className="doc-toast">{t('common.copyFailed')}</div></OverlayPortal>}
   </div>;
 }

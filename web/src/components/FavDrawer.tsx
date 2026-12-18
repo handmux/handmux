@@ -1,7 +1,9 @@
+import { useToast } from '../overlays/Toast.js';
+import { useCopyFeedback } from '../hooks/useCopyFeedback.js';
 import { useRef, useState } from 'react';
 import { loadFavs, addFav, removeFav } from '../favStore.js';
 import { isImeKey } from '../keyboardEvent.js';
-import { XIcon, CopyIcon } from './icons.jsx';
+import { XIcon, CopyIcon, CheckIcon } from './icons.jsx';
 import { t } from '../i18n';
 
 export interface FavDrawerProps {
@@ -14,10 +16,6 @@ export interface FavDrawerProps {
   onDelete?: (text: string) => void;
   historyOnly?: boolean;
 }
-
-const copyText = (text: string): void => {
-  try { void navigator.clipboard?.writeText(text); } catch { /* clipboard blocked */ }
-};
 
 // Bottom drawer. Two shapes:
 //  • default — the 常用 editor for the current mode (reply chips + command rows + add/delete).
@@ -33,6 +31,8 @@ export default function FavDrawer({
   onDelete,
   historyOnly = false,
 }: FavDrawerProps) {
+  const toast = useToast();
+  const { copied, copy } = useCopyFeedback(open ? mode : '');
   const [items, setItems] = useState(() => loadFavs(mode));
   // Uncontrolled adder: read the field via a ref so the value survives a raw programmatic set (React's
   // controlled value-tracker would otherwise swallow synthetic input events).
@@ -48,10 +48,14 @@ export default function FavDrawer({
     const text = (inputRef.current?.value || '').trim();
     if (!text) return;
     const kind = mode === 'agent' && !text.startsWith('/') ? 'reply' : 'cmd';
-    setItems(addFav(mode, { kind, text }));
+    try { setItems(addFav(mode, { kind, text })); }
+    catch { toast.error(t('common.localSaveFailed')); return; }
     if (inputRef.current) inputRef.current.value = '';
   };
-  const del = (text: string): void => setItems(removeFav(mode, text));
+  const del = (text: string): void => {
+    try { setItems(removeFav(mode, text)); }
+    catch { toast.error(t('common.localSaveFailed')); }
+  };
 
   return (
     <>
@@ -80,7 +84,7 @@ export default function FavDrawer({
           {recent.map((cmd) => (
             <div key={`r:${cmd}`} className="cmd-row">
               <span className="cmd-text" onClick={() => onSend(cmd)} onDoubleClick={() => onFill(cmd)}>{cmd}</span>
-              <button className="cmd-copy" onClick={() => copyText(cmd)} aria-label={t('common.copy')}><CopyIcon /></button>
+              <button className="cmd-copy" onClick={() => void copy(cmd, cmd)} aria-label={t(copied === cmd ? 'common.copied' : 'common.copy')}>{copied === cmd ? <CheckIcon /> : <CopyIcon />}</button>
               {onDelete && (
                 <button className="cmd-del" onClick={() => onDelete(cmd)} aria-label={t('common.delete')}><XIcon /></button>
               )}

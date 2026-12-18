@@ -28,8 +28,8 @@ const current = {
   paneId: '%8',
 };
 
-function Harness() {
-  model = usePreviews(current);
+function Harness({ target = current }) {
+  model = usePreviews(target);
   return null;
 }
 
@@ -61,6 +61,14 @@ describe('usePreviews static tabs', () => {
     await act(async () => { root.render(<Harness />); });
     await flush();
   };
+
+  it('explains why a directory cannot be opened without a current window', async () => {
+    await act(async () => { root.render(<Harness target={null} />); });
+    await act(async () => { await model.startPreview('/home/u/site'); });
+    expect(model.error.message).toContain('选择一个窗口');
+    expect(model.failedDirectory).toBe('/home/u/site');
+    expect(api.createPreview).not.toHaveBeenCalled();
+  });
 
   it('finishes a confirmed directory in the background after the user leaves static mode', async () => {
     let complete;
@@ -137,6 +145,24 @@ describe('usePreviews static tabs', () => {
     expect(api.createPreview).toHaveBeenCalledTimes(1);
     expect(api.createPreview).toHaveBeenCalledWith(name, { dir: '/home/u/site' });
     expect(model.tabs[0].status).toBe('ready');
+  });
+
+  it('preserves the last working directory when opening a replacement fails', async () => {
+    await act(async () => { await model.startPreview('/home/u/working'); });
+    api.createPreview.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await model.startPreview('/home/u/new'); });
+    expect(model.shownPreview).toMatchObject({ dir: '/home/u/working', status: 'ready' });
+    expect(model.failedDirectory).toBe('/home/u/new');
+    act(() => model.deactivate());
+    expect(model.failedDirectory).toBeNull();
+  });
+
+  it('reports failed release without restoring or retrying the removed tab', async () => {
+    await act(async () => { await model.startPreview('/home/u/old'); });
+    api.deletePreview.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { expect(await model.closeTab(model.activeName)).toBe(false); });
+    expect(model.tabs).toHaveLength(0);
+    expect(model.error).toBeNull();
   });
 
   it('closes the device tab and releases its server lease together', async () => {

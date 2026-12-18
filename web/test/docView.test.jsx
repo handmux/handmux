@@ -1,6 +1,7 @@
 // web/test/docView.test.jsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { createRoot } from 'react-dom/client';
 import DocView from '../src/components/DocView.jsx';
 
@@ -14,12 +15,12 @@ vi.mock('../src/api.js', async (importOriginal) => ({
 let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
-const render = (props) => act(() => root.render(<DocView {...props} />));
+const render = (props) => act(() => root.render(<OverlayProvider><DocView {...props} /></OverlayProvider>));
 const renderSource = async (props) => {
-  await act(async () => { root.render(<DocView type="text" {...props} />); });
+  await act(async () => { root.render(<OverlayProvider><DocView type="text" {...props} /></OverlayProvider>); });
   await act(async () => { await vi.dynamicImportSettled(); });
 };
-const click = (node) => act(() => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+const click = (node) => act(async () => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 // The diagram library is mocked here: this file only checks the WIRING (when the warm-up fires), while
 // the real import path is covered by test/docMermaid.test.jsx.
 vi.mock('../src/docMermaid.js', async (importOriginal) => ({
@@ -438,6 +439,28 @@ describe('DocView P1 document features', () => {
     expect(container.querySelector('.doc-loading-name')?.textContent).toBe('a.md');
   });
 
+  it('keeps the last good document and reports an explicit reload failure', async () => {
+    vi.useFakeTimers();
+    try {
+      await render({ type: 'text', name: 'a.txt', content: 'last good', onReload: async () => { throw new Error('private'); } });
+      await openMore();
+      await click([...container.querySelectorAll('.doc-info-action')].find(b => b.textContent.includes('重新加载')));
+      await act(() => vi.advanceTimersByTimeAsync(350));
+      expect(container.textContent).toContain('last good');
+      expect(document.querySelector('.action-toast').textContent).toBe('刷新失败，仍显示上次内容');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('offers manual copy and clears it when the file changes', async () => {
+    await render({ type: 'text', name: 'a.txt', path: '/private/a.txt', content: 'source' });
+    await openMore();
+    await click(container.querySelector('.doc-info-copy'));
+    expect(document.querySelector('.file-copy-text').value).toBe('/private/a.txt');
+    expect(document.querySelector('.action-toast')).toBeNull();
+    await render({ type: 'text', name: 'b.txt', path: '/b.txt', content: 'other' });
+    expect(document.querySelector('.file-copy-text')).toBeNull();
+  });
+
   it('reloading shows the same loading page until the refresh settles', async () => {
     let finish;
     const gate = new Promise((resolve) => { finish = resolve; });
@@ -524,7 +547,7 @@ describe('DocView P1 document features', () => {
         expect(save).toHaveBeenCalledTimes(1);
         expect(save.mock.instances[0].download).toBe(name);
         expect(container.querySelector('.doc-info-pop').textContent).not.toContain('已交给浏览器下载');
-        expect(document.querySelector('.overlay-layer .exit-toast[role="status"]').textContent).toBe('已交给浏览器下载');
+        expect(document.querySelector('.overlay-layer .action-toast.is-info[role="status"]').textContent).toBe('已交给浏览器下载');
       });
 
     it('shows a temporary toast even if 更多 closes before the download finishes', async () => {
@@ -537,9 +560,9 @@ describe('DocView P1 document features', () => {
         const xhr = requests[0];
         await act(async () => { xhr.status = 200; xhr.response = new Blob(['a']); xhr.onload(); });
         expect(container.querySelector('.doc-info-pop')).toBeNull();
-        expect(document.querySelector('.exit-toast')?.textContent).toBe('已交给浏览器下载');
+        expect(document.querySelector('.action-toast.is-info')?.textContent).toBe('已交给浏览器下载');
         await act(async () => vi.advanceTimersByTime(2000));
-        expect(document.querySelector('.exit-toast')).toBeNull();
+        expect(document.querySelector('.action-toast.is-info')).toBeNull();
       } finally { vi.useRealTimers(); }
     });
 

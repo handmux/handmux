@@ -41,6 +41,7 @@ function setup({
   };
   let controller!: TerminalTouchController;
   const maybePullMore = vi.fn(() => controller.freezeHistoryGesture());
+  const onInputError = vi.fn();
   const onUserScroll = vi.fn();
   const scheduleFit = vi.fn();
   controller = createTerminalTouchController({
@@ -61,6 +62,7 @@ function setup({
     getAltScreen: alt,
     getMouseAware: mouse,
     onActivity: vi.fn(),
+    onInputError,
     onUserScroll,
     showScrollPosition: vi.fn(),
     maybePullMore,
@@ -70,13 +72,29 @@ function setup({
     onTap: vi.fn(),
     onKeepKeyboard: vi.fn(),
   });
-  return { controller, host, screen, maybePullMore, term, onUserScroll, scheduleFit };
+  return { controller, host, screen, maybePullMore, term, onUserScroll, scheduleFit, onInputError };
 }
 
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
   document.body.replaceChildren();
+});
+
+it('reports a rejected remote scroll without replaying it', async () => {
+  const { controller, screen, term, onInputError } = setup({ alt: () => true, mouse: () => true });
+  term.buffer.active.baseY = 0;
+  const failure = new Error('offline');
+  vi.mocked(scrollPane).mockRejectedValueOnce(failure);
+  try {
+    screen.dispatchEvent(touchEvent('touchstart', 100));
+    screen.dispatchEvent(touchEvent('touchmove', 76));
+    await Promise.resolve();
+    expect(onInputError).toHaveBeenCalledWith(failure);
+    expect(scrollPane).toHaveBeenCalledOnce();
+  } finally {
+    controller.dispose();
+  }
 });
 
 it('discards queued mouse scrolling when the app exits the alternate screen', async () => {

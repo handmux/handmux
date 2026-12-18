@@ -6,7 +6,7 @@ import FileBrowser from './FileBrowser.jsx';
 import DocView from './DocView.jsx';
 import DocTextEditor from './DocTextEditor.js';
 import { draftIsDirty, draftIsValid, updatedDocSource, useDocTextEditing } from '../hooks/useDocTextEditing.js';
-import { copyText } from '../clipboard.js';
+import { useFileCopy } from '../hooks/useFileCopy.js';
 import { useKeyboardInset } from '../hooks/useKeyboardInset.js';
 import ErrorBoundary from './ErrorBoundary.js';
 import { CheckIcon, ClockIcon, ChevronDownIcon, FolderIcon, MonitorIcon, PencilIcon, RedoIcon, SmartphoneIcon, UndoIcon, XIcon } from './icons.jsx';
@@ -103,7 +103,7 @@ export default function FileManager({
   const markdownEditor = useRef<MarkdownEditorHandle>(null);
   const keyboardInset = useKeyboardInset();
   const [confirmEdit, setConfirmEdit] = useState<{ key: string; action: 'discard' | 'close' | 'reload'; path?: string } | null>(null);
-  const [copiedDraft, setCopiedDraft] = useState<string | null>(null);
+  const draftCopy = useFileCopy(open ? cur.key : null, draft);
   const [htmlMode, setHtmlMode] = useState<'mobile' | 'desktop'>(() => window.innerWidth <= 600 ? 'mobile' : 'desktop');
   const closeFile = (key: string) => {
     const state = editing.states[key];
@@ -273,7 +273,6 @@ export default function FileManager({
   const startEdit = !cur.readOnlyPaths && onSavedDoc && cur.path && !cur.loading && (cur.type === 'markdown' || cur.type === 'html') ? (() => {
     const { key, path } = cur;
     return () => {
-      setCopiedDraft(null);
       const scrollTop = fileBody.current?.querySelector('.doc-md-wrap')?.scrollTop;
       void editing.start(key, path, scrollTop);
     };
@@ -310,8 +309,8 @@ export default function FileManager({
         <div className="doc-text-edit-error" role="alert">{tr(error)}</div>
         {draft && error === 'doc.editConflict' && <div className="doc-info-actions">
           <button type="button" className="doc-info-action" onClick={() => {
-            void copyText(updatedDocSource(draft)).then((copied) => { if (copied) setCopiedDraft(key); });
-          }}>{tr(copiedDraft === key ? 'common.copied' : 'doc.editCopyDraft')}</button>
+            void draftCopy.copy(updatedDocSource(draft), key);
+          }}>{tr(draftCopy.copied === key ? 'common.copied' : 'doc.editCopyDraft')}</button>
           <button type="button" className="doc-info-action" onClick={() => setConfirmEdit({ key, path, action: 'reload' })}>{tr('doc.reload')}</button>
         </div>}
       </div>}
@@ -401,7 +400,7 @@ export default function FileManager({
           </div>
         ) : draft ? null
           : <ErrorBoundary scope="panel" onReset={() => onActivate('home')}>
-          <DocView type={cur.type} name={cur.name} path={cur.path ?? null}
+          <DocView overlayActive={open} type={cur.type} name={cur.name} path={cur.path ?? null}
             size={cur.size ?? null} mtimeMs={cur.mtime ?? null} birthtimeMs={cur.birthtimeMs ?? null}
             onOpenDoc={cur.readOnlyPaths ? (path, anchor) => onOpenDoc(path, anchor,
               cur.readOnlyPaths?.includes(path) ? cur.readOnlyPaths : undefined) : onOpenDoc}
@@ -415,6 +414,7 @@ export default function FileManager({
             content={typeof cur.content === 'string' ? cur.content : ''} />
         </ErrorBoundary>}
       </div>
+      {draftCopy.fallback}
       {open && confirmEdit && <div className="settings-confirm-backdrop" onClick={() => setConfirmEdit(null)}>
         <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={tr('doc.editDiscard')}
           onClick={(event) => event.stopPropagation()}>

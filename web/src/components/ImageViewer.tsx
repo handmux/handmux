@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { mimeFromName } from '../mime.js';
 import ActionSheet from './ActionSheet.jsx';
+import { useToast } from '../overlays/Toast.js';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 
@@ -34,10 +35,12 @@ const dist = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
 export default function ImageViewer({ url, name }: ImageViewerProps) {
   const [view, setView] = useState<ImageView>({ s: 1, x: 0, y: 0 });
   const [naturalSize, setNaturalSize] = useState<{ width: number; height: number } | null>(null); // scale + pan (px)
-  const [note, setNote] = useState('');     // brief save feedback (a download is otherwise silent)
+  const toast = useToast();
+  const [shareError, setShareError] = useState('');
+  const sharing = useRef(false);
+  const generation = useRef(0);
   const [menuOpen, setMenuOpen] = useState(false); // long-press → 保存图片 / 分享图片 sheet
   const viewRef = useRef(view); viewRef.current = view;
-  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
 
@@ -48,10 +51,16 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
   const flags = useRef<GestureFlags>({ moved: false, lpFired: false, pinched: false });
   const lastTap = useRef(0);
   useBackButton(menuOpen, () => setMenuOpen(false));
-  useEffect(() => () => {
-    if (noteTimer.current !== null) clearTimeout(noteTimer.current);
-    if (lpTimer.current !== null) clearTimeout(lpTimer.current);
-  }, []);
+  useEffect(() => {
+    setMenuOpen(false);
+    setShareError('');
+    return () => {
+      ++generation.current;
+      sharing.current = false;
+      toast.dismiss();
+      if (lpTimer.current !== null) clearTimeout(lpTimer.current);
+    };
+  }, [url, name, toast]);
 
   if (!url) return <div className="doc-image-msg">{t('imageviewer.loadFailed')}</div>;
 
@@ -76,12 +85,6 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
     if (lpTimer.current !== null) { clearTimeout(lpTimer.current); lpTimer.current = null; }
   };
 
-  const flash = (msg: string): void => {
-    setNote(msg);
-    if (noteTimer.current !== null) clearTimeout(noteTimer.current);
-    noteTimer.current = setTimeout(() => setNote(''), 2500);
-  };
-
   // Long-press opens a 保存图片 / 分享图片 menu (the user picks). 保存 = download → lands in the
   // gallery on Android / the Files/Downloads on others (the web can't write the photo album directly).
   // 分享 = the OS share sheet (on iOS that's where "存储图像" lives).
@@ -89,17 +92,33 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
     setMenuOpen(false);
     const a = document.createElement('a');
     a.href = url; a.download = name || 'image';
-    document.body.appendChild(a); a.click(); a.remove();
-    flash(t('imageviewer.saved'));
+    try {
+      document.body.appendChild(a);
+      a.click();
+      toast.info(t('doc.downloadStarted'));
+    } catch { toast.error(t('doc.downloadFailed')); }
+    finally { a.remove(); }
   };
   const share = async (): Promise<void> => {
+    if (sharing.current) return;
+    const current = generation.current;
+    sharing.current = true;
     setMenuOpen(false);
     try {
-      const blob = await (await fetch(url)).blob();
+      const response = await fetch(url);
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      if (current !== generation.current) return;
       const file = new File([blob], name || 'image', { type: mimeFromName(name) || blob.type || 'application/octet-stream' });
       if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; }
-    } catch { return; } // user canceled, or fetch/share failed → say nothing
-    flash(t('imageviewer.shareUnsupported'));
+      setShareError(t('imageviewer.shareUnsupported'));
+    } catch (error) {
+      if (current !== generation.current || (typeof error === 'object' && error && 'name' in error && error.name === 'AbortError')) return;
+      setShareError(t('doc.shareFailed'));
+    } finally {
+      if (current === generation.current) sharing.current = false;
+    }
+    setMenuOpen(true);
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
@@ -118,7 +137,7 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
       cancelLongPress();
       lpTimer.current = setTimeout(() => {
         lpTimer.current = null;
-        if (pointers.current.size === 1 && !flags.current.moved) { flags.current.lpFired = true; setMenuOpen(true); }
+        if (pointers.current.size === 1 && !flags.current.moved) { flags.current.lpFired = true; setShareError(''); setMenuOpen(true); }
       }, LONG_PRESS_MS);
     }
   };
@@ -190,9 +209,9 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
         <span className="doc-image-zoom-val" aria-hidden="true">{Math.round(view.s * 100)}%</span>
         <button onClick={() => zoomBy(1.5)} disabled={view.s >= MAX} aria-label={t('imageviewer.zoomIn')}>＋</button>
       </div>
-      {note && <div className="doc-image-note" role="status">{note}</div>}
       <ActionSheet
         open={menuOpen}
+        subtitle={shareError}
         title={name || t('imageviewer.imageTitle')}
         actions={[
           { key: 'save', label: t('imageviewer.saveImage'), onClick: download },

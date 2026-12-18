@@ -1,3 +1,5 @@
+import { useToast } from '../overlays/Toast.js';
+import { t } from '../i18n';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { IDecoration, IMarker, Terminal as XTerm } from '@xterm/xterm';
 import { getHistory, sendKeys, sendTerminalClick, UnauthorizedError } from '../api.js';
@@ -211,7 +213,9 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const [transportOpen, setTransportOpen] = useState(false);
   const [transportNow, setTransportNow] = useState(() => Date.now());
   const [inputFailure, setInputFailure] = useState<TerminalInputFailure | null>(null);
+  const copyToast = useToast();
   const [inputNotice, setInputNotice] = useState<string | null>(null);
+  useEffect(() => { copyToast.dismiss(); setInputNotice(null); }, [pane, copyToast]);
   useEffect(() => {
     if (!inputNotice) return;
     const timer = setTimeout(() => setInputNotice(null), 5000);
@@ -277,6 +281,22 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   // Bridged via a ref, same pattern as fitRef/wakeRef. Populated once inside the effect.
   const selActionsRef = useRef<TerminalSelectionActions | null>(null);
 
+  const inputFailed = (error: unknown): void => {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
+    const notice = typeof code === 'string' ? INPUT_ERROR_MESSAGES.get(code) : undefined;
+    if (serverErrorOf(error) === 'pane not found') {
+      setInputNotice(null);
+      setInputFailure('pane-missing');
+      setConnected(false);
+      return;
+    }
+    // A failed write does not establish that the read connection has dropped.
+    setInputNotice(notice ?? 'terminal.inputRexUnconfirmed');
+  };
+  const reportActionFailure = (error: unknown): void => {
+    if (!authHandled(error, onAuthFailRef.current)) inputFailed(error);
+  };
+
   // App's ⊟/⊞ buttons call getSize to step the grid, and flash to surface the resulting
   // cols×rows·font for ~3s (polling briefly because term.cols only catches up on the next
   // ~1s refresh).
@@ -312,16 +332,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       fitRef.current?.();
     },
     wake: () => wakeRef.current?.(),
-    inputFailed: (error) => {
-      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
-      const notice = typeof code === 'string' ? INPUT_ERROR_MESSAGES.get(code) : undefined;
-      if (notice) {
-        setInputNotice(notice);
-        return;
-      }
-      setInputFailure(serverErrorOf(error) === 'pane not found' ? 'pane-missing' : 'disconnected');
-      setConnected(false);
-    },
+    inputFailed,
     focusInput: () => termRef.current?.focus(),
     blurInput: () => termRef.current?.blur(),
     forwardPageKey: (event) => forwardPageKeyRef.current?.(event) ?? false,
@@ -380,6 +391,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       fontSize: fontRef.current ?? 14,
       scrollback: MAX_LINES + 100,
       pane,
+      onCopyResult: ok => ok ? copyToast.dismiss() : copyToast.error(t('common.copyFailed')),
       onInputData: (targetPane, data) => {
         if (!disposed && writableRef.current) onInputDataRef.current?.(targetPane, data);
       },
@@ -1045,6 +1057,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         const cell = screenCellAt(x, y);
         return cell && cell.row <= paneRows ? cell : undefined;
       },
+      onInputError: error => { if (!disposed) reportActionFailure(error); },
       onActivity: () => { idleSince = Date.now(); },
       onUserScroll: () => { userScrolledRef.current = true; },
       showScrollPosition: showScrollPos,
@@ -1070,7 +1083,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         if (!writableRef.current || !altScreenRef.current || !mouseAwareRef.current || cell.row > paneRows) return false;
         void sendTerminalClick(pane, cell)
           .then(() => { if (!disposed) wakeRef.current?.(); })
-          .catch(error => { if (!disposed) authHandled(error, onAuthFailRef.current); });
+          .catch(error => { if (!disposed) reportActionFailure(error); });
         return true;
       },
       onKeepKeyboard: () => onKeepKeyboardRef.current?.() ?? false,
@@ -1983,8 +1996,14 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       return;
     }
     if (!writableRef.current) return;
-    try { await sendKeys(pane, [dir === 'up' ? 'PageUp' : 'PageDown']); wakeRef.current?.(); }
-    catch { /* transient (offline/timeout) — the button can just be tapped again */ }
+    const keys = [dir === 'up' ? 'PageUp' : 'PageDown'];
+    if (onInputKeysRef.current) return onInputKeysRef.current(pane, keys);
+    try {
+      await sendKeys(pane, keys);
+      if (term === termRef.current) wakeRef.current?.();
+    } catch (error) {
+      if (term === termRef.current) reportActionFailure(error);
+    }
   };
 
   // 定位 toggle: turn the cursor-line highlight on/off and apply it right away (locateRef redraws it).
@@ -2013,7 +2032,13 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
   const doCopy = async () => {
     const term = termRef.current;
     const text = trimCopy(term?.getSelection() ?? '');
-    if (text) await copyText(text);
+    const copied = await copyText(text);
+    if (!term || term !== termRef.current || !selActiveRef.current || trimCopy(term.getSelection()) !== text) return;
+    if (!copied) {
+      copyToast.error(t('common.copyFailed'));
+      return;
+    }
+    copyToast.dismiss();
     clearSelectionUI();
   };
 

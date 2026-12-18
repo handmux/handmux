@@ -9,9 +9,9 @@ import { useMarkdownImages } from '../hooks/useMarkdownImages.js';
 import { useDocCodeCopy } from '../hooks/useDocCodeCopy.js';
 import { useDocScrollMemory } from '../hooks/useDocScrollMemory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
-import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { ApiError, downloadFile } from '../api.js';
-import { copyText } from '../clipboard.js';
+import { useToast } from '../overlays/Toast.js';
+import { useFileDownload } from '../hooks/useFileDownload.js';
+import { useFileCopy } from '../hooks/useFileCopy.js';
 import { codeLanguage, MAX_HIGHLIGHT_CHARS, useHighlightedSource } from '../codeHighlight.js';
 import { renderMarkdown } from '../markdown.js';
 import {isAbsolute,joinPath} from '../docPath.js';
@@ -33,6 +33,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 export interface DocViewProps {
   type: string;
   name: string;
+  overlayActive?: boolean;
   /** Absolute path of the doc file — resolves relative image srcs inside markdown. */
   path?: string | null;
   content?: string | null;
@@ -199,59 +200,6 @@ function useNumberedSource(name: string, source: string, searching: boolean) {
   return { numberedSource, tooLarge };
 }
 
-type DownloadNotice = 'done' | 'missing' | 'failed';
-type DocDownload = { controller: AbortController; percent: number | null } | DownloadNotice | null;
-
-// Keep progress when 更多 is dismissed. Switching files detaches the old request from this menu
-// but lets the browser finish downloading the file the user selected.
-function useDocDownload(path: string | null) {
-  const [state, setState] = useState<DocDownload>(null);
-  const pending = typeof state === 'object' ? state : null;
-  const notice = typeof state === 'string' ? state : null;
-
-  useEffect(() => { setState(null); }, [path]);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setState(null), notice === 'done' ? 2000 : 4000);
-    return () => clearTimeout(timer);
-  }, [notice]);
-
-  const start = async () => {
-    if (!isAbsolute(path) || pending) return;
-    const controller = new AbortController();
-    setState({ controller, percent: null });
-    const update = (next: DocDownload) => setState(current =>
-      typeof current === 'object' && current?.controller === controller ? next : current);
-    try {
-      await downloadFile(path, fraction => {
-        update({ controller, percent: Math.round(fraction * 100) });
-      }, controller.signal);
-      update('done');
-    } catch (error) {
-      if (controller.signal.aborted) update(null);
-      else update(error instanceof ApiError && error.status === 404 ? 'missing' : 'failed');
-    }
-  };
-
-  return {
-    action: isAbsolute(path) && <div className="doc-download-row">
-      <button type="button" className="doc-info-action doc-info-download" disabled={!!pending}
-        onClick={() => { void start(); }}>
-        <DownloadIcon />{t('doc.download')}{pending && (pending.percent === null ? '…' : ` ${pending.percent}%`)}
-      </button>
-      {pending && <button type="button" className="doc-info-action doc-download-cancel"
-        aria-label={t('common.cancel')} onClick={() => pending.controller.abort()}>{t('common.cancel')}</button>}
-    </div>,
-    toast: notice && <OverlayPortal>
-      {notice === 'done'
-        ? <div className="exit-toast doc-download-toast" role="status">{t('doc.downloadStarted')}</div>
-        : <div className="doc-toast" role="alert" onClick={() => setState(null)}>
-          {notice === 'missing' ? t('app.docNotFound') : t('doc.downloadFailed')}
-        </div>}
-    </OverlayPortal>,
-  };
-}
-
 // Render one doc behind the bar it always had: 开始/暂停 · 停止 · 倍速 on the left, A−/A+ pinned right.
 // markdown → shared pipeline (markdown.ts) → injected HTML; single-file html → sandboxed iframe
 // (allow-scripts, NOT allow-same-origin, so report JS can't reach our token or the parent page);
@@ -262,17 +210,19 @@ function useDocDownload(path: string | null) {
 // that gesture is the only "jump" control, so the bar needs no progress or skip buttons. Following
 // keeps the spoken sentence in view until the reader scrolls away, then a pill offers to come back.
 export default function DocView({
-  type, name, path = null, content = '', size = null, mtimeMs = null, birthtimeMs = null,
+  type, name, overlayActive = true, path = null, content = '', size = null, mtimeMs = null, birthtimeMs = null,
   onReload, onOpenUrl, onOpenDoc, anchorRequest = null, loading = false, toolbarActions, onEdit, htmlViewport,
 }: DocViewProps) {
   const [fontIdx, setFontIdx] = useState<number>(readFontIndex);
   const [followPaused, setFollowPaused] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
-  const download = useDocDownload(path);
+  const scope = overlayActive ? path || name : null;
+  const { pending, start } = useFileDownload(scope);
   const [tocOpen, setTocOpen] = useState(false);
   const [toc, setToc] = useState<DocTocItem[]>([]);
-  const [sourceCopied, setSourceCopied] = useState(false);
-  const sourceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fileCopy = useFileCopy(scope, content);
+  const sourceCopied = fileCopy.copied === 'source';
   const [findOpen, setFindOpen] = useState(false);
   const { numberedSource, tooLarge } = useNumberedSource(name, type === 'text' ? content || '' : '', findOpen);
   const [query, setQuery] = useState('');
@@ -280,7 +230,7 @@ export default function DocView({
   const [matchIndex, setMatchIndex] = useState(-1);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const keyboardInset = useKeyboardInset();
-  const [copied, setCopied] = useState(false);
+  const copied = fileCopy.copied === 'path';
   const [readNotice, setReadNotice] = useState<string | null>(null);
   const [anchorNotice, setAnchorNotice] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
@@ -290,7 +240,8 @@ export default function DocView({
   const mdRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLPreElement | null>(null);
   const infoRef = useRef<HTMLDivElement | null>(null);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reloadToast = useToast();
+  const reloadSequence = useRef(0);
   const scrollGuardUntil = useRef(0); // timestamp until which scroll events are treated as our own
   const speech = useDocSpeech();
 
@@ -407,10 +358,10 @@ export default function DocView({
     };
   }, [infoOpen]);
 
-  useEffect(() => () => {
-    if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
-    if (sourceTimer.current !== null) clearTimeout(sourceTimer.current);
-  }, []);
+  useEffect(() => {
+    setReloading(false);
+    return () => { ++reloadSequence.current; reloadToast.dismiss(); };
+  }, [scope, reloadToast]);
 
   // Content swapped (different doc) → stop any in-flight reading (React rebuilds innerHTML, so the
   // old sentence spans are gone anyway).
@@ -574,31 +525,19 @@ export default function DocView({
   // something. The popover closes so the loading page is what the user sees.
   const onReloadFromDisk = (): void => {
     setInfoOpen(false);
+    const request = ++reloadSequence.current;
+    reloadToast.dismiss();
     setReloading(true);
     const minimum = new Promise((resolve) => setTimeout(resolve, MIN_RELOAD_MS));
-    void Promise.all([Promise.resolve(onReload?.()), minimum])
-      .then(() => setReloading(false))
-      .catch(() => setReloading(false));
-  };
-
-  const onCopyPath = (): void => {
-    void copyText(fullPath).then((ok) => {
-      if (!ok) return;
-      setCopied(true);
-      if (copiedTimer.current !== null) clearTimeout(copiedTimer.current);
-      copiedTimer.current = setTimeout(() => setCopied(false), 1600);
+    void Promise.allSettled([Promise.resolve().then(() => onReload?.()), minimum]).then(([result]) => {
+      if (request !== reloadSequence.current) return;
+      setReloading(false);
+      if (result.status === 'rejected') reloadToast.error(t('doc.reloadFailed'));
     });
   };
 
-  // Copy the original file, preserving whitespace and line endings.
-  const onCopySource = (): void => {
-    void copyText(content || '').then((ok) => {
-      if (!ok) return;
-      setSourceCopied(true);
-      if (sourceTimer.current !== null) clearTimeout(sourceTimer.current);
-      sourceTimer.current = setTimeout(() => setSourceCopied(false), 1600);
-    });
-  };
+  const onCopyPath = () => fileCopy.copy(fullPath, 'path');
+  const onCopySource = () => fileCopy.copy(content || '', 'source');
 
   // Every hook has run by now: the returns below are decided at render time. Nothing above may be an
   // early return — a `type` that changes after mount (the viewer paints a guessed type, then the
@@ -614,7 +553,7 @@ export default function DocView({
   const isHtml = type === 'html';
   const toolbar = (
       <div className="doc-toolbar">
-        {download.toast}
+        {fileCopy.fallback}
         {!isHtml && findOpen ? (
           <div className="doc-find">
             <SearchIcon />
@@ -713,7 +652,14 @@ export default function DocView({
                         <RefreshIcon />{t('doc.reload')}
                       </button>
                     )}
-                    {download.action}
+                    {isAbsolute(path) && <div className="doc-download-row">
+                      <button type="button" className="doc-info-action doc-info-download" disabled={!!pending}
+                        onClick={() => { void start(path, name); }}>
+                        <DownloadIcon />{t('doc.download')}{pending && (pending.percent === null ? '…' : ` ${pending.percent}%`)}
+                      </button>
+                      {pending && <button type="button" className="doc-info-action doc-download-cancel"
+                        aria-label={t('common.cancel')} onClick={() => pending.controller.abort()}>{t('common.cancel')}</button>}
+                    </div>}
                     <button className="doc-info-action" onClick={onCopySource}>
                       {sourceCopied ? <CheckIcon /> : <CopyIcon />}
                       {sourceCopied ? t('common.copied') : t('doc.copySource')}

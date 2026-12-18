@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { SetStateAction } from 'react';
 import { createPreview, deletePreview } from '../api.js';
+import { t } from '../i18n';
 import { previewName } from '../previewName.js';
 import { getPreviewDir, setPreviewDir } from '../storage.js';
 
@@ -38,7 +39,7 @@ interface RestoredPreviewState {
 
 interface EnsurePreviewOptions {
   quiet?: boolean;
-  allowDetached?: boolean;
+  detachedSelection?: number;
 }
 
 interface PreviewLease extends Record<string, unknown> {
@@ -116,7 +117,7 @@ export function usePreviews(current?: PreviewCurrent | null) {
   const [activeTabName, setActiveTabName] = useState<string | null>(null);
   const [selected, setSelected] = useState(false);
   const selectionEpoch = useRef(0);
-  const [error, setError] = useState<Error | null>(null);
+  const [failure, setFailure] = useState<{ dir: string; error: Error } | null>(null);
   const openTabsRef = useRef(openTabs);
   const runtimeRef = useRef(runtime);
   const previewOperations = useRef(new Map<string, Promise<unknown>>());
@@ -166,11 +167,13 @@ export function usePreviews(current?: PreviewCurrent | null) {
 
   const ensurePreview = useCallback((
     tab: SavedPreviewTab,
-    { quiet = false, allowDetached = false }: EnsurePreviewOptions = {},
+    { quiet = false, detachedSelection }: EnsurePreviewOptions = {},
   ): Promise<PreviewLease | null> => (
     enqueuePreviewOperation(tab.name, async () => {
       const prior = runtimeRef.current[tab.name];
-      if (!quiet || prior?.status !== 'ready') {
+      // A new directory can reuse the current tab name. Keep its last good page until registration succeeds.
+      const allowDetached = detachedSelection !== undefined;
+      if (!allowDetached && (!quiet || prior?.status !== 'ready')) {
         setTabRuntime(tab.name, { ...prior, status: 'ensuring', error: null });
       }
       try {
@@ -191,7 +194,6 @@ export function usePreviews(current?: PreviewCurrent | null) {
           url: created.url,
           error: null,
         });
-        setError(null);
         return created;
       } catch (nextError) {
         if (!allowDetached && !openTabsRef.current.some((item) => item.name === tab.name)) {
@@ -200,8 +202,9 @@ export function usePreviews(current?: PreviewCurrent | null) {
         }
         if (quiet && prior?.status === 'ready') return null;
         const normalized = nextError instanceof Error ? nextError : new Error(String(nextError));
-        setTabRuntime(tab.name, { ...prior, status: 'error', error: normalized });
-        setError(normalized);
+        if (allowDetached) {
+          if (selectionEpoch.current === detachedSelection) setFailure({ dir: tab.dir, error: normalized });
+        } else setTabRuntime(tab.name, { ...prior, status: 'error', error: normalized });
         return null;
       }
     })
@@ -241,8 +244,12 @@ export function usePreviews(current?: PreviewCurrent | null) {
   const shownPreview = selected ? (tabs.find((tab) => tab.name === activeName) || null) : null;
 
   const startPreview = useCallback(async (dir: string): Promise<(SavedPreviewTab & PreviewLease) | null> => {
-    if (!curPreviewName) return null;
     const selection = ++selectionEpoch.current;
+    if (!curPreviewName) {
+      setFailure({ dir, error: new Error(t('browser.staticNeedsWindow')) });
+      return null;
+    }
+    setFailure(null);
     const sameDirectory = openTabsRef.current.find((item) => item.dir === dir);
     if (sameDirectory) {
       setPreviewDir(current?.window?.id ?? undefined, dir);
@@ -260,7 +267,7 @@ export function usePreviews(current?: PreviewCurrent | null) {
     }
     const existing = openTabsRef.current.find((item) => item.name === curPreviewName);
     const tab = { name: curPreviewName, dir, createdAt: existing?.createdAt || Date.now() };
-    const created = await ensurePreview(tab, { allowDetached: true });
+    const created = await ensurePreview(tab, { detachedSelection: selection });
     if (!created) return null;
     setPreviewDir(current?.window?.id ?? undefined, dir);
     commitOpenTabs((currentTabs) => [...currentTabs.filter((item) => item.name !== tab.name), tab]);
@@ -280,18 +287,20 @@ export function usePreviews(current?: PreviewCurrent | null) {
 
   const switchTab = useCallback((name: string): void => {
     if (!openTabsRef.current.some((tab) => tab.name === name)) return;
+    setFailure(null);
     selectionEpoch.current += 1;
     setActiveTabName(name);
     setSelected(true);
   }, []);
   const deactivate = useCallback((): void => {
+    setFailure(null);
     selectionEpoch.current += 1;
     setSelected(false);
   }, []);
 
-  const closeTab = useCallback(async (name: string | null): Promise<void> => {
-    if (!name) return;
-    setError(null);
+  const closeTab = useCallback(async (name: string | null): Promise<boolean> => {
+    if (!name) return true;
+    setFailure(null);
     const remaining = commitOpenTabs((currentTabs) => currentTabs.filter((tab) => tab.name !== name));
     clearTabRuntime(name);
     if (activeTabName === name) {
@@ -300,13 +309,15 @@ export function usePreviews(current?: PreviewCurrent | null) {
     }
     try {
       await enqueuePreviewOperation(name, () => deletePreview(name));
-    } catch (nextError) {
-      setError(nextError instanceof Error ? nextError : new Error(String(nextError)));
+      return true;
+    } catch {
+      return false;
     }
   }, [activeTabName, clearTabRuntime, commitOpenTabs, enqueuePreviewOperation]);
 
   return {
-    error,
+    error: failure?.error ?? null,
+    failedDirectory: failure?.dir ?? null,
     selected, deactivate,
     curPreviewName,
     tabs, activeName, shownPreview,

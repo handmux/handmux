@@ -235,7 +235,8 @@ vi.mock('./hooks/useBackButton.js', async () => {
     },unwindHistory:()=>{},
   };
 });
-vi.mock('./hooks/useExitConfirm.js', () => ({ useExitConfirm: () => {} }));
+const exitGuard = vi.hoisted(() => ({ hint: (_visible: boolean) => {} }));
+vi.mock('./hooks/useExitConfirm.js', () => ({ useExitConfirm: (_enabled: boolean, hint: typeof exitGuard.hint) => { exitGuard.hint = hint; } }));
 vi.mock('./hooks/useOverlayActivity.js', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
@@ -1458,9 +1459,21 @@ describe('App project guideline file viewer',()=>{
     expect(within(requiredElement(document,'.file-sheet.open')).getByRole('button',{name:'编辑'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
+  it('keeps the double-back hint visible alongside an active error', async () => {
+    const f = await openSettings();
+    api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 404'));
+    fireEvent.click(within(f.panel).getByRole('button', {name:'CLAUDE.md'}));
+    await flush();
+    act(() => exitGuard.hint(true));
+    expect(document.querySelector('.exit-toast.alongside-action')).toBeTruthy();
+    expect(document.querySelector('.action-toast.is-error')).toBeTruthy();
+    act(() => exitGuard.hint(false));
+    expect(document.querySelector('.exit-toast')).toBeNull();
+    expect(document.querySelector('.action-toast.is-error')).toBeTruthy();
+  });
   it.each([[404,'文件不存在'],[403,'打开失败，请重试']] as const)('uses the standard file failure feedback for %s and never leaves a loading tab',async(status,message)=>{
     const f=await openSettings();api.fetchDoc.mockRejectedValueOnce(new Error(`/api/file -> ${status}`));fireEvent.click(within(f.panel).getByRole('button',{name:'CLAUDE.md'}));await flush();await flush();
-    expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/CLAUDE.md');expect(document.querySelector('.file-sheet.open')).toBeNull();expect(document.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.file-tab-name')?.textContent).not.toBe('CLAUDE.md');expect(requiredElement(document,'.doc-toast').textContent).toBe(message);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
+    expect(api.fetchDoc).toHaveBeenCalledWith('/project-root/CLAUDE.md');expect(document.querySelector('.file-sheet.open')).toBeNull();expect(document.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.file-tab-name')?.textContent).not.toBe('CLAUDE.md');expect(requiredElement(document,'.action-toast.is-error').textContent).toBe(message);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it('closes the old viewer and draft when switching projects during a pending read',async()=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);fireEvent.click(within(f.panel).getByRole('button',{name:'AGENTS.md'}));await flush();
@@ -1490,7 +1503,7 @@ describe('App project guideline file viewer',()=>{
     expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('CLAUDE.md');
     expect(within(viewer).getByRole('heading',{name:'Current B guide'})).toBeTruthy();
     expect(roleEntry.drawer!.currentProjectId).toBe(next.id);expect(draft.value).toBe('Unsaved next project description');expect(panel.scrollTop).toBe(190);
-    expect(document.querySelector('.doc-toast')).toBeNull();expect(viewer.querySelector('.doc-loading')).toBeNull();
+    expect(document.querySelector('.action-toast.is-error')).toBeNull();expect(viewer.querySelector('.doc-loading')).toBeNull();
     expect([...viewer.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');
   });
   it.each(['pending','ready'] as const)('does not close a newer %s read of the same path after the old read fails',async state=>{
@@ -1503,7 +1516,7 @@ describe('App project guideline file viewer',()=>{
     await act(async()=>old.reject(new Error('/api/file -> 404')));await flush();
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
     if(state==='pending'){expect(viewer.querySelector('.doc-loading')).toBeTruthy();await finishCurrent();}
-    expect(within(viewer).getByRole('heading',{name:'New same-path guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(within(viewer).getByRole('heading',{name:'New same-path guide'})).toBeTruthy();expect(document.querySelector('.action-toast.is-error')).toBeNull();
     expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it('does not overwrite a newer same-path read with an older successful response',async()=>{
@@ -1524,7 +1537,7 @@ describe('App project guideline file viewer',()=>{
     fireEvent.click(within(requiredElement(document,'.file-sheet.open')).getByText('CLAUDE.md',{selector:'.file-tab-name'}));await flush();
     await act(async()=>pending.reject(new Error('/api/file -> 404')));await flush();
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('CLAUDE.md');
-    expect(within(viewer).getByRole('heading',{name:'Existing current guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(within(viewer).getByRole('heading',{name:'Existing current guide'})).toBeTruthy();expect(document.querySelector('.action-toast.is-error')).toBeNull();
     expect(roleEntry.drawer!.currentProjectId).toBe(project.id);expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);
   });
   it.each((['activate','reopen'] as const).flatMap(entry=>(['failure','success'] as const).map(late=>({entry,late}))))('keeps $entry refresh ownership when the initial read settles with $late',async({entry,late})=>{
@@ -1542,7 +1555,7 @@ describe('App project guideline file viewer',()=>{
     const currentProjectId=roleEntry.drawer!.currentProjectId;
     await act(async()=>late==='failure'?old.reject(new Error('/api/file -> 404')):old.resolve({type:'markdown',name:'AGENTS.md',content:'# Obsolete initial guide'}));await flush();
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
-    expect(within(viewer).getByRole('heading',{name:'Refreshed current guide'})).toBeTruthy();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(within(viewer).getByRole('heading',{name:'Refreshed current guide'})).toBeTruthy();expect(document.querySelector('.action-toast.is-error')).toBeNull();
     expect(roleEntry.drawer!.currentProjectId).toBe(currentProjectId);
     if(entry==='activate'){expect(f.draft.value).toBe('Keep this unsaved description');expect(f.panel.scrollTop).toBe(280);}
   });
@@ -1553,7 +1566,7 @@ describe('App project guideline file viewer',()=>{
     api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 403'));await reopenViewer();
     try{expect(document.querySelector('.doc-loading')).toBeNull();expect([...document.querySelectorAll('.file-tab-name')].map(node=>node.textContent)).not.toContain('AGENTS.md');}
     finally{await act(async()=>old.reject(new Error('/api/file -> 404')));await flush();}
-    expect(document.querySelector('.doc-toast')).toBeNull();expect(f.panel.isConnected).toBe(false);
+    expect(document.querySelector('.action-toast.is-error')).toBeNull();expect(f.panel.isConnected).toBe(false);
   });
   it('retains ready last-good content when a refresh fails',async()=>{
     const f=await openSettings();api.fetchDoc.mockResolvedValueOnce({type:'markdown',name:'AGENTS.md',content:'# Last-good guide'});
@@ -1561,7 +1574,7 @@ describe('App project guideline file viewer',()=>{
     fireEvent.click(screen.getByRole('button',{name:'最小化'}));await flush();
     api.fetchDoc.mockRejectedValueOnce(new Error('/api/file -> 403'));await reopenViewer();
     const viewer=requiredElement(document,'.file-sheet.open');expect(viewer.querySelector('.file-tab.active .file-tab-name')?.textContent).toBe('AGENTS.md');
-    expect(within(viewer).getByRole('heading',{name:'Last-good guide'})).toBeTruthy();expect(viewer.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.doc-toast')).toBeNull();
+    expect(within(viewer).getByRole('heading',{name:'Last-good guide'})).toBeTruthy();expect(viewer.querySelector('.doc-loading')).toBeNull();expect(document.querySelector('.action-toast.is-error')).toBeNull();
   });
   it.each(['open','refresh'] as const)('keeps the latest image URL after stale %s bytes and a not-modified refresh',async source=>{
     const revoke=vi.fn();vi.stubGlobal('URL',class extends URL{static revokeObjectURL=revoke;});
@@ -1939,6 +1952,122 @@ describe('App management dimensions', () => {
     expect(windowBar.props).toBeTruthy();
     return view;
   }
+
+  it('refreshes the renamed window when moving ideas exceeds storage quota', async () => {
+    const ideas = [{ id: 'one', text: 'Idea' }];
+    setIdeas(session.name, staleWindow.name, ideas);
+    await renderManagedSession();
+    await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
+    fireEvent.click(screen.getByRole('button', { name: '重命名' }));
+    const editor = within(screen.getByRole('dialog', { name: '重命名窗口' }));
+    fireEvent.change(editor.getByRole('textbox'), { target: { value: 'renamed' } });
+    api.renameWindow.mockResolvedValueOnce(undefined);
+    api.getWindows.mockResolvedValue([{ ...staleWindow, name: 'renamed' }]);
+    const setItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key: string, value: string) {
+      if (key === 'tw_ideas') throw new DOMException('Full', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    });
+    try {
+      fireEvent.click(editor.getByRole('button', { name: '保存' }));
+      await flush();
+      expect(screen.queryByRole('dialog', { name: '重命名窗口' })).toBeNull();
+      expect(windowBarProps().windows[0]?.name).toBe('renamed');
+      expect(requiredElement(document, '.action-toast.is-warning').textContent).toContain('未能迁移窗口的想法');
+      expect(getIdeas(session.name, staleWindow.name)).toEqual(ideas);
+    } finally { spy.mockRestore(); }
+  });
+
+  it.each(['pane','window'] as const)('keeps one local error for unconfirmed %s size and clears it after retry', async target => {
+    await renderManagedSession();
+    await act(async () => {
+      if (target === 'pane') await windowBarProps().onManagePane('%1');
+      else await windowBarProps().onManageWindow(staleWindow);
+    });
+    const button = screen.getByRole('button', { name: target === 'pane' ? '分屏宽度 +1' : '窗口宽度 +1' });
+    const resize = target === 'pane' ? api.resizePane : api.resizeWindow;
+    resize.mockRejectedValueOnce(new Error('offline'));
+    api.getPanes.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(button);
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('尺寸更新未确认');
+    expect(document.querySelector('.action-toast')).toBeNull();
+    fireEvent.click(button);
+    await flush();
+    expect(screen.queryByText(/尺寸更新未确认/)).toBeNull();
+  });
+
+  it.each(['empty','missing','disconnected'])('closes the completed tmux creation form on %s readback', async result => {
+    await renderManagedSession();
+    api.fetchPaneCwd.mockResolvedValue({cwd:'/tmp'});
+    api.createWindow.mockResolvedValue({id:'@new'});
+    await act(async () => windowBarProps().onNewWindow());
+    if (result === 'empty') {
+      api.getWindows.mockResolvedValue([staleWindow, {...staleWindow, id:'@new'}]);
+      api.getPanes.mockResolvedValue([]);
+    } else if (result === 'disconnected') api.getWindows.mockRejectedValueOnce(Error('offline'));
+    fireEvent.click(within(screen.getByRole('dialog',{name:'新建窗口'})).getByRole('button',{name:'新建'}));
+    await flush();
+    expect(api.createWindow).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog',{name:'新建窗口'})).toBeNull();
+    expect(windowBarProps().currentWindowId).toBe(staleWindow.id);
+    expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('窗口已创建');
+  });
+
+  it('reports a failed inbox navigation without marking that notification read', async () => {
+    await renderManagedSession();
+    await act(async () => { await roleEntry.inbox!.onSelectRow({
+      pane:'%9',session:'gone',window:'@9',windowName:'gone',view:'done',msg:'Done',ts:3,agent:'codex',terminalNotificationId:'keep',
+    }); });
+    expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();
+    expect(screen.getByText('会话可能已关闭，请选择会话或重试。')).toBeTruthy();
+  });
+
+  it('keeps the newer created window selected after an older readback finishes last', async () => {
+    await renderManagedSession();
+    const first = { ...staleWindow, id: '@2', panes: 1 };
+    const second = { ...staleWindow, id: '@3', panes: 1 };
+    const delayed = deferred<(typeof staleWindow)[]>();
+    api.fetchPaneCwd.mockResolvedValue({ cwd: '/tmp' });
+    api.createWindow.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    api.getWindows.mockReturnValueOnce(delayed.promise).mockResolvedValue([staleWindow, first, second]);
+    api.getPanes.mockResolvedValue([{ ...stalePanes[0], id: '%9' }]);
+    for (const name of ['first', 'second']) {
+      await act(async () => windowBarProps().onNewWindow());
+      const form = within(screen.getByRole('dialog', { name: '新建窗口' }));
+      fireEvent.change(form.getByRole('textbox'), { target: { value: name } });
+      fireEvent.click(form.getByRole('button', { name: '新建' }));
+      await flush();
+      expect(screen.queryByRole('dialog', { name: '新建窗口' })).toBeNull();
+    }
+    expect(windowBarProps().currentWindowId).toBe(second.id);
+    await act(async () => delayed.resolve([staleWindow, first]));
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe(second.id);
+    expect(api.getPanes).not.toHaveBeenCalledWith(first.id, { fresh: true });
+  });
+
+  it('uses the created tmux window identity after successful readback', async () => {
+    await renderManagedSession();
+    api.fetchPaneCwd.mockResolvedValue({cwd:'/tmp'});
+    api.createWindow.mockResolvedValue({id:'@new'});
+    await act(async () => windowBarProps().onNewWindow());
+    api.getWindows.mockResolvedValue([{...staleWindow,id:'@new',panes:1},staleWindow]);
+    api.getPanes.mockResolvedValue([{...stalePanes[0],id:'%9'}]);
+    fireEvent.click(within(screen.getByRole('dialog',{name:'新建窗口'})).getByRole('button',{name:'新建'}));
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe('@new');
+    expect(document.querySelector('.action-toast')).toBeNull();
+  });
+
+  it('keeps the previous workspace and explains an explicit window switch failure', async () => {
+    await renderManagedSession();
+    api.getPanes.mockRejectedValueOnce(Error('offline'));
+    await act(async () => { await windowBarProps().onSelectWindow({...staleWindow, id:'@2'}); });
+    await flush();
+    expect(windowBarProps().currentWindowId).toBe(staleWindow.id);
+    expect(screen.getByText('暂时无法打开工作区，请重试。')).toBeTruthy();
+  });
 
   it('refreshes the window dimensions from tmux before opening window management', async () => {
     await renderManagedSession();
@@ -2949,20 +3078,20 @@ describe('App explicit perspective feedback', () => {
     const {container}=await open();const buttons=modeButtons(container);
     const track=requiredElement(container,'.drawer .project-root-switch');
     expect(track.getAttribute('data-view')).toBe('session');
-    expect(container.querySelector('.bind-toast')).toBeNull();
+    expect(document.querySelector('.action-toast')).toBeNull();
     fireEvent.click(buttons[0]!);await flush();
     expect(requiredElement(container,'.drawer .project-root-switch')).toBe(track);
     expect(track.getAttribute('data-view')).toBe('project');expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
-    const toast=requiredElement(container,'.exit-toast.bind-toast');
+    const toast=requiredElement(document,'.action-toast');
     expect(toast.textContent).toBe('已切换到项目视角');expect(toast.getAttribute('role')).toBe('status');
     expect(toast.getAttribute('aria-live')).toBe('polite');expect(animate).not.toHaveBeenCalled();
     await flush(1300);fireEvent.click(buttons[0]!);await flush();
-    await flush(1300);expect(container.querySelector('.bind-toast')).toBeNull();
+    await flush(1300);expect(document.querySelector('.action-toast')).toBeNull();
     fireEvent.click(buttons[1]!);await flush();
     expect(requiredElement(container,'.drawer .project-root-switch')).toBe(track);
     expect(modeButtons(container)[0]).toBe(buttons[0]);expect(modeButtons(container)[1]).toBe(buttons[1]);
     expect(track.getAttribute('data-view')).toBe('session');expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
-    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到终端视角');
+    expect(requiredElement(document,'.action-toast').textContent).toBe('已切换到终端视角');
     expect(requiredElement(container,'#session-drawer').classList.contains('open')).toBe(true);expect(animate).not.toHaveBeenCalled();
   });
 
@@ -2973,7 +3102,7 @@ describe('App explicit perspective feedback', () => {
     const {container}=await open();const terminal=screen.getByTestId('terminal-pane'),dock=screen.getByTestId('dock-input');
     fireEvent.click(modeButtons(container)[1]!);await flush();
     expect(screen.getByTestId('terminal-pane')).toBe(terminal);expect(screen.getByTestId('dock-input')).toBe(dock);
-    expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+    expect(document.querySelector('.action-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
   });
 
   it('notifies before slow restoration and keeps the latest switch when older work finishes',async()=>{
@@ -2982,26 +3111,26 @@ describe('App explicit perspective feedback', () => {
     const {container}=await open();const buttons=modeButtons(container);
     fireEvent.click(buttons[0]!);await flush();
     expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
-    const toast=requiredElement(container,'.bind-toast');expect(toast.textContent).toBe('已切换到项目视角');
+    const toast=requiredElement(document,'.action-toast');expect(toast.textContent).toBe('已切换到项目视角');
     fireEvent.click(buttons[1]!);await flush();
-    expect(requiredElement(container,'.bind-toast')).toBe(toast);expect(toast.textContent).toBe('已切换到终端视角');
+    expect(requiredElement(document,'.action-toast')).toBe(toast);expect(toast.textContent).toBe('已切换到终端视角');
     const count=animate.mock.calls.length;
     await act(async()=>{metadata.resolve({id:'slow',name:'Slow'});});await flush();
     expect(toast.textContent).toBe('已切换到终端视角');expect(animate).toHaveBeenCalledTimes(count);
-    await flush(2600);expect(container.querySelector('.bind-toast')).toBeNull();
+    await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
   });
 
   it('confirms the changed perspective independently from restoration failure',async()=>{
     localStorage.setItem('handmux.drawer.bound-projects',JSON.stringify(['broken']));
     projectRoleApi.getProject.mockRejectedValue(new Error('restore unavailable'));
     const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');
+    expect(requiredElement(document,'.action-toast').textContent).toBe('已切换到项目视角');
     expect(container.querySelector('.app > .workspace-load-error')).toBeNull();
     const recovery = screen.getByText('暂时无法打开项目，请重试。').parentElement!;
     expect(recovery.textContent).not.toContain('restore unavailable');
     await flush(2600);const count=animate.mock.calls.length;
     fireEvent.click(within(recovery).getByRole('button',{name:'重试'}));await flush();
-    expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).toHaveBeenCalledTimes(count);
+    expect(document.querySelector('.action-toast')).toBeNull();expect(animate).toHaveBeenCalledTimes(count);
   });
 
   it.each(['reduced','unsupported','unavailable'] as const)('keeps confirmation when motion is %s',async motion=>{
@@ -3009,16 +3138,16 @@ describe('App explicit perspective feedback', () => {
     else if(motion==='unsupported')Reflect.deleteProperty(Element.prototype,'animate');
     else animate.mockImplementationOnce(()=>{throw new DOMException('Unavailable','NotSupportedError');});
     const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    expect(requiredElement(container,'.bind-toast').textContent).toBe('已切换到项目视角');expect(animate).not.toHaveBeenCalled();
+    expect(requiredElement(document,'.action-toast').textContent).toBe('已切换到项目视角');expect(animate).not.toHaveBeenCalled();
   });
 
   it.each(['startup','hash'] as const)('does not notify on programmatic %s restoration',async source=>{
     localStorage.setItem('hm_root_view','project');
-    const {container}=await renderApp();expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+    const {container}=await renderApp();expect(document.querySelector('.action-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
     if(source==='hash'){
       history.pushState(null,'','#target');await act(async()=>{window.dispatchEvent(new HashChangeEvent('hashchange'));});await flush();
       expect(roleEntry.drawer!.rootView).toBe('session');
-      expect(container.querySelector('.bind-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
+      expect(document.querySelector('.action-toast')).toBeNull();expect(animate).not.toHaveBeenCalled();
     }
   });
 
@@ -3031,7 +3160,7 @@ describe('App explicit perspective feedback', () => {
     api.getPanes.mockResolvedValue([{id:'%7',command:'sh',active:true,agent:null}]);
     const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
     expect(roleEntry.drawer!.rootView).toBe('project');
-    const toast=requiredElement(container,'.bind-toast');expect(toast.textContent).toBe('已切换到项目视角');
+    const toast=requiredElement(document,'.action-toast');expect(toast.textContent).toBe('已切换到项目视角');
     if(notice==='binding'){
       await act(async()=>{roleEntry.drawer!.onBind();});await flush();
       fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
@@ -3044,22 +3173,34 @@ describe('App explicit perspective feedback', () => {
       }else worker.dispatchEvent(new MessageEvent('message',{data:{type:'navigate',session:'target'}}));
     });await flush();
     expect(roleEntry.drawer!.rootView).toBe('session');expect(animate).toHaveBeenCalledTimes(count);
-    if(notice==='switch')expect(container.querySelector('.bind-toast')).toBeNull();
+    if(notice==='switch')expect(document.querySelector('.action-toast')).toBeNull();
     else {
-      expect(requiredElement(container,'.bind-toast')).toBe(toast);expect(toast.textContent).toBe('已绑定会话「available」');
-      await flush(1300);expect(container.querySelector('.bind-toast')).toBeNull();
+      expect(requiredElement(document,'.action-toast')).toBe(toast);expect(toast.textContent).toBe('已绑定会话「available」');
+      await flush(1300);expect(document.querySelector('.action-toast')).toBeNull();
     }
+  });
+
+  it('keeps the binding but replaces its success notice when opening fails', async () => {
+    api.getSessions.mockResolvedValue([{id:'$8',name:'available'}]);
+    const {container}=await open();
+    await act(async()=>{roleEntry.drawer!.onBind();});await flush();
+    fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
+    expect(getBoundSessions()).toContain('available');
+    expect(document.querySelector('.action-toast.is-success')).toBeNull();
+    expect(screen.getByText('会话已绑定，暂时无法打开，请重试。')).toBeTruthy();
   });
 
   it('shares the existing binding confirmation channel without a second toast',async()=>{
     api.getSessions.mockResolvedValue([{id:'$8',name:'available'}]);
+    api.getWindows.mockResolvedValue([{id:'@8',name:'main',active:true,panes:1}]);
+    api.getPanes.mockResolvedValue([{id:'%8',command:'sh',active:true,agent:null}]);
     const {container}=await open();fireEvent.click(modeButtons(container)[0]!);await flush();
-    const toast=requiredElement(container,'.bind-toast');
+    const toast=requiredElement(document,'.action-toast');
     fireEvent.click(modeButtons(container)[1]!);await flush();
     await act(async()=>{roleEntry.drawer!.onBind();});await flush();
     fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
-    expect(container.querySelectorAll('.bind-toast')).toHaveLength(1);expect(requiredElement(container,'.bind-toast')).toBe(toast);
-    expect(toast.textContent).toBe('已绑定会话「available」');await flush(2600);expect(container.querySelector('.bind-toast')).toBeNull();
+    expect(document.querySelectorAll('.action-toast')).toHaveLength(1);expect(requiredElement(document,'.action-toast')).toBe(toast);
+    expect(toast.textContent).toBe('已绑定会话「available」');await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
   });
 });
 
@@ -4464,9 +4605,9 @@ describe('App project Agent shared entry',()=>{
     :(history.pushState(null,'',`#/project/${next.id}/agent/${roleB.id}`),window.dispatchEvent(new HashChangeEvent('hashchange')));
   await renderApp();expect(terminalProps().pane).toBe(paneA.id);
   await act(async()=>{roleEntry.drawer!.onSwitchProject!()});await flush();
-  await flush(2600);expect(document.querySelector('.bind-toast')).toBeNull();
+  await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
   await act(async()=>{navigate()});await flush();
-  expect(document.querySelector('.bind-toast')).toBeNull();
+  expect(document.querySelector('.action-toast')).toBeNull();
   await act(async()=>{oldMetadata.resolve(previous)});await flush();
   await act(async()=>{newMetadata.resolve(next)});await flush();await flush();
   expect(windowBarProps().currentWindowId).toBe(roleB.id);expect(terminalProps().pane).toBe(paneB.id);
@@ -5298,6 +5439,17 @@ describe('project ordinary terminal composition',()=>{
   expect(projectRoleApi.getProjectResourceStatus.mock.calls.length).toBeGreaterThan(reads);
   expect(panel.getByText('空闲').classList.contains('inbox-chip')).toBe(false);
  });
+ it('keeps unread rows on failed explicit clear and reports the failure once',async()=>{
+  api.getStates.mockResolvedValue({'%1':{kind:'done',terminalUnread:true,terminalNotificationId:'completion',
+   projectAgent:{projectId:'project',projectName:'Project',roleId:'agent',roleName:'Runner'}}});
+  api.markAgentTerminalNotificationsRead.mockRejectedValueOnce(Error('offline'));
+  await renderApp();
+  act(()=>roleEntry.inbox!.onMarkAllRead());await flush();
+  expect(requiredElement(document,'.action-toast.is-error').textContent).toContain('标为已读');
+  act(()=>roleEntry.inbox!.onMarkAllRead());await flush();
+  expect(api.markAgentTerminalNotificationsRead).toHaveBeenCalledTimes(2);
+ });
+
  it('refreshes the visible resource cards once clearing Inbox completions succeeds',async()=>{
   const project={id:'project-resource-read',name:'Project',rootPath:'/work',version:1};
   const role={id:'agent-card',projectId:project.id,name:'Builder',agentId:'codex',responsibilities:'Build',version:1};
@@ -7066,6 +7218,19 @@ it('shows Rex automatic names in the drawer and management sheet without pre-fil
   expect(api.renameWindow).toHaveBeenCalledWith(generated.id, 'dev');
 });
 
+it.each(['mutation','readback'])('distinguishes a failed window delete from a failed refresh (%s)', async failure => {
+  const { only } = rexManagementWorkspace();
+  await renderApp();
+  await act(async () => { await windowBarProps().onManageWindow(only); });
+  if (failure === 'mutation') api.deleteWindow.mockRejectedValueOnce(Error('offline'));
+  else api.deleteWindow.mockImplementationOnce(async () => { api.getWindows.mockRejectedValueOnce(Error('offline')); });
+  fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
+  await flush();
+  expect(api.deleteWindow).toHaveBeenCalledOnce();
+  expect(requiredElement(document,'.action-toast').textContent).toContain(failure === 'mutation' ? '删除失败' : '操作已完成');
+});
+
 it('refreshes Rex window scope after a conflict and requires a fresh whole-session confirmation', async () => {
   const { session, mixed, only } = rexManagementWorkspace();
   api.deleteWindow.mockImplementationOnce(async () => {
@@ -7116,6 +7281,32 @@ it('retains known terminal marks for other Rex windows when the current window c
 
   expect(windowBarProps().currentWindowId).toBe(survivor.id);
   expect(windowBarProps().windowAgents?.[background.id]).toBeNull();
+});
+
+it('ignores a late create failure while a reopened window form is submitting', async () => {
+  rexManagementWorkspace();
+  const first = deferred<{ id: string }>();
+  const second = deferred<{ id: string }>();
+  api.fetchPaneCwd.mockResolvedValue({ cwd: '/shell' });
+  api.createWindow.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await renderApp();
+  const form = () => within(screen.getByRole('dialog', { name: '新建窗口' }));
+  await act(async () => windowBarProps().onNewWindow());
+  fireEvent.click(form().getByRole('button', { name: '新建' }));
+  await flush();
+  fireEvent.click(form().getByRole('button', { name: '关闭' }));
+  await act(async () => windowBarProps().onNewWindow());
+  fireEvent.change(form().getByRole('textbox'), { target: { value: 'new-draft' } });
+  fireEvent.click(form().getByRole('button', { name: '新建' }));
+  await flush();
+  expect(api.createWindow).toHaveBeenCalledTimes(2);
+  await act(async () => first.reject(Error('stale failure')));
+  expect(document.querySelector('.bind-error')).toBeNull();
+  expect(form().getByRole('textbox')).toHaveProperty('value', 'new-draft');
+  expect(requiredElement(document, '.bind-confirm')).toHaveProperty('disabled', true);
+  await act(async () => second.reject(Error('current failure')));
+  expect(form().getByText('current failure')).toBeTruthy();
+  expect(requiredElement(document, '.bind-confirm')).toHaveProperty('disabled', false);
 });
 
 it('keeps a newer Rex window form open when an older create finishes', async () => {

@@ -18,6 +18,7 @@ import { t } from '../i18n';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
 import { useEscapeLayer } from '../hooks/useEscapeLayer.js';
 import DirPicker from './DirPicker.jsx';
+import { useToast } from '../overlays/Toast.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import type { BrowserCloseAfter, BrowserHistoryEntry, BrowserMode } from '../browserState.js';
 import type { RuntimeBrowserTab, useBrowser } from '../hooks/useBrowser.js';
@@ -50,6 +51,8 @@ type OpenTabEntry = {
   legacyIndex: number;
   createdAt: number;
 };
+
+type ProfileAction = { type: 'clear'; origin: string | null } | { type: 'save'; persist: boolean };
 
 type ClearConfirmation =
   | { type: 'site'; origin: string }
@@ -152,6 +155,10 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
   const previewNavigations = useRef(new Map<string, number>());
   const [historyModeOpen, setHistoryModeOpen] = useState<string | null>(null);
   const [clearConfirmation, setClearConfirmation] = useState<ClearConfirmation | null>(null);
+  const toast = useToast();
+  const [profileFailure, setProfileFailure] = useState<ProfileAction | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const profileRequest = useRef(0);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [mountedTabs, setMountedTabs] = useState(() => new Set<string>());
   const [unhealthyTabs, setUnhealthyTabs] = useState(() => new Set<string>());
@@ -623,11 +630,33 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
     setClearConfirmation({ type: 'site', origin });
   };
 
+  useLayoutEffect(() => {
+    setProfileFailure(null);
+    setProfileBusy(false);
+    return () => { ++profileRequest.current; toast.dismiss(); };
+  }, [open, homeActive, activeId, webActive?.originalUrl, staticActive?.name, toast]);
+
+  const runProfileAction = async (action: ProfileAction) => {
+    if (profileBusy) return;
+    const request = ++profileRequest.current;
+    setProfileBusy(true);
+    setProfileFailure(null);
+    toast.dismiss();
+    const ok = action.type === 'clear'
+      ? await clearProxyLogin(action.origin)
+      : await setProxyLoginPolicy({ persist: action.persist, retentionDays: null });
+    if (request !== profileRequest.current) return;
+    setProfileBusy(false);
+    if (!ok) setProfileFailure(action);
+    else if (action.type === 'clear') toast.success(t('browser.loginCleared'));
+  };
+
   const confirmSiteClear = () => {
     const pending = clearConfirmation;
     setClearConfirmation(null);
-    if (pending?.type === 'site') clearProxyLogin(pending.origin);
-    if (pending?.type === 'all') clearProxyLogin(null);
+    if (pending?.type === 'site' || pending?.type === 'all') {
+      void runProfileAction({ type: 'clear', origin: pending.type === 'site' ? pending.origin : null });
+    }
   };
 
   const removeHistory = (entry: BrowserHistoryEntry): void => {
@@ -696,8 +725,13 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
         || staticFrameUrls.current.get(staticActive.name) !== staticActive.url))
     : !!webActive && !diagnosticMessage && (!loadedTabs.has(webActive.id)
       || frameUrls.current.get(webActive.id) !== webActive.url || refreshingTabs.has(webActive.id));
-  const displayedError = historyError
-    || (homeActive ? staticPreview?.error : null)
+  const directoryFailure = staticPreview?.failedDirectory;
+  const profileError = profileFailure
+    ? t(profileFailure.type === 'clear' ? 'browser.profileClearFailed' : 'browser.profileSaveFailed')
+    : null;
+  const displayedError = (!optionsOpen && profileError)
+    || (directoryFailure && staticPreview.error)
+    || historyError
     || (!staticSelected ? error : null)
     || diagnosticMessage;
   const tabStripEntries = orderedOpenTabs(tabs, staticPreview?.tabs || []);
@@ -764,7 +798,10 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
                 </button>
                 {selected && (
                   <button className="browser-tab-close" aria-label={t('browser.closeTab', { title: label })}
-                    onClick={() => { void staticPreview.closeTab(tab.name); }}><XIcon /></button>
+                    onClick={async () => {
+                      const released = await staticPreview.closeTab(tab.name);
+                      if (released === false && openRef.current) toast.warning(t('browser.releaseUnconfirmed'));
+                    }}><XIcon /></button>
                 )}
               </span>
             );
@@ -965,16 +1002,14 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
                     <span className="browser-options-control">
                       <span className="cmd-switch">
                         <input id="browser-profile-persist-toggle" type="checkbox" checked={!!persistProxyLogin}
-                          onChange={(event) => setProxyLoginPolicy({
-                            persist: event.target.checked,
-                            retentionDays: null,
-                          })} />
+                          disabled={profileBusy}
+                          onChange={event => void runProfileAction({ type: 'save', persist: event.target.checked })} />
                         <span className="cmd-switch-track" aria-hidden="true" />
                         <span className="cmd-switch-knob" aria-hidden="true" />
                       </span>
                     </span>
                   </div>
-                  <button className="browser-options-danger" onClick={() => {
+                  <button className="browser-options-danger" disabled={profileBusy} onClick={() => {
                     clearTriggerRef.current = document.activeElement instanceof HTMLElement
                       ? document.activeElement
                       : null;
@@ -986,7 +1021,7 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
               {proxyAvailable && webActive?.mode === 'proxy' && !homeActive && !staticSelected && (
                 <div className="browser-options-section">
                   <div className="browser-site-cookie-row">
-                    <button className="browser-options-danger" onClick={requestActiveSiteClear}>
+                    <button className="browser-options-danger" disabled={profileBusy} onClick={requestActiveSiteClear}>
                       {t('browser.clearSiteLogin')}
                     </button>
                     <button className="settings-close browser-title-help"
@@ -1009,6 +1044,12 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
                   }}>{t('browser.about')}</button>
                 </div>
               )}
+              {profileFailure && <div className="browser-options-section" role="alert">
+                {profileError}
+                <button type="button" className="browser-options-action" onClick={() => void runProfileAction(profileFailure)}>
+                  {t('browser.retry')}
+                </button>
+              </div>}
               {(proxied || !proxyAvailable) && <div className="browser-options-footer">
                 {proxied && <p className="browser-proxy-limit">{t('browser.proxyLimitHint')}</p>}
                 {!proxyAvailable && <p>{t('browser.proxyUnavailable')}</p>}
@@ -1146,7 +1187,11 @@ export default function BrowserSheet({ browser, staticPreview }: BrowserSheetPro
             <span>{typeof displayedError === 'string'
               ? displayedError
               : displayedError.message || t('browser.loadFailed')}</span>
-            {!staticSelected && !historyError && webActive && webActive.mode === 'direct' && proxyAvailable
+            {!optionsOpen && profileFailure
+              ? <button onClick={() => void runProfileAction(profileFailure)}>{t('browser.retry')}</button>
+              : directoryFailure
+              ? <button onClick={() => void pickDirectory(directoryFailure)}>{t('browser.retry')}</button>
+              : !staticSelected && !historyError && webActive && webActive.mode === 'direct' && proxyAvailable
               ? <button onClick={() => navigateTab(webActive.id, webActive.originalUrl, 'proxy')}>{t('browser.tryProxy')}</button>
               : !staticSelected && !historyError && webActive && <button onClick={() => {
                 if (webActive.mode === 'proxy') {

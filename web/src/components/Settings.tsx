@@ -1,3 +1,4 @@
+import { useToast } from '../overlays/Toast.js';
 import type { WorkspaceRestoreOperation } from '../workspaceRecovery.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, MouseEventHandler, ReactNode, RefObject } from 'react';
@@ -391,6 +392,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   const [voiceFillerFilter, setVoiceFillerFilterState] = useState(getVoiceFillerFilter);
   const [notify, setNotify] = useState(notifyEnabled());
   const [notifyBusy, setNotifyBusy] = useState(false);
+  const toast = useToast();
   const [notifyMsg, setNotifyMsg] = useState('');
   const [notifyDisableConfirm, setNotifyDisableConfirm] = useState(false);
   const [scriptPushKey, setScriptPushKey] = useState<string | null>(null);
@@ -420,6 +422,19 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
     if (open && page === 'root' && bodyRef.current) bodyRef.current.scrollTop = rootScrollRef.current;
     if (open && page === 'diagnostics' && bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [open, page]);
+
+  const scriptOpen = open && page === 'script' && notify;
+  const [loadingKey, setLoadingKey] = useState(false);
+  useEffect(() => {
+    if (!scriptOpen) return;
+    let active = true;
+    setLoadingKey(true);
+    void getScriptPushKey().then(key => {
+      if (active) setScriptPushKey(key);
+    }, () => { if (active) setScriptPushKey(null); })
+      .finally(() => { if (active) setLoadingKey(false); });
+    return () => { active = false; };
+  }, [scriptOpen]);
 
   if (!open) return null;
 
@@ -461,11 +476,11 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
       if (enabled) {
         await enableNotifications();
         setNotify(true);
-        setNotifyMsg(t('settings.notify_enabled'));
+        toast.success(t('settings.notify_enabled'));
       } else {
         await disableNotifications();
         setNotify(false);
-        setNotifyMsg(t('settings.notify_disabled'));
+        toast.success(t('settings.notify_disabled'));
       }
     } catch (error: unknown) {
       setNotifyMsg(error instanceof Error && error.message ? error.message : t('settings.notify_failed'));
@@ -487,14 +502,9 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
     void setNotificationEnabled(false);
   };
 
-  const openScriptPush = async (): Promise<void> => {
-    try {
-      const key: unknown = notifyEnabled() ? await getScriptPushKey() : null;
-      setScriptPushKey(typeof key === 'string' ? key : null);
-    } catch {
-      setScriptPushKey(null);
-    }
+  const openScriptPush = (): void => {
     openPage('script');
+    setScriptPushKey(null);
   };
 
   const terminalFontLabel = terminalFont?.auto
@@ -771,7 +781,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
         <p className="settings-detail-note">{t('settings.feedback_hint')}</p>
       </>
     ),
-    script: <PushScriptContent pushKey={scriptPushKey} notifyOn={notify} />,
+    script: <PushScriptContent pushKey={scriptPushKey} notifyOn={notify} loading={loadingKey} />,
     devices: <DeviceManagement onLoggedOut={onDeviceLoggedOut} onOpenHistory={() => openPage('deviceHistory')} />,
     deviceHistory: <DeviceManagement onLoggedOut={onDeviceLoggedOut} historyPage />,
   };

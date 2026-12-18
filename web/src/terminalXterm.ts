@@ -63,6 +63,7 @@ export interface OpenXtermOptions {
   scrollback: number;
   pane: string;
   onInputData?: (pane: string, data: string | Uint8Array) => void;
+  onCopyResult?: (ok: boolean) => void;
   onInputKeys?: (pane: string, keys: readonly string[]) => void;
   onInputFocusChange?: (focused: boolean) => void;
   onRequestDraft?: () => void;
@@ -206,6 +207,7 @@ export function openXterm({
   pane,
   onInputData,
   onInputKeys,
+  onCopyResult,
   onInputFocusChange,
   onRequestDraft,
   onDesktopSelection,
@@ -259,11 +261,15 @@ export function openXterm({
         event.preventDefault?.();
         const text = term.getSelection();
         const fallback = () => {
-          try { document.execCommand('copy'); } catch { /* clipboard unavailable */ }
+          if (disposed || term.getSelection() !== text) return;
+          // Keep xterm focused so its native copy handler can supply the selection.
+          let copied = false;
+          try { copied = document.execCommand('copy'); } catch { /* unsupported */ }
+          onCopyResult?.(copied);
         };
         try {
           const pendingCopy = navigator.clipboard?.writeText?.(text);
-          if (pendingCopy) Promise.resolve(pendingCopy).catch(fallback);
+          if (pendingCopy) Promise.resolve(pendingCopy).then(() => { if (!disposed) onCopyResult?.(true); }, fallback);
           else fallback();
         } catch { fallback(); }
       }

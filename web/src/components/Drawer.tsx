@@ -179,6 +179,7 @@ interface DrawerProps {
   onProjectAgentSaved?: (role: ProjectAgentRole) => void;
   onUnbind: (name: string) => void;
   onUnbindProject?: (projectId:string) => void;
+  onProjectBindingNotSaved?: () => void;
   onBind: () => void;
   onClose: () => void;
   orphans?: DrawerOrphan[];
@@ -229,7 +230,7 @@ export interface DrawerSelection {
 export default function Drawer({
   savedProject, open, onOpen = () => {}, currentSessionName: selectedSessionName, currentSessionId, currentWindowId = null, currentPaneId = null, currentPanes = EMPTY_PANES, bound, onSelectSession, onUnbind, onBind, onClose,
   orphans = [], onTakeoverRequest,
-  onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
+  onProjectBindingNotSaved, onUnbindProject = () => {}, onSelectProjectAgent = () => {}, projectTaskBeta = false, onSwitchProject = () => {}, onSwitchSession = () => {}, onOpenSettings = () => {}, reloadRequired = false, onReloadApp = () => window.location.reload(), onNewWindow = () => {}, onManageWindow = () => {}, onRenameSession = () => {}, onDeleteSession = () => {}, onMoveSession = () => {}, windowOrderVersion = 0, rootView = 'session',
   revealRevision = 0, boundRevealRevision = 0, sessionInboxViews = EMPTY_SESSION_INBOX, projectInboxViews = EMPTY_PROJECT_INBOX,
   windowAgents = EMPTY_WINDOW_AGENTS, paneInboxViews = EMPTY_SESSION_INBOX,
   navigationRuns = [], navigationRunsLoaded = false, navigationConfirmationScope = '', navigationIdentityReady = true, currentIdentityConfirmation,
@@ -280,8 +281,13 @@ export default function Drawer({
   const projectAgents = useProjectAgents(orderedProjects.map(project => project.id), open && rootView === 'project');
   const terminals=useProjectTerminals(orderedProjects.map(project=>project.id),open&&rootView==='project');
   const agentProject = agentTarget ? projectById.get(agentTarget.projectId) : undefined;
+  const previousBindings = useRef(boundProjectIds);
   useEffect(() => {
-    try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); void reportBound(); } catch { /* device preference unavailable */ }
+    const changed = previousBindings.current !== boundProjectIds;
+    previousBindings.current = boundProjectIds;
+    try { localStorage.setItem('handmux.drawer.bound-projects', JSON.stringify(boundProjectIds)); }
+    catch { if (changed) onProjectBindingNotSaved?.(); return; }
+    void reportBound();
   }, [boundProjectIds]);
   const bindProject = (project: Project): void => {
     if (projectAgents.isProjectRemoved(project.id)) return;

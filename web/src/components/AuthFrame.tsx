@@ -1,3 +1,4 @@
+import { copyText } from '../clipboard.js';
 import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
@@ -13,10 +14,8 @@ function SwitchAuthHelp({ onClose }: { onClose: () => void }) {
   useBackButton(true, onClose);
   useModalFocusTrap({ active: true, dialogRef: dialog, initialFocusRef: close, returnFocusRef: trigger, onClose });
   const copy = async (command: string, index: number) => {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(command); setCopyHint(t('auth.copied'));
-    } catch {
+    if (await copyText(command)) setCopyHint(t('auth.copied'));
+    else {
       const element = commands.current[index];
       if (element) {
         const range = document.createRange(); range.selectNodeContents(element);

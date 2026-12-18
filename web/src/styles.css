@@ -1992,7 +1992,6 @@ div.workspace-restore-errors { padding-left: 10px; }
   background: rgba(44,44,46,.96); color: #f2f2f7; box-shadow: 0 5px 20px rgba(0,0,0,.38);
   font-size: 13px; animation: exit-toast-in .18s ease;
 }
-.cmd-added-toast { padding: 10px 14px; }
 .cmd-undo { min-width: 44px; min-height: 44px; padding: 0 10px; border: none; background: none;
   color: #64a8ff; font: inherit; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) { .cmd-undo-toast { animation: none; } }
@@ -2761,21 +2760,11 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .browse-home { flex: 0 0 auto; padding: 9px 2px 9px 10px; color: #6b86a3; font-size: 13px; user-select: none; }
 .browse-input { flex: 1; min-width: 0; padding: 9px 10px 9px 0; border: none; border-radius: 8px;
   background: transparent; color: #e6edf3; font-size: 13px; }
-.browse-err { padding: 8px 12px 0; }
-/* Friendly, non-error hint (e.g. unsupported preview) — neutral blue-grey, not the red error tone. */
-/* Floating toast — overlays the list at the bottom instead of pushing the layout down. */
-.browse-notice {
-  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
-  z-index: 6; max-width: 88%; width: max-content;
-  padding: 9px 14px; border-radius: 10px;
-  background: rgba(28,30,34,.97); color: #d3dbe4; font-size: 13px; line-height: 1.4;
-  box-shadow: 0 6px 24px rgba(0,0,0,.5); pointer-events: none; word-break: break-all;
+.browse-err { padding: 8px 12px 0; overflow-wrap: anywhere; max-height: 25vh; overflow-y: auto; }
+.file-copy-text {
+  box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid #3a3c42; border-radius: 8px;
+  background: transparent; color: inherit; font-size: 16px; user-select: text; -webkit-user-select: text;
 }
-/* Download done: persistent confirm box (doesn't auto-fade) — just says where the file landed. We
-   can't open the file manager from web (Chrome blocks web→file-manager intents by design). */
-.browse-saved { display: flex; align-items: center; gap: 10px; margin: 8px 12px 0; padding: 8px 10px; border: 1px solid #2a3f56; border-radius: 8px; background: #15212e; }
-.browse-saved-text { flex: 1; min-width: 0; color: #cfe0f0; font-size: 13px; }
-.browse-saved-close { flex: 0 0 auto; width: 32px; height: 32px; border: none; border-radius: 8px; background: transparent; color: #8aa0b6; font-size: 20px; line-height: 1; }
 /* Web Share Target: a file shared in from another app, waiting for the user to pick a destination. */
 .browse-pending { display: flex; align-items: center; gap: 10px; margin: 8px 12px 0; padding: 8px 10px; border: 1px solid #2a3f56; border-radius: 8px; background: #15212e; }
 .browse-pending-text { flex: 1; min-width: 0; color: #cfe0f0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
@@ -2846,9 +2835,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .browse-newfolder-ok { flex: 0 0 auto; height: 36px; padding: 0 14px; border: none; border-radius: 8px; background: #2f5fa0; color: #fff; font-size: 13px; white-space: nowrap; }
 .browse-newfolder-x { flex: 0 0 auto; width: 36px; height: 36px; border: 1px solid #1d2630; border-radius: 8px; background: #11161d; color: #9fb0c0; font-size: 15px; line-height: 1; }
 /* Transfer progress (upload/download) — thin bar + label, shown only during an active transfer. */
-.browse-progress { padding: 8px 12px 0; }
-.browse-progress-label { display: block; color: #9fb6d0; font-size: 12px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
-.browse-progress-track { display: block; height: 4px; border-radius: 2px; background: #1c2b3a; overflow: hidden; }
+.browse-progress { padding: 8px 12px 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.browse-progress-label { display: block; overflow-wrap: anywhere; color: #9fb6d0; font-size: 12px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+.browse-progress-track { grid-column: 1 / -1; display: block; height: 4px; border-radius: 2px; background: #1c2b3a; overflow: hidden; }
 .browse-progress-fill { display: block; height: 100%; background: #3a5a7e; transition: width .1s linear; }
 /* Each list row: the entry button flexes, the download button sits at the trailing edge. The row is
    one line like a desktop file manager — name (truncating) then modified-time and size pushed right. */
@@ -2950,7 +2939,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .doc-info-action:active { background: #3d4047; }
 .doc-download-row { display: flex; gap: 6px; }
 .doc-download-row .doc-download-cancel { width: auto; flex: none; }
-.exit-toast.doc-download-toast { width: max-content; white-space: normal; text-align: center; }
 .doc-info-action svg { width: 15px; height: 15px; flex: none; }
 /* The copy control is outside the inner horizontal scroller, so it stays pinned to the visible
    top-right while long code is scrolled sideways. */
@@ -3259,14 +3247,6 @@ button.cmd-text { background: none; border: none; text-align: left; }
 }
 .doc-image-zoom button:disabled { color: #5a626b; }
 .doc-image-zoom-val { min-width: 46px; text-align: center; color: #9fb0c0; font-size: 13px; font-variant-numeric: tabular-nums; }
-/* Brief "saved" confirmation after a long-press save (a download is otherwise silent). */
-.doc-image-note {
-  position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 3;
-  max-width: 88%; padding: 7px 14px; border-radius: 999px; white-space: nowrap;
-  background: rgba(28,30,34,.94); border: 1px solid #3a3c42; color: #e6edf3; font-size: 13px;
-  box-shadow: 0 6px 20px rgba(0,0,0,.45);
-}
-
 /* Clickable doc-path underline in the terminal (xterm decoration element) */
 /* Tapped-path confirm popover (anti-误触): a small card near the tap, centered on x, just below it. */
 .doclink-backdrop { position: fixed; inset: 0; z-index: var(--z-overlay-link-backdrop); }
@@ -3299,31 +3279,33 @@ button.cmd-text { background: none; border: none; text-align: left; }
    underneath, so it reads as a reverse-video cursor block on any theme without hiding the character. */
 .cursor-deco { background: #fff; mix-blend-mode: difference; pointer-events: none; }
 
-.doc-toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-  z-index: var(--z-overlay-toast); max-width: 86vw;
-  background: #2a1518; color: #ffd7d7; border: 1px solid #5a2a2a;
-  padding: 10px 14px; border-radius: 10px; font-size: 13px;
-  box-shadow: 0 6px 20px rgba(0,0,0,.4);
+.workspace-toast, .exit-toast, .action-toast {
+  position: fixed; z-index: var(--z-overlay-toast); left: 50%; transform: translateX(-50%);
+  bottom: calc(var(--overlay-keyboard-inset, 0px) + 90px + env(safe-area-inset-bottom, 0px));
+  display: flex; align-items: center; gap: 8px; width: max-content; max-width: min(86vw, 420px);
+  padding: 9px 14px; border: 1px solid #3a3d44; border-radius: 22px;
+  background: rgba(30,32,36,.96); color: #e6e9ee; font-size: 13px; line-height: 1.4;
+  box-shadow: 0 6px 20px rgba(0,0,0,.4); pointer-events: none; overflow-wrap: anywhere;
+  animation: exit-toast-in .18s ease;
 }
-.workspace-toast { display: flex; align-items: center; gap: 12px; }
+.action-toast svg { width: 16px; height: 16px; flex: none; color: #aeb6c1; }
+.action-toast.is-success svg { color: var(--green); }
+.action-toast.is-warning svg { color: var(--inbox-needs); }
+.action-toast.is-error svg { color: var(--red); }
+.action-toast.is-error { pointer-events: auto; min-height: 44px; }
+.workspace-toast { pointer-events: auto; gap: 12px; }
 .workspace-toast:has(button) { padding-block: 0; }
 .workspace-toast button {
   flex: none; min-height: 44px; padding: 0 4px;
-  border: 0; background: transparent; color: inherit; font-weight: 600;
+  border: 0; background: transparent; color: var(--blue); font-weight: 600;
 }
-/* Neutral hint toast (double-back-to-exit): same shape as .doc-toast but grey, not the error red — this is
-   an expected prompt, not a failure. Sits above the dock, clear of the safe-area inset. */
-.exit-toast {
-  position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%);
-  z-index: var(--z-overlay-toast); max-width: 86vw; white-space: nowrap;
-  background: rgba(30,32,36,.94); color: #e6e9ee; border: 1px solid #3a3d44;
-  padding: 9px 16px; border-radius: 999px; font-size: 13px;
-  box-shadow: 0 6px 20px rgba(0,0,0,.4); pointer-events: none;
-  animation: exit-toast-in .18s ease;
-}
+/* Revert recovery persists. Let short-lived prompts use the space first. */
+#root:has(.workspace-toast, .exit-toast) ~ #overlay-root .revert-notice,
+#overlay-root:has(.action-toast) .revert-notice { display: none; }
+/* Keep the actual double-back window visible even during an error. */
+.exit-toast.alongside-action { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 @keyframes exit-toast-in { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
-@media (prefers-reduced-motion: reduce) { .exit-toast { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .workspace-toast, .exit-toast, .action-toast { animation: none; } }
 
 /* Inbox: a topbar tray icon with an unread count badge, opening a dropdown roster of watched panes. */
 .inbox-btn { position: relative; }

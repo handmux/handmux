@@ -837,17 +837,19 @@ export function useBrowser({ enabled = true, browserProxy = false }: UseBrowserO
       setProxyLoginRetentionDaysState(response.retentionDays);
       return true;
     } catch {
-      setError(new Error(t('browser.profileSaveFailed')));
+      // Profile actions report their own result. A failed save must not put the web page in error.
+      if (pendingProfilePrefs.current === next) {
+        pendingProfilePrefs.current = { persist: persistProxyLogin, retentionDays: proxyLoginRetentionDays };
+      }
       return false;
     }
-  }, [enqueueProfileOperation]);
+  }, [enqueueProfileOperation, persistProxyLogin, proxyLoginRetentionDays]);
 
   const clearProxyLogin = useCallback(async (origin: string | null = null): Promise<boolean> => {
     try {
       await clearBrowserProxyProfile(origin);
       return true;
     } catch {
-      setError(new Error(t('browser.profileClearFailed')));
       return false;
     }
   }, []);

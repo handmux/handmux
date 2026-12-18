@@ -73,6 +73,7 @@ import {
   navigationAgentMaps,
 } from './paneAgents.js';
 import { OverlayPortal, OverlayProvider, workspaceStyle } from './overlays/OverlayHost.js';
+import { ToastProvider, useToast, useToastVisible } from './overlays/Toast.js';
 import { useOverlayActivity } from './hooks/useOverlayActivity.js';
 
 import Drawer from './components/Drawer.jsx';
@@ -550,6 +551,35 @@ function withNavigationWindows(current: CurrentWorkspace, windows: HostWindow[])
 }
 
 export default function App() {
+  return <ToastProvider><AppContent /></ToastProvider>;
+}
+
+function WorkspaceFeedback({ failures, editing, exitHint }: {
+  failures: WorkspaceFailure[]; editing: boolean; exitHint: boolean;
+}) {
+  const toastVisible = useToastVisible();
+  const workspaceNoticeBlocked = editing || toastVisible || exitHint;
+  const workspaceNotice = useWorkspaceNotice(failures, workspaceNoticeBlocked);
+  return (
+    <>
+      {!workspaceNoticeBlocked && workspaceNotice.notice && (
+        <div className="doc-toast workspace-toast" role="alert">
+          <span>{workspaceNotice.notice.message}</span>
+          {workspaceNotice.notice.retry && <button type="button"
+            onClick={() => { if (workspaceNotice.notice) void workspaceNotice.retry(workspaceNotice.notice); }}>
+            {t('common.retry')}
+          </button>}
+        </div>
+      )}
+      {exitHint && (
+        <div className={toastVisible ? 'exit-toast alongside-action' : 'exit-toast'} role="status">{t('app.backToExit')}</div>
+      )}
+    </>
+  );
+}
+
+function AppContent() {
+  const toast = useToast();
   const detectedDesktopInput = useMemo(() => desktopInputEnvironment(), []);
   const [keyboardMode, setKeyboardModeState] = useState(getKeyboardMode);
   const desktopInput = keyboardModeUsesDesktop(keyboardMode, detectedDesktopInput);
@@ -737,7 +767,10 @@ export default function App() {
 
   const [newWindowTarget, setNewWindowTarget] = useState<NewWindowTarget | null>(null);
   const newWindowTargetRef = useRef<NewWindowTarget | null>(null);
+  // A completed create closes the form before readback. A later form supersedes that readback even after it closes.
+  const newWindowGenerationRef = useRef(0);
   const openNewWindowTarget = useCallback((target: NewWindowTarget) => {
+    newWindowGenerationRef.current++;
     newWindowTargetRef.current = target;
     setNewWindowTarget(target);
     setNewWinOpen(true);
@@ -757,6 +790,13 @@ export default function App() {
   const [managedPaneHeight, setManagedPaneHeight] = useState<number | null>(null);
   const [paneLayoutRestoreReady, setPaneLayoutRestoreReady] = useState(false);
   const [paneSplitError, setPaneSplitError] = useState<string | null>(null);
+  const [windowSizeUnconfirmed, setWindowSizeUnconfirmed] = useState(false);
+  const sizeRequest = useRef(0);
+  useEffect(() => {
+    sizeRequest.current++;
+    setWindowSizeUnconfirmed(false);
+    setPaneSplitError(null);
+  }, [windowInManagement?.id, windowInManagement?.projectSizeOwner?.menu, managePane]);
   const [windowResizePending, setWindowResizePending] = useState(0);
   const [paneResizePending, setPaneResizePending] = useState(0);
   const [openMapFor, setOpenMapFor] = useState<string | null>(null); // window id whose split map "管理分屏" asked to open
@@ -776,9 +816,14 @@ export default function App() {
     clearPaneConversationIdentities(conversationIdentityByPaneRef.current, paneId);
     try { localStorage.removeItem(`tw_chat_agent_${paneId}`); } catch { /* storage unavailable */ }
   }, []);
-  const [docToast, setDocToast] = useState<string | null>(null); // transient error toast for absolute-path doc failures
-  const [restartToast, setRestartToast] = useState<string | null>(null);
-  const [bindToast, setBindToast] = useState<{ text: string; perspective?: RootView } | null>(null); // only switch notices belong to a perspective
+  const binding = useToast();
+  const noticePerspective = useRef<RootView>();
+  const setBindToast = useCallback((notice: { text: string; perspective?: RootView } | null) => {
+    noticePerspective.current = notice?.perspective;
+    if (!notice) binding.dismiss();
+    else if (notice.perspective) binding.info(notice.text);
+    else binding.success(notice.text);
+  }, [binding]);
   const [exitHint, setExitHint] = useState(false); // "press Back again to exit" hint (double-back guard)
   // Install root protection before the page/overlay history levels, including cold direct entries.
   useExitConfirm(!needToken, setExitHint);
@@ -842,7 +887,7 @@ export default function App() {
       projectSelectionRef.current=null;projectAgent.clear();projectTerminal.clear();
     }
     // Binding confirmations survive mode changes; a superseded mode confirmation does not.
-    setBindToast(notice => notice?.perspective && notice.perspective !== view ? null : notice);
+    if (noticePerspective.current && noticePerspective.current !== view) setBindToast(null);
     perspectiveRef.current=view;setRootViewState(view);setRootView(view);
   },[projectAgent.clear,projectTerminal.clear]);
   const beginNavigation=useCallback((view?:RootView,reset=false,preserveSurface=false):number=>{
@@ -1042,7 +1087,7 @@ export default function App() {
   const [seen, setSeen] = useState(getInboxSeen); // pane → last-viewed ts (inbox read state)
   const [readTs, setReadTs] = useState(getInboxReadTs); // server-ts high-water mark for done history (null=unset)
   const [notifItems, setNotifItems] = useState<PushInboxItem[]>([]);            // manual-push inbox records (newest-first)
-  const [notifError, setNotifError] = useState('');            // load/delete failure; last good items stay visible
+  const [notifError, setNotifError] = useState('');            // Load failure. Last good items stay visible.
   const [notifRetrySeq, setNotifRetrySeq] = useState(0);       // explicit retry trigger for the non-polling inbox
   const [notifDeletingId, setNotifDeletingId] = useState<string | null>(null);// server-confirmed delete in flight
   const notifDeleteRef = useRef(false);                        // synchronous double-tap guard (state updates lag)
@@ -1085,11 +1130,11 @@ export default function App() {
       setNotifItems((cur) => cur.filter((n) => n.id !== id));
       return true;
     } catch (e) {
-      if (!handledAuth(e)) setNotifError(t('pushInbox.deleteFailed'));
+      if (!handledAuth(e)) toast.error(t('pushInbox.deleteFailed'));
       return false;
     } finally {
       // Also invalidate refreshes that started WHILE the DELETE was in flight; an early GET response must
-      // not re-add a record after the server has confirmed its deletion (or clear a delete-failure banner).
+      // not re-add a record after the server has confirmed its deletion.
       notifMutationRef.current += 1;
       notifDeleteRef.current = false;
       setNotifDeletingId(null);
@@ -1695,7 +1740,10 @@ export default function App() {
       if (switchEpoch !== windowSwitchRef.current) return null;
       // An empty response means the target no longer has a usable pane. Keep the previous complete
       // workspace mounted; a non-empty /panes response is the authoritative snapshot for this window.
-      if (!panes.length) return null;
+      if (!panes.length) {
+        reportNavigationError(null, t('app.workspaceTargetUnavailable'));
+        return null;
+      }
       const paneId = pickSelectionPane(panes, rememberedPaneId);
       if (pendingWindowPaneRef.current?.windowId === window.id
         && pendingWindowPaneRef.current.request === paneRequest) pendingWindowPaneRef.current = null;
@@ -1722,14 +1770,15 @@ export default function App() {
         remember({ sessionId: currentSession.session.id, sessionName: currentSession.session.name, windowId: window.id, paneId });
       return paneId; // callers (管理分屏) need the now-current pane to open its manage sheet
     } catch (e) {
-      handledAuth(e);
+      if (switchEpoch === windowSwitchRef.current && currentRef.current?.session.id === currentSession.session.id)
+        reportNavigationError(e);
       return null;
     } finally {
       if (pendingWindowPaneRef.current?.windowId === window.id
         && pendingWindowPaneRef.current.request === paneRequest) pendingWindowPaneRef.current = null;
       if (paneRequestsRef.current.get(window.id) === paneRequest) paneRequestsRef.current.delete(window.id);
     }
-  }, [onAuthFail, invalidateProjectTarget]);
+  }, [reportNavigationError, invalidateProjectTarget]);
 
   // Create a new window in the selected Session (in the selected pane's dir, see POST /windows),
   // with an optional name. A Drawer Session plus can target a background Session, so only publish the
@@ -1737,32 +1786,43 @@ export default function App() {
   // because the plus was tapped. Generic errors propagate so the modal re-enables its button.
   const createNewWindow = useCallback(async (name: string, cwd?: string, cmd?: string): Promise<void> => {
     const target = newWindowTarget;
+    const generation = newWindowGenerationRef.current;
     const navigationEpoch = sessionSelectionRef.current;
     const windowEpoch = windowSwitchRef.current;
     const session = target?.session ?? current?.session;
     const paneId = target ? target.paneId : current?.paneId;
-    if (!session) return;
+    if (!session || (!paneId && terminalSessionBackend(session) !== 'rex'))
+      throw new Error(t('app.workspaceTargetUnavailable'));
     const sessionId = session.id;
     const rex = terminalSessionBackend(session) === 'rex';
-    if (!rex && !paneId) return;
+    const isCurrentForm = () => newWindowTargetRef.current === target && !projectNewTerminalRef.current;
+    let created;
     try {
-      const { id, startupUnconfirmed } = await createWindow(sessionId, paneId, name || undefined, cwd, cmd);
-      const ownsForm = newWindowTargetRef.current === target && !projectNewTerminalRef.current;
-      if (startupUnconfirmed) setBindToast({ text: t('app.windowStartupUnconfirmed') });
-      if (rex) {
-        // Creation has succeeded. Close this form before topology readback so a retry cannot duplicate the window.
-        if (ownsForm) closeNewWindow();
-        setDrawerWindowOrderVersion((version) => version + 1);
-      }
+      created = await createWindow(sessionId, paneId, name || undefined, cwd, cmd);
+    } catch (error) {
+      if (handledAuth(error) || !isCurrentForm()) return;
+      throw error;
+    }
+    // A successful POST consumes the form. A failed readback must never offer another create.
+    const ownsForm = isCurrentForm();
+    if (ownsForm) closeNewWindow();
+    setDrawerWindowOrderVersion((version) => version + 1);
+    const ownsSelection = () => ownsForm && generation === newWindowGenerationRef.current
+      && navigationEpoch === sessionSelectionRef.current && windowEpoch === windowSwitchRef.current;
+    if (!ownsSelection()) return;
+    if (created.startupUnconfirmed) toast.warning(t('app.windowStartupUnconfirmed'));
+    try {
       const windows = await getWindows(sessionId, { fresh: true });
-      const window = windows.find((w) => w.id === id) ?? (rex ? undefined : windows[windows.length - 1]);
-      if (!window) return;
-      const panes = await getPanes(window.id, { fresh: true });
-      if (!panes.length) return;
+      if (!ownsSelection()) return;
+      const window = windows.find((w) => w.id === created.id);
+      const panes = window ? await getPanes(window.id, { fresh: true }) : [];
+      if (!ownsSelection()) return;
+      if (!window || !panes.length) {
+        toast.warning(t('app.windowCreatedUnavailable'));
+        return;
+      }
       const newPaneId = pickId(panes, getLastPane(window.id));
-      const ownsSelection = navigationEpoch === sessionSelectionRef.current
-        && (!rex || (ownsForm && !newWindowTargetRef.current && windowEpoch === windowSwitchRef.current));
-      const targetIsCurrent = ownsSelection && currentRef.current?.session.id === sessionId;
+      const targetIsCurrent = currentRef.current?.session.id === sessionId;
       if (targetIsCurrent) {
         setCurrent((c) => {
           if (c?.session.id !== sessionId) return c;
@@ -1770,15 +1830,31 @@ export default function App() {
           return { ...workspace, window, panes, paneId: newPaneId, navigationIdentityFromStructure: false };
         });
       }
-      if (ownsSelection && !session.projectOwned && perspectiveRef.current === 'session')
+      if (!session.projectOwned && perspectiveRef.current === 'session')
         remember({ sessionId, sessionName: session.name, windowId: window.id, paneId: newPaneId });
-      if (!rex) closeNewWindow();
       if (targetIsCurrent) termRef.current?.wake?.();
     } catch (e) {
-      if (handledAuth(e)) return;
-      throw e; // let the modal re-enable its button on a generic failure
+      if (!handledAuth(e) && ownsSelection()) toast.warning(t('app.windowCreatedUnavailable'));
     }
-  }, [current, newWindowTarget, closeNewWindow, onAuthFail]);
+  }, [current, newWindowTarget, closeNewWindow, handledAuth, toast]);
+
+  // A confirmed mutation is final even when the following refresh fails.
+  const windowRefreshFailed = useCallback((error: unknown) => {
+    if (!handledAuth(error)) toast.warning(t('app.windowRefreshFailed'));
+    return null;
+  }, [handledAuth, toast]);
+  const forgetDeletedSession = useCallback((name: string) => {
+    try { setBound(removeBoundSession(name)); void reportBound(); }
+    catch {
+      setBound(items => items.filter(item => item !== name));
+      toast.warning(t('app.bindingNotSaved'));
+    }
+  }, [toast]);
+
+  const migrateWindowIdeas = useCallback((move: () => void) => {
+    try { move(); }
+    catch { toast.warning(t('app.windowIdeasNotMoved')); }
+  }, [toast]);
 
   // Rename the open session or a window. tmux rename is a shared, global change — the PC follows
   // (same family as the opt-in 适配宽度 resize). For a session we also migrate the local name pin +
@@ -1804,8 +1880,11 @@ export default function App() {
           ? { ...c, session: { ...c.session, displayName: newName } } : c));
         setDrawerWindowOrderVersion((version) => version + 1);
       } else {
-        setBound(renameBoundSession(target.name, newName));
-        reportBound();
+        try { setBound(renameBoundSession(target.name, newName)); void reportBound(); }
+        catch {
+          setBound(items => items.map(item => item === target.name ? newName : item));
+          toast.warning(t('app.bindingNotSaved'));
+        }
         if (perspectiveRef.current === 'session' && currentRef.current?.session.id === target.id) writeSessionHash(newName);
         setCurrent((c) => (c?.session.id === target.id ? { ...c, session: { ...c.session, name: newName } } : c));
       }
@@ -1816,24 +1895,27 @@ export default function App() {
         if (handledAuth(e)) throw e;
         throw new Error(t('app.renameFailed'));
       }
+      setRenameTarget(current=>current===target?null:current);
+      setDrawerWindowOrderVersion((version) => version + 1);
       const sessionId = target.sessionId ?? current?.session?.id;
       const sessionName = target.sessionName ?? current?.session?.name;
       if (!sessionName || !sessionId) return;
       const rex = isRexWindowAddress(target.id);
-      if (!rex) renameWindowIdeas(sessionName, target.name || target.id, newName);
-      const windows = await getWindows(sessionId, { fresh: true });
+      if (!rex) migrateWindowIdeas(() => renameWindowIdeas(sessionName, target.name || target.id, newName));
+      const windows = await getWindows(sessionId, { fresh: true }).catch(windowRefreshFailed);
+      if (!windows) return;
       if (rex) {
-        migrateRexWindowIdeas(sessionName,
-          windows.map(window => window.id === target.id ? { ...window, name: target.name } : window), legacyRexWindowIdeaName(target));
+        migrateWindowIdeas(() => migrateRexWindowIdeas(sessionName,
+          windows.map(window => window.id === target.id ? { ...window, name: target.name } : window), legacyRexWindowIdeaName(target)));
       }
       if (currentRef.current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
           ? withNavigationWindows(c, windows) : c));
       }
-      setDrawerWindowOrderVersion((version) => version + 1);
+      return;
     }
     setRenameTarget(current=>current===target?null:current);
-  }, [renameTarget, current, onAuthFail]);
+  }, [renameTarget, current, handledAuth, toast, windowRefreshFailed, migrateWindowIdeas]);
 
   // Delete the long-pressed window. Deleting the session's ONLY window takes the whole session down
   // with it (the menu warns about this first) — so we drop the now-dead device pin and fall back to
@@ -1869,22 +1951,21 @@ export default function App() {
           if (handledAuth(refreshError)) return;
         }
       }
-      window.alert(t('app.deleteFailed'));
+      toast.error(t('app.deleteFailed'));
       setManageWindow(existing => ownsMenu(existing) ? null : existing);
       return;
     }
     setManageWindow(existing => ownsMenu(existing) ? null : existing);
-    if (rex) setDrawerWindowOrderVersion(version => version + 1);
+    setDrawerWindowOrderVersion(version => version + 1);
     if (lastWindow) {
       // Session is gone now — unpin it from this device and clear the view (same as unbind).
-      setBound(removeBoundSession(sessionName));
-      reportBound();
+      forgetDeletedSession(sessionName);
       if (navigationEpoch===sessionSelectionRef.current)
         setCurrent(c=>c?.session.id===sessionId?null:c);
       return;
     }
-    const windows = await getWindows(sessionId, { fresh: true });
-    if (navigationEpoch !== sessionSelectionRef.current) return;
+    const windows = await getWindows(sessionId, { fresh: true }).catch(windowRefreshFailed);
+    if (!windows || navigationEpoch !== sessionSelectionRef.current) return;
     const active = rex ? currentRef.current : current;
     if (active?.session.id === sessionId && w.id === active.window.id && (rex || windows.length)) {
       const next = windows.find(x => x.active && (!rex || x.panes > 0)) ?? windows.find(x => !rex || x.panes > 0);
@@ -1894,8 +1975,8 @@ export default function App() {
         }
         return;
       }
-      const panes = await getPanes(next.id, { fresh: true });
-      if (!panes.length || navigationEpoch !== sessionSelectionRef.current || (rex && windowEpoch !== windowSwitchRef.current)) return;
+      const panes = await getPanes(next.id, { fresh: true }).catch(windowRefreshFailed);
+      if (!panes?.length || navigationEpoch !== sessionSelectionRef.current || (rex && windowEpoch !== windowSwitchRef.current)) return;
       const paneId = pickId(panes, getLastPane(next.id));
       setCurrent((c) => {
         if (c?.session.id !== sessionId) return c;
@@ -1907,8 +1988,7 @@ export default function App() {
     } else if (session?.id === sessionId) {
       setCurrent((c) => (c && c.session.id === sessionId ? withNavigationWindows(c, windows) : c));
     }
-    if (!rex) setDrawerWindowOrderVersion((version) => version + 1);
-  }, [manageWindow, current, onAuthFail]);
+  }, [manageWindow, current, handledAuth, toast, forgetDeletedSession, windowRefreshFailed]);
 
   // Nudge the long-pressed window one slot left/right by swapping it with its neighbour. tmux window
   // index is shared, so the PC's order follows (same opt-in family as 适配宽度). The sheet stays open —
@@ -1927,7 +2007,8 @@ export default function App() {
     if (!target) return; // at the edge — the button is disabled anyway
     try {
       await swapWindows(w.id, target.id);
-      const windows = await getWindows(sessionId, { fresh: true });
+      const windows = await getWindows(sessionId, { fresh: true }).catch(windowRefreshFailed);
+      if (!windows) { setManageWindow(null); return; }
       if (current?.session?.id === sessionId) {
         setCurrent((c) => (c && c.session.id === sessionId
           ? withNavigationWindows(c, windows) : c));
@@ -1939,10 +2020,10 @@ export default function App() {
       setDrawerWindowOrderVersion((version) => version + 1);
     } catch (e) {
       if (handledAuth(e)) { setManageWindow(null); return; }
-      window.alert(t('app.moveFailed'));
+      toast.error(t('app.moveFailed'));
       setManageWindow(null);
     }
-  }, [manageWindow, current, onAuthFail]);
+  }, [manageWindow, current, handledAuth, toast, windowRefreshFailed]);
 
   // Short-tap the topbar session name → open the drawer; long-press still renames it. The shared
   // gesture helper swallows the synthetic click after a long-press so the two actions cannot chain.
@@ -2084,29 +2165,37 @@ export default function App() {
     if (binding || getBoundSessions().includes(name)) {
       bindingRetryOwnerRef.current={name,retry,isOwner:()=>epoch===sessionSelectionRef.current && windowEpoch===windowSwitchRef.current};
     }
+    const failed = (error: unknown) => {
+      if (binding) setBindToast(null);
+      reportNavigationError(error, binding ? t('app.boundOpenFailed') : t('app.workspaceOpenFailed'));
+      return false;
+    };
     setSessionLoading(true);
     try {
       const session=(await sessionCandidates([name])).find(row=>row.name===name);
       if(cancelled())return false;
-      if(session?.projectOwned)return false;
-      if(!session){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
+      if(!session || session.projectOwned) {
+        if (binding) setBindToast(null);
+        reportNavigationError(null,t('app.workspaceSessionGone'));
+        return false;
+      }
       activatePerspective('session');
       const opening=openSession(session,{window:windowId??null,pane:paneId??null},{isCancelled:cancelled,...(selection?{selection}:{})});
       // prepareSession synchronously claims its own switch revision before its first await.
       windowEpoch=windowSwitchRef.current;
       const opened=await opening;
       if(cancelled())return false;
-      if(!opened){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
+      if(!opened) return failed(null);
       setDrawerOpen(false);return true;
     }catch(error){
-      if(!cancelled())reportNavigationError(error);
+      if(!cancelled())return failed(error);
       return false;
     }finally{
       if(binding && pendingDrawerSelectionRef.current===binding)pendingDrawerSelectionRef.current=null;
       if(epoch===sessionSelectionRef.current && (!binding || windowEpoch===windowSwitchRef.current))setSessionLoading(false);
       resumeProjectOpening(epoch);
     }
-  }, [beginNavigation,activatePerspective,openSession,reportNavigationError,resumeProjectOpening]);
+  }, [beginNavigation,activatePerspective,openSession,reportNavigationError,resumeProjectOpening,setBindToast]);
 
   const openNewWindowForSession = useCallback(async (name: string): Promise<void> => {
     try {
@@ -2114,14 +2203,14 @@ export default function App() {
       const session = workspace?.session.name === name
         ? workspace.session
         : (await sessionCandidates([name])).find((candidate) => candidate.name === name);
-      if (!session || session.projectOwned) return;
+      if (!session || session.projectOwned) return toast.error(t('app.workspaceTargetUnavailable'));
 
       let paneId = workspace?.session.id === session.id ? workspace.paneId : undefined;
       let source = workspace?.session.id === session.id ? workspace.panes.find(pane => pane.id === paneId) : undefined;
       if (!paneId) {
         const topology = await getSessionTopology([session.id], { fresh: true });
         const row = topology.find(candidate => candidate.session.id === session.id && candidate.session.name === name);
-        if (!row || row.session.projectOwned) return;
+        if (!row || row.session.projectOwned) return toast.error(t('app.workspaceTargetUnavailable'));
         const targetWindow = row.windows.find(window => window.active && window.panes > 0)
           ?? row.windows.find(window => window.panes > 0);
         if (targetWindow) {
@@ -2137,21 +2226,21 @@ export default function App() {
           paneId = source?.id;
         }
       }
-      if (!paneId && terminalSessionBackend(session) !== 'rex') return;
+      if (!paneId && terminalSessionBackend(session) !== 'rex') return toast.error(t('app.workspaceTargetUnavailable'));
       openNewWindowTarget({ session, ...(paneId ? { paneId } : {}),
         ...(paneId && source?.renderable !== false ? { cwdPaneId: paneId } : {}) });
     } catch (error) {
-      handledAuth(error);
+      if (!handledAuth(error)) toast.error(workspaceNavigationMessage(error, t('app.workspaceOpenFailed')));
     }
-  }, [handledAuth, openNewWindowTarget]);
+  }, [handledAuth, openNewWindowTarget, toast]);
 
   const openNewWindowForCurrentSession = useCallback((): void => {
     const workspace = currentRef.current;
-    if (!workspace?.session || !workspace.paneId) return;
+    if (!workspace?.session || !workspace.paneId) return toast.error(t('app.workspaceTargetUnavailable'));
     const { session, paneId, panes } = workspace;
     const source = panes.find(pane => pane.id === paneId);
     openNewWindowTarget({ session, paneId, ...(source?.renderable !== false ? { cwdPaneId: paneId } : {}) });
-  }, [openNewWindowTarget]);
+  }, [openNewWindowTarget, toast]);
 
   const renameSessionFromDrawer = useCallback((session: HostSession): void => {
     if (!session.projectOwned) setRenameTarget(sessionRenameTarget(session));
@@ -2162,29 +2251,34 @@ export default function App() {
     const { name } = session;
     try {
       await deleteSession(session.id, session.backend === 'rex' ? undefined : session);
-      setBound(removeBoundSession(name));
-      reportBound();
+      forgetDeletedSession(name);
       setCurrent((existing) => (existing?.session.id === session.id ? null : existing));
     } catch (error) {
-      if (!handledAuth(error)) window.alert(t(error instanceof ApiError && error.status === 412
+      if (!handledAuth(error)) toast.error(t(error instanceof ApiError && error.status === 412
         ? 'app.workspaceSessionGone' : 'app.deleteFailed'));
     }
-  }, [handledAuth]);
+  }, [handledAuth, toast, forgetDeletedSession]);
 
   const moveSessionFromDrawer = useCallback((name: string, direction: 'up' | 'down', neighbor?: string): void => {
-    setBound(moveBoundSessionInStorage(name, direction, neighbor));
+    try { setBound(moveBoundSessionInStorage(name, direction, neighbor)); }
+    catch { toast.error(t('app.bindingNotSaved')); return; }
     reportBound();
-  }, []);
+  }, [toast]);
 
-  const markCanonicalTerminalRead = useCallback(async (notificationIds: readonly string[]) => {
-    if (!notificationIds.length) return;
+  const markCanonicalTerminalRead = useCallback(async (notificationIds: readonly string[], manual = false) => {
+    // Auto-read while watching a pane stays silent. A manual clear reports any unconfirmed batch.
     try {
-      await markAgentTerminalNotificationsRead(notificationIds);
-      const ids = new Set(notificationIds);
-      setStates((currentStates) => applyTerminalReads(currentStates, ids));
-      setProjectResourceRefresh((value) => value + 1);
-    } catch (error) { handledAuth(error); }
-  }, [handledAuth]);
+      for (let index = 0; index < notificationIds.length; index += 256) {
+        const batch = notificationIds.slice(index, index + 256);
+        await markAgentTerminalNotificationsRead(batch);
+        const ids = new Set(batch);
+        setStates((currentStates) => applyTerminalReads(currentStates, ids));
+        setProjectResourceRefresh((value) => value + 1);
+      }
+    } catch (error) {
+      if (!handledAuth(error) && manual) toast.error(t('inbox.clearUnconfirmed'));
+    }
+  }, [handledAuth, toast]);
 
   const enterProjectAgent = useCallback(async(project:Project,role:ProjectAgentRole,options?:{keepDrawerOpen?:boolean;requireBound?:boolean;
       preparedRuntime?:{navigationEpoch:number;projectId:string;roleId:string;value:ProjectAgentRuntimeState;launchMode?:'new'|'resume'}}):Promise<boolean> => {
@@ -2541,6 +2635,7 @@ export default function App() {
   };
   const openNewProjectTerminal = (project: Project): void => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    newWindowGenerationRef.current++;
     setProjectNewTerminal({...projectCreationTarget(project), requestId: createRequestId('terminal')});
     setProjectAddTarget(null);
   };
@@ -2952,14 +3047,10 @@ export default function App() {
     setInboxOpen(false);
     navigationRetryRef.current=()=>{void openInboxRow(row);};
     setCompletedChatEntry(null);
-    if (row.terminalNotificationId) {
-      void markCanonicalTerminalRead([row.terminalNotificationId]);
-    } else setSeen(markInboxSeen(row.pane, row.ts));
     try {
       const session = (await getSessions()).find((s) => s.name === row.session);
       if(!isCurrent())return false;
-      if (session?.projectOwned)return false;
-      if (!session){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
+      if (!session || session.projectOwned){reportNavigationError(null,t('app.workspaceSessionGone'));return false;}
       // Resolve the window outline once, then use the same selector as Drawer taps. The selector fetches
       // a fresh pane snapshot and commits Session + Window + requested Pane together.
       const windows = await getWindows(session.id, { fresh: true });
@@ -2968,6 +3059,10 @@ export default function App() {
       if (!targetWindow){reportNavigationError(null,t('app.workspaceTargetUnavailable'));return false;}
       setDrawerOpen(false);
       const opened = await selectCachedSession({ session, windows, window: targetWindow, paneId: row.pane });
+      if (opened) {
+        if (row.terminalNotificationId) void markCanonicalTerminalRead([row.terminalNotificationId]);
+        else setSeen(markInboxSeen(row.pane, row.ts));
+      }
       if (opened && row.view === 'done') {
         setCompletedChatEntry({
           paneId: row.pane,
@@ -2995,31 +3090,38 @@ export default function App() {
       const out = await takeoverOrphan({ pid: o.pid, sessionId: o.sessionId, target, kill, name });
       // Pin the target session into this device's list so the taken-over session is reachable later —
       // without this a brand-new `cc-…` session would vanish from the drawer the moment you navigate away.
-      if (out.name) { setBound(addBoundSession(out.name)); reportBound(); }
+      if (out.name) {
+        try { setBound(addBoundSession(out.name)); void reportBound(); }
+        catch { toast.warning(t('app.bindingNotSaved')); }
+      }
       setTakeoverTarget(null);
       setInboxOpen(false);
       try {
         if (out.name && out.session && navigationEpoch===sessionSelectionRef.current) {
           activatePerspective('session');setDrawerOpen(false);
-          await openSession({ id: out.session, name: out.name }, {
+          const opened = await openSession({ id: out.session, name: out.name }, {
             window: out.window ?? null,
             pane: out.pane ?? null,
           },{isCancelled:()=>navigationEpoch!==sessionSelectionRef.current});
+          if (!opened && navigationEpoch === sessionSelectionRef.current) toast.warning(t('app.takeoverOpenFailed'));
         }
-      } catch (e) { handledAuth(e); }
+      } catch (e) {
+        if (!handledAuth(e) && navigationEpoch === sessionSelectionRef.current) toast.warning(t('app.takeoverOpenFailed'));
+      }
       try { setOrphans(await getOrphans()); } catch { /* refresh best-effort */ }
     } finally { resumeProjectOpening(navigationEpoch); }
-  }, [takeoverTarget, openSession, onAuthFail,beginNavigation,activatePerspective,resumeProjectOpening]);
+  }, [takeoverTarget, openSession, handledAuth, toast, beginNavigation,activatePerspective,resumeProjectOpening]);
 
   // 清除已完成: advance the high-water mark to the current max ts → all present done rows become history
   // (working/needs are never filtered, so this only clears completed). Button is hidden when no done row.
   const markAllRead = useCallback(() => {
     const canonicalIds = inboxRows(states, seen, readTs == null ? Infinity : readTs)
       .flatMap((row) => row.terminalNotificationId ? [row.terminalNotificationId] : []);
-    if (canonicalIds.length) void markCanonicalTerminalRead(canonicalIds);
+    if (canonicalIds.length) void markCanonicalTerminalRead(canonicalIds, true);
     const m = maxTs(states);
-    setInboxReadTs(m); setReadTs(m);
-  }, [states, seen, readTs, markCanonicalTerminalRead]);
+    try { setInboxReadTs(m); setReadTs(m); }
+    catch { toast.error(t('inbox.clearUnconfirmed')); }
+  }, [states, seen, readTs, markCanonicalTerminalRead, toast]);
 
   // Resolve exactly the restored session once. Ordinary navigation may follow
   // name changes or replacement ids, which would be unsafe for this result.
@@ -3055,21 +3157,22 @@ export default function App() {
 
   // Existing sessions bind and open their first window/pane through the normal navigation owner.
   const bindExistingSession = useCallback(async (name: string, label = name): Promise<void> => {
-    setBound(addBoundSession(name));
+    try { setBound(addBoundSession(name)); }
+    catch { throw new Error(t('app.bindingNotSaved')); }
     reportBound();
     setDrawerBoundRevealRevision((revision) => revision + 1);
     setBindOpen(false);
     setBindToast({ text: t('bind.bound', { name: label }) });
     await selectSession(name,undefined,undefined,'first');
-  }, [reportBound,selectSession]);
+  }, [reportBound,selectSession,setBindToast]);
 
   // A newly created session is live and opens immediately.
   const bindSession = useCallback((name: string) => {
-    setBound(addBoundSession(name));
-    reportBound();
+    try { setBound(addBoundSession(name)); void reportBound(); }
+    catch { toast.warning(t('app.sessionCreatedUnbound')); }
     setBindOpen(false);
     selectSession(name);
-  }, [selectSession]);
+  }, [selectSession, toast]);
 
   const unbindProject = useCallback((projectId:string):void=>{
     projectBindingGenerationRef.current.set(projectId, (projectBindingGenerationRef.current.get(projectId) ?? 0) + 1);
@@ -3097,7 +3200,8 @@ export default function App() {
   },[beginNavigation,invalidateProjectTarget]);
 
   const unbindSession = useCallback((name: string) => {
-    setBound(removeBoundSession(name));
+    try { setBound(removeBoundSession(name)); }
+    catch { toast.error(t('app.bindingNotSaved')); return; }
     reportBound();
     const retryOwner=bindingRetryOwnerRef.current;
     const supersededBinding=retryOwner?.name===name && !retryOwner.isOwner();
@@ -3116,7 +3220,7 @@ export default function App() {
     }
     // If the open session was the one removed, fall back to the empty state.
     setCurrent((c) => (c && c.session.name === name ? null : c));
-  }, []);
+  }, [toast]);
 
   const selectPane = useCallback((paneId: string) => {
     // Selecting a pane is also a navigation decision. Cancel an older in-flight Window switch so its
@@ -3224,7 +3328,7 @@ export default function App() {
     try {
       const windows = await getWindows(sessionId, { fresh: true });
       const freshWindow = windows.find((w) => w.id === win.id);
-      if (!freshWindow) return;
+      if (!freshWindow) return toast.error(t('app.workspaceTargetUnavailable'));
       setCurrent((c) => {
         if (!c || c.session.id !== sessionId) return c;
         return withNavigationWindows(c, windows);
@@ -3233,7 +3337,7 @@ export default function App() {
     } catch (e) {
       if (!handledAuth(e)) setManageWindow(managedWindow(win, session, current.windows));
     }
-  }, [current?.session?.id, handledAuth]);
+  }, [current?.session?.id, handledAuth, toast]);
 
   const projectSizeMenu = rootView === 'project' ? (projectTerminalMenu ?? projectRoleMenu) : projectRoleMenu;
   const projectSizeMenuId = projectSizeMenu?.sizeMenu;
@@ -3409,6 +3513,8 @@ export default function App() {
     if (!Number.isFinite(displayedSize) || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
     const size = axis === 'width' ? clampCols(displayedSize + delta) : clampRows(displayedSize + delta);
     const sessionId = win.manageSessionId ?? current?.session?.id;
+    const request = ++sizeRequest.current;
+    setWindowSizeUnconfirmed(false);
     const resized = watchGridResize(win.id, sessionId);
     setManagedWindowDimension(win.id, axis, size);
     setWindowResizePending((count) => count + 1);
@@ -3420,11 +3526,12 @@ export default function App() {
         if (fresh) resized?.(fresh.panes);
       }
     } catch (e) {
-      if (handledAuth(e)) return;
+      if (handledAuth(e) || request !== sizeRequest.current) return;
+      setWindowSizeUnconfirmed(true);
       try {
         if (!sessionId) return;
         const fresh = (await refreshWindowGeometry(win.id, sessionId))?.window;
-        if (fresh?.[axis] !== undefined) setManagedWindowDimension(win.id, axis, fresh[axis]!);
+        if (request === sizeRequest.current && fresh?.[axis] !== undefined) setManagedWindowDimension(win.id, axis, fresh[axis]!);
       } catch (refreshError) { handledAuth(refreshError); }
     } finally { setWindowResizePending((count) => Math.max(0, count - 1)); }
   };
@@ -3433,6 +3540,8 @@ export default function App() {
     const sessionId = win.manageSessionId ?? current?.session?.id;
     const sessionName = win.manageSessionName ?? current?.session?.name;
     if (!sessionId || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
+    const request = ++sizeRequest.current;
+    setWindowSizeUnconfirmed(false);
     const resized = watchGridResize(win.id, sessionId);
     try {
       await restoreWindowSize(win.id);
@@ -3448,7 +3557,9 @@ export default function App() {
       }
       resized?.(panes);
       setDrawerWindowOrderVersion((version) => version + 1);
-    } catch (e) { handledAuth(e); }
+    } catch (e) {
+      if (!handledAuth(e) && request === sizeRequest.current) setWindowSizeUnconfirmed(true);
+    }
   };
 
   const windowSizeControls = (win: HostWindow | null) => win && !isRexWindowAddress(win.id) && <>
@@ -3463,6 +3574,7 @@ export default function App() {
         restoreLabel={t('resize.restoreAutoSize')} restoreDisabled={windowResizePending > 0}
       />;
     })}
+    {windowSizeUnconfirmed && <p className="sheet-error" role="alert">{t('resize.windowUnconfirmed')}</p>}
   </>;
 
   const resizeManagedRexGrid = useCallback((resize: PaneGridResize) => {
@@ -3520,6 +3632,8 @@ export default function App() {
     const canResize = axis === 'width' ? canResizePaneWidth : canResizePaneHeight;
     if (!windowId || !pane || !canResize(current.panes, pane.id) || !Number.isFinite(displayedValue)) return;
     const size = axis === 'width' ? clampCols(displayedValue + delta) : clampRows(displayedValue + delta);
+    const request = ++sizeRequest.current;
+    setPaneSplitError(null);
     const resized = watchGridResize(windowId);
     if (axis === 'width') setManagedPaneWidth(size);
     else setManagedPaneHeight(size);
@@ -3551,10 +3665,11 @@ export default function App() {
       setManagedPaneHeight(freshPane?.height ?? null);
       resized?.(panes, pane.id === current.paneId);
     } catch (e) {
-      if (handledAuth(e)) return;
+      if (handledAuth(e) || request !== sizeRequest.current) return;
+      setPaneSplitError(t('resize.splitFailed'));
       try {
         const panes = await readResizedPanes(windowId);
-        if (!panes) return;
+        if (!panes || request !== sizeRequest.current) return;
         const freshPane = panes.find((item) => item.id === pane.id);
         setManagedPaneWidth(freshPane?.width ?? null);
         setManagedPaneHeight(freshPane?.height ?? null);
@@ -3572,6 +3687,8 @@ export default function App() {
     const windowId = current?.window?.id;
     if (!windowId) return;
     const saved = savedLayoutsRef.current.get(windowId);
+    const request = ++sizeRequest.current;
+    setPaneSplitError(null);
     const resized = watchGridResize(windowId);
     const layout = saved && await saved;
     if (!layout) return;
@@ -3586,7 +3703,9 @@ export default function App() {
       resized?.(panes);
       savedLayoutsRef.current.delete(windowId);
       setPaneLayoutRestoreReady(false);
-    } catch (e) { handledAuth(e); }
+    } catch (e) {
+      if (!handledAuth(e) && request === sizeRequest.current) setPaneSplitError(t('resize.splitFailed'));
+    }
   }, [current, managePane, readResizedPanes, handledAuth, resizeManagedRexGrid, watchGridResize]);
 
   // Split `paneId` into two (dir 'h' left|right, 'v' top/bottom); jump the phone to the new pane. The
@@ -3611,9 +3730,9 @@ export default function App() {
       selectPane(selectPaneId); // you split to work in the new pane
     } catch (e) {
       if (handledAuth(e)) return;
-      window.alert(t('pane.splitFailed'));
+      toast.error(t('pane.splitFailed'));
     }
-  }, [current, refreshPanes, selectPane, onAuthFail, closePaneManagement]);
+  }, [current, refreshPanes, selectPane, handledAuth, toast, closePaneManagement]);
 
   // Close `paneId`; if it was the pane being viewed, re-target to a survivor (via pickId).
   const closeManagedPane = useCallback(async () => {
@@ -3663,12 +3782,12 @@ export default function App() {
         } catch (refreshError) {
           if (handledAuth(refreshError)) return;
         }
-        window.alert(t('pane.lastPane'));
+        toast.info(t('pane.lastPane'));
         return;
       }
-      window.alert(t('pane.closeFailed'));
+      toast.error(t('pane.closeFailed'));
     }
-  }, [managePane, current, refreshPanes, selectPane, onAuthFail, closePaneManagement, forgetPaneAgent]);
+  }, [managePane, current, refreshPanes, selectPane, handledAuth, toast, closePaneManagement, forgetPaneAgent]);
 
   // Split a SINGLE-pane window straight from its manage sheet — works whether or not it's the open
   // window (a background window has no map to long-press). We split its active pane, then switch the
@@ -3683,7 +3802,7 @@ export default function App() {
     try {
       const src = await getPanes(win.id, { fresh: true });
       const base = src.find((p) => p.active) || src[0];
-      if (!base) return;
+      if (!base) return toast.error(t('app.workspaceTargetUnavailable'));
       const { panes, selectPaneId } = await runSplitPane({
         paneId: base.id, dir, windowId: win.id, api: { splitPane: apiSplitPane }, getPanes,
       });
@@ -3715,9 +3834,9 @@ export default function App() {
       setOpenMapFor(win.id);
     } catch (e) {
       if (handledAuth(e)) return;
-      window.alert(t('pane.splitFailed'));
+      toast.error(t('pane.splitFailed'));
     }
-  }, [current, onAuthFail, refreshPanes, selectSession]);
+  }, [current, handledAuth, toast, refreshPanes, selectSession]);
 
   // "管理分屏" on a multi-pane window's manage sheet → open the split map AND its pane-manage sheet on the
   // current pane, so you land straight in "manage the split" (tap another tile to re-target). If that
@@ -3775,10 +3894,10 @@ export default function App() {
   const ideaRexLegacyWindows = ideaRexLegacyName ? current?.windows : undefined;
   useEffect(() => {
     if (ideaSession && ideaRexLegacyName && ideaRexLegacyWindows) {
-      migrateRexWindowIdeas(ideaSession, ideaRexLegacyWindows, ideaRexLegacyName);
+      migrateWindowIdeas(() => migrateRexWindowIdeas(ideaSession, ideaRexLegacyWindows, ideaRexLegacyName));
     }
     setIdeaCount(ideaSession && ideaWin ? getIdeas(ideaSession, ideaWin).length : 0);
-  }, [ideaSession, ideaWin, ideaRexLegacyName, ideaRexLegacyWindows]);
+  }, [ideaSession, ideaWin, ideaRexLegacyName, ideaRexLegacyWindows, migrateWindowIdeas]);
 
   // Seeing a pane clears its pending notification (you've arrived; the alert has done its job).
   useEffect(() => {
@@ -3909,7 +4028,7 @@ export default function App() {
         setReadIds(pruneReadInboxIds(list.map((n) => n.id)));
         setNotifError('');
       } catch (e) {
-        if (alive && !handledAuth(e)) {
+        if (alive && mutation === notifMutationRef.current && !handledAuth(e)) {
           // Preserve known client stages (SW/config timeouts) and HTTP status instead of collapsing
           // every real failure into the same generic text. Unknown network errors stay user-friendly.
           const error = recordOf(e);
@@ -3971,7 +4090,7 @@ export default function App() {
   const conversationRestartInProgress = projectLiveReady && conversationRestart.status === 'restarting';
   useEffect(() => {
     if (conversationRestart.error) {
-      setRestartToast(`${t('chat.restart.notStarted')} ${conversationRestart.error}`);
+      toast.error(`${t('chat.restart.notStarted')} ${conversationRestart.error}`);
     }
   }, [conversationRestart.error]);
   const durableRestartRecovery = projectLiveReady && conversationRestart.status !== 'restarting'
@@ -4309,7 +4428,7 @@ export default function App() {
         await projectAgent.launch(projectAgent.role, projectAgent.runtime, 'restart');
       } catch (error) {
         if (handledAuth(error)) return;
-        setRestartToast(projectStopFailure(error, 'project.agent.restartUnconfirmed'));
+        toast.error(projectStopFailure(error, 'project.agent.restartUnconfirmed'));
         void projectAgent.refresh();
       }
     },
@@ -4628,13 +4747,14 @@ export default function App() {
         ...(res.size !== undefined ? { size: res.size } : {}),
         ...(res.birthtimeMs !== undefined ? { birthtimeMs: res.birthtimeMs } : {}),
       });
-    } catch {
+    } catch (error) {
       if (!ownsTab() || docSavedVersions.current.get(key) !== savedVersion) return;
       // A takeover also owns failure cleanup: keep any last-good bytes, but never orphan a loading tab.
       if (tab.loading) {
         if (tab.content !== undefined) docTabs.refreshDoc(key, { loading: false });
         else docTabs.closeTab(key);
       }
+      if (force) throw error;
     } finally {
       if (ownsTab()) pendingDocReadsRef.current.delete(key);
     }
@@ -4680,7 +4800,7 @@ export default function App() {
   const onOpenDoc = async (rawPath: string, anchor?: string, readOnlyPaths?: readonly string[]): Promise<void> => {
     if (isAbsolute(rawPath)) {
       // No base to fill for an absolute path → surface the reason as a transient toast.
-      try { await openAbsDoc(rawPath, anchor, readOnlyPaths); } catch (e) { setDocToast(friendlyDocError(e)); }
+      try { await openAbsDoc(rawPath, anchor, readOnlyPaths); } catch (e) { toast.error(friendlyDocError(e)); }
       return;
     }
     const selectedPaneId = current?.paneId ?? null;
@@ -4722,7 +4842,7 @@ export default function App() {
     try {
       await openAbsDoc(joinPath(baseDir, basePrompt.rawPath), basePrompt.anchor);
     } catch (e) {
-      setDocToast(friendlyDocError(e));
+      toast.error(friendlyDocError(e));
       return;
     }
     if (basePrompt.paneId) setPaneBase(basePrompt.paneId, baseDir);
@@ -4803,18 +4923,6 @@ export default function App() {
     setLocalUrlPrompt(null);
     setLocalUrlError(null);
   };
-
-  // Auto-dismiss the doc toast after a few seconds (also dismissible by tap).
-  useEffect(() => {
-    if (!docToast) return;
-    const id = setTimeout(() => setDocToast(null), 4000);
-    return () => clearTimeout(id);
-  }, [docToast]);
-  useEffect(() => {
-    if (!restartToast) return;
-    const id = setTimeout(() => setRestartToast(null), 4000);
-    return () => clearTimeout(id);
-  }, [restartToast]);
 
   const openingFailure = openingTarget && projectOpeningError?.key === projectOpeningOwner ? projectOpeningError : null;
   const openingRecovery = !displayWorkspace ? openingFailure : null;
@@ -4900,16 +5008,6 @@ export default function App() {
       addProjectFailure('terminal-list', t('project.page.terminalsReadFailed'), retryTerminalList, !terminalListState.error);
     }
   }
-  // Keep the bottom toast away from the input until focus and the keyboard's closing animation settle.
-  const workspaceNoticeBlocked = editingWorkspace || !!(docToast || restartToast);
-  const workspaceNotice = useWorkspaceNotice(needToken ? [] : workspaceFailures, workspaceNoticeBlocked);
-
-  useEffect(() => {
-    if (!bindToast) return;
-    const id = setTimeout(() => setBindToast(null), 2600);
-    return () => clearTimeout(id);
-  }, [bindToast]);
-
   // Explicit hash/notification navigation owns its target; otherwise restore only the active perspective.
   useEffect(()=>{
     if(needToken)return;
@@ -5380,6 +5478,7 @@ export default function App() {
         onSelectProjectTerminal={(project,snapshot)=>{void enterProjectTerminal(project,snapshot,{requireBound:true});}}
         onManageProjectTerminal={openProjectTerminalMenu}
         onUnbindProject={unbindProject}
+        onProjectBindingNotSaved={() => toast.warning(t('project.bindingTemporary'))}
         onProjectAgentSaved={recordProjectRole}
         onManageProjectAgent={openProjectRoleMenu}
         onSelectSession={(selection) => {
@@ -5423,12 +5522,15 @@ export default function App() {
           // background without changing the visible workspace.
           void getSessions().then((sessions) => {
             const session = sessions.find((candidate) => candidate.name === sessionName);
-            if (!session) return;
+            if (!session) return toast.error(t('app.workspaceSessionGone'));
             return getWindows(session.id, { fresh: true }).then((windows) => {
               const targetWindow = windows.find((item) => item.id === window.id);
-              if (targetWindow) setManageWindow(managedWindow(hostWindow(targetWindow), session, windows.map(hostWindow)));
+              if (!targetWindow) return toast.error(t('app.workspaceTargetUnavailable'));
+              setManageWindow(managedWindow(hostWindow(targetWindow), session, windows.map(hostWindow)));
             });
-          }).catch((error) => { handledAuth(error); });
+          }).catch((error) => {
+            if (!handledAuth(error)) toast.error(workspaceNavigationMessage(error, t('app.workspaceOpenFailed')));
+          });
         }}
         onRenameSession={renameSessionFromDrawer}
         onDeleteSession={deleteSessionFromDrawer}
@@ -5670,7 +5772,7 @@ export default function App() {
           <fieldset className="sheet-size-group" disabled={!!rexSizeOwnerMessage}>{paneSizeContent}</fieldset>
           <p className="sheet-size-owner" role="status">{rexSizeOwnerMessage}</p>
         </div> : paneSizeContent}
-        {managedRexPane && paneSplitError && <p className="sheet-error" role="alert">{paneSplitError}</p>}
+        {paneSplitError && <p className="sheet-error" role="alert">{paneSplitError}</p>}
       </ActionSheet>
       <FileManager
         open={fileManagerOpen}
@@ -5705,27 +5807,7 @@ export default function App() {
       {/* One-time "Add to Home Screen" coach — self-gates (standalone / dismissed / desktop → nothing). */}
       <AddToHome />
       <BrowserSheet browser={browser} staticPreview={staticPreview} />
-      {docToast && (
-        <div className="doc-toast" role="alert" onClick={() => setDocToast(null)}>{docToast}</div>
-      )}
-      {restartToast && (
-        <div className="doc-toast" role="alert" onClick={() => setRestartToast(null)}>{restartToast}</div>
-      )}
-      {!workspaceNoticeBlocked && workspaceNotice.notice && (
-        <div className="doc-toast workspace-toast" role="alert">
-          <span>{workspaceNotice.notice.message}</span>
-          {workspaceNotice.notice.retry && <button type="button"
-            onClick={() => { if (workspaceNotice.notice) void workspaceNotice.retry(workspaceNotice.notice); }}>
-            {t('common.retry')}
-          </button>}
-        </div>
-      )}
-      {bindToast && (
-        <div className="exit-toast bind-toast" role="status" aria-live="polite">{bindToast.text}</div>
-      )}
-      {exitHint && (
-        <div className="exit-toast" role="status">{t('app.backToExit')}</div>
-      )}
+      <WorkspaceFeedback failures={needToken ? [] : workspaceFailures} editing={editingWorkspace} exitHint={exitHint} />
       {docLinkPrompt && (
         <DocLinkPopover
           path={docLinkPrompt.anchor ? `${docLinkPrompt.path}#${docLinkPrompt.anchor}` : docLinkPrompt.path}

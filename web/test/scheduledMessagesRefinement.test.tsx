@@ -1,3 +1,4 @@
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as presentation from '../src/scheduledMessagesPresentation.js';
@@ -15,7 +16,7 @@ const empty: ScheduledSnapshot = { serverNow: now, timeZone: 'UTC', tasks: [], e
 function setup(snapshot = empty, refresh = vi.fn(async () => {})) {
   vi.mocked(scheduledRequest).mockImplementation(async (_scope, _run, action, fields) => action === 'preview' ? { nextAt: now + 3600000, timeZone: 'UTC' } : action === 'update' ? { ...snapshot.tasks.find(task => task.id === fields?.id), ...(fields?.request as object), revision: Number(fields?.revision) + 1 } : {});
   const props = { scope, run, onClose: vi.fn() };
-  const view = render(<ScheduledMessagesSheet {...props} controller={{ snapshot, error: '', refresh }} />);
+  const view = render(<ScheduledMessagesSheet {...props} controller={{ snapshot, error: '', refresh }} />, { wrapper: OverlayProvider });
   return { ...view, refresh, rerenderSnapshot: (next: ScheduledSnapshot) => view.rerender(<ScheduledMessagesSheet {...props} controller={{ snapshot: next, error: '', refresh }} />) };
 }
 afterEach(async () => { cleanup(); await new Promise(resolve => setTimeout(resolve, 20)); vi.clearAllMocks(); vi.restoreAllMocks(); locale.value = 'en'; });
@@ -103,12 +104,12 @@ it('clears a refresh failure only after a newer authoritative successful snapsho
   view.rerenderSnapshot({ ...empty, serverNow: now + 3000, tasks: [task] });
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 });
-it('places brief save acknowledgement beside server time and clears it without navigating', async () => {
+it('floats the brief save acknowledgement and clears it without navigating', async () => {
   const view = setup(); await newDraft(); vi.useFakeTimers();
   try {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'scheduled.save' })); await Promise.resolve(); });
     const message = screen.getByText('scheduled.saved');
-    expect(message.parentElement?.classList.contains('scheduled-subtitle')).toBe(true);
+    expect(message.closest('.action-toast')?.getAttribute('role')).toBe('status');
     const page = view.container.querySelector('.scheduled-page');
     await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
     expect(screen.queryByText('scheduled.saved')).toBeNull(); expect(view.container.querySelector('.scheduled-page')).toBe(page);

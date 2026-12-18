@@ -1,3 +1,4 @@
+import { ToastBoundary } from './Toast.js';
 import {
   createContext,
   useContext,
@@ -78,7 +79,9 @@ export function OverlayProvider({
     chatTone,
     className,
   }), [resolvedHost, keyboardInset, chatTone, className]);
-  return <OverlayContext.Provider value={environment}>{children}</OverlayContext.Provider>;
+  return <OverlayContext.Provider value={environment}>
+    <ToastBoundary portal={content => <OverlayPortal>{content}</OverlayPortal>}>{children}</ToastBoundary>
+  </OverlayContext.Provider>;
 }
 
 export function OverlayPortal({

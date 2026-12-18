@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { uploadFile, UnauthorizedError, UploadAbort } from '../api.js';
 import { startUpload, updateUpload, finishUpload } from '../uploadJob.js';
-import { splitUploadable } from '../uploadTypes.js';
+import { useToast } from '../overlays/Toast.js';
+import { splitUploadable, uploadedPath, uploadOutcomeUnknown } from '../uploadTypes.js';
 import { t } from '../i18n';
 import type { UploadPhase } from '../uploadJob.js';
 
@@ -26,13 +27,6 @@ interface FailedUpload {
   reason: string;
 }
 
-const responsePath = (value: unknown): string | null => (
-  value !== null && typeof value === 'object'
-    && 'path' in value && typeof value.path === 'string'
-    ? value.path
-    : null
-);
-
 // The dock's ＋ multi-select upload pipeline, lifted out of BottomDock verbatim. It owns only the transient
 // post-run note state (`upload` = { label, pct, error } | null) and its auto-dismiss timer; the active-
 // transfer progress lives in the app-wide UploadOverlay (uploadJob store). Deliberately independent of the
@@ -40,6 +34,7 @@ const responsePath = (value: unknown): string | null => (
 // which BottomDock implements (append the uploaded absolute paths into the box). `cwd` = the pane's dir the
 // files land under; `onAuthFail` bubbles a 401.
 export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): UploadController {
+  const toast = useToast();
   const [upload, setUpload] = useState<UploadNote | null>(null);
   const upTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearUploadTimer = (): void => {
@@ -64,6 +59,7 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
       return;
     }
     const total = list.length;
+    let unknown = false;
     const paths: string[] = [];
     const failed: FailedUpload[] = [];
     // One AbortController for the whole batch → the overlay's Cancel aborts the in-flight file and we
@@ -73,6 +69,7 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
     if (!firstFile) return;
     if (!startUpload(ac, t('dock.upload.progress', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) return;
     clearUploadTimer();
+    toast.dismiss();
     setUpload(null);
     try {
       for (let i = 0; i < total; i++) {
@@ -91,10 +88,12 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
             { signal: ac.signal },
           );
           if (!isCurrent()) break;
-          const path = responsePath(response);
+          const path = uploadedPath(response);
           if (path) paths.push(path);
+          else unknown = true;
         } catch (error: unknown) {
           if (error instanceof UploadAbort) break;      // user canceled → stop the batch, keep done files
+          if (uploadOutcomeUnknown(error)) { unknown = true; continue; }
           if (error instanceof UnauthorizedError) { onAuthFail?.(); setUpload(null); return; }
           // Keep the SPECIFIC reason (uploadFile maps it: too large / bad type / …) so the note explains why.
           failed.push({
@@ -108,6 +107,7 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
     }
     if (!isCurrent()) return;
     if (paths.length) onPaths(paths);
+    if (unknown) toast.warning(t('doc.uploadUnconfirmed'));
     if (failed.length || rejected.length) {
       // Each failure carries its own reason (which file, and why); rejected types keep their one-line note.
       const parts = failed.map((x) => t('common.nameWithReason', { name: x.name, reason: x.reason }));

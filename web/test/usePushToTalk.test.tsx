@@ -166,6 +166,7 @@ describe('usePushToTalk', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
       expect(result.current.state).toBe('idle');
       expect(onText).toHaveBeenCalledWith('开始');
+      expect(result.current.error).toContain('可能不完整');
     } finally {
       vi.useRealTimers();
     }
@@ -196,7 +197,35 @@ describe('usePushToTalk', () => {
     act(() => { ws.onclose?.(); });
     await waitFor(() => expect(result.current.state).toBe('idle'));
     expect(onText).toHaveBeenCalledWith('半句');
+    expect(result.current.error).toContain('可能不完整');
     expect(recorder.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('warns about salvaged speech only if the editor accepted it (%s)', async accepted => {
+    const onText = vi.fn(() => accepted);
+    const { ws, deps } = makeDeps();
+    const { result } = renderHook(() => usePushToTalk({ onText, deps }));
+    await act(async () => { await result.current.start(); });
+    act(() => {
+      ws.onopen?.();
+      ws.onmessage?.({ data: JSON.stringify({ data: { result: { sn: 1, ws: [{ cw: [{ w: '半句' }] }] } } }) });
+      ws.onerror?.();
+      ws.onclose?.();
+    });
+    expect(onText).toHaveBeenCalledOnce();
+    expect(onText).toHaveBeenCalledWith('半句');
+    if (accepted) expect(result.current.error).toContain('可能不完整');
+    else expect(result.current.error).toBeNull();
+  });
+
+  it('reports empty streaming results without writing an empty string', async () => {
+    const onText = vi.fn();
+    const { ws, deps } = makeDeps();
+    const { result } = renderHook(() => usePushToTalk({ onText, deps }));
+    await act(async () => { await result.current.start(); });
+    act(() => { ws.onopen?.(); ws.onmessage?.({ data: JSON.stringify({ data: { status: 2 } }) }); });
+    expect(result.current.error).toContain('未识别到语音');
+    expect(onText).not.toHaveBeenCalled();
   });
 
   it('auto-finalizes at the 55s cap (sends end frame, → finalizing) if never released', async () => {

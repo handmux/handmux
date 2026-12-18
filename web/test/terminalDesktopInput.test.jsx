@@ -1,4 +1,5 @@
 import React from 'react';
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -337,6 +338,45 @@ describe('desktop terminal input', () => {
     afterEach(() => {
       measurement.mockRestore();
       localStorage.removeItem('tw_terminal_pager');
+    });
+
+    it('keeps a touch selection until copying succeeds', async () => {
+      mocks.getHistory.mockResolvedValue(capture(24));
+      const view = render(<Terminal pane="%1" />, { wrapper: OverlayProvider });
+      await settleFit();
+      const term = mocks.instances[0];
+      term.select = () => term.setSelection('selected text');
+      term.getSelectionPosition = () => ({ start: { x: 0, y: 0 }, end: { x: 13, y: 0 } });
+      const screen = view.container.querySelector('.xterm-screen');
+      act(() => {
+        screen.dispatchEvent(touchEvent('touchstart', 4, 6));
+        vi.advanceTimersByTime(600);
+        screen.dispatchEvent(touchEvent('touchend', 4, 6));
+      });
+      const copy = view.getByText('拷贝');
+      await act(async () => copy.click());
+      expect(term.getSelection()).toBe('selected text');
+      expect(view.getByRole('alert').textContent).toContain('复制失败');
+      vi.stubGlobal('isSecureContext', true);
+      try {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        await act(async () => copy.click());
+        expect(writeText).toHaveBeenCalledWith('selected text');
+        expect(view.queryByRole('alert')).toBeNull();
+        expect(term.getSelection()).toBe('');
+        expect(view.queryByText('拷贝')).toBeNull();
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('routes remote page keys through the terminal input queue', async () => {
+      const onInputKeys = vi.fn();
+      mocks.getHistory.mockResolvedValue(capture(24));
+      const view = render(<Terminal pane="%1" onInputKeys={onInputKeys} />);
+      await settleFit();
+      act(() => view.getByRole('button', { name: '展开终端工具' }).click());
+      act(() => view.getByRole('button', { name: '下翻页' }).click());
+      expect(onInputKeys).toHaveBeenCalledWith('%1', ['PageDown']);
     });
 
     it('fits and anchors overlays to the visible region of a panned iPhone workspace', async () => {
@@ -1944,6 +1984,15 @@ describe('desktop terminal input', () => {
     expect(term.focus).toHaveBeenCalled();
   });
 
+  it('keeps the desktop selection on clipboard failure', async () => {
+    const view = render(<Terminal pane="%1" desktop />, { wrapper: OverlayProvider });
+    const term = mocks.instances[0];
+    act(() => term.setSelection('selected text'));
+    act(() => term.customKeyHandler({ key: 'c', ctrlKey: true, shiftKey: true }));
+    expect(view.getByRole('alert').textContent).toContain('复制失败');
+    expect(term.getSelection()).toBe('selected text');
+  });
+
   it('uses native desktop copy shortcuts without turning Ctrl+C into copy', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -2118,7 +2167,7 @@ describe('desktop terminal input', () => {
     await vi.waitFor(() => expect(onAuthFail).toHaveBeenCalledOnce());
   });
 
-  it('marks the terminal disconnected after other input failures', async () => {
+  it('reports uncertain input without claiming that the display disconnected', async () => {
     mocks.sendInput.mockRejectedValue(new Error('offline'));
     const view = render(<Terminal pane="%1" desktop />);
 
@@ -2127,7 +2176,8 @@ describe('desktop terminal input', () => {
       await Promise.resolve();
     });
 
-    await vi.waitFor(() => expect(view.container.textContent).toContain('连接断开'));
+    await vi.waitFor(() => expect(view.container.textContent).toContain('无法确认输入结果'));
+    expect(view.container.textContent).not.toContain('连接断开');
   });
 
   it('shows an actionable message when desktop input targets a pane that has closed', () => {

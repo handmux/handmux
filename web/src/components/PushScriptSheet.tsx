@@ -1,37 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCopyFeedback } from '../hooks/useCopyFeedback.js';
 import type { ReactNode } from 'react';
 import { t } from '../i18n';
 
 interface PushScriptContentProps {
   pushKey?: string | null;
   notifyOn: boolean;
+  loading?: boolean;
 }
 
 // Self-contained "script push" doc module: three standalone command examples (all devices / a session /
 // this device), the two optional flags as a footnote, and — deliberately prominent — the reliability
 // boundary. The device example inlines THIS device's real key so it's copy-and-run.
-export function PushScriptContent({ pushKey, notifyOn }: PushScriptContentProps) {
-  const [copied, setCopied] = useState('');
-  const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
-    if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
-  }, []);
-
+export function PushScriptContent({ pushKey, notifyOn, loading = false }: PushScriptContentProps) {
+  const { copied, copy } = useCopyFeedback(pushKey ?? undefined);
   const base = 'handmux push "构建完成" "耗时 3m12s"';
   const hasKey = !!(notifyOn && pushKey);
   const cmdAll = base;
   const cmdSession = `${base} --session ${t('scriptPush.session_placeholder')}`;
   const cmdDevice = `${base} --device ${hasKey ? pushKey : t('scriptPush.device_placeholder')}`;
 
-  const copy = async (text: string, which: string): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(which);
-      if (clearTimerRef.current) clearTimeout(clearTimerRef.current);
-      clearTimerRef.current = setTimeout(() => setCopied(''), 1500);
-    }
-    catch { /* clipboard blocked — user can select manually */ }
-  };
   const copyLabel = (which: string): string => (
     copied === which ? t('scriptPush.copied') : t('common.copy')
   );
@@ -41,7 +28,7 @@ export function PushScriptContent({ pushKey, notifyOn }: PushScriptContentProps)
       <div className="push-script-label">{label}</div>
       <pre className="push-script-cmd"><code>{cmd}</code></pre>
       {note && <div className="push-script-hint">{note}</div>}
-      <button className="fontbtn" onClick={() => void copy(cmd, which)}>{copyLabel(which)}</button>
+      <button className="fontbtn" disabled={which === 'device' && notifyOn && !hasKey} onClick={() => void copy(cmd, which)}>{copyLabel(which)}</button>
     </div>
   );
 
@@ -52,7 +39,8 @@ export function PushScriptContent({ pushKey, notifyOn }: PushScriptContentProps)
       {example('all', t('scriptPush.scope_all'), cmdAll)}
       {example('session', t('scriptPush.scope_session'), cmdSession)}
       {example('device', t('scriptPush.scope_device'), cmdDevice,
-        hasKey ? t('scriptPush.device_key_note') : t('scriptPush.device_need_enable'))}
+        hasKey ? t('scriptPush.device_key_note') : !notifyOn ? t('scriptPush.device_need_enable')
+          : loading ? t('common.loading') : t('scriptPush.keyUnavailable'))}
 
       <div className="push-script-block">
         <div className="push-script-label">{t('scriptPush.opts_label')}</div>

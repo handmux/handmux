@@ -85,6 +85,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   const [stack, setStack] = useState<DrillFrame[]>([]);
   const drill = stack.at(-1) ?? null;
   const [readerTitle, setReaderTitle] = useState<HTMLSpanElement | null>(null);
+  const binding = useRef(0);
   const [pickOpen, setPickOpen] = useState(false);
   const [seedCwd, setSeedCwd] = useState<string | null>(null); // DirPicker start dir
   // Always-fresh windowId ref — onPick is async and captures a closure; using the ref means we
@@ -165,9 +166,10 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
   // bind them. Guard every setState behind a cancelled flag (the discovery is async → may resolve
   // after the panel closes / unmounts).
   useEffect(() => {
+    const request = ++binding.current;
     if (!open) { setStack([]); setActive(null); return; }
     let cancelled = false;
-    const ownsRead = () => !cancelled && projectDirectoryRef.current === projectDirectory;
+    const ownsRead = () => !cancelled && binding.current === request && projectDirectoryRef.current === projectDirectory;
     setStack([]); setError(null); setNotice(null);
     if (projectDirectory && !projectDirectory.path) return;
     const stored = stringList(getGitRepos(windowId));
@@ -233,11 +235,13 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
     setActive(path); setStack([]);
   };
   const onPick = async (dir: string): Promise<void> => {
+    const request = ++binding.current;
+    setError(null);
     setPickOpen(false);      // DirPicker cleanup balances the history entry it owns.
     setNotice(null);
     try {
       const found = parseGitRepos(await apiRepos(dir));
-      if (!mountedRef.current || projectDirectory !== projectDirectoryRef.current) return;
+      if (!mountedRef.current || binding.current !== request || projectDirectory !== projectDirectoryRef.current) return;
       if (!found.length) { setNotice(t('git.noRepoInDir')); return; }
       const foundPaths = found.map((repo) => repo.path);
       // Use the ref so we always write to the current windowId even if the prop was stale in this closure.
@@ -252,7 +256,7 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
       const firstNew = foundPaths.find((path) => !repos.includes(path)) ?? foundPaths[0];
       if (firstNew) switchRepo(firstNew);
     } catch (caught) {
-      if (!mountedRef.current || projectDirectory !== projectDirectoryRef.current) return;
+      if (!mountedRef.current || binding.current !== request || projectDirectory !== projectDirectoryRef.current) return;
       if (errorMessage(caught) === 'outside home') setNotice(t('git.outsideRoots'));
       else setError(t('git.errReadDir'));
     }

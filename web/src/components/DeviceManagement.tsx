@@ -1,3 +1,5 @@
+import { useToast } from '../overlays/Toast.js';
+import { copyText } from '../clipboard.js';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { deviceManagementApi as api, DeviceManagementError, type DeviceApproval, type DeviceList, type ManagedDevice } from '../deviceManagementApi.js';
 import { isDeviceAuth, logoutDevice, authRequest, applyAuthStatus } from '../authSession.js';
@@ -115,16 +117,16 @@ function DeviceDetail({ device: initial, current, now, onClose, onChanged, onLog
 }) {
   const [device, setDevice] = useState(initial); const [name, setName] = useState(initial.name);
   const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [conflict, setConflict] = useState(false);
-  const [copyHint, setCopyHint] = useState(''); const [confirming, setConfirming] = useState(false); const [saved, setSaved] = useState(false); const idRef = useRef<HTMLElement>(null);
+  const [copyHint, setCopyHint] = useState(''); const [confirming, setConfirming] = useState(false); const toast = useToast(); const idRef = useRef<HTMLElement>(null);
   const inactive = isInactive(device, now);
   const changed = name.trim() !== device.name;
   const close = () => { if (!busy) onClose(); };
   const save = async () => {
     if (!validName(name)) { setError(t('devices.invalidName')); return; }
-    setBusy(true); setError(''); setSaved(false);
+    setBusy(true); setError(''); toast.dismiss();
     try {
       const result = await api.edit(device.id, { version: device.version, name: name.trim() });
-      setDevice(result.device); setName(result.device.name); setConflict(false); setSaved(true); onChanged();
+      setDevice(result.device); setName(result.device.name); setConflict(false); toast.success(t('devices.saved')); onChanged();
     } catch (e) { setError(deviceErrorCopy(e)); setConflict(e instanceof DeviceManagementError && e.code === 'DEVICE_CONFLICT'); }
     finally { setBusy(false); }
   };
@@ -139,8 +141,8 @@ function DeviceDetail({ device: initial, current, now, onClose, onChanged, onLog
     catch (e) { setError(current ? t('auth.logoutError') : deviceErrorCopy(e)); } finally { setBusy(false); }
   };
   const copyId = async () => {
-    try { if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable'); await navigator.clipboard.writeText(device.id); setCopyHint(t('auth.copied')); }
-    catch { if (idRef.current) { const range = document.createRange(); range.selectNodeContents(idRef.current); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); } setCopyHint(t('auth.manualCopy')); }
+    if (await copyText(device.id)) { setCopyHint(''); toast.success(t('auth.copied')); }
+    else { toast.dismiss(); if (idRef.current) { const range = document.createRange(); range.selectNodeContents(idRef.current); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); } setCopyHint(t('auth.manualCopy')); }
   };
   const statusText = device.revoked_at !== null ? t('devices.revoked') : device.expires_at !== null && device.expires_at <= now ? t('devices.expired') : t('devices.activeStatus');
   return <>
@@ -160,7 +162,6 @@ function DeviceDetail({ device: initial, current, now, onClose, onChanged, onLog
         {!inactive && <button className="fontbtn device-save" disabled={busy || !changed || conflict} onClick={() => { void save(); }}>{t('common.save')}</button>}
       </div>
       {copyHint && <p role="status">{copyHint}</p>}
-      {saved && <p role="status">{t('devices.saved')}</p>}
       {!confirming && error && <p role="alert">{error}</p>}
       {conflict && <button disabled={busy} onClick={() => { void refresh(); }}>{t('devices.refreshDetails')}</button>}
       {!inactive && <div className="device-detail-actions"><button className="device-danger" disabled={busy} onClick={() => { setError(''); setConfirming(true); }}>{t(current ? 'devices.logout' : 'devices.revoke')}</button></div>}

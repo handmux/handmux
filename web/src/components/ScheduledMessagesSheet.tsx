@@ -1,3 +1,4 @@
+import { useToast } from '../overlays/Toast.js';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { AgentRunRef } from '../agentCatalog.js';
@@ -141,7 +142,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   const [pending, setPending] = useState<PendingAction | null>(null);
   const pendingRef = useRef<PendingAction | null>(null);
   const saving = pending !== null;
-  const [feedback, setFeedback] = useState<string>('');
+  const toast = useToast();
   const [refreshError, setRefreshError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const refreshEpoch = useRef(0);
@@ -151,11 +152,6 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   useEffect(() => {
     if (snapshot && !source.error && snapshot !== failedRefreshSnapshot.current) { setRefreshError(''); failedRefreshSnapshot.current = snapshot; }
   }, [snapshot, source.error]);
-  useEffect(() => {
-    if (!feedback) return;
-    const timer = setTimeout(() => setFeedback(''), 2500);
-    return () => clearTimeout(timer);
-  }, [feedback]);
   const openingEditor = useRef<{ leave?: () => void } | null>(null);
   const navigationEpoch = useRef(0);
   const [direction, setDirection] = useState<'forward' | 'back'>('forward');
@@ -179,7 +175,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   const changeTab = (next: typeof tab) => {
     if (tab === next) return;
     if (openingEditor.current) { openingEditor.current.leave = () => changeTab(next); return; }
-    rememberScroll(); navigationEpoch.current++; setError(''); setFeedback('');
+    rememberScroll(); navigationEpoch.current++; setError(''); toast.dismiss();
     setDirection(['active', 'ended', 'exceptions'].indexOf(next) > ['active', 'ended', 'exceptions'].indexOf(tab) ? 'forward' : 'back');
     setTab(next);
   };
@@ -212,7 +208,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   const dropLevel = () => {
     if (historyDepth.current > 0) { historyDepth.current--; queueUnwind(1); }
   };
-  const replacePages = (next: Page[], motion: 'forward' | 'back' = 'forward') => { rememberScroll(); navigationEpoch.current++; setDirection(motion); setError(''); setFeedback(''); pagesRef.current = next; setPages(next); };
+  const replacePages = (next: Page[], motion: 'forward' | 'back' = 'forward') => { rememberScroll(); navigationEpoch.current++; setDirection(motion); setError(''); toast.dismiss(); pagesRef.current = next; setPages(next); };
   const enter = (next: Page) => { pushLevel(); replacePages([...pagesRef.current, next]); };
   const popPage = (unwind = true) => {
     if (unwind) dropLevel();
@@ -336,14 +332,14 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
   const mutate = async (action: string, fields: Record<string, unknown>, after?: () => void) => {
     if (pendingRef.current) return;
     const operation: PendingAction = { action, ...(typeof fields.id === 'string' ? { id: fields.id } : {}), kind: action === 'exception' ? 'exception' : 'task', navigation: navigationEpoch.current };
-    pendingRef.current = operation; setPending(operation); setError(''); setFeedback('');
+    pendingRef.current = operation; setPending(operation); setError(''); toast.dismiss();
     try {
       await request(action, fields);
       if (!mounted.current) return;
       // Acknowledgement finishes this draft/action. A later read failure must never reopen it.
       if (operation.navigation === navigationEpoch.current) {
         after?.();
-        setFeedback(t(action === 'trigger' ? 'scheduled.result.submitted' : action === 'delete' || (action === 'exception' && (fields.request as { action?: string } | undefined)?.action === 'discard') ? 'common.done' : 'scheduled.saved'));
+        toast.success(t(action === 'trigger' ? 'scheduled.result.submitted' : action === 'delete' || (action === 'exception' && (fields.request as { action?: string } | undefined)?.action === 'discard') ? 'common.done' : 'scheduled.saved'));
       }
     } catch (cause) {
       if (operation.restoreOnFailure) {
@@ -631,7 +627,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
           {page === 'detail' && detail && <button type="button" className="scheduled-head-action" onClick={() => openMenu(detail)} aria-label={t('scheduled.more')}><MoreHorizontalIcon /></button>}
           <button type="button" className="cmd-close scheduled-close" aria-label={t('common.close')} onClick={close}><XIcon /></button>
         </div>
-        {snapshot && <p className="scheduled-subtitle"><span className="scheduled-server-time">{t('scheduled.serverTime')}: {scheduledDisplayLocal(scheduledLocalInput(snapshot.serverNow, snapshot.timeZone))}</span>{feedback && <span className="scheduled-action-feedback" role="status" aria-live="polite">{feedback}</span>}</p>}
+        {snapshot && <p className="scheduled-subtitle"><span className="scheduled-server-time">{t('scheduled.serverTime')}: {scheduledDisplayLocal(scheduledLocalInput(snapshot.serverNow, snapshot.timeZone))}</span></p>}
       </header>
       {error && <div className="scheduled-error" role="alert">{error}</div>}
       {(refreshError || source.error) && <div className="scheduled-refresh-error" role="alert"><span>{refreshError || source.error}</span><button type="button" disabled={refreshing} onClick={() => { void refreshSnapshot(); }}>{t('common.retry')}</button></div>}

@@ -1,6 +1,8 @@
 // web/test/fileBrowser.test.jsx
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { ApiError } from '../src/apiErrors.js';
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { createRoot } from 'react-dom/client';
 
 // fetchDir returns the dir's real (absolute, no trailing slash) path + entries. Entries vary by path
@@ -25,7 +27,7 @@ vi.mock('../src/api.js', () => ({
     return { path, home: '/home/u', parent: path === '/home/u' ? null : '/home/u', entries };
   }),
   downloadFile: vi.fn(async () => {}),
-  uploadFile: vi.fn(async () => ({ name: 'x', size: 1 })),
+  uploadFile: vi.fn(async () => ({ name: 'x', size: 1, path: '/home/u/docs/x' })),
   createDir: vi.fn(async (dir, name) => ({ path: `${dir}/${name}` })),
   UploadAbort: class UploadAbort extends Error {},
 }));
@@ -38,7 +40,7 @@ const MIXED_ENTRIES = [
 ];
 
 import FileBrowser, { splitPath } from '../src/components/FileBrowser.jsx';
-import { fetchDir, downloadFile, uploadFile, createDir } from '../src/api.js';
+import { UploadAbort, fetchDir, downloadFile, uploadFile, createDir } from '../src/api.js';
 import zh from '../src/i18n/zh.js';
 
 let container, root;
@@ -53,7 +55,7 @@ beforeEach(() => {
   root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.clearAllMocks(); vi.useRealTimers(); });
-const render = (props) => act(async () => root.render(<FileBrowser onOpenDoc={vi.fn()} onNavigate={vi.fn()} {...props} />));
+const render = (props) => act(async () => root.render(<OverlayProvider><FileBrowser onOpenDoc={vi.fn()} onNavigate={vi.fn()} {...props} /></OverlayProvider>));
 const settle = async () => { await act(async () => {}); await act(async () => {}); };
 const click = (node) => act(async () => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const type = (el, value) => act(() => {
@@ -467,7 +469,8 @@ describe('FileBrowser', () => {
     expect(downloadFile).not.toHaveBeenCalled();
     // second tap on the armed action downloads
     await click(download());
-    expect(downloadFile).toHaveBeenCalledWith('/home/u/data.bin', expect.any(Function));
+    expect(downloadFile).toHaveBeenCalledWith('/home/u/data.bin', expect.any(Function), expect.any(AbortSignal));
+    expect(document.querySelector('.action-toast.is-info').textContent).toBe('已交给浏览器下载');
     expect(container.querySelector('.sheet-action')).toBeNull(); // sheet closed so the progress bar shows
     await settle(); // let the transfer-progress state settle (doDownload's finally) inside act
   });
@@ -497,6 +500,39 @@ describe('FileBrowser', () => {
     await render({ path: '/home/u/docs' }); // a subdir
     await settle();
     expect(container.querySelector('.browse-upload').disabled).toBe(false);
+  });
+
+  it.each(['cancel', 'invalid'])('keeps a shared file after %s', async outcome => {
+    const onPendingConsumed = vi.fn();
+    await render({ path: '/home/u/docs', pendingFile: new File(['hi'], 'shared.txt'), onPendingConsumed });
+    await settle();
+    if (outcome === 'cancel') uploadFile.mockRejectedValueOnce(new UploadAbort());
+    else uploadFile.mockResolvedValueOnce({});
+    await click(container.querySelector('.browse-pending-btn'));
+    expect(onPendingConsumed).not.toHaveBeenCalled();
+    expect(container.querySelector('.browse-pending-btn').disabled).toBe(false);
+    expect(!!document.querySelector('.action-toast.is-warning')).toBe(outcome === 'invalid');
+    expect(container.querySelector('.browse-err')).toBeNull();
+  });
+
+  it('reports both rejected files and server failures in the same batch', async () => {
+    await render({ path: '/home/u/docs' });
+    await settle();
+    const files = ['a.exe', 'b.txt', 'c.txt', 'd.txt'].map(name => new File(['x'], name));
+    const input = container.querySelector('.browse-file-input');
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    uploadFile.mockRejectedValueOnce(new Error('full')).mockRejectedValueOnce(new ApiError('network', 0));
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+    const error = container.querySelector('.browse-err').textContent;
+    expect(error).toContain('已上传 1 个，2 个失败');
+    expect(error).toContain('a.exe');
+    expect(error).toContain('b.txt');
+    expect(error).toContain('full');
+    expect(error).toContain('c.txt');
+    expect(error).toContain('请先检查目标目录');
+    await click(container.querySelector('.browse-err button'));
+    expect(uploadFile.mock.calls.map(call => call[1].name)).toEqual(['b.txt', 'c.txt', 'd.txt', 'b.txt']);
+    expect(container.querySelector('.browse-err')).toBeNull();
   });
 
   it('shows a shared-file banner and uploads it to the current dir, then clears it', async () => {

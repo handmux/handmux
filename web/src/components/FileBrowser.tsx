@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { fetchDir, downloadFile, uploadFile, createDir, UploadAbort } from '../api.js';
+import { fetchDir, uploadFile, createDir, UploadAbort } from '../api.js';
 import { startUpload, updateUpload, finishUpload } from '../uploadJob.js';
-import { UPLOAD_ACCEPT, splitUploadable } from '../uploadTypes.js';
+import { useFileDownload } from '../hooks/useFileDownload.js';
+import { useFileCopy } from '../hooks/useFileCopy.js';
+import { useToast } from '../overlays/Toast.js';
+import { UPLOAD_ACCEPT, splitUploadable, uploadedPath, uploadOutcomeUnknown } from '../uploadTypes.js';
 import { codeLanguage } from '../codeLanguage.js';
 import { joinPath } from '../docPath.js';
 import { isImeKey } from '../keyboardEvent.js';
@@ -40,11 +43,6 @@ interface DirectoryListing {
   roots?: string[];
   parent: string | null;
   entries: DirectoryEntry[];
-}
-
-interface TransferState {
-  label: string;
-  pct: number;
 }
 
 interface LoadOptions {
@@ -225,20 +223,27 @@ export default function FileBrowser({
   const [, setClock] = useState(0); // bumped every minute so the relative "3 分钟前" columns stay true
   const [rootMenuOpen, setRootMenuOpen] = useState(false); // the root-prefix dropdown (~ / tmp / TMPDIR)
   const [err, setErr] = useState('');
-  const [notice, setNotice] = useState('');     // transient, friendly hint (not an error) — fades on its own
-  const [saved, setSaved] = useState('');        // last downloaded filename — persistent box w/ "打开下载目录" (null/'' = none)
+  const scope = overlayActive ? dir?.path ?? null : null;
+  const fileCopy = useFileCopy(scope);
+  const { pending: progress, start } = useFileDownload(scope);
+  const toast = useToast();
+  const pendingRef = useRef(pendingFile);
+  pendingRef.current = pendingFile;
   const [menuFor, setMenuFor] = useState<{ name: string; type: DirectoryEntryType } | null>(null); // row awaiting its ⋯ menu
+  const [uploadIssue, setUploadIssue] = useState<{ message: string; retry: File[] } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirName, setMkdirName] = useState('');
-  const [progress, setProgress] = useState<TransferState | null>(null); // active transfer, else null
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedRef = useRef<string | false>(false); // real path of the dir currently loaded (false = none yet)
   const [inputRoot, setInputRoot] = useState<string | null>(null);
   const loadSequence = useRef(0);
   const refreshRef = useRef(refreshKey);    // last refreshKey acted on — a bump forces a re-fetch even if the path is unchanged
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    setUploadIssue(null);
+    return () => { toast.dismiss(); };
+  }, [scope, toast]);
   const rootDdRef = useRef<HTMLDivElement | null>(null); // root-prefix dropdown container (for outside-tap close)
 
   const clearTimer = (timer: { current: ReturnType<typeof setTimeout> | null }): void => {
@@ -292,7 +297,7 @@ export default function FileBrowser({
     // Persistence happens only on USER navigation (enter/up/onType already pass notify:true).
     load(path, { sync: true, fallbackHome: pickMode });
   }, [path, refreshKey, overlayActive]);
-  useEffect(() => () => { ++loadSequence.current; clearTimer(debounceRef); clearTimer(noticeTimerRef); }, []);
+  useEffect(() => () => { ++loadSequence.current; clearTimer(debounceRef); }, []);
   // A relative timestamp only stays honest if something re-renders: the sheet stays mounted while
   // minimized, so without this a row opened at 09:00 still says "刚刚" at 09:30. Once a minute is
   // plenty for minute-granularity text.
@@ -312,13 +317,6 @@ export default function FileBrowser({
   useBackButton(overlayActive && rootMenuOpen, () => setRootMenuOpen(false));
   useBackButton(overlayActive && !!menuFor, () => setMenuFor(null));
   useBackButton(overlayActive && mkdirOpen, () => { setMkdirOpen(false); setMkdirName(''); });
-
-  // Friendly transient hint (e.g. copied path) — distinct from the red error, fades on its own.
-  const showNotice = (msg: string): void => {
-    setNotice(msg);
-    clearTimer(noticeTimerRef);
-    noticeTimerRef.current = setTimeout(() => setNotice(''), 2500);
-  };
 
   const onType = (val: string): void => {
     onNavigateStart?.();
@@ -349,20 +347,6 @@ export default function FileBrowser({
     }, 250);
   };
 
-  // Copy a file's absolute path to the clipboard (to paste into a terminal). On https the async
-  // clipboard works inside this tap; if it's unavailable/blocked, show the path so it can be
-  // long-pressed to copy by hand.
-  const copyPath = async (name: string): Promise<void> => {
-    if (!dir) return;
-    const abs = joinPath(dir.path, name);
-    try {
-      await navigator.clipboard.writeText(abs);
-      showNotice(t('filebrowser.copiedPath', { abs }));
-    } catch {
-      showNotice(abs);
-    }
-  };
-
   const open = (name: string): void => { if (dir) onOpenDoc(joinPath(dir.path, name)); };
   const enter = (name: string): void => { if (dir) void load(joinPath(dir.path, name), { sync: true, notify: true }); };
   const up = (): void => { if (dir?.parent) void load(dir.parent, { sync: true, notify: true }); };
@@ -380,18 +364,6 @@ export default function FileBrowser({
       setMkdirOpen(false); setMkdirName('');
     } catch { setErr(t('filebrowser.mkdirFailed')); }
   };
-  // Actual download — only reached from the row's ⋯ menu, and only after the download action has been
-  // armed with a second tap there, so an accidental tap can't pull a file.
-  const doDownload = async (name: string): Promise<void> => {
-    if (!dir) return;
-    setErr('');
-    setProgress({ label: t('filebrowser.downloading', { name }), pct: 0 });
-    try {
-      await downloadFile(joinPath(dir.path, name), (pct) => setProgress({ label: t('filebrowser.downloading', { name }), pct }));
-      setSaved(name);
-    } catch { setErr(t('filebrowser.downloadFailed')); }
-    finally { setProgress(null); }
-  };
   // The per-row ⋯ menu: every entry can copy its path, and everything but a directory can download.
   // The sheet closes first so the transfer's progress bar isn't hidden behind it.
   const rowActions = (entry: { name: string; type: DirectoryEntryType }): ActionSheetItem[] => [
@@ -399,15 +371,16 @@ export default function FileBrowser({
       key: 'copy',
       label: t('filebrowser.copyAbsPath'),
       icon: <CopyIcon />,
-      onClick: () => { setMenuFor(null); return copyPath(entry.name); },
+      onClick: () => { setMenuFor(null); if (dir) void fileCopy.copy(joinPath(dir.path, entry.name)); },
     },
     ...(entry.type === 'dir' ? [] : [{
       key: 'download',
       label: t('filebrowser.download'),
       icon: <DownloadIcon />,
+      disabled: !!progress,
       confirm: true,
       confirmLabel: t('filebrowser.downloadConfirm', { name: entry.name }),
-      onClick: () => { setMenuFor(null); return doDownload(entry.name); },
+      onClick: () => { setMenuFor(null); if (dir) void start(joinPath(dir.path, entry.name), entry.name); },
     }]),
   ];
   // The allowed roots the server reported (home + any extra roots like /tmp, $TMPDIR), and which one
@@ -443,27 +416,33 @@ export default function FileBrowser({
   };
   const canUpload = !switchingRoot && !!dir && dir.path !== home && !relHasDot(dir.path, curRoot);
   // Upload one or more files into the current dir, sequentially (the server takes one file per
-  // request). Accepts a single File or an array; returns the names that failed (empty = all ok).
+  // request). Accepts a single File or an array; only confirmed success consumes a share.
   // With multiple files the progress label carries a (n/total) counter and a partial failure lists
   // the offenders; a single file keeps its specific server error (e.g. 文件过大).
-  const doUpload = async (files: File | readonly File[] | FileList): Promise<string[]> => {
+  const doUpload = async (files: File | readonly File[] | FileList): Promise<boolean> => {
+    setUploadIssue(null);
     const { allowed: list, rejected } = splitUploadable(files);
     if (!list.length) {
       if (rejected.length) setErr(t('filebrowser.uploadRejected', { names: rejected.join(t('common.listSeparator')) }));
-      return rejected;
+      return false;
     }
-    if (!dir) return [...list.map((file) => file.name), ...rejected];
+    if (!dir) return false;
     const firstFile = list[0];
-    if (!firstFile) return rejected;
+    if (!firstFile) return false;
     const total = list.length;
-    const failed: { name: string; reason: string }[] = [];
+    const failed: { file: File; reason: string }[] = [];
     // Active-transfer progress + Cancel live in the app-wide <UploadOverlay/> (uploadJob store); one
     // AbortController for the batch so Cancel aborts the in-flight file and breaks the loop. Download
     // keeps its own inline `progress` bar — only uploads move to the overlay.
     const ac = new AbortController();
     if (!startUpload(ac, t('filebrowser.uploading', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) {
-      return [...list.map(file => file.name), ...rejected];
+      return false;
     }
+    const listing = loadSequence.current;
+    let completed = 0;
+    let cancelled = false;
+    const unconfirmed: string[] = [];
+    toast.dismiss();
     setUploading(true);
     setErr('');
     try {
@@ -474,26 +453,47 @@ export default function FileBrowser({
         const tag = total > 1 ? t('common.batchProgress', { done: i + 1, total }) : '';
         updateUpload({ label: t('filebrowser.uploading', { name: file.name, tag }), phase: 'sending', pct: 0 });
         try {
-          await uploadFile(dir.path, file, (pct, phase) => updateUpload({ pct, phase }), false, { signal: ac.signal });
+          const result = await uploadFile(dir.path, file, (pct, phase) => updateUpload({ pct, phase }), false, { signal: ac.signal });
+          if (uploadedPath(result)) completed++;
+          else unconfirmed.push(file.name);
         } catch (e) {
-          if (e instanceof UploadAbort) break;      // canceled → stop, keep already-uploaded files
+          if (e instanceof UploadAbort) { cancelled = true; break; }      // canceled → stop, keep already-uploaded files
           // Keep the specific reason (too large / bad type / …) so the error explains why, not just "failed".
-          failed.push({ name: file.name, reason: e instanceof Error && e.message ? e.message : t('filebrowser.uploadFailed') });
+          if (uploadOutcomeUnknown(e)) { unconfirmed.push(file.name); continue; }
+          failed.push({ file, reason: e instanceof Error && e.message ? e.message : t('filebrowser.uploadFailed') });
         }
       }
     } finally {
       finishUpload();
     }
-    await load(dir.path, {}); // refresh listing so the new files show
+    const success = completed === total && !rejected.length && !cancelled && !ac.signal.aborted;
+    if (listing === loadSequence.current) {
+      await load(dir.path, {});
+      if (listing + 1 === loadSequence.current && !cancelled && !ac.signal.aborted) {
+        const parts = failed.map(({ file, reason }) => t('common.nameWithReason', { name: file.name, reason }));
+        if (rejected.length) parts.push(t('filebrowser.uploadRejected', { names: rejected.join(t('common.listSeparator')) }));
+        const count = failed.length + rejected.length;
+        if (count && total + rejected.length > 1) parts.unshift(t('doc.uploadSummary', { done: completed, failed: count }));
+        if (unconfirmed.length) {
+          if (total + rejected.length === 1) toast.warning(t('doc.uploadUnconfirmed'));
+          else parts.push(t('common.nameWithReason', {
+            name: unconfirmed.join(t('common.listSeparator')), reason: t('doc.uploadUnconfirmed'),
+          }));
+        }
+        if (parts.length) setUploadIssue({
+          message: parts.join(t('common.messageSeparator')),
+          // Shared files retain their own upload entry. Never resubmit confirmed or unknown writes.
+          retry: files === pendingFile ? [] : failed.map(item => item.file),
+        });
+      }
+    }
     setUploading(false);
-    if (failed.length) setErr(failed.map((x) => t('common.nameWithReason', { name: x.name, reason: x.reason })).join(t('common.messageSeparator')));
-    else if (rejected.length) setErr(t('filebrowser.uploadRejected', { names: rejected.join(t('common.listSeparator')) }));
-    return [...failed.map((x) => x.name), ...rejected];
+    return success;
   };
   // A file shared in via the system share sheet (Web Share Target) → upload it to the CURRENT dir,
   // then clear it. Only clears on success, so a failure leaves it for a retry elsewhere.
   const uploadPending = async (): Promise<void> => {
-    if (pendingFile && (await doUpload(pendingFile)).length === 0) onPendingConsumed?.();
+    if (pendingFile && await doUpload(pendingFile) && pendingRef.current === pendingFile) onPendingConsumed?.();
   };
 
   // An absolute paste can switch roots before the debounced directory listing arrives.
@@ -638,18 +638,18 @@ export default function FileBrowser({
         </div>
       )}
       {err && <div className="bind-error browse-err">{err}</div>}
-      {notice && <div className="browse-notice">{notice}</div>}
-      {!pickMode && saved && (
-        <div className="browse-saved">
-          <span className="browse-saved-text">{t('filebrowser.savedToDownloads', { name: saved })}</span>
-          <button className="browse-saved-close" aria-label={t('common.close')} onClick={() => setSaved('')}>×</button>
-        </div>
-      )}
+      {uploadIssue && <div className="bind-error browse-err" role="alert">
+        {uploadIssue.message}
+        {!!uploadIssue.retry.length && <button className="fontbtn" disabled={!canUpload || uploading}
+          onClick={() => void doUpload(uploadIssue.retry)}>{t('common.retry')}</button>}
+      </div>}
+      {fileCopy.fallback}
       {!pickMode && progress && (
         <div className="browse-progress">
-          <span className="browse-progress-label">{progress.label} {Math.round(progress.pct * 100)}%</span>
+          <span className="browse-progress-label">{t('filebrowser.downloading', { name: progress.name })} {progress.percent ?? 0}%</span>
+          <button type="button" className="fontbtn" onClick={() => progress.controller.abort()}>{t('common.cancel')}</button>
           <span className="browse-progress-track">
-            <span className="browse-progress-fill" style={{ width: `${Math.round(progress.pct * 100)}%` }} />
+            <span className="browse-progress-fill" style={{ width: `${progress.percent ?? 0}%` }} />
           </span>
         </div>
       )}

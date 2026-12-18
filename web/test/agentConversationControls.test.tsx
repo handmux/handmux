@@ -1,3 +1,5 @@
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
+import * as clipboard from '../src/clipboard.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -65,12 +67,33 @@ describe('Agent Conversation controls UI', () => {
     expect(screen.queryByRole('button', { name: '重启会话' })).toBeNull();
   });
 
+  it('resets the status copy check on failure and session changes', async () => {
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    try {
+      const control = controller({ snapshot: { context: { activity: 'idle' } } });
+      const view = render(<AgentConversationContextControl sessionId="one" controller={control} />, { wrapper: OverlayProvider });
+      const open = () => fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
+      open();
+      await act(async () => { fireEvent.click(screen.getByText('one')); });
+      expect(document.querySelector('.cc-context-copy-icon.copied')).toBeTruthy();
+      view.rerender(<AgentConversationContextControl sessionId="two" controller={control} />);
+      open();
+      expect(document.querySelector('.cc-context-copy-icon.copied')).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByText('two')); });
+      expect(copy).toHaveBeenLastCalledWith('two');
+      expect(screen.getByRole('alert').textContent).toContain('复制失败');
+      expect(document.querySelector('.cc-context-copy-icon.copied')).toBeNull();
+    } finally {
+      copy.mockRestore();
+    }
+  });
+
   it('blocks duplicate command submissions and shows a transient error outside the popover', async () => {
     let reject!: (cause: Error) => void;
     const command = vi.fn(() => new Promise<void>((_resolve, rejectPromise) => { reject = rejectPromise; }));
     render(<AgentConversationContextControl sessionId="session-1" controller={controller({
       command, snapshot: { context: { activity: 'idle' }, commands: ['compact', 'clear'] },
-    })} />);
+    })} />, { wrapper: OverlayProvider });
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
     fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));
     fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));

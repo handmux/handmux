@@ -20,6 +20,7 @@ vi.mock('../src/voice/usePushToTalk.js', () => ({
   usePushToTalk: ({ onText }) => { voice.onText = onText; return voice; },
 }));
 
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import BottomDock from '../src/components/BottomDock.jsx';
 import { sendText } from '../src/api.js';
 import { t } from '../src/i18n';
@@ -532,7 +533,8 @@ describe('BottomDock', () => {
     expect(onRemoveRecent).toHaveBeenCalledWith('npm test');
   });
 
-  it('history row has a copy button to the LEFT of delete that copies the command', () => {
+  it('history row has a copy button to the LEFT of delete that copies the command', async () => {
+    vi.stubGlobal('isSecureContext', true);
     const writeText = vi.fn();
     const orig = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
@@ -544,9 +546,10 @@ describe('BottomDock', () => {
       const delI = kids.findIndex((n) => n.classList.contains('cmd-del'));
       expect(copyI).toBeGreaterThan(-1);
       expect(delI).toBeGreaterThan(copyI); // 复制在删除左侧
-      fire(container.querySelector('.cmd-row .cmd-copy'), 'click');
+      await act(async () => { fire(container.querySelector('.cmd-row .cmd-copy'), 'click'); });
       expect(writeText).toHaveBeenCalledWith('npm run build');
     } finally {
+      vi.unstubAllGlobals();
       if (orig) Object.defineProperty(navigator, 'clipboard', orig);
       else delete navigator.clipboard;
     }
@@ -851,6 +854,19 @@ describe('BottomDock', () => {
       expect(document.activeElement === composer).toBe(owner === 'composer');
     },
   );
+
+  it.each([{}, { path: 'relative.txt' }])('warns about an unconfirmed upload without inserting or resending it', async result => {
+    api.uploadFile.mockResolvedValueOnce(result);
+    act(() => root.render(<OverlayProvider><BottomDock micAvailable pane="%1" cwd="/work" desktopUnified /></OverlayProvider>));
+    const input = container.querySelector('.input-text');
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    const file = new File(['x'], 'a.png', { type: 'image/png' });
+    Object.defineProperty(event, 'clipboardData', { value: { files: [file], items: [] } });
+    await act(async () => { input.dispatchEvent(event); });
+    expect(input.value).toBe('');
+    expect(document.querySelector('.action-toast.is-warning').textContent).toContain('请先检查目标目录');
+    expect(api.uploadFile).toHaveBeenCalledOnce();
+  });
 
   it('uploads a pasted image once and leaves plain text paste to the browser', async () => {
     const upload = deferred();

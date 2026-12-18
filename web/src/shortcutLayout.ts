@@ -33,7 +33,7 @@ export function loadShortcutLayout(mode: string): ShortcutLayout {
 
 export function saveShortcutLayout(mode: string, layout: unknown): ShortcutLayout {
   const normalized = normalize(layout);
-  try { localStorage.setItem(KEY(mode), JSON.stringify(normalized)); } catch { /* private mode */ }
+  localStorage.setItem(KEY(mode), JSON.stringify(normalized));
   return normalized;
 }
 

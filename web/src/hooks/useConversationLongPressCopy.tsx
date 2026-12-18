@@ -1,3 +1,5 @@
+import { copyText } from '../clipboard.js';
+import { useToast } from '../overlays/Toast.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   CSSProperties,
@@ -146,6 +148,7 @@ export function useConversationLongPressCopy({
   onPointerDown?: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerMove?: (event: ReactPointerEvent<HTMLDivElement>) => void;
 }) {
+  const toast = useToast();
   const [copyUI, setCopyUI] = useState<CopyUI | null>(null);
   const [dragging, setDragging] = useState(false);
   const [allSelected, setAllSelected] = useState(false);
@@ -722,10 +725,15 @@ export function useConversationLongPressCopy({
     const root = copyRootById(view, model.rootId);
     const range = root ? domRangeForOffsets(root, model) : null;
     if (!range) return;
-    try {
-      await navigator.clipboard.writeText(copyTextForRange(range, model.preserveStructure));
-      navigator.vibrate?.(8);
-    } catch { /* clipboard unavailable or denied */ }
+    const copied = await copyText(copyTextForRange(range, model.preserveStructure));
+    if (model !== modelRef.current || !viewRef.current) return;
+    if (!copied) {
+      refresh(); // Restore the native range after the textarea clipboard fallback.
+      toast.error(t('common.copyFailed'));
+      return;
+    }
+    toast.dismiss();
+    navigator.vibrate?.(8);
     dismiss();
   };
 

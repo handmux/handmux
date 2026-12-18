@@ -1,18 +1,32 @@
 // web/test/imageViewer.test.jsx
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { createRoot } from 'react-dom/client';
 import ImageViewer from '../src/components/ImageViewer.jsx';
 
 let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
-const render = (props) => act(() => root.render(<ImageViewer {...props} />));
+const render = (props) => act(() => root.render(<OverlayProvider><ImageViewer {...props} /></OverlayProvider>));
 const click = (n) => act(() => n.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const btn = (label) => container.querySelector(`.doc-image-zoom button[aria-label="${label}"]`);
 const img = () => container.querySelector('img.doc-image');
 
 describe('ImageViewer', () => {
+  it.each(['AbortError', 'NotAllowedError'])('handles %s from sharing', async name => {
+    vi.useFakeTimers();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new DOMException('private', name));
+    try {
+      await render({ url: 'blob:x', name: 'a.png' });
+      act(() => { img().dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
+      await act(() => vi.advanceTimersByTimeAsync(550));
+      await act(async () => container.querySelectorAll('.sheet-action')[1].click());
+      expect(!!container.querySelector('.sheet-action')).toBe(name !== 'AbortError');
+      if (name !== 'AbortError') expect(container.textContent).toContain('分享失败');
+    } finally { fetch.mockRestore(); vi.useRealTimers(); }
+  });
+
   it('shows the failure message when there is no url', async () => {
     await render({ url: null, name: 'a.png' });
     expect(container.querySelector('.doc-image-msg')).toBeTruthy();

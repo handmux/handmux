@@ -42,6 +42,15 @@ const typeInto = (node, text) => act(() => {
 });
 
 describe('IdeaPanel', () => {
+  it('keeps unsaved text available when storage is full', () => {
+    render();
+    typeInto($('.idea-input'), 'keep');
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      click($('.idea-act'));
+      expect($('.idea-input').value).toBe('keep');
+    } finally { write.mockRestore(); }
+  });
   it('renders nothing when closed', () => {
     render({ open: false });
     expect($('.idea-panel')).toBeNull();

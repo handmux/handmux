@@ -1,3 +1,4 @@
+import { useToast } from '../overlays/Toast.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getIdeas as loadIdeas, setIdeas as saveIdeas } from '../storage.js';
 import { newIdea, moveItem } from '../ideas.js';
@@ -44,8 +45,13 @@ export default function IdeaPanel({
   const suppressVoiceRef = useRef(false);
   const dragRef = useRef<DragState>({ active: false });
 
-  const persist = (next: Idea[]): void => {
-    saveIdeas(session, win, next); setList(next); onCountChange?.(next.length);
+  const toast = useToast();
+  const persist = (next: Idea[]): boolean => {
+    try { saveIdeas(session, win, next); }
+    catch { toast.error(t('common.localSaveFailed')); return false; }
+    toast.dismiss();
+    setList(next); onCountChange?.(next.length);
+    return true;
   };
 
   // Grow the compose box to fit content (CSS max-height caps it, then it scrolls) — so multi-line
@@ -64,11 +70,12 @@ export default function IdeaPanel({
     setEditingId(null);
   }, [open, session, win]);
 
-  const commitVoice = (text: string): void => {
-    if (suppressVoiceRef.current) { suppressVoiceRef.current = false; return; }
+  const commitVoice = (text: string): boolean => {
+    if (suppressVoiceRef.current) return false;
     const { head, tail } = anchorRef.current;
     setValue(head + text + tail);
     caretRef.current = head.length + text.length;
+    return true;
   };
   const voice = usePushToTalk({ onText: commitVoice, mode: voiceMode });
   const recording = voice.state === 'recording' || voice.state === 'finalizing';
@@ -100,6 +107,7 @@ export default function IdeaPanel({
     if (recording) { void voice.stop(); return; }
     const el = inputRef.current;
     const sel = el ? el.selectionStart : value.length;
+    suppressVoiceRef.current = false;
     anchorRef.current = { head: value.slice(0, sel), tail: value.slice(sel) };
     void voice.start();
   };
@@ -113,10 +121,10 @@ export default function IdeaPanel({
     const text = value.trim();
     if (!text) return;
     if (editingId) {
-      persist(list.map((it) => (it.id === editingId ? { ...it, text } : it)));
+      if (!persist(list.map(it => it.id === editingId ? { ...it, text } : it))) return;
     } else {
       const idea = newIdea(text);
-      if (idea) persist([...list, idea]);
+      if (!idea || !persist([...list, idea])) return;
     }
     setValue('');
     setEditingId(null);
@@ -130,7 +138,7 @@ export default function IdeaPanel({
   const cancelEdit = (): void => { setEditingId(null); setValue(''); };
 
   const remove = (id: string): void => {
-    persist(list.filter((it) => it.id !== id));
+    if (!persist(list.filter(it => it.id !== id))) return;
     if (id === editingId) cancelEdit();
   };
 
@@ -166,7 +174,7 @@ export default function IdeaPanel({
     if (!d.active || event.pointerId !== d.pointerId) return;
     dragRef.current = { active: false };
     setDragId(null);
-    setList((cur) => { saveIdeas(session, win, cur); return cur; });
+    if (!persist(list)) setList(parseIdeas(loadIdeas(session, win)));
   };
 
   if (!open) return null;

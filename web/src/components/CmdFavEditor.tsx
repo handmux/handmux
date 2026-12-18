@@ -1,6 +1,7 @@
+import { useToast } from '../overlays/Toast.js';
 import { useEffect, useState } from 'react';
 import {
-  loadFavs, addFavResult, removeFavByIdentity, moveFavBesideByIdentity,
+  loadFavs, editFavLists, addFavResult, removeFavByIdentity, moveFavBesideByIdentity,
   updateFavResult, transferFavResult,
   cmdScope, CMD_GLOBAL,
 } from '../favStore.js';
@@ -249,7 +250,7 @@ function AddCard({ scopes, cfg, edit, onAdd, onUpdate, onClose }: AddCardProps) 
     const result = edit
       ? onUpdate(edit.scope, edit.fav, targetScope, fav)
       : onAdd(targetScope, fav);
-    if (!result?.ok) { setError(t('cmd.itemConflict')); return; }
+    if (!result?.ok) { setError(t(result?.reason === 'storage' ? 'common.localSaveFailed' : 'cmd.itemConflict')); return; }
     setError(null);
   };
 
@@ -380,7 +381,7 @@ export default function CmdFavEditor({
   const globalScope = scopes[0]?.key ?? '';
   const [layout, setLayout] = useState(() => loadShortcutLayout(layoutMode));
   const [undo, setUndo] = useState<{ identity: string } | null>(null);
-  const [addedNotice, setAddedNotice] = useState(0);
+  const toast = useToast();
   const mergedGlobal = applyShortcutLayout(
     mergeShortcuts(presets, items[globalScope] || [], layoutMode), layout,
   );
@@ -408,18 +409,21 @@ export default function CmdFavEditor({
     const timer = setTimeout(() => setUndo(null), 4000);
     return () => clearTimeout(timer);
   }, [undo]);
-  useEffect(() => {
-    if (!addedNotice) return undefined;
-    const timer = setTimeout(() => setAddedNotice(0), 2000);
-    return () => clearTimeout(timer);
-  }, [addedNotice]);
   useBackButton(!!card, () => setCard(null));
   const finishAdd = (): void => {
     reloadAll();
     setUndo(null);
     setCard(null);
-    setAddedNotice((version) => version + 1);
+    toast.success(t('cmd.added'));
   };
+  function edit(action: () => EditorActionResult | void): EditorActionResult {
+    try { return editFavLists(scopes.map(scope => scope.key), action) ?? { ok: true }; }
+    catch {
+      reloadAll();
+      if (!card) toast.error(t('common.localSaveFailed'));
+      return { ok: false, reason: 'storage' };
+    }
+  }
   const doMove = (
     scope: string,
     item: ShortcutItem,
@@ -438,7 +442,7 @@ export default function CmdFavEditor({
     }
   };
   const doDel = (scope: string, item: ShortcutItem): void => {
-    setAddedNotice(0);
+    toast.dismiss();
     const identity = shortcutIdentity(item);
     if (item.source === 'config') {
       persistLayout(hideShortcutInLayout(layout, mergedGlobal, identity));
@@ -508,7 +512,7 @@ export default function CmdFavEditor({
       <div className="cmd-panel cmd-editor" role="dialog" aria-label={title}>
         <div className="cmd-head">
           <span className="cmd-title">{title}</span>
-          <button className="cmd-add-open" onClick={() => { setAddedNotice(0); setCard({ edit: null }); }} aria-label={t('cmd.addTitle')}><PlusIcon /></button>
+          <button className="cmd-add-open" onClick={() => { toast.dismiss(); setCard({ edit: null }); }} aria-label={t('cmd.addTitle')}><PlusIcon /></button>
           <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
         <div className="cmd-list">
@@ -519,21 +523,18 @@ export default function CmdFavEditor({
                 .filter((item) => !visibleGlobalIds.has(shortcutIdentity(item)));
             return <List key={scope.key} title={scope.title} accent={scope.accent} items={visible}
               showTitle={scopes.length > 1}
-              onMove={(item, direction) => doMove(scope.key, item, direction, visible)}
-              onDel={(item) => doDel(scope.key, item)}
-              onEdit={(item) => { setAddedNotice(0); setCard({ edit: { fav: item, scope: scope.key } }); }} />;
+              onMove={(item, direction) => edit(() => doMove(scope.key, item, direction, visible))}
+              onDel={(item) => edit(() => doDel(scope.key, item))}
+              onEdit={(item) => { toast.dismiss(); setCard({ edit: { fav: item, scope: scope.key } }); }} />;
           })}
         </div>
         {undo && <div className="cmd-undo-toast" role="status">
           <span>{t('cmd.removedDevice')}</span>
-          <button type="button" className="cmd-undo" onClick={doUndo}>{t('common.undo')}</button>
-        </div>}
-        {!!addedNotice && <div className="cmd-undo-toast cmd-added-toast" role="status">
-          {t('cmd.added')}
+          <button type="button" className="cmd-undo" onClick={() => edit(doUndo)}>{t('common.undo')}</button>
         </div>}
       </div>
       {card && <AddCard scopes={scopes} cfg={cardCfg} edit={card.edit}
-        onAdd={doAdd} onUpdate={doUpdate} onClose={() => setCard(null)} />}
+        onAdd={(...args) => edit(() => doAdd(...args))} onUpdate={(...args) => edit(() => doUpdate(...args))} onClose={() => setCard(null)} />}
     </>
   );
 }

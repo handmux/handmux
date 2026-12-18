@@ -1056,7 +1056,7 @@ export function uploadFile(
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
     xhr.onabort = () => { cleanup(); reject(new UploadAbort()); };
-    xhr.onerror = () => { cleanup(); reject(new Error(t('api.uploadFailed'))); };
+    xhr.onerror = () => { cleanup(); reject(new ApiError(t('api.uploadFailed'), 0)); };
     xhr.onload = () => {
       cleanup();
       observeServerVersion(xhr.getResponseHeader?.(SERVER_VERSION_HEADER));
@@ -1071,7 +1071,7 @@ export function uploadFile(
         415: t('api.uploadBadType'),
       };
       const msg = messages[xhr.status] || t('api.uploadFailed');
-      reject(new Error(msg));
+      reject(new ApiError(msg, xhr.status));
     };
     xhr.send(fd);
   });

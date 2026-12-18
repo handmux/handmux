@@ -52,6 +52,17 @@ const base = {
 };
 
 describe('NewWindowModal', () => {
+  it('still creates a window when the optional launcher preference cannot be persisted', async () => {
+    const onCreate = vi.fn(async () => {});
+    await render({ ...base, onCreate });
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
+    try {
+      await fire(container.querySelector('.bind-confirm'), 'click');
+      await settle();
+      expect(onCreate).toHaveBeenCalledOnce();
+    } finally { write.mockRestore(); }
+  });
+
   it('blank name → clicking 新建 calls onCreate with empty string (auto-name)', async () => {
     const onCreate = vi.fn(async () => {});
     await render({ ...base, onCreate });

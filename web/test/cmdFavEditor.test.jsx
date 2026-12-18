@@ -1,3 +1,4 @@
+import { OverlayProvider } from '../src/overlays/OverlayHost.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -14,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.useRealTimers(); });
 
-const render = (props) => act(() => root.render(<CmdFavEditor windowId="@3" onClose={vi.fn()} {...props} />));
+const render = (props) => act(() => root.render(<OverlayProvider><CmdFavEditor windowId="@3" onClose={vi.fn()} {...props} /></OverlayProvider>));
 const click = (node) => act(() => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const setInput = (input, value) => act(() => {
   const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -36,6 +37,16 @@ const pickFromDD = (i, label) => {
 };
 
 describe('CmdFavEditor', () => {
+  it('keeps the draft and never reports success when storage is full', () => {
+    render(); openAdd(); setInput(addInput(), 'keep my command');
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try { click(saveBtn()); } finally { write.mockRestore(); }
+    expect(addInput().value).toBe('keep my command');
+    expect(card().textContent).toContain('无法保存到本机');
+    expect(document.querySelector('.action-toast.is-success')).toBeNull();
+    click(saveBtn());
+    expect(card()).toBeNull();
+  });
   it('renders a global section always and a window section only when a windowId is given', () => {
     render({ windowId: null });
     expect(container.querySelectorAll('.cmd-esection')).toHaveLength(1);
@@ -52,7 +63,7 @@ describe('CmdFavEditor', () => {
     expect(loadFavs(CMD_GLOBAL)).toEqual([{ kind: 'cmd', text: 'npm test', enter: true }]);
     expect(container.querySelector('.cmd-esection .cmd-enter')).not.toBeNull();
     expect(card()).toBeNull();
-    expect(container.querySelector('.cmd-added-toast')?.textContent).toBe('已添加');
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('已添加');
   });
 
   it('the 全局/窗口 segmented switch sends the add to the window list', () => {
@@ -71,9 +82,9 @@ describe('CmdFavEditor', () => {
     openAdd();
     setInput(addInput(), 'make test');
     click(saveBtn());
-    expect(container.querySelector('.cmd-added-toast')).not.toBeNull();
+    expect(document.querySelector('.action-toast.is-success')).not.toBeNull();
     act(() => vi.advanceTimersByTime(2000));
-    expect(container.querySelector('.cmd-added-toast')).toBeNull();
+    expect(document.querySelector('.action-toast.is-success')).toBeNull();
   });
 
   it('replaces the remove undo with the added confirmation instead of overlapping toasts', () => {
@@ -85,8 +96,8 @@ describe('CmdFavEditor', () => {
     setInput(addInput(), 'make test');
     click(saveBtn());
     expect(container.querySelector('.cmd-undo')).toBeNull();
-    expect(container.querySelectorAll('.cmd-undo-toast')).toHaveLength(1);
-    expect(container.querySelector('.cmd-added-toast')?.textContent).toBe('已添加');
+    expect(document.querySelectorAll('.cmd-undo-toast, .action-toast')).toHaveLength(1);
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('已添加');
   });
 
   it('replaces the added confirmation with remove undo instead of overlapping toasts', () => {
@@ -95,10 +106,10 @@ describe('CmdFavEditor', () => {
     openAdd();
     setInput(addInput(), 'make test');
     click(saveBtn());
-    expect(container.querySelector('.cmd-added-toast')).not.toBeNull();
+    expect(document.querySelector('.action-toast.is-success')).not.toBeNull();
     click(container.querySelector('.cmd-esection .cmd-row .cmd-del'));
-    expect(container.querySelector('.cmd-added-toast')).toBeNull();
-    expect(container.querySelectorAll('.cmd-undo-toast')).toHaveLength(1);
+    expect(document.querySelector('.action-toast.is-success')).toBeNull();
+    expect(document.querySelectorAll('.cmd-undo-toast, .action-toast')).toHaveLength(1);
     expect(container.querySelector('.cmd-undo')).not.toBeNull();
   });
 
@@ -109,13 +120,13 @@ describe('CmdFavEditor', () => {
     openAdd();
     setInput(addInput(), 'new');
     click(saveBtn());
-    expect(container.querySelector('.cmd-added-toast')).not.toBeNull();
+    expect(document.querySelector('.action-toast.is-success')).not.toBeNull();
     click([...container.querySelectorAll('.cmd-fav-text')]
       .find((node) => node.textContent === 'old'));
-    expect(container.querySelector('.cmd-added-toast')).toBeNull();
+    expect(document.querySelector('.action-toast.is-success')).toBeNull();
     setInput(addInput(), 'edited');
     click(saveBtn());
-    expect(container.querySelector('.cmd-added-toast')).toBeNull();
+    expect(document.querySelector('.action-toast.is-success')).toBeNull();
   });
 
   it('the 按键 tab picks a sticky key + base key to build a fav (Ctrl+C) — no ⏎, shows the Ctrl+C label', () => {
@@ -161,7 +172,7 @@ describe('CmdFavEditor', () => {
 
   it('chat variant: one global section, no scope picker; a message saves to the agent list', () => {
     localStorage.setItem('hm_favs6_agent', JSON.stringify([])); // start empty
-    act(() => root.render(<CmdFavEditor variant="chat" onClose={vi.fn()} />));
+    act(() => root.render(<OverlayProvider><CmdFavEditor variant="chat" onClose={vi.fn()} /></OverlayProvider>));
     expect(container.querySelectorAll('.cmd-esection')).toHaveLength(1); // single list, no per-window
     openAdd();
     expect(card().querySelector('.cmd-seg')).toBeNull();                 // no 全局/窗口 segmented
@@ -171,7 +182,7 @@ describe('CmdFavEditor', () => {
     click(saveBtn());
     expect(loadFavs('agent')).toEqual([{ kind: 'reply', text: '用中文回答', enter: true }]);
     expect(card()).toBeNull();
-    expect(container.querySelector('.cmd-added-toast')?.textContent).toBe('已添加');
+    expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('已添加');
   });
 
   it('merges shared presets and phone-local global items in the effective order', () => {
@@ -423,7 +434,7 @@ describe('CmdFavEditor', () => {
 
   it('chat variant: a slash message is stored as a cmd, and 按键 tab saves a bare key fav (Esc)', () => {
     localStorage.setItem('hm_favs6_agent', JSON.stringify([]));
-    act(() => root.render(<CmdFavEditor variant="chat" onClose={vi.fn()} />));
+    act(() => root.render(<OverlayProvider><CmdFavEditor variant="chat" onClose={vi.fn()} /></OverlayProvider>));
     openAdd();
     setInput(addInput(), '/compact');
     click(saveBtn());

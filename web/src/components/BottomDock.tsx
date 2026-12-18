@@ -699,13 +699,14 @@ function BottomDock({
   const suppressVoiceRef = useRef(false);           // 录音中点发送/填入 → 抑制后续 partial/定稿回写
 
   // 定稿:把整段识别文字插在起录锚点处。录音中已发送过(suppress)则丢弃这次定稿,不再回写。
-  const commitVoice = (text: string): void => {
+  const commitVoice = (text: string): boolean => {
     const anchor = anchorRef.current;
-    if (!anchor || anchor.owner !== accessOwner || !isAccessCurrent(accessOwner)) return;
-    if (suppressVoiceRef.current) { suppressVoiceRef.current = false; return; }
+    if (!anchor || anchor.owner !== accessOwner || !isAccessCurrent(accessOwner)) return false;
+    if (suppressVoiceRef.current) return false;
     const { head, tail } = anchor;
     setValue(head + text + tail);
     caretRef.current = head.length + text.length;
+    return true;
   };
   const voice = usePushToTalk({ onText: commitVoice, mode: voiceMode });
   const recording = voice.state === 'recording' || voice.state === 'finalizing';

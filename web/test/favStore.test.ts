@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-  loadFavs, saveFavs, addFav, removeFav, moveFav,
+  editFavLists, loadFavs, saveFavs, addFav, removeFav, moveFav,
   moveFavBeside, moveFavBesideByIdentity, removeFavByIdentity,
   addFavResult, updateFavResult, transferFavResult,
   cmdScope, CMD_GLOBAL, DEFAULT_FAVS,
@@ -10,6 +10,29 @@ import { shortcutIdentity } from '../src/shortcutMerge.js';
 beforeEach(() => localStorage.clear());
 
 describe('favStore', () => {
+  it('still reads v6 when migration cannot persist', () => {
+    localStorage.setItem('hm_favs6_agent', JSON.stringify([{kind: 'reply', text: 'keep'}]));
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    try {
+      expect(loadFavs('agent')).toEqual([{kind: 'reply', text: 'keep', enter: true}]);
+    } finally { write.mockRestore(); }
+  });
+
+  it('restores the destination if writing the source fails during a transfer', () => {
+    const item = {kind: 'cmd', text: 'keep', enter: true} as const;
+    saveFavs('command', [item]);
+    const original = Storage.prototype.setItem;
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function(this: Storage, key, value) {
+      if (key === 'hm_favs7_command') throw new Error('quota');
+      original.call(this, key, value);
+    });
+    try {
+      expect(() => editFavLists(['command', 'command@w'], () =>
+        transferFavResult('command', 'text:keep:enter', 'command@w', item))).toThrow('quota');
+      expect(loadFavs('command')).toEqual([item]);
+      expect(loadFavs('command@w')).toEqual([]);
+    } finally { write.mockRestore(); }
+  });
   it('keeps local additions empty by default because built-ins now come from server presets', () => {
     expect(DEFAULT_FAVS.agent).toEqual([]);
     expect(DEFAULT_FAVS.command).toEqual([]);

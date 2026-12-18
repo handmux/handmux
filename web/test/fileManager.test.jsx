@@ -209,6 +209,10 @@ describe('FileManager', () => {
     await click(button('common.save'));
     expect(markdownEditor().state.doc.toString()).toBe(changed);
     expect(q('[role="alert"]').textContent).toBe(t('doc.editConflict'));
+    await click(button('doc.editCopyDraft'));
+    expect(q('.file-copy-text').value).toBe(changed);
+    await click(q('.file-copy-text').closest('.action-sheet').querySelector('.settings-close'));
+    expect(button('doc.reload')).toBeDefined();
     await click(button('common.save'));
     expect(saveEditableDoc).toHaveBeenLastCalledWith(docTab.path, 'before', changed);
     expect(onSavedDoc).toHaveBeenCalledWith(docTab.key, expect.objectContaining({ content: changed }));

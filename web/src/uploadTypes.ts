@@ -1,3 +1,5 @@
+import { ApiError } from './apiErrors.js';
+
 // Client-side mirror of the server's upload extension allow-list (server/src/uploadTypes.js is the
 // real enforcement — this is only UX: it feeds the <input accept> hint and pre-filters the picked
 // files so a disallowed pick (e.g. an executable) gets an instant note instead of a mid-upload 415).
@@ -52,4 +54,16 @@ export function splitUploadable<T extends UploadFileLike>(
     (isAllowedUploadName(file.name) ? allowed : rejected).push(file);
   }
   return { allowed, rejected: rejected.map((file) => file.name) };
+}
+
+// The upload endpoint returns an absolute destination. A malformed 2xx may still have written a file.
+export function uploadedPath(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || !('path' in value)) return null;
+  const path = value.path;
+  return typeof path === 'string' && path.startsWith('/') && !path.endsWith('/') && !path.includes('\0') ? path : null;
+}
+
+// A lost connection or a server error during finalization can leave a complete file on disk.
+export function uploadOutcomeUnknown(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 0 || error.status >= 500);
 }

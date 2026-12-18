@@ -90,7 +90,7 @@ export function loadFavs(mode: string): StoredFav[] {
     const oldRaw = localStorage.getItem(OLD_KEY(mode));
     if (oldRaw) {
       const migrated = migrateV6(mode, JSON.parse(oldRaw));
-      saveFavs(mode, migrated);
+      try { saveFavs(mode, migrated); } catch { /* Keep readable v6 data when storage is full. */ }
       return migrated;
     }
   } catch { /* fall through to defaults */ }
@@ -98,8 +98,23 @@ export function loadFavs(mode: string): StoredFav[] {
   return defaults.map((fav) => ({ ...fav }));
 }
 
+// A shortcut edit can touch two lists and then the global layout. The layout is
+// written last. Restore changed lists on failure before returning control to the editor.
+export function editFavLists<T>(modes: string[], edit: () => T): T {
+  const before = [...new Set(modes.map(KEY))].map(key => [key, localStorage.getItem(key)] as const);
+  try { return edit(); }
+  catch (error) {
+    for (const [key, value] of before.reverse()) {
+      if (localStorage.getItem(key) === value) continue;
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
+    throw error;
+  }
+}
+
 export function saveFavs(mode: string, items: StoredFav[]): StoredFav[] {
-  try { localStorage.setItem(KEY(mode), JSON.stringify(items)); } catch { /* no localStorage */ }
+  localStorage.setItem(KEY(mode), JSON.stringify(items));
   return items;
 }
 
@@ -179,8 +194,9 @@ export function transferFavResult(
   if (target.some((f) => shortcutIdentity(f) === newIdentity)) {
     return { ok: false, reason: 'conflict', source, target };
   }
-  const nextSource = saveFavs(oldMode, source.filter((f) => shortcutIdentity(f) !== oldIdentity));
+  // Write the destination first. A quota failure must never discard the source.
   const nextTarget = saveFavs(newMode, [...target, storedFav(item)]);
+  const nextSource = saveFavs(oldMode, source.filter((f) => shortcutIdentity(f) !== oldIdentity));
   return { ok: true, source: nextSource, target: nextTarget };
 }
 

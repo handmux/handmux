@@ -1,6 +1,8 @@
+import { useCopyFeedback } from '../hooks/useCopyFeedback.js';
+import { useToast } from '../overlays/Toast.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { gitWorktree } from '../api.js';
-import { ApiError } from '../apiErrors.js';
+import { ApiError, UnauthorizedError } from '../apiErrors.js';
 import { t } from '../i18n';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
@@ -663,30 +665,25 @@ export function AgentConversationContextControl({
   const commands = controller.snapshot?.slotErrors?.commands ? [] : controller.snapshot?.commands ?? [];
   const context = controller.snapshot?.context ?? (restartEnabled || commands.length ? unknownContext : undefined);
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState('');
+  const [worktree, setWorktree] = useState<string | null>(null);
+  const { copied, copy } = useCopyFeedback(JSON.stringify([sessionId, context?.cwd, worktree]));
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [commandBusy, setCommandBusy] = useState<ConversationCommand | null>(null);
   const commandInFlight = useRef(false);
   const commandGeneration = useRef(0);
-  const [commandToast, setCommandToast] = useState<string | null>(null);
+  const commandToast = useToast();
   const restartConfirmBusy = useRef(false);
-  const [worktree, setWorktree] = useState<string | null>(null);
   useBackButton(open, () => setOpen(false));
   useBackButton(confirmRestart, () => setConfirmRestart(false));
   useEffect(() => { setConfirmRestart(false); }, [canRestart, restartController?.confirmationKey]);
   useBackButton(confirmClear, () => setConfirmClear(false));
   useEffect(() => {
-    if (!commandToast) return undefined;
-    const timer = window.setTimeout(() => setCommandToast(null), 4_000);
-    return () => window.clearTimeout(timer);
-  }, [commandToast]);
-  useEffect(() => {
-    setOpen(false); setConfirmRestart(false); setConfirmClear(false); setCommandToast(null);
+    setOpen(false); setConfirmRestart(false); setConfirmClear(false); commandToast.dismiss();
     commandInFlight.current = false;
     setCommandBusy(null);
     return () => { commandGeneration.current += 1; };
-  }, [sessionId]);
+  }, [sessionId, commandToast]);
   useEffect(() => {
     if (!context?.cwd) { setWorktree(null); return; }
     let current = true;
@@ -699,9 +696,6 @@ export function AgentConversationContextControl({
   const percent = hasUsage ? (context.usedTokens! / context.totalTokens!) * 100 : null;
   const level = percent !== null && percent >= 75 ? 'high'
     : percent !== null && percent >= 40 ? 'medium' : 'low';
-  const copy = async (value: string, name: string): Promise<void> => {
-    try { await navigator.clipboard.writeText(value); setCopied(name); } catch { /* unavailable */ }
-  };
   const activityLabel = context.activity === 'compacting' ? t('chat.status.compacting')
     : context.activity === 'waiting' ? t('chat.status.waitingInput')
       : context.activity === 'working' ? t('chat.status.working') : t('chat.status.idle');
@@ -714,10 +708,11 @@ export function AgentConversationContextControl({
     const generation = commandGeneration.current;
     setCommandBusy(command);
     setConfirmClear(false);
+    commandToast.dismiss();
     try { await controller.command(command); }
-    catch {
-      if (generation === commandGeneration.current) {
-        setCommandToast(t(command === 'compact' ? 'chat.commands.compactFailed' : 'chat.commands.clearFailed'));
+    catch (error) {
+      if (generation === commandGeneration.current && !(error instanceof UnauthorizedError)) {
+        commandToast.error(t(command === 'compact' ? 'chat.commands.compactFailed' : 'chat.commands.clearFailed'));
       }
     }
     finally {
@@ -795,8 +790,6 @@ export function AgentConversationContextControl({
         </div>
       </div>
     </OverlayPortal>}
-    {commandToast && <OverlayPortal><div className="doc-toast" role="alert"
-      onClick={() => setCommandToast(null)}>{commandToast}</div></OverlayPortal>}
     {confirmRestart && canRestart && restartController && (
       <OverlayPortal>
         <div className="settings-confirm-backdrop cc-context-restart-confirm-backdrop"

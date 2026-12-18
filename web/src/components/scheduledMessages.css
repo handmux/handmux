@@ -134,7 +134,6 @@
 .scheduled-refresh-error span { flex: 1; min-width: 0; }
 .scheduled-refresh-error button { flex: none; min-height: 44px; border: 0; background: transparent; color: var(--ct-accent); font: inherit; }
 .scheduled-server-time { flex: none; white-space: nowrap; }
-.scheduled-action-feedback { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; color: var(--ct-muted); font-size: 12px; }
 .scheduled-inline-status { flex: none; color: var(--ct-accent); font-weight: 600; }
 .scheduled-nav-forward, .scheduled-nav-back { animation-duration: .22s; animation-timing-function: cubic-bezier(.22,.8,.25,1); animation-fill-mode: both; }
 .scheduled-nav-forward { animation-name: bind-sheet-page-forward; }

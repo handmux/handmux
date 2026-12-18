@@ -1,3 +1,5 @@
+import { useToast } from '../overlays/Toast.js';
+import { UnauthorizedError } from '../apiErrors.js';
 import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
 import { questionSubmissionId } from '../agentConversationTypes.js';
 import type { ConversationQuestion, ConversationRevertRequest, ConversationRevertResult } from '../agentConversationTypes.js';
@@ -606,14 +608,39 @@ export default function AgentConversationView({
     }
     setAtBottom(true);
   }, []);
-  const scrollToBottom = useCallback((): void => {
+  const latestToast = useToast();
+  // Discovery may replace the callback without changing the displayed conversation.
+  const latestJump = useRef(0);
+  useLayoutEffect(() => () => {
+    latestJump.current++;
+    latestToast.dismiss();
+  }, [displayDescriptor?.session.agentId, displayedRun?.paneId, sessionId, latestToast]);
+  useEffect(() => { if (atLatestWindow) latestToast.dismiss(); }, [latestToast, atLatestWindow]);
+  const scrollToBottom = useCallback(async (manual = false): Promise<void> => {
+    const { atLatest, loadLatest } = conversationRef.current;
+    if (manual && atLatest === false) {
+      // Keep the current reading anchor until a requested replacement page arrives.
+      const request = ++latestJump.current;
+      latestToast.dismiss();
+      try {
+        if (!loadLatest) throw new Error('Latest page unavailable');
+        await loadLatest();
+      } catch (error) {
+        if (request === latestJump.current
+          && conversationRef.current.atLatest === false && !(error instanceof UnauthorizedError)) {
+          latestToast.error(t('agentConversation.latestFailed'));
+        }
+        return;
+      }
+      if (request !== latestJump.current || !scrollRef.current) return;
+    }
     if (completedEntryRequest > 0) consumeCompletedEntry(completedEntryRequest);
     rememberPosition(null);
     pinToBottom();
-    if (conversationRef.current.atLatest === false) {
-      void conversationRef.current.loadLatest?.().catch(() => {});
+    if (!manual && atLatest === false) {
+      void loadLatest?.().catch(() => { /* Background following can retry on the next update. */ });
     }
-  }, [completedEntryRequest, consumeCompletedEntry, rememberPosition, pinToBottom]);
+  }, [completedEntryRequest, consumeCompletedEntry, latestToast, rememberPosition, pinToBottom]);
   const requestOlder = useCallback((): void => {
     const element = scrollRef.current;
     const firstKey = conversation.items[0]?.key;
@@ -1016,7 +1043,7 @@ export default function AgentConversationView({
           onPointerDown={(event) => {
             if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
           }}
-          onClick={scrollToBottom}><ArrowUpToLineIcon />{t(atLatestWindow
+          onClick={() => { void scrollToBottom(true); }}><ArrowUpToLineIcon />{t(atLatestWindow
             ? 'chat.scroll.bottom' : 'chat.scroll.reloadLatest')}</button>
       )}
       {compactionDetail && (
@@ -1063,7 +1090,7 @@ export default function AgentConversationView({
         </dialog>
       </OverlayPortal>}
       {revertNotice && <OverlayPortal>
-        <div className="doc-toast workspace-toast" role="status">
+        <div className="doc-toast workspace-toast revert-notice" role="status">
           <span>{t(revertNotice.label)}</span>
           {revertNotice.original && <button type="button" onClick={() => {
             const original = revertNotice.original!;
