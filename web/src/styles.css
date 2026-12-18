@@ -2930,7 +2930,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .doc-info-action:active { background: #3d4047; }
 .doc-download-row { display: flex; gap: 6px; }
 .doc-download-row .doc-download-cancel { width: auto; flex: none; }
-.doc-download-notice { font-size: 13px; color: #c0cad6; padding: 0 4px; }
+.exit-toast.doc-download-toast { width: max-content; white-space: normal; text-align: center; }
 .doc-info-action svg { width: 15px; height: 15px; flex: none; }
 /* The copy control is outside the inner horizontal scroller, so it stays pinned to the visible
    top-right while long code is scrolled sideways. */

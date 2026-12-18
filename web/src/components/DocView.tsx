@@ -9,6 +9,7 @@ import { useMarkdownImages } from '../hooks/useMarkdownImages.js';
 import { useDocCodeCopy } from '../hooks/useDocCodeCopy.js';
 import { useDocScrollMemory } from '../hooks/useDocScrollMemory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { ApiError, downloadFile } from '../api.js';
 import { copyText } from '../clipboard.js';
 import { codeLanguage, MAX_HIGHLIGHT_CHARS, useHighlightedSource } from '../codeHighlight.js';
@@ -210,8 +211,8 @@ function useDocDownload(path: string | null) {
 
   useEffect(() => { setState(null); }, [path]);
   useEffect(() => {
-    if (notice !== 'done') return;
-    const timer = setTimeout(() => setState(null), 2000);
+    if (!notice) return;
+    const timer = setTimeout(() => setState(null), notice === 'done' ? 2000 : 4000);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -232,20 +233,23 @@ function useDocDownload(path: string | null) {
     }
   };
 
-  if (!isAbsolute(path)) return null;
-  return <>
-    <div className="doc-download-row">
+  return {
+    action: isAbsolute(path) && <div className="doc-download-row">
       <button type="button" className="doc-info-action doc-info-download" disabled={!!pending}
         onClick={() => { void start(); }}>
         <DownloadIcon />{t('doc.download')}{pending && (pending.percent === null ? '…' : ` ${pending.percent}%`)}
       </button>
       {pending && <button type="button" className="doc-info-action doc-download-cancel"
         aria-label={t('common.cancel')} onClick={() => pending.controller.abort()}>{t('common.cancel')}</button>}
-    </div>
-    {notice && <div className="doc-download-notice" role={notice === 'done' ? 'status' : 'alert'}>
-      {notice === 'done' ? t('doc.downloadStarted') : notice === 'missing' ? t('app.docNotFound') : t('doc.downloadFailed')}
-    </div>}
-  </>;
+    </div>,
+    toast: notice && <OverlayPortal>
+      {notice === 'done'
+        ? <div className="exit-toast doc-download-toast" role="status">{t('doc.downloadStarted')}</div>
+        : <div className="doc-toast" role="alert" onClick={() => setState(null)}>
+          {notice === 'missing' ? t('app.docNotFound') : t('doc.downloadFailed')}
+        </div>}
+    </OverlayPortal>,
+  };
 }
 
 // Render one doc behind the bar it always had: 开始/暂停 · 停止 · 倍速 on the left, A−/A+ pinned right.
@@ -264,7 +268,7 @@ export default function DocView({
   const [fontIdx, setFontIdx] = useState<number>(readFontIndex);
   const [followPaused, setFollowPaused] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
-  const downloadAction = useDocDownload(path);
+  const download = useDocDownload(path);
   const [tocOpen, setTocOpen] = useState(false);
   const [toc, setToc] = useState<DocTocItem[]>([]);
   const [sourceCopied, setSourceCopied] = useState(false);
@@ -389,6 +393,8 @@ export default function DocView({
   useEffect(() => {
     if (!infoOpen) return undefined;
     const onOutside = (event: Event): void => {
+      // downloadFile clicks a temporary link on document.body to hand the blob to the browser.
+      if (!event.isTrusted && event.target instanceof HTMLAnchorElement && event.target.hasAttribute('download')) return;
       // Keep the frame inert through pointerup. Chromium can retarget the same tap into it.
       if (event.type === 'pointerdown' && event.target instanceof Element && event.target.closest('.doc-html-viewport')) return;
       if (!(event.target instanceof Node) || !infoRef.current?.contains(event.target)) setInfoOpen(false);
@@ -608,6 +614,7 @@ export default function DocView({
   const isHtml = type === 'html';
   const toolbar = (
       <div className="doc-toolbar">
+        {download.toast}
         {!isHtml && findOpen ? (
           <div className="doc-find">
             <SearchIcon />
@@ -706,7 +713,7 @@ export default function DocView({
                         <RefreshIcon />{t('doc.reload')}
                       </button>
                     )}
-                    {downloadAction}
+                    {download.action}
                     <button className="doc-info-action" onClick={onCopySource}>
                       {sourceCopied ? <CheckIcon /> : <CopyIcon />}
                       {sourceCopied ? t('common.copied') : t('doc.copySource')}

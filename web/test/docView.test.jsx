@@ -501,7 +501,10 @@ describe('DocView P1 document features', () => {
       vi.stubGlobal('URL', Object.assign(class extends URL {}, {
         createObjectURL: vi.fn(() => 'blob:file'), revokeObjectURL: vi.fn(),
       }));
-      save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+        this.addEventListener('click', event => event.preventDefault(), { once: true });
+        this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      });
     });
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -520,8 +523,25 @@ describe('DocView P1 document features', () => {
         expect(URL.createObjectURL.mock.calls[0][0]).toBe(blob);
         expect(save).toHaveBeenCalledTimes(1);
         expect(save.mock.instances[0].download).toBe(name);
-        expect(container.textContent).toContain('已交给浏览器下载');
+        expect(container.querySelector('.doc-info-pop').textContent).not.toContain('已交给浏览器下载');
+        expect(document.querySelector('.overlay-layer .exit-toast[role="status"]').textContent).toBe('已交给浏览器下载');
       });
+
+    it('shows a temporary toast even if 更多 closes before the download finishes', async () => {
+      await render({ type: 'html', name: 'a.html', path: '/a.html', content: 'a' });
+      await openMore();
+      await click(action());
+      await openMore();
+      vi.useFakeTimers();
+      try {
+        const xhr = requests[0];
+        await act(async () => { xhr.status = 200; xhr.response = new Blob(['a']); xhr.onload(); });
+        expect(container.querySelector('.doc-info-pop')).toBeNull();
+        expect(document.querySelector('.exit-toast')?.textContent).toBe('已交给浏览器下载');
+        await act(async () => vi.advanceTimersByTime(2000));
+        expect(document.querySelector('.exit-toast')).toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
 
     it('keeps progress on reopening, allows cancellation and retry, and isolates tabs', async () => {
       await render({ type: 'text', name: 'a.txt', path: '/a.txt', content: 'a' });
@@ -536,12 +556,12 @@ describe('DocView P1 document features', () => {
       expect(action().disabled).toBe(false);
       await click(action());
       await act(async () => requests[1].onerror());
-      expect(container.querySelector('[role="alert"]').textContent).toContain('重试');
+      expect(document.querySelector('.overlay-layer [role="alert"]').textContent).toContain('重试');
       await click(action());
       expect(requests).toHaveLength(3);
       await render({ type: 'html', name: 'b.html', path: '/b.html', content: 'b' });
       await act(async () => requests[2].onerror());
-      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(document.querySelector('.overlay-layer [role="alert"]')).toBeNull();
       expect(action().textContent).toBe('下载文件');
     });
 
@@ -550,7 +570,7 @@ describe('DocView P1 document features', () => {
       await openMore();
       await click(action());
       await act(async () => { requests[0].status = 404; requests[0].onload(); });
-      expect(container.querySelector('[role="alert"]').textContent).toBe('文件不存在');
+      expect(document.querySelector('.overlay-layer [role="alert"]').textContent).toBe('文件不存在');
       expect(action().disabled).toBe(false);
       expect(save).not.toHaveBeenCalled();
     });
