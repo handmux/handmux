@@ -9,6 +9,18 @@ import type { AgentRunLease } from './run.js';
 const DEFAULT_MAX_BUFFERED_EVENTS = 512;
 const DEFAULT_MAX_REPLAY_EVENTS = 2_048;
 const DEFAULT_IDLE_GRACE_MS = 5_000;
+const MAX_REPLAY_CHUNK_CHARS = 8_192;
+
+// Only compact the replay copy. Existing readers get each original event, and
+// a subscriber already draining a prefix must never see its last entry mutate.
+function mergeReplayText(previous: ConversationEvent | undefined, event: ConversationEvent): ConversationEvent | null {
+  if (previous?.type !== 'item.delta' || event.type !== 'item.delta'
+    || previous.provisionalId !== event.provisionalId
+    || previous.delta.op !== 'text.append' || event.delta.op !== 'text.append'
+    || previous.delta.target !== event.delta.target || previous.delta.blockIndex !== event.delta.blockIndex
+    || previous.delta.text.length + event.delta.text.length > MAX_REPLAY_CHUNK_CHARS) return null;
+  return { ...event, delta: { ...event.delta, text: previous.delta.text + event.delta.text } };
+}
 
 export interface ConversationLiveSubscription extends AsyncIterable<ConversationEvent> {
   readonly checkpoint: ConversationLiveHandle['checkpoint'];
@@ -258,7 +270,8 @@ export class ConversationLiveHub {
       || event.sequence <= shared.checkpoint.streamSequence) return;
     const previousSequence = shared.checkpoint.streamSequence;
     const advancesBaseline = event.type === 'history.changed' && shared.provisional.size === 0;
-    if (shared.replay.length >= this.#maxReplayEvents
+    const merged = mergeReplayText(shared.replay.at(-1), event);
+    if (!merged && shared.replay.length >= this.#maxReplayEvents
       && !advancesBaseline && event.type !== 'stream.gap') {
       const gap: ConversationEvent = {
         type: 'stream.gap', sequence: event.sequence, afterSequence: previousSequence,
@@ -275,7 +288,8 @@ export class ConversationLiveHub {
       streamSequence: event.sequence,
     };
     const terminal = event.type === 'stream.gap';
-    shared.replay.push(structuredClone(event));
+    if (merged) shared.replay[shared.replay.length - 1] = merged;
+    else shared.replay.push(structuredClone(event));
     for (const subscriber of [...shared.subscribers]) subscriber.push(event, terminal);
     if (event.type === 'item.opened') shared.provisional.add(event.provisionalId);
     else if (event.type === 'item.settled' || event.type === 'item.cancelled') {

@@ -91,6 +91,45 @@ describe('ConversationLiveHub', () => {
     expect(h.open).toHaveBeenCalledOnce();
   });
 
+  it('keeps streaming past 2048 events and snapshots the exact prefix for a returning reader', async () => {
+    const h = harness();
+    const { lease } = run();
+    const hub = new ConversationLiveHub({ conversation: h.conversation });
+    hubs.push(hub);
+    const reader = await hub.subscribe(lease);
+    await h.emit({
+      type: 'item.opened', sequence: 1, provisionalId: 'reply',
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+    });
+    await next(reader);
+    const append = (sequence: number, text: string) => h.emit({
+      type: 'item.delta', sequence, provisionalId: 'reply',
+      delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text },
+    });
+    for (let i = 2; i <= 2050; i++) {
+      await append(i, '字');
+      const event = (await next(reader)).value;
+      expect(event.type).toBe('item.delta');
+      expect(event.sequence).toBe(i);
+      expect(event.delta.text).toBe('字');
+    }
+    const late = await hub.subscribe(lease);
+    await append(2051, '尾');
+    expect(await next(late)).toMatchObject({ value: { type: 'item.opened' } });
+    expect(await next(late)).toMatchObject({ value: { sequence: 2050, delta: { text: '字'.repeat(2049) } } });
+    expect(await next(late)).toMatchObject({ value: { sequence: 2051, delta: { text: '尾' } } });
+    const padding = 'x'.repeat(8192 - 2050);
+    await append(2052, padding);
+    await append(2053, '下一段');
+    const another = await hub.subscribe(lease);
+    await next(another);
+    expect(await next(another)).toMatchObject({
+      value: { sequence: 2052, delta: { text: '字'.repeat(2049) + '尾' + padding } },
+    });
+    expect(await next(another)).toMatchObject({ value: { sequence: 2053, delta: { text: '下一段' } } });
+    expect(h.close).not.toHaveBeenCalled();
+  });
+
   it('resumes a long reply during grace and delivers new deltas after the full replay', async () => {
     const h = harness();
     const { lease } = run();
@@ -99,13 +138,13 @@ describe('ConversationLiveHub', () => {
     const first = await hub.subscribe(lease);
     await h.emit({
       type: 'item.opened', sequence: 1, provisionalId: 'reply',
-      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }, { type: 'text', text: '' }] },
     });
     await next(first);
     first.close();
     const append = (sequence: number) => h.emit({
       type: 'item.delta', sequence, provisionalId: 'reply',
-      delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text: String(sequence) },
+      delta: { op: 'text.append', target: 'message.content', blockIndex: sequence % 2, text: String(sequence) },
     });
     for (let i = 2; i <= 513; i++) await append(i);
     const returning = await hub.subscribe(lease);
@@ -181,7 +220,7 @@ describe('ConversationLiveHub', () => {
     const subscription = await hub.subscribe(lease);
     await h.emit({
       type: 'item.opened', sequence: 1, provisionalId: 'item-1',
-      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }, { type: 'text', text: '' }] },
     });
     await h.emit({
       type: 'item.delta', sequence: 2, provisionalId: 'item-1',
@@ -189,7 +228,7 @@ describe('ConversationLiveHub', () => {
     });
     await h.emit({
       type: 'item.delta', sequence: 3, provisionalId: 'item-1',
-      delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text: 'b' },
+      delta: { op: 'text.append', target: 'message.content', blockIndex: 1, text: 'b' },
     });
     expect(await next(subscription)).toMatchObject({ value: { sequence: 1 } });
     expect(await next(subscription)).toMatchObject({ value: { sequence: 2 } });
