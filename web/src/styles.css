@@ -77,7 +77,12 @@ html, body, #root {
   color-scheme: only dark;
 }
 #overlay-root { position: relative; }
-.overlay-layer { --overlay-keyboard-inset: 0px; }
+.app, .overlay-layer {
+  --form-height: 100dvh;
+  --sheet-limit: calc(var(--form-height) - max(12px, env(safe-area-inset-top, 0px)));
+  --overlay-keyboard-inset: 0px;
+  --overlay-keyboard-center-shift: 0px;
+}
 body { font-family: -apple-system, system-ui, sans-serif; background: #1a1b1e; color: #e6e6e6; }
 /* Multiline editors keep native scrolling and programmatic growth, without a browser resize corner. */
 textarea { resize: none; }
@@ -436,7 +441,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .device-authorize-other:active { background: var(--blue-press); transform: translateY(1px); }
 .device-authorize-other:disabled { opacity: .45; }
 .device-sheet-layer .settings-backdrop { z-index: var(--z-overlay-nested-backdrop); }
-.device-sheet-layer .device-sheet { z-index: var(--z-overlay-nested); top: auto; bottom: 0; transform: translateX(-50%); width: min(100%, 540px); max-width: 540px; max-height: 85dvh; border-radius: 18px 18px 0 0; padding: 16px 20px max(20px, env(safe-area-inset-bottom)); }
+.device-sheet-layer .device-sheet { z-index: var(--z-overlay-nested); top: auto; bottom: var(--overlay-keyboard-inset, 0px); transform: translateX(-50%); width: min(100%, 540px); max-width: 540px; max-height: min(85dvh, var(--sheet-limit, 100dvh)); border-radius: 18px 18px 0 0; padding: 16px 20px max(20px, env(safe-area-inset-bottom)); }
 .device-sheet-layer .device-dialog { top: calc(50% - var(--overlay-keyboard-center-shift, 0px)); bottom: auto; transform: translate(-50%, -50%); width: calc(100% - 32px); max-width: 420px; max-height: min(calc(100dvh - var(--overlay-keyboard-inset, 0px) - 40px), 680px); border-radius: 22px; padding: 20px 20px max(20px, env(safe-area-inset-bottom)); box-shadow: 0 18px 60px rgba(0,0,0,.42); }
 .device-dialog-layer .settings-backdrop { background: rgba(0,0,0,.58); }
 .device-sheet .settings-close { min-width: 44px; min-height: 44px; }
@@ -1118,10 +1123,17 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .drawer-bind-footer .drawer-bind svg:last-child { width: 16px; height: 16px; color: rgba(235,235,245,.42); }
 .drawer-bind:active { background: rgba(118,118,128,.12); }
 
-/* Bind picker: a standard bottom sheet with a grouped-list body. The app already lifts as one unit
-   when the keyboard is present, so this sheet does not apply a second keyboard transform. */
+/* A lifted workspace and a viewport-fixed portal have different origins.
+   Their shared form geometry already accounts for that difference. */
+.form-dialog, .dirpick-card {
+  top: calc(50% - var(--overlay-keyboard-center-shift, 0px));
+  max-height: calc(var(--form-height, 100dvh) - 32px);
+  transform: translate(-50%, -50%);
+}
+.form-dialog > .settings-section, .cmd-addcard.form-dialog { overflow-y: auto; overscroll-behavior: contain; }
+.cmd-addcard.form-dialog > * { flex-shrink: 0; }
 .bind-session-backdrop { z-index: var(--z-overlay-base-backdrop); animation: bind-backdrop-in .2s ease-out both; }
-.bind-session-sheet { left: 50%; top: auto; bottom: 0; width: min(100%, 540px); max-width: 540px; max-height: min(85dvh, 680px); padding: 8px 20px max(20px, env(safe-area-inset-bottom, 0px)); border-radius: 20px 20px 0 0; transform: translateX(-50%); overflow: hidden; animation: bind-sheet-in .28s cubic-bezier(.22,.8,.25,1) both; }
+.bind-session-sheet { left: 50%; top: auto; bottom: var(--overlay-keyboard-inset, 0px); width: min(100%, 540px); max-width: 540px; max-height: min(85dvh, 680px, var(--sheet-limit, 100dvh)); padding: 8px 20px max(20px, env(safe-area-inset-bottom, 0px)); border-radius: 20px 20px 0 0; transform: translateX(-50%); overflow: hidden; animation: bind-sheet-in .28s cubic-bezier(.22,.8,.25,1) both; }
 @keyframes bind-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes bind-sheet-in { from { opacity: .72; transform: translate(-50%, 100%); } to { opacity: 1; transform: translate(-50%, 0); } }
 .bind-sheet-grabber { flex: none; display: flex; justify-content: center; height: 14px; }
@@ -1479,6 +1491,8 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 }
 .workspace-restore-hint:active { background: rgba(var(--blue-rgb), .17); }
 .workspace-restore-dialog.file-sheet {
+  container: restore / size; overflow-y: auto; overscroll-behavior: contain;
+  top: auto; bottom: var(--overlay-keyboard-inset, 0px); height: var(--form-height, 100dvh);
   z-index: var(--z-overlay-dialog);
   padding: calc(env(safe-area-inset-top, 0px) + 16px) max(16px, (100% - 600px) / 2) 12px;
 }
@@ -1496,6 +1510,10 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .workspace-history button { justify-content: space-between; font-variant-numeric: tabular-nums; }
 .workspace-history button[aria-pressed=true] { color: var(--blue); }
 .workspace-history button:disabled, .workspace-restore-sessions small { color: #a5aab2; }
+/* If the title and both actions would consume the form, scroll them with the fields. */
+@container restore (max-height: 210px) {
+  .workspace-restore-body { flex: none; overflow: visible; }
+}
 .workspace-restore-sessions label > small { margin-left: auto; }
 .workspace-restore-sessions input[type=checkbox] { margin: 0; flex: none; width: 20px; height: 20px; accent-color: var(--blue); }
 .workspace-history, .workspace-restore-sessions {
@@ -1934,12 +1952,12 @@ div.workspace-restore-errors { padding-left: 10px; }
    keyboard too (no separate inset handling needed). */
 .cmd-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: var(--z-overlay-sheet-backdrop); }
 .cmd-panel {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-overlay-sheet); max-height: 72vh;
+  position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-sheet); max-height: min(72vh, var(--sheet-limit, 100dvh));
   display: flex; flex-direction: column;
   background: #232427; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.5);
 }
 /* History drawer keeps a floor so a short/empty send-log still opens as a real panel, not a sliver. */
-.cmd-panel.history { min-height: 40vh; }
+.cmd-panel.history { min-height: min(40vh, var(--sheet-limit, 100dvh)); }
 .cmd-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #33353a; }
 .cmd-title { font-size: 16px; font-weight: 600; margin-right: auto; display: flex; align-items: center; gap: 7px; }
 .idea-head-count { font-size: 11px; font-weight: 600; color: #a8c4e0; background: #3d5068; border-radius: 8px; padding: 1px 6px; }
@@ -2021,7 +2039,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .fav-add-btn { border: none; border-radius: 8px; background: var(--blue); color: #fff; padding: 0 14px; }
 
 /* Command-mode saved-command editor: a taller sheet (never a sliver) with two sections. */
-.cmd-panel.cmd-editor { min-height: 58vh; }
+.cmd-panel.cmd-editor { min-height: min(58vh, var(--sheet-limit, 100dvh)); }
 .cmd-esection { padding-bottom: 6px; }
 .cmd-esection.win { margin-top: 4px; border-top: 1px solid #2c2e33; }
 .cmd-section.global .cmd-section-name { color: #aab0ba; }
@@ -2037,13 +2055,13 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .cmd-move:disabled { opacity: .28; }
 /* Add / edit card: its own centred overlay (a second .cmd-backdrop dims the editor behind it). iOS-flavoured
    dark form — a grouped card (#1c1c1e) of filled cells (#2c2c2e), roomy labelled fields stacked vertically.
-   The inline transform is set in JS: it lives inside the .app container that slides up by the keyboard inset,
-   so it adds inset/2 back to re-centre in the visible area above the keyboard. */
+   The shared form geometry keeps the card centered. */
 .cmd-add-backdrop { z-index: var(--z-overlay-nested-backdrop); background: rgba(0,0,0,.6); }
-.cmd-addcard { position: fixed; left: 50%; top: 50%; z-index: var(--z-overlay-nested);
+.cmd-addcard { position: fixed; left: 50%; z-index: var(--z-overlay-nested);
   width: min(360px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 16px;
   background: #1c1c1e; border-radius: 20px; padding: 18px 18px 20px;
   box-shadow: 0 24px 60px rgba(0,0,0,.66); -webkit-font-smoothing: antialiased; }
+.cmd-addcard:not(.form-dialog) { top: 50%; transform: translate(-50%, -50%); }
 .cmd-addcard-head { display: flex; align-items: center; }
 .cmd-addcard-head .cmd-title { margin-right: auto; font-size: 17px; font-weight: 700; letter-spacing: .2px; }
 /* 命令/按键 mode switch — underline text tabs. A lighter-touch interaction than the pill segmented control
@@ -2115,9 +2133,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 
 /* Idea panel: same bottom-sheet chrome as the command panel (reuses .cmd-backdrop / .cmd-head /
    .cmd-title / .cmd-close / .cmd-empty). One compose row (add+edit, with the push-to-talk mic) over a
-   draggable list. Rides above the keyboard via the .app inset transform, like .cmd-panel. */
+   draggable list. */
 .idea-panel {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-overlay-sheet); min-height: 50vh; max-height: 80vh;
+  position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-sheet);
+  min-height: min(50vh, var(--sheet-limit, 100dvh)); max-height: min(80vh, var(--sheet-limit, 100dvh));
   display: flex; flex-direction: column;
   background: #232427; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0,0,0,.5);
 }
@@ -2660,7 +2679,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-more { width: 100%; text-align: center; }
 
 .git-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
-  padding-bottom: var(--kb-inset, 0px); }
+  padding-bottom: var(--overlay-keyboard-inset, 0px); }
 .git-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
 .git-error { color: var(--red); font-size: 13px; padding: 14px 16px; }
 .git-loading, .git-empty { color: #6b7a89; font-size: 13px; padding: 16px; }
@@ -2855,16 +2874,17 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .browse-pick-bar { padding: 8px; border-top: 1px solid #1d2630; }
 .browse-pick-confirm { width: 100%; padding: 10px; border: none; border-radius: 8px; background: var(--blue); color: #fff; font-size: 14px; }
 
-/* DirPicker overlay: wider + taller than a standard settings-card to fit the browser list. The
-   --kb-inset (soft-keyboard height, set inline by DirPicker) shrinks the card so its bottom (the
-   选定此目录 button) stays above the keyboard instead of being pushed off-screen. */
+/* DirPicker leaves room for the browser list and directory confirmation. */
 /* DirPicker can open ON TOP of the settings modal (预览→选择目录启动). Lift its backdrop above the
    settings card (z20) so it actually dims it, and the picker card above that — otherwise the two
    modals stack with no separation and read as one cluttered overlay. */
 .dirpick-backdrop { z-index: var(--z-overlay-dialog-backdrop); background: rgba(0,0,0,.62); }
 .dirpick-card { width: min(92vw, 520px); max-width: none; z-index: var(--z-overlay-dialog);
-  max-height: min(80vh, calc(100vh - var(--kb-inset, 0px) - 32px)); display: flex; flex-direction: column; }
-.dirpick-card .browse-view { flex: 1; min-height: 0; }
+  max-height: min(80vh, calc(var(--form-height, 100dvh) - 32px)); display: flex; flex-direction: column; }
+/* Keep the path, new folder and confirmation reachable even with a landscape keyboard. */
+.dirpick-card { overflow-y: auto; overscroll-behavior: contain; }
+.dirpick-card .browse-view { flex: 1; min-height: 200px; }
+.dirpick-card .browse-list { min-height: 44px; }
 .dirpick-hint { font-size: 12px; color: #9a9a9a; line-height: 1.5; margin-bottom: 10px; word-break: break-all; }
 .dirpick-hint code { color: #d8c08a; background: #2c2e33; padding: 1px 5px; border-radius: 4px; }
 
@@ -4419,7 +4439,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
    the positioning context and stacking level, so this card cannot cover the Window settings or drawer. */
 .chat-gate-backdrop { position: absolute; }
 .chat-gate {
-  position: absolute; max-height: min(100%, 85dvh, 680px);
+  position: absolute; bottom: 0; max-height: min(100%, 85dvh, 680px, var(--sheet-limit, 100dvh));
   background: var(--ct-bar); color: var(--ct-ink);
 }
 .chat-gate-header { flex: none; touch-action: none; }
@@ -4661,7 +4681,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .conversation-plan-backdrop { position: fixed; inset: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-detail-backdrop); background: rgba(0,0,0,.5); }
 .conversation-plan-sheet {
   position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-detail);
-  max-height: min(62dvh, 620px); min-height: min(36dvh, 320px);
+  max-height: min(62dvh, 620px, var(--sheet-limit, 100dvh)); min-height: min(36dvh, 320px, var(--sheet-limit, 100dvh));
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 18px 18px 0 0; background: var(--ct-overlay); color: var(--ct-ink);
   box-shadow: 0 -8px 30px rgba(0,0,0,.5); animation: tool-sheet-up .28s cubic-bezier(.22,.61,.36,1);
@@ -4806,7 +4826,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
   outline: none;
 }
 .cc-queue-edit-dialog {
-  width: min(420px, 100%); max-height: min(80dvh, 640px);
+  width: min(420px, 100%); max-height: min(80dvh, 640px, 100%); overflow-y: auto;
   display: flex; flex-direction: column;
 }
 .cc-queue-edit-dialog textarea {
@@ -5147,7 +5167,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .conversation-goal-backdrop { position: fixed; inset: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-detail-backdrop); background: rgba(0,0,0,.5); }
 .conversation-goal-menu {
   position: fixed; left: 0; right: 0; bottom: var(--overlay-keyboard-inset, 0px); z-index: var(--z-overlay-detail);
-  max-height: min(62dvh, 620px); min-height: min(36dvh, 320px);
+  max-height: min(62dvh, 620px, var(--sheet-limit, 100dvh)); min-height: min(36dvh, 320px, var(--sheet-limit, 100dvh));
   display: flex; flex-direction: column; overflow: hidden;
   border-radius: 18px 18px 0 0;
   background: var(--ct-overlay); color: var(--ct-ink);

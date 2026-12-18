@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import FileBrowser from './FileBrowser.jsx';
 import { fetchPaneCwd } from '../api.js';
 import { t } from '../i18n';
@@ -14,7 +14,6 @@ export interface DirPickerProps {
   allowMkdir?: boolean;
   onPick: (dir: string) => void | Promise<void>;
   onClose: () => void;
-  inset?: number;
   busy?: boolean;
   className?: string;
   closeIcon?: ReactNode;
@@ -38,7 +37,6 @@ export default function DirPicker({
   allowMkdir = false,
   onPick,
   onClose,
-  inset = 0,
   busy = false,
   className = '',
   closeIcon = '✕',
@@ -79,14 +77,10 @@ export default function DirPicker({
     } catch { /* ignore */ }
   } : null;
   if (!open) return null;
-  const style: CSSProperties & { '--kb-inset': string } = {
-    transform: `translate(-50%, calc(-50% + ${inset / 2}px))`,
-    '--kb-inset': `${inset}px`,
-  };
   return (
     <>
       <div className="settings-backdrop dirpick-backdrop" onClick={busy ? undefined : onClose} />
-      <div className={`settings-card dirpick-card${className ? ` ${className}` : ''}`} style={style}
+      <div className={`settings-card dirpick-card${className ? ` ${className}` : ''}`}
         role="dialog" aria-label={t('dirpicker.title')} aria-modal="true" aria-busy={busy || undefined}>
         <div className="settings-head">
           <span className="settings-title">{t('dirpicker.title')}</span>

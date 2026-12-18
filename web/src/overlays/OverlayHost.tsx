@@ -5,6 +5,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
+import { useFormFocusVisibility } from '../hooks/useFormFocusVisibility.js';
 import { createPortal } from 'react-dom';
 
 interface OverlayEnvironment {
@@ -42,6 +43,24 @@ function normalizedInset(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+// Fixed children inside a translated workspace already sit above the keyboard.
+// In a portal or a height-only workspace they still use the full layout viewport.
+function formGeometry(inset: number, lifted: boolean): CSSProperties {
+  return {
+    '--overlay-keyboard-inset': lifted ? '0px' : `${inset}px`,
+    '--overlay-keyboard-center-shift': `${(lifted ? -inset : inset) / 2}px`,
+    '--form-height': `calc(100dvh - ${inset}px)`,
+  } as CSSProperties;
+}
+
+export function workspaceStyle(inset: number, projectHome: boolean): CSSProperties | undefined {
+  if (!inset) return undefined;
+  return {
+    ...formGeometry(inset, !projectHome),
+    ...(projectHome ? { height: `calc(100% - ${inset}px)` } : { transform: `translateY(-${inset}px)` }),
+  };
+}
+
 export function OverlayProvider({
   children,
   keyboardInset = 0,
@@ -49,6 +68,7 @@ export function OverlayProvider({
   className = '',
   host,
 }: OverlayProviderProps) {
+  useFormFocusVisibility(keyboardInset);
   const resolvedHost = host === undefined && typeof document !== 'undefined'
     ? document.getElementById('overlay-root')
     : (host ?? null);
@@ -72,10 +92,7 @@ export function OverlayPortal({
     ?? (typeof document !== 'undefined' ? document.body : null);
   if (!target) return null;
   const inset = normalizedInset(keyboardInset ?? environment.keyboardInset);
-  const style = {
-    '--overlay-keyboard-inset': `${inset}px`,
-    '--overlay-keyboard-center-shift': `${inset / 2}px`,
-  } as CSSProperties;
+  const style = formGeometry(inset, false);
   const classes = `overlay-layer chat-tone-surface${environment.className ? ` ${environment.className}` : ''}${className ? ` ${className}` : ''}`;
   return createPortal(
     <div className={classes} data-chat-tone={chatTone ?? environment.chatTone} style={style}>

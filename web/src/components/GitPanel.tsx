@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import type { CSSProperties, MutableRefObject } from 'react';
+import type { MutableRefObject } from 'react';
 import { fetchPaneCwd, gitWorktree, gitRepos as apiRepos, gitCommit } from '../api.js';
 import { getGitRepos, addGitRepos, removeGitRepo, replaceGitRepo } from '../storage.js';
 import { GitReader, type GitEntry } from './GitReader.js';
@@ -38,7 +38,6 @@ export interface GitPanelProps {
   onRetryProjectDirectory?: (() => void) | null;
   pane?: string | null;
   windowId?: string | null;
-  inset?: number;
   onClose: () => void;
 }
 
@@ -61,20 +60,18 @@ export const basename = (path: string | null | undefined): string => (
 
 export default function GitPanel(props: GitPanelProps) {
   const sessionView = useRef<SessionGitView>({repo: null, folded: [false, false]});
-  const inset = props.inset ?? 0;
-  const style: CSSProperties & { '--kb-inset': string } = { '--kb-inset': `${inset}px` };
   // The sheet owns the slide transition. Only the contents (including pending
   // directory picks and drill history) belong to the project that opened it.
   return (
-    <OverlayPortal keyboardInset={inset}>
-      <div className={`file-sheet git-sheet ${props.open ? 'open' : ''}`} aria-hidden={!props.open} style={style}>
+    <OverlayPortal>
+      <div className={`file-sheet git-sheet ${props.open ? 'open' : ''}`} aria-hidden={!props.open}>
         <GitPanelContents key={props.projectDirectory?.owner ?? 'session'} {...props} sessionView={sessionView} />
       </div>
     </OverlayPortal>
   );
 }
 
-function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirectory, pane, windowId, inset = 0, onClose, sessionView }:
+function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirectory, pane, windowId, onClose, sessionView }:
   GitPanelProps & {sessionView: MutableRefObject<SessionGitView>}) {
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -350,7 +347,6 @@ function GitPanelContents({ open, projectDirectory = null, onRetryProjectDirecto
         seedCwd={seedCwd}
         projectRoot={projectDirectory?.path ?? null}
         pane={pane ?? null}
-        inset={inset}
         hint={t('git.pickerHint')}
         onPick={onPick}
         onClose={() => setPickOpen(false)}

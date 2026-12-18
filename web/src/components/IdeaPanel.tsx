@@ -24,8 +24,7 @@ interface IdeaPanelProps {
 
 type DragState = { active: false } | { active: true; pointerId: number; id: string };
 
-// Per-window idea list (a lightweight todo). A bottom sheet like CommandPanel — it rides above the
-// soft keyboard via the .app transform, so no inset prop. One compose box at the top doubles as add
+// Per-window idea list (a lightweight todo). One compose box at the top doubles as add
 // AND edit (tapping a row's text loads it in, button flips 添加→保存); rows drag-reorder by their
 // ≡ handle (pointer events only, see the project's KeyBar note on touch+mouse double-fire). 发送 fills
 // the bottom input box (never sends); ✕ deletes. The compose box supports the app's push-to-talk mic.

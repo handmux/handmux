@@ -72,7 +72,7 @@ import {
   mergePaneAgents,
   navigationAgentMaps,
 } from './paneAgents.js';
-import { OverlayPortal, OverlayProvider } from './overlays/OverlayHost.js';
+import { OverlayPortal, OverlayProvider, workspaceStyle } from './overlays/OverlayHost.js';
 import { useOverlayActivity } from './hooks/useOverlayActivity.js';
 
 import Drawer from './components/Drawer.jsx';
@@ -5202,7 +5202,6 @@ export default function App() {
       onSent={onCommandSent}
       onToggleFav={(item) => toggleFavorite(item.text)}
       onRemoveRecent={removeRecentCmd}
-      inset={inset}
       shortcuts={serverShortcuts}
       micAvailable={!!micAvailable}
       voiceMode={serverConfig?.asrMode ?? 'streaming'}
@@ -5231,9 +5230,7 @@ export default function App() {
         onBlurCapture={({ target }) => {
           if (target === workspaceEditor) setWorkspaceEditor(null);
         }}
-        style={inset > 0 ? rootView === 'project' && selectedProjectItem?.kind === 'project'
-          ? { height: `calc(100% - ${inset}px)` }
-          : { transform: `translateY(-${inset}px)` } : undefined}>
+        style={workspaceStyle(inset, rootView === 'project' && selectedProjectItem?.kind === 'project')}>
       <header className="topbar">
         <button ref={drawerMenuRef} className="hamburger" onClick={openDrawer}
           aria-label={t('drawer.title')} aria-expanded={drawerOpen} aria-controls="session-drawer"><span className="hamburger-glyph" aria-hidden="true"><i /><i /><i /></span></button>
@@ -5465,7 +5462,6 @@ export default function App() {
         onExistingBound={bindExistingSession}
         onClose={() => setBindOpen(false)}
         onAuthFail={onAuthFail}
-        inset={inset}
       />
       <NewWindowModal
         className={projectNewTerminal ? 'project-management-dialog' : ''}
@@ -5476,7 +5472,6 @@ export default function App() {
         {...(projectNewTerminal?{defaultCwd:projectNewTerminal.project.rootPath,initialCommand:'',rememberCommand:false,title:t('project.terminal.new')}:{})}
         paneId={projectNewTerminal?null:newWindowTarget?.cwdPaneId ?? null}
         useHomeDirectory={newWindowTarget?.session.backend === 'rex' && !newWindowTarget.cwdPaneId}
-        inset={inset}
       />
       <RenameModal
         open={!!renameTarget}
@@ -5484,14 +5479,12 @@ export default function App() {
         currentName={renameTarget?.kind === 'window' ? terminalWindowEditableName(renameTarget) : renameTarget?.name || ''}
         onClose={() => setRenameTarget(null)}
         onSubmit={submitRename}
-        inset={inset}
       />
       <OrphanTakeoverSheet
         open={!!takeoverTarget}
         orphan={takeoverTarget}
         onConfirm={doTakeover}
         onClose={() => setTakeoverTarget(null)}
-        inset={inset}
       />
       <ActionSheet className="project-management-dialog" open={!!projectAddTarget} title={t(projectAddTarget?.kind==='agent'?'project.agent.add':projectAddTarget?.kind==='terminal'?'project.terminal.add':'project.item.add')} subtitle={projectAddTarget?.project.name ?? ''}
         onClose={() => setProjectAddTarget(null)} actions={projectAddTarget ? [
@@ -5688,7 +5681,7 @@ export default function App() {
         pane={rootView === 'session' ? (currentPaneIsPlaceholder ? null : current?.paneId ?? null) : null}
         windowId={rootView === 'session' ? current?.window.id ?? null
           : projectGit?.path ? JSON.stringify([selectedProjectItem, projectGit.path]) : null}
-        inset={inset} onClose={() => { setGitOpen(false); if (projectGit) directoryTool.close(); }} />
+        onClose={() => { setGitOpen(false); if (projectGit) directoryTool.close(); }} />
       {/* App-wide upload lock (portal on <body>) — driven by the shared uploadJob store from either the
           chat ＋ or the file browser; blocks interaction during a transfer, Cancel is the only control. */}
       <UploadOverlay />
@@ -5764,7 +5757,6 @@ export default function App() {
         hint={basePrompt ? <>{t('app.cannotLocate')} <code>{basePrompt.rawPath}</code>{t('app.pickItsDir')}</> : null}
         onPick={pickBaseDir}
         onClose={() => setBasePrompt(null)}
-        inset={inset}
       />
       {rootView === 'project' && selectedProjectItem && <>
         {selectedProjectItem.kind !== 'project' && <WindowBar windows={projectWindowsLoading ? [] : projectWindows}

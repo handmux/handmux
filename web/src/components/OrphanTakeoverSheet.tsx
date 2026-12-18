@@ -38,7 +38,6 @@ interface OrphanTakeoverSheetProps {
   orphan: OrphanSession | null;
   onConfirm: (request: OrphanTakeoverRequest) => Promise<void> | void;
   onClose: () => void;
-  inset?: number;
 }
 
 const sessionsOf = (value: unknown): HostSession[] => (
@@ -53,7 +52,7 @@ const sessionsOf = (value: unknown): HostSession[] => (
 );
 
 export default function OrphanTakeoverSheet({
-  open, orphan, onConfirm, onClose, inset = 0,
+  open, orphan, onConfirm, onClose,
 }: OrphanTakeoverSheetProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [target, setTarget] = useState('new'); // 'new' | sessionId ($n)
@@ -101,8 +100,7 @@ export default function OrphanTakeoverSheet({
     <>
       <div className="settings-backdrop" onClick={onClose} />
       <div
-        className="settings-card"
-        style={{ transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}
+        className="settings-card form-dialog"
         role="dialog" aria-label={t('inbox.orphans.takeover')} aria-modal="true"
       >
         <div className="settings-head">

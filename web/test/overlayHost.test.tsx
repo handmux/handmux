@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { OverlayPortal, OverlayProvider } from '../src/overlays/OverlayHost.js';
+import { OverlayPortal, OverlayProvider, workspaceStyle } from '../src/overlays/OverlayHost.js';
 
 afterEach(cleanup);
 
 describe('OverlayHost', () => {
+  it.each([true, false])('fits the same form area with projectHome=%s', projectHome => {
+    const { container, rerender } = render(<div className="app" style={workspaceStyle(340, projectHome)} />);
+    const style = (container.firstElementChild as HTMLElement).style;
+    expect(style.getPropertyValue('--form-height')).toBe('calc(100dvh - 340px)');
+    expect(style.getPropertyValue('--overlay-keyboard-inset')).toBe(projectHome ? '340px' : '0px');
+    expect(style.getPropertyValue('--overlay-keyboard-center-shift')).toBe(projectHome ? '170px' : '-170px');
+    rerender(<div className="app" style={workspaceStyle(0, projectHome)} />);
+    expect(style.getPropertyValue('--form-height')).toBe('');
+    expect(style.transform).toBe('');
+    expect(style.height).toBe('');
+  });
+
   it('portals one themed, keyboard-aware layer into the configured host', () => {
     const host = document.createElement('div');
     document.body.append(host);

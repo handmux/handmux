@@ -32,7 +32,6 @@ export interface BindSessionProps {
   canCreateRex?: boolean;
   bound: readonly string[];
   onAuthFail?: () => void;
-  inset?: number;
 }
 
 const parseSessions = (value: unknown): HostSession[] => {
@@ -61,7 +60,7 @@ const startupCommand = (): string => {
 
 // Bind a session by picking it. The bottom sheet lists host sessions that are not already bound on this
 // device; its separate new-session row enters the existing name/start-dir/startup-command form.
-export default function BindSession({ open, onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail, inset = 0 }: BindSessionProps) {
+export default function BindSession({ open, onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail }: BindSessionProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [view, setView] = useState<'pick' | 'new'>('pick');
@@ -155,8 +154,6 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   return (
     <>
       <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
-      {/* This is a system-style bottom sheet. The app itself is lifted above the soft keyboard, so
-          the sheet follows that geometry without a second transform that would make it jump. */}
       <div
         className="settings-card bind-session-sheet"
         role="dialog" aria-label={t('bind.title')} aria-modal="true"
@@ -271,7 +268,6 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
         allowMkdir
         onPick={(p) => { setCwd(p); setPickerOpen(false); }}
         onClose={() => setPickerOpen(false)}
-        inset={inset}
       />
     </>
   );

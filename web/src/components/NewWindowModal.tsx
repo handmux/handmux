@@ -16,7 +16,6 @@ export interface NewWindowModalProps {
   onCreate: (name: string, cwd?: string, command?: string) => void | Promise<void>;
   paneId?: string | null;
   useHomeDirectory?: boolean;
-  inset?: number;
   defaultCwd?:string;initialCommand?:string;rememberCommand?:boolean;title?:string;
   className?:string;
 }
@@ -36,7 +35,7 @@ const startupCommand = (): string => {
 // a non-blank name must match the same rule as session names. onCreate(name, cwd) does the actual
 // create+switch (in App) and may throw — we re-enable the button so the user can retry.
 // cwd=undefined means "inherit the pane's current dir" (same as today's behavior when not picked).
-export default function NewWindowModal({ open, onClose, onCreate, paneId, useHomeDirectory = false, inset = 0,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
+export default function NewWindowModal({ open, onClose, onCreate, paneId, useHomeDirectory = false,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -127,7 +126,6 @@ export default function NewWindowModal({ open, onClose, onCreate, paneId, useHom
         allowMkdir
         onPick={(p) => { setCwd(p); setPickerOpen(false); }}
         onClose={() => setPickerOpen(false)}
-        inset={inset}
       />
     </>
   );

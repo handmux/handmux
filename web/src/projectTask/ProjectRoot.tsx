@@ -449,7 +449,7 @@ export default function ProjectRoot({ drawerOpen, inbox, inset, onOpenDrawer, on
       )}
       <DirPicker open={addingProject} seedCwd={current?.rootPath ?? null} pane={null}
         hint={mutationBusy ? t('common.loading') : mutationError} busy={mutationBusy}
-        onPick={addProject} onClose={() => setAddingProject(false)} inset={inset ?? 0} />
+        onPick={addProject} onClose={() => setAddingProject(false)} />
       {editor && <TaskEditor key={editor.task ? `${editor.task.id}:${editor.task.version}` : 'new'} task={editor.task}
         createMode={bucket === 'tasks' ? 'task' : 'draft'}
         keyboardInset={inset ?? 0}

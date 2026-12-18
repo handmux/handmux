@@ -14,6 +14,7 @@ vi.mock('../src/api.js', () => ({
   uploadFile: vi.fn(async () => ({ name: 'x', size: 1 })),
 }));
 
+import { OverlayPortal, OverlayProvider } from '../src/overlays/OverlayHost.js';
 import DirPicker from '../src/components/DirPicker.jsx';
 import { fetchDir } from '../src/api.js';
 
@@ -111,11 +112,15 @@ describe('DirPicker', () => {
     expect(container.querySelector('[role="dialog"]').getAttribute('aria-busy')).toBe('true');
   });
 
-  it('passes the keyboard inset to the card so it can shrink above the keyboard', async () => {
-    await render({ open: true, seedCwd: null, inset: 320 });
-    await settle();
-    const card = container.querySelector('.dirpick-card');
-    expect(card.style.getPropertyValue('--kb-inset')).toBe('320px');
+  it('uses the portal geometry without applying a workspace lift inside Git', async () => {
+    await act(async () => root.render(<OverlayProvider keyboardInset={320}>
+      <OverlayPortal><div className="file-sheet git-sheet open">
+        <DirPicker open onPick={vi.fn()} onClose={vi.fn()} />
+      </div></OverlayPortal>
+    </OverlayProvider>));
+    const card = document.querySelector('.dirpick-card');
+    expect(card.style.transform).toBe('');
+    expect(card.closest('.overlay-layer').style.getPropertyValue('--overlay-keyboard-center-shift')).toBe('160px');
   });
 
   it('re-seeding on reopen navigates to the new seedCwd', async () => {

@@ -121,7 +121,9 @@ describe('CmdFavEditor', () => {
   it('the 按键 tab picks a sticky key + base key to build a fav (Ctrl+C) — no ⏎, shows the Ctrl+C label', () => {
     render();
     openAdd();
+    expect(card().classList.contains('form-dialog')).toBe(true);
     click(modeTab('按键')); // mode → key
+    expect(card().classList.contains('form-dialog')).toBe(false); // dropdowns extend beyond the card
     pickFromDD(0, 'Ctrl');  // sticky-key dropdown → Ctrl
     pickFromDD(1, 'C');     // base-key dropdown → C
     click(saveBtn());

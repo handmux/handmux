@@ -55,7 +55,6 @@ export interface BottomDockProps {
   onSent?: (text: string, submitted?: boolean) => void;
   onToggleFav?: (item: ShortcutItem) => void;
   onRemoveRecent?: (text: string) => void;
-  inset?: number;
   shortcuts?: ServerShortcuts | null;
   micAvailable?: boolean;
   voiceMode?: AsrMode;
@@ -189,7 +188,7 @@ function HoldButton({ className, onTap, onHold, children, ...rest }: HoldButtonP
 
 function BottomDock({
   pane, access, onAuthFail, onInputError, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
-  recent = [], onSent, onRemoveRecent, inset = 0, shortcuts = null, micAvailable = false,
+  recent = [], onSent, onRemoveRecent, shortcuts = null, micAvailable = false,
   voiceMode = 'streaming',
   desktopUnified = false, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
 }: BottomDockProps, fwdRef: ForwardedRef<BottomDockHandle>) {
@@ -1356,11 +1355,11 @@ function BottomDock({
       {/* Command-mode saved-command editor (opened by the ⚙ in the command quick-bar): two list sections
           (global + this window) over one add row whose 命令/按键 tab picks what you add. Mounted only while
           open so it seeds fresh each time. Never touches the agent list. */}
-      {cmdEditOpen && <CmdFavEditor windowId={windowId} inset={inset} presets={serverShortcuts.command}
+      {cmdEditOpen && <CmdFavEditor windowId={windowId} presets={serverShortcuts.command}
         onChange={refreshCommandShortcuts} onClose={() => closeOverlay(setCmdEditOpen)} />}
       {/* Chat-mode saved-message editor (opened by the ⚙ in the chat quick-bar): one global list whose
           消息/按键 tab picks what you add. Same card as command mode, chat variant. */}
-      {chatEditOpen && <CmdFavEditor variant="chat" inset={inset} presets={serverShortcuts.chat}
+      {chatEditOpen && <CmdFavEditor variant="chat" presets={serverShortcuts.chat}
         onChange={refreshChatShortcuts} onClose={() => closeOverlay(setChatEditOpen)} />}
     </div>
   );

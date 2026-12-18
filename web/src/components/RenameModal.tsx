@@ -18,7 +18,6 @@ interface RenameModalProps {
   currentDescription?: string;
   nameLabel?: string;
   footer?: ReactNode;
-  inset?: number;
   validateName?: (name: string) => boolean;
   nameRule?: string;
   lockWhileBusy?: boolean;
@@ -27,7 +26,7 @@ interface RenameModalProps {
 }
 
 export default function RenameModal({
-  open, title, currentName = '', currentDescription, nameLabel = t('rename.new_name'), footer, onClose, onSubmit, inset = 0, validateName = name => NAME_RE.test(name), nameRule = t('rename.name_rule'), lockWhileBusy = false, className = '', closeIcon = '✕',
+  open, title, currentName = '', currentDescription, nameLabel = t('rename.new_name'), footer, onClose, onSubmit, validateName = name => NAME_RE.test(name), nameRule = t('rename.name_rule'), lockWhileBusy = false, className = '', closeIcon = '✕',
 }: RenameModalProps) {
   const id=useId();
   const [name, setName] = useState(currentName);
@@ -64,8 +63,7 @@ export default function RenameModal({
     <>
       <div className={`settings-backdrop${descriptionMode ? ' bind-session-backdrop' : ''}`} onClick={close} />
       <div
-        className={`settings-card${descriptionMode ? ' bind-session-sheet' : ''}${className ? ` ${className}` : ''}`}
-        style={descriptionMode ? undefined : { transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}
+        className={`settings-card${descriptionMode ? ' bind-session-sheet' : ' form-dialog'}${className ? ` ${className}` : ''}`}
         role="dialog" aria-label={title} aria-modal="true"
       >
         {descriptionMode && <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>}

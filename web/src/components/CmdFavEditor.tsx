@@ -70,7 +70,6 @@ interface EditorCardState {
 
 export interface CmdFavEditorProps {
   windowId?: string | null;
-  inset?: number;
   variant?: EditorVariant;
   presets?: ShortcutPreset[];
   onChange?: () => void;
@@ -206,13 +205,10 @@ function List({ title, accent, items, showTitle = true, onMove, onDel, onEdit }:
 // The add / edit card — its own overlay, mounted only while open. `edit` (a { fav, scope } or null) seeds
 // the fields; absent → a blank add form. `scopes` is the list of target lists (1 = no scope picker shown);
 // `cfg` carries the per-variant bits (message-tab label/placeholder + whether the 直接发送 toggle applies).
-// Lives inside the .app transform that slides up by `inset` when the keyboard opens, so it adds inset/2 back
-// to re-centre in the visible area ABOVE the keyboard.
 interface AddCardProps {
   scopes: ShortcutScope[];
   cfg: CardConfig;
   edit: EditTarget | null;
-  inset: number;
   onAdd: (scope: string, fav: ShortcutItem) => EditorActionResult;
   onUpdate: (
     oldScope: string,
@@ -223,7 +219,7 @@ interface AddCardProps {
   onClose: () => void;
 }
 
-function AddCard({ scopes, cfg, edit, inset, onAdd, onUpdate, onClose }: AddCardProps) {
+function AddCard({ scopes, cfg, edit, onAdd, onUpdate, onClose }: AddCardProps) {
   const seedKey = edit && edit.fav.kind === 'key' ? parseKeyFav(edit.fav) : null;
   const [tab, setTab] = useState<'key' | 'msg'>(
     edit ? (edit.fav.kind === 'key' ? 'key' : 'msg') : 'msg',
@@ -260,8 +256,7 @@ function AddCard({ scopes, cfg, edit, inset, onAdd, onUpdate, onClose }: AddCard
   return (
     <>
       <div className="cmd-backdrop cmd-add-backdrop" onClick={onClose} />
-      <div className="cmd-addcard" role="dialog" aria-label={edit ? t('cmd.editItem') : t('cmd.addTitle')}
-        style={{ transform: `translate(-50%, calc(-50% + ${inset / 2}px))` }}>
+      <div className={`cmd-addcard${tab === 'msg' ? ' form-dialog' : ''}`} role="dialog" aria-label={edit ? t('cmd.editItem') : t('cmd.addTitle')}>
         <div className="cmd-addcard-head">
           <span className="cmd-title">{edit ? t('cmd.editItem') : t('cmd.addTitle')}</span>
           <button className="cmd-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
@@ -374,7 +369,7 @@ function editorConfig(variant: EditorVariant, windowId?: string | null): EditorC
 }
 
 export default function CmdFavEditor({
-  windowId, inset = 0, variant = 'command', presets = [], onChange, onClose,
+  windowId, variant = 'command', presets = [], onChange, onClose,
 }: CmdFavEditorProps) {
   const { title, scopes, card: cardCfg } = editorConfig(variant, windowId);
   const [items, setItems] = useState<Record<string, StoredFav[]>>(
@@ -537,7 +532,7 @@ export default function CmdFavEditor({
           {t('cmd.added')}
         </div>}
       </div>
-      {card && <AddCard scopes={scopes} cfg={cardCfg} edit={card.edit} inset={inset}
+      {card && <AddCard scopes={scopes} cfg={cardCfg} edit={card.edit}
         onAdd={doAdd} onUpdate={doUpdate} onClose={() => setCard(null)} />}
     </>
   );
