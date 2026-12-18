@@ -37,6 +37,7 @@ export interface ConversationCheckpoint {
   viewId: string;
   historyVersion: string;
   streamSequence: number;
+  replayThroughSequence?: number;
 }
 
 export interface ScheduleChanges {
@@ -446,11 +447,14 @@ function parseEvent(value: unknown, sessionId: string | undefined): Conversation
 
 function parseCheckpoint(value: unknown): ConversationCheckpoint | null {
   const checkpoint = record(value);
+  const through = checkpoint?.replayThroughSequence;
+  if (through !== undefined && (!Number.isSafeInteger(through) || Number(through) <= Number(checkpoint?.streamSequence))) return null;
   return checkpoint && bounded(checkpoint.viewId, 1024) && bounded(checkpoint.historyVersion, 1024)
     && Number.isSafeInteger(checkpoint.streamSequence) && Number(checkpoint.streamSequence) >= 0
     ? {
       viewId: checkpoint.viewId, historyVersion: checkpoint.historyVersion,
       streamSequence: Number(checkpoint.streamSequence),
+      ...(through === undefined ? {} : { replayThroughSequence: Number(through) }),
     } : null;
 }
 

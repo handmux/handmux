@@ -23,7 +23,10 @@ function mergeReplayText(previous: ConversationEvent | undefined, event: Convers
 }
 
 export interface ConversationLiveSubscription extends AsyncIterable<ConversationEvent> {
-  readonly checkpoint: ConversationLiveHandle['checkpoint'];
+  readonly checkpoint: ConversationLiveHandle['checkpoint'] & {
+    /** Last sequence in this subscriber's immutable prefix, omitted for an empty replay. */
+    readonly replayThroughSequence?: number;
+  };
   close(): void;
 }
 
@@ -47,6 +50,7 @@ export class ConversationLiveHubError extends Error {
 interface SharedObservation {
   run: AgentRunLease;
   ready: Promise<void>;
+  releaseOpening: () => void;
   handle?: ConversationLiveHandle;
   baseline?: ConversationLiveHandle['checkpoint'];
   checkpoint?: ConversationLiveHandle['checkpoint'];
@@ -59,7 +63,7 @@ interface SharedObservation {
 }
 
 class EventQueue implements ConversationLiveSubscription {
-  readonly checkpoint: ConversationLiveHandle['checkpoint'];
+  readonly checkpoint: ConversationLiveSubscription['checkpoint'];
   readonly #maxBufferedEvents: number;
   readonly #detach: () => void;
   readonly #replay: ConversationEvent[];
@@ -76,7 +80,11 @@ class EventQueue implements ConversationLiveSubscription {
     maxBufferedEvents: number,
     detach: () => void,
   ) {
-    this.checkpoint = Object.freeze(structuredClone(checkpoint));
+    const last = replay.at(-1);
+    this.checkpoint = Object.freeze({
+      ...checkpoint,
+      ...(last && { replayThroughSequence: last.sequence }),
+    });
     this.#lastReadSequence = checkpoint.streamSequence;
     // Freeze the bounded prefix at subscription. Only events arriving after
     // this point count against the slow-reader limit. Clone payloads on read.
@@ -199,6 +207,7 @@ export class ConversationLiveHub {
     request: ConversationOpenRequest = {},
   ): Promise<ConversationLiveSubscription> {
     if (this.#closed) throw new ConversationLiveHubError('closed', 'Conversation live hub is closed');
+    if (run.signal.aborted) throw new ConversationLiveHubError('stale_run', 'Conversation live run is no longer current');
     let shared = this.#observations.get(run.ref.runId);
     if (!shared) shared = this.#create(run);
     if (shared.run !== run || shared.terminated) {
@@ -233,8 +242,12 @@ export class ConversationLiveHub {
   }
 
   #create(run: AgentRunLease): SharedObservation {
+    // Revocation must wake subscribers even if open or a downstream read never settles.
+    let releaseOpening!: () => void;
+    const terminated = new Promise<void>((resolve) => { releaseOpening = resolve; });
     const shared: SharedObservation = {
       run,
+      releaseOpening,
       ready: Promise.resolve(),
       subscribers: new Set(),
       replay: [],
@@ -247,17 +260,19 @@ export class ConversationLiveHub {
     run.signal.addEventListener('abort', abort, { once: true });
     shared.detachAbort = () => run.signal.removeEventListener('abort', abort);
     this.#observations.set(run.ref.runId, shared);
-    shared.ready = this.#conversation.open(run, {}, (event) => {
+    const opening = this.#conversation.open(run, {}, (event) => {
       this.#publish(shared, event);
     }).then((handle) => {
       if (shared.terminated) {
         try { void Promise.resolve(handle.close()).catch(() => {}); } catch { /* best effort */ }
-        throw new Error('Conversation live run was revoked during open');
+        return handle.openingDrained;
       }
       shared.handle = handle;
       shared.baseline = structuredClone(handle.checkpoint);
       shared.checkpoint = structuredClone(handle.checkpoint);
-    }).catch((error) => {
+      return handle.openingDrained;
+    });
+    shared.ready = Promise.race([opening, terminated]).catch((error) => {
       this.#terminate(shared, false);
       throw error;
     });
@@ -325,6 +340,7 @@ export class ConversationLiveHub {
   #terminate(shared: SharedObservation, drain: boolean): void {
     if (shared.terminated) return;
     shared.terminated = true;
+    shared.releaseOpening();
     if (this.#observations.get(shared.run.ref.runId) === shared) {
       this.#observations.delete(shared.run.ref.runId);
     }

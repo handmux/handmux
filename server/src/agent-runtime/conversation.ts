@@ -158,6 +158,7 @@ interface LiveState {
   provisional: Map<string, ConversationItemDraft>;
   buffered: ConversationAdapterEvent[];
   openingFailure: ConversationContractError | undefined;
+  finishOpening?: () => void;
   tail: Promise<void>;
   detachAbort: () => void;
 }
@@ -723,7 +724,17 @@ export class ConversationService {
         throw new ConversationContractError('Conversation view is stale');
       }
       this.#throwOpeningFailure(state);
-      const handle: ConversationLiveHandle = Object.freeze({
+      // Keep buffering through this turn. Facade callbacks must never run before open() settles.
+      const openingDrained = new Promise<void>((resolve) => {
+        state.finishOpening = resolve;
+        setTimeout(() => {
+          this.#flushBuffered(state);
+          // Capture the queued prefix now. Subsequent live events extend a different tail.
+          void state.tail.then(resolve, resolve);
+        }, 0).unref?.();
+      });
+      return Object.freeze({
+        openingDrained,
         checkpoint: Object.freeze({
           viewId: projection.viewId,
           historyVersion: projection.historyVersion,
@@ -731,9 +742,6 @@ export class ConversationService {
         }),
         close: () => this.#closeLive(state),
       });
-      // Keep buffering through this turn. Facade callbacks must never run before open() settles.
-      setTimeout(() => { this.#flushBuffered(state); }, 0).unref?.();
-      return handle;
     } catch (error) {
       await this.#closeLive(state);
       throw error;
@@ -1670,7 +1678,8 @@ export class ConversationService {
     state.phase = 'live';
     for (const event of events) {
       // The checkpoint already covers these events. Adapter callbacks need only carry the suffix > S.
-      if (event.sourceSequence <= state.lastSourceSequence) continue;
+      if (isRecord(event) && Number.isSafeInteger(event.sourceSequence)
+        && event.sourceSequence <= state.lastSourceSequence) continue;
       void this.#acceptAdapterEvent(state, event).catch(() => this.#closeLive(state));
     }
   }
@@ -1819,6 +1828,7 @@ export class ConversationService {
   async #closeLive(state: LiveState): Promise<void> {
     if (state.phase === 'closed') return;
     state.phase = 'closed';
+    state.finishOpening?.();
     state.detachAbort();
     state.provisional.clear();
     state.buffered = [];

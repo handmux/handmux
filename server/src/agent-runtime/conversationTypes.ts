@@ -160,6 +160,8 @@ export type ConversationPageResult =
 export interface ConversationOpenRequest { expectedViewId?: string }
 
 export interface ConversationLiveHandle {
+  /** Settles when the opening buffer reaches the sink or this observation closes. */
+  readonly openingDrained?: Promise<void>;
   checkpoint: { viewId: string; historyVersion: string; streamSequence: number };
   close(): void | Promise<void>;
 }

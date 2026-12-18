@@ -3,6 +3,7 @@ import {
   ConversationContractError,
   ConversationService,
 } from '../src/agent-runtime/conversation.js';
+import { ConversationLiveHub } from '../src/agent-runtime/conversationLiveHub.js';
 import type { ConversationContractErrorCode } from '../src/agent-runtime/conversation.js';
 import type {
   AgentConversationAdapterV1,
@@ -669,6 +670,98 @@ describe('ConversationService live handoff', () => {
     ]);
     expect(handle.checkpoint.streamSequence).toBe(0);
     await Promise.all(pending);
+  });
+
+  it('snapshots all opening events before the first shared subscription without waiting for a client read', async () => {
+    const { runtime, lease } = await liveRun();
+    const harness = adapterHarness();
+    harness.onObserve = (sink) => {
+      void sink({
+        type: 'item.opened', sourceSequence: 11, provisionalId: 'reply',
+        draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+      });
+    };
+    const append = (sourceSequence: number, text: string) => harness.emit({
+      type: 'item.delta', sourceSequence, provisionalId: 'reply',
+      delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text },
+    });
+    harness.onRead = async () => {
+      await append(12, 'a');
+      await append(13, 'b');
+    };
+    const conversation = new ConversationService({ runs: runtime, adapters: { pi: harness.adapter } });
+    const hub = new ConversationLiveHub({ conversation, maxBufferedEvents: 1 });
+    try {
+      const [first, second] = await Promise.all([hub.subscribe(lease), hub.subscribe(lease)]);
+      await append(14, 'c');
+      expect(harness.readRequests).toHaveLength(1);
+      for (const subscription of [first, second]) {
+        expect(subscription.checkpoint).toMatchObject({ streamSequence: 0, replayThroughSequence: 3 });
+        const iterator = subscription[Symbol.asyncIterator]();
+        expect(await iterator.next()).toMatchObject({ value: { type: 'item.opened', sequence: 1 } });
+        expect(await iterator.next()).toMatchObject({ value: { sequence: 3, delta: { text: 'ab' } } });
+        expect(await iterator.next()).toMatchObject({ value: { sequence: 4, delta: { text: 'c' } } });
+      }
+    } finally { hub.close(); }
+    expect(harness.close).toHaveBeenCalledOnce();
+  });
+
+  it('does not wait for live work enqueued by the opening sink', async () => {
+    const { runtime, lease } = await liveRun();
+    const harness = adapterHarness();
+    const service = new ConversationService({ runs: runtime, adapters: { pi: harness.adapter } });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let following: Promise<void> | undefined;
+    const handle = await service.open(lease, {}, (event) => {
+      if (event.sequence === 1) {
+        following = harness.emit({ type: 'item.cancelled', sourceSequence: 12, provisionalId: 'reply' });
+        return;
+      }
+      return hold;
+    });
+    await harness.emit({
+      type: 'item.opened', sourceSequence: 11, provisionalId: 'reply',
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+    });
+    await handle.openingDrained;
+    expect(following).toBeDefined();
+    release();
+    await following;
+    await handle.close();
+  });
+
+  it('does not expose a ready checkpoint for malformed opening events', async () => {
+    const { runtime, lease } = await liveRun();
+    const harness = adapterHarness();
+    harness.onObserve = sink => { void sink(null as unknown as ConversationAdapterEvent); };
+    const conversation = new ConversationService({ runs: runtime, adapters: { pi: harness.adapter } });
+    const hub = new ConversationLiveHub({ conversation });
+    try {
+      await expect(hub.subscribe(lease)).rejects.toMatchObject({ code: 'unavailable' });
+      expect(harness.close).toHaveBeenCalledOnce();
+    } finally { hub.close(); }
+  });
+
+  it('settles the opening drain on close even when the opening sink is blocked', async () => {
+    const { runtime, lease } = await liveRun();
+    const harness = adapterHarness();
+    harness.onObserve = (sink) => {
+      void sink({
+        type: 'item.opened', sourceSequence: 11, provisionalId: 'reply',
+        draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+      });
+    };
+    const service = new ConversationService({ runs: runtime, adapters: { pi: harness.adapter } });
+    let started!: () => void;
+    const blocked = new Promise<void>(resolve => { started = resolve; });
+    const handle = await service.open(lease, {}, () => {
+      started();
+      return new Promise<void>(() => {});
+    });
+    await blocked;
+    await handle.close();
+    await expect(handle.openingDrained).resolves.toBeUndefined();
   });
 
   it('keeps the opening observation and page read ahead of later session reads', async () => {

@@ -2268,6 +2268,93 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
+  it.each(['gap', 'reconnect', 'cancel', 'empty', 'changed view', 'durable', 'manual', 'changed id offline', 'offline', 'partial replay offline'] as const)(
+    'publishes an unfinished reply and its recovery atomically on %s', async scenario => {
+      const run = { agentId: 'example', paneId: '%1', runId: 'run', sessionId: 'session' };
+      const baseline = { viewId: 'view', historyVersion: 'history', streamSequence: 0 };
+      vi.mocked(discoverAgentConversation).mockResolvedValue({
+        session: run, run, ...baseline, capabilities: { history: true, live: 'delta' },
+      });
+      let viewId = baseline.viewId;
+      const completed = {
+        id: scenario.endsWith(' offline') ? 'durable' : 'reply', sessionId: 'session', status: 'complete' as const,
+        kind: 'message' as const, role: 'assistant' as const,
+        content: [{ type: 'text' as const, text: 'final answer' }],
+      };
+      let durable = false;
+      vi.mocked(readAgentConversationPage).mockImplementation(async () => ({
+        status: 'ok', page: { ...baseline, viewId, sessionId: run.sessionId, items: durable ? [completed] : [], hasMore: false },
+      }));
+      let stream!: AgentConversationStreamOptions;
+      const held = deferred<void>();
+      vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+        stream = options!;
+        await stream.onReady!(baseline);
+        await held.promise;
+      });
+      const { result, unmount } = renderHook(() => useAgentConversation(run));
+      await waitFor(() => expect(result.current.status).toBe('ready'));
+      const opened = (text: string) => stream.onEvent!({
+        type: 'item.opened', sequence: 1, provisionalId: 'reply',
+        draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text }] },
+      });
+      const visible = () => result.current.items.map(({ item }) => item.kind === 'message' && item.content[0]);
+      const previous = [{ type: 'text', text: 'already visible' }];
+      await act(async () => { await opened('already visible'); });
+      durable = scenario === 'durable' || scenario.endsWith(' offline');
+      if (scenario !== 'reconnect') {
+        await act(async () => { await stream.onEvent!({ type: 'stream.gap', sequence: 2, afterSequence: 1 }); });
+        if (scenario === 'manual' || scenario === 'durable') {
+          if (scenario === 'manual') {
+            durable = true;
+            await act(async () => { await result.current.loadLatest!({ force: true }); });
+          }
+          expect(visible()).toEqual(completed.content);
+          held.resolve();
+          unmount();
+          return;
+        }
+        expect(visible()).toEqual(previous);
+      }
+      if (scenario.endsWith('offline')) {
+        if (scenario === 'partial replay offline') {
+          vi.mocked(streamAgentConversation).mockImplementationOnce(async (_run, next) => {
+            stream = next!;
+            await stream.onReady!({ ...baseline, replayThroughSequence: 3 });
+            await opened('partial');
+            throw new TypeError('Failed to fetch');
+          });
+        } else vi.mocked(discoverAgentConversation).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await act(async () => { held.resolve(); });
+        await waitFor(() => expect(result.current.status).toBe('reconnecting'));
+        expect(visible()).toEqual(durable ? completed.content : previous);
+        unmount();
+        return;
+      }
+      if (scenario === 'changed view') viewId = 'new';
+      await act(async () => {
+        await stream.onReady!({ ...baseline, viewId, ...(scenario === 'empty' ? {} : { replayThroughSequence: 7 }) });
+      });
+      if (scenario === 'empty' || scenario === 'changed view') {
+        expect(visible()).toEqual([]);
+      } else {
+        expect(visible()).toEqual(previous);
+        await act(async () => { await opened('already'); });
+        expect(visible()).toEqual(previous);
+        await act(async () => {
+          await stream.onEvent!(scenario === 'cancel'
+            ? { type: 'item.cancelled', sequence: 7, provisionalId: 'reply', reason: 'superseded' }
+            : { type: 'item.delta', sequence: 7, provisionalId: 'reply',
+              delta: { op: 'text.append', target: 'message.content', text: ' visible and more' } });
+        });
+        await waitFor(() => expect(visible()).toEqual(scenario === 'cancel'
+          ? [] : [{ type: 'text', text: 'already visible and more' }]));
+      }
+      held.resolve();
+      unmount();
+    },
+  );
+
   it.each(['codex', 'pi'])('keeps a completed reply through a same-view gap until durable history catches up for %s', async (agentId) => {
     const run = { agentId, paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     const reply = {

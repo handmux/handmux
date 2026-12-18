@@ -498,8 +498,17 @@ export function useAgentConversation(
   const readingAnchor = useRef<string | null>(null);
   const setReadingAnchor = useCallback((key: string | null) => { readingAnchor.current = key; }, []);
   const loadOlderInFlightRef = useRef<object | null>(null);
+  // Keep the rendered timeline separate from the replacement observation.
+  // Never feed old provisional text into the new stream's delta reducer.
+  const replayRef = useRef<{
+    viewId: string;
+    pendingIds?: string[];
+    fallback?: AgentConversationProjection;
+  } | null>(null);
   const publishVisible = useCallback((next: AgentConversationProjection): void => {
     projectionRef.current = next;
+    if (replayRef.current?.viewId === projectionViewIdRef.current) return;
+    replayRef.current = null;
     setProjection(next);
   }, []);
   // Use the same detached history window as backward paging, but only when a
@@ -567,6 +576,23 @@ export function useAgentConversation(
         if (attempt.questionId) sendAttemptsRef.current.delete(key);
       }
     }
+    // An explicit read or a page confirming the outstanding replies can stand
+    // on its own even if the replacement stream never connects.
+    const reconciled = applyCanonicalConversationAnswers(next, value.items);
+    const recovery = replayRef.current;
+    if (options.follow || !sameView) replayRef.current = null;
+    else if (recovery?.pendingIds) {
+      const confirmed = new Set(value.items.map(item => item.id));
+      if (recovery.pendingIds.every(id => confirmed.has(id))) replayRef.current = null;
+      else {
+        // Some providers assign a new ID on settlement. Keep the authoritative
+        // page as a fallback without guessing which draft the answer replaces.
+        const known = new Set(previous.slots.map(slot => durableItemId(slot.item)));
+        if (value.items.some(item => item.kind === 'message' && item.role === 'assistant' && !known.has(item.id))) {
+          recovery.fallback = reconciled;
+        }
+      }
+    }
     projectionViewIdRef.current = value.viewId;
     if (options.follow || !sameView) {
       readingAnchor.current = null;
@@ -575,7 +601,7 @@ export function useAgentConversation(
     } else if (value.hasMore && !keepsHistoryStart) {
       protectReader(next);
     }
-    publishLatest(applyCanonicalConversationAnswers(next, value.items));
+    publishLatest(reconciled);
     if (!atLatestRef.current) {
       if (previousPage?.viewId === value.viewId) {
         const visible = applyCanonicalConversationAnswers(projectionRef.current, value.items);
@@ -807,6 +833,11 @@ export function useAgentConversation(
       });
     };
 
+    const finishReplay = () => {
+      if (replayRef.current === null) return;
+      replayRef.current = null;
+      setProjection(projectionRef.current);
+    };
     let failures = 0;
     const retry = () => waitForRetry(controller.signal, ++failures === 1 ? 1000 : backoffDelay(failures));
     const connect = async (): Promise<void> => {
@@ -818,6 +849,7 @@ export function useAgentConversation(
           if (!current()) return;
           setDescriptor(discovered);
           if (discovered.capabilities.live === 'poll') {
+            replayRef.current = null;
             await readLatest(discovered.viewId, discovered.historyVersion);
             if (!current()) return;
             clearReconnectNoticeTimer();
@@ -829,6 +861,7 @@ export function useAgentConversation(
             continue;
           }
           let sawTerminalGap = false;
+          let replayThrough: number | undefined;
           let observationViewId = discovered.viewId;
           await streamAgentConversation(run, {
             signal: controller.signal,
@@ -845,7 +878,10 @@ export function useAgentConversation(
               noteActivity();
               observationViewId = checkpoint.viewId;
               takePendingDeltas();
-              // Publish the new observation only when its durable page is ready.
+              replayThrough = checkpoint.replayThroughSequence;
+              if (replayThrough !== undefined && atLatestRef.current && checkpoint.viewId === projectionViewIdRef.current) {
+                replayRef.current ??= { viewId: checkpoint.viewId };
+              }
               publishLatest(discardAgentConversationDrafts(latestProjectionRef.current), true);
               await readLatest(
                 checkpoint.viewId,
@@ -853,6 +889,7 @@ export function useAgentConversation(
                 checkpoint.streamSequence,
               );
               if (current()) {
+                if (replayThrough === undefined) finishReplay();
                 clearReconnectNoticeTimer();
                 setStatus('ready');
                 setError(null);
@@ -863,20 +900,28 @@ export function useAgentConversation(
               if (event.type === 'stream.gap') sawTerminalGap = true;
               if (observationViewId !== projectionViewIdRef.current) return;
               try {
-                if (event.type === 'item.delta' && atLatestRef.current) {
+                if (event.type === 'item.delta' && atLatestRef.current && event.sequence !== replayThrough) {
                   queueDelta(event);
                   return;
                 }
-                if (event.type === 'stream.gap') takePendingDeltas();
+                if (event.type === 'stream.gap') {
+                  takePendingDeltas();
+                  const pendingIds = projectionRef.current.slots.flatMap(slot =>
+                    slot.provisional && slot.provisionalId ? [slot.provisionalId] : []);
+                  if (atLatestRef.current && pendingIds.length) replayRef.current = { viewId: observationViewId, pendingIds };
+                }
                 applyLiveEvents(event);
                 if (event.type === 'history.changed') {
                   await readLatest(event.viewId, event.historyVersion, event.sequence, { historyBarrier: true });
                 } else if (event.type === 'stream.gap') {
                   await readLatest(undefined, undefined, event.sequence);
+                  return;
                 }
+                if (current() && event.sequence === replayThrough) finishReplay();
               } catch {
                 if (current() && observationViewId === projectionViewIdRef.current) {
                   await recoverLatest(event.sequence);
+                  if (current()) finishReplay();
                 }
               }
             },
@@ -890,6 +935,12 @@ export function useAgentConversation(
         } catch (cause) {
           if (current()) setScheduleChanges(undefined);
           if (aborted(cause, controller.signal)) return;
+          if (current() && replayRef.current?.fallback) {
+            takePendingDeltas();
+            const { fallback } = replayRef.current;
+            replayRef.current = null;
+            publishLatest(fallback);
+          }
           if (Date.now() - startedAt >= 20_000) failures = 0;
           clearReconnectNoticeTimer();
           if (cause instanceof UnauthorizedError) {

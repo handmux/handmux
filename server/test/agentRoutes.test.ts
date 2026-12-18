@@ -825,18 +825,29 @@ describe('Agent app facade routes', () => {
     const h = runtime();
     const close = vi.fn();
     h.value.conversation!.open = vi.fn(async (_lease, _request, sink) => {
+      const opening = deferred<void>();
       setTimeout(() => {
-        void sink({ type: 'stream.gap', sequence: 1, afterSequence: 0 });
+        void sink({
+          type: 'item.opened', sequence: 1, provisionalId: 'reply',
+          draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+        });
+        opening.resolve();
+        setTimeout(() => { void sink({ type: 'stream.gap', sequence: 2, afterSequence: 1 }); }, 0);
       }, 0);
       return {
         checkpoint: { viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 },
+        openingDrained: opening.promise,
         close,
       };
     });
     const response = await request(app(h.value)).get('/agents/conversation/live').query(h.lease.ref)
       .expect(200).expect('Content-Type', /text\/event-stream/);
-    expect(response.text).toContain('"type":"ready"');
-    expect(response.text).toContain('"type":"stream.gap"');
+    const frames = response.text.trim().split('\n\n').map((frame: string) => JSON.parse(frame.slice(6)));
+    expect(frames).toMatchObject([
+      { type: 'ready', checkpoint: { streamSequence: 0, replayThroughSequence: 1 } },
+      { type: 'event', event: { type: 'item.opened', sequence: 1 } },
+      { type: 'event', event: { type: 'stream.gap', sequence: 2 } },
+    ]);
     expect(close).toHaveBeenCalledOnce();
   });
 

@@ -147,7 +147,7 @@ describe('Agent Conversation app facade client', () => {
     const chunks = [
       `data: ${JSON.stringify({
         type: 'ready', checkpoint: {
-          viewId: 'view-1', historyVersion: 'history-1', streamSequence: 4,
+          viewId: 'view-1', historyVersion: 'history-1', streamSequence: 4, replayThroughSequence: 6,
         },
       })}\n\n`,
       `data: ${JSON.stringify({
@@ -177,12 +177,12 @@ describe('Agent Conversation app facade client', () => {
       { agentId: 'pi', paneId: '%1', runId: 'run-1', sessionId: 'session-1' },
       {
         expectedViewId: 'view-1',
-        onReady: async (checkpoint) => { order.push(`ready:${checkpoint.streamSequence}`); },
+        onReady: async (checkpoint) => { order.push(`ready:${checkpoint.streamSequence}-${checkpoint.replayThroughSequence}`); },
         onEvent: async (event) => { order.push(`${event.type}:${event.sequence}`); },
       },
     );
 
-    expect(order).toEqual(['ready:4', 'item.opened:5', 'item.delta:6']);
+    expect(order).toEqual(['ready:4-6', 'item.opened:5', 'item.delta:6']);
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/agents/conversation/live?'),
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer agent-stream-token' }),

@@ -7,7 +7,7 @@ import type {
 } from '../src/agent-runtime/conversationTypes.js';
 import type { AgentRunLease } from '../src/agent-runtime/run.js';
 
-function harness() {
+function harness(openingDrained?: Promise<void>) {
   let sink: ConversationEventSink | undefined;
   const close = vi.fn();
   const open = vi.fn(async (
@@ -18,6 +18,7 @@ function harness() {
     sink = next;
     return {
       checkpoint: { viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0 },
+      ...(openingDrained && { openingDrained }),
       close,
     };
   });
@@ -71,6 +72,33 @@ describe('ConversationLiveHub', () => {
     expect(await next(second)).toMatchObject({ value: { sequence: 1 }, done: false });
   });
 
+  it.each(['hub', 'run'])('releases concurrent opening subscribers on %s close', async (mode) => {
+    const h = harness(new Promise(() => {}));
+    const { lease, abort } = run();
+    const hub = new ConversationLiveHub({ conversation: h.conversation });
+    hubs.push(hub);
+    const pending = [hub.subscribe(lease), hub.subscribe(lease)];
+    await h.open.mock.results[0]!.value;
+    if (mode === 'hub') hub.close();
+    else abort.abort();
+    for (const subscriber of pending) await expect(subscriber).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.open).toHaveBeenCalledOnce();
+    expect(h.close).toHaveBeenCalledOnce();
+  });
+
+  it('closes the observation when opening replay fails', async () => {
+    let fail!: (error: Error) => void;
+    const h = harness(new Promise<void>((_, reject) => { fail = reject; }));
+    const { lease } = run();
+    const hub = new ConversationLiveHub({ conversation: h.conversation });
+    hubs.push(hub);
+    const pending = hub.subscribe(lease);
+    await h.open.mock.results[0]!.value;
+    fail(new Error('opening replay failed'));
+    await expect(pending).rejects.toThrow('opening replay failed');
+    expect(h.close).toHaveBeenCalledOnce();
+  });
+
   it('replays events since the shared observation baseline to a late subscriber', async () => {
     const h = harness();
     const { lease } = run();
@@ -84,7 +112,7 @@ describe('ConversationLiveHub', () => {
     expect(await next(first)).toMatchObject({ value: { sequence: 1 } });
 
     const late = await hub.subscribe(lease);
-    expect(late.checkpoint.streamSequence).toBe(0);
+    expect(late.checkpoint).toMatchObject({ streamSequence: 0, replayThroughSequence: 1 });
     expect(await next(late)).toMatchObject({
       value: { type: 'item.opened', sequence: 1, provisionalId: 'item-1' }, done: false,
     });
@@ -115,6 +143,8 @@ describe('ConversationLiveHub', () => {
     }
     const late = await hub.subscribe(lease);
     await append(2051, '尾');
+    expect(late.checkpoint).toMatchObject({ streamSequence: 0, replayThroughSequence: 2050 });
+    expect(reader.checkpoint).not.toHaveProperty('replayThroughSequence');
     expect(await next(late)).toMatchObject({ value: { type: 'item.opened' } });
     expect(await next(late)).toMatchObject({ value: { sequence: 2050, delta: { text: '字'.repeat(2049) } } });
     expect(await next(late)).toMatchObject({ value: { sequence: 2051, delta: { text: '尾' } } });
@@ -305,7 +335,7 @@ describe('ConversationLiveHub', () => {
 
     const late = await hub.subscribe(lease);
     expect(late.checkpoint).toEqual({
-      viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0,
+      viewId: 'view-1', historyVersion: 'history-1', streamSequence: 0, replayThroughSequence: 3,
     });
     expect(await next(late)).toMatchObject({
       value: { type: 'item.opened', sequence: 1, provisionalId: 'tool-1' }, done: false,
