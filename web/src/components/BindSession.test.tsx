@@ -25,25 +25,20 @@ afterEach(() => {
 });
 
 describe('BindSession bottom sheet', () => {
-  it('omits project sessions even on a fresh device and after ownership markers disappear', async () => {
-    const internal = [
-      'hm-a-e467e220-1fe4-48c1-925a-c2b203658ef6',
-      'hm-t-32f92234-b63c-4780-aedf-bae771164a8a',
-      'hm-a-研发-评审-1a2b3c4d',
-      'hm-t-main-shell-abcdef12',
-    ];
+  it('uses project ownership regardless of session name and allows binding released sessions', async () => {
+    const released = 'hm-a-e467e220-1fe4-48c1-925a-c2b203658ef6';
+    const shell = 'hm-t-main-shell-abcdef12';
+    const managed = ['renamed', 'hm-a-研发-评审-1a2b3c4d', 'hm-t-32f92234-b63c-4780-aedf-bae771164a8a'];
     mocks.getSessions.mockResolvedValue([
-      ...internal.map(name => ({ name })),
-      { name: 'renamed', projectOwned: true },
-      { name: 'hm-a-personal' }, { name: 'hm-t-sandbox' },
-      { name: 'rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', backend: 'rex', displayName: internal[0] },
+      ...managed.map(name => ({ name, projectOwned: true })),
+      { name: released }, { name: shell },
     ]);
-    const { container } = render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
-    await screen.findByRole('button', { name: 'hm-a-personal' });
-    const rows = container.querySelectorAll('.bind-session-list .bind-session-row');
-    expect(rows).toHaveLength(3);
-    expect(rows[1]?.textContent).toContain('hm-t-sandbox');
-    expect(rows[2]?.textContent).toContain('Rex');
+    render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
+    const row = await screen.findByRole('button', { name: released });
+    expect(screen.getByRole('button', { name: shell })).toBeTruthy();
+    for (const name of managed) expect(screen.queryByRole('button', { name })).toBeNull();
+    fireEvent.click(row);
+    expect(mocks.onBound).toHaveBeenCalledWith(released);
   });
 
   it('lists unbound sessions and binds one directly from the picker', async () => {
