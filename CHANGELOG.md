@@ -16,6 +16,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复长回答输出时切换到其他对话再切回，可能要等回答完成才能看到新内容的问题。
 - 长回答滑到最底部时，仍可点「跳转到开头」回到这条回答的开头。
 - 改善手机键盘弹出后，项目表单、目录选择和工作区恢复等窗口中的输入框被顶出屏幕或遮挡的问题。
 - 修复长回答持续输出时，上下滑动列表、表格或 Mermaid 图表会被拉回原处的问题。

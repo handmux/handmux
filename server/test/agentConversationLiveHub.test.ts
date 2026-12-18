@@ -91,6 +91,58 @@ describe('ConversationLiveHub', () => {
     expect(h.open).toHaveBeenCalledOnce();
   });
 
+  it('resumes a long reply during grace and delivers new deltas after the full replay', async () => {
+    const h = harness();
+    const { lease } = run();
+    const hub = new ConversationLiveHub({ conversation: h.conversation });
+    hubs.push(hub);
+    const first = await hub.subscribe(lease);
+    await h.emit({
+      type: 'item.opened', sequence: 1, provisionalId: 'reply',
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+    });
+    await next(first);
+    first.close();
+    const append = (sequence: number) => h.emit({
+      type: 'item.delta', sequence, provisionalId: 'reply',
+      delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text: String(sequence) },
+    });
+    for (let i = 2; i <= 513; i++) await append(i);
+    const returning = await hub.subscribe(lease);
+    await append(514);
+    expect(await next(returning)).toMatchObject({ value: { type: 'item.opened', sequence: 1 } });
+    for (let i = 2; i <= 514; i++) {
+      expect(await next(returning)).toMatchObject({ value: { type: 'item.delta', sequence: i } });
+    }
+    const waiting = next(returning);
+    await append(515);
+    expect(await waiting).toMatchObject({ value: { type: 'item.delta', sequence: 515 } });
+    expect(h.open).toHaveBeenCalledOnce();
+  });
+
+  it('discards unread replay on live overflow and reports the last sequence actually read', async () => {
+    const h = harness();
+    const { lease } = run();
+    const hub = new ConversationLiveHub({ conversation: h.conversation, maxBufferedEvents: 1 });
+    hubs.push(hub);
+    const first = await hub.subscribe(lease);
+    const open = (sequence: number) => h.emit({
+      type: 'item.opened', sequence, provisionalId: String(sequence),
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+    });
+    await open(1);
+    await next(first);
+    await open(2);
+    const late = await hub.subscribe(lease);
+    expect(await next(late)).toMatchObject({ value: { sequence: 1 } });
+    await open(3);
+    await open(4);
+    expect(await next(late)).toEqual({
+      value: { type: 'stream.gap', sequence: 4, afterSequence: 1 }, done: false,
+    });
+    expect(await next(late)).toEqual({ value: undefined, done: true });
+  });
+
   it('drops only a slow subscriber with a precise gap', async () => {
     const h = harness();
     const { lease } = run();

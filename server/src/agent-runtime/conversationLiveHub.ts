@@ -50,6 +50,7 @@ class EventQueue implements ConversationLiveSubscription {
   readonly checkpoint: ConversationLiveHandle['checkpoint'];
   readonly #maxBufferedEvents: number;
   readonly #detach: () => void;
+  readonly #replay: ConversationEvent[];
   readonly #values: ConversationEvent[] = [];
   #waiting: ((result: IteratorResult<ConversationEvent>) => void) | undefined;
   #closed = false;
@@ -59,11 +60,15 @@ class EventQueue implements ConversationLiveSubscription {
 
   constructor(
     checkpoint: ConversationLiveHandle['checkpoint'],
+    replay: readonly ConversationEvent[],
     maxBufferedEvents: number,
     detach: () => void,
   ) {
     this.checkpoint = Object.freeze(structuredClone(checkpoint));
     this.#lastReadSequence = checkpoint.streamSequence;
+    // Freeze the bounded prefix at subscription. Only events arriving after
+    // this point count against the slow-reader limit. Clone payloads on read.
+    this.#replay = replay.slice();
     this.#maxBufferedEvents = maxBufferedEvents;
     this.#detach = detach;
   }
@@ -71,7 +76,7 @@ class EventQueue implements ConversationLiveSubscription {
   [Symbol.asyncIterator](): AsyncIterator<ConversationEvent> { return this; }
 
   next(): Promise<IteratorResult<ConversationEvent>> {
-    const value = this.#values.shift();
+    const value = this.#replay.shift() ?? this.#values.shift();
     if (value) {
       this.#lastReadSequence = value.sequence;
       return Promise.resolve({ value: structuredClone(value), done: false });
@@ -99,6 +104,7 @@ class EventQueue implements ConversationLiveSubscription {
       return;
     }
     if (this.#values.length >= this.#maxBufferedEvents) {
+      this.#replay.length = 0;
       this.#values.splice(0);
       this.#values.push({
         type: 'stream.gap',
@@ -120,7 +126,7 @@ class EventQueue implements ConversationLiveSubscription {
     if (this.#closed || this.#finishWhenEmpty) return;
     this.#finishWhenEmpty = true;
     this.#detachOnce();
-    if (!this.#values.length && this.#waiting) {
+    if (!this.#replay.length && !this.#values.length && this.#waiting) {
       const waiting = this.#waiting;
       this.#waiting = undefined;
       this.#closed = true;
@@ -131,6 +137,7 @@ class EventQueue implements ConversationLiveSubscription {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#replay.length = 0;
     this.#values.splice(0);
     this.#detachOnce();
     if (this.#waiting) {
@@ -200,11 +207,10 @@ export class ConversationLiveHub {
       throw new ConversationLiveHubError('stale_view', 'Conversation view is stale');
     }
     let subscription!: EventQueue;
-    subscription = new EventQueue(baseline, this.#maxBufferedEvents, () => {
+    subscription = new EventQueue(baseline, shared.replay, this.#maxBufferedEvents, () => {
       this.#detach(shared!, subscription);
     });
     shared.subscribers.add(subscription);
-    for (const event of shared.replay) subscription.push(event);
     return subscription;
   }
 
