@@ -68,9 +68,8 @@ function withinBottomJumpThreshold(element: HTMLElement): boolean {
 
 // Rows and Markdown blocks are laid out in document order. Avoid measuring
 // every message or list item on each scroll event.
-function firstVisibleIndex(rows: HTMLCollection, viewportTop: number) {
+function firstVisibleIndex(rows: HTMLCollection, viewportTop: number, high = rows.length) {
   let low = 0;
-  let high = rows.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
     if (rows[mid]!.getBoundingClientRect().bottom <= viewportTop + 1) low = mid + 1;
@@ -79,36 +78,58 @@ function firstVisibleIndex(rows: HTMLCollection, viewportTop: number) {
   return low;
 }
 
-function markdownItems(block: Element) {
-  if (block.matches('ul, ol')) return block.children;
-  if (!block.classList.contains('chat-copy-block')) return;
-  return block.querySelector<HTMLTableElement>(':scope > .md-table-scroll > table')?.rows;
-}
-
-// A long answer can reflow above the reader without moving its message row.
-// Appending Markdown can replace a whole list, so retain its position as well.
+// Track the vertical block at the reading edge, even inside nested Markdown.
+// Only measure the path while capturing the position, never on each token.
 function markdownAnchor(row: HTMLElement, viewportTop: number) {
   const body = row.querySelector(':scope > .chat-md');
   if (!body) return null;
-  const index = firstVisibleIndex(body.children, viewportTop);
-  const block = body.children.item(index);
-  if (!block) return null;
-  const items = markdownItems(block);
-  const itemIndex = items ? firstVisibleIndex(items, viewportTop) : -1;
-  const blockTag = block.tagName;
-  const useItem = !!items && itemIndex < items.length;
-  let target = useItem ? items[itemIndex]! : block;
-  const offset = target.getBoundingClientRect().top - viewportTop;
-  const resolve = () => {
-    if (row.contains(target)) return target;
-    const next = body.children.item(index);
-    if (!next || next.tagName !== blockTag || !row.contains(next)) return null;
-    const replacement = useItem ? markdownItems(next)?.item(itemIndex) : next;
-    if (replacement?.tagName !== target.tagName) return null;
-    target = replacement;
-    return target;
+  const path: Array<{ node: Element; index: number; offset: number }> = [];
+  let parent = body;
+  while (parent.childElementCount) {
+    const children = parent.children;
+    // Floating controls at the end break the vertical ordering used by binary search.
+    let end = children.length;
+    while (end && children[end - 1]!.classList.contains('chat-copy-ignore')) end--;
+    const index = firstVisibleIndex(children, viewportTop, end);
+    if (index === end) break;
+    const node = children[index]!;
+    const offset = node.getBoundingClientRect().top - viewportTop;
+    if ((path.length && offset > 1) || node.classList.contains('chat-copy-ignore')) break;
+    const { display, position } = getComputedStyle(node);
+    if (!display || display.startsWith('inline') || display === 'table-cell' || display === 'none'
+      || position === 'absolute' || position === 'fixed') break;
+    path.push({ node, index, offset });
+    parent = node;
+  }
+
+  return () => {
+    const target = path.at(-1);
+    if (!target || row.contains(target.node)) return target;
+    // Replaced subtree: replay matching steps, stopping at the nearest surviving ancestor.
+    if (!row.contains(body)) return;
+    let current = body;
+    for (const [depth, step] of path.entries()) {
+      let index = step.index;
+      const previous = step.node.parentElement;
+      // A leading text node can gain or lose a paragraph wrapper in a replaced
+      // container. Only shift a nested path when that same text moved inside it.
+      if (depth && step !== target && previous && previous !== current
+        && current.children[index]?.tagName !== step.node.tagName) {
+        const before = previous.firstChild;
+        const after = current.firstChild;
+        if (before instanceof Text && before.data.trim() && after?.firstChild?.nodeValue === before.data) index++;
+        else if (after instanceof Text && after.data.trim() && before?.firstChild?.nodeValue === after.data) index--;
+      }
+      const next = current.children.item(index);
+      if (!next || next.tagName !== step.node.tagName || next.classList.contains('chat-copy-ignore')) {
+        path.length = depth;
+        break;
+      }
+      step.index = index;
+      step.node = current = next;
+    }
+    return path.at(-1);
   };
-  return { offset, resolve };
 }
 
 function visiblePageAnchor(element: HTMLElement, reading = false) {
@@ -644,9 +665,9 @@ export default function AgentConversationView({
         // React keeps the row keyed by message ID. Correct only the remaining
         // displacement after any native scroll anchoring, before the next paint.
         const viewportTop = element.getBoundingClientRect().top;
-        const block = anchor.block?.resolve();
-        const delta = (block ?? anchor.row).getBoundingClientRect().top - viewportTop
-          - (block ? anchor.block!.offset : anchor.offset);
+        const block = anchor.block?.();
+        const delta = (block?.node ?? anchor.row).getBoundingClientRect().top - viewportTop
+          - (block?.offset ?? anchor.offset);
         const scrolled = element.scrollTop - anchor.scrollTop;
         if (scrolled && Math.abs(delta + scrolled) < 1 && beforeLayoutTop !== anchor.scrollTop) {
           // Respect a user scroll ahead of its event, but discard any additional
