@@ -10,6 +10,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Changed
 
+- `handmux update` 和 `handmux upgrade` 在升级前显示当前版本，安装后显示实际版本变化。版本未变时会明确提示。
 - 项目标签栏的返回按钮改用小房子图标。回答末尾的信息按钮在左，复制按钮在右。
 
 ### Fixed

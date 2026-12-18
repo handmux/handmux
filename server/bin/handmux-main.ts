@@ -293,8 +293,9 @@ function version(): void {
 }
 
 function currentVersion(): string {
-  const version = recordOf(requireOpt('../package.json'))?.version;
-  if (typeof version !== 'string') throw new Error('package version is missing');
+  // npm may replace this package during update. require() would return the pre-install version.
+  const version = recordOf(JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')))?.version;
+  if (typeof version !== 'string' || !version.trim()) throw new Error('package version is missing');
   return version;
 }
 
@@ -302,13 +303,21 @@ function currentVersion(): string {
 // restart a running instance; on success we refresh the update cache so the "upgrade available" notice
 // clears, and remind them to `handmux restart` to actually run the new code.
 function updateCmd(): void {
+  const current = currentVersion();
+  console.log(t('update.current', { current }));
   if (isBrewInstall(SELF_REAL)) { console.log(t('update.brew')); return; }
   console.log(t('update.running'));
   const r = spawnSync('npm', ['install', '-g', `${PKG_NAME}@latest`], { stdio: 'inherit' });
   if (r.status === 0) {
+    let installed: string | undefined;
+    try { installed = currentVersion(); } catch { /* The install may have moved to another prefix. */ }
+    if (!installed) console.log(t('update.unverified'));
+    else if (installed === current) console.log(t('update.unchanged', { current }));
+    else {
+      console.log(t('update.done', { current, installed }));
+      console.log(t('update.restartHint'));
+    }
     runUpdateCheck(HOME);
-    console.log(t('update.done'));
-    console.log(t('update.restartHint'));
   } else {
     console.log(t('update.failed', { pkg: PKG_NAME }));
     process.exitCode = 1;

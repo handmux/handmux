@@ -150,7 +150,10 @@ export default {
   'update.howBrew': '     upgrade:  brew upgrade handmux',
   'update.brew': 'This handmux was installed with Homebrew — upgrade it with:  brew upgrade handmux',
   'update.running': 'Upgrading handmux (npm i -g handmux@latest)…',
-  'update.done': '✓ handmux updated.',
+  'update.current': 'Current handmux version: v{current}',
+  'update.done': '✓ handmux updated: v{current} → v{installed}',
+  'update.unchanged': 'handmux is still at v{current}.',
+  'update.unverified': 'npm finished installing, but the installed version could not be verified. Run `handmux --version` to check.',
   'update.restartHint': '  run `handmux restart` to run the new version.',
   'update.failed': '✗ Upgrade failed. Try manually: npm i -g {pkg}@latest (may need sudo).',
 

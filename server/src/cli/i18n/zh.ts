@@ -149,7 +149,10 @@ export default {
   'update.howBrew': '     升级:  brew upgrade handmux',
   'update.brew': '这个 handmux 是用 Homebrew 安装的 — 请用:  brew upgrade handmux 升级',
   'update.running': '正在升级 handmux(npm i -g handmux@latest)…',
-  'update.done': '✓ handmux 已更新。',
+  'update.current': 'handmux 当前版本：v{current}',
+  'update.done': '✓ handmux 已更新：v{current} → v{installed}',
+  'update.unchanged': 'handmux 版本未变，仍为 v{current}。',
+  'update.unverified': 'npm 安装完成，暂时无法确认安装版本。请运行 `handmux --version` 查看。',
   'update.restartHint': '  运行 `handmux restart` 以启用新版本。',
   'update.failed': '✗ 升级失败。请手动运行:npm i -g {pkg}@latest(可能需要 sudo)。',
 

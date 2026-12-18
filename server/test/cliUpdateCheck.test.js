@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -8,6 +9,45 @@ import {
   refreshLatestAsync, CHECK_INTERVAL_MS, isBrewInstall,
 } from '../src/cli/updateCheck.js';
 import { tmpHome } from './tmphome.js';
+
+describe('handmux update', () => {
+  // Exercise the actual CLI in an isolated prefix. Only the fixture npm is on PATH.
+  function update(result, command = 'update') {
+    const home = tmpHome();
+    const bin = path.join(home, 'bin');
+    const cli = path.join(bin, 'handmux.js');
+    fs.mkdirSync(bin);
+    fs.copyFileSync(path.resolve(import.meta.dirname, '../dist/bin/handmux.js'), cli);
+    fs.symlinkSync(path.resolve(import.meta.dirname, '../dist/src'), path.join(home, 'src'));
+    fs.writeFileSync(path.join(home, 'package.json'), '{"type":"module","version":"1.2.3"}');
+    fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh
+if [ "$1" = view ]; then echo '{"version":"9.9.9"}'; exit 0; fi
+[ "$1" = install ] || exit 1
+${result}
+`, { mode: 0o755 });
+    return spawnSync(process.execPath, [cli, command], {
+      env: { HOME: home, PATH: bin, HANDMUX_LANG: 'zh' }, encoding: 'utf8', timeout: 5000,
+    });
+  }
+
+  it('reports the actual local change even when the registry advertises a different version', () => {
+    const r = update(`echo '{"version":"1.2.4"}' > "$HOME/package.json"`);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('当前版本：v1.2.3');
+    expect(r.stdout).toContain('v1.2.3 → v1.2.4');
+    expect(r.stdout).not.toContain('9.9.9');
+    expect(r.stdout).toContain('handmux restart');
+  });
+
+  it('distinguishes unchanged, unreadable and failed installs', () => {
+    expect(update('exit 0', 'upgrade').stdout).toContain('版本未变，仍为 v1.2.3');
+    expect(update('echo "{}" > "$HOME/package.json"').stdout).toContain('handmux --version');
+    const failed = update('exit 1');
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toContain('当前版本：v1.2.3');
+    expect(failed.stdout).not.toContain('handmux restart');
+  });
+});
 
 // A fake async child: `stdout` streams the given output, then `close` fires with the exit code.
 function fakeChild(out, code) {
