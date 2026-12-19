@@ -270,7 +270,9 @@ export function createProjectAgentLaunchService(options: {
     const previous=store().list(projectId).find(row=>row.historyRequestId===requestId);
     if(previous){
      if(previous.expectedSession?.agentId!==selected.agentId || previous.expectedSession.sessionId!==selected.sessionId)return invalidHistory();
-     return roles.getProjectAgent(projectId,previous.roleId);
+     const existing=await roles.getProjectAgent(projectId,previous.roleId);
+     if(existing.name!==name)return invalidHistory();
+     return existing;
     }
     const verified=await history.verify(selected,project.rootPath,AbortSignal.timeout(15_000),undefined,true);
     try{

@@ -1,3 +1,7 @@
+import { isSessionId } from '../tmux/commands.js';
+import { invalidHistory, type HistoryService } from '../agent-runtime/agentHistory.js';
+import type { ProjectTaskRuntime } from '../projectTask/runtime.js';
+import type { RealPathResult } from '../docs.js';
 import { ScheduledError } from '../agent-runtime/scheduledMessages.js';
 import express from 'express';
 import { isTerminalPaneId } from '../terminalBackends.js';
@@ -69,16 +73,49 @@ function run(value: unknown): AgentRunRef | null {
 
 // Auth is applied by the parent /api router. This is Handmux's own app facade, not a public Connector
 // protocol: it exposes normalized Core objects and never socket paths, credentials, native payloads, or wire.
-export function agentRoutes({ runtime }: { runtime: AgentFacadeRuntime }): express.Router {
+export function agentRoutes({ runtime, agentHistory, projectTask, docs, home }: {
+  runtime: AgentFacadeRuntime;
+  agentHistory?: HistoryService | undefined;
+  projectTask?: ProjectTaskRuntime | null | undefined;
+  docs?: { resolveCwd(cwd: unknown): Promise<RealPathResult> };
+  home?: string;
+}): express.Router {
   const router = express.Router();
   let conversationLive: ConversationLiveHub | undefined;
   let interactionLive: InteractionLiveHub | undefined;
 
   router.get('/agents/capabilities', (_req, res) => res.json({
-    adapters: runtime.capabilities(),
+    adapters: runtime.capabilities().map(adapter => agentHistory?.supports(adapter.id)
+      ? {...adapter, capabilities: {...adapter.capabilities, sessionHistory: true}} : adapter),
     health: runtime.health(),
     runs: runtime.activeRuns(),
   }));
+
+  if (agentHistory && docs) router.post('/agents/history', async (req, res, next) => {
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    res.once('close', cancel);
+    try {
+      const body = record(req.body);
+      if (!body || !text(body.agentId, 64) || !agentHistory.supports(body.agentId)
+        || (body.backend !== undefined && body.backend !== 'tmux' && body.backend !== 'rex')) return invalidHistory();
+      const {tmuxSession} = body;
+      if (tmuxSession !== undefined && (!isSessionId(tmuxSession) || body.backend === 'rex' || body.projectId !== undefined)) return invalidHistory();
+      const target = tmuxSession ? {tmuxSession} : body.backend === 'rex' ? 'rex' : 'tmux';
+      let cwd = body.cwd;
+      if (body.projectId !== undefined) {
+        if (!text(body.projectId, 128) || !projectTask || cwd !== undefined || body.backend === 'rex') return invalidHistory();
+        const project = await projectTask.requireStore().getProject(body.projectId);
+        if (project.archivedAt) return invalidHistory();
+        cwd = project.rootPath;
+      }
+      const dir = await docs.resolveCwd(cwd === '' ? home : cwd);
+      if ('error' in dir) return invalidHistory();
+      const sessions = await agentHistory.list(body.agentId, dir.real, abort.signal, target);
+      res.set('Cache-Control','no-store').json({sessions});
+    } catch (error) { next(error); }
+    finally { res.off('close', cancel); }
+  });
 
   router.get('/agents/inbox', (_req, res) => res.json(runtime.inbox.read()));
 

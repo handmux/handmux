@@ -68,7 +68,8 @@ function readCodexProbe(cwd:string,signal:AbortSignal,{
      send({method:'initialized',params:{}});
      if(history && !sessionId){
       readingThread=true;
-      send({id:4,method:'thread/list',params:{cwd,archived:false,limit:100,sortKey:'updated_at',sortDirection:'desc'}});
+      // Omitting modelProviders silently hides the same directory's sessions after a provider switch.
+      send({id:4,method:'thread/list',params:{cwd,archived:false,modelProviders:[],limit:100,sortKey:'updated_at',sortDirection:'desc'}});
      }else if(directoryOnly || history)readThread();
      else send({id:2,method:'config/read',params:{cwd,includeLayers:false}});
     }else if(message.id===4 && history && !sessionId && readingThread){

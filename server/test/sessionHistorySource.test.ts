@@ -40,7 +40,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   const {id,method,params}=JSON.parse(line);
   if(!id)return;
   const result=method==='initialize'?{}:
-    method==='thread/list' && params.cwd===process.cwd() && params.sortDirection==='desc'?
+    method==='thread/list' && params.cwd===process.cwd() && params.sortDirection==='desc' && Array.isArray(params.modelProviders) && params.modelProviders.length===0?
     {data:${JSON.stringify(data)}}:
     method==='thread/read' && params.includeTurns===false?
     {thread:{...${JSON.stringify(entry)},id:params.threadId,sessionId:params.threadId}}:null;

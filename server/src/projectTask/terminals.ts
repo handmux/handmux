@@ -28,6 +28,7 @@ export interface ProjectTerminalIntent {
         name: string;
         cwd: string | null;
         cmd: string;
+        history?: {agentId:string;sessionId:string};
     };
 }
 export function createProjectTerminalStore(db: DatabaseSync, notifyWrite: () => void) {

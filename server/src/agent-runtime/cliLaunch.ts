@@ -2,7 +2,7 @@ import type { AgentRunLease } from './run.js';
 
 /** Provider-only launch material. Never accepted from, or returned to, an HTTP client. */
 export interface PreparedAgentLaunch { executable: string; args: string[] }
-export type ReadLaunchEnvironment = (keys: readonly string[], options?: {allowAbsentServer: true}) => Promise<NodeJS.ProcessEnv>;
+export type ReadLaunchEnvironment = (keys: readonly string[], options?: {allowAbsentServer: true} | {tmuxSession: string}) => Promise<NodeJS.ProcessEnv>;
 export interface AgentCliLaunchAdapterV1 {
   apiVersion: 1;
   prepare(input: { cwd: string; instructions: string }, signal: AbortSignal): Promise<PreparedAgentLaunch>;

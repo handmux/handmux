@@ -1,3 +1,4 @@
+import type { HistoryService } from './agent-runtime/agentHistory.js';
 import type {ProjectTerminalRuntime} from './projectTask/terminalRuntime.js';
 import type { ProjectAgentLaunchService } from './projectTask/agentLaunch.js';
 // API composition root. Applies auth + JSON parsing, then mounts the per-domain route modules under
@@ -72,6 +73,7 @@ export interface CreateApiRouterOptions {
   previewDomain?: string | null;
   workspace?: WorkspaceService | null;
   apiErrors?: ApiErrorOptions;
+  agentHistory?: HistoryService;
   agentRuntime?: AgentRuntime | null;
   additionalManagedPanes?: Parameters<typeof systemRoutes>[0]['additionalManagedPanes'];
   projectTask?: ProjectTaskRuntime | null;
@@ -99,7 +101,7 @@ export function createApiRouter({
   browserBootstrap,
   previewDomain,
   workspace,
-  agentRuntime,
+  agentRuntime, agentHistory,
   additionalManagedPanes,
   projectTask,
   projectTaskExecution,
@@ -152,6 +154,7 @@ export function createApiRouter({
     token, commands, docs, git, push, notifications, claudeEvents, deviceAuth,
     agentIdentity: agentRuntime ?? legacyAgentIdentity,
     uploadExts, maxUploadBytes, asrEnv, shortcuts, home, stateFile,
+    ...(agentHistory ? { agentHistory } : {}),
     ...(agentRuntime !== undefined ? { agentRuntime } : {}),
     ...(additionalManagedPanes ? { additionalManagedPanes } : {}),
     ...(projectAgentLaunch !== undefined ? { projectAgentLaunch } : {}),
@@ -179,7 +182,7 @@ export function createApiRouter({
   // preview-domain wiring out of this unused fallback route so capability reporting does not require
   // the worker-owned bootstrap ticket store.
   r.use('/browser-proxy', browserRoutes(browser ? deps : { ...deps, previewDomain: null }));
-  if (agentRuntime) r.use(agentRoutes({ runtime: agentRuntime }));
+  if (agentRuntime) r.use(agentRoutes({ runtime: agentRuntime, agentHistory, projectTask, docs, home }));
   if (projectTask) r.use(projectTaskRoutes({
     runtime: projectTask,
     ...(projectTaskExecution ? {execution: projectTaskExecution} : {}),

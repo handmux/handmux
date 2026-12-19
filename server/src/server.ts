@@ -1,3 +1,5 @@
+import { builtinHistory } from './agents/builtinHistory.js';
+import { createProjectAgentLaunchStore } from './projectTask/agentLaunchStore.js';
 import type { LivePane } from './agent-runtime/adapter.js';
 import {createProjectTerminalRuntime} from './projectTask/terminalRuntime.js';
 import {createProjectTerminalTmux} from './projectTask/terminalTmux.js';
@@ -447,7 +449,21 @@ const agentRuntime = createBuiltinAgentRuntime({
     ), pane, threadId);
   },
 });
+const projectCarrier = createOwnedAgentTmux(commands.runTmux, commands.paneSnapshot);
+const agentHistory = builtinHistory({
+  environment: projectCarrier.readLaunchEnvironment!,
+  active: () => agentRuntime.activeRuns(),
+  bound(exceptRole) {
+    const db = projectTask.requireDatabase();
+    const projects = new Set(db.prepare('SELECT id FROM projects WHERE archived_at IS NULL').all().map(row => row.id));
+    return createProjectAgentLaunchStore(db, () => {}).list().flatMap(row => {
+      if (row.roleId === exceptRole || !projects.has(row.projectId)) return [];
+      return [...(row.nativeSession ? [row.nativeSession] : []), ...(row.expectedSession ? [row.expectedSession] : [])];
+    });
+  },
+});
 const projectAgentLaunch = createProjectAgentLaunchService({
+    history: agentHistory,
     conversation: agentRuntime.conversation,
     onProcessHandoff: (paneId,result)=>console.info('[handmux] Project Agent process handoff',paneId,result),
     processGeneration: identity=>agentProcess.inspectProcessGenerationFresh!(identity),
@@ -456,11 +472,11 @@ const projectAgentLaunch = createProjectAgentLaunchService({
       if(pids)for(const row of group)pids.add(row.pid);
       return group.some(row=>row.pid===identity.pid && row.startedAt===identity.startedAt && row.tty===identity.tty);
     },
-    runtime: projectTask, carrier: createOwnedAgentTmux(commands.runTmux, commands.paneSnapshot), lock: workspaceLock,
+    runtime: projectTask, carrier: projectCarrier, lock: workspaceLock,
     launchFor: id => agentRuntime.cliLaunchFor(id), currentRun: pane => agentRuntime.runs.currentForPane(pane),
   });
 const projectTaskExecution=createProjectTaskExecutionService({runtime:projectTask,agentLaunch:projectAgentLaunch,agentRuntime});
-const projectTerminals=createProjectTerminalRuntime({runtime:projectTask,currentRun:pane=>agentRuntime.runs.currentForPane(pane),carrier:createProjectTerminalTmux(commands.runTmux, undefined, undefined, commands.paneSnapshot),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
+const projectTerminals=createProjectTerminalRuntime({history:agentHistory,runtime:projectTask,currentRun:pane=>agentRuntime.runs.currentForPane(pane),carrier:createProjectTerminalTmux(commands.runTmux, undefined, undefined, commands.paneSnapshot),lock:workspaceLock,resolveCwd:cwd=>defaultDocs.resolveCwd(cwd)});
 const inboxPush = new InboxPushProjection({
   inbox: agentRuntime.inbox,
   runs: agentRuntime.runs,
@@ -552,7 +568,7 @@ app.use('/api/browser-proxy', apiRequestContext(), authenticate, express.json(),
 app.use('/api', createApiRouter({
   additionalManagedPanes: agentPanes.requireRexMembership,
   token, events, uploadExts, previews, shortcuts: cfg.shortcuts, workspace, previewDomain,
-  agentRuntime, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
+  agentRuntime, agentHistory, projectTask, projectTaskExecution, projectAgentLaunch, projectTerminals, apiAccounts, authentication: authenticate, deviceAuth: true, shortcutState,
   terminalBackends,
   agentIntegrationContext,
 }));

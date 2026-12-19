@@ -155,3 +155,17 @@ it('rejects unverified environment reads and ambiguous update patterns',async()=
   await expect(createOwnedAgentTmux(run).readLaunchEnvironment!(['HOME'])).rejects.toThrow();
  }
 });
+it('reads an existing window destination environment before global values, respecting explicit unsets',async()=>{
+ const run=vi.fn(async(args:string[])=>{
+  if(args[1]==='-t' && args[2]==='$7'){
+   if(args[3]==='CODEX_HOME')return 'CODEX_HOME=/session';
+   if(args[3]==='CODEX_SQLITE_HOME')return '-CODEX_SQLITE_HOME';
+   throw Error('unknown variable: HOME');
+  }
+  if(args.join(' ')==='show-environment -g HOME')return 'HOME=/global';
+  throw Error('unexpected command');
+ });
+ const read=createOwnedAgentTmux(run).readLaunchEnvironment!;
+ expect(await read(['HOME','CODEX_HOME','CODEX_SQLITE_HOME'],{tmuxSession:'$7'}))
+  .toStrictEqual({HOME:'/global',CODEX_HOME:'/session',CODEX_SQLITE_HOME:undefined});
+});

@@ -1,3 +1,4 @@
+import { historySelection, withHistoryCommand, type HistoryService } from '../agent-runtime/agentHistory.js';
 import type { ProjectCarrierRead } from '../agent-runtime/ownedProjectTmux.js';
 import { randomUUID } from 'node:crypto';
 import { AgentLaunchNotCreatedError } from '../agent-runtime/cliLaunch.js';
@@ -38,6 +39,7 @@ export interface ProjectTerminalCarrier {
     command(intent: ProjectTerminalIntent, cmd: string, beforeWrite: () => Promise<void>): Promise<void>;
 }
 export function createProjectTerminalRuntime(options: {
+    history?: HistoryService;
     runtime: ProjectTaskRuntime;
     currentRun?: (paneId: string) => AgentRunLease | null;
     carrier: ProjectTerminalCarrier;
@@ -296,7 +298,8 @@ export function createProjectTerminalRuntime(options: {
                     throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Startup command must be a single line');
                 if (input.cwd !== undefined && typeof input.cwd !== 'string')
                     throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'Directory must be a path');
-                const frozen = { name, cwd: typeof input.cwd === 'string' ? input.cwd : null, cmd };
+                const history = input.history === undefined ? undefined : historySelection(input.history);
+                const frozen = { name, cwd: typeof input.cwd === 'string' ? input.cwd : null, cmd, ...(history ? {history} : {}) };
                 if (previous) {
                     if (previous.adoption) throw new PublicApiError(409, 'VERSION_CONFLICT', 'This request was used to move an existing terminal');
                     if (previous.input && JSON.stringify(previous.input) !== JSON.stringify(frozen))
@@ -306,32 +309,34 @@ export function createProjectTerminalRuntime(options: {
                 const cwd = await options.resolveCwd(input.cwd === undefined ? project.rootPath : input.cwd as string);
                 if ('error' in cwd)
                     throw new PublicApiError(cwd.status, 'PROJECT_TERMINAL_VALIDATION', cwd.error);
-                const id = randomUUID(), operationId = randomUUID(), now = new Date().toISOString();
-                const intent: ProjectTerminalIntent = { terminal: { id, projectId, name: name || 'Terminal', description: '', cwd: cwd.real, version: 1, createdAt: now, updatedAt: now }, requestId, ownerToken: randomUUID(), operationId, sessionName: `hm-t-${operationId}`, cwd: cwd.real, cmd, input: frozen, phase: 'prepared', cmdPhase: 'prepared' };
-                await active(projectId);
-                assertRequestAuthority();
-                store().put(intent);
-                intent.phase = 'dispatched';
-                store().put(intent);
-                creating.add(intent.operationId);
-                let observed: CarrierObservation;
-                try {
-                    observed = await options.carrier.create(intent, async () => { await active(projectId); assertRequestAuthority(); });
-                }
-                catch (error) {
+                return withHistoryCommand(options.history, history, cwd.real, cmd, 'tmux', async command => {
+                    const id = randomUUID(), operationId = randomUUID(), now = new Date().toISOString();
+                    const intent: ProjectTerminalIntent = { terminal: { id, projectId, name: name || 'Terminal', description: '', cwd: cwd.real, version: 1, createdAt: now, updatedAt: now }, requestId, ownerToken: randomUUID(), operationId, sessionName: `hm-t-${operationId}`, cwd: cwd.real, cmd: command, input: frozen, phase: 'prepared', cmdPhase: 'prepared' };
+                    await active(projectId);
                     assertRequestAuthority();
-                    if (error instanceof AgentLaunchNotCreatedError) {
-                        store().discardReservation(intent);
-                        throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'The terminal directory is unavailable. Choose or restore the directory and retry.');
+                    store().put(intent);
+                    intent.phase = 'dispatched';
+                    store().put(intent);
+                    creating.add(intent.operationId);
+                    let observed: CarrierObservation;
+                    try {
+                        observed = await options.carrier.create(intent, async () => { await active(projectId); assertRequestAuthority(); });
                     }
-                    if (error instanceof PublicApiError || error instanceof ProjectTaskError)
-                        throw error;
-                    observed = { kind: 'unknown' };
-                }
-                finally {
-                    creating.delete(intent.operationId);
-                }
-                return finishCreation(intent, observed, 'created');
+                    catch (error) {
+                        assertRequestAuthority();
+                        if (error instanceof AgentLaunchNotCreatedError) {
+                            store().discardReservation(intent);
+                            throw new PublicApiError(400, 'PROJECT_TERMINAL_VALIDATION', 'The terminal directory is unavailable. Choose or restore the directory and retry.');
+                        }
+                        if (error instanceof PublicApiError || error instanceof ProjectTaskError)
+                            throw error;
+                        observed = { kind: 'unknown' };
+                    }
+                    finally {
+                        creating.delete(intent.operationId);
+                    }
+                    return finishCreation(intent, observed, 'created');
+                });
             });
         },
     };

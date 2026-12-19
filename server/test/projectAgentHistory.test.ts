@@ -57,6 +57,7 @@ describe('adding a project Agent from native history',()=>{
     const role=(await auth(request(f.app).post(f.base)).send(input).expect(201)).body;
     const retry=(await auth(request(f.app).post(f.base)).send(input).expect(201)).body;
     expect(retry.id).toBe(role.id);
+    await auth(request(f.app).post(f.base)).send({...input,name:'Changed'}).expect(400);
     expect(f.store.get(role.id)?.nativeSession).toBeUndefined();
     expect(f.create).not.toHaveBeenCalled();
     const url=f.base+'/'+role.id;

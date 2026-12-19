@@ -12,12 +12,14 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapsh
    // A detached new-session inherits global values, with update-environment overrides
    // from this tmux client. Read only the names requested by the provider.
    if(keys.some(key=>!/^[A-Z_][A-Z0-9_]*$/.test(key)))throw Error('Invalid launch environment name');
+   const session=options && 'tmuxSession' in options ? options.tmuxSession : undefined;
+   if(session!==undefined && !/^\$\d+$/.test(session))throw Error('Invalid launch session');
    let updated:string[];
-   try{updated=(await run(['show-options','-gv','update-environment'])).trim().split(/\s+/);}
+   try{updated=session ? [] : (await run(['show-options','-gv','update-environment'])).trim().split(/\s+/);}
    catch(error){
     // A new tmux server starts with its client's environment. Never assume this for stop checks.
     const stderr=error instanceof Error && 'stderr' in error ? error.stderr : undefined;
-    if(!options?.allowAbsentServer || !(error instanceof Error) || !isTmuxServerAbsent(String(stderr || error.message)))throw error;
+    if(!options || !('allowAbsentServer' in options) || !(error instanceof Error) || !isTmuxServerAbsent(String(stderr || error.message)))throw error;
     return Object.fromEntries(keys.map(key=>[key,process.env[key]]));
    }
    const env:NodeJS.ProcessEnv={};
@@ -27,10 +29,13 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapsh
     if((key==='PATH' && process.env.PATH!==undefined) || updated.includes(key)){
      env[key]=process.env[key];continue;
     }
+    // Existing sessions override global variables, including explicit removals.
     let line='';
-    try{line=(await run(['show-environment','-g',key])).replace(/\n$/,'');}
-    catch(error){
-     if(!(error instanceof Error) || error.message.trim()!==`unknown variable: ${key}`)throw error;
+    for(const scope of session ? [['-t',session],['-g']] : [['-g']]){
+     try{line=(await run(['show-environment',...scope,key])).replace(/\n$/,'');break;}
+     catch(error){
+      if(!(error instanceof Error) || error.message.trim()!==`unknown variable: ${key}`)throw error;
+     }
     }
     if(!line || line===`-${key}`)env[key]=undefined;
     else if(line.startsWith(key+'=') && !/[\r\n]/.test(line))env[key]=line.slice(key.length+1);

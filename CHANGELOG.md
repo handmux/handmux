@@ -7,6 +7,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 ### Added
 
 - 对话中可将已完成的回答生成长图，选择是否包含提问，预览后保存或分享。超长回答自动分图。
+- 创建项目 Agent、项目终端、普通会话或窗口时，可以直接从当前目录的 Codex、Claude Code、CodeBuddy 和 Pi 历史中选择会话继续。最近活动的排在前面，支持按标题搜索。
 
 ### Changed
 

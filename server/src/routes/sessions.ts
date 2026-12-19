@@ -1,3 +1,4 @@
+import { withHistoryCommand, type HistoryService } from '../agent-runtime/agentHistory.js';
 // Session / window / pane management routes shared by tmux and Rex.
 import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js';
 import express from 'express';
@@ -32,6 +33,7 @@ interface AgentIdentity {
   identifyPanes?(panes: readonly LivePane[]): Promise<unknown> | unknown;
 }
 interface SessionRouteOptions {
+  agentHistory?: HistoryService;
   projectAgentLaunch?: {releasedCarriers: ReleasedProjectCarriers} | null;
   commands: SessionCommands;
   terminalBackends: TerminalBackends;
@@ -47,7 +49,7 @@ const missingTmuxTarget = (error: unknown, kind: 'session' | 'window'): boolean 
   error instanceof Error && error.message.includes(`can't find ${kind}:`)
 );
 
-export function sessionRoutes({ commands, terminalBackends, docs, workspace, agentIdentity, projectAgentLaunch }: SessionRouteOptions): Router {
+export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, workspace, agentIdentity, projectAgentLaunch }: SessionRouteOptions): Router {
   const r = express.Router();
 
   function notify(method: keyof WorkspaceNotifier): void {
@@ -81,16 +83,18 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
       if (backend === 'tmux' && (await commands.listSessions()).some((s) => s.name === name)) {
         return res.status(409).json({ error: 'exists' });
       }
-      let startDir; // undefined → newSession uses $HOME (old behavior)
+      let startDir: string | undefined; // undefined → newSession uses $HOME (old behavior)
       if (cwd != null) {
         const out = await docs.resolveCwd(cwd);
         if ('error' in out) return res.status(out.status).json({ error: out.error });
         startDir = out.real;
       }
-      if (backend === 'rex') return res.status(201).json(await terminalBackends.createRexSession(name, startDir, cmd || undefined, res));
-      const id = await commands.newSession(name, startDir, cmd || undefined);
-      notify('requestReconcile');
-      return res.status(201).json({ id, name });
+      return await withHistoryCommand(agentHistory, body.history, startDir, cmd, backend === 'rex' ? 'rex' : 'tmux', async command => {
+        if (backend === 'rex') return res.status(201).json(await terminalBackends.createRexSession(name, startDir, command || undefined, res));
+        const id = await commands.newSession(name, startDir, command || undefined);
+        notify('requestReconcile');
+        return res.status(201).json({ id, name });
+      });
     } catch (e) { if (backend !== 'rex' || !replyTerminalError(res, e)) return next(e); }
   });
 
@@ -124,19 +128,21 @@ export function sessionRoutes({ commands, terminalBackends, docs, workspace, age
     const cmd = typeof body.cmd === 'string' ? body.cmd.trim() : '';
     if (cmd && !isValidStartupCmd(cmd)) return res.status(400).json({ error: 'bad startup command' });
     try {
-      let startDir;
+      let startDir: string | undefined;
       if (cwd != null) {
         const out = await docs.resolveCwd(cwd);
         if ('error' in out) return res.status(out.status).json({ error: out.error });
         startDir = out.real;
       }
-      if (!tmux) return res.status(201).json(await terminalBackends.newRexWindow(
-        session, typeof pane === 'string' ? pane : undefined, startDir, wname || undefined, cmd || undefined, res,
-      ));
-      startDir ??= await commands.paneCurrentPath(pane as string);
-      const id = await commands.newWindow(session, startDir, wname || undefined, cmd || undefined);
-      notify('requestReconcile');
-      return res.status(201).json({ id });
+      return await withHistoryCommand(agentHistory, body.history, startDir, cmd, tmux ? {tmuxSession:session} : 'rex', async command => {
+        if (!tmux) return res.status(201).json(await terminalBackends.newRexWindow(
+          session, typeof pane === 'string' ? pane : undefined, startDir, wname || undefined, command || undefined, res,
+        ));
+        const directory = startDir ?? await commands.paneCurrentPath(pane as string);
+        const id = await commands.newWindow(session, directory, wname || undefined, command || undefined);
+        notify('requestReconcile');
+        return res.status(201).json({ id });
+      });
     } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
