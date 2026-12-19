@@ -42,6 +42,7 @@ it('loads project history on demand, sorts, disables occupied rows, searches loc
   expect(fetch).toHaveBeenCalledTimes(1);
   click('恢复历史会话');
   await screen.findByText('Latest');
+  expect(screen.getByText(/最近 100 条会话/)).toBeTruthy();
   expect(screen.getAllByRole('listitem').map(node=>node.querySelector('strong')?.textContent)).toEqual(['Latest','Older','pending','running','bound']);
   for(const name of ['pending','running','bound'])expect(screen.getByText(name).closest('button')?.disabled).toBe(true);
   fireEvent.change(screen.getByRole('searchbox'),{target:{value:'lat'}});
@@ -66,7 +67,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
       return new Promise(()=>{});
     }
     if(path==='/api/agents/history'){
-      expect(body).toEqual({agentId:'codex',cwd:'/work',backend:'tmux'});
+      expect(body).toEqual({agentId:'codex',cwd:'/work',backend:'tmux',tmuxSession:'$1'});
       return response({sessions});
     }
     return response({id:'@1'});
@@ -76,8 +77,8 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   const create=vi.fn(async(name:string,cwd?:string,cmd?:import('../src/agentHistory.js').Startup)=>{
     await createWindow('$1','%2',name,cwd,cmd);
   });
-  const view=(open:boolean)=><AgentCatalogProvider descriptors={adapters} loaded>
-    <NewWindowModal open={open} defaultCwd="/work" onClose={()=>{}} onCreate={create}/>
+  const view=(open:boolean,id='$1')=><AgentCatalogProvider descriptors={adapters} loaded>
+    <NewWindowModal open={open} session={{id,name:'window-target'}} defaultCwd="/work" onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>;
   const {rerender}=render(view(true));
   click('恢复历史会话');
@@ -98,6 +99,9 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   expect(path).toBe('/api/windows');
   expect(JSON.parse(String(options.body))).toEqual({name:'',session:'$1',pane:'%2',cwd:'/work',history});
   expect(localStorage.getItem('tw_startup_cmd')).toBe('handmux codex');
+  rerender(view(true,'$2'));
+  expect(screen.queryByText('Latest')).toBeNull();
+  expect(screen.queryByText('恢复并打开')).toBeNull();
   rerender(view(false));rerender(view(true));
   expect(screen.queryByText('Latest')).toBeNull();
   expect(screen.getByRole('button',{name:'新建会话'}).getAttribute('aria-pressed')).toBe('true');

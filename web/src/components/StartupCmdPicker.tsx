@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { t } from '../i18n';
 import { useAgentCatalogDescriptor } from '../agentCatalog.js';
-import type { TerminalBackend } from '../terminalSessions.js';
+import type { TerminalHistorySource } from '../agentHistory.js';
 import AgentHistoryPicker, { type HistoryChoice } from './AgentHistoryPicker.js';
 import Dropdown from './Dropdown.jsx';
 
@@ -22,8 +22,7 @@ export interface StartupCmdPickerProps {
   value?: string;
   onChange?: (command: string) => void;
   history?: {
-    cwd: string | null;
-    backend: TerminalBackend;
+    source: TerminalHistorySource | null;
     choice: HistoryChoice;
     onChange: (choice: HistoryChoice) => void;
   };
@@ -55,8 +54,8 @@ export default function StartupCmdPicker({ value = '', onChange, history, disabl
     <>
       <div className="settings-label">{t('startup.label')}</div>
       <Dropdown disabled={disabled} value={mode} options={OPTIONS} onChange={onPick} ariaLabel={t('startup.aria')} />
-      {history && history.cwd !== null && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
-        <AgentHistoryPicker agentId={agentId} source={{cwd: history.cwd, backend: history.backend}}
+      {history?.source && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
+        <AgentHistoryPicker agentId={agentId} source={history.source}
           disabled={disabled} choice={history.choice} onChange={history.onChange}/>}
       {mode === CUSTOM && (
         <input

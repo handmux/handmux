@@ -519,6 +519,7 @@ export default {
   'agentHistory.resume': '恢复历史会话',
   'agentHistory.open': '恢复并打开',
   'agentHistory.untitled': '未命名会话',
+  'agentHistory.scope': '最多显示最近 100 条会话，仅在本地搜索列表中的标题。',
   'agentHistory.search': '搜索最近的会话',
   'agentHistory.noMatch': '没有匹配的会话',
   'agentHistory.empty': '此目录暂无历史会话',

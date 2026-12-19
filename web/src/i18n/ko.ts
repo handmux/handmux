@@ -239,6 +239,7 @@ export default {
   'agentHistory.resume': '이전 대화 복원',
   'agentHistory.open': '복원하고 열기',
   'agentHistory.untitled': '제목 없는 대화',
+  'agentHistory.scope': '최근 대화 최대 100개를 표시합니다. 기기에서 이 목록의 제목만 검색합니다.',
   'agentHistory.search': '최근 대화 검색',
   'agentHistory.noMatch': '일치하는 대화가 없습니다',
   'agentHistory.empty': '이 디렉터리에 대화가 없습니다',

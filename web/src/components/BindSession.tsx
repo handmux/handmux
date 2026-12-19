@@ -255,7 +255,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
               </div>
               <div className="opt">
                 <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} history={{
-                  cwd: cwd || '', backend, choice: history, onChange: choice => {setHistory(choice); setError('');},
+                  source: {cwd: cwd || '', backend}, choice: history, onChange: choice => {setHistory(choice); setError('');},
                 }} />
               </div>
             {error && <div className="bind-error" role="alert">{error}</div>}

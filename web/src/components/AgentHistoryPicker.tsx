@@ -48,6 +48,7 @@ function HistoryList({agentId, source, onChange, disabled}: Props) {
   const search = query.trim().toLocaleLowerCase();
   const visible = rows.filter(row => row.title.toLocaleLowerCase().includes(search));
   return <>
+    <div className="settings-hint">{t('agentHistory.scope')}</div>
     <div className="history-search">
       <input type="search" className="bind-input" aria-label={t('agentHistory.search')} placeholder={t('agentHistory.search')}
         value={query} onChange={event => setQuery(event.target.value)} />

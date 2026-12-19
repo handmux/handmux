@@ -239,6 +239,7 @@ export default {
   'agentHistory.resume': '履歴から再開',
   'agentHistory.open': '再開して開く',
   'agentHistory.untitled': '無題の会話',
+  'agentHistory.scope': '最新の会話を最大100件表示します。この一覧のタイトルだけを端末内で検索します。',
   'agentHistory.search': '最近の会話を検索',
   'agentHistory.noMatch': '一致する会話がありません',
   'agentHistory.empty': 'このディレクトリに会話はありません',

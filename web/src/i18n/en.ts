@@ -522,6 +522,7 @@ export default {
   'agentHistory.resume': 'Resume a conversation',
   'agentHistory.open': 'Resume and open',
   'agentHistory.untitled': 'Untitled conversation',
+  'agentHistory.scope': 'Up to 100 recent conversations. Search runs locally on the titles in this list.',
   'agentHistory.search': 'Search recent conversations',
   'agentHistory.noMatch': 'No matching conversations',
   'agentHistory.empty': 'No conversations in this directory yet',

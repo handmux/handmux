@@ -237,6 +237,7 @@ export default {
   'agentHistory.resume': '恢復歷史會話',
   'agentHistory.open': '恢復並開啟',
   'agentHistory.untitled': '未命名會話',
+  'agentHistory.scope': '最多顯示最近 100 筆會話，僅在本機搜尋清單中的標題。',
   'agentHistory.search': '搜尋最近的會話',
   'agentHistory.noMatch': '沒有相符的會話',
   'agentHistory.empty': '此目錄暫無歷史會話',

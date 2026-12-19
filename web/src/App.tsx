@@ -5658,7 +5658,7 @@ function AppContent() {
         onCreate={projectNewTerminal?createProjectWindow:createNewWindow}
         {...(projectNewTerminal?{defaultCwd:projectNewTerminal.project.rootPath,initialCommand:'',rememberCommand:false,title:t('project.terminal.new')}:{})}
         paneId={projectNewTerminal?null:newWindowTarget?.cwdPaneId ?? null}
-        backend={newWindowTarget && !projectNewTerminal ? terminalSessionBackend(newWindowTarget.session) : 'tmux'}
+        session={projectNewTerminal ? null : newWindowTarget?.session ?? null}
         useHomeDirectory={newWindowTarget?.session.backend === 'rex' && !newWindowTarget.cwdPaneId}
       />
       <RenameModal

@@ -4,7 +4,8 @@ import { t } from './i18n';
 import type { TerminalBackend } from './terminalSessions.js';
 
 export interface AgentHistoryRef { agentId: string; sessionId: string }
-export type HistorySource = {projectId: string} | {cwd: string; backend: TerminalBackend};
+export type TerminalHistorySource = {cwd: string; backend: TerminalBackend; tmuxSession?: string};
+export type HistorySource = {projectId: string} | TerminalHistorySource;
 export interface HistoryRow {
   sessionId: string;
   title: string;

@@ -5,7 +5,7 @@ import { isImeKey } from '../keyboardEvent.js';
 import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import DirPicker from './DirPicker.jsx';
 import type { HistoryChoice } from './AgentHistoryPicker.js';
-import type { TerminalBackend } from '../terminalSessions.js';
+import { terminalSessionBackend, type TerminalSessionIdentity } from '../terminalSessions.js';
 import { historyError, type Startup } from '../agentHistory.js';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
 import { useBackButton } from '../hooks/useBackButton.js';
@@ -19,7 +19,7 @@ export interface NewWindowModalProps {
   onCreate: (name: string, cwd?: string, command?: Startup) => void | Promise<void>;
   paneId?: string | null;
   useHomeDirectory?: boolean;
-  backend?: TerminalBackend;
+  session?: (TerminalSessionIdentity & {id: string}) | null;
   defaultCwd?:string;initialCommand?:string;rememberCommand?:boolean;title?:string;
   className?:string;
 }
@@ -40,10 +40,10 @@ const startupCommand = (): string => {
 // create+switch (in App) and may throw — we re-enable the button so the user can retry.
 // cwd=undefined means "inherit the pane's current dir" (same as today's behavior when not picked).
 export default function NewWindowModal(props: NewWindowModalProps) {
-  return props.open ? <WindowForm key={JSON.stringify([props.backend, props.paneId])} {...props}/> : null;
+  return props.open ? <WindowForm key={JSON.stringify([props.session?.id, props.paneId])} {...props}/> : null;
 }
 
-function WindowForm({ onClose, onCreate, paneId, backend = 'tmux', useHomeDirectory = false,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
+function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = false,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -63,7 +63,8 @@ function WindowForm({ onClose, onCreate, paneId, backend = 'tmux', useHomeDirect
   }, [paneId]);
   useBackButton(pickerOpen, () => setPickerOpen(false));
 
-
+  const backend = session ? terminalSessionBackend(session) : 'tmux';
+  const directory = cwd || defaultCwd || (paneId ? null : '');
   const submit = async (): Promise<void> => {
     if (busy || history === 'choosing') return;
     const n = name.trim();
@@ -116,7 +117,9 @@ function WindowForm({ onClose, onCreate, paneId, backend = 'tmux', useHomeDirect
           </div>
           <div className="opt">
             <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} history={{
-              cwd: cwd || defaultCwd || (paneId ? null : ''), backend, choice: history,
+              source: directory === null ? null : {cwd: directory, backend,
+                ...(session && backend === 'tmux' ? {tmuxSession: session.id} : {})},
+              choice: history,
               onChange: choice => {setHistory(choice); setError('');},
             }} />
           </div>
