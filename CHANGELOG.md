@@ -4,6 +4,8 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-19
+
 ### Added
 
 - 助手回复和 Markdown 文件预览支持行内和独立数学公式。长公式可左右滑动。对话中长按可选中整条公式，复制引用块或整条回复时保留公式源码。
