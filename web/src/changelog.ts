@@ -19,6 +19,36 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.41.0',
+    date: '2026-12-19',
+    highlight: {
+      zh: '对话和 Markdown 支持数学公式，长回答阅读更稳定',
+      en: 'Math in chats and Markdown, smoother reading in long replies',
+    },
+    items: {
+      zh: [
+        '对话和 Markdown 预览支持数学公式。长公式可左右滑动，对话里长按可选取整条公式，复制引用块或整条回答时保留公式源码。',
+        '长回答还在输出或已滑到底部时，可点「跳转到开头」从头读，点「回到底部」继续跟随。',
+        '改善断线重连、切换对话和持续输出时回答短暂消失、阅读位置跳动的问题。重连时仍可上翻历史。',
+        '自定义回答支持换行，填写和回看时最多显示四行，超出可滚动查看。回看时高亮已填答案。',
+        '新建 Agent 或终端后直接打开。点小房子图标返回项目首页。',
+        '确认删除项目将关闭其中的 Agent 和终端，包括接管的会话。仅从本机移除不会关闭会话。',
+        '改善手机键盘遮挡输入框的问题。下载提示不再挤动菜单，轻点 HTML 预览正文可收起菜单。',
+        '安装本版后，后续命令行升级会显示当前版本和安装结果。',
+      ],
+      en: [
+        'Read math in chats and Markdown previews. Scroll wide equations sideways and long-press a formula in chat to select it. Copying a quote or a whole reply preserves the formula source.',
+        'Jump to the start of a long reply while it streams or when you reach the bottom. Jump back to the bottom to follow new text.',
+        'Reduced disappearing replies and scroll jumps during reconnects, chat switches and streaming. You can still load older messages during reconnection.',
+        'Write multiline custom answers. Scroll through longer answers in a four-line field and see your answer highlighted during review.',
+        'New Agents and terminals open immediately. Tap the home icon to return to the project overview.',
+        'Confirming project deletion closes its Agents and terminals, including adopted sessions. Removing a project from one device keeps sessions running.',
+        'Improved form positioning above the keyboard. Download notices no longer shift the menu, and tapping the HTML preview dismisses it.',
+        'After you install this version, future CLI updates show the current version and the installation result.',
+      ],
+    },
+  },
+  {
     version: '0.40.1',
     date: '2026-12-18',
     highlight: {
