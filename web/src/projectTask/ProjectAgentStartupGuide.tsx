@@ -59,7 +59,7 @@ export default function ProjectAgentStartupGuide({
     || (runtime?.status === 'interrupted' && !runtime.error && runtime.canStart));
   const canRetry = !canStart && !canResume && (!unsupported || !!error);
   const title = stopped ? t('project.agent.stopped') : canStart ? t('project.agent.guideTitle') : t('project.agent.notReadyTitle');
-  const hint = error || (checking ? t('project.agent.connecting') : canResume ? t(canStart ? 'project.agent.resumeHint' : 'project.agent.resumeOnlyHint')
+  const hint = error || (checking ? t('project.agent.connecting') : canResume ? t(runtime.pendingHistory ? 'agentHistory.retryHint' : canStart ? 'project.agent.resumeHint' : 'project.agent.resumeOnlyHint')
     : unsupported ? t('project.agent.unsupported') : canStart ? t('project.agent.newConversation') : t('project.agent.runtimeUnavailable'));
 
   return <AgentStartupGuide title={title} hint={hint}

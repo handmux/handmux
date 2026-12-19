@@ -6,6 +6,8 @@ import { isImeKey } from '../keyboardEvent.js';
 import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import { t } from '../i18n';
 import DirPicker from './DirPicker.jsx';
+import type { HistoryChoice } from './AgentHistoryPicker.js';
+import { historyError } from '../agentHistory.js';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
 import TerminalSessionName from './TerminalSessionName.js';
 import { useBackButton } from '../hooks/useBackButton.js';
@@ -70,14 +72,15 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null);
   const [cmd, setCmd] = useState<string>(startupCommand); // command for a newly-created session
+  const [history, setHistory] = useState<HistoryChoice>();
   const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) { setView('pick'); setHistory(undefined); return undefined; }
     let cancelled = false;
     setName(''); setError(''); setBusy(false); setCwd(null); setPickerOpen(false); setBackend('tmux');
-    setView('pick');
+    setCmd(startupCommand());
     setSessionsLoading(true);
     getSessions()
       .then((response) => {
@@ -120,7 +123,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   };
 
   const submit = async (): Promise<void> => {
-    if (busy) return;
+    if (busy || history === 'choosing') return;
 
     // Create mode: validate, create, then open.
     const n = name.trim();
@@ -131,22 +134,24 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     if (alreadyBound || exists) { setError(t('bind.alreadyExists')); return; }
     if (!NEW_NAME_RE.test(n)) { setError(t('bind.invalidName')); return; }
     setBusy(true); setError('');
+    const startup = history?.ref ?? (cmd || undefined);
+    const directory = history?.row.cwd ?? (cwd || undefined);
     setLastStartupCmd(cmd); // remember the launcher for next time
     try {
       if (backend === 'rex') {
-        const created = await createSession(n, cwd || undefined, cmd || undefined, backend);
+        const created = await createSession(n, directory, startup, backend);
         if (!created || typeof created !== 'object' || !('backend' in created) || created.backend !== 'rex'
           || !('binding' in created) || typeof created.binding !== 'string' || !isRexSessionBinding(created.binding)) {
           throw new Error('Invalid Rex session binding');
         }
         void onBound(created.binding);
       } else {
-        await createSession(n, cwd || undefined, cmd || undefined);
+        await createSession(n, directory, startup);
         void onBound(n);
       }
     } catch (caught) {
       if (caught instanceof UnauthorizedError) onAuthFail?.();
-      else setError(t('bind.createFailed'));
+      else setError(history ? historyError(caught) : t('bind.createFailed'));
       setBusy(false);
     }
   };
@@ -163,7 +168,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
           <button
             type="button"
             className={`bind-sheet-back${view === 'pick' ? ' is-hidden' : ''}`}
-            onClick={() => { setView('pick'); setError(''); }}
+            onClick={() => { setView('pick'); setError(''); setHistory(undefined); }}
             aria-label={t('common.back')}
             tabIndex={view === 'pick' ? -1 : 0}
           ><ChevronRightIcon /></button>
@@ -222,7 +227,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 <div className="settings-btns" role="group" aria-label={t('bind.terminalBackend')}>
                   {(['tmux', 'rex'] as const).map((value) => (
                     <button key={value} type="button" className="fontbtn" aria-pressed={backend === value} disabled={busy}
-                      onClick={() => { setBackend(value); setError(''); }}>
+                      onClick={() => { if (value !== backend) setHistory(undefined); setBackend(value); setError(''); }}>
                       {value === 'rex' ? 'Rex' : 'tmux'}
                     </button>
                   ))}
@@ -242,21 +247,23 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
               </div>
               <div className="opt">
                 <div className="settings-label">{t('bind.startDir')}</div>
-                <button type="button" className="field cwd-field" onClick={() => setPickerOpen(true)}>
+                <button type="button" className="field cwd-field" disabled={busy} onClick={() => setPickerOpen(true)}>
                   <span className="cwd-path">{cwd || t('bind.homeDirDefault')}</span>
                   <span className="cwd-action">{t('bind.choose')}</span>
                 </button>
-                {cwd && <button type="button" className="cwd-reset" onClick={() => setCwd(null)}>{t('bind.reset')}</button>}
+                {cwd && <button type="button" className="cwd-reset" disabled={busy} onClick={() => {setCwd(null); setHistory(undefined); setError('');}}>{t('bind.reset')}</button>}
               </div>
               <div className="opt">
-                <StartupCmdPicker value={cmd} onChange={setCmd} />
+                <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} history={{
+                  cwd: cwd || '', backend, choice: history, onChange: choice => {setHistory(choice); setError('');},
+                }} />
               </div>
             {error && <div className="bind-error" role="alert">{error}</div>}
             <div className="settings-hint">{t(backend === 'rex' ? 'bind.rexDesktopHint' : 'bind.desktopHint')}</div>
             <div className="settings-btns bind-actions">
               <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
-              <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim()}>
-                {busy ? t('bind.creating') : t('bind.createAndOpen')}
+              <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim() || history === 'choosing'}>
+                {busy ? t('bind.creating') : t(history ? 'agentHistory.open' : 'bind.createAndOpen')}
               </button>
             </div>
           </div>
@@ -266,7 +273,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
         open={pickerOpen}
         seedCwd={cwd}
         allowMkdir
-        onPick={(p) => { setCwd(p); setPickerOpen(false); }}
+        onPick={(p) => { if (p !== cwd) setHistory(undefined); setCwd(p); setError(''); setPickerOpen(false); }}
         onClose={() => setPickerOpen(false)}
       />
     </>

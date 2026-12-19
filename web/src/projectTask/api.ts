@@ -1,3 +1,4 @@
+import type { AgentHistoryRef } from '../agentHistory.js';
 import { requestJson } from '../apiRequest.js';
 import type { ProjectAgentRuntimeState, ProjectTerminalSnapshot, ProjectAgentCandidate, ProjectAgentDraft, ProjectAgentRole, Project, ProjectTaskStatus, Task, TaskDraftInput, TaskStatus } from './contracts.js';
 
@@ -113,7 +114,7 @@ export async function listProjectAgents(projectId: string): Promise<ProjectAgent
 export const getProjectAgent = async (projectId: string, id: string): Promise<ProjectAgentRole> => (
   projectAgent(await requestJson(`${projectAgentsUrl(projectId)}/${encodeURIComponent(id)}`))
 );
-export const createProjectAgent = async (projectId: string, input: ProjectAgentDraft): Promise<ProjectAgentRole> => (
+export const createProjectAgent = async (projectId: string, input: ProjectAgentDraft & {history?: AgentHistoryRef; requestId?: string}): Promise<ProjectAgentRole> => (
   projectAgent(await requestJson(projectAgentsUrl(projectId), json('POST', input)))
 );
 export const updateProjectAgent = async (projectId: string, id: string, input: Partial<ProjectAgentDraft> & {expectedVersion: number}): Promise<ProjectAgentRole> => (
@@ -148,6 +149,11 @@ function agentRuntime(value: unknown): import('./contracts.js').ProjectAgentRunt
     || (row.canStop!==undefined && typeof row.canStop!=='boolean')
     || (row.neverStarted!==undefined && row.neverStarted!==true)
     || (row.canResume!==undefined && typeof row.canResume!=='boolean')) throw new Error('Invalid Agent runtime response');
+  if(row.pendingHistory!==undefined){
+    const selected=record(row.pendingHistory);
+    if(selected.agentId!==row.agentId || typeof selected.sessionId!=='string' || !selected.sessionId)
+      throw new Error('Invalid Agent history');
+  }
   if(row.target!==undefined){const target=record(row.target);
     if(typeof target.sessionName!=='string'
       || !/^\$\d+$/.test(String(target.sessionId)) || !/^@\d+$/.test(String(target.windowId)) || !/^%\d+$/.test(String(target.paneId)))throw new Error('Invalid Agent runtime target');
@@ -255,7 +261,7 @@ export async function getProjectTerminal(
   }, read, include);
   return metadata ? {...state, project: metadata} : state;
 }
-export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
+export async function createProjectTerminal(projectId:string,input:{name?:string;cwd?:string;cmd?:string;history?:AgentHistoryRef;requestId:string}){return terminalSnapshot(await requestJson(terminalsPath(projectId),json('POST',input)));}
 export async function renameProjectTerminal(projectId:string,id:string,name:string,expectedVersion:number,description?:string){return terminalResource(await requestJson(terminalsPath(projectId,id),json('PATCH',{name,expectedVersion,...(description===undefined?{}:{description})})));}
 export async function closeProjectTerminal(projectId:string,id:string,expectedVersion:number){await requestJson(terminalsPath(projectId,id),json('DELETE',{expectedVersion}));}
 

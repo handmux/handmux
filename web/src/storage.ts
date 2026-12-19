@@ -724,7 +724,11 @@ export function removeFavorite(cmd: string): string[] {
 // time (e.g. "claude"). '' = plain shell. Stored globally; not session-scoped.
 // Remembering the launcher is optional. A denied preference must not block creating a window or session.
 export function getLastStartupCmd(): string {
-  try { return localStorage.getItem(STARTUP_CMD_KEY) || ''; } catch { return ''; }
+  try {
+    const command = localStorage.getItem(STARTUP_CMD_KEY) || '';
+    // Migrate the retired preset without replaying an unspecified conversation.
+    return command === 'claude --continue' ? 'claude' : command;
+  } catch { return ''; }
 }
 export function setLastStartupCmd(cmd: string): void {
   try { localStorage.setItem(STARTUP_CMD_KEY, cmd || ''); } catch { /* best effort */ }

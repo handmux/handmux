@@ -6391,6 +6391,33 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.click(screen.getByRole('button',{name:'新建'}));await flush();await flush();
   expect(projectTerminalApi.createProjectTerminal).toHaveBeenCalledWith(f.project.id,expect.objectContaining({name:'',cwd:'/work',requestId:expect.any(String)}));expect(windowBarProps().currentWindowId).toBe(next.terminal.id);
  });
+ it.each([true,false])('resumes a new role only when the pending selection still matches=%s',async(matches)=>{
+  const f=await terminalFixture();
+  const role={id:'created-role',projectId:f.project.id,name:'Builder',agentId:'codex',version:1};
+  const history={agentId:'codex',sessionId:'native'};
+  api.getAgentCatalog.mockResolvedValue([{id:'codex',label:'Codex',capabilities:{cliLaunch:true,sessionHistory:true}}]);
+  vi.stubGlobal('fetch',async()=>({status:200,ok:true,json:async()=>({sessions:[
+    {sessionId:history.sessionId,title:role.name,cwd:'/work',updatedAt:1000,state:'available'},
+  ]})}));
+  projectRoleApi.createProjectAgent.mockResolvedValue(role);
+  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:'interrupted',canStart:false,canResume:true,
+   operationId:'previous',agentId:'codex',roleVersion:1,continuity:'existing',pendingHistory:matches?history:{...history,sessionId:'different'}});
+  projectRoleApi.startProjectAgent.mockReturnValue(deferred().promise);
+  act(()=>windowBarProps().onNewWindow());
+  fireEvent.click(screen.getByRole('button',{name:'新建 Agent'}));await flush();
+  const sheet=within(screen.getByRole('dialog',{name:'添加 Agent'}));
+  fireEvent.click(sheet.getByRole('button',{name:'Agent 类型'}));
+  fireEvent.click(screen.getByRole('option',{name:'Codex'}));
+  fireEvent.click(sheet.getByRole('button',{name:'恢复历史会话'}));await flush();
+  fireEvent.click(sheet.getByRole('button',{name:/Builder/}));
+  projectRoleApi.listProjectAgents.mockResolvedValue([role]);
+  fireEvent.click(sheet.getByRole('button',{name:'恢复并打开'}));await flush();await flush();
+  expect(windowBarProps().currentWindowId).toBe(role.id);
+  expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(matches?1:0);
+  if(matches)expect(projectRoleApi.startProjectAgent).toHaveBeenCalledWith(f.project.id,role.id,expect.objectContaining({
+    expectedVersion:1,requestId:expect.any(String),mode:'resume',expectedOperationId:'previous',
+  }));
+ });
  it('opens a newly saved Agent without starting it',async()=>{
   const f=await terminalFixture();
   const role={id:'created-role',projectId:f.project.id,name:'Builder',agentId:'codex',version:1};

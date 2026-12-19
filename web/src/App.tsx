@@ -145,6 +145,7 @@ import { windowManageSubtitle, paneManageSubtitle } from './manageLabels.js';
 import { DEFAULT_SERVER_SHORTCUTS } from './shortcutMerge.js';
 import { useWorkspaceRecovery } from './hooks/useWorkspaceRecovery.js';
 import { canResizePaneHeight, canResizePaneWidth, hasGeometry } from './paneLayout.js';
+import { startupFields, type AgentHistoryRef, type Startup } from './agentHistory.js';
 import { AgentCatalogProvider, inboxReconnectNeeded } from './agentCatalog.js';
 import type { AgentCatalogDescriptor, AgentDiscoverySnapshot, AgentRunRef } from './agentCatalog.js';
 import { SERVER_VERSION_EVENT, serverReloadRequired as isServerReloadRequired } from './serverVersion.js';
@@ -1789,7 +1790,7 @@ function AppContent() {
   // with an optional name. A Drawer Session plus can target a background Session, so only publish the
   // new workspace when that target is still the visible Session; creating it must not navigate merely
   // because the plus was tapped. Generic errors propagate so the modal re-enables its button.
-  const createNewWindow = useCallback(async (name: string, cwd?: string, cmd?: string): Promise<void> => {
+  const createNewWindow = useCallback(async (name: string, cwd?: string, cmd?: Startup): Promise<void> => {
     const target = newWindowTarget;
     const generation = newWindowGenerationRef.current;
     const navigationEpoch = sessionSelectionRef.current;
@@ -2327,7 +2328,7 @@ function AppContent() {
   }, [handledAuth, toast]);
 
   const enterProjectAgent = useCallback(async(project:Project,role:ProjectAgentRole,options?:{keepDrawerOpen?:boolean;requireBound?:boolean;
-      preparedRuntime?:{navigationEpoch:number;projectId:string;roleId:string;value:ProjectAgentRuntimeState;launchMode?:'new'|'resume'}}):Promise<boolean> => {
+      restore?:AgentHistoryRef; preparedRuntime?:{navigationEpoch:number;projectId:string;roleId:string;value:ProjectAgentRuntimeState;launchMode?:'new'|'resume'}}):Promise<boolean> => {
     const preparedRuntime=options?.preparedRuntime;
     if(preparedRuntime && (preparedRuntime.navigationEpoch!==sessionSelectionRef.current
       || preparedRuntime.projectId!==project.id || preparedRuntime.roleId!==role.id))return false;
@@ -2396,6 +2397,11 @@ function AppContent() {
       setSessionLoading(false);setBooting(false);if(!options?.keepDrawerOpen)setDrawerOpen(false);
       history.replaceState(history.state,'','#');
       if(preparedRuntime?.launchMode)void projectAgent.launch(role,runtime,preparedRuntime.launchMode,true);
+      else if(options?.restore && !runtime.target && !runtime.run && runtime.canResume && !runtime.canStart && runtime.operationId
+        && runtime.roleVersion===role.version && runtime.pendingHistory?.agentId===options.restore.agentId
+        && runtime.pendingHistory.sessionId===options.restore.sessionId) {
+        void projectAgent.launch(role,runtime,'resume',true);
+      }
       return true;
     }catch(error){
       if(!cancelled())reportNavigationError(error,t('project.restoreFailed'));
@@ -2718,11 +2724,11 @@ function AppContent() {
     }
   }, [projectTerminal.selection, projectTerminal.snapshot, projectTerminal.project, leaveProjectTerminal]);
 
-  const createProjectWindow = async (name: string, cwd?: string, cmd?: string): Promise<void> => {
+  const createProjectWindow = async (name: string, cwd?: string, cmd?: Startup): Promise<void> => {
     const target = projectNewTerminal;
     if (!target) return;
     const snapshot = await createProjectTerminal(target.project.id, {
-      name, ...(cwd ? {cwd} : {}), ...(cmd ? {cmd} : {}), requestId: target.requestId,
+      name, ...(cwd ? {cwd} : {}), ...startupFields(cmd), requestId: target.requestId,
     });
     projectTerminals.record(snapshot);
     if (projectNewTerminalRef.current?.requestId !== target.requestId) return;
@@ -5652,6 +5658,7 @@ function AppContent() {
         onCreate={projectNewTerminal?createProjectWindow:createNewWindow}
         {...(projectNewTerminal?{defaultCwd:projectNewTerminal.project.rootPath,initialCommand:'',rememberCommand:false,title:t('project.terminal.new')}:{})}
         paneId={projectNewTerminal?null:newWindowTarget?.cwdPaneId ?? null}
+        backend={newWindowTarget && !projectNewTerminal ? terminalSessionBackend(newWindowTarget.session) : 'tmux'}
         useHomeDirectory={newWindowTarget?.session.backend === 'rex' && !newWindowTarget.cwdPaneId}
       />
       <RenameModal
@@ -5711,11 +5718,11 @@ function AppContent() {
         onClose={closeProjectTerminalRename} onSubmit={submitProjectTerminalRename}/>}
       {projectRoleSheet && <ProjectAgentSheet key={`${projectRoleSheet.project.id}:${projectRoleSheet.role?.id ?? 'new'}`}
         project={projectRoleSheet.project} role={projectRoleSheet.role} onClose={() => setProjectRoleSheet(null)}
-        onSaved={role => {
+        onSaved={(role, restore) => {
           recordProjectRole(role);
           setProjectRoleSheet(null);
           if (projectRoleSheet.role === null && canOpenCreatedItem(projectRoleSheet)) {
-            void enterProjectAgent(projectRoleSheet.project, role, {requireBound: projectRoleSheet.requireBound});
+            void enterProjectAgent(projectRoleSheet.project, role, {requireBound: projectRoleSheet.requireBound, ...(restore ? {restore} : {})});
           }
         }} />}
       {projectAdoption&&!projectAdoption.edit&&(projectAdoption.kind==='agent'

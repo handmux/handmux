@@ -1162,6 +1162,16 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row > svg:last-child { flex: none; width: 16px; height: 16px; color: rgba(235,235,245,.4); }
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
+.agent-history { display: grid; gap: 10px; margin-top: 12px; }
+.agent-history .fontbtn { min-height: 44px; flex: 1; }
+.agent-history .history-search { display: flex; gap: 8px; }
+.history-search .bind-input { min-width: 0; font-size: 16px; }
+.history-search .fontbtn { flex: 0 0 44px; }
+.history-search svg { width: 18px; height: 18px; }
+.agent-history .history-list { max-height: min(35dvh, 280px); overflow-y: auto; }
+.agent-history .bind-session-row { padding-block: 10px; }
+.agent-history .bind-session-row :is(strong,span small) { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.agent-history .bind-session-row span small { color: var(--project-muted, #aaa); margin-top: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .project-adoption-session-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .project-agent-candidate-row { padding-top: 10px; padding-bottom: 10px; }
 .project-agent-candidate-row > :is(.agent-mark,.terminal-mark) { flex: none; font-size: 20px; }

@@ -1,0 +1,131 @@
+import {afterEach, expect, it, vi} from 'vitest';
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {AgentCatalogProvider} from '../src/agentCatalog.js';
+import NewWindowModal from '../src/components/NewWindowModal.js';
+import BindSession from '../src/components/BindSession.js';
+import ProjectAgentSheet from '../src/components/ProjectAgentSheet.js';
+import {createWindow} from '../src/api.js';
+import type {Project} from '../src/projectTask/contracts.js';
+
+const descriptor = (id: string, enabled = true) => ({id, label:id, capabilities:{
+  sessionHistory:enabled, cliLaunch:true, inbox:false, interaction:false, conversation:true, subscriptionUsage:false,
+}});
+const adapters = [descriptor('codex'), descriptor('claude'), descriptor('pi',false)];
+const row = {sessionId:'chosen',title:'Latest',cwd:'/work',updatedAt:2000,state:'available'};
+const sessions = [
+  {...row,sessionId:'old',title:'Older',updatedAt:1000}, row,
+  ...['pending','running','bound'].map(state=>({...row,state,sessionId:state,title:state,updatedAt:500})),
+];
+const response = (value: unknown,status=200) => ({status,ok:status===200,json:async()=>value});
+const history = {agentId:'codex',sessionId:'chosen'};
+const click = (name:string|RegExp) => fireEvent.click(screen.getByRole('button',{name}));
+afterEach(()=>{cleanup(); vi.unstubAllGlobals(); localStorage.clear();});
+
+it('loads project history on demand, sorts, disables occupied rows, searches locally and retries the same creation',async()=>{
+  const save=vi.fn(), requests: Record<string,unknown>[]=[];
+  const fetch=vi.fn(async(path:string,options:RequestInit)=>{
+    if(path==='/api/agents/capabilities')return response({adapters});
+    const body=JSON.parse(String(options.body));
+    if(path==='/api/agents/history'){
+      expect(body).toEqual({agentId:'codex',projectId:'p'});
+      return response({sessions});
+    }
+    expect(path).toBe('/api/projects/p/agents');
+    requests.push(body);
+    if(requests.length===1)return response({error:'conflict',code:'AGENT_HISTORY_CONFLICT'},409);
+    return response({...body,projectId:'p',id:'role',version:1,createdAt:'now',updatedAt:'now'});
+  });
+  vi.stubGlobal('fetch',fetch);
+  render(<ProjectAgentSheet project={{id:'p',rootPath:'/work'} as Project} role={null} onSaved={save} onClose={()=>{}}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Agent 类型'}));
+  fireEvent.click(screen.getByRole('option',{name:'codex'}));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  click('恢复历史会话');
+  await screen.findByText('Latest');
+  expect(screen.getAllByRole('listitem').map(node=>node.querySelector('strong')?.textContent)).toEqual(['Latest','Older','pending','running','bound']);
+  for(const name of ['pending','running','bound'])expect(screen.getByText(name).closest('button')?.disabled).toBe(true);
+  fireEvent.change(screen.getByRole('searchbox'),{target:{value:'lat'}});
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  click(/Latest/);
+  fireEvent.change(screen.getByDisplayValue('Latest'),{target:{value:'Edited'}});
+  click('恢复并打开');
+  await screen.findByRole('alert');
+  click('恢复并打开');
+  await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({name:'Edited'}),history));
+  expect(requests[0]).toEqual({agentId:'codex',name:'Edited',responsibilities:'',history,requestId:expect.any(String)});
+  expect(requests[1]).toEqual(requests[0]);
+});
+
+it('migrates the old continue preset, drops stale lists on launcher change and sends only the selected reference',async()=>{
+  let signal:AbortSignal|null|undefined;
+  const fetch=vi.fn(async(path:string,options:RequestInit)=>{
+    const body=JSON.parse(String(options.body));
+    if(body.agentId==='claude'){
+      signal=options.signal;
+      return new Promise(()=>{});
+    }
+    if(path==='/api/agents/history'){
+      expect(body).toEqual({agentId:'codex',cwd:'/work',backend:'tmux'});
+      return response({sessions});
+    }
+    return response({id:'@1'});
+  });
+  vi.stubGlobal('fetch',fetch);
+  localStorage.setItem('tw_startup_cmd','claude --continue');
+  const create=vi.fn(async(name:string,cwd?:string,cmd?:import('../src/agentHistory.js').Startup)=>{
+    await createWindow('$1','%2',name,cwd,cmd);
+  });
+  const view=(open:boolean)=><AgentCatalogProvider descriptors={adapters} loaded>
+    <NewWindowModal open={open} defaultCwd="/work" onClose={()=>{}} onCreate={create}/>
+  </AgentCatalogProvider>;
+  const {rerender}=render(view(true));
+  click('恢复历史会话');
+  fireEvent.keyDown(screen.getByRole('textbox'),{key:'Enter'});
+  expect(create).not.toHaveBeenCalled();
+  click('启动命令');
+  fireEvent.click(screen.getByRole('option',{name:'Pi'}));
+  expect(signal?.aborted).toBe(true);
+  expect(screen.queryByText('恢复历史会话')).toBeNull();
+  click('启动命令');
+  fireEvent.click(screen.getByRole('option',{name:/codex/i}));
+  click('恢复历史会话');
+  await screen.findByText('Latest');
+  click(/Latest/);
+  click('恢复并打开');
+  await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));
+  const [path,options]=fetch.mock.calls[2]!;
+  expect(path).toBe('/api/windows');
+  expect(JSON.parse(String(options.body))).toEqual({name:'',session:'$1',pane:'%2',cwd:'/work',history});
+  expect(localStorage.getItem('tw_startup_cmd')).toBe('handmux codex');
+  rerender(view(false));rerender(view(true));
+  expect(screen.queryByText('Latest')).toBeNull();
+  expect(screen.getByRole('button',{name:'新建会话'}).getAttribute('aria-pressed')).toBe('true');
+});
+
+it('clears the choice on backend change and uses the selected home directory for Rex',async()=>{
+  const binding='rex:session:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
+  const onBound=vi.fn();
+  const fetch=vi.fn(async(path:string,options:RequestInit)=>{
+    if(path==='/api/agents/history')return response({sessions});
+    return response(options.body?{binding,backend:'rex'}:[]);
+  });
+  vi.stubGlobal('fetch',fetch);
+  localStorage.setItem('tw_startup_cmd','handmux codex');
+  render(<AgentCatalogProvider descriptors={adapters} loaded>
+    <BindSession open canCreateRex onBound={onBound} bound={[]} onClose={()=>{}}/>
+  </AgentCatalogProvider>);
+  click('新建会话');
+  fireEvent.change(screen.getByRole('textbox',{name:'会话名称'}),{target:{value:'test'}});
+  click('恢复历史会话');
+  await screen.findByText('Latest');click(/Latest/);
+  click('Rex');
+  expect(screen.queryByText('Latest')).toBeNull();
+  click('恢复历史会话');
+  await screen.findByText('Latest');click(/Latest/);click('恢复并打开');
+  await waitFor(()=>expect(onBound).toHaveBeenCalledWith(binding));
+  expect(fetch.mock.calls.slice(1).map(([,opt])=>JSON.parse(String(opt.body)))).toEqual([
+    {agentId:'codex',cwd:'',backend:'tmux'},{agentId:'codex',cwd:'',backend:'rex'},
+    {name:'test',cwd:'/work',backend:'rex',history},
+  ]);
+});

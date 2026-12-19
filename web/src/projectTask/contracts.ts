@@ -88,6 +88,7 @@ export interface ProjectAgentRuntimeState {
   target?: {sessionId: string; sessionName: string; windowId: string; paneId: string};
   carrierDead?: boolean;
   canResume?: boolean;
+  pendingHistory?: import('../agentHistory.js').AgentHistoryRef;
   canStop?: boolean;
   neverStarted?: true;
   run?: {agentId: string; paneId: string; runId: string; sessionId?: string};

@@ -1,3 +1,4 @@
+import { startupFields, type Startup } from './agentHistory.js';
 import type { NormalizedPaneLayout } from './paneLayout.js';
 import { isPaneGridRestore, isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
 import type { PaneGridResize, PaneGridRestore, PaneSplitRatio, PaneSplitRatios, PaneSplitSizeOwner } from '../../server/src/terminalBackendProtocol.js';
@@ -79,6 +80,7 @@ function parseAgentCatalogDescriptor(value: unknown): AgentCatalogDescriptor | n
     || (capabilities.conversationCommands !== undefined
       && typeof capabilities.conversationCommands !== 'boolean')
     || typeof capabilities.interaction !== 'boolean'
+    || (capabilities.sessionHistory !== undefined && typeof capabilities.sessionHistory !== 'boolean')
     || (capabilities.cliLaunch !== undefined && typeof capabilities.cliLaunch !== 'boolean')
     || (capabilities.sessionControl !== undefined
       && typeof capabilities.sessionControl !== 'boolean')
@@ -116,6 +118,7 @@ function parseAgentCatalogDescriptor(value: unknown): AgentCatalogDescriptor | n
         conversationCommands: capabilities.conversationCommands,
       }),
       interaction: capabilities.interaction,
+      ...(capabilities.sessionHistory === undefined ? {} : { sessionHistory: capabilities.sessionHistory }),
       ...(capabilities.cliLaunch === undefined ? {} : { cliLaunch: capabilities.cliLaunch }),
       ...(capabilities.sessionControl === undefined ? {} : {
         sessionControl: capabilities.sessionControl,
@@ -502,8 +505,8 @@ export const applyWindowLayout = (window: string, layout: unknown): Promise<unkn
   req('/api/layout', { method: 'POST', body: JSON.stringify({ window, layout }) });
 export const restoreWindowSize = (window: string, layout?: unknown): Promise<unknown> =>
   req('/api/resize', { method: 'POST', body: JSON.stringify({ window, auto: true, layout }) });
-export const createSession = (name: string, cwd?: string, cmd?: string, backend?: TerminalBackend): Promise<unknown> =>
-  req('/api/sessions', { method: 'POST', body: JSON.stringify({ name, cwd, cmd, ...(backend === 'rex' ? { backend } : {}) }) });
+export const createSession = (name: string, cwd?: string, cmd?: Startup, backend?: TerminalBackend): Promise<unknown> =>
+  req('/api/sessions', { method: 'POST', body: JSON.stringify({ name, cwd, ...startupFields(cmd), ...(backend === 'rex' ? { backend } : {}) }) });
 export interface TmuxLocationResult {
   id?: string;
   session?: string;
@@ -530,9 +533,9 @@ export const createWindow = async (
   pane: string | undefined,
   name?: string,
   cwd?: string,
-  cmd?: string,
+  cmd?: Startup,
 ): Promise<TmuxLocationResult> => parseTmuxLocation(await req(
-  '/api/windows', { method: 'POST', body: JSON.stringify({ session, pane, name, cwd, cmd }) },
+  '/api/windows', { method: 'POST', body: JSON.stringify({ session, pane, name, cwd, ...startupFields(cmd) }) },
 ));
 export const renameSession = (id: string, name: string, expected?: TmuxSession): Promise<unknown> =>
   req('/api/sessions', { method: 'PATCH', body: JSON.stringify({ id, name, expected }) });
