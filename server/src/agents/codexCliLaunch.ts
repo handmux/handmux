@@ -23,9 +23,15 @@ interface ProbeOptions {spawn?:typeof spawnChild;timeoutMs?:number;sessionId?:st
 export async function readCodexDeveloperInstructions(cwd:string,signal:AbortSignal,options:ProbeOptions={}):Promise<string|null>{
  return (await readCodexProbe(cwd,signal,options)).instructions;
 }
+/** One request-scoped App Server. Exact selections must not depend on the first list page. */
+export async function readCodexHistoryThreads(cwd:string,signal:AbortSignal,options:ProbeOptions):Promise<unknown[]>{
+ const history:unknown[]=[];
+ await readCodexProbe(cwd,signal,{...options,history});
+ return history;
+}
 function readCodexProbe(cwd:string,signal:AbortSignal,{
- spawn=spawnChild,timeoutMs=8_000,sessionId,env=process.env,directoryOnly=false,
-}:ProbeOptions & {directoryOnly?:boolean}):Promise<{instructions:string|null;threadCwd?:string}>{
+ spawn=spawnChild,timeoutMs=8_000,sessionId,env=process.env,directoryOnly=false,history,
+}:ProbeOptions & {directoryOnly?:boolean;history?:unknown[]}):Promise<{instructions:string|null;threadCwd?:string}>{
  return new Promise((resolve,reject)=>{
   if(signal.aborted){reject(new Error('Launch cancelled'));return}
   if(sessionId!==undefined && !isSessionUuid(sessionId)){reject(new Error('Invalid native session'));return}
@@ -60,7 +66,16 @@ function readCodexProbe(cwd:string,signal:AbortSignal,{
     try{const parsed:unknown=JSON.parse(line);if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){readFailed();return}message=parsed as Record<string,unknown>}catch{readFailed();return}
     if(message.id===1){if(message.error){readFailed();return}
      send({method:'initialized',params:{}});
-     if(directoryOnly)readThread();else send({id:2,method:'config/read',params:{cwd,includeLayers:false}});
+     if(history && !sessionId){
+      readingThread=true;
+      send({id:4,method:'thread/list',params:{cwd,archived:false,limit:100,sortKey:'updated_at',sortDirection:'desc'}});
+     }else if(directoryOnly || history)readThread();
+     else send({id:2,method:'config/read',params:{cwd,includeLayers:false}});
+    }else if(message.id===4 && history && !sessionId && readingThread){
+     const data=(message.result as {data?:unknown}|undefined)?.data;
+     if(message.error || !Array.isArray(data)){readFailed();return}
+     history.push(...data.slice(0,100));
+     finish(null);
     }else if(message.id===2){
      const result=message.result as {config?:{developer_instructions?:unknown}}|undefined;
      const config=result?.config;const instructions=config?.developer_instructions;
@@ -70,6 +85,7 @@ function readCodexProbe(cwd:string,signal:AbortSignal,{
     }else if(message.id===3 && sessionId && readingThread){
      const result=message.result as {thread?:unknown}|undefined;
      if(message.error || !isCodexRootThread(result?.thread,sessionId,directoryOnly?undefined:cwd)){finish(new CodexProbeError(message.error?'thread-read':'thread-identity'));return}
+     history?.push(result.thread);
      finish(null,result.thread.cwd);
     }
    }

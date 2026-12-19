@@ -94,7 +94,7 @@ async function readFirstLine(
   }
 }
 
-function rootSessionMeta(line: string | null, sessionId: string): { cwd: string } | 'non-root' | null {
+export function rootSessionMeta(line: string | null, sessionId: string): { cwd: string } | 'non-root' | null {
   if (!line) return null;
   let value: unknown;
   try { value = JSON.parse(line); } catch { return null; }
