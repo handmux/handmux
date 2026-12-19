@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AssistantMarkdown } from '../src/components/ConversationEntry.js';
@@ -15,6 +15,19 @@ afterEach(() => {
 });
 
 describe('assistant block copy', () => {
+  it('copies formulas in quotes when the browser hides the MathML annotation', async () => {
+    const text = 'begin $x^2+1$ end of sentence';
+    const { container } = render(<AssistantMarkdown copyId="math"
+      text={'> ' + text + '<span style="display:none">$secret$</span>\n\n    echo $x^2+1$'} />);
+    await waitFor(() => expect(container.querySelector('annotation')).toBeTruthy());
+    container.querySelector('annotation')!.setAttribute('hidden', '');
+    const buttons = container.querySelectorAll('button');
+    fireEvent.click(buttons[0]!);
+    expect(copyText).toHaveBeenCalledWith(text);
+    fireEvent.click(buttons[1]!);
+    expect(vi.mocked(copyText).mock.calls.at(-1)?.[0].trim()).toBe('echo $x^2+1$');
+  });
+
   it('keeps scrolling blocks connected during streamed updates and copies the latest contents', () => {
     const view = (text: string, streaming = true) => <StrictMode>
       <AssistantMarkdown copyId="stream" text={text} streaming={streaming} />

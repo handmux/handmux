@@ -38,6 +38,46 @@ function rootWith(html: string): HTMLElement {
 }
 
 describe('conversation DOM selection', () => {
+  it('keeps formulas and adjoining words separately selectable, including TeX with spaces', async () => {
+    const root = rootWith(renderMarkdown('value=$x + 1$kg'));
+    await enhanceMath(root);
+    const map = conversationTextMap(root);
+    expect(wordRangeAt(map, 2)).toEqual({ start: 0, end: 6 });
+    expect(wordRangeAt(map, 6)).toEqual({ start: 6, end: 13 });
+    expect(wordRangeAt(map, 13)).toEqual({ start: 13, end: 15 });
+    root.remove();
+  });
+
+  it('maps a hit on a rendered glyph to the formula and selects its visible node', async () => {
+    const root = rootWith(renderMarkdown('begin $x^2+1$ end of sentence'));
+    await enhanceMath(root);
+    const glyph = root.querySelector('.katex-html .mathnormal')!.firstChild!;
+    const doc = root.ownerDocument;
+    const old = Object.getOwnPropertyDescriptor(doc, 'caretPositionFromPoint');
+    try {
+      Object.defineProperty(doc, 'caretPositionFromPoint', {
+        configurable: true, value: () => ({ offsetNode: glyph, offset: 0 }),
+      });
+      expect(textOffsetAtPoint(root, 20, 30)).toBe(6);
+      expect(wordRangeAt(conversationTextMap(root), 6)).toEqual({ start: 6, end: 13 });
+      const range = domRangeForOffsets(root, { start: 6, end: 13 })!;
+      expect(range.intersectsNode(glyph)).toBe(true);
+      expect(copyTextForRange(range)).toBe('$x^2+1$');
+      expect(copyTextForRange(domRangeForOffsets(root, { start: 0, end: 8 })!)).toBe('begin $x^2+1$');
+      const paragraph = root.querySelector('p')!;
+      Object.defineProperty(doc, 'caretPositionFromPoint', {
+        configurable: true, value: () => ({ offsetNode: paragraph, offset: 2 }),
+      });
+      expect(textOffsetAtPoint(root, 20, 30)).toBe(13);
+      expect(copyTextForRange(domRangeForOffsets(root, { start: 13, end: 17 })!)).toBe(' end');
+      expect(copyTextForRange(domRangeForOffsets(root, { start: 0, end: 6 })!)).toBe('begin ');
+    } finally {
+      if (old) Object.defineProperty(doc, 'caretPositionFromPoint', old);
+      else Reflect.deleteProperty(doc, 'caretPositionFromPoint');
+      root.remove();
+    }
+  });
+
   it('maps offsets across inline nodes while excluding interface-only text', () => {
     const root = rootWith('alpha <strong>beta</strong><span class="chat-copy-ignore">done</span> gamma');
     const map = conversationTextMap(root);

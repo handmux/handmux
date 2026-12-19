@@ -47,6 +47,8 @@ a_i = \frac{1}{2}
   });
 
   it.each([
+    'echo $HOME/bin:$PATH',
+    '${HOME}/${USER}',
     '`$x$`\n\n~~~tex\n$$x$$\n~~~',
     '价格 $5 到 $10，$12.50 和 $19.99，$1-$2。',
     'literal \\$x\\$ or $ y $',
@@ -57,6 +59,12 @@ a_i = \frac{1}{2}
     '<code>$x$</code>',
   ])('skips %s', text => {
     expect(parse(text, true).querySelector('[data-md-math]')).toBeNull();
+  });
+
+  it('keeps ordinary math next to shell paths and surrounding prose', () => {
+    const root = parse('echo $HOME/bin:$PATH 然后 $x$$y$ 和 $x/y$米', true);
+    expect(Array.from(root.querySelectorAll('[data-md-math]'), node => node.textContent))
+      .toEqual(['$x$', '$y$', '$x/y$']);
   });
 
   it('retains malformed TeX as text, without HTML injection or external links', async () => {

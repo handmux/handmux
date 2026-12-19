@@ -19,6 +19,9 @@ function formula(source: string, blockOnly = false): string | undefined {
     if (source.startsWith(close, i)) {
       // Do not pair prices like "$5 to $10" or "$1-$2".
       if (close === '$' && (/\s/.test(source[i - 1]!) || /\d/.test(source[i + 1] ?? ''))) return;
+      // In shell paths a separator before another variable starts a new expansion.
+      if (close === '$' && /[/:]/.test(source[i - 1]!) && /[A-Za-z_{]/.test(source[i + 1] ?? '')
+        && /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})[/:]/.test(source)) return;
       if (!source.slice(close.length, i).trim()) return;
       return source.slice(0, i + close.length);
     }
@@ -102,8 +105,6 @@ export async function enhanceMath(root: HTMLElement): Promise<void> {
         katex.render(raw.slice(delimiter, -delimiter), node, {
           displayMode, strict: 'ignore', trust: false, throwOnError: true, maxSize: 20, maxExpand: 500,
         });
-        const annotation = node.querySelector('annotation');
-        if (annotation) annotation.textContent = raw;
         changed = true;
       } catch {
         node.textContent = raw;

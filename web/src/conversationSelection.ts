@@ -4,7 +4,7 @@ export interface TextOffsetRange {
 }
 
 interface TextEntry {
-  node: Text;
+  node: Text | HTMLElement;
   start: number;
   end: number;
 }
@@ -14,27 +14,25 @@ export interface ConversationTextMap {
   entries: TextEntry[];
 }
 
-const invisibleText = (node: Text, root: HTMLElement): boolean => {
-  const parent = node.parentElement;
-  if (!parent || !root.contains(parent)) return true;
-  // KaTeX includes both the presentation tree and a TeX annotation. Count only the latter.
-  return !!parent.closest('[aria-hidden="true"], .chat-copy-ignore, [data-md-math] semantics > :not(annotation)');
-};
-
 export function conversationTextMap(root: HTMLElement): ConversationTextMap {
   const entries: TextEntry[] = [];
   let text = '';
+  const ignored = '[aria-hidden="true"], .chat-copy-ignore, [hidden]';
+  if (root.closest(ignored)) return { text, entries };
   const nodeFilter = root.ownerDocument.defaultView?.NodeFilter ?? NodeFilter;
-  const walker = root.ownerDocument.createTreeWalker(root, nodeFilter.SHOW_TEXT, {
+  // Each formula is one selectable element, before and after KaTeX replaces its children.
+  const walker = root.ownerDocument.createTreeWalker(root, nodeFilter.SHOW_TEXT | nodeFilter.SHOW_ELEMENT, {
     acceptNode(node) {
-      return invisibleText(node as Text, root)
-        ? nodeFilter.FILTER_REJECT : nodeFilter.FILTER_ACCEPT;
+      if (node.parentElement?.hasAttribute('data-md-math')) return nodeFilter.FILTER_REJECT;
+      if (node instanceof Element && node.matches(ignored)) return nodeFilter.FILTER_REJECT;
+      return node instanceof Text || (node instanceof HTMLElement && node.dataset.mdMath)
+        ? nodeFilter.FILTER_ACCEPT : nodeFilter.FILTER_SKIP;
     },
   });
   let current: Node | null;
   while ((current = walker.nextNode())) {
-    const node = current as Text;
-    const value = node.data;
+    const node = current as Text | HTMLElement;
+    const value = node instanceof Text ? node.data : node.dataset.mdSource;
     if (!value) continue;
     const start = text.length;
     text += value;
@@ -59,12 +57,12 @@ export function normalizedOffsetRange(
   return { start: Math.min(anchor, dragged), end: Math.max(anchor, dragged) };
 }
 
-function pointAt(map: ConversationTextMap, rawOffset: number): { node: Text; offset: number } | null {
+function pointAt(map: ConversationTextMap, rawOffset: number) {
   if (!map.entries.length) return null;
   const offset = Math.max(0, Math.min(map.text.length, rawOffset));
   const entry = map.entries.find((candidate) => offset < candidate.end)
     ?? map.entries.at(-1)!;
-  return { node: entry.node, offset: Math.max(0, Math.min(entry.node.length, offset - entry.start)) };
+  return { node: entry.node, offset: offset - entry.start };
 }
 
 export function domRangeForOffsets(
@@ -74,11 +72,13 @@ export function domRangeForOffsets(
 ): Range | null {
   if (range.end <= range.start) return null;
   const start = pointAt(map, range.start);
-  const end = pointAt(map, range.end);
+  const end = pointAt(map, range.end - 1);
   if (!start || !end) return null;
   const result = root.ownerDocument.createRange();
-  result.setStart(start.node, start.offset);
-  result.setEnd(end.node, end.offset);
+  if (start.node instanceof Text) result.setStart(start.node, start.offset);
+  else result.setStartBefore(start.node);
+  if (end.node instanceof Text) result.setEnd(end.node, Math.min(end.node.length, end.offset + 1));
+  else result.setEndAfter(end.node);
   return result;
 }
 
@@ -89,15 +89,15 @@ function textOffsetForDomPoint(
   map: ConversationTextMap,
 ): number | null {
   if (!root.contains(node) && root !== node) return null;
-  if (node.nodeType === Node.TEXT_NODE) {
-    const entry = map.entries.find((candidate) => candidate.node === node);
-    if (entry) return Math.max(entry.start, Math.min(entry.end, entry.start + nodeOffset));
-  }
+  const entry = map.entries.find(candidate => candidate.node.contains(node));
+  if (entry) return entry.node instanceof Text
+    ? Math.max(entry.start, Math.min(entry.end, entry.start + nodeOffset)) : entry.start;
   try {
     const before = root.ownerDocument.createRange();
     before.setStart(root, 0);
     before.setEnd(node, nodeOffset);
-    return Math.max(0, Math.min(map.text.length, before.toString().length));
+    // Browser caret APIs may also report a boundary between siblings. Count only mapped entries.
+    return map.entries.find(candidate => before.comparePoint(candidate.node, 0) > 0)?.start ?? map.text.length;
   } catch {
     return null;
   }
@@ -126,7 +126,7 @@ export function textOffsetAtPoint(
     if (offset != null) return offset;
   }
   const fallback = fallbackTarget instanceof Node
-    ? map.entries.find((entry) => fallbackTarget === entry.node
+    ? map.entries.find((entry) => entry.node.contains(fallbackTarget)
       || (fallbackTarget instanceof Element && fallbackTarget.contains(entry.node)))
     : undefined;
   return fallback?.start ?? null;
@@ -138,7 +138,8 @@ const pathOrCommandToken = (value: string): boolean => (
   || /^-{1,2}[A-Za-z0-9]/.test(value) || /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)
 );
 
-export function wordRangeAt(text: string, rawOffset: number): TextOffsetRange | null {
+export function wordRangeAt(content: string | ConversationTextMap, rawOffset: number): TextOffsetRange | null {
+  const text = typeof content === 'string' ? content : content.text;
   if (!text) return null;
   let offset = Math.max(0, Math.min(text.length - 1, rawOffset));
   if (/\s/.test(text[offset] ?? '')) {
@@ -154,6 +155,16 @@ export function wordRangeAt(text: string, rawOffset: number): TextOffsetRange | 
   let tokenEnd = offset + 1;
   while (tokenStart > 0 && !/\s/.test(text[tokenStart - 1] ?? '')) tokenStart -= 1;
   while (tokenEnd < text.length && !/\s/.test(text[tokenEnd] ?? '')) tokenEnd += 1;
+  // An inline formula is its own word, even next to a label or a unit.
+  if (typeof content !== 'string') {
+    for (const { node, start, end } of content.entries) {
+      if (start >= tokenEnd) break;
+      if (node instanceof Text || end <= tokenStart) continue;
+      if (offset < start) tokenEnd = start;
+      else if (offset >= end) tokenStart = end;
+      else return { start, end };
+    }
+  }
   const token = text.slice(tokenStart, tokenEnd);
   if (pathOrCommandToken(token)) {
     return { start: tokenStart, end: tokenEnd };
@@ -401,7 +412,6 @@ export function copyTextForRange(range: Range, includeEnclosingListItem = false)
   ]);
   const read = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return (node as Text).data;
-    if (node instanceof Element && node.matches('[data-md-math] semantics > :not(annotation)')) return '';
     if (node instanceof HTMLElement && (
       node.matches('[aria-hidden="true"], .chat-copy-ignore')
       || node.hidden
@@ -422,7 +432,8 @@ export function copyTextForRange(range: Range, includeEnclosingListItem = false)
       return `${line}\n${nested}`;
     }
     let text = '';
-    node.childNodes.forEach((child) => { text += read(child); });
+    if (node instanceof HTMLElement && node.dataset.mdMath) text = node.dataset.mdSource ?? '';
+    else node.childNodes.forEach((child) => { text += read(child); });
     if (node instanceof HTMLElement && (node.tagName === 'TD' || node.tagName === 'TH')
       && node.nextElementSibling && text && !text.endsWith('\t')) text += '\t';
     if (node instanceof HTMLElement && blockTags.has(node.tagName)

@@ -53,8 +53,10 @@ function hidden(element: Element, style: CSSStyleDeclaration): boolean {
 function visibleCopy<T extends HTMLElement>(block: T): T | null {
   if (hidden(block, getComputedStyle(block))) return null;
   const copy = block.cloneNode(true) as T;
-  const originals = block.querySelectorAll('*');
-  copy.querySelectorAll('*').forEach((node, index) => {
+  // Copy formulas from source. Check visibility up to their wrapper, never inside KaTeX.
+  const selector = ':not([data-md-math] *)';
+  const originals = block.querySelectorAll(selector);
+  copy.querySelectorAll(selector).forEach((node, index) => {
     const original = originals[index]!;
     if (!hidden(original, getComputedStyle(original))) return;
     if (node.matches('td, th')) node.replaceChildren();

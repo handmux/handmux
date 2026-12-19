@@ -322,7 +322,7 @@ export function useConversationLongPressCopy({
     if (!block || !viewRef.current || pointerId == null || !captureTarget) return;
     const map = conversationTextMap(block.el);
     const offset = textOffsetAtPoint(block.el, press.x, press.y, press.target);
-    const initial = offset == null ? null : wordRangeAt(map.text, offset);
+    const initial = offset == null ? null : wordRangeAt(map, offset);
     if (!initial) return;
     suppressClickRef.current = true;
     onActivate?.();
