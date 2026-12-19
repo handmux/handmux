@@ -97,6 +97,12 @@ export function discardAgentConversationDrafts(
   return { slots: state.slots.flatMap(discardDraft), lastSequence };
 }
 
+/** On disconnect an in-place update can fall back to its row; independent drafts remain readable. */
+export function restoreConversationDurableRows(state: AgentConversationProjection): AgentConversationProjection {
+  if (!state.slots.some(slot => slot.provisional && slot.durableItem)) return state;
+  return { ...state, slots: state.slots.flatMap(slot => slot.durableItem ? discardDraft(slot) : [slot]) };
+}
+
 /** Apply answers from the canonical page to questions already loaded in this view. */
 export function applyCanonicalConversationAnswers(
   state: AgentConversationProjection,

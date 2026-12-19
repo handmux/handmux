@@ -2268,6 +2268,106 @@ describe('useAgentConversation', () => {
     unmount();
   });
 
+  it.each([
+    { id: 'reply', replayEnd: 3, during: 'final answer' },
+    { id: 'new-id', replayEnd: 3, during: 'visible' },
+    { id: 'reply', replayEnd: 1, during: 'part' },
+  ])('keeps a confirmed answer when replay disconnects ($id, end $replayEnd)', async ({ id, replayEnd, during }) => {
+    const run = { agentId: 'example', paneId: '%1', runId: 'run', sessionId: 'session' };
+    const baseline = { viewId: 'view', historyVersion: 'history', streamSequence: 0 };
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: run, run, ...baseline, capabilities: { history: true, live: 'delta' },
+    });
+    const page = { ...baseline, sessionId: run.sessionId, hasMore: false };
+    const final = { id, sessionId: run.sessionId, status: 'complete' as const, kind: 'message' as const,
+      role: 'assistant' as const, content: [{ type: 'text' as const, text: 'final answer' }] };
+    const independent = { kind: 'message' as const, role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: 'other draft' }] };
+    vi.mocked(readAgentConversationPage).mockResolvedValueOnce({ status: 'ok', page: { ...page, items: [] } })
+      .mockResolvedValue({ status: 'ok', page: { ...page, items: [final] } });
+    const disconnect = deferred<void>();
+    const disconnectReplay = deferred<void>();
+    let attempt = 0;
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, stream) => {
+      const first = ++attempt === 1;
+      await stream!.onReady!({ ...baseline, ...(!first && { replayThroughSequence: replayEnd }) });
+      await stream!.onEvent!({ type: 'item.opened', sequence: 1, provisionalId: 'reply',
+        draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text: first ? 'visible' : 'part' }] } });
+      if (!first && replayEnd === 1) {
+        await stream!.onEvent!({ type: 'item.opened', sequence: 2, provisionalId: 'independent', draft: independent });
+        await stream!.onEvent!({ type: 'item.delta', sequence: 3, provisionalId: 'independent',
+          delta: { op: 'text.append', target: 'message.content', text: ' appended' } });
+      }
+      await (first ? disconnect : disconnectReplay).promise;
+      throw new TypeError('Failed to fetch');
+    });
+    vi.useFakeTimers();
+    try {
+      const { result, unmount } = renderHook(() => useAgentConversation(run));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(result.current.items[0]?.provisional).toBe(true);
+      await act(async () => { disconnect.resolve(); await vi.advanceTimersByTimeAsync(1000); });
+      expect(attempt).toBe(2);
+      expect(result.current.items[0]?.item).toMatchObject({ content: [{ type: 'text', text: during }] });
+      await act(async () => { disconnectReplay.resolve(); });
+      expect(result.current.items.map(entry => entry.item)).toEqual(replayEnd === 1
+        ? [final, { ...independent, content: [{ type: 'text', text: 'other draft appended' }] }] : [final]);
+      unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['complete', 'disconnect'])('publishes older pages while waiting for replay (%s)', async outcome => {
+    const run = { agentId: 'example', paneId: '%1', runId: 'run', sessionId: 'session' };
+    const baseline = { viewId: 'view', historyVersion: 'history', streamSequence: 0 };
+    vi.mocked(discoverAgentConversation).mockResolvedValue({
+      session: run, run, ...baseline, capabilities: { history: true, live: 'delta' },
+    });
+    const prompt = (id: string) => ({ id, sessionId: run.sessionId, status: 'complete' as const,
+      kind: 'message' as const, role: 'user' as const, content: [{ type: 'text' as const, text: id }] });
+    let settled = false;
+    vi.mocked(readAgentConversationPage).mockImplementation(async (_run, request) => {
+      const before = request.before;
+      const items = before ? [prompt(before)] : [prompt('anchor'), ...(settled
+        ? [{ ...prompt('confirmed'), role: 'assistant' as const }] : [])];
+      return { status: 'ok', page: { ...baseline, sessionId: run.sessionId, items, hasMore: before !== 'first',
+        ...(before !== 'first' && { previousCursor: before ? 'first' : 'older' }) } };
+    });
+    let stream!: AgentConversationStreamOptions;
+    const held = deferred<void>();
+    vi.mocked(streamAgentConversation).mockImplementation(async (_run, options) => {
+      stream = options!;
+      await stream.onReady!(baseline);
+      await held.promise;
+      throw new TypeError('Failed to fetch');
+    });
+    const { result, unmount } = renderHook(() => useAgentConversation(run));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+    const opened = (text: string) => stream.onEvent!({
+      type: 'item.opened', sequence: 1, provisionalId: 'reply',
+      draft: { kind: 'message', role: 'assistant', content: [{ type: 'text', text }] },
+    });
+    const visible = () => result.current.items.map(({ item }) => item.kind === 'message' && item.content[0]);
+    await act(async () => { await opened('visible'); });
+    await act(async () => { await stream.onEvent!({ type: 'stream.gap', sequence: 2, afterSequence: 1 }); });
+    await act(async () => { await result.current.loadOlder(); });
+    const prefix = [{ type: 'text', text: 'older' }, { type: 'text', text: 'anchor' }];
+    expect(result.current.hasMore).toBe(true);
+    expect(visible()).toEqual([...prefix, { type: 'text', text: 'visible' }]);
+    settled = outcome === 'disconnect';
+    await act(async () => { await stream.onReady!({ ...baseline, replayThroughSequence: 2 }); await opened('new'); });
+    await act(async () => { await result.current.loadOlder(); });
+    prefix.unshift({ type: 'text', text: 'first' });
+    expect(result.current.hasMore).toBe(false);
+    expect(visible()).toEqual([...prefix, { type: 'text', text: 'visible' }]);
+    if (settled) await act(async () => { held.resolve(); });
+    else await act(async () => { await stream.onEvent!({ type: 'item.delta', sequence: 2, provisionalId: 'reply',
+      delta: { op: 'text.append', target: 'message.content', text: ' text' } }); });
+    expect(visible()).toEqual([...prefix, { type: 'text', text: settled ? 'confirmed' : 'new text' }]);
+    expect(result.current.hasMore).toBe(false);
+    unmount();
+    held.resolve();
+  });
+
   it.each(['gap', 'reconnect', 'cancel', 'empty', 'changed view', 'durable', 'manual', 'changed id offline', 'offline', 'partial replay offline'] as const)(
     'publishes an unfinished reply and its recovery atomically on %s', async scenario => {
       const run = { agentId: 'example', paneId: '%1', runId: 'run', sessionId: 'session' };

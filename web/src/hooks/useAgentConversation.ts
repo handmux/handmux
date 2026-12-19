@@ -20,6 +20,7 @@ import {
   discardAgentConversationDrafts,
   emptyAgentConversationProjection,
   prependAgentConversationItems,
+  restoreConversationDurableRows,
   seedAgentConversationProjection,
 } from '../agentConversationState.js';
 import type { AgentConversationProjection } from '../agentConversationState.js';
@@ -501,14 +502,11 @@ export function useAgentConversation(
   // Keep the rendered timeline separate from the replacement observation.
   // Never feed old provisional text into the new stream's delta reducer.
   const replayRef = useRef<{
-    viewId: string;
-    pendingIds?: string[];
+    pendingIds: string[];
     fallback?: AgentConversationProjection;
   } | null>(null);
   const publishVisible = useCallback((next: AgentConversationProjection): void => {
     projectionRef.current = next;
-    if (replayRef.current?.viewId === projectionViewIdRef.current) return;
-    replayRef.current = null;
     setProjection(next);
   }, []);
   // Use the same detached history window as backward paging, but only when a
@@ -523,7 +521,7 @@ export function useAgentConversation(
   }, [publishVisible]);
   const publishLatest = useCallback((next: AgentConversationProjection, awaitingPage = false): void => {
     latestProjectionRef.current = next;
-    if (atLatestRef.current && !awaitingPage) publishVisible(next);
+    if (atLatestRef.current && !awaitingPage && !replayRef.current) publishVisible(next);
   }, [publishVisible]);
   const takePendingDeltas = useCallback(() => {
     const pending = pendingDeltasRef.current;
@@ -576,30 +574,34 @@ export function useAgentConversation(
         if (attempt.questionId) sendAttemptsRef.current.delete(key);
       }
     }
-    // An explicit read or a page confirming the outstanding replies can stand
-    // on its own even if the replacement stream never connects.
-    const reconciled = applyCanonicalConversationAnswers(next, value.items);
-    const recovery = replayRef.current;
-    if (options.follow || !sameView) replayRef.current = null;
-    else if (recovery?.pendingIds) {
-      const confirmed = new Set(value.items.map(item => item.id));
-      if (recovery.pendingIds.every(id => confirmed.has(id))) replayRef.current = null;
-      else {
-        // Some providers assign a new ID on settlement. Keep the authoritative
-        // page as a fallback without guessing which draft the answer replaces.
-        const known = new Set(previous.slots.map(slot => durableItemId(slot.item)));
-        if (value.items.some(item => item.kind === 'message' && item.role === 'assistant' && !known.has(item.id))) {
-          recovery.fallback = reconciled;
-        }
-      }
-    }
     projectionViewIdRef.current = value.viewId;
     if (options.follow || !sameView) {
       readingAnchor.current = null;
       atLatestRef.current = true;
       setAtLatest(true);
+      replayRef.current = null;
     } else if (value.hasMore && !keepsHistoryStart) {
       protectReader(next);
+    }
+
+    // A page confirming the outstanding replies can stand on its own even if
+    // the replacement stream never connects.
+    const reconciled = applyCanonicalConversationAnswers(next, value.items);
+    const recovery = replayRef.current;
+    if (recovery?.pendingIds.length && atLatestRef.current) {
+      const confirmed = new Set(value.items.map(item => item.id));
+      if (recovery.pendingIds.every(id => confirmed.has(id))) {
+        // The complete reply is usable now. Keep partial replay events hidden.
+        replayRef.current = { pendingIds: [] };
+        publishVisible(discardAgentConversationDrafts(reconciled));
+      } else {
+        // Some providers assign a new ID on settlement. Keep the authoritative
+        // page as a fallback without guessing which draft the answer replaces.
+        const known = new Set(previous.slots.map(slot => durableItemId(slot.item)));
+        if (value.items.some(item => item.kind === 'message' && item.role === 'assistant' && !known.has(item.id))) {
+          recovery.fallback = discardAgentConversationDrafts(reconciled);
+        }
+      }
     }
     publishLatest(reconciled);
     if (!atLatestRef.current) {
@@ -741,6 +743,7 @@ export function useAgentConversation(
     };
     if (!preserveProjection) {
       readingAnchor.current = null;
+      replayRef.current = null;
       projectionViewIdRef.current = null;
       atLatestRef.current = true;
       publishLatest(emptyAgentConversationProjection());
@@ -833,10 +836,16 @@ export function useAgentConversation(
       });
     };
 
+    const beginReplay = (hasPrefix: boolean) => {
+      if (!atLatestRef.current || replayRef.current) return;
+      const pendingIds = projectionRef.current.slots.flatMap(slot =>
+        slot.provisional && slot.provisionalId ? [slot.provisionalId] : []);
+      if (hasPrefix || pendingIds.length) replayRef.current = { pendingIds };
+    };
     const finishReplay = () => {
       if (replayRef.current === null) return;
       replayRef.current = null;
-      setProjection(projectionRef.current);
+      if (atLatestRef.current) publishVisible(latestProjectionRef.current);
     };
     let failures = 0;
     const retry = () => waitForRetry(controller.signal, ++failures === 1 ? 1000 : backoffDelay(failures));
@@ -879,9 +888,7 @@ export function useAgentConversation(
               observationViewId = checkpoint.viewId;
               takePendingDeltas();
               replayThrough = checkpoint.replayThroughSequence;
-              if (replayThrough !== undefined && atLatestRef.current && checkpoint.viewId === projectionViewIdRef.current) {
-                replayRef.current ??= { viewId: checkpoint.viewId };
-              }
+              if (replayThrough !== undefined && checkpoint.viewId === projectionViewIdRef.current) beginReplay(true);
               publishLatest(discardAgentConversationDrafts(latestProjectionRef.current), true);
               await readLatest(
                 checkpoint.viewId,
@@ -906,9 +913,7 @@ export function useAgentConversation(
                 }
                 if (event.type === 'stream.gap') {
                   takePendingDeltas();
-                  const pendingIds = projectionRef.current.slots.flatMap(slot =>
-                    slot.provisional && slot.provisionalId ? [slot.provisionalId] : []);
-                  if (atLatestRef.current && pendingIds.length) replayRef.current = { viewId: observationViewId, pendingIds };
+                  beginReplay(false);
                 }
                 applyLiveEvents(event);
                 if (event.type === 'history.changed') {
@@ -940,6 +945,12 @@ export function useAgentConversation(
             const { fallback } = replayRef.current;
             replayRef.current = null;
             publishLatest(fallback);
+          } else if (current() && !replayRef.current && atLatestRef.current) {
+            // Flush the frame before restoring in-place edits so independent
+            // drafts keep their final appends even if the transport closes first.
+            try { applyLiveEvents(); } catch { /* Keep the last valid frame until reconnect. */ }
+            const restored = restoreConversationDurableRows(projectionRef.current);
+            if (restored !== projectionRef.current) publishLatest(restored);
           }
           if (Date.now() - startedAt >= 20_000) failures = 0;
           clearReconnectNoticeTimer();
@@ -981,7 +992,7 @@ export function useAgentConversation(
       clearReconnectNoticeTimer();
       takePendingDeltas();
     };
-  }, [activeIdentityKey, applyLatestPage, applyLiveEvents, displayAccessKey, publishLatest, takePendingDeltas,
+  }, [activeIdentityKey, applyLatestPage, applyLiveEvents, displayAccessKey, publishLatest, publishVisible, takePendingDeltas,
     foregroundEpoch, recoverRun, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
 
   // React renders the new pane before the passive connection effect clears the previous pane's state.
@@ -1753,14 +1764,23 @@ export function useAgentConversation(
       const next = trimmedLatest
         ? { ...expanded, slots: expanded.slots.slice(0, MAX_AGENT_CONVERSATION_ITEMS) }
         : expanded;
-      const wasFollowing = atLatestRef.current;
+      // The displayed window, replay and fallback can have different tails.
+      // Prepend the same durable page without moving a draft to another stream.
+      const prepend = (target: AgentConversationProjection) => trimLatestProjection(
+        target === projectionRef.current ? expanded : prependAgentConversationItems(target, result.page.items),
+      );
+      if (atLatestRef.current) {
+        latestProjectionRef.current = prepend(latestProjectionRef.current);
+        const recovery = replayRef.current;
+        if (recovery?.fallback) recovery.fallback = prepend(recovery.fallback);
+      }
       if (trimmedLatest
+        || historyStartId(next) !== historyStartId(latestProjectionRef.current)
         || (result.page.hasMore && next.slots.length >= MAX_AGENT_CONVERSATION_ITEMS)) {
         atLatestRef.current = false;
         setAtLatest(false);
       }
-      if (wasFollowing) publishLatest(trimLatestProjection(expanded));
-      if (!atLatestRef.current) publishVisible(next);
+      publishVisible(next);
       const latestVersion = pageRef.current?.historyVersion ?? requestedPage.historyVersion;
       const nextPage: PageState = {
         viewId: result.page.viewId,
@@ -1785,7 +1805,7 @@ export function useAgentConversation(
         setLoadingOlder(false);
       }
     }
-  }, [loadLatest, page, publishLatest, publishVisible, recoverRun, run, stateMatchesIdentity, assertAccess]);
+  }, [loadLatest, page, publishVisible, recoverRun, run, stateMatchesIdentity, assertAccess]);
 
   const revertMessage = useCallback(async (request: ConversationRevertRequest): Promise<ConversationRevertResult | null> => {
     if (!run?.sessionId || activeDescriptor?.capabilities.revert !== true) return { status: 'rejected', reason: 'unsupported' };
