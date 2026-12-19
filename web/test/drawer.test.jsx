@@ -28,6 +28,7 @@ import Drawer from '../src/components/Drawer.jsx';
 import { createTerminalTouchController } from '../src/terminalTouchController.js';
 import { useBackButton } from '../src/hooks/useBackButton.js';
 import { usePageScrollLock } from '../src/hooks/usePageScrollLock.js';
+import { ApiError } from '../src/apiErrors.js';
 import { getPanes, getSessions, getSessionTopology } from '../src/api.js';
 
 let container;
@@ -1442,6 +1443,29 @@ describe('shared catalog request ownership',()=>{
 });
 
 describe('shared project deletion',()=>{
+ it('offers a separately confirmed archive after a lost terminal creation receipt',async()=>{
+  listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});
+  archiveProject.mockRejectedValueOnce(new ApiError('Creation unconfirmed',409,null,'PROJECT_TERMINAL_CREATE_UNCONFIRMED'))
+   .mockResolvedValue({...project,archivedAt:'now',version:2});
+  await projectMenu();await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
+  expect(archiveProject).toHaveBeenCalledWith('p1',1,{closeSessions:true});
+  expect(projectNames()).toEqual(['demo','Other']);
+  expect(actionButton('仅归档项目')).toBeTruthy();
+  await clickAction('仅归档项目');
+  expect(archiveProject).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('.sheet-action.armed').textContent).toMatch(/所有设备.*Agent 配置.*保留.*会话.*文件/);
+  await act(async()=>container.querySelector('.sheet-action.armed').click());
+  expect(archiveProject).toHaveBeenLastCalledWith('p1',1);
+  expect(projectNames()).toEqual(['Other']);
+ });
+ it.each(['PROJECT_TERMINAL_STOP_UNCONFIRMED','PROJECT_AGENT_STOP_UNCONFIRMED','TASK_TRANSITION_INVALID'])(
+  'does not offer configuration-only archive on %s',async code=>{
+   listProjects.mockResolvedValue([project]);await render({rootView:'project'});
+   archiveProject.mockRejectedValueOnce(new ApiError('Cannot delete',409,null,code));
+   await projectMenu();await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
+   expect(actionButton('仅归档项目')).toBeUndefined();
+   expect(projectNames()).toEqual(['demo']);
+  });
  it('keeps local unbind separate and confirms deletion before removing catalog and own binding',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});await projectMenu();
   expect(actionButton('从本机移除')).toBeTruthy();await clickAction('删除项目');expect(archiveProject).not.toHaveBeenCalled();

@@ -23,6 +23,7 @@ import { claimTouchGesture } from '../touchGestureClaim.js';
 import { relTime, VIEW_LABEL } from '../inbox.js';
 import type { InboxView, ProjectInboxStatus } from '../inbox.js';
 import { getPanes, getSessions, getSessionTopology } from '../api.js';
+import { ApiError } from '../apiErrors.js';
 import {useNavigationIdentityRefresh, navigationStructure, mergeNavigationIdentity, type NavigationIdentityConfirmation} from '../hooks/useNavigationIdentityRefresh.js';
 import { mergePaneAgents, navigationPaneAgent } from '../paneAgents.js';
 import { getLastPane } from '../storage.js';
@@ -249,7 +250,7 @@ export default function Drawer({
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const projectActionBusyRef = useRef(false);
   const [projectDeleteBusy, setProjectDeleteBusy] = useState(false);
-  const [projectDeleteError, setProjectDeleteError] = useState<{id: string; message: string} | null>(null);
+  const [projectDeleteError, setProjectDeleteError] = useState<{id: string; message: string; archiveOnlyVersion?: number} | null>(null);
   const restoringProjectHistory = useRef(false);
   useBackButton(!!menuProjectId || !!renameTarget, () => {
     if (restoringProjectHistory.current) { restoringProjectHistory.current = false; return; }
@@ -331,16 +332,22 @@ export default function Drawer({
     setAgentTarget(current => current?.projectId === id ? null : current);
     setProjectDeleteError(current => current?.id === id ? null : current);
   }), [onUnbindProject]);
-  const deleteProject = async (project: Project): Promise<void> => {
-    if (projectActionBusyRef.current) return;
+  const canArchiveOnly = (project: Project) => projectDeleteError?.id === project.id && projectDeleteError.archiveOnlyVersion === project.version;
+  const deleteProject = async (project: Project, mode: 'delete' | 'archiveOnly'): Promise<void> => {
+    if (projectActionBusyRef.current || (mode === 'archiveOnly' && !canArchiveOnly(project))) return;
     projectActionBusyRef.current = true; setProjectDeleteBusy(true); setProjectDeleteError(null);
     try {
-      await archiveProject(project.id, project.version, { closeSessions: true });
+      if (mode === 'archiveOnly') await archiveProject(project.id, project.version);
+      else await archiveProject(project.id, project.version, { closeSessions: true });
       projectAgents.removeProject(project.id);
     } catch (error) {
       await refreshConflict(project, error);
       const detail = error instanceof Error ? error.message : String(error);
-      setProjectDeleteError({id: project.id, message: detail + ' ' + t('project.deleteRetry')});
+      if (mode === 'delete' && error instanceof ApiError && error.status === 409 && error.code === 'PROJECT_TERMINAL_CREATE_UNCONFIRMED') {
+        setProjectDeleteError({id: project.id, message: t('project.terminalCreateUnknown'), archiveOnlyVersion: project.version});
+      } else {
+        setProjectDeleteError({id: project.id, message: mode === 'delete' ? detail + ' ' + t('project.deleteRetry') : detail});
+      }
     } finally { projectActionBusyRef.current = false; setProjectDeleteBusy(false); }
   };
   const moveProject = (id: string, direction: 'up' | 'down'): void => {
@@ -1422,7 +1429,9 @@ export default function Drawer({
           ]] : []),
           {key:'rename',icon:<PencilIcon />,label:t('common.rename'),disabled:projectDeleteBusy,onClick:()=>{setRenameTarget(menuProject);setMenuProjectId(null);}},
           {key:'unbind',icon:<XIcon />,label:t('project.unbind'),disabled:projectDeleteBusy,onClick:()=>unbindProject(menuProject.id)},
-          {key:'delete',icon:<XIcon />,label:t('project.delete'),danger:true,confirm:true,confirmLabel:t('project.deleteConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject)},
+          {key:'delete',icon:<XIcon />,label:t('project.delete'),danger:true,confirm:true,confirmLabel:t('project.deleteConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject,'delete')},
+          ...(canArchiveOnly(menuProject) ? [{key:'archive-only',icon:<FolderIcon />,label:t('project.archiveOnly'),danger:true,confirm:true,
+            confirmLabel:t('project.archiveOnlyConfirm'),disabled:projectDeleteBusy,onClick:()=>deleteProject(menuProject,'archiveOnly')}] : []),
         ] : []}>
         {menuProject && <div className="settings-hint sheet-meta">
           <div>{menuProject.rootPath}</div>

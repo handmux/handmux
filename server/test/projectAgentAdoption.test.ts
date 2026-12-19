@@ -343,6 +343,31 @@ it('checks pending deliveries and every identity before closing, then preserves 
   expect(db.prepare('SELECT count(*) AS n FROM project_terminals WHERE closed_at IS NULL').get()?.n).toBe(0);
 });
 
+it('allows explicit configuration-only archive after a lost terminal create receipt blocks deletion', async () => {
+  const f = await fixture();
+  vi.spyOn(f.terminalCarrier, 'create').mockRejectedValueOnce(new Error('lost response'));
+  const lost = await f.terminals.create(f.projectId, { requestId: 'lost' });
+  expect(lost.runtime.status).toBe('unavailable');
+  const read = vi.spyOn(f.terminalCarrier, 'read').mockResolvedValue({ kind: 'missing' });
+  const destroy = vi.spyOn(f.terminalCarrier, 'destroy');
+  const archive = () => f.auth(request(f.app).post(f.base + '/archive'));
+  await expect(f.terminals.close(f.projectId, lost.terminal.id, { expectedVersion: 1 }))
+    .rejects.toMatchObject({ code: 'PROJECT_TERMINAL_STOP_UNCONFIRMED' });
+  for (const kind of ['unknown', 'mismatch'] as const) {
+    read.mockResolvedValueOnce({ kind });
+    const failure = await archive().send({ expectedVersion: 1, closeSessions: true }).expect(409);
+    expect(failure.body.code).toBe('PROJECT_TERMINAL_STOP_UNCONFIRMED');
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const failure = await archive().send({ expectedVersion: 1, closeSessions: true }).expect(409);
+    expect(failure.body.code).toBe('PROJECT_TERMINAL_CREATE_UNCONFIRMED');
+    expect((await f.roles.getProject(f.projectId)).archivedAt).toBeNull();
+  }
+  await archive().send({ expectedVersion: 1 }).expect(200);
+  expect((await f.roles.getProject(f.projectId)).archivedAt).toBeTruthy();
+  expect(destroy).not.toHaveBeenCalled();
+});
+
 it('releases the retained Agent to terminal selection on project archive and permits adopting it again', async () => {
   const f = await fixture();
   const source = await f.pane(['new-session', '-d', '-s', '研发', '-n', '评审'], 'solo');

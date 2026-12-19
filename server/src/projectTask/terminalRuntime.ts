@@ -121,10 +121,13 @@ export function createProjectTerminalRuntime(options: {
         if (observation.kind !== 'missing' || !intent.target)
             throw new PublicApiError(409, 'PROJECT_TERMINAL_STOP_UNCONFIRMED', 'Terminal stop could not be confirmed; refresh its status before closing');
     }
-    async function prepareStop(intent: ProjectTerminalIntent, check: () => Promise<void>): Promise<() => Promise<void>> {
+    async function prepareStop(intent: ProjectTerminalIntent, check: () => Promise<void>, scope: 'project' | 'terminal'): Promise<() => Promise<void>> {
         const observation = await options.carrier.read(intent);
         assertRequestAuthority();
         if (observation.kind !== 'owned') {
+            // A dispatched create can outlive its caller. Missing alone cannot prove that it stopped.
+            if (scope === 'project' && observation.kind === 'missing' && !intent.target && !intent.adoption && intent.phase === 'dispatched')
+                throw new PublicApiError(409, 'PROJECT_TERMINAL_CREATE_UNCONFIRMED', 'A terminal creation was never confirmed and its session is missing. Retry deletion or archive without closing sessions.');
             if (intent.adoption && !intent.target && await options.carrier.adoption?.discardStaging(intent))
                 return async () => {};
             assertGone(intent, observation);
@@ -236,7 +239,7 @@ export function createProjectTerminalRuntime(options: {
                     const current = requireIntent(projectId, id);
                     if (current.closedAt || current.terminal.version !== version || current.operationId !== intent.operationId)
                         throw new PublicApiError(409, 'VERSION_CONFLICT', 'Terminal changed; refresh before closing');
-                }));
+                }, 'project'));
             }
             return stops;
         },
@@ -249,7 +252,7 @@ export function createProjectTerminalRuntime(options: {
                 const intent = requireIntent(projectId, id);
                 if (intent.closedAt)
                     return;
-                const stop = await prepareStop(intent, check);
+                const stop = await prepareStop(intent, check, 'terminal');
                 await stop();
                 await check();
                 intent.closedAt = new Date().toISOString();
