@@ -12,7 +12,7 @@ const MAX_SESSIONS = 128;
 // Claude's registry records the process start in the same platform-shaped form we read: a raw procfs tick
 // on Linux, an lstart string on macOS (see processStartedAt in tmuxRuntime.ts). Compare like with like —
 // assuming a date string made Linux native status permanently unknown (`Date.parse('473349 UTC')` is NaN).
-function sameProcessStart(recorded: unknown, observed: number | undefined): boolean {
+export function sameProcessStart(recorded: unknown, observed: number | undefined): boolean {
   if (typeof recorded !== 'string' || observed === undefined) return false;
   return /^\d+$/.test(recorded)
     ? Number(recorded) === observed

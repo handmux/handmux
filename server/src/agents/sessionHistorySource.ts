@@ -3,15 +3,16 @@ import { basename, isAbsolute, join, sep } from 'node:path';
 import { readCodexHistoryThreads } from './codexCliLaunch.js';
 import { rootSessionMeta } from './codexOpenSession.js';
 import { isCodexRootThread } from './codexEmptyRoot.js';
-import { encodeProjectDir, isSessionUuid } from './scanUtils.js';
+import { processStartedAt } from '../agent-runtime/tmuxRuntime.js';
+import { sameProcessStart as sameClaudeProcess } from './claudeNativeTail.js';
+import { defaultRun, encodeProjectDir, isSessionUuid } from './scanUtils.js';
 
 export interface HistoryEntry {
   sessionId: string;
   title: string;
   updatedAt: number;
+  running?: boolean;
   cwd: string;
-  /** Private launch material for Pi. Never return a file path to a client. */
-  path?: string;
 }
 interface Query {
   agentId: string;
@@ -141,7 +142,7 @@ async function summary({ file, sessionId }: Pick<Candidate, 'file' | 'sessionId'
     const current = await lstat(file);
     if (!current.isFile() || current.ino !== before.ino || current.dev !== before.dev
         || current.size !== before.size || current.mtimeMs !== before.mtimeMs) return null;
-    return { sessionId, cwd, title, updatedAt: Math.trunc(before.mtimeMs), ...(agentId === 'pi' ? { path: file } : {}) };
+    return { sessionId, cwd, title, updatedAt: Math.trunc(before.mtimeMs) };
   } finally { await fd.close(); }
 }
 
@@ -208,6 +209,49 @@ async function transcriptHistory(query: Query): Promise<HistoryEntry[]> {
   return result.sort(newest);
 }
 
+function sameCodeBuddyProcess(identity: Row | undefined, startedAt: number): boolean {
+  if (process.platform === 'linux') return identity?.procStartTicks === String(startedAt);
+  // CodeBuddy derives ISO start time from uptime. Its own comparison allows
+  // two seconds for the runtime's start delay and whole-second ps precision.
+  return typeof identity?.procStart === 'string' && Math.abs(Date.parse(identity.procStart) - startedAt) <= 2000;
+}
+
+async function readRegistration(file: string) {
+  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await fd.stat();
+    if (!info.isFile() || !info.size || info.size > 65536) return;
+    const bytes = Buffer.alloc(info.size);
+    if ((await fd.read(bytes)).bytesRead !== info.size) return;
+    try { return row(JSON.parse(bytes.toString())); } catch { return; }
+  } finally { await fd.close(); }
+}
+
+// Native terminals outside Handmux have no runtime lease. Check each registry
+// once on demand, and only probe PIDs for matching histories. A heartbeat or
+// leftover PID file alone is not proof of a live process generation.
+async function markNativeSessions(query: Query, entries: HistoryEntry[]) {
+  if (!entries.length || (query.agentId !== 'claude' && query.agentId !== 'codebuddy')) return;
+  const folder = join(transcriptDirectory(query).root, '..', 'sessions');
+  const dir = await opendir(folder).catch(error => { if (!missing(error)) throw error; });
+  if (!dir) return;
+  const candidates = new Map(entries.map(entry => [entry.sessionId, entry]));
+  for await (const file of dir) {
+    query.signal.throwIfAborted();
+    if (!file.isFile() || !/^[1-9]\d{0,9}\.json$/.test(file.name)) continue;
+    const pid = Number(file.name.slice(0, -5));
+    if (pid > 0x7fffffff) continue;
+    const record = await readRegistration(join(folder, file.name)).catch(error => { if (!missing(error)) throw error; });
+    if (!record || record.pid !== pid || record.cwd !== query.cwd || typeof record.sessionId !== 'string') continue;
+    const entry = candidates.get(record.sessionId);
+    if (!entry || entry.running) continue;
+    const startedAt = await processStartedAt(defaultRun, pid);
+    if (startedAt !== undefined && (query.agentId === 'claude'
+      ? record.kind === 'interactive' && sameClaudeProcess(record.procStart, startedAt)
+      : sameCodeBuddyProcess(row(record.processIdentity), startedAt))) entry.running = true;
+  }
+}
+
 export async function listAgentHistory(input: Query): Promise<HistoryEntry[]> {
   input.signal.throwIfAborted();
   if (!input.env.HOME || !isAbsolute(input.env.HOME) || !isAbsolute(input.cwd)) throw new Error('Invalid history environment');
@@ -217,6 +261,7 @@ export async function listAgentHistory(input: Query): Promise<HistoryEntry[]> {
   const query = { ...input, cwd };
   const entries = input.agentId === 'codex' ? await codexHistory(query)
     : await transcriptHistory(query).catch(error => { if (missing(error)) return []; throw error; });
+  await markNativeSessions(query, entries);
   input.signal.throwIfAborted();
   return entries;
 }

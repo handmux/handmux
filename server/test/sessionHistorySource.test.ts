@@ -3,6 +3,8 @@ import { mkdirSync, realpathSync, symlinkSync, unlinkSync, utimesSync, writeFile
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { listAgentHistory } from '../src/agents/sessionHistorySource.js';
+import { processStartedAt } from '../src/agent-runtime/tmuxRuntime.js';
+import { defaultRun } from '../src/agents/scanUtils.js';
 import { tmpHome } from './tmphome.js';
 
 function fixture(agentId: string) {
@@ -114,7 +116,7 @@ it('selects one matching Pi session file, rejecting mismatched headers, symlinks
   const file = write(sessionId, [header, question, { type: 'session_info', name: 'Name' }]);
   write(randomUUID(), [header, question]);
   const key = { ...input, sessionId };
-  expect(await listAgentHistory(key)).toEqual([{ cwd, title: 'Name', sessionId, path: file, updatedAt: 1000 }]);
+  expect(await listAgentHistory(key)).toEqual([{ cwd, title: 'Name', sessionId, updatedAt: 1000 }]);
   const dup = join(folder, sessionId + '.jsonl');
   writeFileSync(dup, JSON.stringify(header) + '\n' + JSON.stringify(question));
   expect(await listAgentHistory(key)).toEqual([]);
@@ -148,4 +150,28 @@ it('does not traverse substituted directories or continue a cancelled request', 
   await expect(listAgentHistory(input)).rejects.toThrow('Unexpected Agent history location');
   await expect(listAgentHistory({ ...input, signal: AbortSignal.abort() })).rejects.toThrow();
   await expect(listAgentHistory({ ...input, agentId: 'unknown' })).rejects.toThrow('Unsupported');
+});
+
+it.each(['claude', 'codebuddy'])('checks live %s registrations on both listing and selection, rejecting stale PID reuse', async agentId => {
+  const { input, home, cwd, write } = fixture(agentId);
+  const sessionId = randomUUID();
+  write(sessionId, [agentId === 'claude' ? { sessionId, cwd, type: 'user', message: { content: 'hello' } }
+    : { sessionId, cwd, type: 'message', role: 'user', content: 'hello' }]);
+  const directory = join(home, '.' + agentId, 'sessions');
+  mkdirSync(directory);
+  const file = join(directory, process.pid + '.json');
+  const started = await processStartedAt(defaultRun, process.pid);
+  expect(started).toBeDefined();
+  const registration = (start: number) => ({ pid: process.pid, sessionId, cwd, kind: 'interactive',
+    ...(agentId === 'claude' ? { procStart: process.platform === 'linux' ? String(start) : new Date(start).toUTCString().replace(' GMT', '') }
+      : { processIdentity: { procStartTicks: String(start), procStart: new Date(start + 500).toISOString() } }) });
+  writeFileSync(file, JSON.stringify(registration(started!)));
+  expect(await listAgentHistory(input)).toMatchObject([{ sessionId, running: true }]);
+  expect(await listAgentHistory({ ...input, sessionId })).toMatchObject([{ sessionId, running: true }]);
+  for (const invalid of [registration(started! + 10000), { ...registration(started!), cwd: '/' },
+    { ...registration(started!), pid: 0 }, { ...registration(started!), sessionId: randomUUID() },
+    { pid: process.pid, sessionId, cwd, lastHeartbeat: Date.now() }]) {
+    writeFileSync(file, JSON.stringify(invalid));
+    expect((await listAgentHistory({ ...input, sessionId }))[0]?.running).toBeUndefined();
+  }
 });
