@@ -2,6 +2,7 @@ import type { CodexBackgroundObserver } from '../codexAppServer.js';
 import type { LivePane } from './adapter.js';
 import type { HookBridgeConnector } from '../../connectors/hookBridge.js';
 import {createCodexCliLaunch} from '../agents/codexCliLaunch.js';
+import { createPiCliLaunch } from '../agents/pi.js';
 import { createClaudeCliLaunch } from '../agents/claude.js';
 import { createCodeBuddyCliLaunch } from '../agents/codebuddy.js';
 import { BUILTIN_AGENT_ADAPTERS } from '../agents/index.js';
@@ -290,6 +291,7 @@ export function createBuiltinAgentRuntime({
       });
       return {
         inbox: true,
+        cliLaunch: createPiCliLaunch(),
         conversation: createPiConversationAdapter({
           host: context.bridge,
           ...(piSessionsRoot === undefined ? {} : { sessionsRoot: piSessionsRoot }),

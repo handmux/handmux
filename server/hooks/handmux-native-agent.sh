@@ -2,7 +2,7 @@
 # All values arrive as separate arguments from the provider's fixed launcher.
 # Do not add eval or construct shell program text from the role instructions.
 set -eu
-if [ "$#" -ne 4 ]; then
+if [ "$#" -lt 4 ] || [ "$#" -gt 7 ]; then
   exit 1
 fi
 handmux_node="$1"

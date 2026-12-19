@@ -143,7 +143,7 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
     } catch (error) { forward(error, next); }
   });
   router.get('/projects/:projectId/terminals',async(req,res,next)=>{try{res.json((await terminalService().list(req.params.projectId,req.query.fresh==='1')).map(publicTerminal));}catch(error){forward(error,next)}});
-  router.post('/projects/:projectId/terminals',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','cwd','cmd','requestId']);res.status(201).json(publicTerminal(await terminalService().create(req.params.projectId,body)));}catch(error){forward(error,next)}});
+  router.post('/projects/:projectId/terminals',async(req,res,next)=>{try{const body=bodyRecord(req.body);onlyFields(body,['name','cwd','cmd','history','requestId']);res.status(201).json(publicTerminal(await terminalService().create(req.params.projectId,body)));}catch(error){forward(error,next)}});
   router.get('/projects/:projectId/terminals/:id', async (req, res, next) => {
     try {
       const selection = await terminalService().readSelection(req.params.projectId, req.params.id, req.query.fresh === '1');
@@ -177,6 +177,12 @@ export function projectTaskRoutes({ runtime, agentLaunch, terminals, execution, 
   router.post('/projects/:projectId/agents', async (req, res, next) => {
     try {
       const body = bodyRecord(req.body, 'PROJECT_AGENT_VALIDATION');
+      if (body.history !== undefined) {
+        onlyFields(body, ['name', 'agentId', 'responsibilities', 'history', 'requestId'], 'PROJECT_AGENT_VALIDATION');
+        if (!agentLaunch) throw new PublicApiError(503, 'PROJECT_AGENT_RUNTIME_UNAVAILABLE', 'Agent runtime is unavailable');
+        res.status(201).json(await agentLaunch.createFromHistory(req.params.projectId, body));
+        return;
+      }
       onlyFields(body, ['name', 'agentId', 'responsibilities'], 'PROJECT_AGENT_VALIDATION');
       res.status(201).json(await runtime.requireStore().createProjectAgent(req.params.projectId, body));
     } catch (error) { forward(error, next); }

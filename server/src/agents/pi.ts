@@ -1,9 +1,13 @@
 import type { AgentAdapter } from '../agent-runtime/adapter.js';
 
+import { createNativeProjectCliLaunch } from './nativeProjectLaunch.js';
+
+export const createPiCliLaunch = () => createNativeProjectCliLaunch('pi');
+
 function isNativePiCommandLine(value: string): boolean {
   const trimmed = value.trim();
   if (/^pi(?:\s|$)/i.test(trimmed)) return true;
-  return /(?:^|[\s"'])[^\s"']*\/node_modules\/@mariozechner\/pi-coding-agent\/dist\/cli\.js(?:[\s"']|$)/i
+  return /(?:^|[\s"'])[^\s"']*\/node_modules\/@(?:mariozechner|earendil-works)\/pi-coding-agent\/dist\/(?:bundle\/)?cli\.js(?:[\s"']|$)/i
     .test(trimmed);
 }
 
@@ -21,6 +25,7 @@ export const piAgentAdapter: AgentAdapter = {
     },
   },
   capabilities: {
+    cliLaunch: { apiVersion: 1 },
     inbox: { apiVersion: 1 },
     conversation: { apiVersion: 1, experimental: true },
     conversationContext: { apiVersion: 1 },

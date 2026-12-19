@@ -23,6 +23,8 @@ export interface ProjectAgentLaunchIntent {
   process?: NonNullable<AgentRunLease['process']>;
   mode?: 'new' | 'resume';
   nativeSession?: ProjectAgentNativeSession;
+  /** Initial history import, cleared only on authoritative first association. */
+  historyRequestId?: string;
   expectedSession?: {agentId: string; sessionId: string};
   excludedSession?: {agentId: string; sessionId: string};
   projectRoot?: string;

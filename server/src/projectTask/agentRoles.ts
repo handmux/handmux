@@ -8,7 +8,7 @@ export interface ProjectAgentStore {
   listProjectAgents(projectId: string): Promise<ProjectAgentRole[]>;
   getProjectAgent(projectId: string, id: string): Promise<ProjectAgentRole>;
   createProjectAgent(projectId: string, input: Record<string, unknown>): Promise<ProjectAgentRole>;
-  reserveAgentAdoption(projectId: string, name: string, intent: Omit<ProjectAgentLaunchIntent,'roleId'>): ProjectAgentRole;
+  reserveAgentWithLaunch(projectId: string, name: string, intent: Omit<ProjectAgentLaunchIntent,'roleId'>): ProjectAgentRole;
   deleteProjectAgent(projectId: string, id: string, expectedVersion: number): Promise<void>;
   updateProjectAgent(projectId: string, id: string, input: Record<string, unknown>): Promise<ProjectAgentRole>;
 }
@@ -61,7 +61,7 @@ export function createProjectAgentStore(db: DatabaseSync, options: {
     async createProjectAgent(projectId, input) {
       const role=insert(projectId,input); options.notifyWrite(); return role;
     },
-    reserveAgentAdoption(projectId,name,intent) {
+    reserveAgentWithLaunch(projectId,name,intent) {
       db.exec('BEGIN IMMEDIATE');
       let role:ProjectAgentRole;
       try {

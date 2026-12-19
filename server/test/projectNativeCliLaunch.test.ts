@@ -64,14 +64,15 @@ async function runFixture(launch: PreparedAgentLaunch, fixture: ReturnType<typeo
   } finally { clearTimeout(timeout); }
 }
 
-describe.each(['claude', 'codebuddy'] as const)('%s project native launch', agentId => {
+describe.each(['claude', 'codebuddy', 'pi'] as const)('%s project native launch', agentId => {
+  const promptArgs = (instructions:string) => agentId === 'pi' ? ['--append-system-prompt', instructions] : [`--append-system-prompt=${instructions}`];
   it.each(['--permission-mode=bypassPermissions', '-p', '职责\n"quotes" \'single\' `cmd` $(touch nowhere); && = 👩🏽‍💻\n\n'])('execs in-place with %j wholly inside the appended prompt option', async instructions => {
     const fixture = nativeFixture(agentId);
     const launcher = builtin().cliLaunchFor(agentId)!;
     const launch = await launcher.prepare({cwd: fixture.directory, instructions}, new AbortController().signal);
     const result = await runFixture(launch, fixture, {NATIVE_EXIT_CODE: '7'});
     expect(result.code).toBe(7);
-    expect(JSON.parse(result.output)).toEqual({pid: result.pid, args: [`--append-system-prompt=${instructions}`], cwd: fixture.directory, setting: 'keep'});
+    expect(JSON.parse(result.output)).toEqual({pid: result.pid, args: promptArgs(instructions), cwd: fixture.directory, setting: 'keep'});
     expect(result.error).toBe('');
     expect(fs.existsSync(path.join(fixture.directory, 'nowhere'))).toBe(false);
   });
@@ -107,13 +108,28 @@ describe.each(['claude', 'codebuddy'] as const)('%s project native launch', agen
     expect(path.basename(launch.args[0]!)).toBe('handmux-native-agent.sh');
     expect(launch.args[1]).toBe(process.execPath);
     expect(path.basename(launch.args[2]!)).toBe('nativeProjectSetup.js');
-    expect(launch.args.slice(3)).toEqual([agentId, `--append-system-prompt=${instructions}`]);
-    expect(launcher!.prepareResume).toBeUndefined();
+    expect(launch.args.slice(3)).toEqual([agentId, ...promptArgs(instructions)]);
+    expect(launcher!.prepareResume).toBeTypeOf('function');
     const cancelled = new AbortController(); cancelled.abort();
     await expect(launcher!.prepare({ cwd: '/project', instructions }, cancelled.signal)).rejects.toThrow();
     await expect(launcher!.prepare({ cwd: '/project', instructions: 'invalid\0argv' }, new AbortController().signal)).rejects.toThrow();
-    expect(runtime.cliLaunchFor('pi')).toBeNull();
     expect(runtime.cliLaunchFor('unknown')).toBeNull();
+  });
+
+  it('execs the exact selected conversation without prompting or appending role text to an external history', async()=>{
+    const fixture=nativeFixture(agentId);
+    const launcher=builtin().cliLaunchFor(agentId)!;
+    const signal=new AbortController().signal;
+    const sessionId=agentId==='codebuddy'?'example:one':'26072130-bec4-4b02-93ed-08d99ba7e6d1';
+    const selected={cwd:fixture.directory,sessionId};
+    const args=[agentId==='pi'?'--session':'--resume',sessionId];
+    for(const instructions of ['', 'My role\n\n--test']) {
+      const launch=await launcher.prepareResume!({...selected,instructions},signal);
+      const result=await runFixture(launch,fixture);
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.output).args).toEqual(instructions?[...args,...promptArgs(instructions)]:args);
+    }
+    await expect(launcher.prepareResume!({...selected,instructions:'',sessionId:'--continue'},signal)).rejects.toThrow();
   });
 
   it('starts through the real Project HTTP entry with frozen instructions and no claimed resume', async () => {
@@ -150,7 +166,7 @@ describe.each(['claude', 'codebuddy'] as const)('%s project native launch', agen
       expect(started).toMatchObject({ status: 'starting', canStart: false, agentId, target: { paneId: '%1' } });
       expect(created).toHaveLength(1);
       expect(created[0]!.intent.instructions).toBe('Builder\n\n--system-prompt="keep defaults"\nReview safely');
-      expect(created[0]!.launch.args.at(-1)).toBe('--append-system-prompt=Builder\n\n--system-prompt="keep defaults"\nReview safely');
+      expect(created[0]!.launch.args.slice(4)).toEqual(promptArgs(created[0]!.intent.instructions));
       expect(JSON.stringify(started)).not.toContain('instructions');
       await auth(request(app).post(`${route}/start`)).send({ expectedVersion: 1, requestId: 'again' }).expect(200);
       expect(created).toHaveLength(1);

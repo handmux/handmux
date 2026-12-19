@@ -173,6 +173,7 @@ describe('deterministic Agent identity', () => {
   it.each([
     'pi ',
     'node /opt/node_modules/@mariozechner/pi-coding-agent/dist/cli.js',
+    'node /opt/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --session /tmp/example.jsonl',
   ])('distinguishes native Pi (%s) from Codex when tmux reports their shared node launcher', async (commandLine) => {
     const nodePane = { ...pane, currentCommand: 'node' };
     const nativePi: ProcessContext = {

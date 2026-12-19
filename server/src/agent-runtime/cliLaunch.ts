@@ -6,6 +6,8 @@ export type ReadLaunchEnvironment = (keys: readonly string[], options?: {allowAb
 export interface AgentCliLaunchAdapterV1 {
   apiVersion: 1;
   prepare(input: { cwd: string; instructions: string }, signal: AbortSignal): Promise<PreparedAgentLaunch>;
+  /** Revalidate stored history on each resume. */
+  verifyHistoryBeforeResume?: true;
   prepareResume?(input: { cwd: string; instructions: string; sessionId: string }, signal: AbortSignal): Promise<PreparedAgentLaunch>;
   /** Prove a legacy and current process belong to one owned runner and native session. */
   verifyProcessHandoff?(input: {

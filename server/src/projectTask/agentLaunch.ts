@@ -1,3 +1,4 @@
+import { historySelection, invalidHistory, type AgentHistory, type AgentHistorySelection, type VerifiedHistoryEntry } from '../agent-runtime/agentHistory.js';
 import type { ProjectTerminalRuntime } from './terminalRuntime.js';
 import type { ProjectCarrierRead } from '../agent-runtime/ownedProjectTmux.js';
 import type {PaneAdoption} from '../agent-runtime/adoptPane.js';
@@ -29,6 +30,7 @@ export interface ProjectAgentRuntimeState {
  target?: OwnedAgentTarget; run?: AgentRunRef; continuity: 'new' | 'existing';
  carrierDead?: boolean;
  canResume?: boolean;
+ pendingHistory?: AgentHistorySelection;
  canStop?: boolean;
  neverStarted?: true;
  error?: 'launch-unsupported' | 'launch-unknown' | 'identity-mismatch' | 'process-unavailable';
@@ -37,7 +39,7 @@ export interface ProjectAgentDeliveryTarget {
  lease:AgentRunLease;operationId:string;authority:ProjectAgentLaunchIntent;
 }
 export function createProjectAgentLaunchService(options: {
- runtime: ProjectTaskRuntime; carrier: ProjectAgentCarrier;
+ runtime: ProjectTaskRuntime; carrier: ProjectAgentCarrier; history?: AgentHistory;
  lock: {withLock<T>(owner: {operationId: string}, fn: ()=>Promise<T>): Promise<T>};
  launchFor(agentId: string): AgentCliLaunchAdapterV1 | null;
  currentRun(paneId: string): AgentRunLease | null;
@@ -79,7 +81,7 @@ export function createProjectAgentLaunchService(options: {
   }else if(latest.process && !sameProcess(latest.process,process))return false;
   if(!verifiedHandoff && latest.nativeSession?.operationId===intent.operationId && latest.nativeSession.runId===ref.runId
    && latest.nativeSession.sessionId===ref.sessionId)return true;
-  const {expectedSession:_,excludedSession:__,...confirmed}=latest;
+  const {expectedSession:_,excludedSession:__,historyRequestId:___,...confirmed}=latest;
   const next={...confirmed,phase:'observed' as const,target,process,
    nativeSession:{agentId:ref.agentId,sessionId:ref.sessionId,runId:ref.runId,operationId:intent.operationId,cwd:intent.cwd,instructions:intent.instructions,...(intent.nativeInstructions?{nativeInstructions:true as const}:{})}};
   // No await between the final cancellation/current-generation check and synchronous SQLite CAS.
@@ -195,6 +197,12 @@ export function createProjectAgentLaunchService(options: {
  }
  function nextLaunchEligibility(state:ProjectAgentRuntimeState,role:{agentId:string;version:number},intent:ProjectAgentLaunchIntent):ProjectAgentRuntimeState {
   if(!state.canStart)return state;
+  if(intent.historyRequestId){
+   // A selected conversation is not a blank role. Even old clients must not auto-create a new one.
+   const canResume=!!(intent.expectedSession && options.history && options.launchFor(intent.agentId)?.prepareResume);
+   return {...state,roleVersion:role.version,canStart:false,canResume,...(intent.expectedSession?{pendingHistory:intent.expectedSession}:{}),
+    ...(!canResume?{status:'unavailable' as const,error:'launch-unsupported' as const}:{})};
+  }
   const supported=!!options.launchFor(role.agentId);
   const canResume=restorable(intent);
   return {...state,agentId:role.agentId,roleVersion:role.version,canStart:supported,
@@ -247,6 +255,36 @@ export function createProjectAgentLaunchService(options: {
  }
  return {
   ...createAgentAdoption(options,reconcile),
+  async createFromHistory(projectId:string,input:Record<string,unknown>):Promise<ProjectAgentRole>{
+   const selected=historySelection(input.history);
+   const name=requireTrimmedString(input.name,'name',120,'PROJECT_AGENT_VALIDATION');
+   const requestId=requireTrimmedString(input.requestId,'requestId',128,'PROJECT_AGENT_VALIDATION');
+   const history=options.history;
+   if(selected.agentId!==input.agentId || !history || !options.launchFor(selected.agentId)?.prepareResume)return invalidHistory();
+   const operationId=randomUUID();
+   return options.lock.withLock({operationId},async()=>{
+    assertRequestAuthority();
+    const roles=options.runtime.requireStore();
+    const project=await roles.getProject(projectId);
+    if(project.archivedAt)throw new ProjectTaskError('PROJECT_NOT_FOUND',404,'Project is archived');
+    const previous=store().list(projectId).find(row=>row.historyRequestId===requestId);
+    if(previous){
+     if(previous.expectedSession?.agentId!==selected.agentId || previous.expectedSession.sessionId!==selected.sessionId)return invalidHistory();
+     return roles.getProjectAgent(projectId,previous.roleId);
+    }
+    const verified=await history.verify(selected,project.rootPath,AbortSignal.timeout(15_000),undefined,true);
+    try{
+     assertRequestAuthority();
+     // The carrier has not been created. Only the target selection is durable until the first
+     // exact Runtime association supplies its run and process identity.
+     return roles.reserveAgentWithLaunch(projectId,name,{
+      projectId,operationId,requestId:operationId,ownerToken:randomUUID(),agentId:selected.agentId,roleVersion:1,
+      projectRoot:project.rootPath,cwd:project.rootPath,instructions:'',sessionName:`hm-a-${operationId}`,
+      phase:'prepared',mode:'resume',historyRequestId:requestId,expectedSession:selected,
+     });
+    }finally{verified.release()}
+   });
+  },
   async archiveProject(projectId:string,input:{expectedVersion?:unknown;closeSessions?:boolean},terminals?:ProjectTerminalRuntime|null) {
    return options.lock.withLock({operationId:'archive-project-'+projectId},async()=>{
     const projects=options.runtime.requireStore();
@@ -640,52 +678,62 @@ export function createProjectAgentLaunchService(options: {
       throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'The prior conversation cannot be restored in this project');
      previous=await normalizeLegacyAdoption(previous,signal,true);
     }
-    const recovery=mode==='resume' && previous ? sessionForResume(previous) : undefined;
+    const initial=mode==='resume' && previous?.historyRequestId && previous.expectedSession
+     ? {...previous.expectedSession,cwd:previous.cwd,instructions:''} : undefined;
+    const recovery=initial ?? (mode==='resume' && previous ? sessionForResume(previous) : undefined);
     if(mode==='resume' && !recovery)throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'No verified conversation is available to restore');
     const launch=options.launchFor(recovery?.agentId??role.agentId);
     if(!launch)return {status:'unavailable',canStart:false,agentId:role.agentId,roleVersion:role.version,continuity:'new',error:'launch-unsupported'};
     if(recovery && !launch.prepareResume)
      throw new ProjectTaskError('PROJECT_AGENT_VALIDATION',409,'The prior conversation cannot be restored in this project');
-    assertRequestAuthority();const beforePrepare=await config(projectId,roleId);assertRequestAuthority();
-    if(mode==='new' && (beforePrepare.project.version!==project.version || beforePrepare.role.version!==expectedVersion))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
-    const roleInstructions=`${role.name}\n\n${role.responsibilities}`;
-    const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,projectId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??roleInstructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
-     ...(previous?.adoption?{adoption:previous.adoption}:{}),
-     ...(missingWorkspaceTargets.length ? { missingWorkspaceTargets } : {}),
-     ...(previous && observedLaunch(previous) ? { previouslyStarted: true } : {}),
-     projectRoot:project.rootPath,
-     ...(previous?.nativeSession && !blockedRecovery.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
-     ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),
-     ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
-    store().put(intent,previous?.operationId??null);
-    let prepared:PreparedAgentLaunch;
-    try{
-     prepared=recovery
-     ? await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},signal)
-     : await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},signal);
-    }catch{
-     assertRequestAuthority();
-     return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
+    let verified: VerifiedHistoryEntry | undefined;
+    if(recovery && (initial || launch.verifyHistoryBeforeResume)){
+     if(!options.history)throw new ProjectTaskError('PROJECT_AGENT_RECOVERY_UNVERIFIED',409,'History is unavailable');
+     verified=await options.history.verify({agentId:recovery.agentId,sessionId:recovery.sessionId},recovery.cwd,signal,roleId,true);
     }
-    assertRequestAuthority();const fresh=await config(projectId,roleId);assertRequestAuthority();
-    if(mode==='new' && (fresh.role.version!==expectedVersion || fresh.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
-    intent.phase='dispatched';store().put(intent,operationId);
-    let creation:CarrierObservation|undefined;
-    try{creation=await options.carrier.create(intent,prepared,async()=>{
-     assertRequestAuthority();const checked=await config(projectId,roleId);assertRequestAuthority();
-     if(mode==='new' && (checked.role.version!==expectedVersion || checked.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
-    })}catch(error){
-     assertRequestAuthority();
-     if(error instanceof ProjectTaskError){intent.phase='prepared';if(store().get(roleId)?.operationId===operationId)store().put(intent,operationId);throw error;}
-     if(error instanceof AgentLaunchNotCreatedError){intent.phase='prepared';store().put(intent,operationId);
+    try{
+     assertRequestAuthority();const beforePrepare=await config(projectId,roleId);assertRequestAuthority();
+     if(mode==='new' && (beforePrepare.project.version!==project.version || beforePrepare.role.version!==expectedVersion))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
+     const roleInstructions=`${role.name}\n\n${role.responsibilities}`;
+     const operationId=randomUUID();const intent:ProjectAgentLaunchIntent={roleId,projectId,operationId,requestId,mode,ownerToken:randomUUID(),agentId:recovery?.agentId??role.agentId,roleVersion:role.version,cwd:recovery?.cwd??project.rootPath,instructions:recovery?.instructions??roleInstructions,sessionName:`hm-a-${operationId}`,phase:'prepared',
+      ...(previous?.adoption?{adoption:previous.adoption}:{}),
+      ...(initial && previous?.historyRequestId?{historyRequestId:previous.historyRequestId}:{}),
+      ...(missingWorkspaceTargets.length ? { missingWorkspaceTargets } : {}),
+      ...(previous && observedLaunch(previous) ? { previouslyStarted: true } : {}),
+      projectRoot:project.rootPath,
+      ...(previous?.nativeSession && !blockedRecovery.has(previous.operationId)?{nativeSession:previous.nativeSession}:{}),
+      ...(mode==='new' && previous?.nativeSession?{excludedSession:{agentId:previous.nativeSession.agentId,sessionId:previous.nativeSession.sessionId}}:{}),
+      ...(recovery?{expectedSession:{agentId:recovery.agentId,sessionId:recovery.sessionId}}:{})};
+     store().put(intent,previous?.operationId??null);
+     let prepared:PreparedAgentLaunch;
+     try{
+      prepared=recovery
+      ? await launch.prepareResume!({cwd:intent.cwd,instructions:intent.instructions,sessionId:recovery.sessionId},signal)
+      : await launch.prepare({cwd:intent.cwd,instructions:intent.instructions},signal);
+     }catch{
+      assertRequestAuthority();
       return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
      }
-     // Unknown outcome must be reconciled; never blindly replay create.
-    }
-    // Persist the first verified carrier before a restart can interrupt the next read.
-    if(creation?.kind==='owned')rememberObservedTarget(intent,creation.target);
-    const latest=store().get(roleId)??intent;
-    const state=nextLaunchEligibility(await reconcile(latest,true),role,latest);return {...state,continuity:'new'};
+     assertRequestAuthority();const fresh=await config(projectId,roleId);assertRequestAuthority();
+     if(mode==='new' && (fresh.role.version!==expectedVersion || fresh.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
+     intent.phase='dispatched';store().put(intent,operationId);
+     let creation:CarrierObservation|undefined;
+     try{creation=await options.carrier.create(intent,prepared,async()=>{
+      assertRequestAuthority();const checked=await config(projectId,roleId);assertRequestAuthority();
+      if(mode==='new' && (checked.role.version!==expectedVersion || checked.project.version!==project.version))throw new ProjectTaskError('VERSION_CONFLICT',409,'Project or Agent changed; refresh before starting');
+     })}catch(error){
+      assertRequestAuthority();
+      if(error instanceof ProjectTaskError){intent.phase='prepared';if(store().get(roleId)?.operationId===operationId)store().put(intent,operationId);throw error;}
+      if(error instanceof AgentLaunchNotCreatedError){intent.phase='prepared';store().put(intent,operationId);
+       return nextLaunchEligibility({status:'unavailable',canStart:true,operationId,agentId:intent.agentId,roleVersion:role.version,continuity:'new',error:'process-unavailable'},role,intent);
+      }
+      // Unknown outcome must be reconciled; never blindly replay create.
+     }
+     // Persist the first verified carrier before a restart can interrupt the next read.
+     if(creation?.kind==='owned')rememberObservedTarget(intent,creation.target);
+     const latest=store().get(roleId)??intent;
+     const state=nextLaunchEligibility(await reconcile(latest,true),role,latest);return {...state,continuity:'new'};
+    }finally{verified?.release()}
  }
 }
 export type ProjectAgentLaunchService=ReturnType<typeof createProjectAgentLaunchService>;

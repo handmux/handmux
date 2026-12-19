@@ -146,7 +146,7 @@ export function createAgentAdoption(options: {
             adoption: { operationId, requestId, runId, source: { epoch, sessionId, windowId, paneId, runnerPid, tty } }
           };
           const name = adoptedDisplayName(source.windowName, lease.ref.agentId);
-          const role = roles.reserveAgentAdoption(projectId, name, draft);
+          const role = roles.reserveAgentWithLaunch(projectId, name, draft);
           intent = { ...draft, roleId: role.id };
         }
         const pinned = intent;
