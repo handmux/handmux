@@ -55,7 +55,7 @@ export default function StartupCmdPicker({ value = '', onChange, history, disabl
       <div className="settings-label">{t('startup.label')}</div>
       <Dropdown disabled={disabled} value={mode} options={OPTIONS} onChange={onPick} ariaLabel={t('startup.aria')} />
       {history?.source && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
-        <AgentHistoryPicker agentId={agentId} source={history.source}
+        <AgentHistoryPicker agentId={agentId} label={descriptor?.label ?? agentId} source={history.source}
           disabled={disabled} choice={history.choice} onChange={history.onChange}/>}
       {mode === CUSTOM && (
         <input

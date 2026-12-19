@@ -1162,16 +1162,30 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row > svg:last-child { flex: none; width: 16px; height: 16px; color: rgba(235,235,245,.4); }
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
-.agent-history { display: grid; gap: 10px; margin-top: 12px; }
-.agent-history .fontbtn { min-height: 44px; flex: 1; }
-.agent-history .history-search { display: flex; gap: 8px; }
-.history-search .bind-input { min-width: 0; font-size: 16px; }
-.history-search .fontbtn { flex: 0 0 44px; }
-.history-search svg { width: 18px; height: 18px; }
-.agent-history .history-list { max-height: min(35dvh, 280px); overflow-y: auto; }
-.agent-history .bind-session-row { padding-block: 10px; }
-.agent-history .bind-session-row :is(strong,span small) { display: block; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-.agent-history .bind-session-row span small { color: var(--project-muted, #aaa); margin-top: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.opt > .agent-history { margin-top: 14px; }
+.agent-history .field { padding: 0; gap: 0; }
+.agent-history button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px;
+  background: none; border: 0; padding: 0 10px; font: inherit; color: var(--blue); touch-action: manipulation; }
+.agent-history button:disabled { opacity: .55; }
+.agent-history button:active { background: rgba(118,118,128,.17); }
+.agent-history-trigger { min-width: 0; flex: 1; white-space: nowrap; }
+.agent-history-trigger span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; color: #eee; }
+.agent-history button svg { flex: none; width: 16px; height: 16px; }
+.agent-history .agent-history-clear { flex: none; width: 44px; color: var(--project-muted, #aaa); }
+.agent-history time, .agent-history-results small { color: var(--project-muted, #aaa); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agent-history-sheet { height: min(85dvh, 680px, var(--sheet-limit, 100dvh)); }
+.agent-history-page { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; }
+.agent-history-directory { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl;
+  text-align: left; color: var(--project-muted, #aaa); font-size: 13px; }
+.agent-history-page .bind-input { flex: none; width: 100%; min-width: 0; font-size: 16px; }
+.agent-history-results { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.agent-history-results h3 { margin: 10px 0 6px; font-weight: 500; }
+.agent-history-results .bind-session-row { padding-block: 10px; min-height: 52px; }
+.agent-history-results strong { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; font-weight: 500; }
+.agent-history-results small { display: grid; text-align: right; gap: 4px; max-width: 40%; overflow-wrap: anywhere; }
+.agent-history-results .bind-session-row[aria-pressed="true"] { background: var(--project-selected, #2a4060); }
+.agent-history-results .bind-session-row[aria-pressed="true"] > svg { color: var(--blue); }
 .project-adoption-session-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .project-agent-candidate-row { padding-top: 10px; padding-bottom: 10px; }
 .project-agent-candidate-row > :is(.agent-mark,.terminal-mark) { flex: none; font-size: 20px; }

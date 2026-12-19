@@ -6,7 +6,7 @@ import { isImeKey } from '../keyboardEvent.js';
 import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import { t } from '../i18n';
 import DirPicker from './DirPicker.jsx';
-import type { HistoryChoice } from './AgentHistoryPicker.js';
+import { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
 import { historyError } from '../agentHistory.js';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
 import TerminalSessionName from './TerminalSessionName.js';
@@ -123,7 +123,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   };
 
   const submit = async (): Promise<void> => {
-    if (busy || history === 'choosing') return;
+    if (busy) return;
 
     // Create mode: validate, create, then open.
     const n = name.trim();
@@ -158,12 +158,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
 
   return (
     <>
-      <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
-      <div
-        className="settings-card bind-session-sheet"
-        role="dialog" aria-label={t('bind.title')} aria-modal="true"
-      >
-        <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
+      <AgentHistorySheet title={t('bind.title')} onClose={onClose}>
         <div className="settings-head">
           <button
             type="button"
@@ -242,7 +237,11 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                   value={name}
                   placeholder={t('bind.invalidName')}
                   onChange={(e) => { setName(e.target.value); setError(''); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) void submit(); }}
+                  onKeyDown={e => {
+                    if (e.key !== 'Enter' || isImeKey(e.nativeEvent)) return;
+                    if (history) { e.preventDefault(); e.currentTarget.blur(); }
+                    else void submit();
+                  }}
                 />
               </div>
               <div className="opt">
@@ -262,13 +261,13 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
             <div className="settings-hint">{t(backend === 'rex' ? 'bind.rexDesktopHint' : 'bind.desktopHint')}</div>
             <div className="settings-btns bind-actions">
               <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
-              <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim() || history === 'choosing'}>
+              <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim()}>
                 {busy ? t('bind.creating') : t(history ? 'agentHistory.open' : 'bind.createAndOpen')}
               </button>
             </div>
           </div>
         )}
-      </div>
+      </AgentHistorySheet>
       <DirPicker
         open={pickerOpen}
         seedCwd={cwd}

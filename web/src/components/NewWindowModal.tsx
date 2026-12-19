@@ -4,7 +4,7 @@ import { fetchPaneCwd } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
 import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
 import DirPicker from './DirPicker.jsx';
-import type { HistoryChoice } from './AgentHistoryPicker.js';
+import { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
 import { terminalSessionBackend, type TerminalSessionIdentity } from '../terminalSessions.js';
 import { historyError, type Startup } from '../agentHistory.js';
 import StartupCmdPicker from './StartupCmdPicker.jsx';
@@ -66,7 +66,7 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
   const backend = session ? terminalSessionBackend(session) : 'tmux';
   const directory = cwd || defaultCwd || (paneId ? null : '');
   const submit = async (): Promise<void> => {
-    if (busy || history === 'choosing') return;
+    if (busy) return;
     const n = name.trim();
     if (n && !NAME_RE.test(n)) { setError(t('newwindow.name_rule')); return; }
     setBusy(true);
@@ -84,12 +84,7 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
 
   return (
     <>
-      <div className="settings-backdrop bind-session-backdrop" onClick={onClose} />
-      <div
-        className={`settings-card bind-session-sheet${className ? ` ${className}` : ''}`}
-        role="dialog" aria-label={title??t('newwindow.title')} aria-modal="true"
-      >
-        <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>
+      <AgentHistorySheet title={title??t('newwindow.title')} onClose={onClose} className={className}>
         <div className="settings-head">
           <span className="bind-sheet-back is-hidden" aria-hidden="true" />
           <span className="settings-title">{title??t('newwindow.title')}</span>
@@ -103,7 +98,11 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
               value={name}
               placeholder={t('newwindow.name_placeholder')}
               onChange={(e) => { setName(e.target.value); setError(''); }}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e.nativeEvent)) void submit(); }}
+              onKeyDown={e => {
+                if (e.key !== 'Enter' || isImeKey(e.nativeEvent)) return;
+                if (history) { e.preventDefault(); e.currentTarget.blur(); }
+                else void submit();
+              }}
             />
             {error && <div className="bind-error">{error}</div>}
           </div>
@@ -125,12 +124,12 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
           </div>
           <div className="settings-btns bind-actions">
             <button className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
-            <button className="fontbtn bind-confirm" onClick={submit} disabled={busy || history === 'choosing'}>
+            <button className="fontbtn bind-confirm" onClick={submit} disabled={busy}>
               {busy ? t('newwindow.creating') : t(history ? 'agentHistory.open' : 'common.create')}
             </button>
           </div>
         </div>
-      </div>
+      </AgentHistorySheet>
       <DirPicker
         className={className}
         closeIcon={className ? <XIcon/> : undefined}

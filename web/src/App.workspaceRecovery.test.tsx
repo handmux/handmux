@@ -6408,7 +6408,7 @@ describe('project ordinary terminal composition',()=>{
   const sheet=within(screen.getByRole('dialog',{name:'添加 Agent'}));
   fireEvent.click(sheet.getByRole('button',{name:'Agent 类型'}));
   fireEvent.click(screen.getByRole('option',{name:'Codex'}));
-  fireEvent.click(sheet.getByRole('button',{name:'恢复历史会话'}));await flush();
+  fireEvent.click(sheet.getByRole('button',{name:/选历史/}));await flush();
   fireEvent.click(sheet.getByRole('button',{name:/Builder/}));
   projectRoleApi.listProjectAgents.mockResolvedValue([role]);
   fireEvent.click(sheet.getByRole('button',{name:'恢复并打开'}));await flush();await flush();

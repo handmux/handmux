@@ -40,9 +40,9 @@ it('loads project history on demand, sorts, disables occupied rows, searches loc
   fireEvent.click(await screen.findByRole('button',{name:'Agent 类型'}));
   fireEvent.click(screen.getByRole('option',{name:'codex'}));
   expect(fetch).toHaveBeenCalledTimes(1);
-  click('恢复历史会话');
+  click(/选历史/);
   await screen.findByText('Latest');
-  expect(screen.getByText(/最近 100 条会话/)).toBeTruthy();
+  expect(screen.getByRole('searchbox',{name:/最近 100 条/})).toBeTruthy();
   expect(screen.getAllByRole('listitem').map(node=>node.querySelector('strong')?.textContent)).toEqual(['Latest','Older','pending','running','bound']);
   for(const name of ['pending','running','bound'])expect(screen.getByText(name).closest('button')?.disabled).toBe(true);
   fireEvent.change(screen.getByRole('searchbox'),{target:{value:'lat'}});
@@ -81,18 +81,24 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
     <NewWindowModal open={open} session={{id,name:'window-target'}} defaultCwd="/work" onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>;
   const {rerender}=render(view(true));
-  click('恢复历史会话');
-  fireEvent.keyDown(screen.getByRole('textbox'),{key:'Enter'});
+  click(/选历史/);
+  fireEvent.keyDown(screen.getByRole('searchbox'),{key:'Enter'});
+  click('返回');
   expect(create).not.toHaveBeenCalled();
   click('启动命令');
   fireEvent.click(screen.getByRole('option',{name:'Pi'}));
   expect(signal?.aborted).toBe(true);
-  expect(screen.queryByText('恢复历史会话')).toBeNull();
+  expect(screen.queryByText('选历史')).toBeNull();
   click('启动命令');
   fireEvent.click(screen.getByRole('option',{name:/codex/i}));
-  click('恢复历史会话');
+  click(/选历史/);
   await screen.findByText('Latest');
   click(/Latest/);
+  const name=screen.getByRole('textbox');
+  name.focus();
+  fireEvent.keyDown(name,{key:'Enter'});
+  expect(document.activeElement).not.toBe(name);
+  expect(create).not.toHaveBeenCalled();
   click('恢复并打开');
   await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));
   const [path,options]=fetch.mock.calls[2]!;
@@ -104,7 +110,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   expect(screen.queryByText('恢复并打开')).toBeNull();
   rerender(view(false));rerender(view(true));
   expect(screen.queryByText('Latest')).toBeNull();
-  expect(screen.getByRole('button',{name:'新建会话'}).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('button',{name:/新建会话.*选历史/})).toBeTruthy();
 });
 
 it('clears the choice on backend change and uses the selected home directory for Rex',async()=>{
@@ -121,15 +127,87 @@ it('clears the choice on backend change and uses the selected home directory for
   </AgentCatalogProvider>);
   click('新建会话');
   fireEvent.change(screen.getByRole('textbox',{name:'会话名称'}),{target:{value:'test'}});
-  click('恢复历史会话');
+  click(/选历史/);
   await screen.findByText('Latest');click(/Latest/);
   click('Rex');
   expect(screen.queryByText('Latest')).toBeNull();
-  click('恢复历史会话');
-  await screen.findByText('Latest');click(/Latest/);click('恢复并打开');
+  click(/选历史/);
+  await screen.findByText('Latest');click(/Latest/);
+  const name=screen.getByRole('textbox',{name:'会话名称'});
+  name.focus();
+  fireEvent.keyDown(name,{key:'Enter'});
+  expect(document.activeElement).not.toBe(name);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  click('恢复并打开');
   await waitFor(()=>expect(onBound).toHaveBeenCalledWith(binding));
   expect(fetch.mock.calls.slice(1).map(([,opt])=>JSON.parse(String(opt.body)))).toEqual([
     {agentId:'codex',cwd:'',backend:'tmux'},{agentId:'codex',cwd:'',backend:'rex'},
     {name:'test',cwd:'/work',backend:'rex',history},
   ]);
+});
+
+it('keeps manual names and responsibilities across replacing, backing out and clearing a choice',async()=>{
+  const save=vi.fn(), close=vi.fn();
+  const yesterday=new Date();
+  yesterday.setDate(yesterday.getDate()-1);
+  const rows=[...sessions,{...row,sessionId:'now',title:'Today',updatedAt:Date.now()},
+    {...row,sessionId:'previous',title:'Yesterday',updatedAt:yesterday.getTime()}];
+  const fetch=vi.fn(async(path:string)=>response(path==='/api/agents/capabilities'?{adapters}:{sessions:rows}));
+  vi.stubGlobal('fetch',fetch);
+  render(<ProjectAgentSheet project={{id:'p',rootPath:'/work'} as Project} role={null} onSaved={save} onClose={close}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Agent 类型'}));
+  fireEvent.click(screen.getByRole('option',{name:'codex'}));
+  const description=document.querySelector('textarea')!;
+  fireEvent.change(description,{target:{value:'Preserved'}});
+  click(/选历史/);
+  await screen.findByText('Today');
+  expect(screen.getByRole('dialog',{name:'codex 历史会话'})).toBeTruthy();
+  expect(screen.getByRole('searchbox')).not.toBe(document.activeElement);
+  expect(screen.getAllByRole('heading').map(node=>node.textContent)).toEqual(['今天','昨天','更早']);
+  expect(screen.getByRole('button',{name:/Today/}).textContent).toMatch(/\d\d:\d\d/);
+  expect(screen.queryByRole('textbox')).toBeNull();
+  click(/Today/);
+  fireEvent.change(screen.getByDisplayValue('Today'),{target:{value:'Custom'}});
+  click(/Today/);
+  await screen.findByRole('button',{name:/Today/,pressed:true});
+  click('返回');
+  expect(screen.getByDisplayValue('Custom')).toBeTruthy();
+  click(/Today/);
+  await screen.findByRole('button',{name:/Yesterday/});
+  click(/Yesterday/);
+  expect(screen.getByDisplayValue('Custom')).toBeTruthy();
+  expect(screen.queryByDisplayValue('Preserved')).toBeNull();
+  click('清除已选会话');
+  expect(document.activeElement).toBe(screen.getByRole('button',{name:/选历史/}));
+  expect(screen.getByDisplayValue('Preserved')).toBeTruthy();
+  expect(screen.getByDisplayValue('Custom')).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it('refreshes failed project terminal history without replacing the draft or launcher preference',async()=>{
+  const create=vi.fn();
+  const fetch=vi.fn().mockResolvedValueOnce(response({error:'bad',code:'AGENT_HISTORY_UNAVAILABLE'},503))
+    .mockResolvedValueOnce(response({sessions:[]})).mockResolvedValueOnce(response({sessions}));
+  vi.stubGlobal('fetch',fetch);
+  localStorage.setItem('tw_startup_cmd','custom');
+  render(<AgentCatalogProvider descriptors={adapters} loaded>
+    <NewWindowModal open defaultCwd="/work" initialCommand="" rememberCommand={false} onClose={()=>{}} onCreate={create}/>
+  </AgentCatalogProvider>);
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'proj'}});
+  expect(screen.queryByText('选历史')).toBeNull();
+  click('启动命令');
+  fireEvent.click(screen.getByRole('option',{name:/codex/i}));
+  click(/选历史/);
+  await screen.findByRole('alert');
+  click('重试');
+  await screen.findByText('此目录暂无历史会话');
+  click('刷新');
+  await screen.findByText('Older');
+  click(/Older/);
+  expect(create).not.toHaveBeenCalled();
+  click('恢复并打开');
+  await waitFor(()=>expect(create).toHaveBeenCalledWith('proj','/work',{agentId:'codex',sessionId:'old'}));
+  expect(localStorage.getItem('tw_startup_cmd')).toBe('custom');
+  expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({agentId:'codex',cwd:'/work',backend:'tmux'});
 });
