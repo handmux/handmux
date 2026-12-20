@@ -42,9 +42,9 @@ export function createAgentHistory(options: HistoryOptions) {
   function occupancy(exceptRole?: string) {
     const bound = new Set(options.bound(exceptRole).map(key));
     const running = new Set(options.active().flatMap(r => r.sessionId ? [key({...r,sessionId:r.sessionId})] : []));
-    return (row: AgentSessionRef): HistoryState => {
+    return (row: AgentSessionRef, nativeRunning = false): HistoryState => {
       const id = key(row);
-      return bound.has(id) ? 'bound' : running.has(id) ? 'running' : pending.has(id) ? 'pending' : 'available';
+      return bound.has(id) ? 'bound' : nativeRunning || running.has(id) ? 'running' : pending.has(id) ? 'pending' : 'available';
     };
   }
   async function read(agentId: string, cwd: string, signal: AbortSignal, target: LaunchTarget, sessionId?: string) {
@@ -62,7 +62,7 @@ export function createAgentHistory(options: HistoryOptions) {
     const rows = await read(agentId, cwd, signal, target, sessionId);
     const matches = rows.filter(row => row.sessionId === sessionId);
     const row = matches[0];
-    if (!row || row.running || matches.length !== 1 || occupancy(roleId)(selected) !== 'available') return conflict();
+    if (!row || matches.length !== 1 || occupancy(roleId)(selected, row.running) !== 'available') return conflict();
     const id = key(selected);
     if (reserve) pending.add(id);
     let held = reserve;
@@ -76,7 +76,7 @@ export function createAgentHistory(options: HistoryOptions) {
       const state = occupancy();
       return rows.sort((a,b) => b.updatedAt - a.updatedAt || a.sessionId.localeCompare(b.sessionId))
         .slice(0,100).map(({sessionId,title,updatedAt,running}) => ({
-          sessionId, title: title.slice(0,200), updatedAt, cwd, state: running ? 'running' : state({agentId,sessionId}),
+          sessionId, title: title.slice(0,200), updatedAt, cwd, state: state({agentId,sessionId}, running),
         }));
     },
     async terminal(input: unknown, cwd: string, target: LaunchTarget, signal: AbortSignal) {

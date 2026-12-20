@@ -78,6 +78,14 @@ describe('history at creation',()=>{
     await post('sessions',{name:'test',cwd,history:selected}).expect(409);
     expect(commands.newSession).not.toHaveBeenCalled();
   });
+  it('keeps the project binding visible when the native session is also running',async()=>{
+    const {post,read,bound}=fixture();
+    const row={...selected,cwd,title:'example',updatedAt:1,path:'/private',running:true};
+    read.mockResolvedValue([row]);
+    bound.push(selected);
+    const res=await post('agents/history',{agentId:'codex',cwd}).expect(200);
+    expect(res.body.sessions[0].state).toBe('bound');
+  });
   it('prevents two devices launching the same history across session and window creation',async()=>{
     const {post,commands}=fixture();
     const body={name:'test',cwd,history:selected};
