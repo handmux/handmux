@@ -105,7 +105,7 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved, resp
       setName(event.target.value);
       if (history) requestId.current = '';
     }}/></div>;
-  return <AgentHistorySheet className="project-management-dialog" onClose={close} busy={busy}
+  return <AgentHistorySheet className={role ? 'project-management-dialog' : 'project-management-dialog creation-sheet'} onClose={close} busy={busy}
     title={t(role ? 'project.agent.edit' : 'project.agent.add')}>
       <div className="settings-head">
         <span className="bind-sheet-back is-hidden" aria-hidden="true"/>
@@ -114,10 +114,10 @@ export default function ProjectAgentSheet({project, role, onClose, onSaved, resp
       </div>
       <div className="bind-sheet-body bind-sheet-page bind-sheet-form-body">
         {role && nameField}
-        {!confirmAdoption&&<div className="opt"><div className="settings-label">{t('project.agent.type')}</div>
+        {!confirmAdoption&&<div className="opt">{(role || catalogLoading || catalogError) && <div className="settings-label">{t('project.agent.type')}</div>}
           {catalogLoading ? <div className="settings-hint" role="status">{t('common.loading')}</div> : <>
             {catalogError && <div className="workspace-load-error" role="alert"><span>{catalogError}</span><button type="button" disabled={busy} onClick={()=>setRetry(value=>value+1)}>{t('common.retry')}</button></div>}
-            {(!catalogError || role) && <Dropdown disabled={busy} value={agentId} options={options} onChange={value => {if (value !== agentId) {setAgentId(value); setHistory(undefined); setError('');}}} ariaLabel={t('project.agent.type')}/>}
+            {(!catalogError || role) && <Dropdown inlineLabel={!role} disabled={busy} value={agentId} options={options} onChange={value => {if (value !== agentId) {setAgentId(value); setHistory(undefined); setError('');}}} ariaLabel={t('project.agent.type')}/>}
             {selected && !selected.capabilities.cliLaunch && <div className="settings-hint">{t('project.agent.unsupported')}</div>}
             {unavailable && <div className="settings-hint">{t('project.agent.unavailableHint')}</div>}
           </>}

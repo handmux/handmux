@@ -85,11 +85,11 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   fireEvent.keyDown(screen.getByRole('searchbox'),{key:'Enter'});
   click('返回');
   expect(create).not.toHaveBeenCalled();
-  click('启动命令');
+  click('启动程序');
   fireEvent.click(screen.getByRole('option',{name:'Pi'}));
   expect(signal?.aborted).toBe(true);
   expect(screen.queryByText('选历史')).toBeNull();
-  click('启动命令');
+  click('启动程序');
   fireEvent.click(screen.getByRole('option',{name:/codex/i}));
   click(/选历史/);
   await screen.findByText('Latest');
@@ -198,7 +198,7 @@ it('refreshes failed project terminal history without replacing the draft or lau
   </AgentCatalogProvider>);
   fireEvent.change(screen.getByRole('textbox'),{target:{value:'proj'}});
   expect(screen.queryByText('选历史')).toBeNull();
-  click('启动命令');
+  click('启动程序');
   fireEvent.click(screen.getByRole('option',{name:/codex/i}));
   click(/选历史/);
   await screen.findByRole('alert');

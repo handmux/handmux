@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import type { ReactNode } from 'react';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { ChevronDownIcon } from './icons.jsx';
@@ -18,9 +18,10 @@ export interface DropdownProps {
   options: readonly DropdownOption[];
   onChange?: (value: string) => void;
   ariaLabel: string;
+  inlineLabel?: boolean;
 }
 
-export default function Dropdown({ value, options, onChange, ariaLabel, disabled = false }: DropdownProps) {
+export default function Dropdown({ value, options, onChange, ariaLabel, inlineLabel = false, disabled = false }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const selected = options.find((o) => o.value === value) || options[0];
@@ -35,6 +36,9 @@ export default function Dropdown({ value, options, onChange, ariaLabel, disabled
     return () => document.removeEventListener('pointerdown', onDocDown, true);
   }, [open]);
   useBackButton(open, () => setOpen(false));
+  useLayoutEffect(() => {
+    if (open && inlineLabel) rootRef.current?.scrollIntoView?.({block:'nearest'});
+  }, [open, inlineLabel]);
 
   return (
     <div className="dd" ref={rootRef}>
@@ -47,6 +51,7 @@ export default function Dropdown({ value, options, onChange, ariaLabel, disabled
         aria-label={ariaLabel}
         onClick={() => setOpen((o) => !o)}
       >
+        {inlineLabel && <span className="dd-row-label">{ariaLabel}</span>}
         <span className="dd-value">{selected?.label}</span>
         <span className={`dd-caret${open ? ' open' : ''}`}><ChevronDownIcon /></span>
       </button>

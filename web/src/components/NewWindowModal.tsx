@@ -64,6 +64,8 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
   useBackButton(pickerOpen, () => setPickerOpen(false));
 
   const backend = session ? terminalSessionBackend(session) : 'tmux';
+  const projectTerminal = !!projectCwd && !session;
+  const nameLabel = t(projectTerminal ? 'newwindow.terminalName' : 'newwindow.window_name');
   const directory = cwd || defaultCwd || (paneId ? null : '');
   const submit = async (): Promise<void> => {
     if (busy) return;
@@ -84,7 +86,7 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
 
   return (
     <>
-      <AgentHistorySheet title={title??t('newwindow.title')} onClose={onClose} className={className}>
+      <AgentHistorySheet title={title??t('newwindow.title')} onClose={onClose} className={`creation-sheet ${className}`}>
         <div className="settings-head">
           <span className="bind-sheet-back is-hidden" aria-hidden="true" />
           <span className="settings-title">{title??t('newwindow.title')}</span>
@@ -92,9 +94,9 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
         </div>
         <div className="bind-sheet-body bind-sheet-form-body">
           <div className="opt">
-            <div className="settings-label">{t('newwindow.window_name')}</div>
+            <div className="settings-label">{nameLabel}</div>
             <input
-              className="bind-input"
+              className="bind-input" aria-label={nameLabel}
               value={name}
               placeholder={t('newwindow.name_placeholder')}
               onChange={(e) => { setName(e.target.value); setError(''); }}
@@ -104,18 +106,15 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
                 else void submit();
               }}
             />
-            {error && <div className="bind-error">{error}</div>}
+            {error && <div className="bind-error" role="alert">{error}</div>}
           </div>
           <div className="opt">
-            <div className="settings-label">{t('newwindow.start_dir')}</div>
-            <button type="button" className="field cwd-field" disabled={busy} onClick={() => setPickerOpen(true)}>
-              <span className="cwd-path">{cwd || (defaultCwd ? t('newwindow.session_dir_named', { dir: defaultCwd }) : t(useHomeDirectory ? 'bind.homeDirDefault' : 'newwindow.session_dir_default'))}</span>
-              <span className="cwd-action">{t('newwindow.choose')}</span>
-            </button>
-            {cwd && <button type="button" className="cwd-reset" disabled={busy} onClick={() => {setCwd(null); setHistory(undefined); setError('');}}>{t(useHomeDirectory ? 'newwindow.reset_to_home' : 'newwindow.reset_to_session_dir')}</button>}
-          </div>
-          <div className="opt">
-            <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} history={{
+            <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} directory={{
+              value: cwd || defaultCwd || t(useHomeDirectory ? 'bind.homeDirDefault' : 'newwindow.session_dir_default'),
+              choose: () => setPickerOpen(true),
+              resetLabel: t(projectTerminal ? 'newwindow.resetToProject' : useHomeDirectory ? 'newwindow.reset_to_home' : 'newwindow.reset_to_session_dir'),
+              reset: cwd ? () => {setCwd(null); setHistory(undefined); setError('');} : null,
+            }} history={{
               source: directory === null ? null : {cwd: directory, backend,
                 ...(session && backend === 'tmux' ? {tmuxSession: session.id} : {})},
               choice: history,

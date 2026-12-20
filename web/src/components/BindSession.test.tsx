@@ -94,11 +94,25 @@ describe('BindSession bottom sheet', () => {
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新建会话' })).toBeTruthy());
+    expect(screen.getByRole('dialog', {name:'绑定会话'})).toBeTruthy();
+    expect(screen.queryByText('新建')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
-    expect(screen.getByLabelText('会话名称')).toBeTruthy();
+    expect(screen.getByRole('dialog', {name:'新建会话'})).toBeTruthy();
+    expect(screen.getByText('handmux open <会话名>')).toBeTruthy();
+    const name = screen.getByLabelText('会话名称');
+    fireEvent.change(name, {target:{value:'bad name'}});
+    expect(screen.getByText('handmux open <会话名>')).toBeTruthy();
+    fireEvent.change(name, {target:{value:'--help'}});
+    expect(screen.getByText(/不支持 handmux open/)).toBeTruthy();
+    expect(screen.queryByText('handmux open --help')).toBeNull();
+    expect((screen.getByRole('button',{name:'新建并打开'}) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(name, {target:{value:'dev-1'}});
+    expect(screen.getByText('handmux open dev-1')).toBeTruthy();
     expect(screen.getByRole('button', { name: '返回' })).toBeTruthy();
     expect(screen.queryByRole('group', { name: '终端后端' })).toBeNull();
-    expect(screen.getByText('这里的会话(包括手机新建的),电脑上一条命令即可接管:handmux open <会话名>')).toBeTruthy();
+    expect(screen.getByText('创建后，在电脑上运行以下命令接管')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name:'返回'}));
+    expect(screen.getByRole('dialog', {name:'绑定会话'})).toBeTruthy();
   });
 
   it('offers Rex even with no Rex sessions and binds the created Rex session by its reference', async () => {
@@ -165,7 +179,7 @@ describe('BindSession bottom sheet', () => {
     expect(mocks.onBound).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'tmux' }));
     expect(screen.queryByRole('group', { name: '终端后端' })).toBeNull();
-    expect(screen.getByText('这里的会话(包括手机新建的),电脑上一条命令即可接管:handmux open <会话名>')).toBeTruthy();
+    expect(screen.getByText('创建后，在电脑上运行以下命令接管')).toBeTruthy();
   });
 
   it('shows a friendly empty state and animates between picker and create pages', async () => {

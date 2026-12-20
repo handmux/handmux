@@ -1163,16 +1163,17 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
 .opt > .agent-history { margin-top: 14px; }
-.agent-history-modes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px; padding: 3px;
-  background: var(--project-field,#18191c); border: .5px solid var(--project-line,#45464a); border-radius: 11px; }
-.agent-history button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px;
-  background: none; border: 0; border-radius: 8px; padding: 4px 6px; font: inherit; font-size: 14px;
-  color: #d5d6db; touch-action: manipulation; }
-.agent-history button[aria-pressed="true"] { background: #294a71; color: #e0efff; font-weight: 600; }
-.agent-history button:disabled { opacity: .55; }
-.agent-history button:active { background: rgba(118,118,128,.3); }
+.creation-segments { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px; padding: 3px;
+  background: #303033; border-radius: 12px; }
+.creation-segments button, .agent-history-summary { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px;
+  background: none; border: 0; border-radius: 9px; padding: 4px 6px; font: inherit; font-size: 15px;
+  color: #e5e5ea; touch-action: manipulation; }
+.creation-segments button[aria-pressed="true"] { background: #606064; color: #fff; font-weight: 600;
+  box-shadow: 0 1px 3px #0003, inset 0 0 0 .5px #ffffff12; }
+.creation-segments button:disabled, .agent-history-summary:disabled { opacity: .55; }
+.creation-segments button:active, .agent-history-summary:active { background: #48484a; }
 .agent-history button svg { flex: none; width: 16px; height: 16px; }
-.agent-history .agent-history-summary { width: 100%; margin-top: 6px; padding-inline: 10px; background: var(--project-fill,rgba(120,120,128,.1)); }
+.agent-history-summary { width: 100%; margin-top: 6px; padding-inline: 14px; background: #2c2c2e; border-radius: 12px; }
 .agent-history-summary span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; white-space: nowrap; color: #eee; }
 .agent-history time, .agent-history-results small { color: var(--project-muted, #aaa); font-size: 12px; font-variant-numeric: tabular-nums; }
 .agent-history-sheet { height: min(85dvh, 680px, var(--sheet-limit, 100dvh)); }
@@ -5688,3 +5689,43 @@ textarea.chat-answer-text { field-sizing: content; }
 textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog textarea, .chat-gate-input, .chat-answer-text {
   font-family: -apple-system, system-ui, sans-serif; font-size: 16px; line-height: 1.5; border-radius: 8px;
 }
+
+/* Shared creation forms in terminal and project views. Keep the history subpage and editing sheets independent. */
+.bind-session-sheet.creation-sheet:not(.agent-history-sheet) { background: #1c1c1e; color: #f2f2f7; font-size: 16px; }
+.creation-sheet:not(.agent-history-sheet) .settings-head { margin-bottom: 10px; padding: 0; border: 0; }
+.creation-sheet:not(.agent-history-sheet) .settings-title { font-size: 17px; letter-spacing: -.2px; }
+.creation-sheet:not(.agent-history-sheet) .bind-sheet-back { color: #5bacff; }
+.creation-sheet:not(.agent-history-sheet) .settings-close { width: 44px; height: 44px; color: #c7c7cc;
+  background: radial-gradient(circle,#353538 14px,transparent 14.5px); }
+.creation-sheet:not(.agent-history-sheet) .settings-close svg { width: 14px; height: 14px; }
+.creation-sheet .bind-sheet-body .settings-label { display: block; margin: 0 4px 7px; color: #aaaab2; font-size: 13px; letter-spacing: 0; }
+.creation-sheet .bind-sheet-body .opt + .opt { margin-top: 16px; }
+.creation-sheet .bind-sheet-create-section.bind-sheet-section { padding-top: 4px; border: 0; }
+.creation-sheet .bind-session-create, .creation-sheet .bind-session-create > svg:first-child { color: #5bacff; }
+.creation-sheet .bind-sheet-body :is(.bind-session-empty,.bind-session-list,.bind-session-create) { background: #2c2c2e; border-radius: 12px; }
+.creation-sheet .bind-sheet-form-body :is(.bind-input,.field) { width: 100%; min-width: 0; min-height: 48px;
+  box-sizing: border-box; padding: 11px 14px; border: 0; border-radius: 12px; background: #2c2c2e;
+  font-size: 16px; color: #f2f2f7; line-height: 1.4; }
+.creation-sheet .bind-input::placeholder { color: #98989f; font-size: 15px; }
+.creation-sheet .bind-sheet-form-body .bind-input:focus { outline: 1px solid #5bacff; outline-offset: -1px; }
+.creation-sheet .bind-sheet-form-body .field:active { background: #3a3a3c; }
+.creation-sheet .creation-launch { border-radius: 12px; background: #2c2c2e; }
+.creation-sheet .creation-launch .dd::before { content: ''; position: absolute; left: 14px; right: 0; top: 0;
+  height: .5px; background: #515154; }
+.creation-sheet .bind-sheet-form-body .cwd-reset { display: block; margin: 0 0 0 auto; padding: 0 14px; min-height: 44px; color: #5bacff; font-size: 14px; }
+.creation-sheet .cwd-field > svg { flex: none; width: 14px; height: 14px; color: #98989f; }
+.creation-sheet :is(.dd-row-label,.cwd-field > span:first-child) { flex: none; max-width: 50%; }
+.creation-sheet :is(.cwd-path,.dd-value) { text-align: right; font-size: 15px; color: #bdbdc5; opacity: 1; }
+.creation-sheet .cwd-path { direction: rtl; }
+.creation-sheet .bind-sheet-form-body .dd-menu { position: static; margin-top: 4px; padding: 4px;
+  background: #303033; border: 0; border-radius: 12px; box-shadow: none; }
+.creation-sheet .bind-sheet-form-body .dd-option { min-height: 44px; font-size: 16px; }
+.creation-sheet .bind-sheet-form-body :is(.dd-option.is-selected,.dd-check) { color: #5bacff; }
+.creation-sheet .bind-sheet-form-body :is(.settings-hint,.bind-error) { margin: 12px 4px 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.creation-sheet .bind-sheet-form-body .settings-hint { color: #aaaab2; }
+.creation-sheet .settings-hint code { display: block; margin-top: 4px; color: #d1d1d6; user-select: text; -webkit-user-select: text; }
+.creation-sheet .bind-sheet-body .bind-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: stretch; margin-top: 20px; gap: 12px; }
+.creation-sheet .bind-sheet-body .bind-actions .fontbtn { min-width: 0; min-height: 48px; border-radius: 12px; padding: 8px;
+  color: #f2f2f7; font-size: 16px; font-weight: 500; background: #353538; }
+.creation-sheet .bind-sheet-body .bind-actions .bind-confirm { color: #fff; background: #0878ea; font-weight: 600; }
+.creation-sheet .bind-actions button:active { filter: brightness(.85); }

@@ -182,6 +182,8 @@ it('uses project cwd and plain shell defaults without replacing the ordinary sti
  const {setLastStartupCmd,getLastStartupCmd}=await import('../src/storage.js');setLastStartupCmd('claude');
  const create=vi.fn(async()=>{});await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false,title:'新建终端',onCreate:create});
  expect(container.textContent).toContain('/project');expect(container.textContent).toContain('新建终端');
+ expect(container.querySelector('input.bind-input').getAttribute('aria-label')).toBe('终端名称（可选）');
+ expect(container.querySelector('.cwd-path').textContent).toBe('/project');
  await fire(container.querySelector('.bind-confirm'),'click');await settle();expect(create).toHaveBeenCalledWith('','/project',undefined);expect(getLastStartupCmd()).toBe('claude');
 });
 it('does not reset project form drafts when metadata refreshes while open',async()=>{

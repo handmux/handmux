@@ -160,7 +160,7 @@ export default function AgentHistoryPicker(props: Props) {
   if (!open) return null;
   return <div className="opt agent-history">
     <div className="settings-label">{t('agentHistory.mode')}</div>
-    <div className="agent-history-modes" role="group" aria-label={t('agentHistory.mode')}>
+    <div className="creation-segments agent-history-modes" role="group" aria-label={t('agentHistory.mode')}>
       <button type="button" disabled={disabled} aria-pressed={!choice} onClick={() => {if (choice) onChange(undefined);}}>
         <PlusIcon/>{t('bind.modeNew')}
       </button>

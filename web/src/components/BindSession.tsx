@@ -156,9 +156,11 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     }
   };
 
+  const showDesktopCommand = !name.trim().startsWith('-'); // handmux open rejects names starting with a dash.
+  const title = t(view === 'pick' ? 'bind.title' : 'bind.createTitle');
   return (
     <>
-      <AgentHistorySheet title={t('bind.title')} onClose={onClose}>
+      <AgentHistorySheet className="creation-sheet" title={title} onClose={onClose}>
         <div className="settings-head">
           <button
             type="button"
@@ -167,7 +169,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
             aria-label={t('common.back')}
             tabIndex={view === 'pick' ? -1 : 0}
           ><ChevronRightIcon /></button>
-          <span className="settings-title">{t('bind.title')}</span>
+          <span className="settings-title">{title}</span>
           <button type="button" className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
         {view === 'pick' ? (
@@ -206,10 +208,9 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
               )}
             </div>
             <div className="bind-sheet-section bind-sheet-create-section">
-              <div className="settings-label">{t('bind.newHeading')}</div>
               <button type="button" className="bind-session-row bind-session-create" onClick={() => { setView('new'); setError(''); }}>
                 <PlusIcon />
-                <span>{t('bind.modeNew')}</span>
+                <span>{t('bind.createTitle')}</span>
                 <ChevronRightIcon />
               </button>
             </div>
@@ -219,9 +220,9 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
           <div key="new" className="bind-sheet-body bind-sheet-page bind-sheet-page-new bind-sheet-form-body">
               {(canCreateRex || backend === 'rex') && <div className="opt">
                 <div className="settings-label">{t('bind.terminalBackend')}</div>
-                <div className="settings-btns" role="group" aria-label={t('bind.terminalBackend')}>
+                <div className="creation-segments" role="group" aria-label={t('bind.terminalBackend')}>
                   {(['tmux', 'rex'] as const).map((value) => (
-                    <button key={value} type="button" className="fontbtn" aria-pressed={backend === value} disabled={busy}
+                    <button key={value} type="button" aria-pressed={backend === value} disabled={busy}
                       onClick={() => { if (value !== backend) setHistory(undefined); setBackend(value); setError(''); }}>
                       {value === 'rex' ? 'Rex' : 'tmux'}
                     </button>
@@ -235,7 +236,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                   className="bind-input"
                   aria-label={t('bind.sessionName')}
                   value={name}
-                  placeholder={t('bind.invalidName')}
+                  placeholder={t('bind.namePlaceholder')}
                   onChange={(e) => { setName(e.target.value); setError(''); }}
                   onKeyDown={e => {
                     if (e.key !== 'Enter' || isImeKey(e.nativeEvent)) return;
@@ -245,20 +246,18 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 />
               </div>
               <div className="opt">
-                <div className="settings-label">{t('bind.startDir')}</div>
-                <button type="button" className="field cwd-field" disabled={busy} onClick={() => setPickerOpen(true)}>
-                  <span className="cwd-path">{cwd || t('bind.homeDirDefault')}</span>
-                  <span className="cwd-action">{t('bind.choose')}</span>
-                </button>
-                {cwd && <button type="button" className="cwd-reset" disabled={busy} onClick={() => {setCwd(null); setHistory(undefined); setError('');}}>{t('bind.reset')}</button>}
-              </div>
-              <div className="opt">
-                <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} history={{
+                <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} directory={{
+                  value: cwd || t('bind.homeDirDefault'), choose: () => setPickerOpen(true),
+                  resetLabel: t('bind.reset'), reset: cwd ? () => {setCwd(null); setHistory(undefined); setError('');} : null,
+                }} history={{
                   source: {cwd: cwd || '', backend}, choice: history, onChange: choice => {setHistory(choice); setError('');},
                 }} />
               </div>
             {error && <div className="bind-error" role="alert">{error}</div>}
-            <div className="settings-hint">{t(backend === 'rex' ? 'bind.rexDesktopHint' : 'bind.desktopHint')}</div>
+            <div className="settings-hint">{backend === 'rex' ? t('bind.rexDesktopHint') : !showDesktopCommand ? t('bind.desktopDashHint') : <>
+              {t('bind.desktopHint')}
+              <code>handmux open {NEW_NAME_RE.test(name.trim()) ? name.trim() : t('bind.commandName')}</code>
+            </>}</div>
             <div className="settings-btns bind-actions">
               <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
               <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim()}>
