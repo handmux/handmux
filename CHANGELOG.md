@@ -10,6 +10,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 文件和网页链接确认卡片会显示可读的中文名称和路径，打开和复制链接仍使用原地址。
 - 复制失败时保留可重试的选区或提供手动复制入口。设备存储空间不足时，保留未保存的快捷命令和想法。
 - 新窗口已创建但暂时打不开时，提示刷新列表，避免重复创建。
 

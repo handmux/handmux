@@ -64,12 +64,29 @@ describe('DocLinkPopover', () => {
     expect(container.querySelector('.doclink-copy')).toBeNull();
   });
 
+  it('shows readable file names, directories and fragments while opening the original path', async () => {
+    const path = '/100%/' + encodeURI('文档/项目 总结.md#计划');
+    const onOpen = vi.fn();
+    await render({ ...base, path, onOpen });
+    expect(container.querySelector('.doclink-name').textContent).toBe('项目 总结.md#计划');
+    expect(container.querySelector('.doclink-path').textContent).toBe('/100%/文档/项目 总结.md#计划');
+    await click(container.querySelector('.doclink-open'));
+    expect(onOpen).toHaveBeenCalledWith(path);
+  });
+
+  it('preserves reserved separators, malformed escapes and encoded control characters', async () => {
+    const path = '/%E4%BD%A0%2F%23%0A%E2%80%AE%2520/%E4%BD.md';
+    await render({ ...base, path });
+    expect(container.querySelector('.doclink-path').textContent).toBe('/你%2F%23%0A%E2%80%AE%2520/%E4%BD.md');
+  });
+
   it('copies the complete URL without opening it or dismissing the card', async () => {
-    const path = 'http://localhost:4173/notes?q=one%20two#details';
+    const path = 'http://localhost:4173/%E7%AC%94%E8%AE%B0?q=one%20two#details';
     const onOpen = vi.fn();
     const onClose = vi.fn();
     copyText.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     await render({ ...base, path, copyable: true, onOpen, onClose });
+    expect(container.querySelector('.doclink-path').textContent).toContain('/笔记?');
     const copy = container.querySelector('.doclink-name + button');
     expect(copy).toBeTruthy();
     expect(copy.textContent).toBe('复制链接');

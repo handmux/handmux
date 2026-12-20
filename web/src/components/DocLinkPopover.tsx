@@ -36,10 +36,22 @@ interface DocLinkPopoverProps {
   copyable?: boolean;
 }
 
+// Display only. Decode spaces and individual UTF-8 characters without turning escaped
+// delimiters into path syntax or letting one stray percent sign spoil the rest.
+function readablePath(path: string): string {
+  return path.replace(/%20|%[c-f][\da-f](?:%[89ab][\da-f]){1,3}/gi, escape => {
+    try {
+      const char = decodeURIComponent(escape);
+      return /[\p{C}\p{Zl}\p{Zp}]/u.test(char) ? escape : char;
+    } catch { return escape; }
+  });
+}
+
 export default function DocLinkPopover({ path, x, y, onOpen, onClose, icon, name: nameProp, openLabel, note,
   disabled = false, busy = false, busyMode = null, allowRepeat = false, modeChoices = false,
   proxyAvailable = false, copyable = false }: DocLinkPopoverProps) {
-  const name = nameProp ?? (path.split('/').filter(Boolean).pop() || path);
+  const displayPath = readablePath(path);
+  const name = nameProp ?? (displayPath.split('/').filter(Boolean).pop() || displayPath);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const [copyResult, setCopyResult] = useState<{ path: string; ok: boolean } | null>(null);
@@ -75,7 +87,7 @@ export default function DocLinkPopover({ path, x, y, onOpen, onClose, icon, name
             {t(copied ? 'common.copied' : 'localurl.copy')}
           </button>}
         </div>
-        <div className="doclink-path">{path}</div>
+        <div className="doclink-path">{displayPath}</div>
         {copyFailed && <div className="doclink-note" role="status">{t('localurl.copyFailed')}</div>}
         {note && <div className="doclink-note">{note}</div>}
         {modeChoices && !proxyAvailable && <div className="doclink-note">{t('browser.proxyUnavailable')}</div>}
