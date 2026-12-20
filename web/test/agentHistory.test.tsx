@@ -21,7 +21,7 @@ const history = {agentId:'codex',sessionId:'chosen'};
 const click = (name:string|RegExp) => fireEvent.click(screen.getByRole('button',{name}));
 afterEach(()=>{cleanup(); vi.unstubAllGlobals(); localStorage.clear();});
 
-it('loads project history on demand, sorts, disables occupied rows, searches locally and retries the same creation',async()=>{
+it('loads project history on demand, sorts, reserves occupied rows for explanations, searches locally and retries the same creation',async()=>{
   const save=vi.fn(), requests: Record<string,unknown>[]=[];
   const fetch=vi.fn(async(path:string,options:RequestInit)=>{
     if(path==='/api/agents/capabilities')return response({adapters});
@@ -44,7 +44,7 @@ it('loads project history on demand, sorts, disables occupied rows, searches loc
   await screen.findByText('Latest');
   expect(screen.getByRole('searchbox',{name:/最近 100 条/})).toBeTruthy();
   expect(screen.getAllByRole('listitem').map(node=>node.querySelector('strong')?.textContent)).toEqual(['Latest','Older','pending','running','bound']);
-  for(const name of ['pending','running','bound'])expect(screen.getByText(name).closest('button')?.disabled).toBe(true);
+  for(const name of ['pending','running','bound'])expect(screen.getByText(name).closest('button')?.getAttribute('aria-expanded')).toBe('false');
   fireEvent.change(screen.getByRole('searchbox'),{target:{value:'lat'}});
   expect(screen.getAllByRole('listitem')).toHaveLength(1);
   expect(fetch).toHaveBeenCalledTimes(2);
@@ -243,7 +243,7 @@ it('shows separate modes, elapsed time and distinct occupancy badges, and only f
   for(const [state,label] of [['bound','已绑定项目'],['pending','正在确认'],['running','运行中']] as const){
     const badge=screen.getByText(label);
     expect(badge.classList.contains(state)).toBe(true);
-    expect(badge.closest('button')?.disabled).toBe(true);
+    expect(badge.closest('button')?.hasAttribute('aria-pressed')).toBe(false);
   }
   fireEvent.click(recent);
   expect(screen.getByRole('button',{name:/Recent.*5\s*分钟前/}).querySelector('time')?.title).toBe(stamp.title);
@@ -253,4 +253,44 @@ it('shows separate modes, elapsed time and distinct occupancy badges, and only f
   expect(screen.queryByText('恢复并打开')).toBeNull();
   expect(create).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+it('explains one occupied conversation at a time without changing the choice or creating a session',async()=>{
+  const fetch=vi.fn(async()=>response({sessions}));
+  vi.stubGlobal('fetch',fetch);
+  const create=vi.fn();
+  render(<AgentCatalogProvider descriptors={adapters} loaded>
+    <NewWindowModal open defaultCwd="/work" initialCommand="handmux codex" onClose={()=>{}} onCreate={create}/>
+  </AgentCatalogProvider>);
+  click('选历史');
+  fireEvent.click(await screen.findByRole('button',{name:/Latest/}));
+  click('选历史');
+  const bound=await screen.findByRole('button',{name:/已绑定项目/,expanded:false});
+  expect(bound.querySelector('svg')).toBeTruthy();
+  fireEvent.click(bound);
+  const reason=screen.getByRole('status');
+  expect(bound.getAttribute('aria-controls')).toBe(reason.id);
+  expect(reason.textContent).toContain('原项目');
+  expect(bound.getAttribute('aria-expanded')).toBe('true');
+  click(/运行中/);
+  expect(screen.getByRole('status').textContent).toContain('原终端');
+  expect(bound.getAttribute('aria-expanded')).toBe('false');
+  click(/正在确认/);
+  expect(screen.getByRole('status').textContent).toContain('稍后刷新');
+  click(/正在确认/);
+  expect(screen.queryByRole('status')).toBeNull();
+  fireEvent.click(bound);
+  fireEvent.change(screen.getByRole('searchbox'),{target:{value:'bound'}});
+  expect(screen.getByRole('button',{name:/已绑定项目/,expanded:false})).toBeTruthy();
+  expect(screen.queryByRole('status')).toBeNull();
+  click(/已绑定项目/);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  click('刷新');
+  await screen.findByRole('button',{name:/已绑定项目/,expanded:false});
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  click('返回');
+  expect(screen.getByRole('button',{name:/Latest/})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'恢复并打开'})).toBeTruthy();
+  expect(create).not.toHaveBeenCalled();
 });

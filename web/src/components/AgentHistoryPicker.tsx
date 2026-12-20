@@ -1,10 +1,10 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { historyError, listAgentHistory } from '../agentHistory.js';
 import type { AgentHistoryRef, HistoryRow, HistorySource } from '../agentHistory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { formatRelativeTime } from '../format.js';
 import { getLangCode, t } from '../i18n';
-import { CheckIcon, ChevronRightIcon, ClockIcon, PlusIcon, RefreshIcon } from './icons.js';
+import { CheckIcon, ChevronRightIcon, ClockIcon, InfoIcon, PlusIcon, RefreshIcon } from './icons.js';
 
 export type HistoryChoice = {ref: AgentHistoryRef; row: HistoryRow} | undefined;
 
@@ -75,7 +75,13 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [revision, setRevision] = useState(0);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const reasonId = useId();
+  const reason = useRef<HTMLParagraphElement>(null);
   useBackButton(true, onBack);
+  useLayoutEffect(() => {
+    reason.current?.scrollIntoView?.({block:'nearest'});
+  }, [expanded]);
   useEffect(() => {
     const controller = new AbortController();
     const {signal} = controller;
@@ -87,7 +93,7 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
     });
     return () => controller.abort();
   }, [revision,agentId,source]);
-  const refresh = () => setRevision(n => n + 1);
+  const refresh = () => { setExpanded(null); setRevision(n => n + 1); };
   const search = query.trim().toLocaleLowerCase();
   const grouped = new Map<DayGroup, HistoryRow[]>();
   const dayOf = groupByLocalDay();
@@ -107,7 +113,7 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
     <div className="agent-history-page bind-sheet-page bind-sheet-page-new">
       <div className="agent-history-directory" title={directory}><bdi>{directory}</bdi></div>
       <input type="search" className="bind-input" aria-label={t('agentHistory.search')} placeholder={t('agentHistory.search')}
-        value={query} onChange={event => setQuery(event.target.value)} />
+        value={query} onChange={event => {setExpanded(null); setQuery(event.target.value);}} />
       <div className="agent-history-results" key={revision + ':' + query}>
         {error ? <div className="workspace-load-error" role="alert">
           <span>{error}</span><button type="button" onClick={refresh}>{t('common.retry')}</button>
@@ -117,17 +123,28 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
             <h3 className="settings-label">{t('agentHistory.' + group)}</h3>
             <ul className="bind-session-list">
               {entries.map(row => {
-                const checked = choice?.ref.sessionId === row.sessionId;
+                const available = row.state === 'available';
+                const checked = available && choice?.ref.sessionId === row.sessionId;
+                const showReason = !available && expanded === row.sessionId;
                 return <li key={row.sessionId}>
-                  <button className="bind-session-row" type="button" disabled={row.state !== 'available'} aria-pressed={checked}
-                    onClick={() => {onChange({ref:{agentId,sessionId:row.sessionId},row}); onBack();}}>
+                  <button className="bind-session-row" type="button"
+                    aria-pressed={available ? checked : undefined} aria-expanded={available ? undefined : showReason}
+                    aria-controls={showReason ? reasonId : undefined}
+                    onClick={() => {
+                      if (!available) { setExpanded(showReason ? null : row.sessionId); return; }
+                      onChange({ref:{agentId,sessionId:row.sessionId},row});
+                      onBack();
+                    }}>
                     <strong>{row.title || t('agentHistory.untitled')}</strong>
                     <small>
                       <Time row={row}/>
-                      {row.state !== 'available' && <span className={'agent-history-badge ' + row.state}>{t('agentHistory.' + row.state)}</span>}
+                      {!available && <span className={'agent-history-badge ' + row.state}>{t('agentHistory.' + row.state)}</span>}
                     </small>
-                    {checked && <CheckIcon/>}
+                    {!available ? <InfoIcon/> : checked && <CheckIcon/>}
                   </button>
+                  {showReason && <p className="agent-history-reason" id={reasonId} ref={reason} role="status">
+                    {t('agentHistory.' + row.state + 'Reason')}
+                  </p>}
                 </li>;
               })}
             </ul>

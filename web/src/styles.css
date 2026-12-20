@@ -1186,8 +1186,12 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .agent-history-results strong { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; font-weight: 500; }
 .agent-history-results small { display: grid; text-align: right; gap: 4px; max-width: 40%; overflow-wrap: anywhere; }
-.agent-history-results .bind-session-row:disabled { opacity: 1; }
-.agent-history-results .bind-session-row:disabled strong { color: #c2c3cb; }
+.agent-history-results .bind-session-row[aria-pressed] time { color: #d5d6db; }
+.agent-history-results .bind-session-row[aria-expanded] :is(strong,time) { color: #a2a3ab; font-weight: 400; }
+.agent-history-results .bind-session-row[aria-expanded] > svg:last-child { color: #a2c9ff; }
+.agent-history-results .bind-session-row[aria-expanded="true"] { border-bottom: 0; background: rgba(118,118,128,.13); }
+.agent-history-reason { margin: 0; padding: 0 12px 12px; background: rgba(118,118,128,.13); color: #d5d6db;
+  font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .agent-history-badge { justify-self: end; padding: 3px 7px; border-radius: 6px; font-weight: 600; }
 .agent-history-badge.bound { color: #d4c2ff; background: rgba(157,111,255,.22); }
 .agent-history-badge.running { color: #9ee8bf; background: rgba(57,179,113,.19); }
