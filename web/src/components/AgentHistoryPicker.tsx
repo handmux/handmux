@@ -2,8 +2,9 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { historyError, listAgentHistory } from '../agentHistory.js';
 import type { AgentHistoryRef, HistoryRow, HistorySource } from '../agentHistory.js';
 import { useBackButton } from '../hooks/useBackButton.js';
+import { formatRelativeTime } from '../format.js';
 import { getLangCode, t } from '../i18n';
-import { CheckIcon, ChevronRightIcon, ClockIcon, RefreshIcon, XIcon } from './icons.js';
+import { CheckIcon, ChevronRightIcon, ClockIcon, PlusIcon, RefreshIcon } from './icons.js';
 
 export type HistoryChoice = {ref: AgentHistoryRef; row: HistoryRow} | undefined;
 
@@ -48,9 +49,6 @@ export function AgentHistorySheet({title, onClose, className, busy, children}: S
   </>;
 }
 
-const clock = new Intl.DateTimeFormat(getLangCode(), {hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-const shortDate = new Intl.DateTimeFormat(getLangCode(), {month:'numeric',day:'numeric'});
-const fullDate = new Intl.DateTimeFormat(getLangCode(), {dateStyle:'short'});
 const fullTime = new Intl.DateTimeFormat(getLangCode(), {dateStyle:'medium',timeStyle:'short'});
 
 type DayGroup = 'today' | 'yesterday' | 'earlier';
@@ -64,13 +62,12 @@ function groupByLocalDay() {
     timestamp >= today.getTime() ? 'today' : timestamp >= yesterday.getTime() ? 'yesterday' : 'earlier';
 }
 
-function Time({row, group}: {row: HistoryRow; group?: DayGroup}) {
+function Time({row}: {row: HistoryRow}) {
+  const now = Date.now();
   const date = new Date(row.updatedAt);
-  const day = group ?? groupByLocalDay()(row.updatedAt);
-  const compact = day !== 'earlier' ? clock : date.getFullYear() === new Date().getFullYear() ? shortDate : fullDate;
-  return <time title={fullTime.format(date)} dateTime={date.toISOString()}>
-    {!group && day === 'yesterday' ? t('agentHistory.yesterday') + ' ' : ''}{compact.format(date)}
-  </time>;
+  const exact = fullTime.format(date);
+  const ago = now - row.updatedAt < 60_000 ? t('pushInbox.justNow') : formatRelativeTime(row.updatedAt,now);
+  return <time title={exact} dateTime={date.toISOString()}>{ago || exact}</time>;
 }
 
 function HistoryPage({agentId, label, source, projectDirectory, choice, onChange, onBack}: Props & {onBack:()=>void}) {
@@ -126,8 +123,8 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
                     onClick={() => {onChange({ref:{agentId,sessionId:row.sessionId},row}); onBack();}}>
                     <strong>{row.title || t('agentHistory.untitled')}</strong>
                     <small>
-                      <Time row={row} group={group}/>
-                      {row.state !== 'available' && <span>{t('agentHistory.' + row.state)}</span>}
+                      <Time row={row}/>
+                      {row.state !== 'available' && <span className={'agent-history-badge ' + row.state}>{t('agentHistory.' + row.state)}</span>}
                     </small>
                     {checked && <CheckIcon/>}
                   </button>
@@ -143,23 +140,23 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
 export default function AgentHistoryPicker(props: Props) {
   const {choice, onChange, disabled} = props;
   const open = useContext(OpenHistory);
-  const trigger = useRef<HTMLButtonElement>(null);
   if (!open) return null;
   return <div className="opt agent-history">
     <div className="settings-label">{t('agentHistory.mode')}</div>
-    <div className="field" role="group" aria-label={t('agentHistory.mode')}>
-      <button ref={trigger} className="agent-history-trigger" type="button" disabled={disabled} onClick={event => open(props,event.currentTarget)}>
-        {choice ? <>
-          <span>{choice.row.title || t('agentHistory.untitled')}</span>
-          <Time row={choice.row}/>
-        </> : <>
-          <span>{t('bind.modeNew')}</span>
-          <ClockIcon/>{t('agentHistory.choose')}
-        </>}
-        <ChevronRightIcon/>
+    <div className="agent-history-modes" role="group" aria-label={t('agentHistory.mode')}>
+      <button type="button" disabled={disabled} aria-pressed={!choice} onClick={() => {if (choice) onChange(undefined);}}>
+        <PlusIcon/>{t('bind.modeNew')}
       </button>
-      {choice && <button type="button" className="agent-history-clear" aria-label={t('agentHistory.clear')}
-        disabled={disabled} onClick={() => {onChange(undefined); trigger.current?.focus({preventScroll:true});}}><XIcon/></button>}
+      <button type="button" className="agent-history-trigger" disabled={disabled} aria-pressed={!!choice}
+        onClick={event => open(props,event.currentTarget)}>
+        <ClockIcon/>{t('agentHistory.choose')}<ChevronRightIcon/>
+      </button>
     </div>
+    {choice && <button type="button" className="agent-history-summary" disabled={disabled}
+      onClick={event => open(props,event.currentTarget)}>
+      <span>{choice.row.title || t('agentHistory.untitled')}</span>
+      <Time row={choice.row}/>
+      <ChevronRightIcon/>
+    </button>}
   </div>;
 }

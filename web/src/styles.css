@@ -1163,15 +1163,17 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .bind-session-row:active { background: rgba(118,118,128,.17); }
 .bind-session-row:disabled { opacity: .58; }
 .opt > .agent-history { margin-top: 14px; }
-.agent-history .field { padding: 0; gap: 0; }
-.agent-history button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px;
-  background: none; border: 0; padding: 0 10px; font: inherit; color: var(--blue); touch-action: manipulation; }
+.agent-history-modes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px; padding: 3px;
+  background: var(--project-field,#18191c); border: .5px solid var(--project-line,#45464a); border-radius: 11px; }
+.agent-history button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px;
+  background: none; border: 0; border-radius: 8px; padding: 4px 6px; font: inherit; font-size: 14px;
+  color: #d5d6db; touch-action: manipulation; }
+.agent-history button[aria-pressed="true"] { background: #294a71; color: #e0efff; font-weight: 600; }
 .agent-history button:disabled { opacity: .55; }
-.agent-history button:active { background: rgba(118,118,128,.17); }
-.agent-history-trigger { min-width: 0; flex: 1; white-space: nowrap; }
-.agent-history-trigger span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; color: #eee; }
+.agent-history button:active { background: rgba(118,118,128,.3); }
 .agent-history button svg { flex: none; width: 16px; height: 16px; }
-.agent-history .agent-history-clear { flex: none; width: 44px; color: var(--project-muted, #aaa); }
+.agent-history .agent-history-summary { width: 100%; margin-top: 6px; padding-inline: 10px; background: var(--project-fill,rgba(120,120,128,.1)); }
+.agent-history-summary span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; white-space: nowrap; color: #eee; }
 .agent-history time, .agent-history-results small { color: var(--project-muted, #aaa); font-size: 12px; font-variant-numeric: tabular-nums; }
 .agent-history-sheet { height: min(85dvh, 680px, var(--sheet-limit, 100dvh)); }
 .agent-history-page { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; }
@@ -1184,6 +1186,12 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .agent-history-results strong { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; font-weight: 500; }
 .agent-history-results small { display: grid; text-align: right; gap: 4px; max-width: 40%; overflow-wrap: anywhere; }
+.agent-history-results .bind-session-row:disabled { opacity: 1; }
+.agent-history-results .bind-session-row:disabled strong { color: #c2c3cb; }
+.agent-history-badge { justify-self: end; padding: 3px 7px; border-radius: 6px; font-weight: 600; }
+.agent-history-badge.bound { color: #d4c2ff; background: rgba(157,111,255,.22); }
+.agent-history-badge.running { color: #9ee8bf; background: rgba(57,179,113,.19); }
+.agent-history-badge.pending { color: #ffda94; background: rgba(225,154,45,.18); }
 .agent-history-results .bind-session-row[aria-pressed="true"] { background: var(--project-selected, #2a4060); }
 .agent-history-results .bind-session-row[aria-pressed="true"] > svg { color: var(--blue); }
 .project-adoption-session-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
