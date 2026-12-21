@@ -2018,6 +2018,8 @@ export default {
   'project.agent.adoptEmpty': '没有可移入的 Agent',
   'project.agent.adoptEmptyHint': '在终端启动 Agent 后，可在这里移入项目。',
   'project.agent.adopting': '正在移入项目…',
+  'project.agent.adoptConfirmTitle': '移入项目「{project}」？',
+  'project.agent.adoptConfirm': '移入项目',
   'project.agent.adoptHint': '选中的分屏会移入项目。移走最后一个分屏时，原窗口会关闭。',
   'project.agent.adoptChanged': 'Agent 或分屏位置已变化，请刷新列表后重新选择。',
   'project.agent.adoptRefresh': '刷新列表',

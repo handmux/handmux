@@ -333,6 +333,8 @@ export default {
   'project.agent.adoptEmpty': '移動できる Agent はありません',
   'project.agent.adoptEmptyHint': 'ターミナルで Agent を起動すると、ここからプロジェクトに移動できます。',
   'project.agent.adopting': 'プロジェクトに移動中…',
+  'project.agent.adoptConfirmTitle': 'プロジェクト「{project}」に移動しますか？',
+  'project.agent.adoptConfirm': 'プロジェクトに移動',
   'project.agent.adoptHint': '選んだペインはプロジェクトに移動します。最後のペインを移動すると元のウィンドウが閉じます。',
   'project.agent.adoptUnavailable': '移動できる Agent を取得できません。接続を確認して再試行してください。',
   'project.agent.adoptUnconfirmed': '移動を確認できません。接続を確認して再試行してください。',

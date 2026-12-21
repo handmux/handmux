@@ -2021,6 +2021,8 @@ export default {
   'project.agent.adoptEmpty': 'No Agents available to move',
   'project.agent.adoptEmptyHint': 'Start an Agent in a terminal, then move it into this project here.',
   'project.agent.adopting': 'Moving into project…',
+  'project.agent.adoptConfirmTitle': 'Move to “{project}”?',
+  'project.agent.adoptConfirm': 'Move to project',
   'project.agent.adoptHint': 'The selected pane moves into this project. Moving the last pane closes its original window.',
   'project.agent.adoptChanged': 'The Agent or pane location changed. Refresh the list and select it again.',
   'project.agent.adoptRefresh': 'Refresh list',

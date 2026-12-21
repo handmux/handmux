@@ -331,6 +331,8 @@ export default {
   'project.agent.adoptEmpty': '沒有可移入的 Agent',
   'project.agent.adoptEmptyHint': '在終端機啟動 Agent 後，可在這裡移入專案。',
   'project.agent.adopting': '正在移入專案…',
+  'project.agent.adoptConfirmTitle': '移入專案「{project}」？',
+  'project.agent.adoptConfirm': '移入專案',
   'project.agent.adoptHint': '選取的分割畫面會移入專案。移走最後一個分割畫面時，原視窗會關閉。',
   'project.agent.adoptUnavailable': '暫時無法讀取可移入的 Agent，請檢查連線後重試。',
   'project.agent.adoptUnconfirmed': '移入結果尚未確認，請檢查連線後重試。',

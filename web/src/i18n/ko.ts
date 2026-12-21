@@ -333,6 +333,8 @@ export default {
   'project.agent.adoptEmpty': '가져올 Agent가 없습니다',
   'project.agent.adoptEmptyHint': '터미널에서 Agent를 시작한 뒤 여기서 프로젝트로 옮길 수 있습니다.',
   'project.agent.adopting': '프로젝트로 이동 중…',
+  'project.agent.adoptConfirmTitle': '‘{project}’ 프로젝트로 이동할까요?',
+  'project.agent.adoptConfirm': '프로젝트로 이동',
   'project.agent.adoptHint': '선택한 분할 창이 프로젝트로 이동합니다. 마지막 분할 창을 옮기면 원래 창이 닫힙니다.',
   'project.agent.adoptUnavailable': '가져올 Agent를 불러올 수 없습니다. 연결을 확인한 후 다시 시도하세요.',
   'project.agent.adoptUnconfirmed': '이동이 확인되지 않았습니다. 연결을 확인한 후 다시 시도하세요.',
