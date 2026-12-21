@@ -17,7 +17,7 @@
   width: fit-content;
   max-width: 94%;
   box-sizing: border-box;
-  background: #edf3ff;
+  background: #e6f8f3;
   border-radius: 18px 18px 4px 18px;
   white-space: pre-wrap;
 }
@@ -57,3 +57,26 @@
 .answer-image-page table.stacked :is(thead,tbody,tfoot,tr,td,th) { display: block; }
 .answer-image-page table.stacked tr { margin: 1em 0; }
 .answer-image-page table.stacked td { border-width: 0 0 1px; }
+
+.answer-image-page footer {
+  box-sizing: border-box;
+  padding-top: 32px;
+  background: linear-gradient(#e2e9e8, #e2e9e8) 0 18px / 100% 1px no-repeat;
+  color: #697878;
+  font: 13px/1.4 system-ui, sans-serif;
+}
+.answer-image-page footer div { display: flex; align-items: center; gap: 7px; }
+.answer-image-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: url('/icons/icon-192.png') center / cover;
+}
+.answer-image-page footer strong {
+  font: 650 18px/1.15 ui-rounded, -apple-system, system-ui, sans-serif;
+  letter-spacing: -.45px;
+  color: #233534;
+}
+.answer-image-page footer strong span { color: #00856c; }
+.answer-image-page footer small { display: block; margin-top: 6px; font-size: 14px; line-height: 19px; color: #394c50; }
+.answer-image-page footer div > span:last-child { white-space: nowrap; margin-left: auto; }

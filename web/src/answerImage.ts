@@ -5,17 +5,20 @@ import { enhanceMath } from './markdownMath.js';
 import { diagramUrl, renderMermaidSvg } from './docMermaid.js';
 import { fencedLanguage } from './codeLanguage.js';
 import { loadHighlighter, type Highlighter } from './codeHighlightCore.js';
+import { t } from './i18n';
 import './answerImage.css';
 
 interface Options { text: string; prompt?: string; signal: AbortSignal }
 interface Span { top: number; bottom: number }
 
 const INSET = 24;
+const FOOTER_HEIGHT = 100;
+const PAGE_OVERHEAD = 2 * INSET + FOOTER_HEIGHT;
 const MAX_PIXELS = 10_000_000;
 const MAX_HEIGHT = 14_000;
 
 function pageLimit(width: number) {
-  return Math.min(MAX_HEIGHT, Math.floor(MAX_PIXELS / width)) - 2 * INSET;
+  return Math.min(MAX_HEIGHT, Math.floor(MAX_PIXELS / width)) - PAGE_OVERHEAD;
 }
 
 // Prefer one readable PNG. Bound both canvas dimensions and decoded pixels,
@@ -23,14 +26,20 @@ function pageLimit(width: number) {
 export function imagePages(width: number, height: number, spans: Span[]) {
   const pages = [];
   const limit = pageLimit(width);
-  const scale = Math.max(1, Math.min(2, MAX_HEIGHT / (height + 2 * INSET),
-    Math.sqrt(MAX_PIXELS / (width * (height + 2 * INSET)))));
+  const scale = Math.max(1, Math.min(2, MAX_HEIGHT / (height + PAGE_OVERHEAD),
+    Math.sqrt(MAX_PIXELS / (width * (height + PAGE_OVERHEAD)))));
   for (let start = 0; start < height;) {
     let end = Math.min(height, start + limit);
     if (end < height) {
       for (const span of spans) {
         if (span.top < end && span.bottom > end && span.top > start) end = Math.floor(span.top);
       }
+      // Leave room for font rounding when the SVG clone paints the next line.
+      let previousBottom = start;
+      for (const span of spans) {
+        if (span.bottom <= end) previousBottom = Math.max(previousBottom, span.bottom);
+      }
+      if (previousBottom > start) end = Math.floor((previousBottom + end) / 2);
       if (end <= start) end = start + limit;
     }
     pages.push({ start, height: end - start, scale });
@@ -133,6 +142,14 @@ async function renderPage(page: HTMLElement, scale: number, signal: AbortSignal)
   }
 }
 
+function brandFooter() {
+  const footer = document.createElement('footer');
+  footer.style.height = FOOTER_HEIGHT + 'px';
+  footer.innerHTML = '<div><span class="answer-image-mark"></span><strong>hand<span>mux</span></strong><span>handmux.com</span></div><small></small>';
+  footer.querySelector('small')!.textContent = t('chat.answerImage.slogan');
+  return footer;
+}
+
 export async function exportAnswerImage({ text, prompt, signal }: Options): Promise<Blob[]> {
   signal.throwIfAborted();
   const body = answerBody(text, prompt);
@@ -170,7 +187,7 @@ export async function exportAnswerImage({ text, prompt, signal }: Options): Prom
   const viewport = document.createElement('div');
   viewport.style.overflow = 'hidden';
   viewport.append(body);
-  page.append(viewport);
+  page.append(viewport, brandFooter());
   stage.append(page);
   const remove = () => stage.remove();
   signal.addEventListener('abort', remove, { once: true });
