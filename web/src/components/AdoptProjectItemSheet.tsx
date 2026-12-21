@@ -1,6 +1,7 @@
 import { createRequestId } from '../requestId.js';
 import {useEffect, useId, useRef, useState} from 'react';
 import {useAgentCatalogDescriptor} from '../agentCatalog.js';
+import {useModalFocusTrap} from '../hooks/useModalFocusTrap.js';
 import {useBackButton} from '../hooks/useBackButton.js';
 import {t} from '../i18n';
 import {adoptProjectAgent, listProjectAgentCandidates, adoptProjectTerminal, listProjectTerminalCandidates} from '../projectTask/api.js';
@@ -21,6 +22,11 @@ type Props = BaseProps & ({
   onRecorded?: (snapshot: ProjectTerminalSnapshot) => void;
 });
 type Candidate = ProjectAgentCandidate | ProjectTerminalCandidate;
+interface CandidateList {
+  scope: string;
+  rows: Candidate[];
+  selection: {candidate: Candidate; trigger: HTMLButtonElement} | null;
+}
 function groupCandidates(rows: readonly Candidate[]): {sessionName:string; rows:Candidate[]}[] {
   const sessions = new Map<string, Candidate[]>();
   for (const candidate of rows) {
@@ -44,13 +50,13 @@ function message(cause: unknown, reading: boolean, kind: 'agent'|'terminal'): st
   if (typeof code === 'string' && code.startsWith('PROJECT_STORE_')) return t('project.storeUnavailable');
   return t(reading ? `project.${kind}.adoptUnavailable` : 'project.agent.adoptUnconfirmed');
 }
-function CandidateRow({candidate, busy, onSelect}: {candidate: Candidate; busy: boolean; onSelect: () => void}) {
+function CandidateRow({candidate, busy, onSelect}: {candidate: Candidate; busy: boolean; onSelect: (button: HTMLButtonElement) => void}) {
   const agentId = 'agentId' in candidate ? candidate.agentId : null;
   const {descriptor} = useAgentCatalogDescriptor(agentId ?? '');
   let label: string;
   if ('agentId' in candidate) label = descriptor?.label ?? candidate.agentId;
   else label = candidate.currentCommand || t('project.page.terminals');
-  return <button type="button" className="bind-session-row project-agent-candidate-row" disabled={busy} onClick={onSelect}>
+  return <button type="button" className="bind-session-row project-agent-candidate-row" disabled={busy} aria-haspopup="dialog" onClick={event => onSelect(event.currentTarget)}>
     {agentId?<AgentMark agent={agentId}/>:<TerminalMark/>}
     <span className="project-agent-candidate-copy"><strong>{label}</strong>
       <small><span className="project-agent-candidate-location">{candidate.windowIndex}: {candidate.windowName}</span>
@@ -58,6 +64,31 @@ function CandidateRow({candidate, busy, onSelect}: {candidate: Candidate; busy: 
     <ChevronRightIcon/>
   </button>;
 }
+function MoveConfirmation({candidate, project, onCancel, onConfirm, trigger}: {
+  candidate: Candidate; project: Project; onCancel: () => void; onConfirm: () => void; trigger: HTMLButtonElement;
+}) {
+  const id = useId();
+  const dialogRef = useRef<HTMLElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef(trigger);
+  useBackButton(true, onCancel);
+  useModalFocusTrap({active:true, dialogRef, initialFocusRef:cancelRef, returnFocusRef:triggerRef, preventFocusScroll:true});
+  return <div className="settings-confirm-backdrop" onClick={event => { if (event.target === event.currentTarget) onCancel(); }}>
+    <section className="settings-confirm project-move-confirm" role="alertdialog" aria-modal="true"
+      aria-labelledby={id} aria-describedby={`${id}-body`} ref={dialogRef} tabIndex={-1}>
+      <h2 id={id}>{t('project.agent.adoptConfirmTitle', {project: project.name})}</h2>
+      <div id={`${id}-body`}>
+        <p><bdi>{candidate.sessionName}</bdi> · {candidate.windowIndex}: <bdi>{candidate.windowName}</bdi> · {t('project.agent.adoptPane', {index: candidate.paneIndex})}</p>
+        <p>{t('project.agent.adoptHint')}</p>
+      </div>
+      <div className="settings-confirm-actions">
+        <button type="button" ref={cancelRef} onClick={onCancel}>{t('common.cancel')}</button>
+        <button type="button" onClick={onConfirm}>{t('project.agent.adoptConfirm')}</button>
+      </div>
+    </section>
+  </div>;
+}
+
 export default function AdoptProjectItemSheet(props: Props) {
   const id = useId();
   const {project, onClose} = props;
@@ -66,7 +97,7 @@ export default function AdoptProjectItemSheet(props: Props) {
   // A close or a different project retires this owner immediately, before any pending response.
   const owner = useRef({scope, live: true, busy: false, requests: new Map<string, string>()});
   if (owner.current.scope !== scope) owner.current = {scope, live: true, busy: false, requests: new Map()};
-  const [list, setList] = useState<{scope: string; rows: Candidate[]} | null>(null);
+  const [list, setList] = useState<CandidateList | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -81,9 +112,9 @@ export default function AdoptProjectItemSheet(props: Props) {
     const current = owner.current;
     let active = true;
     const owns = () => active && current.live && owner.current === current;
-    setLoading(true); setLoadError(''); setFailure(null); setBusy(false);
+    setList(null); setLoading(true); setLoadError(''); setFailure(null); setBusy(false);
     const load = kind === 'terminal' ? listProjectTerminalCandidates(project.id) : listProjectAgentCandidates(project.id);
-    void load.then(rows => { if (owns()) setList({scope, rows}); })
+    void load.then(rows => { if (owns()) setList({scope, rows, selection:null}); })
       .catch(cause => { if (owns()) setLoadError(message(cause, true, kind)); })
       .finally(() => { if (owns()) setLoading(false); });
     return () => { active = false; };
@@ -125,11 +156,13 @@ export default function AdoptProjectItemSheet(props: Props) {
       if (owns()) setBusy(false);
     }
   };
+  const selection = list?.scope === scope ? list.selection : null;
+  const cancelMove = () => setList(current => current && {...current, selection:null});
   const rows = list?.scope === scope ? list.rows : [];
   const sessions = groupCandidates(rows);
   return <>
     <div className="settings-backdrop bind-session-backdrop" onClick={close}/>
-    <div className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-label={t(`project.${kind}.adopt`)} aria-modal="true" aria-busy={busy || undefined}>
+    <div className="settings-card bind-session-sheet project-management-dialog" role="dialog" aria-hidden={selection ? true : undefined} aria-label={t(`project.${kind}.adopt`)} aria-modal="true" aria-busy={busy || undefined}>
       <div className="bind-sheet-grabber" aria-hidden="true"><i/></div>
       <div className="settings-head">
         <span className="bind-sheet-back is-hidden" aria-hidden="true"/>
@@ -146,16 +179,19 @@ export default function AdoptProjectItemSheet(props: Props) {
           : rows.length ? sessions.map((session, index) => <section key={session.sessionName} className="bind-sheet-section" aria-labelledby={`${id}-session-${index}`}>
             <h3 id={`${id}-session-${index}`} className="settings-label project-adoption-session-title" title={session.sessionName}>{session.sessionName}</h3>
             <ul className="bind-session-list">{session.rows.map(candidate => <li key={`${candidate.paneId}:${candidate.sourceToken}`}>
-              <CandidateRow candidate={candidate} busy={busy || failure?.refresh === true} onSelect={() => void adopt(candidate)}/>
+              <CandidateRow candidate={candidate} busy={busy || failure?.refresh === true} onSelect={trigger => {
+                if (list && !selection) setList({...list, selection:{candidate, trigger}});
+              }}/>
             </li>)}</ul>
           </section>) : <div className="bind-session-empty" role="status">{kind==='agent'?<AgentMark agent={null}/>:<TerminalMark/>}
             <div><strong>{t(`project.${kind}.adoptEmpty`)}</strong><span>{t(`project.${kind}.adoptEmptyHint`)}</span></div></div>}
-          {!loading && !loadError && rows.length > 0 && <div className="settings-hint">{t('project.agent.adoptHint')}</div>}
         </div>
         {busy && <div className="settings-hint" role="status">{t('project.agent.adopting')}</div>}
         {failure && <div className="workspace-load-error" role="alert"><span>{failure.message}</span>
           <button type="button" onClick={() => { if (failure.refresh) setRetry(value => value + 1); else void adopt(failure.candidate); }}>{t(failure.refresh ? 'project.agent.adoptRefresh' : 'common.retry')}</button></div>}
       </div>
     </div>
+    {selection && <MoveConfirmation {...selection} project={project} onCancel={cancelMove}
+      onConfirm={() => { cancelMove(); void adopt(selection.candidate); }}/>}
   </>;
 }

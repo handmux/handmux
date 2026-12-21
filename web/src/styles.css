@@ -1201,6 +1201,9 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .agent-history-badge.pending { color: #ffda94; background: rgba(225,154,45,.18); }
 .agent-history-results .bind-session-row[aria-pressed="true"] { background: var(--project-selected, #2a4060); }
 .agent-history-results .bind-session-row[aria-pressed="true"] > svg { color: var(--blue); }
+.project-move-confirm { max-height: 85dvh; overflow-y: auto; overflow-wrap: anywhere; }
+.project-move-confirm p + p { margin-top: 8px; }
+.project-move-confirm .settings-confirm-actions button:last-child { color: var(--blue); font-weight: 600; }
 .project-adoption-session-title { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .project-agent-candidate-row { padding-top: 10px; padding-bottom: 10px; }
 .project-agent-candidate-row > :is(.agent-mark,.terminal-mark) { flex: none; font-size: 20px; }
