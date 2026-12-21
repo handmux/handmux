@@ -348,7 +348,7 @@ export default {
   'common.redo': 'Redo',
   'common.copy': 'Copy',
   'chat.answerImage.title': 'Create image',
-  'chat.answerImage.slogan': 'Your terminal and agents on mobile | Free, open source, no relay',
+  'chat.answerImage.slogan': 'Mobile terminal & agents | Free, open source, no account, no relay.',
   'chat.answerImage.include': 'Include my question',
   'chat.answerImage.onlyAnswer': 'No matching question found. Only the answer will be included.',
   'chat.answerImage.generate': 'Create',

@@ -74,7 +74,7 @@ export default {
   'common.delete': '削除',
   'common.copy': 'コピー',
   'chat.answerImage.title': '画像を作成',
-  'chat.answerImage.slogan': 'スマホから端末と Agent を操作 ｜ オープンソース、無料、中継なし',
+  'chat.answerImage.slogan': 'スマホで端末とAgentを操作｜OSS、無料、登録不要、中継なし。',
   'chat.answerImage.include': '自分の質問を含める',
   'chat.answerImage.onlyAnswer': '質問が見つからないため、回答のみを画像にします。',
   'chat.answerImage.generate': '作成',

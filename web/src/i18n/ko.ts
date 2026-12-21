@@ -74,7 +74,7 @@ export default {
   'common.delete': '삭제',
   'common.copy': '복사',
   'chat.answerImage.title': '이미지 만들기',
-  'chat.answerImage.slogan': '휴대폰으로 PC 터미널과 에이전트 제어 | 오픈 소스, 무료, 중계 없음',
+  'chat.answerImage.slogan': '폰으로 터미널과 에이전트 제어 | 오픈 소스, 무료, 계정·중계 없음.',
   'chat.answerImage.include': '내 질문 포함',
   'chat.answerImage.onlyAnswer': '질문을 찾을 수 없어 답변만 이미지에 포함됩니다.',
   'chat.answerImage.generate': '만들기',
