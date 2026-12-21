@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject, type SyntheticEvent } from 'react';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { renderMermaidSvg } from '../docMermaid.js';
+import { diagramUrl, renderMermaidSvg } from '../docMermaid.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
 import { t } from '../i18n';
@@ -17,19 +17,6 @@ interface Diagram {
   showSource: boolean;
   removeControls?: () => void;
   error?: HTMLElement;
-}
-
-// Mermaid normally exports a responsive SVG (width="100%"). As a standalone image
-// browsers give it a 300px intrinsic width, limiting fullscreen fit and zoom.
-function diagramUrl(svg: string): string {
-  const image = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
-  const [, , width, height] = image.getAttribute('viewBox')?.trim().split(/[ ,]+/).map(Number) ?? [];
-  if (width && height && width > 0 && height > 0) {
-    image.setAttribute('width', String(width));
-    image.setAttribute('height', String(height));
-    svg = new XMLSerializer().serializeToString(image);
-  }
-  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
 // Portal events bubble through the transcript. Zooming or dragging a diagram must

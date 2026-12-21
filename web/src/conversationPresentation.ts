@@ -75,6 +75,66 @@ export function conversationContentText(blocks: ConversationContentBlock[]): str
   }).filter(Boolean).join('\n');
 }
 
+/** Match the visible question without treating a send receipt as a native turn ID. */
+export function conversationAnswerPrompts(rows: readonly AgentConversationViewItem[], hasMore: boolean) {
+  const prompts = new Map<string, string>();
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  const firstGroup = rows[0]?.item.groupingId;
+  if (hasMore && firstGroup) ambiguous.add(firstGroup);
+  for (const { item } of rows) {
+    if (item.kind !== 'message' || item.role !== 'user' || !item.groupingId) continue;
+    if (seen.has(item.groupingId)) ambiguous.add(item.groupingId);
+    seen.add(item.groupingId);
+  }
+
+  // A page can begin halfway through a multi-prompt turn. Wait for an earlier
+  // boundary before trusting the first user row, even if it has a native ID.
+  let previousUser = hasMore;
+  let ungroupedBoundary = !hasMore;
+  let candidate: { text: string; sessionId: string; group: string | undefined } | undefined;
+  for (const { item, key, outgoing, provisional, live } of rows) {
+    if (item.kind === 'message' && item.role === 'user') {
+      const group = item.groupingId;
+      const text = item.content.length === 1 && item.content[0]?.type === 'text' ? item.content[0].text : '';
+      candidate = !previousUser && (group || ungroupedBoundary) && !provisional && !outgoing && !live && !item.questions?.length && text.trim()
+        && 'status' in item && item.status === 'complete' && !item.truncation
+        && !item.extensions?.['conversation.answeredQuestions'] && !item.extensions?.['conversation.questionReplies']
+        && !item.extensions?.['conversation.answeredQuestionMessages'] && !(group && ambiguous.has(group))
+        ? { text, sessionId: item.sessionId, group } : undefined;
+      previousUser = true;
+      continue;
+    }
+    const work = item.kind === 'tool_call' || item.kind === 'tool_result' || item.kind === 'diff'
+      || item.kind === 'reasoning_summary';
+    // With no native group, more work after prose means the next user input
+    // may be a steer. Only a completed answer restores a clear boundary.
+    if (work) ungroupedBoundary = false;
+    if (item.kind === 'message') {
+      previousUser = false;
+      const info = jsonRecord(item.extensions?.['conversation.answerInfo']);
+      ungroupedBoundary = item.role === 'assistant' && !provisional && !item.questions?.length
+        && 'status' in item && item.status === 'complete' && info?.status !== 'inProgress'
+        && info?.phase !== 'commentary' && info?.phase !== 'partial_answer';
+    }
+    if (!candidate) continue;
+    if (!('sessionId' in item) || item.sessionId !== candidate.sessionId
+      || (item.groupingId && item.groupingId !== candidate.group)) {
+      candidate = undefined;
+      continue;
+    }
+    if (work) continue;
+    if (item.kind === 'message' && item.role === 'assistant' && !item.questions?.length
+      && !provisional && item.status === 'complete' && item.groupingId === candidate.group) {
+      prompts.set(key, candidate.text);
+      // Only an explicit group can connect several assistant messages to one question.
+      if (candidate.group) continue;
+    }
+    candidate = undefined;
+  }
+  return prompts;
+}
+
 function resources(blocks: ConversationContentBlock[]): ConversationContentBlock[] {
   return blocks.filter((block) => block.type === 'resource');
 }

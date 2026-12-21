@@ -1,0 +1,62 @@
+import { describe, expect, it, vi } from 'vitest';
+import { domToCanvas } from 'modern-screenshot';
+import { exportAnswerImage, imagePages } from '../src/answerImage.js';
+
+vi.mock('modern-screenshot', () => ({ domToCanvas: vi.fn() }));
+
+describe('answer image', () => {
+  it('uses one crisp PNG for short replies, reduces scale before splitting', () => {
+    expect(imagePages(440, 900, [])).toEqual([{ start: 0, height: 900, scale: 2 }]);
+    expect(imagePages(440, 10000, [])).toHaveLength(1);
+  });
+
+  it('tiles continuously without cutting through the measured text lines', () => {
+    const spans = Array.from({ length: 2000 }, (_, i) => ({ top: i * 25, bottom: i * 25 + 22 }));
+    const pages = imagePages(780, 50000, spans);
+    let offset = 0;
+    for (const page of pages) {
+      expect(page.start).toBe(offset);
+      offset += page.height;
+      expect(spans.some(span => span.top < offset && span.bottom > offset)).toBe(false);
+      expect(page.height * page.scale).toBeLessThanOrEqual(14000);
+      expect(page.height * 780 * page.scale ** 2).toBeLessThanOrEqual(10_000_000);
+    }
+    expect(offset).toBe(50000);
+  });
+
+  it('renders plain prompt and formatted reply only, without loading user HTML or leaving a detached surface', async () => {
+    const mock = vi.mocked(domToCanvas);
+    mock.mockImplementationOnce(async node => {
+      if (!(node instanceof HTMLElement)) throw new Error('expected page');
+      const page = node;
+      expect(page.textContent).toContain('<b>my question</b>');
+      expect(page.querySelector('strong')?.textContent).toBe('answer');
+      expect(page.querySelector('iframe, img, svg, style, [onclick], [srcset], .evil')).toBeNull();
+      expect(page.innerHTML).not.toContain('tracker.example');
+      expect(page.textContent).not.toContain('private');
+      throw new Error('canvas failed');
+    });
+    await expect(exportAnswerImage({
+      text: '**answer**\n\n<span class="evil" style="background:url(https://tracker.example)">ok</span><span hidden>private</span><span style="display:none">private</span>',
+      prompt: '<b>my question</b>', signal: new AbortController().signal,
+    })).rejects.toThrow('canvas failed');
+    expect(document.querySelector('.answer-image-page')).toBeNull();
+  });
+
+  it('rejects an undrawn canvas and releases its memory', async () => {
+    const canvas = document.createElement('canvas');
+    Object.defineProperty(canvas, 'getContext', { value: () => ({ getImageData: () => ({ data: [0, 0, 0, 0] }) }) });
+    vi.mocked(domToCanvas).mockResolvedValueOnce(canvas);
+    await expect(exportAnswerImage({ text: 'hello', signal: new AbortController().signal }))
+      .rejects.toThrow('Empty image');
+    expect(canvas.width).toBe(0);
+    expect(document.querySelector('.answer-image-page')).toBeNull();
+  });
+
+  it('honors cancellation before building the image', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(exportAnswerImage({ text: 'hello', signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

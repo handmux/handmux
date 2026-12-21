@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
+import { downloadImage, shareImage } from '../imageActions.js';
 import { mimeFromName } from '../mime.js';
 import ActionSheet from './ActionSheet.jsx';
 import { useToast } from '../overlays/Toast.js';
@@ -90,14 +91,10 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
   // 分享 = the OS share sheet (on iOS that's where "存储图像" lives).
   const download = (): void => {
     setMenuOpen(false);
-    const a = document.createElement('a');
-    a.href = url; a.download = name || 'image';
     try {
-      document.body.appendChild(a);
-      a.click();
+      downloadImage(url, name);
       toast.info(t('doc.downloadStarted'));
     } catch { toast.error(t('doc.downloadFailed')); }
-    finally { a.remove(); }
   };
   const share = async (): Promise<void> => {
     if (sharing.current) return;
@@ -109,8 +106,8 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
       if (!response.ok) throw new Error();
       const blob = await response.blob();
       if (current !== generation.current) return;
-      const file = new File([blob], name || 'image', { type: mimeFromName(name) || blob.type || 'application/octet-stream' });
-      if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file] }); return; }
+      if (await shareImage(blob, name, mimeFromName(name) || blob.type)) return;
+      if (current !== generation.current) return;
       setShareError(t('imageviewer.shareUnsupported'));
     } catch (error) {
       if (current !== generation.current || (typeof error === 'object' && error && 'name' in error && error.name === 'AbortError')) return;

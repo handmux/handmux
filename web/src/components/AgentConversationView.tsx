@@ -24,7 +24,9 @@ import {
 import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import type { AgentConversationController } from '../hooks/useAgentConversation.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
-import { conversationQuestionHistory, projectConversationMessages, runningConversationTools } from '../conversationPresentation.js';
+import {
+  conversationAnswerPrompts, conversationQuestionHistory, projectConversationMessages, runningConversationTools,
+} from '../conversationPresentation.js';
 import { ArrowUpToLineIcon, CheckIcon } from './icons.js';
 import {
   CompactionDetail,
@@ -398,6 +400,10 @@ export default function AgentConversationView({
   const messages = useMemo(
     () => projectConversationMessages(conversation.items),
     [conversation.items],
+  );
+  const answerPrompts = useMemo(
+    () => conversationAnswerPrompts(conversation.items, conversation.hasMore),
+    [conversation.items, conversation.hasMore],
   );
   const selectedRevertMessage = useMemo(() => {
     if (!copy.ui?.rootId) return null;
@@ -957,7 +963,8 @@ export default function AgentConversationView({
                 )}
                 {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
                 onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />}
-              {timestamped.has(index) && <MessageFooter message={message} interrupted={interrupted.has(index)} />}
+              {timestamped.has(index) && <MessageFooter message={message}
+                prompt={answerPrompts.get(key)} interrupted={interrupted.has(index)} />}
               {outgoing && (
                 <div className={`chat-optimistic-state is-${outgoing.status}`}>
                   <span role="status">{t(outgoing.status === 'sending'

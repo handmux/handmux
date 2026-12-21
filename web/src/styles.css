@@ -3942,6 +3942,34 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .chat-jump.new-output svg { transform: rotate(180deg); }
 .chat-jump:active { color: var(--ct-ink); }
 .chat-answer-actions svg { width: 14px; height: 14px; }
+.answer-image-confirm label {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; font-size: 14px;
+}
+.answer-image-confirm input { width: 18px; height: 18px; margin: 0; accent-color: var(--ct-accent); }
+.answer-image-confirm .settings-confirm-actions button + button { color: var(--ct-accent); font-weight: 600; }
+.file-sheet.answer-image-preview {
+  z-index: var(--z-overlay-confirm); background: var(--ct-bg); color: var(--ct-ink);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+.answer-image-preview .file-tabs, .answer-image-actions {
+  display: flex; align-items: center; background: var(--ct-bar); border-color: var(--ct-line);
+}
+.answer-image-preview strong { flex: 1; padding-left: 14px; font-size: 15px; font-weight: 600; }
+.answer-image-preview button {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px;
+  border: none; background: transparent; color: inherit; touch-action: manipulation; gap: 6px;
+}
+.answer-image-preview .file-min { border-left: 1px solid var(--ct-line); }
+.answer-image-preview button:disabled { opacity: .32; }
+.answer-image-preview button:active:not(:disabled) { background: var(--ct-chip-2); }
+.answer-image-preview svg { width: 18px; height: 18px; }
+.answer-image-preview .file-tabs button:first-of-type:not(.file-min) svg { transform: rotate(180deg); }
+.answer-image-preview span { color: var(--ct-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.answer-image-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.answer-image-scroll img { display: block; width: min(100%, 560px); height: auto; margin: auto; }
+.answer-image-actions { border-top: 1px solid var(--ct-line); }
+.answer-image-actions button { flex: 1; font-size: 14px; color: var(--ct-accent); }
+.answer-image-preview p { color: var(--ct-muted); text-align: center; font-size: 13px; padding: 8px; margin: 0; }
 .cc-context-popover.chat-answer-info {
   position: fixed; right: auto; bottom: auto; width: max-content; max-width: calc(100vw - 16px);
 }

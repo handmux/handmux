@@ -5,7 +5,8 @@ import { shouldKeepKeyboard } from '../dockKeyboard.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { getLangCode, t } from '../i18n';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
-import { CheckIcon, CopyIcon, InfoIcon } from './icons.js';
+import { AnswerImageDialog } from './AnswerImageDialog.js';
+import { CheckIcon, CopyIcon, ImageIcon, InfoIcon } from './icons.js';
 
 type AnswerInfo = NonNullable<ConversationTimelineMessage['answerInfo']>;
 
@@ -81,13 +82,14 @@ function AnswerPopover({ anchor, info, close }: {
   </OverlayPortal>;
 }
 
-export function AnswerActions({ text, info, children }: {
+export function AnswerActions({ text, prompt, info, children }: {
   text: string;
+  prompt?: string;
   info: AnswerInfo | undefined;
   children: ReactNode;
 }) {
   const anchor = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<'info' | 'image' | null>(null);
   const { copied, copy } = useCopyFeedback(text);
   const showInfo = info && (info.turnStartedAtMs !== undefined || info.completedAtMs !== undefined || info.durationMs !== undefined || info.status === 'completed');
   return <div className="chat-answer-actions chat-copy-ignore" onPointerDown={event => {
@@ -98,8 +100,14 @@ export function AnswerActions({ text, info, children }: {
       onClick={() => { void copy(text); }}>
       {copied ? <CheckIcon /> : <CopyIcon />}
     </button>
+    <button type="button" aria-label={t('chat.answerImage.title')} aria-haspopup="dialog"
+      onClick={() => {
+        if (shouldKeepKeyboard(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        setOpen('image');
+      }}><ImageIcon /></button>
     {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
-      aria-expanded={open} onClick={() => setOpen(!open)}><InfoIcon /></button>}
-    {showInfo && open && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(false)} />}
+      aria-expanded={open === 'info'} onClick={() => setOpen(open === 'info' ? null : 'info')}><InfoIcon /></button>}
+    {showInfo && open === 'info' && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(null)} />}
+    {open === 'image' && <AnswerImageDialog text={text} prompt={prompt} close={() => setOpen(null)} />}
   </div>;
 }

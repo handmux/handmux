@@ -1,0 +1,197 @@
+import DOMPurify from 'dompurify';
+import { domToCanvas } from 'modern-screenshot';
+import { renderMarkdown } from './markdown.js';
+import { enhanceMath } from './markdownMath.js';
+import { diagramUrl, renderMermaidSvg } from './docMermaid.js';
+import { fencedLanguage } from './codeLanguage.js';
+import { loadHighlighter, type Highlighter } from './codeHighlightCore.js';
+import './answerImage.css';
+
+interface Options { text: string; prompt?: string; signal: AbortSignal }
+interface Span { top: number; bottom: number }
+
+const INSET = 24;
+const MAX_PIXELS = 10_000_000;
+const MAX_HEIGHT = 14_000;
+
+function pageLimit(width: number) {
+  return Math.min(MAX_HEIGHT, Math.floor(MAX_PIXELS / width)) - 2 * INSET;
+}
+
+// Prefer one readable PNG. Bound both canvas dimensions and decoded pixels,
+// then cut oversized replies at line boundaries without removing any pixels.
+export function imagePages(width: number, height: number, spans: Span[]) {
+  const pages = [];
+  const limit = pageLimit(width);
+  const scale = Math.max(1, Math.min(2, MAX_HEIGHT / (height + 2 * INSET),
+    Math.sqrt(MAX_PIXELS / (width * (height + 2 * INSET)))));
+  for (let start = 0; start < height;) {
+    let end = Math.min(height, start + limit);
+    if (end < height) {
+      for (const span of spans) {
+        if (span.top < end && span.bottom > end && span.top > start) end = Math.floor(span.top);
+      }
+      if (end <= start) end = start + limit;
+    }
+    pages.push({ start, height: end - start, scale });
+    start = end;
+  }
+  return pages;
+}
+
+function lineSpans(body: HTMLElement): Span[] {
+  const origin = body.getBoundingClientRect().top;
+  const spans: Span[] = [];
+  const add = (rect: DOMRect) => {
+    if (rect.height) spans.push({ top: rect.top - origin, bottom: rect.bottom - origin });
+  };
+  const range = document.createRange();
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) add(rect);
+  }
+  for (const node of body.querySelectorAll('img, tr, [data-md-math]')) add(node.getBoundingClientRect());
+  return spans.sort((a, b) => b.top - a.top);
+}
+
+function answerBody(text: string, prompt?: string) {
+  const body = document.createElement('article');
+  // Keep formatting but never import author styles, network resources or controls.
+  const content = DOMPurify.sanitize(renderMarkdown(text, { assistant: true }), {
+    ALLOWED_TAGS: 'p div span b strong em i s del u mark a sup sub br hr code pre blockquote h1 h2 h3 h4 h5 h6 ul ol li table caption thead tbody tfoot tr th td input details summary kbd'.split(' '),
+    ALLOWED_ATTR: ['hidden', 'style', 'start', 'colspan', 'rowspan', 'class', 'checked', 'data-md-source', 'data-md-math', 'data-chat-mermaid'],
+    ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true,
+  });
+  // Check explicit hiding before removing styles, while the fragment is inert.
+  for (const node of content.querySelectorAll<HTMLElement>('[hidden], [style]')) {
+    const { display, visibility, opacity, contentVisibility } = node.style;
+    if (node.hidden || display === 'none' || visibility === 'hidden' || contentVisibility === 'hidden'
+      || opacity === '0') node.remove();
+    node.removeAttribute('style');
+  }
+  body.append(content);
+  for (const node of body.querySelectorAll('[class]')) {
+    if (!node.matches('pre > code') || !/^language-[\w+#-]+$/.test(node.className)) node.removeAttribute('class');
+  }
+  for (const box of body.querySelectorAll('input')) box.replaceWith(box.checked ? '☑ ' : '☐ ');
+  for (const details of body.querySelectorAll('details')) details.open = true;
+  if (prompt) {
+    const question = document.createElement('aside');
+    question.textContent = prompt;
+    body.prepend(question);
+  }
+  return body;
+}
+
+async function formatAnswer(body: HTMLElement, signal: AbortSignal) {
+  await enhanceMath(body);
+  const highlighters = new Map<string, Highlighter>();
+  for (const code of body.querySelectorAll<HTMLElement>('pre > code')) {
+    signal.throwIfAborted();
+    const text = code.textContent ?? '';
+    try {
+      if (code.hasAttribute('data-chat-mermaid')) {
+        const image = new Image();
+        image.src = diagramUrl(await renderMermaidSvg(text));
+        await image.decode();
+        code.parentElement!.replaceWith(image);
+      } else {
+        const tag = code.className.slice('language-'.length).toLowerCase();
+        const language = fencedLanguage(tag);
+        if (language) {
+          const highlight = highlighters.get(language) ?? await loadHighlighter(language);
+          highlighters.set(language, highlight);
+          const html = highlight(text);
+          if (html) code.innerHTML = html;
+        }
+      }
+    } catch { /* A failed diagram or grammar keeps its readable source. */ }
+  }
+  await document.fonts?.ready;
+  for (const math of body.querySelectorAll<HTMLElement>('[data-md-math]')) {
+    const available = math.parentElement!.clientWidth;
+    if (available && math.scrollWidth > available) math.style.fontSize = (available / math.scrollWidth) + 'em';
+  }
+}
+
+async function renderPage(page: HTMLElement, scale: number, signal: AbortSignal): Promise<Blob> {
+  const canvas = await domToCanvas(page, {
+    scale,
+    font: page.querySelector('.katex') ? { preferredFormat: 'woff2' } : false,
+    fetch: { requestInit: { signal } },
+  });
+  try {
+    signal.throwIfAborted();
+    // The library can swallow an SVG decode error. Only the page paints white,
+    // so a transparent inset means the browser never drew the image.
+    if (!canvas.getContext('2d')?.getImageData(1, 1, 1, 1).data[3]) throw new Error('Empty image');
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG encoding failed')), 'image/png'));
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+export async function exportAnswerImage({ text, prompt, signal }: Options): Promise<Blob[]> {
+  signal.throwIfAborted();
+  const body = answerBody(text, prompt);
+  const stage = document.createElement('div');
+  stage.inert = true;
+  stage.style.cssText = 'position:fixed;inset:0 auto auto 0;width:0;height:0;overflow:hidden;pointer-events:none';
+  const page = document.createElement('div');
+  page.className = 'answer-image-page';
+  let columns = 0;
+  for (const table of body.querySelectorAll('table')) {
+    let count = 0;
+    for (const row of table.rows) count = Math.max(count, row.cells.length);
+    if (count <= 10) {
+      columns = Math.max(columns, count);
+      continue;
+    }
+    // Very wide tables become one labelled list per record.
+    const headers = Array.from(table.tHead?.rows[0]?.cells ?? [], cell => cell.textContent);
+    table.classList.add('stacked');
+    for (const row of table.rows) {
+      if (row.parentElement === table.tHead) continue;
+      for (const cell of row.cells) {
+        const header = headers[cell.cellIndex];
+        if (!header) continue;
+        const label = document.createElement('strong');
+        label.textContent = header + '  ';
+        cell.prepend(label);
+      }
+    }
+    if (headers.length && table.rows.length > 1 && table.tHead?.rows.length === 1) table.tHead.remove();
+  }
+  const width = Math.min(960, Math.max(440, columns * 94 + 2 * INSET));
+  page.style.width = width + 'px';
+  page.style.padding = INSET + 'px';
+  const viewport = document.createElement('div');
+  viewport.style.overflow = 'hidden';
+  viewport.append(body);
+  page.append(viewport);
+  stage.append(page);
+  const remove = () => stage.remove();
+  signal.addEventListener('abort', remove, { once: true });
+  document.body.append(stage);
+  try {
+    await formatAnswer(body, signal);
+    signal.throwIfAborted();
+    if (body.scrollWidth > body.clientWidth + 1) throw new Error('Image content overflows');
+    const height = Math.max(1, Math.ceil(body.getBoundingClientRect().height));
+    const spans = height > pageLimit(width) ? lineSpans(body) : [];
+    const images: Blob[] = [];
+    for (const part of imagePages(width, height, spans)) {
+      signal.throwIfAborted();
+      viewport.style.height = part.height + 'px';
+      body.style.transform = 'translateY(-' + part.start + 'px)';
+      images.push(await renderPage(page, part.scale, signal));
+    }
+    signal.throwIfAborted();
+    return images;
+  } finally {
+    signal.removeEventListener('abort', remove);
+    stage.remove();
+  }
+}

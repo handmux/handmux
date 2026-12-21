@@ -251,6 +251,10 @@ export function InboxIcon() {
   );
 }
 
+export function ShareIcon() {
+  return <svg {...base}><path d="M12 15V2m-4 4 4-4 4 4M5 10H4v11h16V10h-1" /></svg>;
+}
+
 // ⬇ download a file (tray + down arrow).
 export function DownloadIcon() {
   return (

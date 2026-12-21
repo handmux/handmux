@@ -30,3 +30,10 @@ export function codeLanguage(name: string): CodeLanguage | null {
   const ext = base.slice(dot + 1);
   return Object.hasOwn(extensions, ext) ? extensions[ext as keyof typeof extensions] : null;
 }
+
+export function fencedLanguage(tag: string): CodeLanguage | null {
+  if (tag === 'shell') return 'bash';
+  if (tag === 'c++') return 'cpp';
+  if (tag === 'c#') return 'csharp';
+  return Object.values(extensions).find(language => language === tag) ?? codeLanguage('block.' + tag);
+}

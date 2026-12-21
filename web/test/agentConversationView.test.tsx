@@ -3232,6 +3232,21 @@ describe('generic Agent Conversation UI', () => {
     await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(2));
   });
 
+  it.each(['turn', 'other'])('offers the original question only when the answer belongs to its turn (%s)', (groupingId) => {
+    render(<AgentConversationView conversation={controller({ items: [
+      { key: 'ask', provisional: false, item: {
+        id: 'ask', sessionId: 'session-1', status: 'complete', kind: 'message', groupingId: 'turn',
+        role: 'user', content: [{ type: 'text', text: '问题' }],
+      } },
+      { key: 'answer', provisional: false, item: {
+        id: 'answer', sessionId: 'session-1', status: 'complete', kind: 'message', groupingId,
+        role: 'assistant', content: [{ type: 'text', text: '回答' }],
+      } },
+    ] })} />, { wrapper: OverlayProvider });
+    fireEvent.click(screen.getByRole('button', { name: '生成长图' }));
+    expect(!!screen.queryByRole('checkbox', { name: '包含我的提问' })).toBe(groupingId === 'turn');
+  });
+
   it('copies the original final Markdown and shows only reported answer facts in a dismissible popover', async () => {
     const markdown = '**结果** [文档](https://example.com)\n\n```js\n1 + 2\n```\n';
     const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -3360,7 +3375,7 @@ describe('generic Agent Conversation UI', () => {
       const actions = row.querySelector('.chat-answer-actions')!;
       expect(actions.firstElementChild?.classList.contains('chat-ts')).toBe(true);
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
-        .toEqual(['复制回答 Markdown', '回答信息']);
+        .toEqual(['复制回答 Markdown', '生成长图', '回答信息']);
       move(900); // The answer ends exactly at the bottom, with the footer still below.
       expect(jump()).toBeTruthy();
       move(918); // The action bar is visible.

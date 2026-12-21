@@ -84,6 +84,19 @@ export function warmMermaid(): Promise<typeof import('mermaid')> {
   return warmModule;
 }
 
+// Mermaid normally exports a responsive SVG (width="100%"). As a standalone image
+// browsers give it a 300px intrinsic width, limiting fullscreen fit and zoom.
+export function diagramUrl(svg: string): string {
+  const image = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+  const [, , width, height] = image.getAttribute('viewBox')?.trim().split(/[ ,]+/).map(Number) ?? [];
+  if (width && height && width > 0 && height > 0) {
+    image.setAttribute('width', String(width));
+    image.setAttribute('height', String(height));
+    svg = new XMLSerializer().serializeToString(image);
+  }
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
 export async function renderMermaidSvg(source: string): Promise<string> {
   const { default: mermaid } = await warmMermaid().catch(() => {
     throw new Error(t('doc.mermaidLoadFailed'));

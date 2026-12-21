@@ -106,7 +106,8 @@ export function formatMessageTime(iso?: string): string | null {
   }).format(value)} ${hm}`;
 }
 
-export function MessageFooter({ message, interrupted }: {
+export function MessageFooter({ message, interrupted, prompt }: {
+  prompt: string | undefined;
   message: TranscriptMessage;
   interrupted: boolean;
 }) {
@@ -118,7 +119,7 @@ export function MessageFooter({ message, interrupted }: {
   if (interrupted || message.role !== 'assistant' || !message.completed || message.streaming || message.conversationStatus
     || message.questions?.length || !message.text?.trim() || (info?.phase && info.phase !== 'final_answer')
     || (info?.status && info.status !== 'completed')) return timestamp;
-  return <AnswerActions text={message.text} info={info}>{timestamp}</AnswerActions>;
+  return <AnswerActions text={message.text} info={info} {...(prompt ? { prompt } : {})}>{timestamp}</AnswerActions>;
 }
 
 function messageResources(message: TranscriptMessage) {
