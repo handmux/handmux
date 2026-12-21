@@ -54,6 +54,11 @@ export default function Dropdown({ value, options, onChange, ariaLabel, inlineLa
       menu.style.maxHeight = Math.max(0, Math.floor(up ? above : below)) + 'px';
     };
     place();
+    // Reveal the current choice once. scrollIntoView would also move the form.
+    const current = menu.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (current && current.offsetTop + current.offsetHeight > menu.clientHeight) {
+      menu.scrollTop = current.offsetTop - (menu.clientHeight - current.offsetHeight) / 2;
+    }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
     observer?.observe(body);
     body.addEventListener('scroll', place);

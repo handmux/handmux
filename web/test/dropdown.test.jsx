@@ -45,6 +45,27 @@ describe('Dropdown', () => {
     expect(container.scrollTop).toBe(0);
   });
 
+  it('reveals a clipped selection on open without overriding later menu scrolling', () => {
+    container.className = 'bind-sheet-form-body';
+    render({ inlineLabel: true, value: 'b' });
+    const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockReturnValue(136);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(44);
+    const visible = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(132);
+    try {
+      click(trigger());
+      const menu = container.querySelector('[role=listbox]');
+      expect(menu.scrollTop).toBe(92);
+      expect(container.scrollTop).toBe(0);
+      menu.scrollTop = 10;
+      container.dispatchEvent(new Event('scroll'));
+      expect(menu.scrollTop).toBe(10);
+    } finally {
+      top.mockRestore();
+      height.mockRestore();
+      visible.mockRestore();
+    }
+  });
+
   it('selecting an option fires onChange and closes', () => {
     const onChange = vi.fn();
     render({ value: 'a', onChange });
