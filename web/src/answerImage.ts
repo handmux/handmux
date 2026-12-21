@@ -12,7 +12,7 @@ interface Options { text: string; prompt?: string; signal: AbortSignal }
 interface Span { top: number; bottom: number }
 
 const INSET = 24;
-const FOOTER_HEIGHT = 100;
+const FOOTER_HEIGHT = 62;
 const PAGE_OVERHEAD = 2 * INSET + FOOTER_HEIGHT;
 const MAX_PIXELS = 10_000_000;
 const MAX_HEIGHT = 14_000;
@@ -145,7 +145,7 @@ async function renderPage(page: HTMLElement, scale: number, signal: AbortSignal)
 function brandFooter() {
   const footer = document.createElement('footer');
   footer.style.height = FOOTER_HEIGHT + 'px';
-  footer.innerHTML = '<div><span class="answer-image-mark"></span><strong>hand<span>mux</span></strong><span>handmux.com</span></div><small></small>';
+  footer.innerHTML = '<div><strong class="drawer-brand-wordmark">hand<span>mux</span></strong><span>handmux.github.io</span></div><small></small>';
   footer.querySelector('small')!.textContent = t('chat.answerImage.slogan');
   return footer;
 }

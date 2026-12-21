@@ -19,8 +19,8 @@ describe('answer image', () => {
       expect(page.start).toBe(offset);
       offset += page.height;
       expect(spans.some(span => span.top < offset && span.bottom > offset)).toBe(false);
-      expect((page.height + 148) * page.scale).toBeLessThanOrEqual(14000);
-      expect((page.height + 148) * 780 * page.scale ** 2).toBeLessThanOrEqual(10_000_000);
+      expect((page.height + 110) * page.scale).toBeLessThanOrEqual(14000);
+      expect((page.height + 110) * 780 * page.scale ** 2).toBeLessThanOrEqual(10_000_000);
     }
     expect(offset).toBe(50000);
   });
@@ -34,7 +34,7 @@ describe('answer image', () => {
       expect(footer.previousElementSibling?.querySelector('article')).toBeTruthy();
       expect(footer.querySelector('strong')?.textContent).toBe('handmux');
       expect(footer.querySelector('small')?.textContent).toBeTruthy();
-      expect(footer.querySelector('div > span:last-child')?.textContent).toBe('handmux.com');
+      expect(footer.querySelector('div > span:last-child')?.textContent).toBe('handmux.github.io');
       expect(page.textContent).toContain('<b>my question</b>');
       expect(page.querySelector('strong')?.textContent).toBe('answer');
       expect(page.querySelector('iframe, img, svg, style, [onclick], [srcset], .evil')).toBeNull();

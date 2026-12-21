@@ -74,7 +74,7 @@ export default {
   'common.delete': '刪除',
   'common.copy': '複製',
   'chat.answerImage.title': '產生長圖',
-  'chat.answerImage.slogan': '用手機操控電腦上的終端和Agent。開源，免費，無中轉',
+  'chat.answerImage.slogan': '用手機操控電腦上的終端和 Agent ｜ 開源，免費，無中轉',
   'chat.answerImage.include': '包含我的提問',
   'chat.answerImage.onlyAnswer': '找不到對應提問，僅產生回答圖片。',
   'chat.answerImage.generate': '產生',

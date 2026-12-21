@@ -345,7 +345,7 @@ export default {
   'common.redo': '重做',
   'common.copy': '复制',
   'chat.answerImage.title': '生成长图',
-  'chat.answerImage.slogan': '用手机操控电脑上的终端和Agent。开源，免费，无中转',
+  'chat.answerImage.slogan': '用手机操控电脑上的终端和 Agent ｜ 开源，免费，无中转',
   'chat.answerImage.include': '包含我的提问',
   'chat.answerImage.onlyAnswer': '未找到对应提问，仅生成回答图片。',
   'chat.answerImage.generate': '生成',

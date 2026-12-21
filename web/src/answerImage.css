@@ -60,23 +60,16 @@
 
 .answer-image-page footer {
   box-sizing: border-box;
-  padding-top: 32px;
-  background: linear-gradient(#e2e9e8, #e2e9e8) 0 18px / 100% 1px no-repeat;
+  padding-top: 16px;
+  background: linear-gradient(#e2e9e8, #e2e9e8) 0 8px / 100% 1px no-repeat;
   color: #697878;
-  font: 13px/1.4 system-ui, sans-serif;
+  font: 12px/16px system-ui, sans-serif;
 }
-.answer-image-page footer div { display: flex; align-items: center; gap: 7px; }
-.answer-image-mark {
-  width: 24px;
-  height: 24px;
+.answer-image-page footer div { display: flex; align-items: center; justify-content: space-between; }
+.answer-image-page footer .drawer-brand-wordmark {
+  padding: 4px 7px 4px 26px;
   border-radius: 6px;
-  background: url('/icons/icon-192.png') center / cover;
+  background: #22232a url('/icons/logo.svg') 3px center / 18px 18px no-repeat;
+  font-size: 14px;
 }
-.answer-image-page footer strong {
-  font: 650 18px/1.15 ui-rounded, -apple-system, system-ui, sans-serif;
-  letter-spacing: -.45px;
-  color: #233534;
-}
-.answer-image-page footer strong span { color: #00856c; }
-.answer-image-page footer small { display: block; margin-top: 6px; font-size: 14px; line-height: 19px; color: #394c50; }
-.answer-image-page footer div > span:last-child { white-space: nowrap; margin-left: auto; }
+.answer-image-page footer small { display: block; margin-top: 3px; font-size: 11px; color: #455659; }
