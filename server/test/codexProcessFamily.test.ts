@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { takeoverOrphan } from '../src/orphans.js';
 import { createLocalAgentProcessContext } from '../src/agent-runtime/tmuxRuntime.js';
 import { codexAppSocketPath } from '../src/cli/codexManaged.js';
 import { selectManagedCodexForeground, verifyManagedCodexProcessFamily, verifyProjectCodexProcessFamily } from '../src/agents/codexProcessFamily.js';
@@ -43,6 +44,30 @@ describe('managed Codex process identity', () => {
     rows.reverse();
     await expect(next.inspectForegroundFresh!(current)).resolves.toMatchObject({ pid, tty: pane.tty });
     expect(run.mock.calls.filter(([cmd, args]) => cmd === 'ps' && args[0] === '-t')).toHaveLength(3);
+  });
+
+  it.each([[true, 'codex'], [false, 'codex'], [true, 'node']] as const)('waits for a managed TUI before confirming external takeover (kill=%s, %s)', async (kill, command) => {
+    const rows = [{ ...wrapper, commandLine: 'node /bin/handmux codex resume ' + thread }, server];
+    const run = async (command: string, args: string[]) => {
+      if (command === 'ps' && args[0] === '-p') return 'Mon Dec 14 13:03:52 2026';
+      if (command === 'lsof') return 'n' + rows.find(row => row.pid === Number(args[2]))!.executable;
+      return rows.map(row => [row.pid, row.ppid, 'S+', '01:00', 'ttys028', row.commandLine].join(' ')).join('\n');
+    };
+    const original = { pid: 123, agent: 'codex', sessionId: thread, cwd: '/work' };
+    const killProc = vi.fn();
+    const resume = () => takeoverOrphan({
+      commands: {
+        listSessions: async () => [],
+        launchAgentPane: async () => ({ epoch: '4160:1', name: pane.sessionName, session: '$11', window: pane.windowId, pane: pane.paneId }),
+        readAgentLaunchPane: async () => ({ command, tty: pane.tty }),
+      },
+      scanOpts: { run, home }, scanFn: async () => [original], delay: async () => {}, pollTries: 1, killProc,
+    }, { ...original, kill });
+    await expect(resume()).resolves.toMatchObject({ agentUp: false, killed: false });
+    expect(killProc).not.toHaveBeenCalled();
+    rows.push(tui);
+    await expect(resume()).resolves.toMatchObject({ agentUp: true, killed: kill });
+    expect(killProc).toHaveBeenCalledTimes(kill ? 1 : 0);
   });
 
   it('does not authorize ordinary restart for a fixed project runner', () => {

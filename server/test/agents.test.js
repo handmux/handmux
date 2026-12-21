@@ -348,7 +348,10 @@ describe('scanOrphans + takeover across agents', () => {
       readAgentLaunchPane: async () => ({ command: 'codex', tty: 'ttys010' }),
     };
     const out = await takeoverOrphan(
-      { commands, scanFn: async () => rows, delay: () => Promise.resolve(), killProc: () => {} },
+      {
+        commands, scanFn: async () => rows, delay: () => Promise.resolve(), killProc: () => {},
+        processContext: { inspectForegroundFresh: async () => ({ pid: 91, startedAt: 123, tty: 'ttys010' }) },
+      },
       { pid: 777, sessionId: id, kill: false },
     );
     expect(spawnedCmd).toBe(`handmux codex resume ${id}`);

@@ -90,6 +90,7 @@ export function systemRoutes({
     claudeStateFile: stateFile,
   });
   const orphanScanOpts = (mode: 'fresh' | 'roster') => ({
+    home,
     projectsDir: defaultProjectsDir(home),
     ...(additionalManagedPanes ? { listManagedPanes: () => additionalManagedPanes(mode) }
       : agentRuntime?.livePanes ? { listManagedPanes: () => agentRuntime.livePanes!(mode === 'roster' ? mode : undefined) } : {}),

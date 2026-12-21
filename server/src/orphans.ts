@@ -28,6 +28,7 @@ import type { AgentDriver } from './agents/index.js';
 import type { AgentProcess, RunCommand } from './agents/scanUtils.js';
 import type { TmuxSession, launchAgentPane, readAgentLaunchPane } from './tmux/commands.js';
 import { resolveAgentIdentity, type ForegroundProcessIdentity, type ProcessContext } from './agent-runtime/adapter.js';
+import { selectManagedCodexForeground } from './agents/codexProcessFamily.js';
 import { createLocalAgentProcessContext } from './agent-runtime/tmuxRuntime.js';
 
 interface OrphanCandidate extends Partial<AgentProcess> {
@@ -139,7 +140,11 @@ export function parseClaudeProcs(psOut: unknown): AgentProcess[] {
 export async function takeoverOrphan(
   {
     commands, sessionForWrite, scanFn = scanOrphans, scanOpts = {},
-    processContext = createLocalAgentProcessContext({ batchTerminals: false }),
+    processContext = createLocalAgentProcessContext({
+      batchTerminals: false,
+      selectForeground: selectManagedCodexForeground(scanOpts.home ?? os.homedir()),
+      ...(scanOpts.run && { run: scanOpts.run }),
+    }),
     killProc = (pid, sig) => process.kill(pid, sig),
     delay = (ms) => new Promise((r) => setTimeout(r, ms)),
     pollTries = 16, pollMs = 400,
@@ -226,7 +231,7 @@ export async function takeoverOrphan(
       ...(processContext.inspectForegroundGroupFresh ? { inspectForegroundGroup: processContext.inspectForegroundGroupFresh } : {}),
     });
     if (identity.kind !== 'matched' || identity.adapter.id !== agent.id) return false;
-    if (!kill) return true;
+    if (!kill && !agent.sessions.managedResumeCmd) return true;
     const current = identity.process ?? await foreground;
     if (!current || current.startedAt === undefined) return false;
     if (!recheck) generation = current;
