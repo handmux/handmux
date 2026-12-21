@@ -38,7 +38,7 @@ describe('answer image', () => {
       expect(footer.previousElementSibling?.querySelector('article')).toBeTruthy();
       expect(footer.querySelector('strong')?.textContent).toBe('handmux');
       expect(footer.querySelector('small')?.textContent).toBeTruthy();
-      expect(footer.querySelector('div > span:last-child')?.textContent).toBe('handmux.github.io');
+      expect(footer.querySelector('div > span:last-child')?.textContent).toBe('handmux.com');
       expect(page.textContent).toContain('<b>my question</b>');
       expect(page.querySelector('strong')?.textContent).toBe('answer');
       expect(page.querySelector('iframe, img, svg, style, [onclick], [srcset], .evil')).toBeNull();

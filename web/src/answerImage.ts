@@ -147,7 +147,7 @@ async function renderPage(page: HTMLElement, scale: number, signal: AbortSignal)
 function brandFooter() {
   const footer = document.createElement('footer');
   footer.style.height = FOOTER_HEIGHT + 'px';
-  footer.innerHTML = '<div><strong>handmux</strong><span>handmux.github.io</span></div><small></small>';
+  footer.innerHTML = '<div><strong>handmux</strong><span>handmux.com</span></div><small></small>';
   footer.querySelector('small')!.textContent = t('chat.answerImage.slogan');
   return footer;
 }
