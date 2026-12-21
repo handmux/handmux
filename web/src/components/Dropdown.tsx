@@ -24,6 +24,7 @@ export interface DropdownProps {
 export default function Dropdown({ value, options, onChange, ariaLabel, inlineLabel = false, disabled = false }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const selected = options.find((o) => o.value === value) || options[0];
 
   // Close when a tap/click lands outside the dropdown (capture phase so it beats other handlers).
@@ -37,8 +38,30 @@ export default function Dropdown({ value, options, onChange, ariaLabel, inlineLa
   }, [open]);
   useBackButton(open, () => setOpen(false));
   useLayoutEffect(() => {
-    if (open && inlineLabel) rootRef.current?.scrollIntoView?.({block:'nearest'});
-  }, [open, inlineLabel]);
+    const field = rootRef.current;
+    const menu = menuRef.current;
+    const body = field?.closest('.bind-sheet-form-body');
+    if (!open || !inlineLabel || !field || !menu || !body) return;
+    // Fit the floating list inside the sheet's scrollport, including during keyboard resize.
+    const place = () => {
+      const bounds = body.getBoundingClientRect();
+      const rect = field.getBoundingClientRect();
+      const above = rect.top - bounds.top - 6;
+      const below = bounds.bottom - rect.bottom - 6;
+      const up = below < menu.scrollHeight && above > below;
+      menu.style.top = up ? 'auto' : '';
+      menu.style.bottom = up ? 'calc(100% + 6px)' : '';
+      menu.style.maxHeight = Math.max(0, Math.floor(up ? above : below)) + 'px';
+    };
+    place();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    observer?.observe(body);
+    body.addEventListener('scroll', place);
+    return () => {
+      observer?.disconnect();
+      body.removeEventListener('scroll', place);
+    };
+  }, [open, inlineLabel, options.length]);
 
   return (
     <div className="dd" ref={rootRef}>
@@ -56,7 +79,7 @@ export default function Dropdown({ value, options, onChange, ariaLabel, inlineLa
         <span className={`dd-caret${open ? ' open' : ''}`}><ChevronDownIcon /></span>
       </button>
       {open && (
-        <div className="dd-menu" role="listbox">
+        <div className="dd-menu" ref={menuRef} role="listbox">
           {options.map((o) => (
             <button
               type="button"

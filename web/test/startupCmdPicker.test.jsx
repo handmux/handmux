@@ -44,7 +44,7 @@ describe('StartupCmdPicker', () => {
     const scroll=vi.fn();
     group.querySelector('.dd').scrollIntoView=scroll;
     click(trigger());
-    expect(scroll).toHaveBeenCalledWith({block:'nearest'});
+    expect(scroll).not.toHaveBeenCalled();
     click(optByText('CodeBuddy'));
     expect(onChange).toHaveBeenCalledWith('codebuddy');
   });

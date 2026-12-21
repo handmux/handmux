@@ -5717,8 +5717,8 @@ textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog tex
 .creation-sheet :is(.dd-row-label,.cwd-field > span:first-child) { flex: none; max-width: 50%; }
 .creation-sheet :is(.cwd-path,.dd-value) { text-align: right; font-size: 15px; color: #bdbdc5; opacity: 1; }
 .creation-sheet .cwd-path { direction: rtl; }
-.creation-sheet .bind-sheet-form-body .dd-menu { position: static; margin-top: 4px; padding: 4px;
-  background: #303033; border: 0; border-radius: 12px; box-shadow: none; }
+.creation-sheet .bind-sheet-form-body .dd-menu { overflow-y: auto; overscroll-behavior: contain;
+  background: #303033; border: 0; border-radius: 12px; }
 .creation-sheet .bind-sheet-form-body .dd-option { min-height: 44px; font-size: 16px; }
 .creation-sheet .bind-sheet-form-body :is(.dd-option.is-selected,.dd-check) { color: #5bacff; }
 .creation-sheet .bind-sheet-form-body :is(.settings-hint,.bind-error) { margin: 12px 4px 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
