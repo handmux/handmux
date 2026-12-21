@@ -9,6 +9,7 @@ import {
   sendAgentConversationMessage,
   streamAgentConversation,
 } from '../agentConversationApi.js';
+import type { ConversationItem, ConversationPageResult } from '../agentConversationTypes.js';
 import type { AgentConversationStreamOptions } from '../agentConversationApi.js';
 import { ApiError } from '../apiErrors.js';
 import {
@@ -44,6 +45,121 @@ afterEach(() => {
 });
 
 describe('useAgentConversation', () => {
+  describe('on-demand answer prompts', () => {
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run', sessionId: 'session' };
+    const page = { sessionId: run.sessionId, viewId: 'view', historyVersion: 'v1' };
+    const message = (id: string, role: 'user' | 'assistant', groupingId = 'turn'): ConversationItem => ({
+      id, sessionId: run.sessionId, status: 'complete', kind: 'message', groupingId, role, content: [{ type: 'text', text: id }],
+    });
+    const tools = (count: number, start = 0): ConversationItem[] => Array.from({ length: count }, (_, i) => ({
+      id: 'tool-' + (start + i), sessionId: run.sessionId, status: 'complete', kind: 'tool_call', groupingId: 'turn',
+      name: 'read', callId: 'call-' + (start + i),
+    }));
+    const older = (items: ConversationItem[], previousCursor?: string): ConversationPageResult => ({
+      status: 'ok', page: { ...page, items, hasMore: !!previousCursor, ...(previousCursor ? { previousCursor } : {}) },
+    });
+    async function open(items: ConversationItem[]) {
+      vi.mocked(discoverAgentConversation).mockResolvedValueOnce({
+        ...page, session: run, run, capabilities: { history: true, live: 'delta' },
+      });
+      vi.mocked(streamAgentConversation).mockImplementationOnce(async (_run, options) => {
+        await options?.onReady?.({ viewId: 'view', historyVersion: 'v1', streamSequence: 0 });
+        await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve()));
+      });
+      vi.mocked(readAgentConversationPage).mockResolvedValueOnce(older(items, 'prev'));
+      const hook = renderHook(({ active }) => useAgentConversation(active ? run : null), { initialProps: { active: true } });
+      await waitFor(() => expect(hook.result.current.hasMore).toBe(true));
+      return hook;
+    }
+
+    it('reads older turn evidence only on demand without consuming the visible history cursor', async () => {
+      const { result } = await open([...tools(49, 18), message('reply', 'assistant')]);
+      const before = result.current;
+      const signal = new AbortController().signal;
+      const pages = vi.mocked(readAgentConversationPage);
+      expect(pages).toHaveBeenCalledOnce();
+      const prefix = older([...tools(18), {
+        id: 'compact', sessionId: run.sessionId, status: 'complete', kind: 'compaction',
+      }], 'prev-2');
+      pages.mockResolvedValueOnce(prefix).mockResolvedValueOnce(older([message('original', 'user')]));
+      expect(await before.resolveAnswerPrompt!('durable:reply', signal)).toBe('original');
+      expect(pages).toHaveBeenNthCalledWith(2, run, {
+        before: 'prev', limit: 200, expectedViewId: 'view', expectedHistoryVersion: 'v1',
+      }, signal);
+      expect(pages).toHaveBeenNthCalledWith(3, run, expect.objectContaining({ before: 'prev-2' }), signal);
+      expect(result.current).toBe(before);
+      pages.mockResolvedValueOnce(prefix);
+      await act(async () => { await result.current.loadOlder(); });
+      expect(pages).toHaveBeenLastCalledWith(run, expect.objectContaining({ before: 'prev', limit: 50 }));
+    });
+
+    it('retains the lookup across an unrelated tail update and a same-view history refresh', async () => {
+      const reply = message('reply', 'assistant');
+      const { result } = await open([reply]);
+      const pending = deferred<ConversationPageResult>();
+      vi.mocked(readAgentConversationPage).mockReturnValueOnce(pending.promise);
+      const lookup = result.current.resolveAnswerPrompt!('durable:reply', new AbortController().signal);
+      const stream = vi.mocked(streamAgentConversation).mock.calls[0]![1]!;
+      await act(async () => {
+        await stream.onEvent!({ type: 'item.opened', sequence: 1, provisionalId: 'next',
+          draft: { kind: 'message', role: 'assistant', groupingId: 'next', content: [{ type: 'text', text: 'next' }] } });
+        await stream.onEvent!({ type: 'item.delta', sequence: 2, provisionalId: 'next',
+          delta: { op: 'text.append', target: 'message.content', text: ' text' } });
+      });
+      vi.mocked(readAgentConversationPage).mockResolvedValueOnce({ status: 'ok', page: {
+        ...page, historyVersion: 'v2', items: [reply], hasMore: true, previousCursor: 'new-cursor',
+      } });
+      await act(async () => {
+        await stream.onEvent!({ type: 'history.changed', sequence: 3, viewId: 'view', historyVersion: 'v2' });
+      });
+      pending.resolve(older([message('original', 'user')]));
+      expect(await lookup).toBe('original');
+    });
+
+    it('rejects a changed target even with the same key and page start', async () => {
+      const { result } = await open([message('reply', 'assistant')]);
+      const pending = deferred<ConversationPageResult>();
+      vi.mocked(readAgentConversationPage).mockReturnValueOnce(pending.promise);
+      const lookup = result.current.resolveAnswerPrompt!('durable:reply', new AbortController().signal);
+      vi.mocked(readAgentConversationPage).mockResolvedValueOnce(older([message('reply', 'assistant', 'changed')], 'prev'));
+      await act(async () => { await result.current.loadLatest!({ force: true }); });
+      pending.resolve(older([message('original', 'user')]));
+      expect(await lookup).toBeUndefined();
+    });
+
+    it('never fetches for another turn or a missing key', async () => {
+      const { result } = await open([message('older', 'assistant', 'previous'), message('reply', 'assistant')]);
+      for (const key of ['durable:reply', 'other']) {
+        expect(await result.current.resolveAnswerPrompt!(key, new AbortController().signal)).toBeUndefined();
+      }
+      expect(readAgentConversationPage).toHaveBeenCalledOnce();
+    });
+
+    it('bounds a lookup even when every page returns another cursor', async () => {
+      const { result } = await open([message('reply', 'assistant')]);
+      const pages = vi.mocked(readAgentConversationPage);
+      for (let i = 0; i < 5; i++) pages.mockResolvedValueOnce(older(tools(1, i), 'next-' + i));
+      expect(await result.current.resolveAnswerPrompt!('durable:reply', new AbortController().signal)).toBeUndefined();
+      expect(pages).toHaveBeenCalledTimes(6);
+    });
+
+    it.each(['cancel', 'switch', 'stale', 'foreign', 'cursor loop'])('stops safely on %s', async reason => {
+      const { result, rerender } = await open([message('reply', 'assistant')]);
+      const pending = deferred<ConversationPageResult>();
+      vi.mocked(readAgentConversationPage).mockReturnValueOnce(pending.promise);
+      const controller = new AbortController();
+      const lookup = result.current.resolveAnswerPrompt!('durable:reply', controller.signal);
+      if (reason === 'cancel') controller.abort();
+      if (reason === 'switch') rerender({ active: false });
+      pending.resolve(reason === 'stale' ? { status: 'stale', currentViewId: 'other', currentHistoryVersion: 'v2' }
+        : reason === 'foreign' ? { status: 'ok', page: {
+          ...page, sessionId: 'elsewhere', items: [message('other', 'user')], hasMore: false,
+        } } : reason === 'cursor loop' ? older(tools(1), 'prev') : older([message('original', 'user')]));
+      expect(await lookup).toBeUndefined();
+      expect(readAgentConversationPage).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('forwards model changes only for the active stream run', async () => {
     const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
     vi.mocked(discoverAgentConversation).mockResolvedValueOnce({

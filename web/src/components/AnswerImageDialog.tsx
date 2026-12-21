@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
+import type { AnswerPrompt } from './AnswerActions.js';
+import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { t } from '../i18n';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
@@ -74,7 +75,7 @@ function Preview({ pages, close }: { pages: Blob[]; close: () => void }) {
 
 export function AnswerImageDialog({ text, prompt, close }: {
   text: string;
-  prompt: string | undefined;
+  prompt: AnswerPrompt | undefined;
   close: () => void;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
@@ -82,6 +83,17 @@ export function AnswerImageDialog({ text, prompt, close }: {
   const trigger = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useModalFocusTrap({ active: true, dialogRef: dialog, initialFocusRef: cancelRef, returnFocusRef: trigger, preventFocusScroll: true });
   const source = useRef({ text, prompt });
+  const [question, setQuestion] = useState<string | undefined | null>(() =>
+    typeof prompt === 'function' ? null : prompt);
+  useEffect(() => {
+    const lookup = source.current.prompt;
+    if (typeof lookup !== 'function') return;
+    const controller = new AbortController();
+    void lookup(controller.signal).catch(() => undefined).then(result => {
+      if (!controller.signal.aborted) setQuestion(result);
+    });
+    return () => controller.abort();
+  }, []);
   const [include, setInclude] = useState(true);
   const [pages, setPages] = useState<Blob[]>();
   const [status, setStatus] = useState<'ready' | 'busy' | 'failed'>('ready');
@@ -92,8 +104,14 @@ export function AnswerImageDialog({ text, prompt, close }: {
   };
   useBackButton(true, cancel);
   useLayoutEffect(() => {
-    if (text !== source.current.text || prompt !== source.current.prompt) cancel();
-  }, [text, prompt]);
+    const original = source.current.prompt;
+    // A history refresh may replace a cross-page lookup with a local match.
+    // Keep the current preview only if the question still agrees.
+    const changed = typeof original === 'function'
+      ? typeof prompt !== 'function' && prompt !== question
+      : original !== prompt;
+    if (text !== source.current.text || changed) cancel();
+  }, [text, prompt, question]);
   useLayoutEffect(() => () => pending.current?.abort(), []);
   const generate = async () => {
     if (pending.current) return;
@@ -105,7 +123,7 @@ export function AnswerImageDialog({ text, prompt, close }: {
     try {
       const { exportAnswerImage } = await import('../answerImage.js');
       if (signal.aborted) return;
-      const images = await exportAnswerImage({ text, ...(include && prompt ? { prompt } : {}), signal });
+      const images = await exportAnswerImage({ text, ...(include && question ? { prompt: question } : {}), signal });
       if (signal.aborted) return;
       if (!images.length) throw new Error();
       setPages(images);
@@ -113,7 +131,7 @@ export function AnswerImageDialog({ text, prompt, close }: {
       if (!signal.aborted) setStatus('failed');
     } finally { pending.current = null; }
   };
-  const busy = status === 'busy';
+  const busy = status === 'busy' || question === null;
   return <OverlayPortal>
     <div data-conversation-overlay ref={dialog}
       onPointerDown={stopGesture} onPointerMove={stopGesture} onPointerUp={stopGesture}
@@ -125,7 +143,7 @@ export function AnswerImageDialog({ text, prompt, close }: {
           <div className="settings-confirm cc-confirm-dialog answer-image-confirm" role="dialog" aria-modal="true"
             aria-label={t('chat.answerImage.title')}>
             <h2>{t('chat.answerImage.title')}</h2>
-            {busy ? <p role="status">{t('chat.answerImage.busy')}</p> : prompt ? <label>
+            {busy ? <p role="status">{t(question === null ? 'chat.answerImage.lookup' : 'chat.answerImage.busy')}</p> : question ? <label>
               <input type="checkbox" checked={include} onChange={event => setInclude(event.target.checked)} />
               {t('chat.answerImage.include')}
             </label> : <p>{t('chat.answerImage.onlyAnswer')}</p>}

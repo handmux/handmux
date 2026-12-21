@@ -1,3 +1,4 @@
+import { answerTurnCrossesPage, conversationAnswerPrompts, conversationContentText } from '../conversationPresentation.js';
 import { useStreamEpoch } from './useStreamEpoch.js';
 import { backoffDelay } from '../backoff.js';
 import { createRequestId } from '../requestId.js';
@@ -131,6 +132,7 @@ export interface AgentConversationController {
   removeQueueSubmission?(submissionId: string): void;
   interrupt(): Promise<void>;
   loadOlder(): Promise<void>;
+  resolveAnswerPrompt?(key: string, signal: AbortSignal): Promise<string | undefined>;
   loadLatest?(options?: { force?: boolean }): Promise<void>;
   retryOutgoing?(clientRequestId: string): Promise<boolean>;
 }
@@ -224,6 +226,10 @@ function confirmedPrompts(
     if (id && !refreshed.has(id) && previous.revertMessageIds.has(id)) ids.add(id);
   }
   return ids;
+}
+
+function projectionItems(projection: AgentConversationProjection): AgentConversationViewItem[] {
+  return projection.slots.flatMap(({ key, item, provisional, live }) => item ? [{ key, item, provisional, live }] : []);
 }
 
 function historyStartId(projection: AgentConversationProjection): string | undefined {
@@ -1610,11 +1616,7 @@ export function useAgentConversation(
   useEffect(() => {
     setOutgoing((items) => {
       if (!items.length) return items;
-      const canonical = projection.slots.flatMap((slot): AgentConversationViewItem[] => (
-        slot.item ? [{
-          key: slot.key, item: slot.item, provisional: slot.provisional, live: slot.live,
-        }] : []
-      ));
+      const canonical = projectionItems(projection);
       const reconciled = reconcileConversationSubmissionClaims(canonical, items, submissionReceipts);
       for (const id of reconciled.claimedSubmissionIds) {
         forgetSendAttempt(sendAttemptsRef.current, id);
@@ -1735,6 +1737,47 @@ export function useAgentConversation(
     return start(options.force === true);
   }, [applyLatestPage, recoverRun, run]);
 
+  // Read a private prefix for the export only. Never publish it, consume the
+  // visible cursor, or trigger the pagination recovery that scrolls to latest.
+  const resolveAnswerPrompt = useCallback(async (key: string, signal: AbortSignal): Promise<string | undefined> => {
+    if (!run?.sessionId || !stateMatchesIdentity || !page?.hasMore || !page.historyStartId) return;
+    const target = projectionRef.current.slots.find(slot => slot.key === key)?.item;
+    if (target?.kind !== 'message' || !('id' in target) || target.sessionId !== run.sessionId) return;
+    // Appends can refresh the projection and history version while the older
+    // cursor remains valid. Re-check the anchor, target and current rows.
+    const current = () => {
+      const visible = projectionRef.current;
+      const item = visible.slots.find(slot => slot.key === key)?.item;
+      return !signal.aborted && accessRef.current.owner === accessOwner && accessRef.current.access?.allowed !== false
+        && submissionPageRef.current === displayOwner && projectionViewIdRef.current === page.viewId
+        && pageRef.current?.viewId === page.viewId && hasPageStart(page, visible)
+        && item?.kind === 'message' && item.role === 'assistant' && 'id' in item && item.id === target.id
+        && item.sessionId === target.sessionId && item.groupingId === target.groupingId
+        && conversationContentText(item.content) === conversationContentText(target.content);
+    };
+    if (!current()) return;
+    let prefix: AgentConversationViewItem[] = [];
+    let rows = projectionItems(projectionRef.current);
+    let cursor = page.previousCursor;
+    const visited = new Set<string>();
+    for (let count = 0; count < 5 && cursor && !visited.has(cursor); count++) {
+      if (!answerTurnCrossesPage(rows, key)) return;
+      visited.add(cursor);
+      const result = await readAgentConversationPage(run, {
+        before: cursor, limit: 200, expectedViewId: page.viewId, expectedHistoryVersion: page.historyVersion,
+      }, signal).catch(() => undefined);
+      if (!current() || result?.status !== 'ok' || result.page.viewId !== page.viewId
+        || result.page.sessionId !== run.sessionId || !result.page.items.length) return;
+      const older = result.page.items.map(item => ({ key: `durable:${item.id}`, item, provisional: false }));
+      prefix = [...older, ...prefix];
+      rows = [...prefix, ...projectionItems(projectionRef.current)];
+      const prompt = conversationAnswerPrompts(rows, result.page.hasMore).get(key);
+      if (prompt || !result.page.hasMore) return prompt;
+      cursor = result.page.previousCursor;
+    }
+    return undefined;
+  }, [accessOwner, displayOwner, page, run, stateMatchesIdentity]);
+
   const loadOlder = useCallback(async (): Promise<void> => {
     assertAccess();
     if (!stateMatchesIdentity) return;
@@ -1845,14 +1888,7 @@ export function useAgentConversation(
     }
   }, [run, assertAccess]);
 
-  const items: AgentConversationViewItem[] = (stateMatchesIdentity ? projection.slots : []).flatMap((slot) => (
-    slot.item ? [{
-      key: slot.key,
-      item: slot.item,
-      provisional: slot.provisional,
-      live: slot.live,
-    }] : []
-  ));
+  const items = stateMatchesIdentity ? projectionItems(projection) : [];
   const localSubmissions = stateMatchesIdentity && outgoingPage === submissionPage && pageActive
     ? outgoing.filter((item) => activeIdentity
     && item.agentId === activeIdentity.agentId && item.sessionId === activeIdentity.sessionId) : [];
@@ -1892,7 +1928,7 @@ export function useAgentConversation(
     observeSubmissionSnapshot,
     settleQueueSteer,
     removeQueueSubmission,
-    send, interrupt, loadOlder, loadLatest, downloadResource, retryOutgoing,
+    send, interrupt, loadOlder, loadLatest, resolveAnswerPrompt, downloadResource, retryOutgoing,
   };
 }
 

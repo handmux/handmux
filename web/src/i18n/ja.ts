@@ -75,6 +75,7 @@ export default {
   'common.copy': 'コピー',
   'chat.answerImage.title': '画像を作成',
   'chat.answerImage.include': '自分の質問を含める',
+  'chat.answerImage.lookup': '対応する質問を検索中…',
   'chat.answerImage.onlyAnswer': '質問が見つからないため、回答のみを画像にします。',
   'chat.answerImage.generate': '作成',
   'chat.answerImage.busy': '画像を作成中…',

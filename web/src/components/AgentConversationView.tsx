@@ -25,7 +25,7 @@ import type { MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import type { AgentConversationController } from '../hooks/useAgentConversation.js';
 import type { ConversationActivity } from '../agentConversationControlsApi.js';
 import {
-  conversationAnswerPrompts, conversationQuestionHistory, projectConversationMessages, runningConversationTools,
+  conversationAnswerPrompts, conversationQuestionHistory, firstAnswerGroup, projectConversationMessages, runningConversationTools,
 } from '../conversationPresentation.js';
 import { ArrowUpToLineIcon, CheckIcon } from './icons.js';
 import {
@@ -405,6 +405,7 @@ export default function AgentConversationView({
     () => conversationAnswerPrompts(conversation.items, conversation.hasMore),
     [conversation.items, conversation.hasMore],
   );
+  const firstTurn = conversation.hasMore ? firstAnswerGroup(conversation.items) : undefined;
   const selectedRevertMessage = useMemo(() => {
     if (!copy.ui?.rootId) return null;
     const rows = conversation.canonicalItems ?? conversation.items;
@@ -963,8 +964,10 @@ export default function AgentConversationView({
                 )}
                 {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
                 onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />}
-              {timestamped.has(index) && <MessageFooter message={message}
-                prompt={answerPrompts.get(key)} interrupted={interrupted.has(index)} />}
+              {timestamped.has(index) && <MessageFooter key={message.turnId} message={message}
+                prompt={answerPrompts.get(key) ?? (firstTurn && firstTurn === message.turnId
+                  ? conversation.resolveAnswerPrompt?.bind(null, key) : undefined)}
+                interrupted={interrupted.has(index)} />}
               {outgoing && (
                 <div className={`chat-optimistic-state is-${outgoing.status}`}>
                   <span role="status">{t(outgoing.status === 'sending'

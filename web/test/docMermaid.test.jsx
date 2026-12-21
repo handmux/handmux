@@ -110,3 +110,10 @@ describe('the loader', () => {
     expect(md.querySelector('.md-mermaid-error').textContent).toContain('bad diagram');
   });
 });
+
+it('keeps light export and dark viewer renders isolated', async () => {
+  const { renderMermaidSvg } = await import('../src/docMermaid.js');
+  await Promise.all([renderMermaidSvg('graph LR;A-->B', 'default'), renderMermaidSvg('graph LR;A-->C')]);
+  expect(initialize.mock.calls.map(([options]) => options.theme)).toEqual(['default', 'dark']);
+  expect(render.mock.invocationCallOrder[0]).toBeLessThan(initialize.mock.invocationCallOrder[1]);
+});

@@ -349,6 +349,7 @@ export default {
   'common.copy': 'Copy',
   'chat.answerImage.title': 'Create image',
   'chat.answerImage.include': 'Include my question',
+  'chat.answerImage.lookup': 'Finding the question…',
   'chat.answerImage.onlyAnswer': 'No matching question found. Only the answer will be included.',
   'chat.answerImage.generate': 'Create',
   'chat.answerImage.busy': 'Creating image…',

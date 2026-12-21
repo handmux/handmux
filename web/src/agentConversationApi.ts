@@ -323,9 +323,9 @@ function parseDescriptor(value: unknown, agentId: string): ConversationDescripto
   };
 }
 
-async function post<T>(path: string, body: object, timeoutMs = 8_000): Promise<T> {
+async function post<T>(path: string, body: object, timeoutMs = 8_000, signal?: AbortSignal): Promise<T> {
   return await requestJson<T>(path, {
-    method: 'POST', body: JSON.stringify(body), timeoutMs,
+    method: 'POST', body: JSON.stringify(body), timeoutMs, ...(signal ? { signal } : {}),
   }) as T;
 }
 
@@ -350,12 +350,13 @@ export async function discoverAgentConversation(run: AgentRunRef): Promise<Conve
 export async function readAgentConversationPage(
   run: AgentRunRef,
   request: { before?: string; limit: number; expectedViewId?: string; expectedHistoryVersion?: string },
+  signal?: AbortSignal,
 ): Promise<ConversationPageResult> {
   if (!run.sessionId) throw new TypeError('Agent Conversation page requires a session-backed run');
   const sessionId = run.sessionId;
   const value = record(await post<unknown>('/api/agents/conversation/page', {
     run, request,
-  }, 20_000));
+  }, 20_000, signal));
   if (value?.status === 'stale' && bounded(value.currentViewId, 1024)
     && bounded(value.currentHistoryVersion, 1024)) {
     return {

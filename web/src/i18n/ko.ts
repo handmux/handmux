@@ -75,6 +75,7 @@ export default {
   'common.copy': '복사',
   'chat.answerImage.title': '이미지 만들기',
   'chat.answerImage.include': '내 질문 포함',
+  'chat.answerImage.lookup': '해당 질문을 찾는 중…',
   'chat.answerImage.onlyAnswer': '질문을 찾을 수 없어 답변만 이미지에 포함됩니다.',
   'chat.answerImage.generate': '만들기',
   'chat.answerImage.busy': '이미지 만드는 중…',

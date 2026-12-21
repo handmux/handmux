@@ -250,6 +250,19 @@ describe('Agent Conversation app facade client', () => {
     expect(reader.cancel).toHaveBeenCalledOnce();
   });
 
+  it('cancels an in-flight history page without serializing the signal in the request', async () => {
+    const cancel = new AbortController();
+    const run = { agentId: 'test-agent', paneId: '%1', runId: 'run-1', sessionId: 'session-1' };
+    const request = { before: 'cursor', limit: 200 };
+    vi.stubGlobal('fetch', vi.fn((_url: string, options: RequestInit) => new Promise((_resolve, reject) => {
+      expect(options.body).toBe(JSON.stringify({ run, request }));
+      options.signal!.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')));
+    })));
+    const pending = readAgentConversationPage(run, request, cancel.signal);
+    cancel.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('rejects a malformed durable item instead of partially projecting it', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({
       status: 200, ok: true,

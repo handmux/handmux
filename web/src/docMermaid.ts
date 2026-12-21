@@ -97,7 +97,16 @@ export function diagramUrl(svg: string): string {
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
-export async function renderMermaidSvg(source: string): Promise<string> {
+// Mermaid has a process-wide theme. Keep initialize and render together even
+// when a light export overlaps a dark diagram in the conversation.
+let lastRender = Promise.resolve();
+export function renderMermaidSvg(source: string, theme: 'dark' | 'default' = 'dark'): Promise<string> {
+  const next = lastRender.then(() => drawDiagram(source, theme));
+  lastRender = next.then(() => {}, () => {});
+  return next;
+}
+
+async function drawDiagram(source: string, theme: 'dark' | 'default'): Promise<string> {
   const { default: mermaid } = await warmMermaid().catch(() => {
     throw new Error(t('doc.mermaidLoadFailed'));
   });
@@ -105,7 +114,7 @@ export async function renderMermaidSvg(source: string): Promise<string> {
     startOnLoad: false,
     securityLevel: 'strict',
     suppressErrorRendering: true,
-    theme: 'dark',
+    theme,
     fontFamily: 'inherit',
   });
   const { svg } = await mermaid.render(`handmux-mermaid-${++diagramSeq}`, source);

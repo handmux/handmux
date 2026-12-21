@@ -75,12 +75,45 @@ export function conversationContentText(blocks: ConversationContentBlock[]): str
   }).filter(Boolean).join('\n');
 }
 
+// A compaction or progress marker can omit its group, even when the messages
+// on both sides have a native turn ID. Its contents are never prompt text.
+function turnMarker(item: NormalizedItem): boolean {
+  return item.kind === 'compaction' || (item.kind === 'notice'
+    && (item.code === 'plan_updated' || item.code === 'goal_updated'));
+}
+
+/** Is the beginning of this reply's native turn potentially on an earlier page? */
+export function answerTurnCrossesPage(rows: readonly AgentConversationViewItem[], key: string): boolean {
+  const index = rows.findIndex(row => row.key === key);
+  const answer = rows[index]?.item;
+  if (answer?.kind !== 'message' || answer.role !== 'assistant' || !answer.groupingId
+    || !('sessionId' in answer) || answer.status !== 'complete' || rows[index]?.provisional) return false;
+  let userSeen = false;
+  for (let i = index - 1; i >= 0; i--) {
+    const { item } = rows[i]!;
+    if (!('sessionId' in item) || item.sessionId !== answer.sessionId
+      || (item.groupingId && item.groupingId !== answer.groupingId)) return false;
+    if (item.kind === 'message') {
+      if (!item.groupingId || item.questions?.length || item.role === 'system') return false;
+      if (item.role === 'user') {
+        if (userSeen) return false;
+        userSeen = true;
+      }
+    } else if (item.kind === 'interrupt' || (item.kind === 'notice' && !turnMarker(item))) return false;
+  }
+  return true;
+}
+
+export function firstAnswerGroup(rows: readonly AgentConversationViewItem[]): string | undefined {
+  return rows.find(({ item }) => item.groupingId || item.kind === 'message')?.item.groupingId;
+}
+
 /** Match the visible question without treating a send receipt as a native turn ID. */
 export function conversationAnswerPrompts(rows: readonly AgentConversationViewItem[], hasMore: boolean) {
   const prompts = new Map<string, string>();
   const seen = new Set<string>();
   const ambiguous = new Set<string>();
-  const firstGroup = rows[0]?.item.groupingId;
+  const firstGroup = firstAnswerGroup(rows);
   if (hasMore && firstGroup) ambiguous.add(firstGroup);
   for (const { item } of rows) {
     if (item.kind !== 'message' || item.role !== 'user' || !item.groupingId) continue;
@@ -90,7 +123,7 @@ export function conversationAnswerPrompts(rows: readonly AgentConversationViewIt
 
   // A page can begin halfway through a multi-prompt turn. Wait for an earlier
   // boundary before trusting the first user row, even if it has a native ID.
-  let previousUser = hasMore;
+  let previousUser = hasMore && !firstGroup;
   let ungroupedBoundary = !hasMore;
   let candidate: { text: string; sessionId: string; group: string | undefined } | undefined;
   for (const { item, key, outgoing, provisional, live } of rows) {
@@ -123,7 +156,7 @@ export function conversationAnswerPrompts(rows: readonly AgentConversationViewIt
       candidate = undefined;
       continue;
     }
-    if (work) continue;
+    if (work || (candidate.group && turnMarker(item))) continue;
     if (item.kind === 'message' && item.role === 'assistant' && !item.questions?.length
       && !provisional && item.status === 'complete' && item.groupingId === candidate.group) {
       prompts.set(key, candidate.text);

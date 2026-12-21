@@ -82,9 +82,11 @@ function AnswerPopover({ anchor, info, close }: {
   </OverlayPortal>;
 }
 
+export type AnswerPrompt = string | ((signal: AbortSignal) => Promise<string | undefined>);
+
 export function AnswerActions({ text, prompt, info, children }: {
   text: string;
-  prompt?: string;
+  prompt?: AnswerPrompt;
   info: AnswerInfo | undefined;
   children: ReactNode;
 }) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conversationAnswerPrompts } from '../src/conversationPresentation.js';
+import { answerTurnCrossesPage, conversationAnswerPrompts } from '../src/conversationPresentation.js';
 import type { AgentConversationViewItem } from '../src/hooks/useAgentConversation.js';
 
 function message(key: string, role: 'user' | 'assistant', groupingId?: string) {
@@ -22,6 +22,21 @@ describe('conversationAnswerPrompts', () => {
   it('preserves original text and uses native groups across intermediate assistant messages and tools', () => {
     const rows = [question, message('progress', 'assistant', 'a'), tool, answer];
     expect(conversationAnswerPrompts(rows, false).get(answer.key)).toBe(question.key);
+  });
+
+  it('crosses ungrouped compactions and progress markers only with an explicit matching group', () => {
+    const markers: AgentConversationViewItem[] = [
+      { key: 'compact', provisional: false, item: { id: 'compact', sessionId: 'session', kind: 'compaction', status: 'complete' } },
+      ...['plan_updated', 'goal_updated'].map(code => ({ key: code, provisional: false, item: {
+        id: code, sessionId: 'session', status: 'complete' as const, kind: 'notice' as const, level: 'info' as const, code, message: code,
+      } })),
+    ];
+    expect(conversationAnswerPrompts([question, ...markers, answer], false).get(answer.key)).toBe(question.key);
+    expect(conversationAnswerPrompts([plain, ...markers, reply], false).size).toBe(0);
+    expect(answerTurnCrossesPage([...markers, answer], answer.key)).toBe(true);
+    expect(answerTurnCrossesPage([message('other', 'user', 'b'), ...markers, answer], answer.key)).toBe(false);
+    expect(answerTurnCrossesPage([question, ...markers, question, answer], answer.key)).toBe(false);
+    expect(answerTurnCrossesPage([reply], reply.key)).toBe(false);
   });
 
   it('supports a single ungrouped question with tools and a send receipt', () => {
@@ -52,6 +67,10 @@ describe('conversationAnswerPrompts', () => {
     expect(conversationAnswerPrompts([answer], true).size).toBe(0);
     expect(conversationAnswerPrompts([question, answer], true).size).toBe(0);
     expect(conversationAnswerPrompts([message('progress', 'assistant', 'a'), question, answer], true).size).toBe(0);
+    const previousTool: AgentConversationViewItem = { ...tool, item: {
+      ...tool.item, groupingId: 'previous', kind: 'tool_result', content: [],
+    } };
+    expect(conversationAnswerPrompts([previousTool, question, answer], true).get(answer.key)).toBe(question.key);
     expect(conversationAnswerPrompts([reply, question, answer], true).get(answer.key)).toBe(question.key);
   });
 

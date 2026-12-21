@@ -75,6 +75,7 @@ export default {
   'common.copy': '複製',
   'chat.answerImage.title': '產生長圖',
   'chat.answerImage.include': '包含我的提問',
+  'chat.answerImage.lookup': '正在尋找對應提問…',
   'chat.answerImage.onlyAnswer': '找不到對應提問，僅產生回答圖片。',
   'chat.answerImage.generate': '產生',
   'chat.answerImage.busy': '正在產生長圖…',

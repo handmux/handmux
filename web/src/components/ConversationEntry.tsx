@@ -12,7 +12,7 @@ import type { ConversationContentBlock } from '../agentConversationTypes.js';
 import type { ReactNode } from 'react';
 import CompactionDetail, { CompactionBanner } from './CompactionDetail.js';
 import { useChatMermaid } from './ChatMermaid.js';
-import { AnswerActions } from './AnswerActions.js';
+import { AnswerActions, type AnswerPrompt } from './AnswerActions.js';
 import { ReplyIcon } from './icons.js';
 
 type TranscriptMessage = ConversationTimelineMessage;
@@ -107,7 +107,7 @@ export function formatMessageTime(iso?: string): string | null {
 }
 
 export function MessageFooter({ message, interrupted, prompt }: {
-  prompt: string | undefined;
+  prompt: AnswerPrompt | undefined;
   message: TranscriptMessage;
   interrupted: boolean;
 }) {

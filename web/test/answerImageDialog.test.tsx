@@ -156,3 +156,34 @@ describe('answer image dialog', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
+
+it('resolves earlier questions only when opening the dialog and cancels on close', async () => {
+  let done!: (value: string) => void;
+  const lookup = vi.fn((_signal: AbortSignal) => new Promise<string>(resolve => { done = resolve; }));
+  generate.mockResolvedValue([first]);
+  render(<OverlayProvider><AnswerActions text={answer} prompt={lookup} info={undefined}>12:34</AnswerActions></OverlayProvider>);
+  expect(lookup).not.toHaveBeenCalled();
+  click('生成长图');
+  expect(screen.getByRole('status').textContent).toContain('正在查找');
+  expect(screen.queryByText(/仅生成回答图片/)).toBeNull();
+  click('取消');
+  expect(lookup.mock.calls[0]![0].aborted).toBe(true);
+  click('生成长图');
+  await act(async () => done('go on'));
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+  click('生成');
+  await screen.findByRole('img');
+  expect(generate).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'go on' }));
+});
+
+it('drops a resolved question if history now pairs the same answer with different text', async () => {
+  const view = render(<OverlayProvider>
+    <AnswerActions text={answer} prompt={async () => 'old question'} info={undefined}>12:34</AnswerActions>
+  </OverlayProvider>);
+  click('生成长图');
+  await screen.findByRole('checkbox');
+  view.rerender(<OverlayProvider>
+    <AnswerActions text={answer} prompt="new question" info={undefined}>12:34</AnswerActions>
+  </OverlayProvider>);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

@@ -346,6 +346,7 @@ export default {
   'common.copy': '复制',
   'chat.answerImage.title': '生成长图',
   'chat.answerImage.include': '包含我的提问',
+  'chat.answerImage.lookup': '正在查找对应提问…',
   'chat.answerImage.onlyAnswer': '未找到对应提问，仅生成回答图片。',
   'chat.answerImage.generate': '生成',
   'chat.answerImage.busy': '正在生成长图…',

@@ -3232,6 +3232,20 @@ describe('generic Agent Conversation UI', () => {
     await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(2));
   });
 
+  it('looks up the exact answer key only on export when its turn began on an earlier page', async () => {
+    const resolveAnswerPrompt = vi.fn(async () => 'go on');
+    render(<AgentConversationView conversation={controller({ hasMore: true, resolveAnswerPrompt, items: [
+      { key: 'durable:answer', provisional: false, item: {
+        id: 'answer', sessionId: 'session-1', status: 'complete', kind: 'message', groupingId: 'turn',
+        role: 'assistant', content: [{ type: 'text', text: '回答' }],
+      } },
+    ] })} />, { wrapper: OverlayProvider });
+    expect(resolveAnswerPrompt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '生成长图' }));
+    expect(await screen.findByRole('checkbox', { name: '包含我的提问' })).toBeTruthy();
+    expect(resolveAnswerPrompt).toHaveBeenCalledWith('durable:answer', expect.any(AbortSignal));
+  });
+
   it.each(['turn', 'other'])('offers the original question only when the answer belongs to its turn (%s)', (groupingId) => {
     render(<AgentConversationView conversation={controller({ items: [
       { key: 'ask', provisional: false, item: {

@@ -93,7 +93,7 @@ async function formatAnswer(body: HTMLElement, signal: AbortSignal) {
     try {
       if (code.hasAttribute('data-chat-mermaid')) {
         const image = new Image();
-        image.src = diagramUrl(await renderMermaidSvg(text));
+        image.src = diagramUrl(await renderMermaidSvg(text, 'default'));
         await image.decode();
         code.parentElement!.replaceWith(image);
       } else {

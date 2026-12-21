@@ -48,7 +48,7 @@
 .answer-image-page table { table-layout: fixed; border-collapse: collapse; width: 100%; font-size: 14px; }
 .answer-image-page :is(th,td) { border: 1px solid #ccd5e2; padding: 6px; }
 .answer-image-page th { background: #eef3fa; }
-.answer-image-page img { display: block; width: 100%; max-height: 4000px; object-fit: contain; background: #192234; border-radius: 10px; }
+.answer-image-page img { display: block; width: 100%; max-height: 4000px; object-fit: contain; background: #fff; border-radius: 10px; }
 .answer-image-page [data-md-math] { display: inline-block; vertical-align: middle; }
 .answer-image-page [data-md-math="display"] { display: block; text-align: center; }
 .answer-image-page :is(table,thead,tbody,tr,th,td) { color: #202936; }
