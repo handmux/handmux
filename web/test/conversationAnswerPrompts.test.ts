@@ -35,8 +35,29 @@ describe('conversationAnswerPrompts', () => {
     expect(conversationAnswerPrompts([plain, ...markers, reply], false).size).toBe(0);
     expect(answerTurnCrossesPage([...markers, answer], answer.key)).toBe(true);
     expect(answerTurnCrossesPage([message('other', 'user', 'b'), ...markers, answer], answer.key)).toBe(false);
-    expect(answerTurnCrossesPage([question, ...markers, question, answer], answer.key)).toBe(false);
+    expect(answerTurnCrossesPage([question, ...markers, question, answer], answer.key)).toBe(true);
     expect(answerTurnCrossesPage([reply], reply.key)).toBe(false);
+  });
+
+  it('keeps the first prompt across follow-ups and never substitutes a partial page’s first steer', () => {
+    const rows = [question, message('progress', 'assistant', 'a'), message('steer', 'user', 'a'),
+      tool, message('more', 'user', 'a'), answer];
+    expect(conversationAnswerPrompts(rows, false).get(answer.key)).toBe(question.key);
+    expect(conversationAnswerPrompts(rows.slice(2), true).has(answer.key)).toBe(false);
+    expect(answerTurnCrossesPage(rows.slice(2), answer.key)).toBe(true);
+  });
+
+  it('keeps the original prompt across a clarification card and its answer', () => {
+    const card = message('clarify', 'assistant', 'a');
+    const choice = message('private choice', 'user', 'a');
+    const rows = [
+      { ...card, item: { ...card.item, questions: [{ id: 'id', prompt: 'clarify' }] } },
+      { ...choice, item: { ...choice.item, extensions: { 'conversation.answeredQuestions': ['id'] } } },
+      answer,
+    ];
+    expect(conversationAnswerPrompts([question, ...rows], false).get(answer.key)).toBe(question.key);
+    expect(conversationAnswerPrompts(rows, false).size).toBe(0);
+    expect(answerTurnCrossesPage(rows, answer.key)).toBe(true);
   });
 
   it('supports a single ungrouped question with tools and a send receipt', () => {
@@ -78,7 +99,7 @@ describe('conversationAnswerPrompts', () => {
     const cases: AgentConversationViewItem[][] = [
       [question, reply], [plain, answer], [question, message('other', 'assistant', 'b')],
       [plain, message('second', 'user'), reply],
-      [question, answer, message('steer', 'user', 'a'), message('later', 'assistant', 'a')],
+      [{ ...question, item: { ...question.item, status: 'truncated' } }, message('steer', 'user', 'a'), answer],
       [question, { ...answer, item: { ...answer.item, sessionId: 'elsewhere' } }],
       [question, { ...tool, item: { ...tool.item, groupingId: 'b' } }, answer],
       [plain, { ...tool, item: { ...tool.item, kind: 'interrupt', actor: 'user' } }, reply],

@@ -88,17 +88,12 @@ export function answerTurnCrossesPage(rows: readonly AgentConversationViewItem[]
   const answer = rows[index]?.item;
   if (answer?.kind !== 'message' || answer.role !== 'assistant' || !answer.groupingId
     || !('sessionId' in answer) || answer.status !== 'complete' || rows[index]?.provisional) return false;
-  let userSeen = false;
   for (let i = index - 1; i >= 0; i--) {
     const { item } = rows[i]!;
     if (!('sessionId' in item) || item.sessionId !== answer.sessionId
       || (item.groupingId && item.groupingId !== answer.groupingId)) return false;
     if (item.kind === 'message') {
-      if (!item.groupingId || item.questions?.length || item.role === 'system') return false;
-      if (item.role === 'user') {
-        if (userSeen) return false;
-        userSeen = true;
-      }
+      if (!item.groupingId || item.role === 'system') return false;
     } else if (item.kind === 'interrupt' || (item.kind === 'notice' && !turnMarker(item))) return false;
   }
   return true;
@@ -111,29 +106,27 @@ export function firstAnswerGroup(rows: readonly AgentConversationViewItem[]): st
 /** Match the visible question without treating a send receipt as a native turn ID. */
 export function conversationAnswerPrompts(rows: readonly AgentConversationViewItem[], hasMore: boolean) {
   const prompts = new Map<string, string>();
-  const seen = new Set<string>();
-  const ambiguous = new Set<string>();
+  // Only the first user input can own a native turn. If the page starts
+  // mid-turn, wait for its beginning rather than sharing a later clarification.
+  const started = new Set<string>();
   const firstGroup = firstAnswerGroup(rows);
-  if (hasMore && firstGroup) ambiguous.add(firstGroup);
-  for (const { item } of rows) {
-    if (item.kind !== 'message' || item.role !== 'user' || !item.groupingId) continue;
-    if (seen.has(item.groupingId)) ambiguous.add(item.groupingId);
-    seen.add(item.groupingId);
-  }
-
-  // A page can begin halfway through a multi-prompt turn. Wait for an earlier
-  // boundary before trusting the first user row, even if it has a native ID.
+  if (hasMore && firstGroup) started.add(firstGroup);
   let previousUser = hasMore && !firstGroup;
   let ungroupedBoundary = !hasMore;
   let candidate: { text: string; sessionId: string; group: string | undefined } | undefined;
   for (const { item, key, outgoing, provisional, live } of rows) {
     if (item.kind === 'message' && item.role === 'user') {
       const group = item.groupingId;
+      if (group && started.has(group)) {
+        if (candidate?.group !== group || !('sessionId' in item) || candidate.sessionId !== item.sessionId) candidate = undefined;
+        continue;
+      }
+      if (group) started.add(group);
       const text = item.content.length === 1 && item.content[0]?.type === 'text' ? item.content[0].text : '';
       candidate = !previousUser && (group || ungroupedBoundary) && !provisional && !outgoing && !live && !item.questions?.length && text.trim()
         && 'status' in item && item.status === 'complete' && !item.truncation
         && !item.extensions?.['conversation.answeredQuestions'] && !item.extensions?.['conversation.questionReplies']
-        && !item.extensions?.['conversation.answeredQuestionMessages'] && !(group && ambiguous.has(group))
+        && !item.extensions?.['conversation.answeredQuestionMessages']
         ? { text, sessionId: item.sessionId, group } : undefined;
       previousUser = true;
       continue;
@@ -157,6 +150,8 @@ export function conversationAnswerPrompts(rows: readonly AgentConversationViewIt
       continue;
     }
     if (work || (candidate.group && turnMarker(item))) continue;
+    if (candidate.group && item.kind === 'message' && item.role === 'assistant'
+      && item.groupingId === candidate.group && item.questions?.length) continue;
     if (item.kind === 'message' && item.role === 'assistant' && !item.questions?.length
       && !provisional && item.status === 'complete' && item.groupingId === candidate.group) {
       prompts.set(key, candidate.text);

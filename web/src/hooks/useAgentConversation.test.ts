@@ -93,6 +93,12 @@ describe('useAgentConversation', () => {
       expect(pages).toHaveBeenLastCalledWith(run, expect.objectContaining({ before: 'prev', limit: 50 }));
     });
 
+    it('looks past multiple same-turn follow-ups on a partial page', async () => {
+      const { result } = await open([message('steer', 'user'), message('another', 'user'), message('reply', 'assistant')]);
+      vi.mocked(readAgentConversationPage).mockResolvedValueOnce(older([message('original', 'user')]));
+      expect(await result.current.resolveAnswerPrompt!('durable:reply', new AbortController().signal)).toBe('original');
+    });
+
     it('retains the lookup across an unrelated tail update and a same-view history refresh', async () => {
       const reply = message('reply', 'assistant');
       const { result } = await open([reply]);
