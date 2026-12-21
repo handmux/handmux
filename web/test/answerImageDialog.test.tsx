@@ -137,12 +137,12 @@ describe('answer image dialog', () => {
     expect(revoke).toHaveBeenCalledWith('blob:first');
   });
 
-  it.each(['cancel', 'unmount'])('explains a missing prompt and ignores late results on %s', async action => {
+  it.each(['cancel', 'unmount'])('defaults to including a prompt and ignores late results on %s', async action => {
     let finish!: (pages: Blob[]) => void;
     generate.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     const view = open();
-    expect(screen.queryByRole('checkbox')).toBeNull();
-    expect(screen.getByText(/仅生成回答图片/)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+    expect(screen.queryByText(/仅生成回答图片/)).toBeNull();
     click('生成');
     expect(screen.getByRole('status').textContent).toContain('正在生成长图');
     await waitFor(() => expect(generate).toHaveBeenCalledOnce());
@@ -157,21 +157,24 @@ describe('answer image dialog', () => {
   });
 });
 
-it('resolves earlier questions only when opening the dialog and cancels on close', async () => {
+it('resolves earlier questions only after confirmation and cancels on close', async () => {
   let done!: (value: string) => void;
   const lookup = vi.fn((_signal: AbortSignal) => new Promise<string>(resolve => { done = resolve; }));
   generate.mockResolvedValue([first]);
   render(<OverlayProvider><AnswerActions text={answer} prompt={lookup} info={undefined}>12:34</AnswerActions></OverlayProvider>);
   expect(lookup).not.toHaveBeenCalled();
   click('生成长图');
-  expect(screen.getByRole('status').textContent).toContain('正在查找');
+  expect(lookup).not.toHaveBeenCalled();
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+  click('生成');
+  expect(screen.getByRole('status').textContent).toContain('正在生成长图');
   expect(screen.queryByText(/仅生成回答图片/)).toBeNull();
   click('取消');
   expect(lookup.mock.calls[0]![0].aborted).toBe(true);
   click('生成长图');
-  await act(async () => done('go on'));
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
   click('生成');
+  await act(async () => done('go on'));
   await screen.findByRole('img');
   expect(generate).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'go on' }));
 });
@@ -181,9 +184,24 @@ it('drops a resolved question if history now pairs the same answer with differen
     <AnswerActions text={answer} prompt={async () => 'old question'} info={undefined}>12:34</AnswerActions>
   </OverlayProvider>);
   click('生成长图');
-  await screen.findByRole('checkbox');
+  generate.mockResolvedValue([first]);
+  click('生成');
+  await screen.findByRole('img');
   view.rerender(<OverlayProvider>
     <AnswerActions text={answer} prompt="new question" info={undefined}>12:34</AnswerActions>
   </OverlayProvider>);
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('skips history entirely when unchecked and keeps the same title after rendering', async () => {
+  const lookup = vi.fn(async () => 'question');
+  generate.mockResolvedValue([first]);
+  render(<OverlayProvider><AnswerActions text={answer} prompt={lookup} info={undefined}>12:34</AnswerActions></OverlayProvider>);
+  click('生成长图');
+  fireEvent.click(screen.getByRole('checkbox'));
+  click('生成');
+  await screen.findByRole('img');
+  expect(screen.getByRole('dialog', { name: '生成长图' })).toBeTruthy();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(generate.mock.calls[0]![0]).not.toHaveProperty('prompt');
 });

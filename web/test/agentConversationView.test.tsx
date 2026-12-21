@@ -3232,7 +3232,7 @@ describe('generic Agent Conversation UI', () => {
     await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(2));
   });
 
-  it('looks up the exact answer key only on export when its turn began on an earlier page', async () => {
+  it('looks up the exact answer key only after confirmation when its turn began on an earlier page', async () => {
     const resolveAnswerPrompt = vi.fn(async () => 'go on');
     render(<AgentConversationView conversation={controller({ hasMore: true, resolveAnswerPrompt, items: [
       { key: 'durable:answer', provisional: false, item: {
@@ -3243,10 +3243,12 @@ describe('generic Agent Conversation UI', () => {
     expect(resolveAnswerPrompt).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '生成长图' }));
     expect(await screen.findByRole('checkbox', { name: '包含我的提问' })).toBeTruthy();
+    expect(resolveAnswerPrompt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '生成' }));
     expect(resolveAnswerPrompt).toHaveBeenCalledWith('durable:answer', expect.any(AbortSignal));
   });
 
-  it.each(['turn', 'other'])('offers the original question only when the answer belongs to its turn (%s)', (groupingId) => {
+  it.each(['turn', 'other'])('always offers the include option before resolving the question (%s)', (groupingId) => {
     render(<AgentConversationView conversation={controller({ items: [
       { key: 'ask', provisional: false, item: {
         id: 'ask', sessionId: 'session-1', status: 'complete', kind: 'message', groupingId: 'turn',
@@ -3258,7 +3260,7 @@ describe('generic Agent Conversation UI', () => {
       } },
     ] })} />, { wrapper: OverlayProvider });
     fireEvent.click(screen.getByRole('button', { name: '生成长图' }));
-    expect(!!screen.queryByRole('checkbox', { name: '包含我的提问' })).toBe(groupingId === 'turn');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '包含我的提问' }).checked).toBe(true);
   });
 
   it('copies the original final Markdown and shows only reported answer facts in a dismissible popover', async () => {

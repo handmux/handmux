@@ -1,5 +1,5 @@
 import type { AnswerPrompt } from './AnswerActions.js';
-import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { t } from '../i18n';
 import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
@@ -57,9 +57,9 @@ function Preview({ pages, close }: { pages: Blob[]; close: () => void }) {
   useLayoutEffect(() => closeRef.current?.focus({ preventScroll: true }), []);
   const many = pages.length > 1;
   return <div className="file-sheet open answer-image-preview" role="dialog" aria-modal="true"
-    aria-label={t('chat.answerImage.preview')}>
+    aria-label={t('chat.answerImage.title')}>
     <div className="file-tabs">
-      <strong>{t('chat.answerImage.preview')}</strong>
+      <strong>{t('chat.answerImage.title')}</strong>
       {many && <>
         <button type="button" aria-label={t('chat.answerImage.previous')} disabled={!index}
           onClick={() => setIndex(index - 1)}><ChevronRightIcon /></button>
@@ -82,18 +82,9 @@ export function AnswerImageDialog({ text, prompt, close }: {
   const cancelRef = useRef<HTMLButtonElement>(null);
   const trigger = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   useModalFocusTrap({ active: true, dialogRef: dialog, initialFocusRef: cancelRef, returnFocusRef: trigger, preventFocusScroll: true });
+  const toast = useToast();
   const source = useRef({ text, prompt });
-  const [question, setQuestion] = useState<string | undefined | null>(() =>
-    typeof prompt === 'function' ? null : prompt);
-  useEffect(() => {
-    const lookup = source.current.prompt;
-    if (typeof lookup !== 'function') return;
-    const controller = new AbortController();
-    void lookup(controller.signal).catch(() => undefined).then(result => {
-      if (!controller.signal.aborted) setQuestion(result);
-    });
-    return () => controller.abort();
-  }, []);
+  const question = useRef<string | undefined>(undefined);
   const [include, setInclude] = useState(true);
   const [pages, setPages] = useState<Blob[]>();
   const [status, setStatus] = useState<'ready' | 'busy' | 'failed'>('ready');
@@ -108,30 +99,36 @@ export function AnswerImageDialog({ text, prompt, close }: {
     // A history refresh may replace a cross-page lookup with a local match.
     // Keep the current preview only if the question still agrees.
     const changed = typeof original === 'function'
-      ? typeof prompt !== 'function' && prompt !== question
+      ? typeof prompt !== 'function' && prompt !== question.current
       : original !== prompt;
-    if (text !== source.current.text || changed) cancel();
-  }, [text, prompt, question]);
+    if (text !== source.current.text || (include && status === 'busy' && changed)) cancel();
+  }, [text, prompt, include, status]);
   useLayoutEffect(() => () => pending.current?.abort(), []);
   const generate = async () => {
     if (pending.current) return;
     const controller = new AbortController();
+    source.current = { text, prompt };
     pending.current = controller;
     const { signal } = controller;
     cancelRef.current?.focus({ preventScroll: true });
     setStatus('busy');
     try {
+      const requested = include ? prompt : undefined;
+      const resolved = typeof requested === 'function' ? await requested(signal) : requested;
+      if (signal.aborted) return;
+      question.current = resolved;
       const { exportAnswerImage } = await import('../answerImage.js');
       if (signal.aborted) return;
-      const images = await exportAnswerImage({ text, ...(include && question ? { prompt: question } : {}), signal });
+      const images = await exportAnswerImage({ text, ...(resolved ? { prompt: resolved } : {}), signal });
       if (signal.aborted) return;
       if (!images.length) throw new Error();
       setPages(images);
+      if (include && !question.current) toast.info(t('chat.answerImage.onlyAnswer'));
     } catch {
       if (!signal.aborted) setStatus('failed');
     } finally { pending.current = null; }
   };
-  const busy = status === 'busy' || question === null;
+  const busy = status === 'busy';
   return <OverlayPortal>
     <div data-conversation-overlay ref={dialog}
       onPointerDown={stopGesture} onPointerMove={stopGesture} onPointerUp={stopGesture}
@@ -143,10 +140,10 @@ export function AnswerImageDialog({ text, prompt, close }: {
           <div className="settings-confirm cc-confirm-dialog answer-image-confirm" role="dialog" aria-modal="true"
             aria-label={t('chat.answerImage.title')}>
             <h2>{t('chat.answerImage.title')}</h2>
-            {busy ? <p role="status">{t(question === null ? 'chat.answerImage.lookup' : 'chat.answerImage.busy')}</p> : question ? <label>
+            {busy ? <p role="status">{t('chat.answerImage.busy')}</p> : <label>
               <input type="checkbox" checked={include} onChange={event => setInclude(event.target.checked)} />
               {t('chat.answerImage.include')}
-            </label> : <p>{t('chat.answerImage.onlyAnswer')}</p>}
+            </label>}
             {status === 'failed' && <p role="alert" className="cc-queue-dialog-error">{t('chat.answerImage.failed')}</p>}
             <div className="settings-confirm-actions">
               <button type="button" ref={cancelRef} onClick={cancel}>{t('common.cancel')}</button>
