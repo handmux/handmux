@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, deleteSession, getSessions, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
-import { createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexGrid } from '../src/api.js';
+import { takeoverOrphan, createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexGrid } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const jsonRes = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+
+it.each([true, false, undefined])('preserves confirmed takeover termination only for true (%s)', async killed => {
+  vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, { session: '$1', killed })));
+  await expect(takeoverOrphan({})).resolves.toEqual({ session: '$1', killed: killed === true });
+});
 
 describe('Agent capability catalog', () => {
   it('validates descriptors at the network boundary and deduplicates ids', async () => {

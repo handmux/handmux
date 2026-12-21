@@ -213,24 +213,30 @@ describe('takeoverOrphan', () => {
   it('joins only the fixed driver resume arguments for the legacy startup string path', async () => {
     const commands = fakeCommands({ paneCmds: ['claude'] });
     let startup;
-    commands.newSession = async (...args) => { startup = args; return '$9'; };
+    const launch = commands.launchAgentPane;
+    commands.launchAgentPane = async (...args) => { startup = args; return launch(...args); };
     await takeoverOrphan({ commands, scanFn: async () => [orphan], delay: async () => {}, pollTries: 1 }, {
       pid: orphan.pid, sessionId: orphan.sessionId, kill: false,
     });
-    expect(startup).toEqual([expect.any(String), orphan.cwd, `claude --resume ${orphan.sessionId}`]);
+    expect(startup).toEqual([expect.any(String), orphan.cwd, 'claude', `claude --resume ${orphan.sessionId}`]);
   });
 
   const orphan = { pid: 4717, sessionId: UUID, cwd: '/home/user/zxy', cwdLabel: 'zxy' };
   const nap = () => Promise.resolve();
+  const processContext = { inspectForegroundFresh: async () => ({ pid: 11, startedAt: 12, tty: '/dev/pts/11' }) };
 
   function fakeCommands({ paneCmds, existing = [{ id: '$1', name: 'jly' }], created }) {
     let poll = 0;
     return {
       listSessions: async () => existing,
-      newSession: async (name) => { if (created) created.push(name); return '$9'; },
-      listWindows: async () => [{ id: '@9' }],
-      newWindow: async () => '@9',
-      listPanes: async () => [{ id: '%9', command: paneCmds[Math.min(poll++, paneCmds.length - 1)] }],
+      launchAgentPane: async name => {
+        created?.push(name);
+        return { session: '$9', window: '@9', pane: '%9', name, epoch: '1:1' };
+      },
+      readAgentLaunchPane: async () => {
+        const command = paneCmds[Math.min(poll++, paneCmds.length - 1)];
+        return command ? { command, tty: '' } : null;
+      },
     };
   }
 
@@ -241,7 +247,7 @@ describe('takeoverOrphan', () => {
       seed(projectsDir, orphan.cwd, UUID, { lastUser: 'hello', mtime: 2_000_000 });
       let verified = false, reads = 0;
       const options = {
-        commands: fakeCommands({ paneCmds: ['claude'], created }),
+        processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
         scanOpts: {
           projectsDir,
           tmuxMembership: async () => { throw new Error('stale display accessed'); },
@@ -268,7 +274,7 @@ describe('takeoverOrphan', () => {
   it('spawns a new session, confirms claude up, then SIGTERMs the original', async () => {
     const killed = [];
     const out = await takeoverOrphan({
-      commands: fakeCommands({ paneCmds: ['zsh', 'zsh', 'node'] }), // shell → shell → claude up
+      processContext, commands: fakeCommands({ paneCmds: ['zsh', 'zsh', 'claude'] }), // shell → shell → claude up
       scanFn: async () => [orphan],
       killProc: (pid, sig) => killed.push([pid, sig]),
       delay: nap,
@@ -280,7 +286,7 @@ describe('takeoverOrphan', () => {
   it('does NOT kill when the resumed claude never comes up', async () => {
     const killed = [];
     const out = await takeoverOrphan({
-      commands: fakeCommands({ paneCmds: ['zsh'] }), // stays a shell forever
+      processContext, commands: fakeCommands({ paneCmds: ['zsh'] }), // stays a shell forever
       scanFn: async () => [orphan],
       killProc: (pid, sig) => killed.push([pid, sig]),
       delay: nap, pollTries: 3,
@@ -290,10 +296,35 @@ describe('takeoverOrphan', () => {
     expect(killed).toEqual([]);
   });
 
+  it.each([['vim', 'vim'], ['node', 'node'], ['codex', 'codex'], ['claude', null], ['claude', 'vim']])(
+    'preserves the original when the target cannot be verified (%s then %s)', async (first, second) => {
+      const killed = [];
+      const result = await takeoverOrphan({
+        processContext, commands: fakeCommands({ paneCmds: [first, second] }),
+        scanFn: async () => [orphan], pollTries: 1, delay: nap, killProc: pid => killed.push(pid),
+      }, { ...orphan, target: { mode: 'new' } });
+      if (second === null) expect(result.code).toBe('ORPHAN_TARGET_INVALID');
+      else expect(result.killed).toBe(false);
+      expect(killed).toEqual([]);
+    });
+
+  it.each([{ pid: 12 }, { startedAt: 14 }, { startedAt: undefined }])(
+    'preserves the original when the same Agent changes process generation (%j)', async replacement => {
+      const killed = [];
+      let probes = 0;
+      const result = await takeoverOrphan({
+        commands: fakeCommands({ paneCmds: ['claude'] }),
+        processContext: { inspectForegroundFresh: async () => ({ pid: 11, startedAt: 12, ...(probes++ ? replacement : {}) }) },
+        scanFn: async () => [orphan], pollTries: 1, delay: nap, killProc: pid => killed.push(pid),
+      }, orphan);
+      expect(result).toMatchObject({ agentUp: true, killed: false });
+      expect(killed).toEqual([]);
+    });
+
   it('respects kill:false (takeover without killing)', async () => {
     const killed = [];
     const out = await takeoverOrphan({
-      commands: fakeCommands({ paneCmds: ['node'] }),
+      processContext, commands: fakeCommands({ paneCmds: ['claude'] }),
       scanFn: async () => [orphan],
       killProc: (pid, sig) => killed.push([pid, sig]),
       delay: nap,
@@ -306,7 +337,7 @@ describe('takeoverOrphan', () => {
   it('honours a user-typed session name (sanitized to tmux rules)', async () => {
     const created = [];
     const out = await takeoverOrphan({
-      commands: fakeCommands({ paneCmds: ['node'], created }),
+      processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
     }, { pid: 4717, sessionId: UUID, kill: false, name: 'My Work!!' });
     expect(created).toEqual(['My-Work']); // spaces/punct → single hyphen, trimmed
@@ -316,7 +347,7 @@ describe('takeoverOrphan', () => {
   it('dedupes a user-typed name that collides with an existing session', async () => {
     const created = [];
     const out = await takeoverOrphan({
-      commands: fakeCommands({ paneCmds: ['node'], existing: [{ id: '$1', name: 'jly' }], created }),
+      processContext, commands: fakeCommands({ paneCmds: ['claude'], existing: [{ id: '$1', name: 'jly' }], created }),
       scanFn: async () => [orphan], delay: nap,
     }, { pid: 4717, sessionId: UUID, kill: false, name: 'jly' });
     expect(created).toEqual(['jly-2']); // 'jly' taken → numeric suffix
@@ -326,7 +357,7 @@ describe('takeoverOrphan', () => {
   it('falls back to the generated name when no name is sent', async () => {
     const created = [];
     await takeoverOrphan({
-      commands: fakeCommands({ paneCmds: ['node'], created }),
+      processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
     }, { pid: 4717, sessionId: UUID, kill: false });
     expect(created).toEqual(['cc-zxy-1']);
@@ -351,7 +382,7 @@ describe('takeoverOrphan', () => {
   });
 
   it('keeps absent legacy agent as Claude but rejects an explicit unknown agent id', async () => {
-    const commands = fakeCommands({ paneCmds: ['node'] });
+    const commands = fakeCommands({ paneCmds: ['claude'] });
     const out = await takeoverOrphan({
       commands,
       scanFn: async () => [{ ...orphan, agent: 'future-agent' }],

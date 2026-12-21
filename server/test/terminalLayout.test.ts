@@ -1,6 +1,6 @@
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -59,6 +59,19 @@ it('reads sessions, windows, and split panes once and refreshes after an externa
     await run(['new-session', '-d', '-s', 'alpha', 'sleep 30']);
     await expect(commands.changeSession(original.id, original, 'delete', run)).rejects.toThrow();
     await run(['kill-session', '-t', 'alpha']);
+    const cwd = join(dir, "my 'test'; project");
+    await mkdir(cwd);
+    await expect(commands.launchAgentPane(original, cwd, 'agent', '', run)).rejects.toThrow();
+    await expect(commands.launchAgentPane({ ...changed, epoch: '1:1' }, cwd, 'agent', '', run)).rejects.toThrow();
+    expect((await run(['list-windows', '-t', original.id])).trim().split('\n')).toHaveLength(2);
+    const receipt = await commands.launchAgentPane(changed, cwd, 'agent', '', run);
+    const created = receipt.window;
+    expect(await commands.readAgentLaunchPane(receipt, run)).toBeTruthy();
+    expect(await commands.readAgentLaunchPane({ ...receipt, epoch: '1:1' }, run)).toBeNull();
+    const fresh = await commands.launchAgentPane('fresh', cwd, 'agent', '', run);
+    expect(await commands.readAgentLaunchPane(fresh, run)).toBeTruthy();
+    await run(['kill-session', '-t', fresh.session]);
+    expect((await run(['display-message', '-p', '-t', created, '#{pane_current_path}'])).trim()).toBe(await realpath(cwd));
     await commands.changeSession(original.id, changed, { rename: '-next' }, run);
     await commands.changeSession(original.id, { ...original, name: '-next' }, 'delete', run);
     expect((await commands.listSessions(undefined, run)).map(session => session.name)).toEqual(['beta']);

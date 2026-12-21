@@ -8,7 +8,7 @@ import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sharedObservation } from '../sharedObservation.js';
 import { TMUX_DISCOVERY_MS, type TmuxPaneSnapshot } from '../tmux/paneSnapshot.js';
-import { isSessionId } from '../tmux/commands.js';
+import { tmuxSessionForWrite } from './sessions.js';
 import { asrConfig } from '../asr/config.js';
 import { voiceProviderRegistry } from '../asr/providerRegistry.js';
 import { hooksStatus, installHooks } from '../cli/claudeHooks.js';
@@ -56,7 +56,7 @@ interface SystemRouteOptions {
   home: string;
   stateFile: string;
   previewDomain?: string | null;
-  terminalBackends?: Pick<TerminalBackends, 'sessionCreateBackends'>;
+  terminalBackends?: Pick<TerminalBackends, 'sessionCreateBackends' | 'tmuxSessions'>;
   agentIntegrationContext?: AgentIntegrationContext;
 }
 
@@ -338,16 +338,17 @@ export function systemRoutes({
     const requestBody: unknown = req.body;
     const body = isRecord(requestBody) ? requestBody : {};
     const { pid, sessionId, kill } = body;
-    const target = isRecord(body.target) ? body.target : null;
-    const t = target?.mode === 'window' && isSessionId(target.session)
-      ? { mode: 'window' as const, session: target.session } : { mode: 'new' as const };
     try {
       const out = await takeoverOrphan(
-        { commands, scanOpts: orphanScanOpts('fresh') },
-        { pid, sessionId, target: t, kill: kill !== false },
+        { commands, scanOpts: orphanScanOpts('fresh'), async sessionForWrite(id, expected) {
+          if (!terminalBackends) return null;
+          const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, id, expected);
+          return verified?.target ?? null;
+        } },
+        { pid, sessionId, target: body.target, name: body.name, kill: kill !== false },
       );
       orphanDisplay.invalidate();
-      if (out.error) return res.status(out.status ?? 500).json({ error: out.error });
+      if (out.error) return res.status(out.status ?? 500).json({ error: out.error, code: out.code });
       return res.json(out);
     } catch (e) { return next(e); }
   });

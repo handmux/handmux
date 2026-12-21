@@ -1812,6 +1812,54 @@ describe('orphans routes', () => {
     expect(commands.newSession).not.toHaveBeenCalled();
   });
 
+  it.each([null, {}, { mode: 'typo' }, { mode: 'new', session: '$1' }, { mode: 'window', session: 'rex:s:test' }])(
+    'rejects an invalid explicit target without falling back to creation (%j)', async target => {
+      const launchAgentPane = vi.fn();
+      await auth(request(appWith({ ...baseCommands, launchAgentPane })).post('/api/orphans/takeover'))
+        .send({ pid: 4717, sessionId: '4442e3d0-8d46-4cce-9822-b86558f69922', target })
+        .expect(400, { error: 'bad takeover target', code: 'ORPHAN_TARGET_INVALID' });
+      expect(launchAgentPane).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+    });
+
+  it('honours a typed name and only opens an existing target after fresh identity and ownership checks', async () => {
+    const home = tmpHome('hm-orphan-');
+    const cwd = '/tmp/test';
+    const sessionId = '4442e3d0-8d46-4cce-9822-b86558f69922';
+    const dir = path.join(home, '.claude', 'projects', agentScan.encodeProjectDir(cwd));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, sessionId + '.jsonl'), JSON.stringify({ type: 'attachment', cwd }) + '\n');
+    run.mockImplementation(async cmd => cmd === 'ps' ? '4717 4200 S+ 01:00 ttys010 claude' : 'n' + cwd);
+    const expected = { id: '$1', name: 'work', epoch: '1:1', logicalId: 'record' };
+    const launchAgentPane = vi.fn(async target => ({
+      session: '$1', name: target.name ?? target, window: '@1', pane: '%1', epoch: '1:1',
+    }));
+    const commands = { ...baseCommands, launchAgentPane, readAgentLaunchPane: async () => ({ command: 'claude', tty: 'ttys011' }) };
+    const host = express();
+    const listSessions = vi.fn();
+    const readLayout = vi.fn(async () => ({ listSessions }));
+    const terminalBackends = createTerminalBackends(commands, undefined, readLayout);
+    host.use('/api', createApiRouter({ token: 'good', home, commands, terminalBackends }));
+    const send = (target, name) => auth(request(host).post('/api/orphans/takeover'))
+      .send({ pid: 4717, sessionId, kill: false, target, name });
+    const target = { mode: 'window', session: '$1', expected };
+    await send({ mode: 'window', session: '$1' }).expect(409);
+    await send({ ...target, expected: { id: '$1', name: 'work' } }).expect(409);
+    for (const variant of [[], [{ ...expected, projectOwned: true }], [{ ...expected, epoch: '2:2' }],
+      [{ ...expected, name: 'other' }], [{ ...expected, logicalId: 'other' }]]) {
+      listSessions.mockResolvedValueOnce(variant);
+      const response = await send(target).expect(409);
+      expect(response.body.code).toBe('ORPHAN_TARGET_INVALID');
+    }
+    expect(launchAgentPane).not.toHaveBeenCalled();
+    listSessions.mockResolvedValueOnce([expected]);
+    await send(target).expect(200);
+    expect(readLayout.mock.calls.every(([fresh]) => fresh)).toBe(true);
+    expect(launchAgentPane.mock.calls[0][0]).toEqual(expected);
+    await send({ mode: 'new' }, 'chosen-name').expect(200);
+    expect(launchAgentPane.mock.calls[1][0]).toBe('chosen-name');
+  });
+
   it('GET /api/orphans requires auth', async () => {
     await request(app).get('/api/orphans').expect(401);
     expect(run).not.toHaveBeenCalled();

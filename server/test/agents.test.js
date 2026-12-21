@@ -342,9 +342,10 @@ describe('scanOrphans + takeover across agents', () => {
     let spawnedCmd = null;
     const commands = {
       listSessions: async () => [],
-      newSession: async (name, cwdArg, cmd) => { spawnedCmd = cmd; return '$5'; },
-      listWindows: async () => [{ id: '@5' }],
-      listPanes: async () => [{ id: '%5', command: 'codex' }],
+      launchAgentPane: async (name, cwdArg, proc, cmd) => {
+        spawnedCmd = cmd; return { session: '$5', window: '@5', pane: '%5', name, epoch: '1:1' };
+      },
+      readAgentLaunchPane: async () => ({ command: 'codex', tty: 'ttys010' }),
     };
     const out = await takeoverOrphan(
       { commands, scanFn: async () => rows, delay: () => Promise.resolve(), killProc: () => {} },

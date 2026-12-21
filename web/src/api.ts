@@ -853,9 +853,10 @@ export const getOrphans = async (): Promise<OrphanProcess[]> => {
     }];
   });
 };
-export const takeoverOrphan = async (body: unknown): Promise<TmuxLocationResult> => parseTmuxLocation(await req(
-  '/api/orphans/takeover', { method: 'POST', body: JSON.stringify(body), timeoutMs: 15_000 },
-));
+export const takeoverOrphan = async (body: unknown): Promise<TmuxLocationResult & { killed: boolean }> => {
+  const response = await req('/api/orphans/takeover', { method: 'POST', body: JSON.stringify(body), timeoutMs: 15_000 });
+  return { ...parseTmuxLocation(response), killed: recordOf(response)?.killed === true };
+};
 
 // --- git viewer (read-only) ---
 export interface GitWorktree {

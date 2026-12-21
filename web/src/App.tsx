@@ -1074,6 +1074,8 @@ function AppContent() {
   });
   const [orphans, setOrphans] = useState<DrawerOrphan[]>([]); // claude sessions running outside tmux (/api/orphans)
   const [takeoverTarget, setTakeoverTarget] = useState<OrphanSession | null>(null); // orphan being taken over (opens the sheet)
+  const takeoverTargetRef = useRef(takeoverTarget);
+  takeoverTargetRef.current = takeoverTarget;
   const [inboxOpen, setInboxOpen] = useState(false); // inbox dropdown open
   const { status: hooksStatus, enable: enableHooks } = useClaudeHooks(serverConfig);
   const agentIntegrations = useAgentIntegrations({ enabled: settingsOpen });
@@ -3149,6 +3151,8 @@ function AppContent() {
         try { setBound(addBoundSession(out.name)); void reportBound(); }
         catch { toast.warning(t('app.bindingNotSaved')); }
       }
+      if (kill && !out.killed) toast.warning(t('inbox.orphans.endUnconfirmed'));
+      if (takeoverTargetRef.current !== o) return;
       setTakeoverTarget(null);
       setInboxOpen(false);
       try {

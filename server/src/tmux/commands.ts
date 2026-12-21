@@ -551,14 +551,52 @@ export async function killWindow(id: string): Promise<void> {
 
 // Resolve the exact original name and compare the server generation and runtime id
 // in the same tmux command as the write. Never interpolate the PC-created name.
-export async function changeSession(id: string, expected: TmuxSession, change: 'delete' | { rename: string }, run = runTmux): Promise<void> {
+function guardedSessionWrite(id: string, expected: TmuxSession, command: string, run: typeof runTmux) {
   if (!isSessionId(id) || expected.id !== id || expected.projectOwned || !expected.name
-    || !expected.epoch || !/^\d+:\d+$/.test(expected.epoch)
-    || (change !== 'delete' && !isValidSessionName(change.rename))) throw new Error('Invalid session target');
+    || !expected.epoch || !/^\d+:\d+$/.test(expected.epoch)) throw new Error('Invalid session target');
   const [pid, start] = expected.epoch.split(':');
   const matches = `#{&&:#{==:#{pid},${pid}},#{&&:#{==:#{start_time},${start}},#{==:#{session_id},${id}}}}`;
+  return run(['if-shell', '-F', '-t', `=${expected.name}:`, matches, command, 'display-message -p stale']);
+}
+
+// External Agent handoff needs a receipt from the actual creation command:
+// a subsequent window lookup can point at an entirely different tmux server.
+const launchFields = ['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id'];
+export interface AgentLaunchPane { epoch: string; session: string; name: string; window: string; pane: string }
+
+export async function readAgentLaunchPane(target: AgentLaunchPane, run = runTmux) {
+  const format = tmuxFormat([...launchFields, 'pane_current_command', 'pane_tty']);
+  const row = parseTmuxRows(await run(['display-message', '-p', '-t', target.pane, format]), 8)[0];
+  if (!row || row[0] + ':' + row[1] !== target.epoch || row[2] !== target.session || row[3] !== target.name
+    || row[4] !== target.window || row[5] !== target.pane) return null;
+  return { command: row[6], tty: row[7] };
+}
+
+export async function launchAgentPane(target: TmuxSession | string, cwd: string, windowName: string, cmd: string, run = runTmux) {
+  if (typeof target === 'string' && !isValidSessionName(target)) throw new Error('Invalid session name');
+  const args = typeof target === 'string'
+    ? ['new-session', '-d', '-s', target]
+    : ['new-window', '-d', '-t', target.id, '-n', windowName];
+  args.push('-c', cwd.replaceAll('#', '##'), '-P', '-F', tmuxFormat(launchFields));
+  // if-shell parses its command as tmux syntax. Quote every word, including the external cwd.
+  const output = typeof target === 'string' ? await run(args)
+    : await guardedSessionWrite(target.id, target, args.map(word => "'" + word.replaceAll("'", `'"'"'`) + "'").join(' '), run);
+  if (output.trim() === 'stale') throw new Error('Session target changed');
+  const [pid, start, session, name, window, pane] = firstRow(parseTmuxRows(output, 6), 'created pane');
+  if (!isSessionId(session) || !isWindowId(window) || !isPaneId(pane) || !pid || !start
+    || name !== (typeof target === 'string' ? target : target.name)
+    || (typeof target !== 'string' && (session !== target.id || target.epoch !== pid + ':' + start))) throw new Error('Session target changed');
+  const created = { epoch: pid + ':' + start, session, name, window, pane };
+  if (cmd) await runStartupCmd(pane, cmd, async () => {
+    if (!await readAgentLaunchPane(created, run)) throw new Error('Session target changed');
+  });
+  return created;
+}
+
+export async function changeSession(id: string, expected: TmuxSession, change: 'delete' | { rename: string }, run = runTmux): Promise<void> {
+  if (change !== 'delete' && !isValidSessionName(change.rename)) throw new Error('Invalid session target');
   const command = change === 'delete' ? `kill-session -t '${id}'` : `rename-session -t '${id}' -- ${change.rename}`;
-  const result = await run(['if-shell', '-F', '-t', `=${expected.name}:`, matches, command, 'display-message -p stale']);
+  const result = await guardedSessionWrite(id, expected, command, run);
   if (result.trim()) throw new Error('Session target changed');
 }
 

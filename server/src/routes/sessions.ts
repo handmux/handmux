@@ -49,6 +49,24 @@ const missingTmuxTarget = (error: unknown, kind: 'session' | 'window'): boolean 
   error instanceof Error && error.message.includes(`can't find ${kind}:`)
 );
 
+// Legacy pages submit only the id. Compare their display hint with a new
+// observation too. Never let the hint alone authorize a mutation.
+export async function tmuxSessionForWrite(
+  terminalBackends: Pick<TerminalBackends, 'tmuxSessions'>, released: ReleasedProjectCarriers | undefined,
+  id: string, expected: unknown,
+) {
+  const hint = expected === undefined
+    ? (await terminalBackends.tmuxSessions(released)).find(row => row.id === id)
+    : isRecord(expected) ? expected : null;
+  if (!hint || hint.id !== id || hint.projectOwned || typeof hint.name !== 'string') return null;
+  const live = await terminalBackends.tmuxSessions(released, true);
+  const target = live.find(row => row.id === id);
+  if (!target || target.projectOwned || target.name !== hint.name
+    || (hint.epoch !== undefined && hint.epoch !== target.epoch)
+    || (hint.logicalId != null && hint.logicalId !== target.logicalId)) return null;
+  return { target, live };
+}
+
 export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, workspace, agentIdentity, projectAgentLaunch }: SessionRouteOptions): Router {
   const r = express.Router();
 
@@ -146,22 +164,6 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
     } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
   });
 
-  // Legacy pages submit only the id. Compare their display hint with a new
-  // observation too. Never let the hint alone authorize a mutation.
-  async function sessionForWrite(id: string, expected: unknown) {
-    const released = projectAgentLaunch?.releasedCarriers;
-    const hint = expected === undefined
-      ? (await terminalBackends.tmuxSessions(released)).find(row => row.id === id)
-      : isRecord(expected) ? expected : null;
-    if (!hint || hint.id !== id || hint.projectOwned || typeof hint.name !== 'string') return null;
-    const live = await terminalBackends.tmuxSessions(released, true);
-    const target = live.find(row => row.id === id);
-    if (!target || target.projectOwned || target.name !== hint.name
-      || (hint.epoch !== undefined && hint.epoch !== target.epoch)
-      || (hint.logicalId != null && hint.logicalId !== target.logicalId)) return null;
-    return { target, live };
-  }
-
   r.patch('/sessions', async (req: Request, res: Response, next: NextFunction) => {
     const body = requestBody(req);
     const { id } = body;
@@ -175,7 +177,7 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
       }
       // Block only a collision with a DIFFERENT session — renaming to the current name is a no-op,
       // not a conflict (the user may have opened the modal and kept the name).
-      const verified = await sessionForWrite(id, body.expected);
+      const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, id, body.expected);
       if (!verified) return res.status(412).json({ error: 'session changed' });
       if (verified.live.some((s) => s.name === name && s.id !== id)) {
         return res.status(409).json({ error: 'exists' });
@@ -191,7 +193,7 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
     if (!isTerminalSessionId(session)) return res.status(400).json({ error: 'bad session id' });
     try {
       if (isSessionId(session)) {
-        const verified = await sessionForWrite(session, requestBody(req).expected);
+        const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, session, requestBody(req).expected);
         if (!verified) return res.status(412).json({ error: 'session changed' });
         await commands.killSession(session, verified.target);
         notify('confirmEmpty');

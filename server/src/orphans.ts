@@ -26,7 +26,9 @@ import {
 } from './agents/scanUtils.js';
 import type { AgentDriver } from './agents/index.js';
 import type { AgentProcess, RunCommand } from './agents/scanUtils.js';
-import type { TmuxPane, TmuxSession, TmuxWindow } from './tmux/commands.js';
+import type { TmuxSession, launchAgentPane, readAgentLaunchPane } from './tmux/commands.js';
+import { resolveAgentIdentity, type ForegroundProcessIdentity, type ProcessContext } from './agent-runtime/adapter.js';
+import { createLocalAgentProcessContext } from './agent-runtime/tmuxRuntime.js';
 
 interface OrphanCandidate extends Partial<AgentProcess> {
   pid: number;
@@ -49,10 +51,8 @@ export interface OrphanScanResult {
 }
 interface OrphanCommands {
   listSessions(): Promise<TmuxSession[]>;
-  newSession(name: string, cwd?: string | null, command?: string | null): Promise<string>;
-  listWindows(sessionId: string): Promise<TmuxWindow[]>;
-  newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null): Promise<string>;
-  listPanes(windowId: string): Promise<TmuxPane[]>;
+  launchAgentPane: typeof launchAgentPane;
+  readAgentLaunchPane: typeof readAgentLaunchPane;
 }
 interface ScanOptions {
   run?: RunCommand;
@@ -72,7 +72,9 @@ interface ScanOptions {
 type ScanFunction = (options?: ScanOptions) => Promise<OrphanCandidate[]>;
 interface TakeoverDependencies {
   commands: OrphanCommands;
+  sessionForWrite?: (id: string, expected: unknown) => Promise<TmuxSession | null>;
   scanFn?: ScanFunction;
+  processContext?: ProcessContext;
   scanOpts?: ScanOptions;
   killProc?: (pid: number, signal: NodeJS.Signals) => unknown;
   delay?: (milliseconds: number) => Promise<unknown>;
@@ -89,6 +91,7 @@ interface TakeoverInput {
 export interface TakeoverResult {
   error?: string;
   status?: number;
+  code?: string;
   session?: string;
   name?: string | null;
   window?: string;
@@ -130,12 +133,13 @@ export function parseClaudeProcs(psOut: unknown): AgentProcess[] {
 // or a new window of an existing session ('window'), so handmux can steer the continued conversation.
 // Everything is re-verified server-side — the client's pid/sessionId are inputs to a fresh scan, never
 // trusted directly. The original process is SIGTERM'd only AFTER the resumed agent is confirmed up
-// (foreground command is no longer the shell) AND re-confirmed still the same orphan (guards pid reuse):
+// (launch pane and Agent identity verified) AND re-confirmed still the same orphan (guards pid reuse):
 // `<agent> resume` appends to the SAME session file with no OS lock (verified for Claude), so two live
 // writers corrupt history — killing guarantees a single writer. Injectable deps make it unit-testable.
 export async function takeoverOrphan(
   {
-    commands, scanFn = scanOrphans, scanOpts = {},
+    commands, sessionForWrite, scanFn = scanOrphans, scanOpts = {},
+    processContext = createLocalAgentProcessContext({ batchTerminals: false }),
     killProc = (pid, sig) => process.kill(pid, sig),
     delay = (ms) => new Promise((r) => setTimeout(r, ms)),
     pollTries = 16, pollMs = 400,
@@ -145,6 +149,15 @@ export async function takeoverOrphan(
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return { error: 'bad pid', status: 400 };
   // Both agents use UUID session ids; validate up front (takeover types the id into a shell via send-keys).
   if (!isSessionUuid(sessionId)) return { error: 'bad session id', status: 400 };
+
+  // Only pre-picker clients may omit the target. Never reinterpret a bad selection as creation.
+  const destination = record(target);
+  const windowTarget = destination?.mode === 'window' && isSessionId(destination.session)
+    ? { session: destination.session, expected: destination.expected } : null;
+  const freshTarget = destination?.mode === 'new' && !('session' in destination) && !('expected' in destination);
+  if (!freshTarget && !windowTarget) {
+    return { error: 'bad takeover target', code: 'ORPHAN_TARGET_INVALID', status: 400 };
+  }
 
   const { tmuxMembership: _displayOnly, ...fresh } = scanOpts;
   const scan = async () => {
@@ -163,16 +176,16 @@ export async function takeoverOrphan(
     ? agent.sessions.managedResumeCmd(sessionId)
     : agent.sessions.resumeArgs(sessionId).join(' ');
 
-  let sid: string;
-  let wid: string | undefined;
-  let name: string | null = null; // the target session NAME — returned so the client can bind it into its session list
-  const targetRecord = record(target) || { mode: 'new' };
-  if (targetRecord.mode === 'window') {
-    if (!isSessionId(targetRecord.session)) return { error: 'bad target session', status: 400 };
-    sid = targetRecord.session;
-    name = (await commands.listSessions()).find((s) => s.id === sid)?.name || null;
-    wid = await commands.newWindow(sid, o.cwd, agent.procName, cmd);
+  const stale = { error: 'terminal changed', code: 'ORPHAN_TARGET_INVALID', status: 409 };
+  let launchTarget: string | TmuxSession;
+  if (windowTarget) {
+    const expected = record(windowTarget.expected);
+    if (!expected?.epoch || expected.backend !== undefined) return stale;
+    const verified = await sessionForWrite?.(windowTarget.session, windowTarget.expected);
+    if (!verified || verified.projectOwned || verified.id !== windowTarget.session || !verified.epoch) return stale;
+    launchTarget = verified;
   } else {
+    let name: string | null = null;
     const existing = new Set((await commands.listSessions()).map((s) => s.name));
     // Honour a user-typed name (sanitized to tmux rules, deduped with a numeric suffix); fall back to the
     // generated `<prefix>-<dir>-<n>` when the client sent nothing.
@@ -186,30 +199,57 @@ export async function takeoverOrphan(
       }
     }
     if (!name) return { error: 'no free session name', status: 409 };
-    sid = await commands.newSession(name, o.cwd, cmd);
-    wid = (await commands.listWindows(sid))[0]?.id;
+    launchTarget = name;
   }
 
-  if (!wid) return {
-    error: 'created window unavailable', status: 500, session: sid, name,
+  let created: Awaited<ReturnType<typeof launchAgentPane>>;
+  try {
+    created = await commands.launchAgentPane(launchTarget, o.cwd, agent.procName, cmd);
+  } catch (error) {
+    if (error instanceof Error && /Session target changed|can't find session:/.test(error.message)) return stale;
+    throw error;
+  }
+  const { session, name, window, pane } = created;
+  let generation: ForegroundProcessIdentity | null = null;
+  const isRunning = async (recheck = false) => {
+    const live = await commands.readAgentLaunchPane(created);
+    if (!live) return null;
+    if (isShell(live.command)) return false;
+    const details = {
+      sessionName: name, sessionId: session, windowId: window, windowName: agent.procName,
+      paneId: pane, currentCommand: live.command, tty: live.tty,
+    };
+    // Resolve launchers and the process generation from the same fresh foreground evidence.
+    const foreground = processContext.inspectForegroundFresh?.(details).catch(() => null);
+    const identity = await resolveAgentIdentity(details, AGENTS, {
+      inspectForeground: async () => foreground ?? null,
+      ...(processContext.inspectForegroundGroupFresh ? { inspectForegroundGroup: processContext.inspectForegroundGroupFresh } : {}),
+    });
+    if (identity.kind !== 'matched' || identity.adapter.id !== agent.id) return false;
+    if (!kill) return true;
+    const current = identity.process ?? await foreground;
+    if (!current || current.startedAt === undefined) return false;
+    if (!recheck) generation = current;
+    return generation?.pid === current.pid && generation.startedAt === current.startedAt && generation.tty === current.tty;
   };
   let up = false;
-  let pane = null;
   for (let i = 0; i < pollTries && !up; i++) {
     await delay(pollMs);
-    try {
-      const p = (await commands.listPanes(wid))[0];
-      if (p) { pane = p.id; if (!isShell(p.command)) up = true; }
-    } catch { /* window/pane not ready yet */ }
+    const running = await isRunning().catch(() => false);
+    if (running === null) return stale;
+    up = running;
   }
 
   let killed = false;
   if (kill && up) {
-    const still = (await scan())?.find((x) => x.pid === pid && x.sessionId === sessionId);
-    if (still) { try { killProc(pid, 'SIGTERM'); killed = true; } catch { /* already exited */ } }
+    const still = (await scan())?.find(x => x.pid === pid && x.sessionId === sessionId && x.agent === o.agent);
+    const running = await isRunning(true).catch(() => false);
+    if (running === null) return stale;
+    if (still && running) {
+      try { killProc(pid, 'SIGTERM'); killed = true; } catch { /* already exited */ }
+    }
   }
-  // claudeUp kept in the response for back-compat with the existing web client; agentUp is the neutral name.
-  return { session: sid, name, window: wid, pane, agentUp: up, claudeUp: up, killed, agent: agent.id };
+  return { session, name, window, pane, agentUp: up, claudeUp: up, killed, agent: agent.id };
 }
 
 // The general process helper flattens command errors to empty output. For membership,
