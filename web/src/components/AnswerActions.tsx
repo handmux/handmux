@@ -6,7 +6,7 @@ import { useBackButton } from '../hooks/useBackButton.js';
 import { getLangCode, t } from '../i18n';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import { AnswerImageDialog } from './AnswerImageDialog.js';
-import { CheckIcon, CopyIcon, ImageIcon, InfoIcon } from './icons.js';
+import { CheckIcon, CopyIcon, InfoIcon, ShareIcon } from './icons.js';
 
 type AnswerInfo = NonNullable<ConversationTimelineMessage['answerInfo']>;
 
@@ -106,7 +106,7 @@ export function AnswerActions({ text, prompt, info, children }: {
       onClick={() => {
         if (shouldKeepKeyboard(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
         setOpen('image');
-      }}><ImageIcon /></button>
+      }}><ShareIcon /></button>
     {showInfo && <button type="button" ref={anchor} aria-label={t('chat.answer.info')}
       aria-expanded={open === 'info'} onClick={() => setOpen(open === 'info' ? null : 'info')}><InfoIcon /></button>}
     {showInfo && open === 'info' && <AnswerPopover info={info} anchor={anchor} close={() => setOpen(null)} />}
