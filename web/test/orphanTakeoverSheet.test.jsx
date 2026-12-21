@@ -47,27 +47,59 @@ describe('OrphanTakeoverSheet', () => {
     expect(targets.map((button) => button.textContent)).toEqual(['新建终端', 'work']);
   });
 
-  it('prefills the name field + computer command with the server default, and edits flow through', async () => {
-    const onConfirm = vi.fn(() => Promise.resolve());
-    await render({ onConfirm });
+  const enterName = async value => {
     const input = container.querySelector('.bind-input');
-    expect(input.value).toBe('cc-proj-1'); // prefilled from orphan.suggestedName
-    expect(container.querySelector('.orphan-cmd').textContent).toBe('handmux open cc-proj-1');
-    // Bypass React's patched value setter so its tracker stays stale and onChange actually fires.
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     await act(async () => {
-      setValue.call(input, 'my-work');
+      setValue.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+  };
+
+  it('leaves the name blank even with a suggestion and never guesses an automatic command', async () => {
+    const onConfirm = vi.fn();
+    await render({ onConfirm });
+    const input = container.querySelector('.bind-input');
+    expect(input.value).toBe('');
+    expect(input.placeholder).toBe('留空自动命名');
+    expect(container.querySelector('.orphan-cmd')).toBeNull();
+    await enterName('my-work');
     expect(container.querySelector('.orphan-cmd').textContent).toBe('handmux open my-work');
+    await enterName('');
+    expect(container.querySelector('.orphan-cmd')).toBeNull();
+    await click(container.querySelector('.bind-confirm'));
+    expect(onConfirm).toHaveBeenCalledWith({ target: { mode: 'new' }, kill: true });
   });
 
-  it('confirms with new-session target + kill + the typed name by default', async () => {
-    const onConfirm = vi.fn(() => Promise.resolve());
-    await render({ onConfirm });
-    await click(container.querySelector('.bind-confirm'));
-    expect(onConfirm).toHaveBeenCalledWith({ target: { mode: 'new' }, kill: true, name: 'cc-proj-1' });
-  });
+  it.each([['bad name', '只能用'], [' valid', '只能用'], ['valid ', '只能用'], [' ', '只能用'], ['x'.repeat(17), '只能用'], ['work', '已存在']])(
+    'keeps the terminal name editable after rejecting %s', async (name, message) => {
+      const onConfirm = vi.fn();
+      await render({ onConfirm });
+      await enterName(name);
+      expect(container.querySelector('.orphan-cmd')).toBeNull();
+      await click(container.querySelector('.bind-confirm'));
+      expect(container.querySelector('[role=alert]').textContent).toContain(message);
+      expect(onConfirm).not.toHaveBeenCalled();
+      await enterName('My--Work-');
+      expect(container.querySelector('[role=alert]')).toBeNull();
+      expect(container.querySelector('.orphan-cmd').textContent).toBe('handmux open My--Work-');
+      await click(container.querySelector('.bind-confirm'));
+      expect(onConfirm).toHaveBeenCalledWith({ target: { mode: 'new' }, kill: true, name: 'My--Work-' });
+    });
+
+  it.each([['ORPHAN_NAME_TAKEN', '已存在'], ['ORPHAN_NAME_INVALID', '只能用']])(
+    'keeps the new terminal target on %s and allows corrections', async (code, message) => {
+      const onConfirm = vi.fn().mockRejectedValueOnce(new ApiError('name', 409, null, code));
+      await render({ onConfirm });
+      await enterName('chosen');
+      await click(container.querySelector('.bind-confirm'));
+      expect(container.querySelector('[role=alert]').textContent).toContain(message);
+      expect(container.querySelector('.bind-input').value).toBe('chosen');
+      expect(container.querySelector('.orphan-cmd')).toBeNull();
+      await enterName('retry');
+      await click(container.querySelector('.bind-confirm'));
+      expect(onConfirm).toHaveBeenLastCalledWith({ target: { mode: 'new' }, kill: true, name: 'retry' });
+    });
 
   it('confirms into an existing session with kill toggled off', async () => {
     const onConfirm = vi.fn(() => Promise.resolve());
@@ -110,7 +142,7 @@ describe('OrphanTakeoverSheet', () => {
     await render({ orphan: { ...orphan, pid: 101, suggestedName: 'next' } });
     await act(async () => reject(new ApiError('stale', 409, null, 'ORPHAN_TARGET_INVALID')));
     expect(container.querySelector('[role=alert]')).toBeNull();
-    expect(container.querySelector('.bind-input').value).toBe('next');
+    expect(container.querySelector('.bind-input').value).toBe('');
   });
 
   it('hides unsafe desktop commands for existing terminal names', async () => {

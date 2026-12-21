@@ -334,24 +334,45 @@ describe('takeoverOrphan', () => {
     expect(killed).toEqual([]);
   });
 
-  it('honours a user-typed session name (sanitized to tmux rules)', async () => {
+  it('preserves an explicit name including repeated and trailing hyphens', async () => {
     const created = [];
     const out = await takeoverOrphan({
       processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
-    }, { pid: 4717, sessionId: UUID, kill: false, name: 'My Work!!' });
-    expect(created).toEqual(['My-Work']); // spaces/punct → single hyphen, trimmed
-    expect(out).toMatchObject({ name: 'My-Work' });
+    }, { ...orphan, kill: false, name: 'My--Work-' });
+    expect(created).toEqual(['My--Work-']);
+    expect(out).toMatchObject({ name: 'My--Work-' });
   });
 
-  it('dedupes a user-typed name that collides with an existing session', async () => {
+  it.each(['My Work!!', ' work', 'work ', ' ', 'a'.repeat(17), 42, null])('rejects invalid names without launching (%j)', async name => {
+    const out = await takeoverOrphan({ commands: {}, scanFn: async () => [orphan] }, { ...orphan, name });
+    expect(out).toMatchObject({ status: 400, code: 'ORPHAN_NAME_INVALID' });
+  });
+
+  it('does not rename or launch when a typed name is taken', async () => {
     const created = [];
     const out = await takeoverOrphan({
-      processContext, commands: fakeCommands({ paneCmds: ['claude'], existing: [{ id: '$1', name: 'jly' }], created }),
+      processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
-    }, { pid: 4717, sessionId: UUID, kill: false, name: 'jly' });
-    expect(created).toEqual(['jly-2']); // 'jly' taken → numeric suffix
-    expect(out).toMatchObject({ name: 'jly-2' });
+    }, { ...orphan, kill: false, name: 'jly' });
+    expect(created).toEqual([]);
+    expect(out).toMatchObject({ status: 409, code: 'ORPHAN_NAME_TAKEN' });
+  });
+
+  it.each(['', 'cc-zxy-2'])('only retries an automatic name after a creation race (%j)', async name => {
+    const attempts = [];
+    const commands = fakeCommands({ paneCmds: ['claude'], existing: [{ name: 'cc-zxy-1' }] });
+    const launch = commands.launchAgentPane;
+    commands.launchAgentPane = async candidate => {
+      attempts.push(candidate);
+      if (attempts.length === 1) throw new Error('duplicate session: ' + candidate + '\n');
+      return launch(candidate);
+    };
+    const out = await takeoverOrphan({
+      processContext, commands, scanFn: async () => [orphan], delay: nap,
+    }, { ...orphan, kill: false, name });
+    expect(attempts).toEqual(name ? ['cc-zxy-2'] : ['cc-zxy-2', 'cc-zxy-3']);
+    expect(out).toMatchObject(name ? { status: 409, code: 'ORPHAN_NAME_TAKEN' } : { name: 'cc-zxy-3' });
   });
 
   it('falls back to the generated name when no name is sent', async () => {

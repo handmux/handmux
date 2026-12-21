@@ -5,7 +5,7 @@ import os from 'node:os';
 import { parseTmuxRows, tmuxFormat } from './format.js';
 import { TmuxPaneOutputCapture } from './paneOutputCapture.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
-import { sgrMouseReport } from '../terminalBackendProtocol.js';
+import { isValidSessionName, sgrMouseReport } from '../terminalBackendProtocol.js';
 import { submitStartupCommand } from '../terminalStartup.js';
 
 export interface TmuxSession { id: string; name: string; epoch?: string; logicalId?: string | null; projectOwned?: boolean }
@@ -58,12 +58,7 @@ export const isPaneId = (value: unknown): value is string => typeof value === 's
 export const isWindowId = (value: unknown): value is string => typeof value === 'string' && /^@\d+$/.test(value);
 export const isSessionId = (value: unknown): value is string => typeof value === 'string' && /^\$\d+$/.test(value);
 
-// Letters, digits and hyphens only (1-16 chars). A positive allowlist sidesteps tmux's target
-// syntax entirely (no '.'/':' separators, no whitespace, no control chars) and is trivial to
-// mirror on the client. Only NEW session names are validated — binding an existing PC-made name
-// (which may contain spaces) checks existence first and never calls this.
-export const isValidSessionName = (value: unknown): value is string =>
-  typeof value === 'string' && /^[A-Za-z0-9-]{1,16}$/.test(value);
+export { isValidSessionName };
 
 // Optional startup command run in a freshly-created window/session (e.g. "claude"). It's typed via
 // send-keys + Enter, so it must be a single line: reject control chars (newline/CR/tab included) and

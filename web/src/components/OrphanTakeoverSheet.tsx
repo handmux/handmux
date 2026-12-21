@@ -1,3 +1,4 @@
+import { isValidSessionName } from '../../../server/src/terminalBackendProtocol.js';
 import { useEffect, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { t } from '../i18n';
@@ -17,7 +18,6 @@ export interface OrphanSession {
   cwd: string;
   cwdLabel?: string;
   snippet?: string;
-  suggestedName?: string;
   state?: string;
 }
 
@@ -54,7 +54,7 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
   const [target, setTarget] = useState<'new' | TmuxSession | null>('new');
   const [reload, setReload] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [name, setName] = useState(orphan.suggestedName || '');
+  const [name, setName] = useState('');
   const [kill, setKill] = useState(getOrphanKill);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -70,14 +70,17 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
     return () => { cancelled = true; };
   }, [reload]);
 
-  // The name the computer command shows — the editable field for a new session, else the picked session's name.
-  const displayName = target === 'new'
-    ? (name.trim() || orphan.suggestedName || '')
-    : target?.name || '';
+  const displayName = target === 'new' ? name : target?.name || '';
+  const nameTaken = target === 'new' && sessions.some(s => s.name === displayName);
+  const nameInvalid = target === 'new' && !!displayName && !isValidSessionName(displayName);
   const select = (choice: 'new' | TmuxSession) => { setTarget(choice); setError(''); };
 
   const submit = async (): Promise<void> => {
     if (busy || !target) return;
+    if (nameInvalid || nameTaken) {
+      setError(t(nameInvalid ? 'bind.invalidName' : 'bind.alreadyExists'));
+      return;
+    }
     setBusy(true); setError('');
     setOrphanKill(kill); // remember the choice for next time
     const tgt: OrphanTakeoverTarget = target === 'new'
@@ -86,7 +89,7 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
       await onConfirm({
         target: tgt,
         kill,
-        ...(target === 'new' ? { name: name.trim() } : {}),
+        ...(target === 'new' && displayName ? { name: displayName } : {}),
       });
     } // success → App closes this sheet
     catch (cause) {
@@ -95,6 +98,10 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
         setTarget(null);
         setReload(n => n + 1);
         setError(t('inbox.orphans.targetChanged'));
+      } else if (cause instanceof ApiError && cause.code === 'ORPHAN_NAME_TAKEN') {
+        setError(t('bind.alreadyExists'));
+      } else if (cause instanceof ApiError && cause.code === 'ORPHAN_NAME_INVALID') {
+        setError(t('bind.invalidName'));
       } else setError(t('inbox.orphans.failed'));
     }
   };
@@ -138,7 +145,7 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
                 className="bind-input"
                 aria-label={t('inbox.orphans.nameLabel')}
                 disabled={busy} value={name}
-                placeholder={t('bind.invalidName')}
+                placeholder={t('newwindow.name_placeholder')}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => {
                   setName(event.target.value); setError('');
                 }}
@@ -156,7 +163,7 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
               </button>
             </div>
             <div className="orphan-help">{t('inbox.orphans.killWhy')}</div>
-            {target && /^[A-Za-z0-9][A-Za-z0-9-]{0,15}$/.test(displayName) && <div className="orphan-help">
+            {target && !nameTaken && !error && isValidSessionName(displayName) && !displayName.startsWith('-') && <div className="orphan-help">
               {t('inbox.orphans.reopenPre')}{' '}
               <code className="orphan-cmd">handmux open {displayName}</code>
             </div>}

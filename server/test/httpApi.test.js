@@ -1858,6 +1858,10 @@ describe('orphans routes', () => {
     expect(launchAgentPane.mock.calls[0][0]).toEqual(expected);
     await send({ mode: 'new' }, 'chosen-name').expect(200);
     expect(launchAgentPane.mock.calls[1][0]).toBe('chosen-name');
+    expect((await send({ mode: 'new' }, 'bad name').expect(400)).body.code).toBe('ORPHAN_NAME_INVALID');
+    launchAgentPane.mockRejectedValueOnce(new Error('duplicate session: raced\n'));
+    expect((await send({ mode: 'new' }, 'raced').expect(409)).body.code).toBe('ORPHAN_NAME_TAKEN');
+    expect(launchAgentPane).toHaveBeenCalledTimes(3);
   });
 
   it('GET /api/orphans requires auth', async () => {

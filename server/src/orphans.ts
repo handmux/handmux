@@ -18,11 +18,11 @@
 import os from 'node:os';
 import path from 'node:path';
 import { AGENTS, getAgent } from './agents/index.js';
-import { isSessionId, runTmux } from './tmux/commands.js';
+import { isSessionId, isValidSessionName, runTmux } from './tmux/commands.js';
 import { isTmuxServerAbsent, tmuxFormat } from './tmux/format.js';
 import {
   defaultRun, parseAgentProcs, parsePaneMembership, findOrphans,
-  takeoverSessionName, sanitizeSessionName, freeSessionName, isShell, lsofCwd, isSessionUuid, normTty,
+  takeoverSessionName, isShell, lsofCwd, isSessionUuid, normTty,
 } from './agents/scanUtils.js';
 import type { AgentDriver } from './agents/index.js';
 import type { AgentProcess, RunCommand } from './agents/scanUtils.js';
@@ -164,6 +164,10 @@ export async function takeoverOrphan(
     return { error: 'bad takeover target', code: 'ORPHAN_TARGET_INVALID', status: 400 };
   }
 
+  if (freshTarget && wantName !== undefined && wantName !== '' && !isValidSessionName(wantName)) {
+    return { error: 'bad session name', code: 'ORPHAN_NAME_INVALID', status: 400 };
+  }
+
   const { tmuxMembership: _displayOnly, ...fresh } = scanOpts;
   const scan = async () => {
     try { return await scanFn(fresh); }
@@ -182,37 +186,36 @@ export async function takeoverOrphan(
     : agent.sessions.resumeArgs(sessionId).join(' ');
 
   const stale = { error: 'terminal changed', code: 'ORPHAN_TARGET_INVALID', status: 409 };
-  let launchTarget: string | TmuxSession;
+  const taken = { error: 'session name already in use', code: 'ORPHAN_NAME_TAKEN', status: 409 };
+  let created: Awaited<ReturnType<typeof launchAgentPane>> | undefined;
   if (windowTarget) {
     const expected = record(windowTarget.expected);
     if (!expected?.epoch || expected.backend !== undefined) return stale;
     const verified = await sessionForWrite?.(windowTarget.session, windowTarget.expected);
     if (!verified || verified.projectOwned || verified.id !== windowTarget.session || !verified.epoch) return stale;
-    launchTarget = verified;
-  } else {
-    let name: string | null = null;
-    const existing = new Set((await commands.listSessions()).map((s) => s.name));
-    // Honour a user-typed name (sanitized to tmux rules, deduped with a numeric suffix); fall back to the
-    // generated `<prefix>-<dir>-<n>` when the client sent nothing.
-    const wanted = sanitizeSessionName(wantName);
-    if (wanted) {
-      name = freeSessionName(wanted, existing);
-    } else {
-      for (let i = 1; i < 1000 && !name; i++) {
-        const cand = takeoverSessionName(o.cwdLabel, i, agent.takeoverPrefix);
-        if (!existing.has(cand)) name = cand;
-      }
+    try {
+      created = await commands.launchAgentPane(verified, o.cwd, agent.procName, cmd);
+    } catch (error) {
+      if (error instanceof Error && /Session target changed|can't find session:/.test(error.message)) return stale;
+      throw error;
     }
-    if (!name) return { error: 'no free session name', status: 409 };
-    launchTarget = name;
-  }
-
-  let created: Awaited<ReturnType<typeof launchAgentPane>>;
-  try {
-    created = await commands.launchAgentPane(launchTarget, o.cwd, agent.procName, cmd);
-  } catch (error) {
-    if (error instanceof Error && /Session target changed|can't find session:/.test(error.message)) return stale;
-    throw error;
+  } else {
+    const existing = new Set((await commands.listSessions()).map((s) => s.name));
+    const explicit = typeof wantName === 'string' ? wantName : '';
+    for (let i = 1; i < 1000; i++) {
+      const candidate = explicit || takeoverSessionName(o.cwdLabel, i, agent.takeoverPrefix);
+      if (!existing.has(candidate)) {
+        try {
+          created = await commands.launchAgentPane(candidate, o.cwd, agent.procName, cmd);
+          break;
+        } catch (error) {
+          // Only a definite new-session collision is safe to retry. A later failure may have launched the agent.
+          if (!(error instanceof Error) || error.message.trim() !== `duplicate session: ${candidate}`) throw error;
+        }
+      }
+      if (explicit) return taken;
+    }
+    if (!created) return taken;
   }
   const { session, name, window, pane } = created;
   let generation: ForegroundProcessIdentity | null = null;

@@ -1,3 +1,4 @@
+import { isValidSessionName } from '../../../server/src/terminalBackendProtocol.js';
 import { isRexSessionBinding, terminalSessionBackend, terminalSessionLabel } from '../terminalSessions.js';
 import type { TerminalBackend, TerminalSessionIdentity } from '../terminalSessions.js';
 import { useEffect, useRef, useState } from 'react';
@@ -12,11 +13,6 @@ import StartupCmdPicker from './StartupCmdPicker.jsx';
 import TerminalSessionName from './TerminalSessionName.js';
 import { useBackButton } from '../hooks/useBackButton.js';
 import { ChevronRightIcon, CommandIcon, PlusIcon, XIcon } from './icons.jsx';
-
-// Mirrors the server's isValidSessionName: letters, digits, hyphens, 1-16 chars. Applied only when
-// CREATING a session — binding picks from a list of existing names (which may contain spaces), so no
-// regex is needed on that path.
-const NEW_NAME_RE = /^[A-Za-z0-9-]{1,16}$/;
 
 interface HostSession extends TerminalSessionIdentity {
   projectOwned?: boolean;
@@ -127,7 +123,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     const exists = sessions.some((s) => terminalSessionBackend(s) === backend
       && (backend === 'rex' ? s.displayName : s.name) === n);
     if (alreadyBound || exists) { setError(t('bind.alreadyExists')); return; }
-    if (!NEW_NAME_RE.test(n)) { setError(t('bind.invalidName')); return; }
+    if (!isValidSessionName(n)) { setError(t('bind.invalidName')); return; }
     setBusy(true); setError('');
     const cmd = commands[view];
     const startup = history?.ref ?? (cmd || undefined);
@@ -255,7 +251,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
             {error && <div className="bind-error" role="alert">{error}</div>}
             <div className="settings-hint">{backend === 'rex' ? t('bind.rexDesktopHint') : !showDesktopCommand ? t('bind.desktopDashHint') : <>
               {t('bind.desktopHint')}
-              <code>handmux open {NEW_NAME_RE.test(name.trim()) ? name.trim() : t('bind.commandName')}</code>
+              <code>handmux open {isValidSessionName(name.trim()) ? name.trim() : t('bind.commandName')}</code>
             </>}</div>
             <div className="settings-btns bind-actions">
               <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>

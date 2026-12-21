@@ -1,3 +1,7 @@
+// New names only. Existing terminals may use names outside this allowlist.
+export const isValidSessionName = (value: unknown): value is string =>
+  typeof value === 'string' && /^[A-Za-z0-9-]{1,16}$/.test(value);
+
 export interface TerminalBackendCapabilities {
   snapshot: boolean;
   live: boolean;
