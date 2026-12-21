@@ -51,9 +51,9 @@ it('loads project history on demand, sorts, reserves occupied rows for explanati
   expect(fetch).toHaveBeenCalledTimes(2);
   click(/Latest/);
   fireEvent.change(screen.getByDisplayValue('Latest'),{target:{value:'Edited'}});
-  click('恢复并打开');
-  await screen.findByRole('alert');
-  click('恢复并打开');
+  click('继续对话');
+  expect((await screen.findByRole('alert')).textContent).toContain('此对话已变化或被占用，请刷新后重新选择。');
+  click('继续对话');
   await waitFor(()=>expect(save).toHaveBeenCalledWith(expect.objectContaining({name:'Edited'}),history));
   expect(requests[0]).toEqual({agentId:'codex',name:'Edited',responsibilities:'',history,requestId:expect.any(String)});
   expect(requests[1]).toEqual(requests[0]);
@@ -100,7 +100,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   fireEvent.keyDown(name,{key:'Enter'});
   expect(document.activeElement).not.toBe(name);
   expect(create).not.toHaveBeenCalled();
-  click('恢复并打开');
+  click('继续对话');
   await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));
   const [path,options]=fetch.mock.calls[2]!;
   expect(path).toBe('/api/windows');
@@ -108,10 +108,10 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   expect(readStartup()).toEqual({kind:'agent',agent:'handmux codex',terminal:''});
   rerender(view(true,'$2'));
   expect(screen.queryByText('Latest')).toBeNull();
-  expect(screen.queryByText('恢复并打开')).toBeNull();
+  expect(screen.queryByText('继续对话')).toBeNull();
   rerender(view(false));rerender(view(true));
   expect(screen.queryByText('Latest')).toBeNull();
-  expect(screen.getByRole('button',{name:'新建会话',pressed:true})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'新对话',pressed:true})).toBeTruthy();
   expect(screen.getByRole('button',{name:'选历史',pressed:false})).toBeTruthy();
 });
 
@@ -128,19 +128,19 @@ it('clears the choice on backend change and uses the selected home directory for
     <BindSession open canCreateRex onBound={onBound} bound={[]} onClose={()=>{}}/>
   </AgentCatalogProvider>);
   click('新建 Agent');
-  fireEvent.change(screen.getByRole('textbox',{name:'会话名称'}),{target:{value:'test'}});
+  fireEvent.change(screen.getByRole('textbox',{name:'终端名称'}),{target:{value:'test'}});
   click(/选历史/);
   await screen.findByText('Latest');click(/Latest/);
   click('Rex');
   expect(screen.queryByText('Latest')).toBeNull();
   click(/选历史/);
   await screen.findByText('Latest');click(/Latest/);
-  const name=screen.getByRole('textbox',{name:'会话名称'});
+  const name=screen.getByRole('textbox',{name:'终端名称'});
   name.focus();
   fireEvent.keyDown(name,{key:'Enter'});
   expect(document.activeElement).not.toBe(name);
   expect(fetch).toHaveBeenCalledTimes(3);
-  click('恢复并打开');
+  click('继续对话');
   await waitFor(()=>expect(onBound).toHaveBeenCalledWith(binding));
   expect(fetch.mock.calls.slice(1).map(([,opt])=>JSON.parse(String(opt.body)))).toEqual([
     {agentId:'codex',cwd:'',backend:'tmux'},{agentId:'codex',cwd:'',backend:'rex'},
@@ -163,7 +163,9 @@ it('keeps manual names and responsibilities across replacing, backing out and cl
   fireEvent.change(description,{target:{value:'Preserved'}});
   click(/选历史/);
   await screen.findByText('Today');
-  expect(screen.getByRole('dialog',{name:'codex 历史会话'})).toBeTruthy();
+  expect(screen.getByRole('dialog',{name:'codex 历史对话'})).toBeTruthy();
+  expect(screen.getByText('来自 codex · 当前目录')).toBeTruthy();
+  expect(screen.getByTitle('/work').textContent).toContain('/work');
   expect(screen.getByRole('searchbox')).not.toBe(document.activeElement);
   expect(screen.getAllByRole('heading').map(node=>node.textContent)).toEqual(['今天','昨天','更早']);
   expect(screen.getByRole('button',{name:/Today/}).textContent).toContain('刚刚');
@@ -180,8 +182,8 @@ it('keeps manual names and responsibilities across replacing, backing out and cl
   expect(screen.getByDisplayValue('Custom')).toBeTruthy();
   expect(screen.queryByDisplayValue('Preserved')).toBeNull();
   expect(screen.getByRole('button',{name:'选历史',pressed:true})).toBeTruthy();
-  click('新建会话');
-  expect(screen.getByRole('button',{name:'新建会话',pressed:true})).toBeTruthy();
+  click('新对话');
+  expect(screen.getByRole('button',{name:'新对话',pressed:true})).toBeTruthy();
   expect(screen.getByDisplayValue('Preserved')).toBeTruthy();
   expect(screen.getByDisplayValue('Custom')).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
@@ -204,12 +206,12 @@ it('refreshes failed project terminal history without replacing the draft or lau
   click(/选历史/);
   await screen.findByRole('alert');
   click('重试');
-  await screen.findByText('此目录暂无历史会话');
+  await screen.findByText('此目录暂无历史对话');
   click('刷新');
   await screen.findByText('Older');
   click(/Older/);
   expect(create).not.toHaveBeenCalled();
-  click('恢复并打开');
+  click('继续对话');
   await waitFor(()=>expect(create).toHaveBeenCalledWith('proj','/work',{agentId:'codex',sessionId:'old'}));
   expect(localStorage.getItem('tw_startup_cmd')).toBe('custom');
   expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({agentId:'codex',cwd:'/work',backend:'tmux'});
@@ -229,9 +231,9 @@ it('shows separate modes, elapsed time and distinct occupancy badges, and only f
   render(<AgentCatalogProvider descriptors={adapters} loaded>
     <NewWindowModal open defaultCwd="/work" initialCommand="handmux codex" onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>);
-  const mode=screen.getByRole('group',{name:'Agent 会话'});
+  const mode=screen.getByRole('group',{name:'对话'});
   expect(mode.querySelectorAll('button')).toHaveLength(2);
-  click('新建会话');
+  click('新对话');
   expect(fetch).not.toHaveBeenCalled();
   click('选历史');
   await screen.findByText('Recent');
@@ -241,17 +243,17 @@ it('shows separate modes, elapsed time and distinct occupancy badges, and only f
   expect(stamp.dateTime).toBe(new Date(now-5*60_000).toISOString());
   expect(screen.getByRole('button',{name:/Active.*2\s*小时前/})).toBeTruthy();
   expect(screen.getByRole('button',{name:/Assigned.*3\s*天前/})).toBeTruthy();
-  for(const [state,label] of [['bound','已绑定项目'],['pending','正在确认'],['running','运行中']] as const){
+  for(const [state,label] of [['bound','项目占用'],['pending','正在确认'],['running','运行中']] as const){
     const badge=screen.getByText(label);
     expect(badge.classList.contains(state)).toBe(true);
     expect(badge.closest('button')?.hasAttribute('aria-pressed')).toBe(false);
   }
   fireEvent.click(recent);
   expect(screen.getByRole('button',{name:/Recent.*5\s*分钟前/}).querySelector('time')?.title).toBe(stamp.title);
-  expect(screen.getByRole('button',{name:'新建会话',pressed:false})).toBeTruthy();
-  click('新建会话');
+  expect(screen.getByRole('button',{name:'新对话',pressed:false})).toBeTruthy();
+  click('新对话');
   expect(screen.queryByText('Recent')).toBeNull();
-  expect(screen.queryByText('恢复并打开')).toBeNull();
+  expect(screen.queryByText('继续对话')).toBeNull();
   expect(create).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledOnce();
 });
@@ -266,7 +268,7 @@ it('explains one occupied conversation at a time without changing the choice or 
   click('选历史');
   fireEvent.click(await screen.findByRole('button',{name:/Latest/}));
   click('选历史');
-  const bound=await screen.findByRole('button',{name:/已绑定项目/,expanded:false});
+  const bound=await screen.findByRole('button',{name:/项目占用/,expanded:false});
   expect(bound.querySelector('svg')).toBeTruthy();
   fireEvent.click(bound);
   const reason=screen.getByRole('status');
@@ -282,17 +284,17 @@ it('explains one occupied conversation at a time without changing the choice or 
   expect(screen.queryByRole('status')).toBeNull();
   fireEvent.click(bound);
   fireEvent.change(screen.getByRole('searchbox'),{target:{value:'bound'}});
-  expect(screen.getByRole('button',{name:/已绑定项目/,expanded:false})).toBeTruthy();
+  expect(screen.getByRole('button',{name:/项目占用/,expanded:false})).toBeTruthy();
   expect(screen.queryByRole('status')).toBeNull();
-  click(/已绑定项目/);
+  click(/项目占用/);
   expect(fetch).toHaveBeenCalledTimes(2);
   click('刷新');
-  await screen.findByRole('button',{name:/已绑定项目/,expanded:false});
+  await screen.findByRole('button',{name:/项目占用/,expanded:false});
   expect(screen.queryByRole('status')).toBeNull();
   expect(fetch).toHaveBeenCalledTimes(3);
   click('返回');
   expect(screen.getByRole('button',{name:/Latest/})).toBeTruthy();
-  expect(screen.getByRole('button',{name:'恢复并打开'})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'继续对话'})).toBeTruthy();
   expect(create).not.toHaveBeenCalled();
 });
 
@@ -341,9 +343,9 @@ it('drops history on window category changes even when custom text matches a lau
   await screen.findByText('Latest');
   click(/Latest/);
   click('终端');
-  expect(screen.queryByText('恢复并打开')).toBeNull();
+  expect(screen.queryByText('继续对话')).toBeNull();
   click('Agent');
-  expect(screen.getByRole('button',{name:'新建会话',pressed:true})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'新对话',pressed:true})).toBeTruthy();
   click('终端');
   click('新建');
   expect(create).toHaveBeenCalledWith('',undefined,'claude');

@@ -38,8 +38,8 @@ describe('Project Agent adoption picker',()=>{
  });
  it('shows quiet empty content, and retries a failed read',async()=>{
   vi.mocked(listProjectAgentCandidates).mockRejectedValueOnce(new Error('Disconnected; reconnect and retry')).mockResolvedValueOnce([]);
-  render(sheet());await screen.findByRole('alert');expect(screen.queryByText('没有可接管的 Agent')).toBeNull();
-  fireEvent.click(screen.getByRole('button',{name:'重试'}));await screen.findByText('没有可接管的 Agent');
+  render(sheet());await screen.findByRole('alert');expect(screen.queryByText('没有可移入的 Agent')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'重试'}));await screen.findByText('没有可移入的 Agent');
   expect(screen.queryByRole('alert')).toBeNull();expect(listProjectAgentCandidates).toHaveBeenCalledTimes(2);
  });
  it('adopts once per tap and reuses the same identity after a lost response',async()=>{

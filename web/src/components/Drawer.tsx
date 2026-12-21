@@ -7,7 +7,7 @@ import {reportBound} from '../push.js';
 // The drawer lists only the sessions this device has bound (stored locally) — not every live
 // tmux session. Binding/validation happens in the BindSession modal; here we just show the
 // pinned names, let the user open or unbind one, and open the bind modal. Below that, a collapsible
-// "未接管会话" section surfaces coding-agent sessions running outside tmux (orphans) — tap 接管 to resume
+// "外部 Agent" lists agents running outside tmux (orphans) — tap 在终端中继续 to resume
 // one into tmux (the takeover sheet, handled in App); see server/src/orphans.js.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listProjects, createProject, renameProject, archiveProject, getProject } from '../projectTask/api.js';

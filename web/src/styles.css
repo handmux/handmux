@@ -1178,8 +1178,10 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .agent-history time, .agent-history-results small { color: var(--project-muted, #aaa); font-size: 12px; font-variant-numeric: tabular-nums; }
 .agent-history-sheet { height: min(85dvh, 680px, var(--sheet-limit, 100dvh)); }
 .agent-history-page { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; }
-.agent-history-directory { flex: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl;
-  text-align: left; color: var(--project-muted, #aaa); font-size: 13px; }
+.agent-history-directory { flex: none; display: flex; gap: 8px; color: var(--project-muted, #aaa); font-size: 13px; }
+.agent-history-directory span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-history-directory span:first-child { flex: none; max-width: 75%; }
+.agent-history-directory span:last-child { flex: 1; direction: rtl; }
 .agent-history-page .bind-input { flex: none; width: 100%; min-width: 0; font-size: 16px; }
 .agent-history-results { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .agent-history-results h3 { margin: 10px 0 6px; font-weight: 500; }

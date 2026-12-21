@@ -14,7 +14,7 @@ import {useProjectAgentRuntime, getLastProjectAgentSelection} from './projectTas
 import {useProjectAgents, orderedProjectAgents} from './projectTask/useProjectAgents.js';
 import ProjectAgentSheet from './components/ProjectAgentSheet.js';
 import AdoptProjectItemSheet from './components/AdoptProjectItemSheet.js';
-import ProjectAgentStartupGuide from './projectTask/ProjectAgentStartupGuide.js';
+import ProjectAgentStartupGuide, { projectResumeLabel } from './projectTask/ProjectAgentStartupGuide.js';
 import ProjectPage from './projectTask/ProjectPage.js';
 import { PROJECT_GUIDELINE_FILES, ProjectSettingsSheet } from './projectTask/ProjectSettings.js';
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react';
@@ -2302,7 +2302,7 @@ function AppContent() {
       setCurrent((existing) => (existing?.session.id === session.id ? null : existing));
     } catch (error) {
       if (!handledAuth(error)) sessionDeletion.error(t(error instanceof ApiError && error.status === 412
-        ? 'app.workspaceSessionGone' : 'app.deleteFailed'));
+        ? 'app.workspaceSessionGone' : 'app.closeSessionFailed'));
     }
   }, [handledAuth, sessionDeletion, forgetDeletedSession]);
 
@@ -5742,7 +5742,8 @@ function AppContent() {
         open={!!projectRoleMenu} title={projectRoleMenu?.role.name || ''} onClose={() => {if(!projectDeleteBusyRef.current){setProjectRoleMenu(null);setProjectDeleteError(null);}}}
         actions={projectRoleMenu ? [
           ...(projectRoleMenu.launchChoice?.epoch===projectSizeEpoch?[{key:'launch-agent',icon:<PlayIcon />,
-            label:t(projectRoleMenu.launchChoice.mode==='resume'?'project.agent.resumeRun':'project.agent.launchRun'),
+            label:projectRoleMenu.launchChoice.mode==='resume'
+              ? projectResumeLabel(projectRoleMenu.launchChoice.runtime) : t('project.agent.launchRun'),
             disabled:projectDeleteBusy,onClick:launchManagedProjectRole}]:[]),
           ...(projectMenuRoles.length>1 ? [[
             {key:'move-left',icon:<ArrowUpIcon />,label:t('app.moveLeft'),disabled:projectDeleteBusy || !moveTarget(projectMenuRoles,projectRoleMenu.role.id,'left'),

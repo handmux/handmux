@@ -247,12 +247,12 @@ describe('AgentConversationActivationGuide', () => {
     const onActivationChange = vi.fn();
     render(<AgentConversationActivationGuide run={{ ...run, agentId }} controller={controller}
       onActivationChange={onActivationChange} onTerminal={() => {}} />);
-    expect(screen.getByRole('heading', { name: '接入对话' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '开始托管' }));
+    expect(screen.getByRole('heading', { name: '启用对话视图' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '启用对话视图' }));
     expect(controller.activate).not.toHaveBeenCalled();
     expect(screen.getByRole('alertdialog').textContent).not.toContain('Codex');
-    expect(screen.getByRole('heading', { name: '开始托管？' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '结束并开始托管' }));
+    expect(screen.getByRole('heading', { name: '重启 Agent 并启用对话视图？' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重启并启用' }));
     await waitFor(() => expect(controller.activate).toHaveBeenCalledOnce());
     expect(onActivationChange).toHaveBeenCalledWith({ ...run, agentId }, true);
   });
@@ -263,8 +263,8 @@ describe('AgentConversationActivationGuide', () => {
       ...readyController(), status: 'unavailable', descriptor: null, owner: null, retry,
     }} onActivationChange={() => {}} onTerminal={() => {}} />);
 
-    expect(screen.getByRole('heading', { name: '无法安全确认当前会话' })).toBeTruthy();
-    expect(screen.getByText('尚未确认可恢复的当前会话。请在终端继续，或稍后重试。')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '无法安全确认当前对话' })).toBeTruthy();
+    expect(screen.getByText('尚未确认能否继续原对话。请在终端继续，或稍后重试。')).toBeTruthy();
     expect(container.textContent).not.toContain('App Server');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(retry).toHaveBeenCalledOnce();
@@ -275,14 +275,14 @@ describe('AgentConversationActivationGuide', () => {
     const controller = { ...readyController(), status: 'waiting' as const };
     render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={controller}
       onActivationChange={() => {}} onTerminal={() => {}} />);
-    expect(screen.getByRole('heading', { name: '正在启动托管' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '正在启用对话视图' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '前往终端' })).toBeTruthy();
-    expect(screen.queryByText(/恢复尚未完成/)).toBeNull();
+    expect(screen.queryByText(/对话尚未打开/)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
-    expect(screen.queryByText(/恢复尚未完成/)).toBeNull();
+    expect(screen.queryByText(/对话尚未打开/)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(screen.getByRole('button', { name: '前往终端' })).toBeTruthy();
-    expect(screen.getByText(/恢复尚未完成/)).toBeTruthy();
+    expect(screen.getByText(/对话尚未打开/)).toBeTruthy();
   });
 
   it('keeps the timeout page pinned but clears the pin on activation failure', async () => {
@@ -290,7 +290,7 @@ describe('AgentConversationActivationGuide', () => {
     const { rerender } = render(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'discovery_timeout',
     }} onActivationChange={onActivationChange} onTerminal={() => {}} />);
-    expect(screen.getByRole('heading', { name: '托管仍未就绪' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '对话视图尚未就绪' })).toBeTruthy();
     expect(onActivationChange).not.toHaveBeenCalled();
     rerender(<AgentConversationActivationGuide run={{ ...run, agentId: 'codex' }} controller={{
       ...readyController(), status: 'error', error: 'activation_failed',
@@ -308,8 +308,8 @@ describe('AgentConversationActivationGuide', () => {
       onActivationChange={() => {}} onTerminal={onTerminal} />);
     fireEvent.click(screen.getByRole('button', { name: '前往终端' }));
     expect(onTerminal).toHaveBeenCalledOnce();
-    fireEvent.click(screen.getByRole('button', { name: '开始托管' }));
-    const confirm = screen.getByRole('button', { name: '结束并开始托管' });
+    fireEvent.click(screen.getByRole('button', { name: '启用对话视图' }));
+    const confirm = screen.getByRole('button', { name: '重启并启用' });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     expect(controller.activate).toHaveBeenCalledOnce();
@@ -338,15 +338,15 @@ describe('AgentConversationActivationGuide', () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole('button', { name: 'begin' }));
     await waitFor(() => expect(screen.getByTestId('ownership').textContent).toBe('released'));
-    expect(screen.getByText('托管启动未能完成。你可以重试，或前往终端查看当前状态。'))
+    expect(screen.getByText('未能启用对话视图。你可以重试，或前往终端查看当前状态。'))
       .toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '开始托管' }));
-    fireEvent.click(screen.getByRole('button', { name: '结束并开始托管' }));
+    fireEvent.click(screen.getByRole('button', { name: '启用对话视图' }));
+    fireEvent.click(screen.getByRole('button', { name: '重启并启用' }));
     await waitFor(() => expect(screen.getByTestId('ownership').textContent).toBe('owned'));
     expect(controller.activate).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: '前往终端' }));
-    await waitFor(() => expect(screen.queryByText('托管启动未能完成。你可以重试，或前往终端查看当前状态。'))
+    await waitFor(() => expect(screen.queryByText('未能启用对话视图。你可以重试，或前往终端查看当前状态。'))
       .toBeNull());
   });
 
@@ -453,14 +453,15 @@ describe('ConversationRecoveryGuide', () => {
     };
     const { rerender } = render(<ConversationRecoveryGuide controller={base} operation="activation"
       onTerminal={() => {}} />);
-    fireEvent.click(screen.getByRole('button', { name: '继续恢复' }));
+    expect(screen.getByRole('heading', { name: '继续原对话' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试启动' }));
     expect(recover).toHaveBeenCalledOnce();
 
     rerender(<ConversationRecoveryGuide controller={{
       ...base,
       receipt: { ...base.receipt, state: 'stale', canResume: false },
     }} operation="activation" onTerminal={() => {}} />);
-    expect(screen.queryByRole('button', { name: '继续恢复' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重试启动' })).toBeNull();
     const copy = screen.getByRole('button', { name: '复制恢复命令' });
     expect(copy.textContent).toBe('');
     expect(copy.querySelector('svg')).toBeTruthy();
@@ -477,7 +478,7 @@ describe('AgentConversationActivationGuide', () => {
       activate: vi.fn(), retry: vi.fn(),
     }} onTerminal={onTerminal} onActivationChange={() => {}} />);
     expect(screen.getByRole('heading', { name: '正在连接对话' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '开始托管' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '启用对话视图' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '前往终端' }));
     expect(onTerminal).toHaveBeenCalledOnce();
     expect(screen.queryByText(/Codex/)).toBeNull();

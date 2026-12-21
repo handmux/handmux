@@ -1123,7 +1123,7 @@ describe('Drawer (bound sessions)', () => {
     await act(async () => {
       row.querySelector('.session-section-menu').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    const unbind = [...container.querySelectorAll('.sheet-action')].find((button) => button.textContent.includes('解绑'));
+    const unbind = [...container.querySelectorAll('.sheet-action')].find((button) => button.textContent.includes('从本机移除'));
     await act(async () => { unbind.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     expect(onUnbind).toHaveBeenCalledWith('main');
     expect(onSelectSession).not.toHaveBeenCalled();
@@ -1147,7 +1147,7 @@ describe('Drawer (bound sessions)', () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  describe('未接管会话 (orphans)', () => {
+  describe('外部 Agent (orphans)', () => {
     const orphans = [
       { pid: 100, cwd: '/u/idle', cwdLabel: 'idle', sessionId: 's-idle', state: 'idle', snippet: 'resume me' },
       { pid: 200, cwd: '/u/busy', cwdLabel: 'busy', sessionId: 's-busy', state: 'busy', snippet: 'running' },
@@ -1168,7 +1168,7 @@ describe('Drawer (bound sessions)', () => {
       expect([...container.querySelectorAll('.drawer-orphan-btn')]).toHaveLength(3);
     });
 
-    it('接管 fires onTakeoverRequest for idle; disabled for busy / no history', async () => {
+    it('在终端中继续 fires onTakeoverRequest for idle; disabled for busy / no history', async () => {
       const onTakeoverRequest = vi.fn();
       await render({ orphans, onTakeoverRequest });
       await act(async () => { container.querySelector('.drawer-orphans-head').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
@@ -1176,7 +1176,7 @@ describe('Drawer (bound sessions)', () => {
       expect(btns[0].disabled).toBe(false); // idle + session
       expect(btns[1].disabled).toBe(true);  // busy
       expect(btns[2].disabled).toBe(true);  // no resumable history
-      expect(btns[2].getAttribute('title')).toBe('无可续接的历史');
+      expect(btns[2].getAttribute('title')).toBe('没有可继续的对话');
       await act(async () => { btns[0].dispatchEvent(new MouseEvent('click', { bubbles: true })); });
       expect(onTakeoverRequest).toHaveBeenCalledWith(orphans[0]);
     });
@@ -1473,10 +1473,10 @@ describe('shared project deletion',()=>{
   expect(actionButton('仅归档项目')).toBeTruthy();
   await clickAction('仅归档项目');
   expect(archiveProject).toHaveBeenCalledTimes(1);
-  expect(container.querySelector('.sheet-action.armed').textContent).toMatch(/所有设备.*Agent 配置.*保留.*会话.*文件/);
+  expect(container.querySelector('.sheet-action.armed').textContent).toMatch(/所有设备.*Agent 配置.*运行中的 Agent、终端和文件.*保留/);
   await act(async()=>container.querySelector('.sheet-action.armed').click());
   expect(archiveProject).toHaveBeenLastCalledWith('p1',1);
-  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已归档，保留运行中的会话和文件');
+  expect(document.querySelector('.action-toast.is-success')?.textContent).toBe('项目已归档，运行中的 Agent、终端和文件已保留');
   expect(projectNames()).toEqual(['Other']);
  });
  it.each(['PROJECT_TERMINAL_STOP_UNCONFIRMED','PROJECT_AGENT_STOP_UNCONFIRMED','TASK_TRANSITION_INVALID'])(
@@ -1490,7 +1490,7 @@ describe('shared project deletion',()=>{
  it('keeps local unbind separate and confirms deletion before removing catalog and own binding',async()=>{
   listProjects.mockResolvedValue([project,secondProject]);await render({rootView:'project'});await projectMenu();
   expect(actionButton('从本机移除')).toBeTruthy();await clickAction('删除项目');expect(archiveProject).not.toHaveBeenCalled();
-  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将关闭项目内所有 Agent 和终端（含托管），保留文件和代码。');
+  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将停止项目内所有 Agent 并关闭所有项目终端，保留文件和代码。');
   await act(async()=>container.querySelector('.sheet-cancel').click());expect(archiveProject).not.toHaveBeenCalled();
   let resolve;listProjects.mockImplementationOnce(()=>new Promise(r=>{resolve=r;}));await render({rootView:'session'});await render({rootView:'project'});
   archiveProject.mockResolvedValue({...project,archivedAt:'now',version:2});await projectMenu();await clickAction('删除项目');
@@ -1515,7 +1515,7 @@ describe('shared project deletion',()=>{
   archiveProject.mockRejectedValueOnce(failure).mockResolvedValue({...project,archivedAt:'now',version:3});getProject.mockResolvedValue({...project,version:2});
   await projectMenu();await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
   expect(projectNames()).toEqual(['demo','Other']);expect(container.querySelector('[role="alert"]').textContent).toContain(failure.message);
-  expect(container.querySelector('[role="alert"]').textContent).toContain('部分会话可能已关闭');
+  expect(container.querySelector('[role="alert"]').textContent).toContain('部分终端可能已关闭');
   expect(actionButton('删除项目').disabled).toBe(false);await clickAction('删除项目');await act(async()=>container.querySelector('.sheet-action.armed').click());
   expect(archiveProject).toHaveBeenLastCalledWith('p1',conflict?2:1,{closeSessions:true});expect(projectNames()).toEqual(['Other']);
  });
@@ -1531,11 +1531,11 @@ describe('project menu summary',()=>{
   expect(summary.querySelector('button,svg')).toBeNull();
   expect(summary.compareDocumentPosition(container.querySelector('.sheet-action')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await clickAction('删除项目');expect(summary.children[0].textContent).toBe(path);
-  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将关闭项目内所有 Agent 和终端（含托管），保留文件和代码。');expect(archiveProject).not.toHaveBeenCalled();
+  expect(container.querySelector('.sheet-action.armed').textContent).toBe('确认删除项目？将停止项目内所有 Agent 并关闭所有项目终端，保留文件和代码。');expect(archiveProject).not.toHaveBeenCalled();
  });
  it('leaves the terminal menu presentation without project metadata',async()=>{
   await render();await waitForSessions();await act(async()=>container.querySelector('.session-section-menu').click());
-  expect(container.querySelector('.sheet-meta')).toBeNull();expect(container.querySelector('.sheet-actions').textContent).toContain('解绑');
+  expect(container.querySelector('.sheet-meta')).toBeNull();expect(container.querySelector('.sheet-actions').textContent).toContain('从本机移除');
  });
 });
 
@@ -1600,7 +1600,7 @@ it('pins the original session throughout deletion confirmation', async () => {
   await render({ onDeleteSession, bound: ['main'] });
   await vi.waitFor(() => expect(container.querySelector('.session-section-menu')).toBeTruthy());
   await act(async () => container.querySelector('.session-section-menu').click());
-  await clickAction('删除会话');
+  await clickAction('关闭终端会话');
   getSessions.mockResolvedValue([{ ...original, id: '$9' }]);
   await render({ onDeleteSession, bound: ['main'], windowOrderVersion: 1 });
   expect(getSessions).toHaveBeenCalledTimes(2);

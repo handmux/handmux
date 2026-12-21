@@ -111,7 +111,10 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
       <button type="button" className="settings-close" onClick={refresh} aria-label={t('browser.refresh')} disabled={!rows && !error}><RefreshIcon/></button>
     </div>
     <div className="agent-history-page bind-sheet-page bind-sheet-page-new">
-      <div className="agent-history-directory" title={directory}><bdi>{directory}</bdi></div>
+      <div className="agent-history-directory" title={directory}>
+        <span>{t('agentHistory.source',{agent:label})}</span>
+        <span><bdi>{directory}</bdi></span>
+      </div>
       <input type="search" className="bind-input" aria-label={t('agentHistory.search')} placeholder={t('agentHistory.search')}
         value={query} onChange={event => {setExpanded(null); setQuery(event.target.value);}} />
       <div className="agent-history-results" key={revision + ':' + query}>
@@ -162,7 +165,7 @@ export default function AgentHistoryPicker(props: Props) {
     <div className="settings-label">{t('agentHistory.mode')}</div>
     <div className="creation-segments agent-history-modes" role="group" aria-label={t('agentHistory.mode')}>
       <button type="button" disabled={disabled} aria-pressed={!choice} onClick={() => {if (choice) onChange(undefined);}}>
-        <PlusIcon/>{t('bind.modeNew')}
+        <PlusIcon/>{t('project.agent.new')}
       </button>
       <button type="button" className="agent-history-trigger" disabled={disabled} aria-pressed={!!choice}
         onClick={event => open(props,event.currentTarget)}>

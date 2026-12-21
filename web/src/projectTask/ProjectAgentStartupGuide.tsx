@@ -18,6 +18,10 @@ interface ProjectAgentStartupGuideProps {
   onTerminal?: (() => void) | undefined;
 }
 
+export function projectResumeLabel(runtime: ProjectAgentRuntimeState): string {
+  return t(runtime.pendingHistory ? 'project.agent.retryStart' : 'project.agent.resume');
+}
+
 // Project launch state is already authoritative; no live run or activation controller is fabricated.
 export default function ProjectAgentStartupGuide({
   ownerKey, deadline, runtime, loading, starting, launchStartedAt = null, connecting = false, error, onStart, onResume, onRetry, onTerminal,
@@ -63,7 +67,7 @@ export default function ProjectAgentStartupGuide({
     : unsupported ? t('project.agent.unsupported') : canStart ? t('project.agent.newConversation') : t('project.agent.runtimeUnavailable'));
 
   return <AgentStartupGuide title={title} hint={hint}
-    primaryAction={canResume ? {label:t('project.agent.resume'),onClick:onResume!} : canStart ? {label:t('project.agent.new'),onClick:onStart}
+    primaryAction={canResume ? {label:projectResumeLabel(runtime),onClick:onResume!} : canStart ? {label:t('project.agent.new'),onClick:onStart}
       : canRetry ? {label:t('common.retry'),onClick:onRetry} : null}
     secondaryAction={canResume && canStart ? {label:t('project.agent.new'),onClick:onStart}
       : onTerminal ? {label:t('chat.activation.terminal'),onClick:onTerminal} : null}>

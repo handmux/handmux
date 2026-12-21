@@ -130,6 +130,7 @@ export default function OrphanTakeoverSheet({
               <div className="settings-label">{t('inbox.orphans.nameLabel')}</div>
               <input
                 className="bind-input"
+                aria-label={t('inbox.orphans.nameLabel')}
                 value={name}
                 placeholder={t('bind.invalidName')}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => {

@@ -279,7 +279,7 @@ it('explains when an old connection rejects revert and preserves the draft', asy
     hold(container);
     fireEvent.click(screen.getByRole('button', { name: '回退并编辑' }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: '确认回退' })); });
-    expect(screen.getByText('当前窗口不支持回退，请用新版 Handmux CLI 重新打开原会话。')).toBeTruthy();
+    expect(screen.getByText('当前窗口不支持回退，请用新版 Handmux CLI 重新打开原对话。')).toBeTruthy();
     expect(restore).not.toHaveBeenCalled();
     expect(getConversationDraft(run.agentId, run.sessionId)).toBe('existing draft');
   } finally {
@@ -4285,7 +4285,7 @@ describe('generic Agent Conversation UI', () => {
     expect(document.activeElement).toBe(input);
     expect(send.disabled).toBe(false);
     expect(view.container.querySelector('.agent-conversation-composer-status')).toBeNull();
-    expect(view.container.textContent).not.toContain('正在重新连接实时对话');
+    expect(view.container.textContent).not.toContain('正在重连');
   });
 
   it('keeps unavailable send controls visible and consistently disabled', () => {
@@ -4446,7 +4446,7 @@ describe('generic Agent Conversation UI', () => {
     const inputFocus = vi.spyOn(input, 'focus');
     const focusOwner = screen.getByTestId('focus-owner');
     focusOwner.focus();
-    fireEvent.click(screen.getByRole('button', { name: '会话状态，上下文占用 20%' }));
+    fireEvent.click(screen.getByRole('button', { name: '对话状态，上下文占用 20%' }));
     const backdrop = container.querySelector('.cc-context-backdrop')!;
     const pointerDown = new Event('pointerdown', { bubbles: true, cancelable: true });
     Object.assign(pointerDown, { clientX: 20, clientY: 20 });
@@ -4457,7 +4457,7 @@ describe('generic Agent Conversation UI', () => {
     expect(pointerDown.defaultPrevented).toBe(true);
     expect(inputFocus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(focusOwner);
-    expect(screen.queryByRole('dialog', { name: '会话状态' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '对话状态' })).toBeNull();
   });
 
   it('preserves an already-focused composer through the real Context close without refocusing it', () => {
@@ -4472,7 +4472,7 @@ describe('generic Agent Conversation UI', () => {
     input.focus();
     const inputFocus = vi.spyOn(input, 'focus');
 
-    const trigger = screen.getByRole('button', { name: '会话状态，上下文占用 20%' });
+    const trigger = screen.getByRole('button', { name: '对话状态，上下文占用 20%' });
     fireEvent.pointerDown(trigger, { clientX: 20, clientY: 20 });
     fireEvent.click(trigger);
     const backdrop = container.querySelector('.cc-context-backdrop')!;
@@ -4482,7 +4482,7 @@ describe('generic Agent Conversation UI', () => {
 
     expect(inputFocus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(input);
-    expect(screen.queryByRole('dialog', { name: '会话状态' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '对话状态' })).toBeNull();
   });
 
   it('ignores the real Permission overlay through its asynchronous close', async () => {
@@ -4655,7 +4655,7 @@ describe('generic Agent Conversation UI', () => {
     expect(attach.disabled).toBe(false);
     fireEvent.click(attach);
     expect(conversation.send).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert').textContent).toBe('正在重新连接实时对话…');
+    expect(screen.getByRole('alert').textContent).toBe('正在重连…');
     expect(input.value).toBe('retry now');
     expect(document.activeElement).toBe(input);
   });

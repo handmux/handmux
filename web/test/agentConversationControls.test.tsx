@@ -42,19 +42,19 @@ describe('Agent Conversation controls UI', () => {
     })} restartEnabled restartController={{ status: 'ready', canRestart: true, receipt: null, error: null,
       restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() }} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    const buttons = screen.getByRole('button', { name: '重启会话' }).closest('.cc-context-restart-row')!.querySelectorAll('button');
-    expect(Array.from(buttons).map(b => b.textContent)).toEqual(['重启会话', '压缩会话', '新会话']);
-    fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));
+    const buttons = screen.getByRole('button', { name: '重启 Agent' }).closest('.cc-context-restart-row')!.querySelectorAll('button');
+    expect(Array.from(buttons).map(b => b.textContent)).toEqual(['重启 Agent', '压缩上下文', '新对话']);
+    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
     await waitFor(() => expect(command).toHaveBeenCalledWith('compact'));
-    fireEvent.click(screen.getByRole('button', { name: '新会话' }));
-    const confirm = screen.getByRole('alertdialog', { name: '开始新会话？' });
+    fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+    const confirm = screen.getByRole('alertdialog', { name: '开始新对话？' });
     expect(confirm.closest('.overlay-layer')).toBeTruthy();
     expect(confirm.closest('.cc-context-popover')).toBeNull();
     expect(command).not.toHaveBeenCalledWith('clear');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(command).not.toHaveBeenCalledWith('clear');
-    fireEvent.click(screen.getByRole('button', { name: '新会话' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '新会话' })[1]!);
+    fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '新对话' })[1]!);
     await waitFor(() => expect(command).toHaveBeenCalledWith('clear'));
   });
 
@@ -62,9 +62,9 @@ describe('Agent Conversation controls UI', () => {
     render(<AgentConversationActionControls sessionId="session-1" showPermission={false} showContext={false}
       controller={controller({ snapshot: { commands: ['compact'] } })} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect(screen.getByRole('button', { name: '压缩会话' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '新会话' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '重启会话' })).toBeNull();
+    expect(screen.getByRole('button', { name: '压缩上下文' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '新对话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重启 Agent' })).toBeNull();
   });
 
   it('resets the status copy check on failure and session changes', async () => {
@@ -95,13 +95,13 @@ describe('Agent Conversation controls UI', () => {
       command, snapshot: { context: { activity: 'idle' }, commands: ['compact', 'clear'] },
     })} />, { wrapper: OverlayProvider });
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));
-    fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
+    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
     expect(command).toHaveBeenCalledTimes(1);
-    expect((screen.getByRole('button', { name: '新会话' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '新对话' }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => { reject(new Error('private provider error')); });
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toBe('未能压缩会话，请稍后重试。');
+    expect(alert.textContent).toBe('未能压缩上下文，请稍后重试。');
     expect(alert.closest('.cc-context-popover')).toBeNull();
   });
   it('does not carry an old session command or its late error into the next session', async () => {
@@ -110,14 +110,14 @@ describe('Agent Conversation controls UI', () => {
     const snapshot = { context: { activity: 'idle' as const }, commands: ['compact' as const] };
     const view = render(<AgentConversationContextControl sessionId="old" controller={controller({ command: oldCommand, snapshot })} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
     const nextCommand = vi.fn(async () => {});
     view.rerender(<AgentConversationContextControl sessionId="next" controller={controller({ command: nextCommand, snapshot })} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect((screen.getByRole('button', { name: '压缩会话' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: '压缩上下文' }) as HTMLButtonElement).disabled).toBe(false);
     await act(async () => { reject(new Error('old request failure')); });
     expect(screen.queryByRole('alert')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '压缩会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
     await waitFor(() => expect(nextCommand).toHaveBeenCalledWith('compact'));
   });
 
@@ -134,7 +134,7 @@ describe('Agent Conversation controls UI', () => {
 
     const actions = Array.from(container.children);
     expect(actions[0]).toBe(screen.getByRole('button', { name: '权限模式' }));
-    expect(actions[1]).toBe(screen.getByRole('button', { name: '会话状态，上下文占用 25%' }));
+    expect(actions[1]).toBe(screen.getByRole('button', { name: '对话状态，上下文占用 25%' }));
   });
 
   it('renders the same session action for a Restart-only Agent without Context binding', () => {
@@ -143,8 +143,8 @@ describe('Agent Conversation controls UI', () => {
       restartEnabled restartController={{ status: 'ready', canRestart: true, receipt: null, error: null,
         restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() }} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect(screen.getByRole('button', { name: '重启会话' })).toBeTruthy();
-    expect(screen.getByText('会话 ID')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重启 Agent' })).toBeTruthy();
+    expect(screen.getByText('对话 ID')).toBeTruthy();
   });
 
   it('shows the current Agent version immediately before Session ID and hides stale or missing versions', () => {
@@ -154,13 +154,13 @@ describe('Agent Conversation controls UI', () => {
       }) })} sessionId="session-1" agentLabel="Future" showPermission={false} showContext />;
     const view = render(action('0.177.4'));
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    const session = screen.getByText('会话 ID').closest('.cc-context-row');
+    const session = screen.getByText('对话 ID').closest('.cc-context-row');
     expect(session?.previousElementSibling).toBe(screen.getByText('Future 版本').closest('.cc-context-row'));
     expect(session?.previousElementSibling?.textContent).toContain('0.177.4');
     for (const next of [action('0.177.4', false), action(), action('client/1.0 (host)')]) {
       view.rerender(next);
       expect(screen.queryByText('Future 版本')).toBeNull();
-      expect(screen.getByText('会话 ID')).toBeTruthy();
+      expect(screen.getByText('对话 ID')).toBeTruthy();
     }
   });
 
@@ -172,13 +172,13 @@ describe('Agent Conversation controls UI', () => {
     expect(trigger.querySelector('.cc-context-value')).toBeNull();
     expect(view.container.textContent).not.toContain('•••');
     fireEvent.click(trigger);
-    expect(screen.getByRole('dialog', { name: '会话状态' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '对话状态' })).toBeTruthy();
     fireEvent.click(trigger);
 
     view.rerender(<AgentConversationContextControl sessionId="session-1" controller={controller({
       snapshot: { context: { activity: 'idle', usedTokens: 40, totalTokens: 100 } },
     })} />);
-    const recovered = screen.getByRole('button', { name: '会话状态，上下文占用 40%' });
+    const recovered = screen.getByRole('button', { name: '对话状态，上下文占用 40%' });
     expect(recovered).toBe(trigger);
     expect(recovered.querySelector('.cc-context-ring.is-placeholder')).toBeNull();
     expect(recovered.querySelector('.cc-context-value')).toBeTruthy();
@@ -193,24 +193,24 @@ describe('Agent Conversation controls UI', () => {
     } as never));
 
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    const dialog = screen.getByRole('dialog', { name: '会话状态' });
-    const restartButton = screen.getByRole('button', { name: '重启会话' });
-    const sessionRow = screen.getByText('会话 ID').closest('.cc-context-row');
+    const dialog = screen.getByRole('dialog', { name: '对话状态' });
+    const restartButton = screen.getByRole('button', { name: '重启 Agent' });
+    const sessionRow = screen.getByText('对话 ID').closest('.cc-context-row');
     expect(sessionRow!.compareDocumentPosition(restartButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const restartRow = restartButton.closest('.cc-context-restart-row');
     expect(restartRow?.querySelector('span')?.textContent).toBe('操作');
     expect(restartRow?.lastElementChild).toBe(restartButton);
 
     fireEvent.click(restartButton);
-    const confirm = screen.getByRole('alertdialog', { name: '重启当前会话？' });
+    const confirm = screen.getByRole('alertdialog', { name: '重启 Agent？' });
     expect(confirm.closest('.cc-context-popover')).toBeNull();
     expect(confirm.closest('.overlay-layer')).toBeTruthy();
     expect(confirm.closest('.cc-context-restart-confirm-backdrop')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(restart).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: '重启会话' }));
-    fireEvent.click(screen.getAllByRole('button', { name: '重启会话' })[1]!);
+    fireEvent.click(screen.getByRole('button', { name: '重启 Agent' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '重启 Agent' })[1]!);
     expect(restart).toHaveBeenCalledTimes(1);
     expect(dialog).toBeTruthy();
   });
@@ -224,7 +224,7 @@ describe('Agent Conversation controls UI', () => {
     };
     const { rerender } = render(createElement(AgentConversationContextControl, props as never));
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    fireEvent.click(screen.getByRole('button', { name: '重启会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '重启 Agent' }));
     expect(screen.getByRole('alertdialog')).toBeTruthy();
     rerender(createElement(AgentConversationContextControl, { ...props,
       restartController: { ...props.restartController, canRestart: false } } as never));
@@ -240,9 +240,9 @@ describe('Agent Conversation controls UI', () => {
         restart: vi.fn(), recover: vi.fn(), retry: vi.fn() },
     } as never));
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect(screen.queryByRole('button', { name: '重启会话' })).toBeNull();
-    expect(screen.getByRole('button', { name: '压缩会话' })).toBeTruthy();
-    expect(screen.getByText('会话 ID')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重启 Agent' })).toBeNull();
+    expect(screen.getByRole('button', { name: '压缩上下文' })).toBeTruthy();
+    expect(screen.getByText('对话 ID')).toBeTruthy();
   });
 
   it('does not show the restart action when the Codex restart capability is absent', () => {
@@ -250,7 +250,7 @@ describe('Agent Conversation controls UI', () => {
       snapshot: { context: { activity: 'idle' } },
     })} sessionId="session-1" />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect(screen.queryByRole('button', { name: '重启会话' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重启 Agent' })).toBeNull();
   });
 
   it('keeps a pre-stop failure out of the context popover and allows retry', () => {
@@ -263,9 +263,9 @@ describe('Agent Conversation controls UI', () => {
     } as never));
 
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    const dialog = screen.getByRole('dialog', { name: '会话状态' });
+    const dialog = screen.getByRole('dialog', { name: '对话状态' });
     expect(dialog.textContent).not.toContain('The managed Codex process could not be verified');
-    expect((screen.getByRole('button', { name: '重启会话' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: '重启 Agent' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it.each(['degraded', 'error'] as const)(
@@ -758,7 +758,7 @@ describe('Agent Conversation controls UI', () => {
       snapshot: { context: { activity: 'idle', branch: 'main' } },
     })} />);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect(screen.getByRole('dialog', { name: '会话状态' }).textContent).toContain('main');
+    expect(screen.getByRole('dialog', { name: '对话状态' }).textContent).toContain('main');
     expect(screen.queryByRole('button', { name: '权限模式' })).toBeNull();
   });
 

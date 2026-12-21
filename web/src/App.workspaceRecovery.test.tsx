@@ -950,7 +950,7 @@ describe('App established conversation during server restart', () => {
     restartHook.result = { status: 'restarting', receipt: null, restart: vi.fn(async () => {}),
       recover: vi.fn(async () => {}), retry: vi.fn() };
     await act(async () => { view.rerender(<App />); });
-    expect(screen.getByText('正在重启会话')).toBeTruthy();
+    expect(screen.getByText('正在重启 Agent')).toBeTruthy();
     expect(view.container.querySelector('.codex-managed-guide-icon.starting')).toBeTruthy();
     expect(screen.queryByPlaceholderText('和 Agent 对话…')).toBeNull();
     expect(screen.queryByText('Saved answer session-1')).toBeNull();
@@ -1027,22 +1027,22 @@ describe('App established conversation during server restart', () => {
     }, restart: vi.fn(async () => {}), recover: vi.fn(async () => {}), retry: vi.fn() };
     await act(async () => { view.rerender(<App />); });
 
-    expect(screen.getByText('正在重启会话')).toBeTruthy();
+    expect(screen.getByText('正在重启 Agent')).toBeTruthy();
     expect(screen.getByText('如果出现升级或信任提示，自动启动会中断；请前往终端手动确认。')).toBeTruthy();
-    expect(screen.queryByText('继续恢复对话')).toBeNull();
+    expect(screen.queryByRole('heading',{name:'继续原对话'})).toBeNull();
 
     api.getAgentDiscovery.mockResolvedValue({ descriptors, runs: [{
       agentId: run.agentId, paneId: run.paneId, runId: 'starting-run',
     }], health: [] });
     await flush(5_000);
-    expect(screen.getByText('正在重启会话')).toBeTruthy();
+    expect(screen.getByText('正在重启 Agent')).toBeTruthy();
     expect(screen.queryByText('Saved answer session-1')).toBeNull();
     expect(screen.queryByPlaceholderText('和 Agent 对话…')).toBeNull();
 
     api.getAgentDiscovery.mockResolvedValue({ descriptors, runs: [{ ...run, runId: 'after-restart' }], health: [] });
     await flush(5_000);
     expect(screen.getByText('Saved answer session-1')).toBeTruthy();
-    expect(screen.queryByText('继续恢复对话')).toBeNull();
+    expect(screen.queryByRole('heading',{name:'继续原对话'})).toBeNull();
     view.unmount();
   });
 });
@@ -1972,14 +1972,14 @@ describe('App management dimensions', () => {
       await flush();
       fireEvent.click(screen.getByRole('button', { name: 'current 更多操作' }));
       if (outcome === 'unbind') {
-        fireEvent.click(screen.getByRole('button', { name: '解绑' }));
+        fireEvent.click(screen.getByRole('button', { name: '从本机移除' }));
         await flush();
         expect(api.deleteSession).not.toHaveBeenCalled();
-        expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('会话已从本机解绑');
+        expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('终端已从本机移除，程序仍在运行，其他设备不受影响');
         expect(getBoundSessions()).toEqual([]);
         return;
       }
-      fireEvent.click(screen.getByRole('button', { name: '删除会话' }));
+      fireEvent.click(screen.getByRole('button', { name: '关闭终端会话' }));
       expect(api.deleteSession).not.toHaveBeenCalled();
       expect(document.querySelector('.action-toast')).toBeNull();
       if (outcome === 'cancel') {
@@ -1997,15 +1997,15 @@ describe('App management dimensions', () => {
         setItem.call(this, key, value);
       });
       try {
-        fireEvent.click(screen.getByRole('button', { name: '确认删除整个会话？再点一次' }));
+        fireEvent.click(screen.getByRole('button', { name: '所有窗口和分屏中的程序将结束，再点一次关闭' }));
         await flush();
         expect(api.deleteSession).toHaveBeenCalledOnce();
         if (outcome === 'delete') {
-          expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('会话已删除');
+          expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('终端会话已关闭');
           expect(getBoundSessions()).toEqual([]);
         } else {
           expect(document.querySelector('.action-toast.is-success')).toBeNull();
-          expect(requiredElement(document, '.action-toast').textContent).toContain(outcome === 'storage' ? '无法保存绑定变更' : '删除失败');
+          expect(requiredElement(document, '.action-toast').textContent).toContain(outcome === 'storage' ? '无法保存本机终端列表' : '无法关闭终端会话');
           expect(getBoundSessions()).toEqual([session.name]);
         }
       } finally { spy.mockRestore(); }
@@ -2018,7 +2018,7 @@ describe('App management dimensions', () => {
       await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
       const confirm = () => {
         fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
-        fireEvent.click(screen.getByRole('button', { name: '这是最后一个窗口,删除将关闭整个会话!再点一次' }));
+        fireEvent.click(screen.getByRole('button', { name: '删除最后一个窗口会关闭终端会话，结束所有分屏中的程序。再点一次删除' }));
       };
       if (outcome === 'gone') {
         api.deleteWindow.mockRejectedValueOnce(Error('offline'));
@@ -2039,7 +2039,7 @@ describe('App management dimensions', () => {
       expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], { fresh: true });
       expect(getBoundSessions()).toEqual(outcome === 'gone' ? [] : [session.name]);
       if (outcome === 'gone') {
-        expect(requiredElement(document, '.action-toast.is-success').textContent).toContain('会话已关闭');
+        expect(requiredElement(document, '.action-toast.is-success').textContent).toContain('终端会话已关闭');
       } else if (outcome === 'survived') {
         expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('窗口已删除');
         expect(windowBarProps().currentWindowId).toBe(next.id);
@@ -2145,7 +2145,7 @@ describe('App management dimensions', () => {
       pane:'%9',session:'gone',window:'@9',windowName:'gone',view:'done',msg:'Done',ts:3,agent:'codex',terminalNotificationId:'keep',
     }); });
     expect(api.markAgentTerminalNotificationsRead).not.toHaveBeenCalled();
-    expect(screen.getByText('会话可能已关闭，请选择会话或重试。')).toBeTruthy();
+    expect(screen.getByText('终端可能已关闭，请选择其他终端或重试。')).toBeTruthy();
   });
 
   it('keeps the newer created window selected after an older readback finishes last', async () => {
@@ -3011,11 +3011,11 @@ describe('App window switching', () => {
     api.getSessions.mockResolvedValue([]);
     api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
     await flush(15_000);
-    expect(screen.queryByRole('dialog', {name: '工作区恢复'})).toBeNull();
+    expect(screen.queryByRole('dialog', {name: '恢复工作区'})).toBeNull();
     expect(document.activeElement).toBe(dock);
     act(() => dock.blur());
     await flush(15_000);
-    expect(screen.queryByRole('dialog', {name: '工作区恢复'})).toBeNull();
+    expect(screen.queryByRole('dialog', {name: '恢复工作区'})).toBeNull();
     expect(api.getWorkspaceRestorePlan).not.toHaveBeenCalled();
   });
 
@@ -3289,7 +3289,7 @@ describe('App explicit perspective feedback', () => {
     if(notice==='binding'){
       await act(async()=>{roleEntry.drawer!.onBind();});await flush();
       fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
-      expect(toast.textContent).toBe('已绑定会话「available」');await flush(1300);
+      expect(toast.textContent).toBe('已将终端「available」添加到本机');await flush(1300);
     }
     const count=animate.mock.calls.length;
     await act(async()=>{
@@ -3300,7 +3300,7 @@ describe('App explicit perspective feedback', () => {
     expect(roleEntry.drawer!.rootView).toBe('session');expect(animate).toHaveBeenCalledTimes(count);
     if(notice==='switch')expect(document.querySelector('.action-toast')).toBeNull();
     else {
-      expect(requiredElement(document,'.action-toast')).toBe(toast);expect(toast.textContent).toBe('已绑定会话「available」');
+      expect(requiredElement(document,'.action-toast')).toBe(toast);expect(toast.textContent).toBe('已将终端「available」添加到本机');
       await flush(1300);expect(document.querySelector('.action-toast')).toBeNull();
     }
   });
@@ -3312,7 +3312,7 @@ describe('App explicit perspective feedback', () => {
     fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
     expect(getBoundSessions()).toContain('available');
     expect(document.querySelector('.action-toast.is-success')).toBeNull();
-    expect(screen.getByText('会话已绑定，暂时无法打开，请重试。')).toBeTruthy();
+    expect(screen.getByText('终端已添加到本机，暂时无法打开，请重试。')).toBeTruthy();
   });
 
   it('shares the existing binding confirmation channel without a second toast',async()=>{
@@ -3325,7 +3325,7 @@ describe('App explicit perspective feedback', () => {
     await act(async()=>{roleEntry.drawer!.onBind();});await flush();
     fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
     expect(document.querySelectorAll('.action-toast')).toHaveLength(1);expect(requiredElement(document,'.action-toast')).toBe(toast);
-    expect(toast.textContent).toBe('已绑定会话「available」');await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
+    expect(toast.textContent).toBe('已将终端「available」添加到本机');await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
   });
 });
 
@@ -3559,7 +3559,7 @@ describe('App perspective restore request stages',()=>{
 
 describe('App workspace recovery', () => {
   function recoveryRow() {
-    return screen.getByRole('button', { name: /^工作区恢复/ });
+    return screen.getByRole('button', { name: /^恢复工作区/ });
   }
 
   async function openRecoverySettings() {
@@ -3668,7 +3668,7 @@ describe('App workspace recovery', () => {
     fireEvent.click(recoveryRow());
     await flush();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
-    expect(screen.getByRole('button', { name: '恢复 1 个会话' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '恢复 1 个终端' })).toBeTruthy();
   });
 
   it.each(['close', 'back'])('opens recovery in General settings and restores focus on %s', async (action) => {
@@ -3677,7 +3677,7 @@ describe('App workspace recovery', () => {
     const { container } = await renderApp();
     fireEvent.click(requiredElement(container, '.hamburger'));
     await flush();
-    expect(screen.queryByRole('button', { name: /^工作区恢复/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^恢复工作区/ })).toBeNull();
     await openRecoverySettings();
     const row = recoveryRow();
     expect(row.closest('.settings-page-group')?.textContent).toContain('通用');
@@ -3686,7 +3686,7 @@ describe('App workspace recovery', () => {
     // A touch click need not focus the row before the settings page becomes inert.
     fireEvent.click(row);
     await flush();
-    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '恢复工作区' })).toBeTruthy();
     if (action === 'close') fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     else act(() => backButtons.entries.at(-1)?.close());
     await flush();
@@ -3702,7 +3702,7 @@ describe('App workspace recovery', () => {
     api.getWorkspaceProtectionStatus.mockResolvedValue({ status: 'protected', recovery: activePlan() });
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     const { container } = await renderApp();
-    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '恢复工作区' })).toBeNull();
     fireEvent.click(requiredElement(container, '.workspace-restore-hint'));
     await flush();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
@@ -3743,16 +3743,16 @@ describe('App workspace recovery', () => {
       ] }));
     await renderRecovery();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledWith('checkpoint-a', false);
-    const dialog = screen.getByRole('dialog', { name: '工作区恢复' });
-    fireEvent.click(within(dialog).getByText('历史快照'));
-    fireEvent.click(within(dialog).getByText('2 个会话'));
+    const dialog = screen.getByRole('dialog', { name: '恢复工作区' });
+    fireEvent.click(within(dialog).getByText('工作区快照'));
+    fireEvent.click(within(dialog).getByText('2 个终端'));
     await flush();
     expect(within(dialog).queryByText(/private/)).toBeNull();
     fireEvent.click(within(dialog).getByText('重试'));
     await flush();
     expect(api.getWorkspaceRestorePlan).toHaveBeenLastCalledWith('other', true);
     expect(storage.applyWorkspaceRestoreMapping).not.toHaveBeenCalled();
-    const submit = within(dialog).getByRole('button', { name: '恢复 0 个会话' });
+    const submit = within(dialog).getByRole('button', { name: '恢复 0 个终端' });
     expect(within(dialog).getByRole('checkbox', { name: /live/ }).matches(':disabled')).toBe(true);
     expect(submit.hasAttribute('disabled')).toBe(true);
     expect(api.startWorkspaceRestore).not.toHaveBeenCalled();
@@ -3789,8 +3789,8 @@ describe('App workspace recovery', () => {
     await renderRecovery();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledWith(checkpointId, false);
     localStorage.setItem('tw_bound', JSON.stringify(['project']));
-    fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByLabelText('恢复后添加到本机'));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(storage.applyWorkspaceRestoreMapping).toHaveBeenNthCalledWith(1, { ...mapping, archivedAt }, new Set(['project']));
     expect(storage.applyWorkspaceRestoreMapping).toHaveBeenNthCalledWith(2, { ...mapping, archivedAt }, undefined);
@@ -3806,9 +3806,9 @@ describe('App workspace recovery', () => {
     await renderRecovery();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledWith('checkpoint-a', false);
     expect(screen.getByText(/不会重新创建/)).toBeTruthy();
-    expect(screen.queryByLabelText('恢复后绑定到当前设备')).toBeNull();
+    expect(screen.queryByLabelText('恢复后添加到本机')).toBeNull();
     expect(screen.queryByText(/升级 Handmux/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '确认关联 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认关联 1 个终端' }));
     await flush();
     expect(api.startWorkspaceRestore).toHaveBeenCalledWith({ checkpointId: 'checkpoint-a', sessions: ['survivor'], confirmOnly: ['survivor'] });
   });
@@ -3819,13 +3819,13 @@ describe('App workspace recovery', () => {
     })).mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockResolvedValue({ id: 'operation-a', status: 'failed', errorCode: 'plan-failed' });
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '确认关联 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认关联 1 个终端' }));
     await flush();
     fireEvent.click(screen.getByRole('button', { name: '刷新预览' }));
     await flush();
     expect(api.getWorkspaceRestorePlan).toHaveBeenLastCalledWith('checkpoint-a', false);
     expect(api.startWorkspaceRestore).toHaveBeenCalledOnce();
-    expect(screen.getByRole('button', { name: '恢复 1 个会话' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '恢复 1 个终端' })).toBeTruthy();
   });
 
   it.each(['succeeded', 'failed', 'rejected', 'lost response', '408'])('honors opt-out until the restore outcome is known after %s', async status => {
@@ -3841,9 +3841,9 @@ describe('App workspace recovery', () => {
     } : { id: 'operation-a', status: 'failed', errorCode: 'workspace_target_unavailable' });
     await renderRecovery();
     localStorage.setItem('tw_bound', JSON.stringify(['project', 'other']));
-    fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
+    fireEvent.click(screen.getByLabelText('恢复后添加到本机'));
     fireEvent.change(screen.getByLabelText('project 恢复后的名称'), { target: { value: 'custom' } });
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     if (status === 'succeeded') {
       // Another page shares storage but has no access to the initiating page's React refs.
@@ -3881,19 +3881,19 @@ describe('App workspace recovery', () => {
     });
     await renderRecovery();
     localStorage.setItem('tw_bound', JSON.stringify(['project']));
-    fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
+    fireEvent.click(screen.getByLabelText('恢复后添加到本机'));
     fireEvent.change(screen.getByLabelText('project 恢复后的名称'), { target: { value: 'taken' } });
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(screen.getByRole('alert').textContent).toContain('名称已被占用');
     fireEvent.change(screen.getByLabelText('project 恢复后的名称'), { target: { value: 'custom' } });
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush(15000);
     expect(api.startWorkspaceRestore).toHaveBeenLastCalledWith({
       checkpointId: 'checkpoint-a', sessions: ['project'], targetNames: { project: 'custom' },
     });
     expect(getBoundSessions()).toEqual(['project']);
-    const enter = screen.getByRole('button', { name: '绑定并进入 custom' });
+    const enter = screen.getByRole('button', { name: '添加到本机并打开 custom' });
     const session = { name: 'custom', id: '$8', logicalId: ACTIVE_SESSION };
     const windows = [{ id: '@7', name: 'main', panes: 1, paneList: [{ id: '%7', width: 80 }] }];
     for (const replacement of [{ id: '$9' }, { logicalId: null }, { logicalId: 'other' }, { projectOwned: true }]) {
@@ -3919,11 +3919,11 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', targetName: 'custom', status: 'restored' }],
     });
     await renderRecovery();
-    fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByLabelText('恢复后添加到本机'));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     api.getSessionTopology.mockReturnValueOnce(topology.promise);
-    fireEvent.click(screen.getByRole('button', { name: '绑定并进入 custom' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加到本机并打开 custom' }));
     fireEvent.click(screen.getByRole('button', { name: '完成' }));
     await flush();
     topology.resolve([{
@@ -3950,8 +3950,8 @@ describe('App workspace recovery', () => {
     });
     await renderRecovery();
     localStorage.setItem('tw_bound', JSON.stringify(['project']));
-    fireEvent.click(screen.getByLabelText('恢复后绑定到当前设备'));
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByLabelText('恢复后添加到本机'));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(storage.applyWorkspaceRestoreMapping).toHaveBeenCalledWith(mapping, new Set(['project']));
     delayed.resolve({ status: 'protected', recovery: resolvedPlan({ mapping }) });
@@ -3963,13 +3963,13 @@ describe('App workspace recovery', () => {
   it('keeps historical recovery unavailable on older servers and only submits their pending subset', async () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan({ historical: false, supportsRestoreChoices: false }));
     await renderRecovery();
-    fireEvent.click(screen.getByText('历史快照'));
+    fireEvent.click(screen.getByText('工作区快照'));
     fireEvent.click(screen.getByText('未知时间'));
     await flush();
     expect(screen.getByText(/升级 Handmux/)).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
     fireEvent.click(screen.getByText('project'));
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.startWorkspaceRestore).toHaveBeenCalledWith({ checkpointId: 'checkpoint-a', sessions: ['project'] });
   });
@@ -4013,7 +4013,7 @@ describe('App workspace recovery', () => {
 
     const { container } = await renderRecovery();
     localStorage.setItem('tw_bound', JSON.stringify(['project']));
-    const restore = screen.getByRole('button', { name: '恢复 1 个会话' });
+    const restore = screen.getByRole('button', { name: '恢复 1 个终端' });
     fireEvent.click(restore);
     fireEvent.click(restore);
     await flush();
@@ -4021,7 +4021,7 @@ describe('App workspace recovery', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
-    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '恢复工作区' })).toBeNull();
 
     await flush(1_000); // 503 poll; operationId must be retained
     await flush(1_000); // HTTP timeout
@@ -4030,7 +4030,7 @@ describe('App workspace recovery', () => {
     expect(recoveryRow().textContent).toContain('正在恢复 2 / 3…');
     fireEvent.click(recoveryRow());
     await flush();
-    expect(within(screen.getByRole('dialog', { name: '工作区恢复' })).getByText('正在恢复 2 / 3…')).toBeTruthy();
+    expect(within(screen.getByRole('dialog', { name: '恢复工作区' })).getByText('正在恢复 2 / 3…')).toBeTruthy();
     await flush(1_000); // succeeded
 
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(6);
@@ -4041,14 +4041,14 @@ describe('App workspace recovery', () => {
     expect(api.getPanes).not.toHaveBeenCalled();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
     expect(getBoundSessions()).toEqual(['project', 'project-restored']);
-    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
-    expect(screen.getByText('本次恢复：1 个会话 · 1 个窗口 · 2 个分屏')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '进入 project-restored' }));
+    expect(screen.getByRole('dialog', { name: '恢复工作区' })).toBeTruthy();
+    expect(screen.getByText('本次恢复：1 个终端 · 1 个窗口 · 2 个分屏')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '打开 project-restored' }));
     await flush();
     expect(api.getSessionTopology).toHaveBeenCalledWith(['$10'], { fresh: true });
-    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '恢复工作区' })).toBeNull();
     expect(container.querySelector('.settings-page')).toBeNull();
-    expect(screen.queryByRole('dialog', { name: '绑定会话' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '添加终端或 Agent' })).toBeNull();
     expect(terminalProps().pane).toBe('%11');
   });
 
@@ -4072,13 +4072,13 @@ describe('App workspace recovery', () => {
     });
 
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
 
-    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '恢复工作区' })).toBeTruthy();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
-    expect(screen.getByText(/project：Agent 未能自动续接/)).toBeTruthy();
+    expect(screen.getByText(/project：Agent 未能继续原对话/)).toBeTruthy();
     expect(screen.queryByText(/private\/agent-secret/)).toBeNull();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
   });
@@ -4094,18 +4094,18 @@ describe('App workspace recovery', () => {
     });
 
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     await flush(15_000);
-    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '恢复工作区' })).toBeTruthy();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
     await flush(15_000);
-    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '恢复工作区' })).toBeNull();
   });
 
   it('keeps the completion result without attempting to open the restored session', async () => {
@@ -4131,11 +4131,11 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestoreOperation.mockResolvedValue(terminal);
 
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
-    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
-    expect(screen.getByText('本次恢复：1 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '恢复工作区' })).toBeTruthy();
+    expect(screen.getByText('本次恢复：1 个终端 · 0 个窗口 · 0 个分屏')).toBeTruthy();
     expect(api.getSessions).not.toHaveBeenCalled();
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(api.getPanes).not.toHaveBeenCalled();
@@ -4166,14 +4166,14 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestoreOperation.mockResolvedValue(terminal);
 
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
     expect(screen.getByText(/实时工作区状态核对失败/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     await flush();
-    expect(screen.queryByRole('dialog', { name: '工作区恢复' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '恢复工作区' })).toBeNull();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(screen.queryByTestId('terminal-pane')).toBeNull();
@@ -4183,7 +4183,7 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockRejectedValue(new UnauthorizedError());
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
@@ -4197,7 +4197,7 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.startWorkspaceRestore.mockReturnValueOnce(start.promise);
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
 
     await logoutFromRecovery();
@@ -4221,12 +4221,12 @@ describe('App workspace recovery', () => {
       .mockReturnValueOnce(operation.promise)
       .mockResolvedValue({ id: 'operation-a', status: 'succeeded', mapping: { id: 'mapping-old' }, results: [] });
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
 
     await flush(15_000);
-    const restoring = within(screen.getByRole('dialog', { name: '工作区恢复' })).getByRole('button', { name: /正在恢复/ });
+    const restoring = within(screen.getByRole('dialog', { name: '恢复工作区' })).getByRole('button', { name: /正在恢复/ });
     if (!(restoring instanceof HTMLButtonElement)) throw new Error('expected restoring button');
     expect(restoring.disabled).toBe(true);
     operation.resolve({ id: 'operation-a', status: 'pending', progress: { completed: 0, total: 1 }, results: [] });
@@ -4242,7 +4242,7 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockRejectedValue(new ApiError('/private/missing operation', 404, 'operation not found'));
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
     expect(screen.getByText(/此恢复任务已不可用/)).toBeTruthy();
@@ -4256,10 +4256,10 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockRejectedValue(new ApiError('/private/conflict', 409, 'secret conflict'));
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
-    expect(screen.getByText(/会话未恢复；请检查 handmux 日志后重试/)).toBeTruthy();
+    expect(screen.getByText(/终端未恢复；请检查 handmux 日志后重试/)).toBeTruthy();
     expect(screen.queryByText(/private|secret conflict/)).toBeNull();
 
     await flush(5_000);
@@ -4271,7 +4271,7 @@ describe('App workspace recovery', () => {
     api.getWorkspaceRestorePlan.mockResolvedValue(activePlan());
     api.getWorkspaceRestoreOperation.mockReturnValueOnce(pending.promise);
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
 
@@ -4296,7 +4296,7 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', targetName: 'project-restored', status: 'restored', warningCodes: [] }],
     });
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.getSessions).not.toHaveBeenCalled();
     expect(api.getWindows).not.toHaveBeenCalled();
@@ -4317,7 +4317,7 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', targetName: 'project-restored', status: 'restored', warningCodes: [] }],
     });
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.getWindows).not.toHaveBeenCalled();
     expect(api.getPanes).not.toHaveBeenCalled();
@@ -4335,7 +4335,7 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present', warningCodes: [] }],
     });
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.getWorkspaceRestorePlan).toHaveBeenCalledOnce();
     await logoutFromRecovery();
@@ -4380,11 +4380,11 @@ describe('App workspace recovery', () => {
     });
 
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 2 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 2 个终端' }));
     await flush();
     await flush();
 
-    expect(screen.getByText('本次恢复：1 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
+    expect(screen.getByText('本次恢复：1 个终端 · 0 个窗口 · 0 个分屏')).toBeTruthy();
     expect(screen.getByText(/web：tmux 不可用；请确认 tmux 已运行后重试/)).toBeTruthy();
     expect(screen.queryByText(/private\/(secret|navigation-secret)/)).toBeNull();
     expect(api.getWorkspaceRestoreOperation).toHaveBeenCalledTimes(1);
@@ -4401,12 +4401,12 @@ describe('App workspace recovery', () => {
       results: [{ logicalId: ACTIVE_SESSION, sourceName: 'project', status: 'already-present' }],
     });
     await renderRecovery();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     await flush();
-    expect(screen.getByRole('dialog', { name: '工作区恢复' })).toBeTruthy();
-    expect(screen.getByText('本次恢复：0 个会话 · 0 个窗口 · 0 个分屏')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /进入/ })).toBeNull();
+    expect(screen.getByRole('dialog', { name: '恢复工作区' })).toBeTruthy();
+    expect(screen.getByText('本次恢复：0 个终端 · 0 个窗口 · 0 个分屏')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /打开/ })).toBeNull();
     expect(getBoundSessions()).toEqual([]);
     expect(screen.getByRole('button', { name: '完成' })).toBeTruthy();
     expect(api.getWindows).not.toHaveBeenCalled();
@@ -4424,7 +4424,7 @@ describe('App workspace recovery', () => {
     await flush();
     delayed.resolve(activePlan({ checkpointId: 'old', sessions: [] }));
     await flush();
-    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复 1 个终端' }));
     await flush();
     expect(api.startWorkspaceRestore).toHaveBeenCalledWith(expect.objectContaining({ checkpointId: 'checkpoint-a' }));
   });
@@ -4488,9 +4488,9 @@ describe('App consumes conversation control commands', () => {
     controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({ commands: ['compact', 'clear'] }));
     await openControls(true);
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    expect(screen.getByRole('button', { name: '压缩会话' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '新会话' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '重启会话' })).toBeNull();
+    expect(screen.getByRole('button', { name: '压缩上下文' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '新对话' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重启 Agent' })).toBeNull();
   });
   it.each(['/model', '/effort', '/goal', '/goal edit'])('does not replay %s after closing or remounting, but accepts a new command', async (command) => {
     await openControls();
@@ -4809,7 +4809,7 @@ describe('App project Agent shared entry',()=>{
   const view=await renderApp();await flush(4_000);expect(projectRoleApi.getProjectAgentRuntime).toHaveBeenCalledTimes(1);
   await act(async()=>slow.resolve([{session,windows:[{...win,paneList:[]}]}]));await flush();await flush();
   if(delayedProvider){
-    expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(screen.getByText('正在确认当前会话，连接后会自动进入对话。')).toBeTruthy();
+    expect(screen.queryByTestId('terminal-pane')).toBeNull();expect(screen.getByText('正在确认当前对话，连接后会自动打开。')).toBeTruthy();
     api.getPanes.mockResolvedValue([pane]);api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'codex',label:'Codex',capabilities:{conversation:true}}],runs:[run],health:[]});await flush(5_000);await flush();
   }
   expect(screen.getByText('Saved role answer')).toBeTruthy();expect(windowBarProps().currentWindowId).toBe(role.id);
@@ -4889,7 +4889,7 @@ describe.each(['claude', 'codebuddy'])('Project %s native launch entry', agentId
   api.getAgentDiscovery.mockResolvedValue({descriptors: [{id: agentId, label: agentId, capabilities: {cliLaunch: true, conversation: true}}],
     runs: phase === 'before-first-message' ? [{agentId, paneId: pane.id, runId: 'native-process'}] : [], health: []});
   const view = await renderApp();
-  fireEvent.click(screen.getByRole('button', {name: '新建会话'})); await flush(); await flush();
+  fireEvent.click(screen.getByRole('button', {name: '新对话'})); await flush(); await flush();
   expect(view.container.querySelector('.cc-text')).toBeNull();
   expect(conversationApi.sendAgentConversationMessage).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', {name: '前往终端'})); await flush();
@@ -4938,11 +4938,11 @@ it.each([true,false])('keeps an owned failed launch reachable with new-launch su
  projectRoleApi.getProject.mockResolvedValue(project);projectRoleApi.getProjectAgent.mockResolvedValue(role);projectRoleApi.listProjectAgents.mockResolvedValue([role]);
  projectRoleApi.getProjectAgentRuntime.mockResolvedValue({status:supported?'interrupted':'unavailable',canStart:supported,...(!supported?{error:'launch-unsupported'}:{}),operationId:'failed-operation',agentId:'codex',roleVersion:1,continuity:'existing',target:{sessionId:session.id,sessionName:session.name,windowId:win.id,paneId:pane.id}});
  api.getSessions.mockResolvedValue([session]);api.getWindows.mockResolvedValue([win]);api.getPanes.mockResolvedValue([pane]);
- await renderApp();await flush();expect(!!screen.queryByRole('button',{name:'新建会话'})).toBe(supported);
+ await renderApp();await flush();expect(!!screen.queryByRole('button',{name:'新对话'})).toBe(supported);
  fireEvent.click(screen.getByRole('button',{name:'留在终端'}));await flush();expect(terminalProps().pane).toBe('%83');
  expect(localStorage.getItem('tw_lens_%83')).toBe('terminal');
  expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(windowBarProps().currentWindowId).toBe(role.id);
- await act(async()=>{windowBarProps().onLensChange!('chat')});await flush();expect(!!screen.queryByRole('button',{name:'新建会话'})).toBe(supported);
+ await act(async()=>{windowBarProps().onLensChange!('chat')});await flush();expect(!!screen.queryByRole('button',{name:'新对话'})).toBe(supported);
 });
 
 it.each(['warm','cold','cold-new'])('opens the explicit %s project notification ahead of a remembered role and preserves same-role lens',async(mode)=>{
@@ -5232,11 +5232,11 @@ describe('project role Window prepare and atomic publication',()=>{
   projectRoleApi.restartProjectAgent.mockReturnValueOnce(pending.promise);
   expect(restartHook.args?.[1]).toBe(false);
   fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
-  fireEvent.click(screen.getByRole('button',{name:'重启会话'}));
-  const dialog=screen.getByRole('alertdialog',{name:'重启当前会话？'});
-  expect(dialog.textContent).toContain('恢复运行');
+  fireEvent.click(screen.getByRole('button',{name:'重启 Agent'}));
+  const dialog=screen.getByRole('alertdialog',{name:'重启 Agent？'});
+  expect(dialog.textContent).toContain('继续原对话');
   expect(projectRoleApi.restartProjectAgent).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole('button',{name:'重启会话'}));
+  fireEvent.click(within(dialog).getByRole('button',{name:'重启 Agent'}));
   await flush();
   expect(projectRoleApi.restartProjectAgent).toHaveBeenCalledWith(f.project.id,f.roleA.id,{
    requestId:expect.any(String),expectedVersion:1,expectedOperationId:f.runtimeA.operationId,expectedRunId:f.runtimeA.run.runId,
@@ -5260,10 +5260,10 @@ describe('project role Window prepare and atomic publication',()=>{
   projectRoleApi.restartProjectAgent.mockRejectedValueOnce(new Error('lost response'));
   projectRoleApi.getProjectAgentRuntime.mockResolvedValue(stopped);
   fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
-  fireEvent.click(screen.getByRole('button',{name:'重启会话'}));
-  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button',{name:'重启会话'}));
+  fireEvent.click(screen.getByRole('button',{name:'重启 Agent'}));
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button',{name:'重启 Agent'}));
   await flush();
-  expect(screen.getByRole('button',{name:'恢复会话'})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'继续原对话'})).toBeTruthy();
   await flush(5100);
   expect(projectRoleApi.restartProjectAgent).toHaveBeenCalledTimes(1);
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
@@ -5271,7 +5271,7 @@ describe('project role Window prepare and atomic publication',()=>{
  it('drops an old confirmation when the project role configuration changes',async()=>{
   const f=await setup('chat','chat',true);
   fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
-  fireEvent.click(screen.getByRole('button',{name:'重启会话'}));
+  fireEvent.click(screen.getByRole('button',{name:'重启 Agent'}));
   expect(screen.getByRole('alertdialog')).toBeTruthy();
   projectRoleApi.getProjectAgent.mockResolvedValue({...f.roleA,version:2});
   await flush(2100);
@@ -5282,7 +5282,7 @@ describe('project role Window prepare and atomic publication',()=>{
   restartHook.result={status:'ready',canRestart:true,receipt:null,restart:vi.fn()};
   await setup('chat','chat',false);
   fireEvent.click(screen.getByRole('button',{name:'上下文状态，用量暂不可用'}));
-  expect(screen.queryByRole('button',{name:'重启会话'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'重启 Agent'})).toBeNull();
  });
  it('confirms Agent deletion only after the server accepts it',async()=>{
   const f=await setup('chat','terminal');
@@ -5301,7 +5301,7 @@ describe('project role Window prepare and atomic publication',()=>{
   ['PROJECT_AGENT_LAUNCH_UNCONFIRMED','上次启动结果未确认'],
   ['PROJECT_AGENT_STOP_UNCONFIRMED','无法确认 Agent 已停止'],
   ['PROJECT_AGENT_RUNTIME_UNAVAILABLE','Agent 服务不可用'],
-  ['PROJECT_AGENT_ADOPTION_PENDING','分屏接管尚未确认'],
+  ['PROJECT_AGENT_ADOPTION_PENDING','分屏移入结果尚未确认'],
   ['PROJECT_AGENT_IDENTITY_MISMATCH','运行身份已变化'],
   ['VERSION_CONFLICT','配置已在其他设备修改'],
   ['TASK_TRANSITION_INVALID','请先取消或核对待发送的项目任务'],
@@ -5364,8 +5364,8 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(windowBarProps().currentWindowId).toBe(f.roleA.id);
   if(selected){
    expect(screen.queryByText('Answer A')).toBeNull();
-   expect(screen.getByRole('button',{name:'恢复会话'})).toBeTruthy();
-   expect(screen.getByRole('button',{name:'新建会话'})).toBeTruthy();
+   expect(screen.getByRole('button',{name:'继续原对话'})).toBeTruthy();
+   expect(screen.getByRole('button',{name:'新对话'})).toBeTruthy();
   }else expect(screen.getByText('Answer A')).toBeTruthy();
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();
  });
@@ -5510,10 +5510,10 @@ describe('project role Window prepare and atomic publication',()=>{
   expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(screen.queryByText('Answer A')).toBeNull();
   if(status==='stopped'){
    const start=deferred();projectRoleApi.startProjectAgent.mockReturnValue(start.promise);
-   fireEvent.click(screen.getByRole('button',{name:'新建会话'}));await flush();
+   fireEvent.click(screen.getByRole('button',{name:'新对话'}));await flush();
    expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(1);
    expect(f.view.container.querySelector('.codex-managed-guide-icon.starting')).toBeTruthy();
-  }else expect(screen.queryByRole('button',{name:'新建会话'})).toBeNull();
+  }else expect(screen.queryByRole('button',{name:'新对话'})).toBeNull();
  });
  it.each(['session','other-role','removed'] as const)('rejects late B preparation after a newer %s intent',async(boundary)=>{
   const f=await setup('terminal','terminal');act(()=>f.select('tab'));await flush();
@@ -5641,7 +5641,7 @@ describe('project ordinary terminal composition',()=>{
   expect(panel.getByRole('button',{name:/Debug.*空闲/})).toBeTruthy();
   expect(panel.getByRole('button',{name:/Builder.*需要你/})).toBeTruthy();
  });
- it.each(['new','resume'] as const)('launches the menu Agent in %s mode and shows its startup guide',async mode=>{
+ it.each(['new','resume','retry'] as const)('launches the menu Agent in %s mode and shows its startup guide',async mode=>{
   const project={id:'project-resource-launch',name:'Project',rootPath:'/work',version:1};
   const other={id:'sibling-card',projectId:project.id,name:'Reviewer',agentId:'pi',responsibilities:'Review',version:1};
   const role={...other,id:'agent-card',name:'Builder',agentId:'codex',version:2};
@@ -5651,20 +5651,21 @@ describe('project ordinary terminal composition',()=>{
   projectRoleApi.getProject.mockResolvedValue(project);
   projectRoleApi.listProjectAgents.mockResolvedValue([other,role]);
   projectRoleApi.getProjectAgentRuntime.mockImplementation(async(_projectId,id)=>({
-   status:id===role.id&&mode==='resume'?'interrupted':'stopped',canStart:true,agentId:role.agentId,roleVersion:role.version,
-   ...(id===role.id&&mode==='resume'?{operationId:'previous',canResume:true,continuity:'existing',carrierDead:true,
+   status:id===role.id&&mode!=='new'?'interrupted':'stopped',canStart:mode!=='retry',agentId:role.agentId,roleVersion:role.version,
+   ...(id===role.id&&mode!=='new'?{operationId:'previous',canResume:true,continuity:'existing',carrierDead:true,
+    ...(mode==='retry'?{pendingHistory:{agentId:role.agentId,sessionId:'selected'}}:{}),
     target:{paneId:'%91',sessionId:'$91',windowId:'@91',sessionName:'hm-a-previous'}}:{continuity:'new'}),
   }));
   projectRoleApi.startProjectAgent.mockReturnValue(deferred().promise);
   await renderApp();
   fireEvent.click(within(projectResourcePanel()).getByRole('button',{name:'管理 Builder'}));
   await flush();
-  fireEvent.click(screen.getByRole('button',{name:mode==='resume'?'恢复运行':'启动'}));
+  fireEvent.click(screen.getByRole('button',{name:mode==='retry'?'重试启动':mode==='resume'?'继续原对话':'启动'}));
   await flush();
   expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(1);
   expect(projectRoleApi.startProjectAgent).toHaveBeenCalledWith(project.id,role.id,expect.objectContaining({
    expectedVersion:role.version,requestId:expect.any(String),
-   ...mode==='resume'?{mode:'resume',expectedOperationId:'previous'}:{expectedOperationId:null},
+   ...mode!=='new'?{mode:'resume',expectedOperationId:'previous'}:{expectedOperationId:null},
   }));
   expect(projectGuideProbe.render).toHaveBeenLastCalledWith(expect.objectContaining({starting:true}));
   expect(windowBarProps().currentWindowId).toBe(role.id);
@@ -5723,7 +5724,7 @@ describe('project ordinary terminal composition',()=>{
  function expectUnboundProjectEmpty(){
   expect(windowBar.props).toBeNull();expect(screen.queryByTestId('terminal-pane')).toBeNull();
   expect(roleEntry.drawer!.currentProjectId).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).toBeNull();
-  expect(screen.getByText('暂无可打开的已绑定项目。请在抽屉中添加项目。')).toBeTruthy();
+  expect(screen.getByText('本机暂无可打开的项目。请在侧栏中添加项目。')).toBeTruthy();
  }
  async function terminalFixture(options: {live?: boolean; savedChat?: boolean; conversation?: boolean; sessionControl?: boolean;
    actionControls?: boolean; description?: string} = {}){
@@ -5837,7 +5838,7 @@ describe('project ordinary terminal composition',()=>{
      await flush();
      expect(api.fetchDir).toHaveBeenLastCalledWith(f.project.rootPath);
      expect(api.fetchDir).not.toHaveBeenCalledWith('/ordinary-files');
-     expect(within(requiredElement(document,'.file-sheet.open')).queryByRole('button',{name:'会话目录'})).toBeNull();
+     expect(within(requiredElement(document,'.file-sheet.open')).queryByRole('button',{name:'终端目录'})).toBeNull();
      fireEvent.click(screen.getByRole('button',{name:'最小化'}));
      await flush();
    };
@@ -6245,7 +6246,7 @@ describe('project ordinary terminal composition',()=>{
   expect(conversationApi.sendAgentConversationMessage).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(composer);
   expect(composer.value).toBe('Keep this draft');
-  expect(f.view.container.querySelector('.cc-notice')?.textContent).toBe('正在重新连接实时对话…');
+  expect(f.view.container.querySelector('.cc-notice')?.textContent).toBe('正在重连…');
   expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
 
   await flush(4_100);
@@ -6266,7 +6267,7 @@ describe('project ordinary terminal composition',()=>{
   act(() => composer.blur());
   expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
   act(() => resizeKeyboardViewport(fullHeight));
-  expect(screen.getByText('正在重新连接实时对话…')).toBeTruthy();
+  expect(screen.getByText('正在重连…')).toBeTruthy();
   expect(f.view.container.querySelector('.workspace-toast')).toBeNull();
 
   projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
@@ -6327,7 +6328,7 @@ describe('project ordinary terminal composition',()=>{
   await flush(5_000);
   const trigger = screen.getByRole('button', {name:'设置模型、服务等级和思考强度'});
   const permission = screen.getByRole('button', {name:'权限模式'});
-  const context = screen.getByRole('button', {name:'会话状态，上下文占用 25%'});
+  const context = screen.getByRole('button', {name:'对话状态，上下文占用 25%'});
   expect(trigger.textContent).toContain('Model One');
   const reads = readModel.mock.calls.length;
 
@@ -6344,7 +6345,7 @@ describe('project ordinary terminal composition',()=>{
   expect(updateModel).not.toHaveBeenCalled();
   expect(readModel).toHaveBeenCalledTimes(reads);
   expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
-  expect(screen.getByRole('button', {name:'会话状态，上下文占用 25%'})).toBe(context);
+  expect(screen.getByRole('button', {name:'对话状态，上下文占用 25%'})).toBe(context);
   fireEvent.click(requiredElement(f.view.container,'.agent-model-backdrop'));
   fireEvent.click(permission);
   const permissionMenu = within(screen.getByRole('dialog', {name:'权限模式'}));
@@ -6354,8 +6355,8 @@ describe('project ordinary terminal composition',()=>{
   expect(permissionMenu.getByRole('status').textContent).toContain('设置没有更新成功');
   fireEvent.click(requiredElement(f.view.container,'.cc-context-backdrop'));
   fireEvent.click(context);
-  expect(screen.getByRole('dialog', {name:'会话状态'})).toBeTruthy();
-  expect(screen.getByRole('button', {name:'压缩会话'})).toBeTruthy();
+  expect(screen.getByRole('dialog', {name:'对话状态'})).toBeTruthy();
+  expect(screen.getByRole('button', {name:'压缩上下文'})).toBeTruthy();
 
   readModel.mockResolvedValueOnce({...snapshot, selected:{model:'pi/two', effort:'low'}});
   controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({
@@ -6364,7 +6365,7 @@ describe('project ordinary terminal composition',()=>{
   projectTerminalApi.getProjectTerminal.mockResolvedValue(f.snapshot);
   await flush(2_000);
   expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
-  expect(screen.getByRole('button', {name:'会话状态，上下文占用 25%'})).toBe(context);
+  expect(screen.getByRole('button', {name:'对话状态，上下文占用 25%'})).toBe(context);
 
   controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({
     ...actions, context:{...actions.context, usedTokens:40}, permission:{...actions.permission, mode:'auto-review'},
@@ -6374,7 +6375,7 @@ describe('project ordinary terminal composition',()=>{
   expect(trigger.textContent).toContain('Model Two');
   expect(screen.getByRole('button', {name:'权限模式'})).toBe(permission);
   expect(permission.textContent).toContain('自动');
-  expect(screen.getByRole('button', {name:'会话状态，上下文占用 40%'})).toBe(context);
+  expect(screen.getByRole('button', {name:'对话状态，上下文占用 40%'})).toBe(context);
  });
  it('keeps the old terminal owned until a replacement is prepared and cancels a stale terminal notification',async()=>{
   const f=await terminalFixture();const next={...f.terminalResource,id:'terminal-other',name:'other'};const pending=deferred();
@@ -6411,9 +6412,14 @@ describe('project ordinary terminal composition',()=>{
   fireEvent.click(sheet.getByRole('button',{name:/选历史/}));await flush();
   fireEvent.click(sheet.getByRole('button',{name:/Builder/}));
   projectRoleApi.listProjectAgents.mockResolvedValue([role]);
-  fireEvent.click(sheet.getByRole('button',{name:'恢复并打开'}));await flush();await flush();
+  fireEvent.click(sheet.getByRole('button',{name:'继续对话'}));await flush();await flush();
   expect(windowBarProps().currentWindowId).toBe(role.id);
   expect(projectRoleApi.startProjectAgent).toHaveBeenCalledTimes(matches?1:0);
+  if(!matches){
+    expect(screen.getByText('将继续创建时选中的对话。')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'重试启动'})).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'新对话'})).toBeNull();
+  }
   if(matches)expect(projectRoleApi.startProjectAgent).toHaveBeenCalledWith(f.project.id,role.id,expect.objectContaining({
     expectedVersion:1,requestId:expect.any(String),mode:'resume',expectedOperationId:'previous',
   }));
@@ -6870,11 +6876,11 @@ describe('project existing Agent adoption composition',()=>{
   const view=await renderApp();await flush();
   if(!roleEntry.drawer!.open){fireEvent.click(requiredElement(document,'.hamburger'));await flush();}
   fireEvent.click(screen.getByRole('button',{name:'Product 添加'}));await flush();
-  fireEvent.click(screen.getByRole('button',{name:'接管已有 Agent'}));await flush();
+  fireEvent.click(screen.getByRole('button',{name:'移入已有 Agent'}));await flush();
   return {view,project,initial,adopted,run,pane,candidate,session,win};
  }
  async function terminalFixture(entry:'project'|'group'='project'){
-  const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'移入已有 Agent'})).getByRole('button',{name:'关闭'}));
   const candidate={paneId:f.pane.id,sourceToken:'terminal-source',sessionName:'desktop',windowName:'开发 服务',windowIndex:3,paneIndex:1,currentCommand:'zsh'};
   const terminal={id:'adopted-terminal',projectId:f.project.id,name:candidate.windowName,description:'',cwd:'/actual/terminal/cwd',version:1,createdAt:'now',updatedAt:'now'};
   const snapshot={terminal,runtime:{status:'running' as const,operationId:'terminal-adopt-op',target:{sessionId:f.session.id,sessionName:f.session.name,windowId:f.win.id,paneId:f.pane.id}}};
@@ -6890,14 +6896,14 @@ describe('project existing Agent adoption composition',()=>{
    fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
    fireEvent.click(within(screen.getByRole('region',{name:'项目'})).getByRole('button',{name:'添加终端'}));await flush();
   }else{fireEvent.click(screen.getByRole('button',{name:'Product 添加'}));await flush();}
-  fireEvent.click(screen.getByRole('button',{name:'接管已有终端'}));await flush();
+  fireEvent.click(screen.getByRole('button',{name:'移入已有终端'}));await flush();
   return {...f,terminalCandidate:candidate,snapshot,terminal};
  }
  it.each([true,false])('uses the project plus picker and enters the original Agent with conversation=%s',async enabled=>{
-  const f=await fixture(enabled);expect(screen.getByRole('dialog',{name:'接管已有 Agent'})).toBeTruthy();
+  const f=await fixture(enabled);expect(screen.getByRole('dialog',{name:'移入已有 Agent'})).toBeTruthy();
   fireEvent.click(within(screen.getByRole('region',{name:'desktop'})).getByRole('button',{name:/New Provider.*分屏 1/}));await flush();await flush();
   expect(projectRoleApi.adoptProjectAgent).toHaveBeenCalledWith(f.project.id,expect.objectContaining({paneId:f.pane.id,runId:f.run.runId,sourceToken:f.candidate.sourceToken,requestId:expect.any(String)}));
-  expect(screen.queryByRole('dialog',{name:'接管已有 Agent'})).toBeNull();expect(roleEntry.drawer!.open).toBe(true);
+  expect(screen.queryByRole('dialog',{name:'移入已有 Agent'})).toBeNull();expect(roleEntry.drawer!.open).toBe(true);
   const editor=screen.getByRole('dialog',{name:'Agent 配置'});expect((within(editor).getByRole('textbox',{name:'名称'}) as HTMLInputElement).value).toBe(f.candidate.windowName);
   expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.initial.id);expect(projectRoleApi.updateProjectAgent).not.toHaveBeenCalled();
   fireEvent.change(within(editor).getByRole('textbox',{name:'名称'}),{target:{value:'评审负责人'}});fireEvent.change(within(editor).getByRole('textbox',{name:'描述'}),{target:{value:'检查改动和测试'}});
@@ -6923,16 +6929,16 @@ describe('project existing Agent adoption composition',()=>{
   expect(api.fetchPaneCwd).not.toHaveBeenCalled();
  });
  it('offers class-specific new or existing resources from each project resource plus',async()=>{
-  const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  const f=await fixture();fireEvent.click(within(screen.getByRole('dialog',{name:'移入已有 Agent'})).getByRole('button',{name:'关闭'}));
   fireEvent.click(screen.getByRole('button',{name:'Product 打开项目主页'}));await flush();
   const panel=screen.getByRole('region',{name:'项目'});fireEvent.click(within(panel).getByRole('button',{name:'添加 Agent'}));await flush();
-  expect(screen.getByRole('button',{name:'新建 Agent'})).toBeTruthy();expect(screen.getByRole('button',{name:'接管已有 Agent'})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'新建 Agent'})).toBeTruthy();expect(screen.getByRole('button',{name:'移入已有 Agent'})).toBeTruthy();
   expect(screen.queryByRole('dialog',{name:'添加 Agent'})).toBeNull();
   expect(document.querySelector('.action-sheet')?.textContent).not.toContain('添加终端');
-  fireEvent.click(screen.getByRole('button',{name:'接管已有 Agent'}));await flush();expect(projectRoleApi.listProjectAgentCandidates).toHaveBeenCalledTimes(2);
-  fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  fireEvent.click(screen.getByRole('button',{name:'移入已有 Agent'}));await flush();expect(projectRoleApi.listProjectAgentCandidates).toHaveBeenCalledTimes(2);
+  fireEvent.click(within(screen.getByRole('dialog',{name:'移入已有 Agent'})).getByRole('button',{name:'关闭'}));
   fireEvent.click(within(panel).getByRole('button',{name:'添加终端'}));await flush();
-  expect(screen.getByRole('button',{name:'接管已有终端'})).toBeTruthy();expect(screen.queryByRole('button',{name:'接管已有 Agent'})).toBeNull();
+  expect(screen.getByRole('button',{name:'移入已有终端'})).toBeTruthy();expect(screen.queryByRole('button',{name:'移入已有 Agent'})).toBeNull();
   fireEvent.click(within(requiredElement(document,'.action-sheet')).getByRole('button',{name:'添加终端'}));await flush();expect(screen.getByRole('dialog',{name:'新建终端'})).toBeTruthy();
  });
  it.each(['missing', 'blocked getter'])('opens and selects an existing Agent without crypto.randomUUID (%s)',async mode=>{
@@ -6943,7 +6949,7 @@ describe('project existing Agent adoption composition',()=>{
  it('records a late successful adoption after Back without changing the visible role',async()=>{
   const f=await fixture(),pending=deferred<ProjectAgentRole>();projectRoleApi.adoptProjectAgent.mockReturnValueOnce(pending.promise);
   fireEvent.click(within(screen.getByRole('region',{name:'desktop'})).getByRole('button',{name:/New Provider.*分屏 1/}));await flush();
-  act(()=>backButtons.entries.at(-1)?.close());await flush();expect(screen.queryByRole('dialog',{name:'接管已有 Agent'})).toBeNull();
+  act(()=>backButtons.entries.at(-1)?.close());await flush();expect(screen.queryByRole('dialog',{name:'移入已有 Agent'})).toBeNull();
   await act(async()=>pending.resolve(f.adopted));await flush();
   expect(roleEntry.drawer!.open).toBe(true);expect(roleEntry.drawer!.currentProjectRoleId).toBe(f.initial.id);
   expect(within(requiredElement(document,'#session-drawer')).getByText(f.adopted.name)).toBeTruthy();
@@ -6995,7 +7001,7 @@ describe('project existing Agent adoption composition',()=>{
  it.each(['close','navigate','unbind','logout'] as const)('does not open a terminal editor from a late adoption after %s',async action=>{
   const f=await terminalFixture(),pending=deferred<typeof f.snapshot>();projectTerminalApi.adoptProjectTerminal.mockReturnValueOnce(pending.promise);
   fireEvent.click(within(screen.getByRole('region',{name:'desktop'})).getByRole('button',{name:/zsh.*分屏 1/}));await flush();
-  if(action==='close')fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有终端'})).getByRole('button',{name:'关闭'}));
+  if(action==='close')fireEvent.click(within(screen.getByRole('dialog',{name:'移入已有终端'})).getByRole('button',{name:'关闭'}));
   else if(action==='navigate')act(()=>roleEntry.drawer!.onSelectProject!({...f.project,id:'another-project',name:'Another'}));
   else if(action==='unbind')act(()=>roleEntry.drawer!.onUnbindProject!(f.project.id));else await triggerLogout();
   await flush();await act(async()=>pending.resolve(f.snapshot));await flush();expect(screen.queryByRole('dialog',{name:'终端配置'})).toBeNull();expect(roleEntry.drawer!.currentProjectTerminalId).not.toBe(f.terminal.id);expect(projectTerminalApi.renameProjectTerminal).not.toHaveBeenCalled();
@@ -7010,7 +7016,7 @@ describe('project existing Agent adoption composition',()=>{
   const f=await fixture(),pending=deferred<ProjectAgentRole>();projectRoleApi.adoptProjectAgent.mockReturnValueOnce(pending.promise);
   const changes=vi.fn();window.addEventListener(PROJECT_AGENT_CHANGE_EVENT,changes);
   fireEvent.click(within(screen.getByRole('region',{name:'desktop'})).getByRole('button',{name:/New Provider.*分屏 1/}));await flush();
-  if(action==='close')fireEvent.click(within(screen.getByRole('dialog',{name:'接管已有 Agent'})).getByRole('button',{name:'关闭'}));
+  if(action==='close')fireEvent.click(within(screen.getByRole('dialog',{name:'移入已有 Agent'})).getByRole('button',{name:'关闭'}));
   else if(action==='navigate')act(()=>roleEntry.drawer!.onSelectProject!({...f.project,id:'another-project',name:'Another'}));
   else if(action==='unbind')act(()=>roleEntry.drawer!.onUnbindProject!(f.project.id));
   else if(action==='removed')act(()=>removeProjectAgentRecord(f.project.id,f.adopted.id));
@@ -7181,10 +7187,10 @@ it('creates a Rex session in the original binding sheet and opens its returned b
   await flush();
   fireEvent.click(requiredElement(document, '.drawer-bind'));
   await flush();
-  const binder = within(screen.getByRole('dialog', { name: '绑定会话' }));
+  const binder = within(screen.getByRole('dialog', { name: '添加终端或 Agent' }));
   fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
   fireEvent.click(binder.getByRole('button', { name: 'Rex' }));
-  fireEvent.change(binder.getByLabelText('会话名称'), { target: { value: 'shared' } });
+  fireEvent.change(binder.getByLabelText('终端名称'), { target: { value: 'shared' } });
   fireEvent.click(binder.getByRole('button', { name: '新建并打开' }));
 
   await flush();
@@ -7193,7 +7199,7 @@ it('creates a Rex session in the original binding sheet and opens its returned b
   expect(terminalProps().writeEnabled).toBe(true);
   expect(getBoundSessions()).toEqual(['shared', binding]);
   expect(decodeURIComponent(location.hash)).toContain(binding);
-  expect(screen.queryByRole('dialog', { name: '绑定会话' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '添加终端或 Agent' })).toBeNull();
 });
 
 it('refreshes Rex availability when reopening the existing binding sheet', async () => {
@@ -7210,7 +7216,7 @@ it('refreshes Rex availability when reopening the existing binding sheet', async
   const openNewSessionForm = async () => {
     fireEvent.click(requiredElement(document, '.drawer-bind'));
     await flush();
-    const binder = within(screen.getByRole('dialog', { name: '绑定会话' }));
+    const binder = within(screen.getByRole('dialog', { name: '添加终端或 Agent' }));
     fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
     return binder;
   };
@@ -7416,10 +7422,10 @@ it('refreshes Rex window scope after a conflict and requires a fresh whole-sessi
   expect(api.getWindows).toHaveBeenCalledWith(session.id, {fresh: true});
   fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
   expect(api.deleteWindow).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole('button', { name: '这是最后一个窗口,删除将关闭整个会话!再点一次' }));
+  fireEvent.click(screen.getByRole('button', { name: '删除最后一个窗口会关闭终端会话，结束所有分屏中的程序。再点一次删除' }));
   await flush();
   expect(api.deleteWindow).toHaveBeenLastCalledWith(only.id, 'session');
-  expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('最后一个窗口已删除，会话已关闭');
+  expect(requiredElement(document, '.action-toast.is-success').textContent).toBe('最后一个窗口已删除，终端会话已关闭');
   expect(getBoundSessions()).toEqual(['shared']);
   expect(screen.queryByRole('button', { name: mixed.name })).toBeNull();
 });

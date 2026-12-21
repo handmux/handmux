@@ -33,10 +33,10 @@ describe('WorkspaceRestoreDialog', () => {
 
     expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true');
     expect(screen.getByText('检测到电脑已重启')).toBeTruthy();
-    expect(screen.getByText(/3 个会话 · 5 个窗口 · 8 个分屏/)).toBeTruthy();
-    expect(screen.getByText(/将恢复 2 个会话；1 个已经存在/)).toBeTruthy();
+    expect(screen.getByText(/3 个终端 · 5 个窗口 · 8 个分屏/)).toBeTruthy();
+    expect(screen.getByText(/将恢复 2 个终端；1 个已经存在/)).toBeTruthy();
     expect(screen.getByText(/web-restored/)).toBeTruthy();
-    expect(screen.getByText('当前会话不会被修改、重命名或停止。')).toBeTruthy();
+    expect(screen.getByText('已有终端不会被修改、重命名或停止。恢复时会尝试让支持的 Agent 继续原对话。')).toBeTruthy();
   });
 
   it('uses tmux-only copy without claiming the computer restarted', () => {
@@ -81,7 +81,7 @@ describe('WorkspaceRestoreDialog', () => {
     expect(screen.getByText(/工作区存储暂时不可用/)).toBeTruthy();
     expect(screen.getByText(/api：工作目录不可用/)).toBeTruthy();
     expect(screen.getByText(/api：分屏布局无法完整恢复/)).toBeTruthy();
-    expect(screen.getByText(/api：Agent 未能自动续接/)).toBeTruthy();
+    expect(screen.getByText(/api：Agent 未能继续原对话/)).toBeTruthy();
     expect(screen.getByText(/api：恢复时出现了可继续处理的提醒/)).toBeTruthy();
     expect(screen.queryByText(/Users\/secret/)).toBeNull();
   });
@@ -94,7 +94,7 @@ describe('WorkspaceRestoreDialog', () => {
       { sourceName: 'two', targetName: 'two-restored', action: 'create-renamed' },
       { sourceName: 'three', targetName: 'three-restored', action: 'create-renamed' },
     ] })} onClose={() => {}} onRestore={onRestore} />);
-    const submit = screen.getByRole('button', { name: '恢复 3 个会话' });
+    const submit = screen.getByRole('button', { name: '恢复 3 个终端' });
     expect(submit.matches(':enabled')).toBe(true);
     const two = screen.getByLabelText('two 恢复后的名称');
     const three = screen.getByLabelText('three 恢复后的名称');
@@ -127,7 +127,7 @@ describe('WorkspaceRestoreDialog', () => {
   it('guards a double tap synchronously before React can commit disabled state', () => {
     const onRestore = vi.fn(() => new Promise<void>(() => {}));
     render(<WorkspaceRestoreDialog open plan={plan()} onClose={() => {}} onIgnore={() => {}} onRestore={onRestore} />);
-    const restore = screen.getByRole('button', { name: '恢复 2 个会话' });
+    const restore = screen.getByRole('button', { name: '恢复 2 个终端' });
     fireEvent.click(restore);
     fireEvent.click(restore);
     expect(onRestore).toHaveBeenCalledTimes(1);
@@ -168,8 +168,12 @@ describe('WorkspaceRestoreDialog', () => {
   it('ships every workspace key in all five locales without English fallback', () => {
     const workspaceKeys = Object.keys(en).filter((key) => key.startsWith('workspace.')).sort();
     expect(workspaceKeys.length).toBeGreaterThan(20);
+    const placeholders = (value = '') => (value.match(/\{\w+\}/g) ?? []).sort();
     for (const locale of [zh, zhTW, ja, ko]) {
       expect(Object.keys(locale).filter((key) => key.startsWith('workspace.')).sort()).toEqual(workspaceKeys);
+      for (const key of workspaceKeys) {
+        expect(placeholders(locale[key]), key).toEqual(placeholders(en[key]));
+      }
     }
   });
 });

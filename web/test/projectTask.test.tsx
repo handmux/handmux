@@ -228,7 +228,7 @@ describe('Project Task root', () => {
       onSwitchSession={onSwitchSession} onOpenUsage={() => {}} onOpenSettings={() => {}} />);
 
     expect(await screen.findByText('关闭重复 handmux 实例后重试')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '终端' }));
     expect(onSwitchSession).toHaveBeenCalledOnce();
   });
 

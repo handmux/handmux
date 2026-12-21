@@ -19,7 +19,10 @@ describe('OrphanTakeoverSheet', () => {
   it('defaults to new session + kill on, lists existing sessions as targets', async () => {
     await render({});
     const targets = [...container.querySelectorAll('.orphan-targets:not(.orphan-kill) .fontbtn')];
-    expect(targets.map((b) => b.textContent)).toEqual(['新建会话', 'jly', 'work']);
+    expect(targets.map((b) => b.textContent)).toEqual(['新建终端', 'jly', 'work']);
+    expect(container.querySelector('.bind-confirm').textContent).toBe('在终端中继续');
+    expect(container.querySelector('.orphan-help').textContent).toContain('重新启动 Agent 并继续原对话');
+    expect(container.querySelector('.orphan-help').textContent).toContain('同时写入');
     expect(targets[0].getAttribute('aria-pressed')).toBe('true'); // 新建 selected
     const kill = [...container.querySelectorAll('.orphan-kill .fontbtn')];
     expect(kill[0].getAttribute('aria-pressed')).toBe('true');  // 结束 (recommended) selected
@@ -35,7 +38,7 @@ describe('OrphanTakeoverSheet', () => {
     ]);
     await render({});
     const targets = [...container.querySelectorAll('.orphan-targets:not(.orphan-kill) .fontbtn')];
-    expect(targets.map((button) => button.textContent)).toEqual(['新建会话', 'work']);
+    expect(targets.map((button) => button.textContent)).toEqual(['新建终端', 'work']);
   });
 
   it('prefills the name field + computer command with the server default, and edits flow through', async () => {
