@@ -16,9 +16,11 @@ const FOOTER_HEIGHT = 62;
 const PAGE_OVERHEAD = 2 * INSET + FOOTER_HEIGHT;
 const MAX_PIXELS = 10_000_000;
 const MAX_HEIGHT = 14_000;
+const MIN_SCALE = 2;
+const PREFERRED_SCALE = 3;
 
 function pageLimit(width: number) {
-  return Math.min(MAX_HEIGHT, Math.floor(MAX_PIXELS / width)) - PAGE_OVERHEAD;
+  return Math.floor(Math.min(MAX_HEIGHT / MIN_SCALE, MAX_PIXELS / (width * MIN_SCALE ** 2))) - PAGE_OVERHEAD;
 }
 
 // Prefer one readable PNG. Bound both canvas dimensions and decoded pixels,
@@ -26,7 +28,7 @@ function pageLimit(width: number) {
 export function imagePages(width: number, height: number, spans: Span[]) {
   const pages = [];
   const limit = pageLimit(width);
-  const scale = Math.max(1, Math.min(2, MAX_HEIGHT / (height + PAGE_OVERHEAD),
+  const scale = Math.max(MIN_SCALE, Math.min(PREFERRED_SCALE, MAX_HEIGHT / (height + PAGE_OVERHEAD),
     Math.sqrt(MAX_PIXELS / (width * (height + PAGE_OVERHEAD)))));
   for (let start = 0; start < height;) {
     let end = Math.min(height, start + limit);
@@ -145,7 +147,7 @@ async function renderPage(page: HTMLElement, scale: number, signal: AbortSignal)
 function brandFooter() {
   const footer = document.createElement('footer');
   footer.style.height = FOOTER_HEIGHT + 'px';
-  footer.innerHTML = '<div><strong class="drawer-brand-wordmark">hand<span>mux</span></strong><span>handmux.github.io</span></div><small></small>';
+  footer.innerHTML = '<div><strong>handmux</strong><span>handmux.github.io</span></div><small></small>';
   footer.querySelector('small')!.textContent = t('chat.answerImage.slogan');
   return footer;
 }

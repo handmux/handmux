@@ -60,16 +60,16 @@
 
 .answer-image-page footer {
   box-sizing: border-box;
-  padding-top: 16px;
-  background: linear-gradient(#e2e9e8, #e2e9e8) 0 8px / 100% 1px no-repeat;
-  color: #697878;
+  padding: 23px 0 0 45px;
+  background: url('/icons/logo.svg') left 25px / 34px 34px no-repeat,
+    linear-gradient(#e5e9ec, #e5e9ec) 0 9px / 100% 1px no-repeat;
+  color: #65717d;
   font: 12px/16px system-ui, sans-serif;
 }
-.answer-image-page footer div { display: flex; align-items: center; justify-content: space-between; }
-.answer-image-page footer .drawer-brand-wordmark {
-  padding: 4px 7px 4px 26px;
-  border-radius: 6px;
-  background: #22232a url('/icons/logo.svg') 3px center / 18px 18px no-repeat;
-  font-size: 14px;
+.answer-image-page footer div { display: flex; align-items: baseline; gap: 10px; }
+.answer-image-page footer strong {
+  font: 650 17px/20px ui-rounded, -apple-system, system-ui, sans-serif;
+  letter-spacing: -.45px;
+  color: #202936;
 }
-.answer-image-page footer small { display: block; margin-top: 3px; font-size: 11px; color: #455659; }
+.answer-image-page footer small { display: block; margin-top: 3px; font-size: 11px; }

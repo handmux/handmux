@@ -6,9 +6,12 @@ vi.mock('modern-screenshot', () => ({ domToCanvas: vi.fn() }));
 
 describe('answer image', () => {
   it('uses one crisp PNG for short replies, reduces scale before splitting', () => {
-    expect(imagePages(440, 900, [])).toEqual([{ start: 0, height: 900, scale: 2 }]);
-    expect(imagePages(440, 10000, [])).toHaveLength(1);
-    expect(imagePages(440, 13900, [])).toHaveLength(2);
+    expect(imagePages(440, 900, [])).toEqual([{ start: 0, height: 900, scale: 3 }]);
+    const [medium] = imagePages(440, 5000, []);
+    expect(medium!.scale).toBeGreaterThan(2);
+    expect(medium!.scale).toBeLessThan(3);
+    expect(imagePages(440, 10000, [])).toHaveLength(2);
+    expect(imagePages(440, 13900, [])).toHaveLength(3);
   });
 
   it('tiles continuously without cutting through the measured text lines', () => {
@@ -16,6 +19,7 @@ describe('answer image', () => {
     const pages = imagePages(780, 50000, spans);
     let offset = 0;
     for (const page of pages) {
+      expect(page.scale).toBe(2);
       expect(page.start).toBe(offset);
       offset += page.height;
       expect(spans.some(span => span.top < offset && span.bottom > offset)).toBe(false);
