@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {act,cleanup,fireEvent,render,screen,within} from '@testing-library/react';
+import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
 import AdoptProjectItemSheet from '../src/components/AdoptProjectItemSheet.js';
 import ProjectAgentSheet from '../src/components/ProjectAgentSheet.js';
@@ -17,10 +17,12 @@ vi.mock('../src/projectTask/api.js',()=>({
 }));
 afterEach(async()=>{cleanup();await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));});});
 function Harness({kind}:{kind:'agent'|'terminal'}){
- const [drawer,setDrawer]=useState(true),[stage,setStage]=useState<'pick'|'edit'|'done'>('pick');
+ const [drawer,setDrawer]=useState(true),[stage,setStage]=useState<'idle'|'pick'|'edit'|'done'>('idle');
  useBackButton(drawer,()=>setDrawer(false));
  useBackButton(kind==='terminal'&&stage==='edit',()=>setStage('done'));
- return <><div data-testid="main">Existing page</div>{drawer&&<div data-testid="drawer">{stage!=='pick'&&(kind==='agent'?role.name:terminal.name)}</div>}
+ return <><div data-testid="main">Existing page</div>{drawer&&<div data-testid="drawer">{stage==='idle'
+   ? <button onClick={()=>setStage('pick')}>Open picker</button>
+   : stage!=='pick'&&(kind==='agent'?role.name:terminal.name)}</div>}
   {stage==='pick'&&(kind==='agent'?<AdoptProjectItemSheet project={project} onClose={()=>setStage('done')} onAdopted={()=>setStage('edit')}/>
    :<AdoptProjectItemSheet project={project} kind="terminal" onClose={()=>setStage('done')} onAdopted={()=>setStage('edit')}/>)}
   {stage==='edit'&&(kind==='agent'?<ProjectAgentSheet project={project} role={role} confirmAdoption responsibilitiesLabel="描述" onClose={()=>setStage('done')} onSaved={()=>{}}/>
@@ -28,10 +30,37 @@ function Harness({kind}:{kind:'agent'|'terminal'}){
  </>;
 }
 it.each(['agent','terminal'] as const)('hands real Back history from the %s picker to its editor, retaining the original page and adopted item',async kind=>{
- render(<Harness kind={kind}/>);const main=screen.getByTestId('main');const session=await screen.findByRole('region',{name:'desktop'});fireEvent.click(within(session).getByRole('button',{name:/分屏 0/}));
+ render(<Harness kind={kind}/>);
+ const main=screen.getByTestId('main');
+ const drawerId=history.state.overlayId;
+ fireEvent.click(screen.getByRole('button',{name:'Open picker'}));
+ const session=await screen.findByRole('region',{name:'desktop'});
+ const row=within(session).getByRole('button',{name:/分屏 0/});
+ const pickerId=history.state.overlayId;
+ expect(pickerId).not.toBe(drawerId);
+ fireEvent.click(row);
+ expect(screen.getByRole('alertdialog')).toBeTruthy();
+ history.back();
+ await waitFor(()=>expect(screen.queryByRole('alertdialog')).toBeNull());
+ expect(history.state.overlayId).toBe(pickerId);
+ expect(screen.getByTestId('drawer').textContent).toBe('');
+ expect(within(session).getByRole('button',{name:/分屏 0/})).toBe(row);
+
+ fireEvent.click(row);
+ const confirmationId=history.state.overlayId;
+ fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button',{name:'移入项目'}));
  await screen.findByRole('textbox',{name:kind==='agent'?'名称':'新名称'});
- await act(async()=>{await new Promise(resolve=>setTimeout(resolve,50));history.back();await new Promise(resolve=>setTimeout(resolve,50));});
- expect(screen.queryByRole('dialog')).toBeNull();expect(screen.getByTestId('drawer').textContent).toBe(kind==='agent'?role.name:terminal.name);expect(screen.getByTestId('main')).toBe(main);
- await act(async()=>{history.back();await new Promise(resolve=>setTimeout(resolve,50));});
- expect(screen.queryByTestId('drawer')).toBeNull();expect(screen.getByTestId('main')).toBe(main);
+ // Closing both the confirmation and picker unwinds their history entries before the editor pushes its own.
+ await waitFor(()=>{
+  expect(history.state?.overlayId).toBeDefined();
+  expect([drawerId,pickerId,confirmationId]).not.toContain(history.state.overlayId);
+ });
+ history.back();
+ await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());
+ expect(history.state.overlayId).toBe(drawerId);
+ expect(screen.getByTestId('drawer').textContent).toBe(kind==='agent'?role.name:terminal.name);
+ expect(screen.getByTestId('main')).toBe(main);
+ history.back();
+ await waitFor(()=>expect(screen.queryByTestId('drawer')).toBeNull());
+ expect(screen.getByTestId('main')).toBe(main);
 });
