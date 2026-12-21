@@ -254,7 +254,9 @@ export default {
   'startup.custom_placeholder': '例如 claude "修復登入 bug"',
 
   // bind / actionsheet / dirpicker
-  'bind.createTitle': '新增工作階段',
+  'bind.createTerminal': '新增終端機',
+  'bind.createAgent': '新增 Agent',
+  'project.agent.type': 'Agent 類型',
   'bind.title': '綁定工作階段',
   'bind.sessionName': '工作階段名稱',
   'bind.pickSession': '選擇要綁定的工作階段',

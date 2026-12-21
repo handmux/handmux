@@ -4,6 +4,7 @@ import {AgentCatalogProvider} from '../src/agentCatalog.js';
 import NewWindowModal from '../src/components/NewWindowModal.js';
 import BindSession from '../src/components/BindSession.js';
 import ProjectAgentSheet from '../src/components/ProjectAgentSheet.js';
+import {readStartup,rememberStartup} from '../src/terminalStartup.js';
 import {createWindow} from '../src/api.js';
 import type {Project} from '../src/projectTask/contracts.js';
 
@@ -85,11 +86,11 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   fireEvent.keyDown(screen.getByRole('searchbox'),{key:'Enter'});
   click('返回');
   expect(create).not.toHaveBeenCalled();
-  click('启动程序');
+  click('Agent 类型');
   fireEvent.click(screen.getByRole('option',{name:'Pi'}));
   expect(signal?.aborted).toBe(true);
   expect(screen.queryByText('选历史')).toBeNull();
-  click('启动程序');
+  click('Agent 类型');
   fireEvent.click(screen.getByRole('option',{name:/codex/i}));
   click(/选历史/);
   await screen.findByText('Latest');
@@ -104,7 +105,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   const [path,options]=fetch.mock.calls[2]!;
   expect(path).toBe('/api/windows');
   expect(JSON.parse(String(options.body))).toEqual({name:'',session:'$1',pane:'%2',cwd:'/work',history});
-  expect(localStorage.getItem('tw_startup_cmd')).toBe('handmux codex');
+  expect(readStartup()).toEqual({kind:'agent',agent:'handmux codex',terminal:''});
   rerender(view(true,'$2'));
   expect(screen.queryByText('Latest')).toBeNull();
   expect(screen.queryByText('恢复并打开')).toBeNull();
@@ -126,7 +127,7 @@ it('clears the choice on backend change and uses the selected home directory for
   render(<AgentCatalogProvider descriptors={adapters} loaded>
     <BindSession open canCreateRex onBound={onBound} bound={[]} onClose={()=>{}}/>
   </AgentCatalogProvider>);
-  click('新建会话');
+  click('新建 Agent');
   fireEvent.change(screen.getByRole('textbox',{name:'会话名称'}),{target:{value:'test'}});
   click(/选历史/);
   await screen.findByText('Latest');click(/Latest/);
@@ -293,4 +294,58 @@ it('explains one occupied conversation at a time without changing the choice or 
   expect(screen.getByRole('button',{name:/Latest/})).toBeTruthy();
   expect(screen.getByRole('button',{name:'恢复并打开'})).toBeTruthy();
   expect(create).not.toHaveBeenCalled();
+});
+
+it('separates terminal and Agent creation above existing sessions and preserves only the selected launcher',async()=>{
+  const fetch=vi.fn(async(_path:string,options:RequestInit)=>response(options.body?{}:[{id:'session',name:'existing'}]));
+  vi.stubGlobal('fetch',fetch);
+  localStorage.setItem('tw_startup_cmd','npm start');
+  const onBound=vi.fn();
+  render(<AgentCatalogProvider descriptors={adapters} loaded>
+    <BindSession open onBound={onBound} bound={[]} onClose={()=>{}}/>
+  </AgentCatalogProvider>);
+  await screen.findByText('existing');
+  const buttons=screen.getAllByRole('button').map(button=>button.textContent);
+  expect(buttons.indexOf('新建 Agent')).toBeLessThan(buttons.indexOf('existing'));
+  click('新建终端');
+  expect(screen.getByDisplayValue('npm start')).toBeTruthy();
+  click('启动程序');
+  expect(screen.getAllByRole('option').map(option=>option.querySelector('.dd-option-label')?.textContent)).toEqual(['Shell','自定义…']);
+  fireEvent.click(screen.getByRole('option',{name:'Shell'}));
+  click('返回');
+  click('新建 Agent');
+  expect(screen.getByRole('dialog',{name:'新建 Agent'})).toBeTruthy();
+  expect(screen.queryByDisplayValue('npm start')).toBeNull();
+  click('Agent 类型');
+  expect(screen.getAllByRole('option').map(option=>option.querySelector('.dd-option-label')?.textContent)).toEqual(['Claude Code','Pi','Codex','CodeBuddy']);
+  fireEvent.click(screen.getByRole('option',{name:'Claude Code'}));
+  fireEvent.change(screen.getByRole('textbox'),{target:{value:'dev'}});
+  click('新建并打开');
+  await waitFor(()=>expect(onBound).toHaveBeenCalledWith('dev'));
+  expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toMatchObject({name:'dev',cmd:'claude'});
+  expect(readStartup()).toEqual({kind:'agent',terminal:'npm start',agent:'claude'});
+});
+
+it('drops history on window category changes even when custom text matches a launcher',async()=>{
+  rememberStartup('agent','handmux codex');
+  rememberStartup('terminal','claude');
+  const create=vi.fn();
+  vi.stubGlobal('fetch',vi.fn(async()=>response({sessions})));
+  render(<AgentCatalogProvider descriptors={adapters} loaded>
+    <NewWindowModal open onClose={()=>{}} onCreate={create}/>
+  </AgentCatalogProvider>);
+  expect(screen.getByDisplayValue('claude')).toBeTruthy();
+  expect(screen.queryByText('选历史')).toBeNull();
+  click('Agent');
+  click('选历史');
+  await screen.findByText('Latest');
+  click(/Latest/);
+  click('终端');
+  expect(screen.queryByText('恢复并打开')).toBeNull();
+  click('Agent');
+  expect(screen.getByRole('button',{name:'新建会话',pressed:true})).toBeTruthy();
+  click('终端');
+  click('新建');
+  expect(create).toHaveBeenCalledWith('',undefined,'claude');
+  expect(readStartup()).toEqual({kind:'terminal',terminal:'claude',agent:'handmux codex'});
 });

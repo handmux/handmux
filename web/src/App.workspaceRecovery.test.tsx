@@ -3288,7 +3288,7 @@ describe('App explicit perspective feedback', () => {
     const toast=requiredElement(document,'.action-toast');expect(toast.textContent).toBe('已切换到项目视角');
     if(notice==='binding'){
       await act(async()=>{roleEntry.drawer!.onBind();});await flush();
-      fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
+      fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
       expect(toast.textContent).toBe('已绑定会话「available」');await flush(1300);
     }
     const count=animate.mock.calls.length;
@@ -3309,7 +3309,7 @@ describe('App explicit perspective feedback', () => {
     api.getSessions.mockResolvedValue([{id:'$8',name:'available'}]);
     const {container}=await open();
     await act(async()=>{roleEntry.drawer!.onBind();});await flush();
-    fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
+    fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
     expect(getBoundSessions()).toContain('available');
     expect(document.querySelector('.action-toast.is-success')).toBeNull();
     expect(screen.getByText('会话已绑定，暂时无法打开，请重试。')).toBeTruthy();
@@ -3323,7 +3323,7 @@ describe('App explicit perspective feedback', () => {
     const toast=requiredElement(document,'.action-toast');
     fireEvent.click(modeButtons(container)[1]!);await flush();
     await act(async()=>{roleEntry.drawer!.onBind();});await flush();
-    fireEvent.click(requiredElement(container,'.bind-session-row'));await flush();
+    fireEvent.click(requiredElement(container,'.bind-session-list .bind-session-row'));await flush();
     expect(document.querySelectorAll('.action-toast')).toHaveLength(1);expect(requiredElement(document,'.action-toast')).toBe(toast);
     expect(toast.textContent).toBe('已绑定会话「available」');await flush(2600);expect(document.querySelector('.action-toast')).toBeNull();
   });
@@ -7182,7 +7182,7 @@ it('creates a Rex session in the original binding sheet and opens its returned b
   fireEvent.click(requiredElement(document, '.drawer-bind'));
   await flush();
   const binder = within(screen.getByRole('dialog', { name: '绑定会话' }));
-  fireEvent.click(binder.getByRole('button', { name: '新建会话' }));
+  fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
   fireEvent.click(binder.getByRole('button', { name: 'Rex' }));
   fireEvent.change(binder.getByLabelText('会话名称'), { target: { value: 'shared' } });
   fireEvent.click(binder.getByRole('button', { name: '新建并打开' }));
@@ -7211,7 +7211,7 @@ it('refreshes Rex availability when reopening the existing binding sheet', async
     fireEvent.click(requiredElement(document, '.drawer-bind'));
     await flush();
     const binder = within(screen.getByRole('dialog', { name: '绑定会话' }));
-    fireEvent.click(binder.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
     return binder;
   };
 

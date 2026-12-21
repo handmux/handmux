@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { fetchPaneCwd } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
-import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
+import { readStartup, rememberStartup, startupDefaults } from '../terminalStartup.js';
 import DirPicker from './DirPicker.jsx';
 import { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
 import { terminalSessionBackend, type TerminalSessionIdentity } from '../terminalSessions.js';
@@ -30,11 +30,6 @@ const cwdOf = (value: unknown): string | null => {
   return typeof cwd === 'string' && cwd ? cwd : null;
 };
 
-const startupCommand = (): string => {
-  const value: unknown = getLastStartupCmd();
-  return typeof value === 'string' ? value : '';
-};
-
 // Create a new window. The name is optional: blank → the server lets tmux auto-name the window;
 // a non-blank name must match the same rule as session names. onCreate(name, cwd) does the actual
 // create+switch (in App) and may throw — we re-enable the button so the user can retry.
@@ -49,7 +44,9 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null); // null → server inherits the pane's dir
   const [defaultCwd, setDefaultCwd] = useState(projectCwd ?? ''); // pane cwd, shown as the default label
-  const [cmd, setCmd] = useState<string>(()=>initialCommand??startupCommand()); // startup command; sticky to your last choice
+  const [commands, setCommands] = useState(() => initialCommand === undefined ? readStartup() : startupDefaults(initialCommand));
+  const {kind} = commands;
+  const cmd = commands[kind];
   const [history, setHistory] = useState<HistoryChoice>();
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -73,7 +70,7 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
     if (n && !NAME_RE.test(n)) { setError(t('newwindow.name_rule')); return; }
     setBusy(true);
     setError('');
-    if(rememberCommand)setLastStartupCmd(cmd); // remember so next new-window defaults to your usual launcher
+    if (rememberCommand && !projectTerminal) rememberStartup(kind, cmd);
     try {
       if (history) await onCreate(n, history.row.cwd, history.ref);
       else await onCreate(n, cwd || (projectCwd?defaultCwd:undefined) || undefined, cmd || undefined);
@@ -93,6 +90,21 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
           <button className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
         <div className="bind-sheet-body bind-sheet-form-body">
+          {!projectTerminal && <div className="opt">
+            <div className="creation-segments" role="group" aria-label={t('newwindow.title')}>
+              {(['terminal', 'agent'] as const).map(value => (
+                <button type="button" key={value} aria-pressed={kind === value} disabled={busy}
+                  onClick={() => {
+                    if (kind === value) return;
+                    setCommands({...commands, kind: value});
+                    setHistory(undefined);
+                    setError('');
+                  }}>
+                  {value === 'agent' ? 'Agent' : t('settings.group_terminal')}
+                </button>
+              ))}
+            </div>
+          </div>}
           <div className="opt">
             <div className="settings-label">{nameLabel}</div>
             <input
@@ -109,7 +121,8 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
             {error && <div className="bind-error" role="alert">{error}</div>}
           </div>
           <div className="opt">
-            <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} directory={{
+            <StartupCmdPicker key={kind} kind={projectTerminal ? 'all' : kind} value={cmd} disabled={busy}
+              onChange={value => setCommands({...commands, [kind]: value})} directory={{
               value: cwd || defaultCwd || t(useHomeDirectory ? 'bind.homeDirDefault' : 'newwindow.session_dir_default'),
               choose: () => setPickerOpen(true),
               resetLabel: t(projectTerminal ? 'newwindow.resetToProject' : useHomeDirectory ? 'newwindow.reset_to_home' : 'newwindow.reset_to_session_dir'),

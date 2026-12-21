@@ -536,7 +536,8 @@ export default {
   'startup.custom_placeholder': '例如 claude "修复登录bug"',
 
   // bind / actionsheet / dirpicker
-  'bind.createTitle': '新建会话',
+  'bind.createTerminal': '新建终端',
+  'bind.createAgent': '新建 Agent',
   'bind.title': '绑定会话',
   'bind.sessionName': '会话名称',
   'bind.pickSession': '选择要绑定的会话',

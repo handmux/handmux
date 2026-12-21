@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AGENT_LAUNCHERS, type StartupKind } from '../terminalStartup.js';
 import type { ChangeEvent } from 'react';
 import { t } from '../i18n';
 import { useAgentCatalogDescriptor } from '../agentCatalog.js';
@@ -7,19 +8,14 @@ import AgentHistoryPicker, { type HistoryChoice } from './AgentHistoryPicker.js'
 import Dropdown from './Dropdown.jsx';
 import { ChevronRightIcon } from './icons.jsx';
 
-// Startup command to auto-run after a window/session is created (typed + Enter in the new shell).
-// '' = plain shell (no command). Add presets here as new vibe-coding launchers come up.
-const PRESETS = [
-  { value: '', label: 'Shell' },
-  { value: 'claude', agentId: 'claude', label: 'Claude Code' },
-  { value: 'pi', agentId: 'pi', label: 'Pi' },
-  { value: 'handmux codex', agentId: 'codex', label: 'Codex' },
-  { value: 'codebuddy', agentId: 'codebuddy', label: 'CodeBuddy' },
-];
+const SHELL = { value: '', label: 'Shell' };
 const CUSTOM = '__custom__';
-const OPTIONS = [...PRESETS, { value: CUSTOM, label: t('startup.custom') }];
+const customOption = { value: CUSTOM, label: t('startup.custom') };
+const OPTIONS = [SHELL, ...AGENT_LAUNCHERS, customOption];
+const TERMINAL_OPTIONS = [SHELL, customOption];
 
 export interface StartupCmdPickerProps {
+  kind?: StartupKind | 'all';
   value?: string;
   onChange?: (command: string) => void;
   directory?: {
@@ -48,12 +44,13 @@ function directoryLabel(path: string) {
 // Pick a startup command via the themed Dropdown, with a free-text "自定义" fallback. Reports the
 // final command string out via onChange ('' = none). `value` seeds the initial selection (e.g. the
 // last-used command), read once at mount — the parent owns the value, this just edits it.
-export default function StartupCmdPicker({ value = '', onChange, directory, history, disabled = false }: StartupCmdPickerProps) {
-  const isPreset = PRESETS.some((p) => p.value === value);
+export default function StartupCmdPicker({ kind, value = '', onChange, directory, history, disabled = false }: StartupCmdPickerProps) {
+  const options = kind === 'agent' ? AGENT_LAUNCHERS : kind === 'terminal' ? TERMINAL_OPTIONS : OPTIONS;
+  const isPreset = options.some(p => p.value === value && p.value !== CUSTOM);
   const [mode, setMode] = useState(isPreset ? value : CUSTOM);
   const [custom, setCustom] = useState(isPreset ? '' : value);
 
-  const agentId = PRESETS.find(preset => preset.value === mode)?.agentId;
+  const agentId = kind !== 'terminal' ? AGENT_LAUNCHERS.find(preset => preset.value === mode)?.agentId : undefined;
   const { descriptor } = useAgentCatalogDescriptor(agentId ?? '');
   const onPick = (modeValue: string): void => {
     if (modeValue !== mode) history?.onChange(undefined);
@@ -79,8 +76,8 @@ export default function StartupCmdPicker({ value = '', onChange, directory, hist
           {directory.reset && <button type="button" className="cwd-reset" disabled={disabled}
             onClick={directory.reset}>{directory.resetLabel}</button>}
         </>}
-        <Dropdown disabled={disabled} value={mode} options={OPTIONS} onChange={onPick}
-          inlineLabel ariaLabel={t('startup.label')} />
+        <Dropdown disabled={disabled} value={mode} options={options} onChange={onPick}
+          inlineLabel ariaLabel={t(kind === 'agent' ? 'project.agent.type' : 'startup.label')} />
       </div>
       {history?.source && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
         <AgentHistoryPicker agentId={agentId} label={descriptor?.label ?? agentId} source={history.source}

@@ -60,7 +60,6 @@ const BROWSE_DIR_KEY = 'tw_browse_dir';     // { [windowId]: absPath } — last 
 const BROWSER_SORT_KEY = 'tw_browse_sort';  // 'name' | 'modified' — file browser row order (global)
 const BROWSER_COLLAPSE_KEY = 'tw_browse_collapse'; // '1' = the listing collapses dotfiles / node_modules
 const PREVIEW_DIR_KEY = 'tw_preview_dir';   // { [windowId]: absPath } — last static-preview dir per window
-const STARTUP_CMD_KEY = 'tw_startup_cmd';   // last startup command chosen in new window/session (e.g. "claude")
 const CHAT_DRAFT_KEY = 'tw_chat_draft';     // the chat composer's unsent text — survives an app exit/kill
 const DOCK_MODE_KEY = 'tw_dock_mode_v1';    // { [paneId]: 'command' | 'agent' } — explicit terminal dock page per pane
 const CHAT_TONE_KEY = 'tw_chat_tone';       // the 对话-lens colour tone the user picked (ink | light | dusk)
@@ -718,20 +717,6 @@ export function removeFavorite(cmd: string): string[] {
   const list = getFavorites().filter((c) => c !== cmd);
   localStorage.setItem(FAVS_KEY, JSON.stringify(list));
   return list;
-}
-
-// Last startup command picked when creating a new window/session, so it defaults to your usual next
-// time (e.g. "claude"). '' = plain shell. Stored globally; not session-scoped.
-// Remembering the launcher is optional. A denied preference must not block creating a window or session.
-export function getLastStartupCmd(): string {
-  try {
-    const command = localStorage.getItem(STARTUP_CMD_KEY) || '';
-    // Migrate the retired preset without replaying an unspecified conversation.
-    return command === 'claude --continue' ? 'claude' : command;
-  } catch { return ''; }
-}
-export function setLastStartupCmd(cmd: string): void {
-  try { localStorage.setItem(STARTUP_CMD_KEY, cmd || ''); } catch { /* best effort */ }
 }
 
 // Orphan-takeover: whether to SIGTERM the original process after resuming it in tmux. Defaults ON

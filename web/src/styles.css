@@ -5729,3 +5729,6 @@ textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog tex
   color: #f2f2f7; font-size: 16px; font-weight: 500; background: #353538; }
 .creation-sheet .bind-sheet-body .bind-actions .bind-confirm { color: #fff; background: #0878ea; font-weight: 600; }
 .creation-sheet .bind-actions button:active { filter: brightness(.85); }
+.creation-sheet .bind-session-kinds { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.creation-sheet .bind-session-kinds .bind-session-create { justify-content: center; gap: 5px; padding: 6px; border: 0; }
+.creation-sheet .bind-session-kinds .bind-session-create span { flex: initial; text-align: center; white-space: normal; }

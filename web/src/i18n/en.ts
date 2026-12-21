@@ -539,7 +539,8 @@ export default {
   'startup.custom_placeholder': 'e.g. claude "fix login bug"',
 
   // bind / actionsheet / dirpicker
-  'bind.createTitle': 'New session',
+  'bind.createTerminal': 'New terminal',
+  'bind.createAgent': 'New Agent',
   'bind.title': 'Bind session',
   'bind.sessionName': 'Session name',
   'bind.pickSession': 'Choose a session to bind',

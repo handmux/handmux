@@ -12,7 +12,6 @@ vi.mock('../api.js', () => ({
   createSession: mocks.createSession,
   UnauthorizedError: class UnauthorizedError extends Error {},
 }));
-vi.mock('../storage.js', () => ({ getLastStartupCmd: () => '', setLastStartupCmd: vi.fn() }));
 vi.mock('../hooks/useBackButton.js', () => ({ useBackButton: () => {} }));
 vi.mock('./DirPicker.jsx', () => ({ default: () => null }));
 vi.mock('./StartupCmdPicker.jsx', () => ({ default: () => null }));
@@ -93,11 +92,11 @@ describe('BindSession bottom sheet', () => {
     mocks.getSessions.mockResolvedValue([]);
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '新建会话' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: '新建终端' })).toBeTruthy());
     expect(screen.getByRole('dialog', {name:'绑定会话'})).toBeTruthy();
     expect(screen.queryByText('新建')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
-    expect(screen.getByRole('dialog', {name:'新建会话'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
+    expect(screen.getByRole('dialog', {name:'新建终端'})).toBeTruthy();
     expect(screen.getByText('handmux open <会话名>')).toBeTruthy();
     const name = screen.getByLabelText('会话名称');
     fireEvent.change(name, {target:{value:'bad name'}});
@@ -121,7 +120,7 @@ describe('BindSession bottom sheet', () => {
     mocks.createSession.mockResolvedValue({ id: 'rex:s:fixture:9f3e281d-81b1-4dbd-bc89-dba19bbdf43f', name: 'shared', backend: 'rex', binding });
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={['shared']} canCreateRex />);
     await screen.findByText('暂无可绑定的会话');
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
     const backends = within(screen.getByRole('group', { name: '终端后端' }));
     expect(backends.getByRole('button', { name: 'tmux', pressed: true })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'shared' } });
@@ -143,7 +142,7 @@ describe('BindSession bottom sheet', () => {
     mocks.createSession.mockResolvedValue({ name: 'unique', backend: 'rex', binding: 'rex:session:invalid' });
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} canCreateRex />);
     await screen.findByRole('button', { name: 'shared Rex' });
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rex' }));
     fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'shared' } });
     fireEvent.click(screen.getByRole('button', { name: '新建并打开' }));
@@ -167,7 +166,7 @@ describe('BindSession bottom sheet', () => {
     const props = { open: true, onClose: vi.fn(), onBound: mocks.onBound, bound: [] };
     const view = render(<BindSession {...props} canCreateRex />);
     await screen.findByText('暂无可绑定的会话');
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
     fireEvent.click(screen.getByRole('button', { name: 'Rex' }));
     fireEvent.change(screen.getByLabelText('会话名称'), { target: { value: 'keep-target' } });
 
@@ -191,7 +190,7 @@ describe('BindSession bottom sheet', () => {
     expect(screen.getByText('暂无可绑定的会话')).toBeTruthy();
     expect(screen.getByText('已绑定到此设备的会话不会重复显示。')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '新建会话' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
     expect(document.querySelector('.bind-sheet-page-new')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     expect(document.querySelector('.bind-sheet-page-picker')).toBeTruthy();

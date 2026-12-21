@@ -256,7 +256,9 @@ export default {
   'startup.custom_placeholder': '예：claude "로그인 버그 수정"',
 
   // bind / actionsheet / dirpicker
-  'bind.createTitle': '새 세션',
+  'bind.createTerminal': '새 터미널',
+  'bind.createAgent': '새 Agent',
+  'project.agent.type': 'Agent 유형',
   'bind.title': '세션 연결',
   'bind.sessionName': '세션 이름',
   'bind.pickSession': '연결할 세션 선택',

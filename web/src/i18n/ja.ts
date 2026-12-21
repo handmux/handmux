@@ -256,7 +256,9 @@ export default {
   'startup.custom_placeholder': '例：claude "ログインバグを修正"',
 
   // bind / actionsheet / dirpicker
-  'bind.createTitle': '新規セッション',
+  'bind.createTerminal': '新規ターミナル',
+  'bind.createAgent': '新規 Agent',
+  'project.agent.type': 'Agent の種類',
   'bind.title': 'セッションを紐付け',
   'bind.sessionName': 'セッション名',
   'bind.pickSession': '紐付けるセッションを選択',

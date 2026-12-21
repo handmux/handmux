@@ -3,7 +3,7 @@ import type { TerminalBackend, TerminalSessionIdentity } from '../terminalSessio
 import { useEffect, useRef, useState } from 'react';
 import { getSessions, createSession, UnauthorizedError } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
-import { getLastStartupCmd, setLastStartupCmd } from '../storage.js';
+import { readStartup, rememberStartup, type StartupKind } from '../terminalStartup.js';
 import { t } from '../i18n';
 import DirPicker from './DirPicker.jsx';
 import { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
@@ -55,23 +55,18 @@ const parseSessions = (value: unknown): HostSession[] => {
   });
 };
 
-const startupCommand = (): string => {
-  const value: unknown = getLastStartupCmd();
-  return typeof value === 'string' ? value : '';
-};
-
 // Bind a session by picking it. The bottom sheet lists host sessions that are not already bound on this
-// device; its separate new-session row enters the existing name/start-dir/startup-command form.
+// device; the create actions open the corresponding launcher directly.
 export default function BindSession({ open, onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail }: BindSessionProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [view, setView] = useState<'pick' | 'new'>('pick');
+  const [view, setView] = useState<'pick' | StartupKind>('pick');
   const [name, setName] = useState('');        // new-session name (create mode)
   const [backend, setBackend] = useState<TerminalBackend>('tmux');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null);
-  const [cmd, setCmd] = useState<string>(startupCommand); // command for a newly-created session
+  const [commands, setCommands] = useState(readStartup);
   const [history, setHistory] = useState<HistoryChoice>();
   const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -80,7 +75,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     if (!open) { setView('pick'); setHistory(undefined); return undefined; }
     let cancelled = false;
     setName(''); setError(''); setBusy(false); setCwd(null); setPickerOpen(false); setBackend('tmux');
-    setCmd(startupCommand());
+    setCommands(readStartup());
     setSessionsLoading(true);
     getSessions()
       .then((response) => {
@@ -98,7 +93,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
 
   // Focus the name field the moment we enter create mode so the soft keyboard pops right up.
   useEffect(() => {
-    if (view !== 'new') return undefined;
+    if (view === 'pick') return undefined;
     const timer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => clearTimeout(timer);
   }, [view]);
@@ -123,7 +118,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   };
 
   const submit = async (): Promise<void> => {
-    if (busy) return;
+    if (busy || view === 'pick') return;
 
     // Create mode: validate, create, then open.
     const n = name.trim();
@@ -134,9 +129,10 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     if (alreadyBound || exists) { setError(t('bind.alreadyExists')); return; }
     if (!NEW_NAME_RE.test(n)) { setError(t('bind.invalidName')); return; }
     setBusy(true); setError('');
+    const cmd = commands[view];
     const startup = history?.ref ?? (cmd || undefined);
     const directory = history?.row.cwd ?? (cwd || undefined);
-    setLastStartupCmd(cmd); // remember the launcher for next time
+    rememberStartup(view, cmd);
     try {
       if (backend === 'rex') {
         const created = await createSession(n, directory, startup, backend);
@@ -157,7 +153,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   };
 
   const showDesktopCommand = !name.trim().startsWith('-'); // handmux open rejects names starting with a dash.
-  const title = t(view === 'pick' ? 'bind.title' : 'bind.createTitle');
+  const title = t(view === 'pick' ? 'bind.title' : view === 'agent' ? 'bind.createAgent' : 'bind.createTerminal');
   return (
     <>
       <AgentHistorySheet className="creation-sheet" title={title} onClose={onClose}>
@@ -174,6 +170,15 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
         </div>
         {view === 'pick' ? (
           <div key="picker" className="bind-sheet-body bind-sheet-page bind-sheet-page-picker">
+            <div className="bind-sheet-section bind-sheet-create-section bind-session-kinds">
+              {(['terminal', 'agent'] as const).map(kind => (
+                <button key={kind} type="button" className="bind-session-row bind-session-create" disabled={busy}
+                  onClick={() => { setView(kind); setError(''); }}>
+                  <PlusIcon />
+                  <span>{t(kind === 'agent' ? 'bind.createAgent' : 'bind.createTerminal')}</span>
+                </button>
+              ))}
+            </div>
             <div className="bind-sheet-section">
               <div className="settings-label">{t('bind.modeExisting')}</div>
               {sessionsLoading ? (
@@ -207,13 +212,6 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 </div>
               )}
             </div>
-            <div className="bind-sheet-section bind-sheet-create-section">
-              <button type="button" className="bind-session-row bind-session-create" onClick={() => { setView('new'); setError(''); }}>
-                <PlusIcon />
-                <span>{t('bind.createTitle')}</span>
-                <ChevronRightIcon />
-              </button>
-            </div>
             {error && <div className="bind-error" role="alert">{error}</div>}
           </div>
         ) : (
@@ -246,7 +244,8 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 />
               </div>
               <div className="opt">
-                <StartupCmdPicker value={cmd} disabled={busy} onChange={setCmd} directory={{
+                <StartupCmdPicker kind={view} value={commands[view]} disabled={busy}
+                  onChange={cmd => setCommands({...commands, [view]: cmd})} directory={{
                   value: cwd || t('bind.homeDirDefault'), choose: () => setPickerOpen(true),
                   resetLabel: t('bind.reset'), reset: cwd ? () => {setCwd(null); setHistory(undefined); setError('');} : null,
                 }} history={{
