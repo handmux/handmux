@@ -327,8 +327,11 @@ function readProcessEntry(value: unknown): RexProcessEntry | null {
   };
 }
 
-async function readTerminalProcess(terminal: Call, readTimeoutMs?: number) {
-  const process = await terminal('process', {}, undefined, readTimeoutMs);
+function foregroundName(process: Record<string, unknown>): string {
+  return nameOf(rexRecord(process.foreground)?.name).trim();
+}
+
+function readTerminalProcess(process: Record<string, unknown>) {
   return { child: readProcessEntry(process.child), foreground: readProcessEntry(process.foreground) };
 }
 
@@ -679,6 +682,11 @@ function keyBytes(key: string, applicationCursor: boolean): string {
   return `${meta ? '\x1b' : ''}${value}`;
 }
 
+function autoNamePane(window: RexWindows[number]) {
+  if (rexWindowCustomName(window.id.slice(7), window.name)) return;
+  return window.panes.find(pane => pane.active && pane.renderable);
+}
+
 async function addWindowNames(call: Call, connection: RexControlConnection, target: RexSessionTarget,
   windows: Array<RexWindows[number] & { autoName?: string }>) {
   // Foreground names are optional, with one budget shared by the whole window list.
@@ -686,13 +694,11 @@ async function addWindowNames(call: Call, connection: RexControlConnection, targ
   try {
     for (const window of windows) {
       if (connection.signal.aborted) break;
-      if (rexWindowCustomName(window.id.slice(7), window.name)) continue;
-      const pane = window.panes.find(pane => pane.active && pane.renderable);
+      const pane = autoNamePane(window);
       if (!pane) continue;
       try {
         const terminal = terminalCall(call, { ...target, window: window.id, block: pane.id });
-        const { foreground } = await terminal('process');
-        const name = nameOf(rexRecord(foreground)?.name).trim();
+        const name = foregroundName(await terminal('process'));
         if (name) window.autoName = name;
       } catch (error) {
         if (!(error instanceof RexTerminalError)) throw error;
@@ -999,7 +1005,7 @@ export function createRexTerminal(socket: string) {
     }, lifetime, DISCOVERY_TIMEOUT_MS),
     process: (target: RexPaneTarget, lifetime?: RexRequestLifetime) => withControl(socket, async (call) => {
       const { terminal, verifyWindow } = await openPane(call, target);
-      const process = await readTerminalProcess(terminal);
+      const process = readTerminalProcess(await terminal('process'));
       await verifyWindow(true);
       return process;
     }, lifetime, DISCOVERY_TIMEOUT_MS),
@@ -1011,24 +1017,40 @@ export function createRexTerminal(socket: string) {
           target: { ...session, window: window.id, block: pane.id }, windowName: window.name,
         })));
         // Share remaining time fairly, reserving the final view that validates all process reports.
-        const reports = [];
+        const reports: Array<typeof targets[number] & {
+          report: ReturnType<typeof readTerminalProcess> | null; windowAutoName?: string;
+        }> = [];
+        const names = new Map<string, string>();
         for (const location of targets) {
           const remaining = lifetime.deadline - performance.now() - SESSION_VIEW_RESERVE_MS;
           const share = Math.floor(remaining / (targets.length - reports.length));
-          const report = share <= 0 ? null : await readTerminalProcess(
-            terminalCall(call, location.target), Math.min(share, PANE_PROCESS_TIMEOUT_MS),
+          const process = share <= 0 ? null : await terminalCall(call, location.target)(
+            'process', {}, undefined, Math.min(share, PANE_PROCESS_TIMEOUT_MS),
           ).catch(error => {
             if (connection.signal.aborted || !(error instanceof RexTerminalError)) throw error;
             return null;
           });
-          reports.push({ ...location, report });
+          if (process) names.set(location.target.block, foregroundName(process));
+          reports.push({ ...location, report: process ? readTerminalProcess(process) : null });
         }
         if (reports.length) {
           const view = await readWindows(call, session.session, host, true);
-          const placements = new Map(view.flatMap(window => window.panes.filter(pane => pane.renderable)
-            .map(pane => [pane.id, window.id] as const)));
+          // Use the final view's focus for every pane in the window, including
+          // notifications from background panes. No extra process probes.
+          const placements = new Map<string, { id: string; name: string; autoName?: string }>();
+          for (const window of view) {
+            const focused = autoNamePane(window);
+            const autoName = focused && names.get(focused.id);
+            const label = { id: window.id, name: window.name, ...(autoName ? { autoName } : {}) };
+            for (const pane of window.panes) if (pane.renderable) placements.set(pane.id, label);
+          }
           for (const entry of reports) {
-            if (placements.get(entry.target.block) !== entry.target.window) entry.report = null;
+            const window = placements.get(entry.target.block);
+            if (!window || window.id !== entry.target.window) entry.report = null;
+            else {
+              entry.windowName = window.name;
+              if (window.autoName) entry.windowAutoName = window.autoName;
+            }
           }
         }
         return reports;

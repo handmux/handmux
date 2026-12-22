@@ -8,6 +8,7 @@ export interface LegacyPaneAgentState {
   sessionLabel?: string;
   window?: string;
   windowName?: string;
+  windowAutoName?: string;
   kind: 'working' | 'permission' | 'done' | 'error' | null;
   msg: string;
   ts?: number;
@@ -70,6 +71,7 @@ export function projectLegacyInboxStates({
         ...(pane.sessionLabel !== undefined ? { sessionLabel: pane.sessionLabel } : {}),
         window: pane.windowId,
         windowName: pane.windowName,
+        ...(pane.windowAutoName ? { windowAutoName: pane.windowAutoName } : {}),
       }),
       kind: current ? LEGACY_KIND[current.state] : null,
       // `reason` is a machine-readable state code. Adapters may use it for recovery/diagnostics,

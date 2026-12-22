@@ -17,7 +17,7 @@ import { processStartedAt } from './tmuxRuntime.js';
 
 type RexTerminal = ReturnType<typeof createRexTerminal>;
 type TerminalProcess = Awaited<ReturnType<RexTerminal['process']>>;
-type PaneLocation = { target: RexPaneTarget; sessionLabel?: string; windowName?: string };
+type PaneLocation = { target: RexPaneTarget; sessionLabel?: string; windowName?: string; windowAutoName?: string };
 type LocalIdentity = Required<Pick<ForegroundProcessIdentity, 'pid' | 'startedAt' | 'tty' | 'executable'>>
   & ForegroundProcessIdentity;
 type LocalProcessRow = TtyProcessRow & { uid: number };
@@ -75,10 +75,11 @@ async function localIdentity(row: LocalProcessRow, run: RunCommand, expectedPath
   return { pid: row.pid, ppid: row.ppid, tty: `/dev/${row.tty}`, startedAt, executable, commandLine: row.command };
 }
 
-function unverifiedPane({ target, sessionLabel, windowName }: PaneLocation): LivePane {
+function unverifiedPane({ target, sessionLabel, windowName, windowAutoName }: PaneLocation): LivePane {
   return {
     paneId: rexPaneId(target), sessionId: rexSessionId(target), sessionName: `rex:${target.session}`,
     ...(sessionLabel === undefined ? {} : { sessionLabel }), windowId: rexWindowId(target), windowName: windowName ?? '',
+    ...(windowAutoName ? { windowAutoName } : {}),
     currentCommand: '', availability: 'unknown',
   };
 }

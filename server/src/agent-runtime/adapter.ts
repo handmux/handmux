@@ -14,6 +14,7 @@ export interface LivePane {
   sessionLabel?: string;
   windowId: string;
   windowName: string;
+  windowAutoName?: string;
   currentCommand: string;
   tty?: string;
   foregroundPid?: number;

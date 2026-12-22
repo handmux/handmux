@@ -735,6 +735,7 @@ export interface PaneStateResponse {
   session?: string | null;
   window?: string | null;
   windowName?: string | null;
+  windowAutoName?: string;
   msg?: string | null;
   ts?: number | null;
   agent?: string | null;
@@ -762,6 +763,7 @@ export const getStates = async (sessions: string[] = [], projects: string[] = []
       ...(typeof state.session === 'string' || state.session === null ? { session: state.session } : {}),
       ...(typeof state.window === 'string' || state.window === null ? { window: state.window } : {}),
       ...(typeof state.windowName === 'string' || state.windowName === null ? { windowName: state.windowName } : {}),
+      ...(typeof state.windowAutoName === 'string' ? { windowAutoName: state.windowAutoName } : {}),
       ...(typeof state.msg === 'string' || state.msg === null ? { msg: state.msg } : {}),
       ...(typeof state.ts === 'number' && Number.isFinite(state.ts) ? { ts: state.ts } : {}),
       ...(typeof state.agent === 'string' || state.agent === null ? { agent: state.agent } : {}),

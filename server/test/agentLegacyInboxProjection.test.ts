@@ -48,6 +48,12 @@ function snapshot(): InboxServiceSnapshot {
 }
 
 describe('legacy Agent Inbox projection', () => {
+  it('keeps the current window label separate from the individual pane command', () => {
+    const pane = { ...panes[1]!, windowName: 'Window 472b6fbe', windowAutoName: 'node' };
+    const states = projectLegacyInboxStates({ snapshot: snapshot(), runs, panes: [pane], allowedSessions: null });
+    expect(states['%2']).toMatchObject({ windowName: pane.windowName, windowAutoName: 'node', agent: 'codex' });
+  });
+
   it('joins current runs with tmux location and maps only Core state', () => {
     expect(projectLegacyInboxStates({
       snapshot: snapshot(), runs, panes, allowedSessions: null,

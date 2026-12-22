@@ -47,14 +47,14 @@ describe('Inbox v2', () => {
     const session = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
     const id = 'ab39f690-43db-4cbe-a0a4-f8a7472b6fbe';
     const rex = { ...rows[0], session: 'rex:session:' + session, window: 'rex:w:fixture:' + session + ':' + id,
-      agent: 'codex', windowName: 'Window ' + id.slice(-8) };
+      agent: 'codex', windowAutoName: 'node', windowName: 'Window ' + id.slice(-8) };
     const onSelectRow = vi.fn();
     const items = [rex, { ...rex, pane: '%2', windowName: 'window:' + id },
-      { ...rex, pane: '%3', windowName: '', agent: null }, { ...rex, pane: '%4', windowName: '移动端' },
+      { ...rex, pane: '%3', windowName: '', windowAutoName: undefined }, { ...rex, pane: '%4', windowName: '移动端' },
       { ...rows[1], pane: '%5', windowName: rex.windowName }];
     await render({ open: true, rows: items, onSelectRow });
     expect([...container.querySelectorAll('.inbox-loc')].map(n => n.textContent))
-      .toEqual(['codex', 'codex', '终端', '移动端', rex.windowName]);
+      .toEqual(['node', 'node', '终端', '移动端', rex.windowName]);
     await act(async () => container.querySelector('.inbox-row').click());
     expect(onSelectRow).toHaveBeenCalledWith(rex);
   });

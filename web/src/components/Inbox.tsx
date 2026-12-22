@@ -4,7 +4,6 @@ import { VIEW_LABEL, relTime, viewCounts } from '../inbox.js';
 import { t } from '../i18n';
 import type { InboxRow, InboxView } from '../inbox.js';
 import type { ClaudeHooksStatus } from '../hooks/useServerConfig.js';
-import { useAgentCatalogDescriptor } from '../agentCatalog.js';
 import { terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 
 interface InboxGroup {
@@ -27,9 +26,8 @@ interface InboxProps {
 }
 
 function InboxLocation({ row }: { row: InboxRow }) {
-  const { descriptor } = useAgentCatalogDescriptor(row.agent ?? '');
   const label = row.projectAgent?.roleName || row.projectTerminal?.terminalName || terminalWindowLabel({
-    id: row.window, name: row.windowName, autoName: descriptor?.label || row.agent || '',
+    id: row.window, name: row.windowName, autoName: row.windowAutoName ?? '',
   });
   return <span className="inbox-loc">{label}</span>;
 }

@@ -21,6 +21,7 @@ export interface PaneInboxState {
   sessionLabel?: string;
   window?: string | null;
   windowName?: string | null;
+  windowAutoName?: string;
   msg?: string | null;
   ts?: number | null;
   agent?: string | null;
@@ -36,6 +37,7 @@ export interface InboxRow {
   sessionLabel?: string;
   window: string;
   windowName: string;
+  windowAutoName?: string;
   view: InboxView;
   msg: string;
   ts: number;
@@ -88,6 +90,7 @@ export function inboxRows(
       ...(st.sessionLabel === undefined ? {} : { sessionLabel: st.sessionLabel }),
       window: st.window || '',
       windowName: st.windowName || '',
+      ...(st.windowAutoName ? { windowAutoName: st.windowAutoName } : {}),
       view,
       msg: st.msg || '',
       ts,

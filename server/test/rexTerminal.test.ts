@@ -521,6 +521,31 @@ describe('shared terminal routes', () => {
     expect(fixture.controlConnections()).toBe(8);
   });
 
+  it('uses the focused pane name for all inbox rows without another process read', async () => {
+    const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
+    const process = vi.fn(processFixture);
+    const fixture = await startRex({ management: true, terminalProcess: process });
+    const windows = mixedWindows();
+    const first = windows[0]!;
+    first.label = 'Window ' + window.slice(-8);
+    first.layers[0]!.blocks.push(shell(createdBlock));
+    first.focused_block_id = createdBlock;
+    fixture.setWindows(windows);
+    const source = createRexAgentPaneSource({ socket: () => fixture.path, run: localProcessFixture(),
+      tmux: { list: async () => [], subscribe: () => () => {} } });
+    const focused = processFixture();
+    focused.foreground.name = 'node';
+    process.mockReturnValueOnce(processFixture()).mockReturnValueOnce(focused);
+    expect((await source.list()).map(p => p.windowAutoName)).toEqual(['node', 'node']);
+    expect(process).toHaveBeenCalledTimes(2);
+    first.focused_block_id = block;
+    fixture.setWindows(windows);
+    expect((await source.list()).map(p => p.windowAutoName)).toEqual(['codex', 'codex']);
+    first.label = '研发';
+    fixture.setWindows(windows);
+    expect((await source.list()).map(p => p.windowName)).toEqual(['研发', '研发']);
+  });
+
   it('discards process evidence for a pane moved during discovery and keeps its sibling', async () => {
     const { createRexAgentPaneSource } = await import('../src/agent-runtime/rexPaneSource.js');
     const fixture = await startRex({ management: true, terminalProcess: () => {

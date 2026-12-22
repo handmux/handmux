@@ -73,6 +73,13 @@ describe('Agent capability catalog', () => {
 });
 
 describe('Agent Inbox read ledger', () => {
+  it('keeps the window and its foreground label separate through the inbox decoder', async () => {
+    const { inboxRows } = await import('../src/inbox.js');
+    const state = { windowName: 'Window 472b6fbe', windowAutoName: 'node', kind: 'working', agent: 'codex' };
+    vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, { pane: state })));
+    const rows = inboxRows(await getStates(), {}, 0);
+    expect(rows[0]).toMatchObject({ windowName: state.windowName, windowAutoName: 'node', agent: 'codex' });
+  });
   it('preserves both project ownership identities through the real states decoder and rejects incomplete terminal identity',async()=>{
     const projectAgent={projectId:'p1',roleId:'same-id',projectName:'Same name',roleName:'Same member'};
     const projectTerminal={projectId:'p2',terminalId:'same-id',projectName:'Same name',terminalName:'Same member'};
