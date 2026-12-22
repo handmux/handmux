@@ -60,9 +60,8 @@
 
 .answer-image-page footer {
   box-sizing: border-box;
-  padding: 29px 0 0 40px;
-  background: url('/icons/logo.svg') left 31px / 31px 31px no-repeat,
-    linear-gradient(#e8edf1, #e8edf1) 0 15px / 100% .75px no-repeat;
+  padding: 5px var(--answer-inset) 5px calc(var(--answer-inset) + 40px);
+  background: #f1f5f9 url('/icons/logo.svg') var(--answer-inset) center / 31px 31px no-repeat;
   color: #65717d;
   font: 11px/14px system-ui, sans-serif;
 }
@@ -78,7 +77,7 @@
   margin-right: auto;
   padding: 2px 7px 2px 21px;
   border-radius: 12px;
-  background: #f1f3f5 url('/icons/github.svg') 6px center / 11px 11px no-repeat;
+  background: #e3eaf1 url('/icons/github.svg') 6px center / 11px 11px no-repeat;
   font: 500 10px/14px system-ui, sans-serif;
   color: #394553;
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { domToCanvas } from 'modern-screenshot';
-import { exportAnswerImage, imagePages } from '../src/answerImage.js';
+import { exportAnswerImage, imagePages, PAGE_OVERHEAD } from '../src/answerImage.js';
 
 vi.mock('modern-screenshot', () => ({ domToCanvas: vi.fn() }));
 
@@ -23,8 +23,8 @@ describe('answer image', () => {
       expect(page.start).toBe(offset);
       offset += page.height;
       expect(spans.some(span => span.top < offset && span.bottom > offset)).toBe(false);
-      expect((page.height + 110) * page.scale).toBeLessThanOrEqual(14000);
-      expect((page.height + 110) * 780 * page.scale ** 2).toBeLessThanOrEqual(10_000_000);
+      expect((page.height + PAGE_OVERHEAD) * page.scale).toBeLessThanOrEqual(14000);
+      expect((page.height + PAGE_OVERHEAD) * 780 * page.scale ** 2).toBeLessThanOrEqual(10_000_000);
     }
     expect(offset).toBe(50000);
   });

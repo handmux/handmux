@@ -12,8 +12,9 @@ interface Options { text: string; prompt?: string; signal: AbortSignal }
 interface Span { top: number; bottom: number }
 
 const INSET = 24;
-const FOOTER_HEIGHT = 65;
-const PAGE_OVERHEAD = 2 * INSET + FOOTER_HEIGHT;
+const FOOTER_GAP = 10;
+const FOOTER_HEIGHT = 46;
+export const PAGE_OVERHEAD = INSET + FOOTER_GAP + FOOTER_HEIGHT;
 const MAX_PIXELS = 10_000_000;
 const MAX_HEIGHT = 14_000;
 const MIN_SCALE = 2;
@@ -186,9 +187,11 @@ export async function exportAnswerImage({ text, prompt, signal }: Options): Prom
   }
   const width = Math.min(960, Math.max(440, columns * 94 + 2 * INSET));
   page.style.width = width + 'px';
-  page.style.padding = INSET + 'px';
+  page.style.paddingTop = INSET + 'px';
+  page.style.setProperty('--answer-inset', INSET + 'px');
   const viewport = document.createElement('div');
   viewport.style.overflow = 'hidden';
+  viewport.style.margin = `0 ${INSET}px ${FOOTER_GAP}px`;
   viewport.append(body);
   page.append(viewport, brandFooter());
   stage.append(page);
