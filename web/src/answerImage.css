@@ -60,7 +60,7 @@
 
 .answer-image-page footer {
   box-sizing: border-box;
-  padding: 5px var(--answer-inset) 5px calc(var(--answer-inset) + 40px);
+  padding: 8px var(--answer-inset) 8px calc(var(--answer-inset) + 40px);
   background: #f1f5f9 url('/icons/logo.svg') var(--answer-inset) center / 31px 31px no-repeat;
   color: #65717d;
   font: 11px/14px system-ui, sans-serif;

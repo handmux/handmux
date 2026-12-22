@@ -13,7 +13,7 @@ interface Span { top: number; bottom: number }
 
 const INSET = 24;
 const FOOTER_GAP = 10;
-const FOOTER_HEIGHT = 46;
+const FOOTER_HEIGHT = 52;
 export const PAGE_OVERHEAD = INSET + FOOTER_GAP + FOOTER_HEIGHT;
 const MAX_PIXELS = 10_000_000;
 const MAX_HEIGHT = 14_000;
