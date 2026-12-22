@@ -86,11 +86,12 @@ const topologyWrites = new Set([
 ]);
 
 // The API consumes UTF-8 even when launchd or systemd supplies no locale to the tmux client.
-export function runTmux(args: string[]): Promise<string> {
-  return execTmux(args);
+export function runTmux(args: string[], signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  return execTmux(args, signal ? {signal, killSignal: 'SIGKILL'} : undefined);
 }
 
-function execTmux(args: string[], limits?: { timeout: number; killSignal: NodeJS.Signals }): Promise<string> {
+function execTmux(args: string[], limits?: { timeout?: number; signal?: AbortSignal; killSignal: NodeJS.Signals }): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     assertRequestAuthority();
     execFile('tmux', ['-u', ...args], { maxBuffer: 32 * 1024 * 1024, ...limits }, (err, stdout, stderr) => {
@@ -451,11 +452,12 @@ export async function newSession(
   name: string,
   cwd?: string | null,
   cmd?: string | null,
+  onDispatch?: () => void,
 ): Promise<string> {
   if (!isValidSessionName(name)) throw new Error(`invalid session name: ${JSON.stringify(name)}`);
   const out = await runTmux(['new-session', '-d', '-s', name, '-c', cwd || os.homedir(), '-P', '-F', '#{session_id}']);
   const id = out.trim(); // e.g. "$7"
-  if (cmd) await runStartupCmd(id, cmd); // auto-run the startup command in the new session's first pane
+  if (cmd) { onDispatch?.(); await runStartupCmd(id, cmd); } // auto-run the startup command in the new session's first pane
   return id;
 }
 
@@ -492,12 +494,13 @@ export async function newWindow(
   cwd?: string | null,
   name?: string | null,
   cmd?: string | null,
+  onDispatch?: () => void,
 ): Promise<string> {
   const args = ['new-window', '-d', '-t', sessionId, '-P', '-F', '#{window_id}'];
   if (cwd) args.push('-c', cwd); // tmux accepts -c in any position; push mirrors resizeWindow's style
   if (name) args.push('-n', name);
   const id = (await runTmux(args)).trim(); // e.g. "@32"
-  if (cmd) await runStartupCmd(id, cmd); // auto-run the startup command in the new window's pane
+  if (cmd) { onDispatch?.(); await runStartupCmd(id, cmd); } // auto-run the startup command in the new window's pane
   return id;
 }
 
@@ -517,8 +520,7 @@ export async function renameWindow(id: string, name: string): Promise<void> {
   await runTmux(['rename-window', '-t', id, name]);
 }
 
-// The number of windows in the window's session. The delete guard refuses to kill the last one
-// (killing it would take the whole session with it).
+// Observational only. killWindow checks the confirmed scope inside its write.
 export async function sessionWindowCount(id: string): Promise<number> {
   const out = await runTmux(['display-message', '-p', '-t', id, '#{session_windows}']);
   return Number(out.trim());
@@ -549,18 +551,30 @@ export async function killPane(paneId: string): Promise<void> {
   await runTmux(['kill-pane', '-t', paneId]);
 }
 
-export async function killWindow(id: string): Promise<void> {
-  await runTmux(['kill-window', '-t', id]);
-}
-
 // Resolve the exact original name and compare the server generation and runtime id
 // in the same tmux command as the write. Never interpolate the PC-created name.
-function guardedSessionWrite(id: string, expected: TmuxSession, command: string, run: typeof runTmux) {
+function sessionWriteGuard(id: string, expected: TmuxSession) {
   if (!isSessionId(id) || expected.id !== id || expected.projectOwned || !expected.name
     || !expected.epoch || !/^\d+:\d+$/.test(expected.epoch)) throw new Error('Invalid session target');
   const [pid, start] = expected.epoch.split(':');
-  const matches = `#{&&:#{==:#{pid},${pid}},#{&&:#{==:#{start_time},${start}},#{==:#{session_id},${id}}}}`;
-  return run(['if-shell', '-F', '-t', `=${expected.name}:`, matches, command, 'display-message -p stale']);
+  return `#{&&:#{==:#{pid},${pid}},#{&&:#{==:#{start_time},${start}},#{==:#{session_id},${id}}}}`;
+}
+
+function guardedSessionWrite(id: string, expected: TmuxSession, command: string, run: typeof runTmux) {
+  return run(['if-shell', '-F', '-t', `=${expected.name}:`, sessionWriteGuard(id, expected), command, 'display-message -p stale']);
+}
+
+export async function killWindow(id: string, expected: TmuxSession, scope: 'session' | 'window') {
+  if (!isWindowId(id) || (scope !== 'session' && scope !== 'window')) throw new Error('Invalid window target');
+  // A missing @id can resolve to the active window. Verify the exact window too.
+  // kill-window also closes links in other sessions, outside the confirmed scope.
+  const guard = [
+    sessionWriteGuard(expected.id, expected), `#{==:#{window_id},${id}}`, '#{==:#{window_linked},0}',
+    scope === 'session' ? '#{==:#{session_windows},1}' : '#{>:#{session_windows},1}',
+  ].reduce((left, right) => `#{&&:${left},${right}}`);
+  const result = await runTmux(['if-shell', '-F', '-t', `=${expected.name}:${id}`, guard,
+    `kill-window -t '${id}'`, `display-message -p -t '${id}' '#{?window_linked,linked,stale}'`]);
+  return result.trim() === 'linked' ? 'linked' : result.trim() ? 'stale' : 'deleted';
 }
 
 // External Agent handoff needs a receipt from the actual creation command:

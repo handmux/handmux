@@ -1,3 +1,4 @@
+import type { TerminalLauncher } from '../terminalLauncher.js';
 import { validCliLaunch } from './cliLaunch.js';
 import type { AgentCliLaunchAdapterV1 } from './cliLaunch.js';
 import { ScheduledMessagesService, FileScheduledStore, ScheduledError } from './scheduledMessages.js';
@@ -228,6 +229,7 @@ export interface AgentCapabilityDescriptor {
     subscriptionUsage: boolean;
   };
   capabilityMetadata?: {
+    terminalLaunch?: TerminalLauncher;
     conversation?: { experimental: boolean };
   };
 }
@@ -855,6 +857,8 @@ export class AgentRuntime {
   capabilities(): AgentCapabilityDescriptor[] {
     return this.adapters.map((adapter) => {
       const binding = this.#bindings.get(adapter.id);
+      const terminalLaunch = adapter.capabilities.terminalLaunch?.preset;
+      const conversation = adapter.capabilities.conversation?.apiVersion === 1 && validConversationAdapter(binding?.conversation);
       return {
         id: adapter.id,
         label: adapter.label,
@@ -862,8 +866,7 @@ export class AgentRuntime {
         capabilities: {
           cliLaunch: this.cliLaunchFor(adapter.id) !== null,
           inbox: adapter.capabilities.inbox?.apiVersion === 1 && binding?.inbox === true,
-          conversation: adapter.capabilities.conversation?.apiVersion === 1
-            && validConversationAdapter(binding?.conversation),
+          conversation,
           conversationActivation: adapter.capabilities.conversationActivation?.apiVersion === 1
             && validController(binding?.conversationActivation, ['describe', 'activate']),
           conversationRestart: adapter.capabilities.conversationRestart?.apiVersion === 1
@@ -886,11 +889,14 @@ export class AgentRuntime {
           subscriptionUsage: adapter.capabilities.subscriptionUsage?.apiVersion === 1
             && validSubscriptionUsageAdapter(binding?.subscriptionUsage),
         },
-        ...(adapter.capabilities.conversation?.apiVersion === 1
-          && validConversationAdapter(binding?.conversation)
-          ? { capabilityMetadata: {
-            conversation: { experimental: adapter.capabilities.conversation.experimental === true },
+        ...(terminalLaunch || conversation ? { capabilityMetadata: {
+          ...(terminalLaunch ? { terminalLaunch: {
+            command: terminalLaunch.command,
+            ...(terminalLaunch.preferred ? {preferred: true} : {}),
+            ...(terminalLaunch.legacyCommand ? {legacyCommand: terminalLaunch.legacyCommand} : {}),
           } } : {}),
+          ...(conversation ? { conversation: { experimental: adapter.capabilities.conversation?.experimental === true } } : {}),
+        } } : {}),
       };
     });
   }

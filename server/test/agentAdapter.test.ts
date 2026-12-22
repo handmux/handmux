@@ -319,3 +319,15 @@ describe('verifier-named process', () => {
     }
   });
 });
+
+it('rejects unsafe terminal presets and ambiguous launch commands including retired preferences', () => {
+  const launcher = (id: string, command: string, legacyCommand?: string) => ({
+    ...testAdapter(id, {commands:[id]}),
+    capabilities: {terminalLaunch: {apiVersion:1, preset:{command, legacyCommand}}},
+  });
+  for (const other of [launcher('other','run'), launcher('other','other run','run')]) {
+    const result = validateAgentAdapters([launcher('first','run'), other, launcher('third','bad;command')]);
+    expect(result.available).toEqual([]);
+    expect(result.issues.map(issue => issue.code)).toEqual(['invalid-adapter','duplicate-command']);
+  }
+});

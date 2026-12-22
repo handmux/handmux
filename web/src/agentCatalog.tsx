@@ -1,3 +1,4 @@
+import type { TerminalLauncher } from '../../server/src/terminalLauncher.js';
 import { createContext, useContext, useMemo } from 'react';
 import type { ReactNode } from 'react';
 
@@ -22,6 +23,7 @@ export interface AgentCatalogDescriptor {
     subscriptionUsage: boolean;
   };
   capabilityMetadata?: {
+    terminalLaunch?: TerminalLauncher;
     conversation?: { experimental: boolean };
   };
 }
@@ -112,4 +114,12 @@ export function useAgentCatalogDescriptor(agentId: string): {
     loaded: catalog?.loaded ?? false,
     descriptor: catalog?.descriptors.get(agentId) ?? null,
   };
+}
+
+export function useTerminalLaunchers() {
+  const catalog = useContext(AgentCatalogContext);
+  return Array.from(catalog?.descriptors.values() ?? []).flatMap(descriptor => {
+    const preset = descriptor.capabilityMetadata?.terminalLaunch;
+    return preset ? [{ value: preset.command, label: descriptor.label, descriptor, preset }] : [];
+  });
 }

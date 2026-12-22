@@ -451,6 +451,7 @@ const agentRuntime = createBuiltinAgentRuntime({
 });
 const projectCarrier = createOwnedAgentTmux(commands.runTmux, commands.paneSnapshot);
 const agentHistory = builtinHistory({
+  adapters: agentRuntime.adapters,
   environment: projectCarrier.readLaunchEnvironment!,
   active: () => agentRuntime.activeRuns(),
   bound(exceptRole) {

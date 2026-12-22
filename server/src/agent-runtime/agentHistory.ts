@@ -1,3 +1,4 @@
+import { readBeforeAbort } from '../readBeforeAbort.js';
 import { PublicApiError } from '../apiErrors.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import type { AgentRunRef, AgentSessionRef } from './run.js';
@@ -50,9 +51,9 @@ export function createAgentHistory(options: HistoryOptions) {
   async function read(agentId: string, cwd: string, signal: AbortSignal, target: LaunchTarget, sessionId?: string) {
     if (!options.supports(agentId) || !cwd.startsWith('/')) return invalidHistory();
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-    const rows = await options.read({agentId, cwd, signal: deadline, target, ...(sessionId ? {sessionId} : {})})
-      .catch(() => unavailable());
-    if (deadline.aborted) return unavailable();
+    const rows = await readBeforeAbort(deadline, () => options.read({
+      agentId, cwd, signal: deadline, target, ...(sessionId ? {sessionId} : {}),
+    })).catch(() => unavailable());
     assertRequestAuthority();
     return rows.filter(row => row.cwd === cwd);
   }
@@ -93,16 +94,18 @@ export function createAgentHistory(options: HistoryOptions) {
 // can take a discovery round to become visible, including after a lost response.
 export async function withHistoryCommand<T>(
   service: HistoryService | undefined, input: unknown, cwd: string | undefined, cmd: string,
-  target: LaunchTarget, run: (command: string) => Promise<T>,
+  target: LaunchTarget, run: (command: string, onDispatch?: () => void) => Promise<T>,
 ): Promise<T> {
   if (input === undefined) return run(cmd);
   if (cmd || !cwd) return invalidHistory();
   if (!service) return unavailable();
   const launch = await service.terminal(input, cwd, target, AbortSignal.timeout(15_000));
+  let dispatched = false;
   try {
     assertRequestAuthority();
-    return await run(launch.command);
+    return await run(launch.command, () => { dispatched = true; });
   } finally {
-    setTimeout(launch.release, 10_000).unref();
+    if (dispatched) setTimeout(launch.release, 10_000).unref();
+    else launch.release();
   }
 }

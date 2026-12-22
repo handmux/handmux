@@ -378,7 +378,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
     async sessionCreateBackends() {
       return await probeRex() ? ['tmux', 'rex'] as const : ['tmux'] as const;
     },
-    async createRexSession(name: string, cwd: string | undefined, cmd: string | undefined, response: RequestLifetime) {
+    async createRexSession(name: string, cwd: string | undefined, cmd: string | undefined, response: RequestLifetime, onDispatch?: () => void) {
       const terminal = requireRex();
       reserveRexLabel(name);
       const idempotencyKey = randomUUID();
@@ -399,6 +399,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
           () => new RexTerminalError(504, 'REX_CREATE_UNCONFIRMED', 'Rex session creation timed out. Refresh the session list before retrying.'),
           lifetime => terminal.createSession(name, cwd, attempt, lifetime));
         if (cmd) {
+          onDispatch?.();
           try { await runRexStartupCommand(terminal, target, cmd, response); }
           catch (error) {
             if (!(error instanceof RexTerminalError)) throw error;
@@ -432,13 +433,14 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
       return manage(target, response, (terminal, lifetime) => terminal.closeSession(target, lifetime));
     },
     async newRexWindow(id: string, pane: string | undefined, cwd: string | undefined, name: string | undefined,
-      cmd: string | undefined, response: RequestLifetime) {
+      cmd: string | undefined, response: RequestLifetime, onDispatch?: () => void) {
       const target = requireResource(id, 's');
       const source = pane === undefined ? undefined : requireResource(pane, 'p');
       if (source) assertSameSession(target, source);
       const created = await manage(target, response, (terminal, lifetime) => terminal.newWindow(target, source, cwd, name, lifetime));
       const window = { id: rexWindowId(created) };
       if (!cmd) return window;
+      onDispatch?.();
       try { await runRexStartupCommand(requireRex(), created, cmd, response); }
       catch (error) {
         if (!(error instanceof RexTerminalError)) throw error;

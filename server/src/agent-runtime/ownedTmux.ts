@@ -4,7 +4,7 @@ import {createPaneAdoption,originalPaneObservation} from './adoptPane.js';
 import {isTmuxServerAbsent} from '../tmux/format.js';
 import type {ProjectAgentCarrier} from '../projectTask/agentLaunch.js';
 import type {ProjectAgentLaunchIntent} from '../projectTask/agentLaunchStore.js';
-export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapshot?:TmuxPaneSnapshot):ProjectAgentCarrier {
+export function createOwnedAgentTmux(run:(args:string[], signal?: AbortSignal)=>Promise<string>,snapshot?:TmuxPaneSnapshot):ProjectAgentCarrier {
  const shared=createOwnedProjectTmux(run,'HANDMUX_PROJECT_ROLE','hm-a-',snapshot);
  const owned=(intent:ProjectAgentLaunchIntent)=>({...intent,identityId:intent.roleId,source:intent.adoption?.operationId===intent.operationId ? intent.adoption.source : undefined});
  return {
@@ -14,8 +14,12 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapsh
    if(keys.some(key=>!/^[A-Z_][A-Z0-9_]*$/.test(key)))throw Error('Invalid launch environment name');
    const session=options && 'tmuxSession' in options ? options.tmuxSession : undefined;
    if(session!==undefined && !/^\$\d+$/.test(session))throw Error('Invalid launch session');
+   const read = (args: string[]) => {
+    options?.signal?.throwIfAborted();
+    return options?.signal ? run(args, options.signal) : run(args);
+   };
    let updated:string[];
-   try{updated=session ? [] : (await run(['show-options','-gv','update-environment'])).trim().split(/\s+/);}
+   try{updated=session ? [] : (await read(['show-options','-gv','update-environment'])).trim().split(/\s+/);}
    catch(error){
     // A new tmux server starts with its client's environment. Never assume this for stop checks.
     const stderr=error instanceof Error && 'stderr' in error ? error.stderr : undefined;
@@ -32,7 +36,7 @@ export function createOwnedAgentTmux(run:(args:string[])=>Promise<string>,snapsh
     // Existing sessions override global variables, including explicit removals.
     let line='';
     for(const scope of session ? [['-t',session],['-g']] : [['-g']]){
-     try{line=(await run(['show-environment',...scope,key])).replace(/\n$/,'');break;}
+     try{line=(await read(['show-environment',...scope,key])).replace(/\n$/,'');break;}
      catch(error){
       if(!(error instanceof Error) || error.message.trim()!==`unknown variable: ${key}`)throw error;
      }

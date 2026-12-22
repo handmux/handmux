@@ -1,4 +1,5 @@
 import express from 'express';
+import { createWorkspaceLock } from '../src/workspace/lock.js';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { createAgentHistory } from '../src/agent-runtime/agentHistory.js';
@@ -19,7 +20,8 @@ function fixture() {
     read, active: () => active, bound: () => bound, supports: id => id === 'codex',
     terminalCommand: entry => 'handmux codex resume ' + entry.sessionId,
   });
-  const commands = {listSessions:async()=>[],newSession:vi.fn(async()=>'$1'),newWindow:vi.fn(async()=>'@1')};
+  const commands = {listSessions:async()=>[],newSession:vi.fn(async(_name:string,_cwd?:string,_cmd?:string,dispatch?:()=>void)=>{ dispatch?.(); return '$1'; }),
+    newWindow:vi.fn(async(_session:string,_cwd?:string,_name?:string,_cmd?:string,dispatch?:()=>void)=>{ dispatch?.(); return '@1'; })};
   const runtime = { capabilities:()=>[{id:'codex',capabilities:{}}],health:()=>[],activeRuns:()=>active };
   const app = express();
   app.use('/api',createApiRouter({token:'good',agentHistory,
@@ -90,11 +92,11 @@ describe('history at creation',()=>{
     const {post,commands}=fixture();
     const body={name:'test',cwd,history:selected};
     await post('sessions',body).expect(201);
-    expect(commands.newSession).toHaveBeenCalledWith('test',cwd,'handmux codex resume abc');
+    expect(commands.newSession).toHaveBeenCalledWith('test',cwd,'handmux codex resume abc',expect.any(Function));
     const window={...body,session:'$1',pane:'%1'};
     await post('windows',window).expect(409);
     await post('windows',{...window,history:{...selected,sessionId:'xyz'}}).expect(201);
-    expect(commands.newWindow).toHaveBeenCalledTimes(1); expect(commands.newWindow).toHaveBeenCalledWith('$1',cwd,'test','handmux codex resume xyz');
+    expect(commands.newWindow).toHaveBeenCalledTimes(1); expect(commands.newWindow).toHaveBeenCalledWith('$1',cwd,'test','handmux codex resume xyz',expect.any(Function));
   });
   it('reuses project terminal creation receipts without dispatching the history twice',async()=>{
     const runtime=await createProjectTaskRuntime({home:tmpHome('history-terminal-')});
@@ -119,4 +121,43 @@ describe('history at creation',()=>{
       await expect(terminals.create(project.id,{...input,history:{...selected,sessionId:'xyz'}})).rejects.toMatchObject({status:409});
     } finally {await runtime.close();}
   });
+});
+
+it('releases a history read on cancellation even when its dependency ignores abort', async () => {
+  const {agentHistory, read} = fixture();
+  read.mockReturnValueOnce(new Promise(() => {}));
+  const controller = new AbortController();
+  const lock = createWorkspaceLock({dir:tmpHome('history-lock-') + '/lock'});
+  const result = lock.withLock({}, async () => {
+    const checking = agentHistory.verify(selected, cwd, controller.signal, undefined, true);
+    controller.abort();
+    return checking;
+  });
+  await expect(result).rejects.toMatchObject({code:'AGENT_HISTORY_UNAVAILABLE'});
+  expect(read).toHaveBeenCalledOnce();
+  expect(await lock.readOwner()).toBeNull();
+  await expect(lock.withLock({}, () => agentHistory.verify(selected, cwd, new AbortController().signal)))
+    .resolves.toMatchObject(selected);
+}, 1500);
+
+it('allows immediate retry when Rex creation failed before the command could be sent', async () => {
+  const {post} = fixture();
+  const body = {name:'test', cwd, history:selected};
+  const failed = await post('sessions', {...body,backend:'rex'});
+  expect(failed.status).toBeGreaterThanOrEqual(400);
+  await post('sessions', body).expect(201);
+});
+
+it('protects an uncertain dispatch but releases a failed tmux creation immediately', async () => {
+  const {post, commands} = fixture();
+  const body = {name:'test', cwd, history:selected};
+  commands.newSession.mockRejectedValueOnce(new Error('creation failed'));
+  await post('sessions', body).expect(500);
+  commands.newSession.mockImplementationOnce(async (_name,_cwd,_cmd,dispatch) => {
+    dispatch?.();
+    throw new Error('lost response');
+  });
+  await post('sessions', body).expect(500);
+  await post('sessions', body).expect(409);
+  expect(commands.newSession).toHaveBeenCalledTimes(2);
 });

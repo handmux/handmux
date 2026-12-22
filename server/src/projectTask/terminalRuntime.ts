@@ -83,7 +83,7 @@ export function createProjectTerminalRuntime(options: {
             : await options.carrier.read(intent);
         return {project, ...snapshot(intent, observed)};
     }
-    async function finishCreation(intent: ProjectTerminalIntent, observed: CarrierObservation, source: 'created' | 'recovered'): Promise<ProjectTerminalSnapshot> {
+    async function finishCreation(intent: ProjectTerminalIntent, observed: CarrierObservation, source: 'created' | 'recovered', onDispatch?: () => void): Promise<ProjectTerminalSnapshot> {
         const projectId = intent.terminal.projectId;
         assertRequestAuthority();
         await active(projectId);
@@ -102,6 +102,7 @@ export function createProjectTerminalRuntime(options: {
         intent.cmdPhase = 'dispatched';
         store().put(intent);
         try {
+            onDispatch?.();
             await options.carrier.command(intent, intent.cmd, async () => {
                 const fresh = await options.carrier.read(intent);
                 await active(projectId);
@@ -309,7 +310,7 @@ export function createProjectTerminalRuntime(options: {
                 const cwd = await options.resolveCwd(input.cwd === undefined ? project.rootPath : input.cwd as string);
                 if ('error' in cwd)
                     throw new PublicApiError(cwd.status, 'PROJECT_TERMINAL_VALIDATION', cwd.error);
-                return withHistoryCommand(options.history, history, cwd.real, cmd, 'tmux', async command => {
+                return withHistoryCommand(options.history, history, cwd.real, cmd, 'tmux', async (command, onDispatch) => {
                     const id = randomUUID(), operationId = randomUUID(), now = new Date().toISOString();
                     const intent: ProjectTerminalIntent = { terminal: { id, projectId, name: name || 'Terminal', description: '', cwd: cwd.real, version: 1, createdAt: now, updatedAt: now }, requestId, ownerToken: randomUUID(), operationId, sessionName: `hm-t-${operationId}`, cwd: cwd.real, cmd: command, input: frozen, phase: 'prepared', cmdPhase: 'prepared' };
                     await active(projectId);
@@ -335,7 +336,7 @@ export function createProjectTerminalRuntime(options: {
                     finally {
                         creating.delete(intent.operationId);
                     }
-                    return finishCreation(intent, observed, 'created');
+                    return finishCreation(intent, observed, 'created', onDispatch);
                 });
             });
         },

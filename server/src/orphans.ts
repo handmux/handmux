@@ -15,13 +15,16 @@
 // This module is now the agent-AGNOSTIC engine: which processes count, where a cwd's session lives, and how
 // to resume it all come from the driver descriptors in ./agents (parseAgentProcs tags each proc with its
 // agent; scan/takeover dispatch through getAgent). The pure parse/file helpers live in ./agents/scanUtils.
+import { lstat } from 'node:fs/promises';
 import os from 'node:os';
+import { readBeforeAbort } from './readBeforeAbort.js';
+import { assertRequestAuthority } from './requestAuthority.js';
 import path from 'node:path';
 import { AGENTS, getAgent } from './agents/index.js';
 import { isSessionId, isValidSessionName, runTmux } from './tmux/commands.js';
 import { isTmuxServerAbsent, tmuxFormat } from './tmux/format.js';
 import {
-  defaultRun, parseAgentProcs, parsePaneMembership, findOrphans,
+  defaultRun, firstCwd, readHead, readTail, parseAgentProcs, parsePaneMembership, findOrphans,
   takeoverSessionName, isShell, lsofCwd, isSessionUuid, normTty,
 } from './agents/scanUtils.js';
 import type { AgentDriver } from './agents/index.js';
@@ -49,6 +52,7 @@ export interface OrphanScanResult {
   snippet: string;
   lastActivity: number;
   startedAt: number;
+  processStart?: number;
 }
 interface OrphanCommands {
   listSessions(): Promise<TmuxSession[]>;
@@ -56,6 +60,7 @@ interface OrphanCommands {
   readAgentLaunchPane: typeof readAgentLaunchPane;
 }
 interface ScanOptions {
+  pid?: number;
   run?: RunCommand;
   home?: string;
   busyMs?: number;
@@ -73,6 +78,7 @@ interface ScanOptions {
 type ScanFunction = (options?: ScanOptions) => Promise<OrphanCandidate[]>;
 interface TakeoverDependencies {
   commands: OrphanCommands;
+  signal?: AbortSignal;
   sessionForWrite?: (id: string, expected: unknown) => Promise<TmuxSession | null>;
   scanFn?: ScanFunction;
   processContext?: ProcessContext;
@@ -84,6 +90,7 @@ interface TakeoverDependencies {
 }
 interface TakeoverInput {
   pid?: unknown;
+  processStart?: unknown;
   sessionId?: unknown;
   target?: unknown;
   kill?: boolean;
@@ -130,16 +137,60 @@ export function parseClaudeProcs(psOut: unknown): AgentProcess[] {
   return agent ? parseAgentProcs(psOut, [agent]) : [];
 }
 
+function sourceEvidence(agent: AgentDriver, cwd: string, opts: ScanOptions) {
+  const home = opts.home ?? os.homedir();
+  const override = opts[agent.sessions.dirOptKey];
+  const dir = typeof override === 'string' && override ? override : agent.sessions.dir(home);
+  return { cwd, dir, home, run: opts.run ?? defaultRun };
+}
+
+async function verifySource(
+  agent: AgentDriver, pid: number, evidence: ReturnType<typeof sourceEvidence>,
+  context: ProcessContext, process: ForegroundProcessIdentity,
+) {
+  if (!process.startedAt || process.pid !== pid) return null;
+  const session = await agent.sessions.sourceSession({ ...evidence, process });
+  const live = await context.inspectProcess?.(pid);
+  return live?.pid === pid && live.startedAt === process.startedAt ? session : null;
+}
+
+async function sourceActivity(file: string, { now = Date.now, busyMs = 8000 }: ScanOptions) {
+  const info = await lstat(file);
+  if (!info.isFile()) return null;
+  return { lastActivity: Math.round(info.mtimeMs), state: now() - info.mtimeMs < busyMs ? 'busy' as const : 'idle' as const };
+}
+
+// Only an opened sheet needs the exact native conversation. Never display the
+// newest file in a directory as evidence about one particular process.
+export async function previewOrphan(pid: number, opts: ScanOptions): Promise<OrphanScanResult[]> {
+  const { tmuxMembership: _displayOnly, ...fresh } = opts;
+  const [row] = await scanOrphans({ ...fresh, pid });
+  const agent = row && getAgent(row.agent);
+  if (!agent || !row?.cwd) return [];
+  const context = createLocalAgentProcessContext({ batchTerminals: false });
+  const process = await context.inspectProcess?.(pid);
+  if (!process?.startedAt) return [];
+  const session = await verifySource(agent, pid, sourceEvidence(agent, row.cwd, opts), context, process);
+  if (!session) return [];
+  const { sessionId, file } = session;
+  const activity = await sourceActivity(file, opts);
+  if (!activity || firstCwd(await readHead(file)) !== row.cwd) return [];
+  return [{
+    ...row, sessionId, processStart: process.startedAt, snippet: agent.sessions.snippet(await readTail(file)),
+    ...activity,
+  }];
+}
+
 // Take over an orphan: spawn the agent's `resume <sessionId>` in a fresh tmux session (target.mode 'new')
 // or a new window of an existing session ('window'), so handmux can steer the continued conversation.
 // Everything is re-verified server-side — the client's pid/sessionId are inputs to a fresh scan, never
 // trusted directly. The original process is SIGTERM'd only AFTER the resumed agent is confirmed up
-// (launch pane and Agent identity verified) AND re-confirmed still the same orphan (guards pid reuse):
+// (launch pane and exact native conversation verified) AND re-confirmed still the same orphan:
 // `<agent> resume` appends to the SAME session file with no OS lock (verified for Claude), so two live
 // writers corrupt history — killing guarantees a single writer. Injectable deps make it unit-testable.
 export async function takeoverOrphan(
   {
-    commands, sessionForWrite, scanFn = scanOrphans, scanOpts = {},
+    commands, sessionForWrite, scanFn = scanOrphans, scanOpts = {}, signal,
     processContext = createLocalAgentProcessContext({
       batchTerminals: false,
       selectForeground: selectManagedCodexForeground(scanOpts.home ?? os.homedir()),
@@ -149,7 +200,7 @@ export async function takeoverOrphan(
     delay = (ms) => new Promise((r) => setTimeout(r, ms)),
     pollTries = 16, pollMs = 400,
   }: TakeoverDependencies,
-  { pid, sessionId, target = { mode: 'new' }, kill = true, name: wantName }: TakeoverInput = {},
+  { pid, processStart, sessionId, target = { mode: 'new' }, kill = true, name: wantName }: TakeoverInput = {},
 ): Promise<TakeoverResult> {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return { error: 'bad pid', status: 400 };
   // Both agents use UUID session ids; validate up front (takeover types the id into a shell via send-keys).
@@ -169,18 +220,33 @@ export async function takeoverOrphan(
   }
 
   const { tmuxMembership: _displayOnly, ...fresh } = scanOpts;
-  const scan = async () => {
-    try { return await scanFn(fresh); }
-    catch { return null; }
-  };
+  // One budget for all checks, shorter than the browser's 15s deadline. Never
+  // race a write: if a creation was dispatched we must retain its receipt.
+  const timeout = AbortSignal.timeout(10_000);
+  const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  const check = <T>(read: () => Promise<T> | undefined, fallback: T) =>
+    readBeforeAbort(deadline, () => read() ?? Promise.resolve(fallback)).catch(() => fallback);
+  const scan = () => check(() => scanFn({ ...fresh, pid }), null);
   const before = await scan();
   if (!before) return { error: 'Cannot verify terminal membership. Try again.', status: 503 };
   const o = before.find((x) => x.pid === pid);
   if (!o) return { error: 'gone', status: 409 };            // no longer a live orphan
-  if (o.sessionId !== sessionId) return { error: 'session changed', status: 409 };
   if (!o.cwd) return { error: 'no cwd', status: 409 };
   const agent = orphanAgent(o.agent);
   if (!agent) return { error: 'unknown agent', status: 409 };
+  const evidence = { ...sourceEvidence(agent, o.cwd, scanOpts), sessionId };
+  // A directory match is a display hint only. The native provider must bind the exact
+  // conversation to the live source generation before launch and again before SIGTERM.
+  const source = await check(() => processContext.inspectProcess?.(pid), null);
+  const sourceVerified = (stage: 'launch' | 'terminate') => check(async () => {
+    if (!source?.startedAt || (processStart !== undefined && processStart !== source.startedAt)) return false;
+    const session = await verifySource(agent, pid, evidence, processContext, source);
+    if (session?.sessionId !== sessionId) return false;
+    // Both processes write this file after launch. Only before launch can recent
+    // activity indicate that the original is no longer idle.
+    return stage === 'terminate' || (await sourceActivity(session.file, scanOpts))?.state === 'idle';
+  }, false);
+  const unverified = { error: 'Cannot verify original conversation', code: 'ORPHAN_SOURCE_UNVERIFIED', status: 409 };
   const cmd = agent.sessions.managedResumeCmd
     ? agent.sessions.managedResumeCmd(sessionId)
     : agent.sessions.resumeArgs(sessionId).join(' ');
@@ -191,21 +257,27 @@ export async function takeoverOrphan(
   if (windowTarget) {
     const expected = record(windowTarget.expected);
     if (!expected?.epoch || expected.backend !== undefined) return stale;
-    const verified = await sessionForWrite?.(windowTarget.session, windowTarget.expected);
+    const verified = await check(() => sessionForWrite?.(windowTarget.session, windowTarget.expected), null);
     if (!verified || verified.projectOwned || verified.id !== windowTarget.session || !verified.epoch) return stale;
     try {
+      if (!await sourceVerified('launch') || deadline.aborted) return unverified;
+      assertRequestAuthority();
       created = await commands.launchAgentPane(verified, o.cwd, agent.procName, cmd);
     } catch (error) {
       if (error instanceof Error && /Session target changed|can't find session:/.test(error.message)) return stale;
       throw error;
     }
   } else {
-    const existing = new Set((await commands.listSessions()).map((s) => s.name));
+    const sessions = await check(() => commands.listSessions(), null);
+    if (!sessions) return { error: 'Cannot verify available terminals. Try again.', status: 503 };
+    const existing = new Set(sessions.map((s) => s.name));
     const explicit = typeof wantName === 'string' ? wantName : '';
     for (let i = 1; i < 1000; i++) {
       const candidate = explicit || takeoverSessionName(o.cwdLabel, i, agent.takeoverPrefix);
       if (!existing.has(candidate)) {
         try {
+          if (!await sourceVerified('launch') || deadline.aborted) return unverified;
+          assertRequestAuthority();
           created = await commands.launchAgentPane(candidate, o.cwd, agent.procName, cmd);
           break;
         } catch (error) {
@@ -234,26 +306,28 @@ export async function takeoverOrphan(
       ...(processContext.inspectForegroundGroupFresh ? { inspectForegroundGroup: processContext.inspectForegroundGroupFresh } : {}),
     });
     if (identity.kind !== 'matched' || identity.adapter.id !== agent.id) return false;
-    if (!kill && !agent.sessions.managedResumeCmd) return true;
     const current = identity.process ?? await foreground;
-    if (!current || current.startedAt === undefined) return false;
+    if (!current?.startedAt || current.pid === pid || !await agent.sessions.verifyHandoff({
+      ...evidence, process: current, target: { pane, context: processContext },
+    })) return false;
     if (!recheck) generation = current;
     return generation?.pid === current.pid && generation.startedAt === current.startedAt && generation.tty === current.tty;
   };
   let up = false;
-  for (let i = 0; i < pollTries && !up; i++) {
+  for (let i = 0; i < pollTries && !up && !deadline.aborted; i++) {
     await delay(pollMs);
-    const running = await isRunning().catch(() => false);
+    const running = await check(() => isRunning(), false);
     if (running === null) return stale;
     up = running;
   }
 
   let killed = false;
   if (kill && up) {
-    const still = (await scan())?.find(x => x.pid === pid && x.sessionId === sessionId && x.agent === o.agent);
-    const running = await isRunning(true).catch(() => false);
+    const still = (await scan())?.find(x => x.pid === pid && x.agent === o.agent);
+    const running = await check(() => isRunning(true), false);
     if (running === null) return stale;
-    if (still && running) {
+    if (still?.cwd === o.cwd && running && await sourceVerified('terminate') && !deadline.aborted) {
+      assertRequestAuthority();
       try { killProc(pid, 'SIGTERM'); killed = true; } catch { /* already exited */ }
     }
   }
@@ -279,7 +353,7 @@ const runOrphanCommand: RunCommand = (cmd, args) =>
 // server, which pin the dir off the resolved $HOME).
 export async function scanOrphans({
   run = runOrphanCommand, home = os.homedir(), busyMs = 8000, now = Date.now, agents = AGENTS,
-  tmuxSockets = [], listManagedPanes, tmuxMembership, ...dirOverrides
+  pid, tmuxSockets = [], listManagedPanes, tmuxMembership, ...dirOverrides
 }: ScanOptions = {}): Promise<OrphanScanResult[]> {
   if (!agents.length) return [];
   const tmuxArgs = ['list-panes', '-a', '-F', tmuxFormat(['pane_tty', 'pane_pid'])];
@@ -316,12 +390,13 @@ export async function scanOrphans({
   const orphans = findOrphans(parseAgentProcs(psOut, agents), membership);
   const results: OrphanScanResult[] = [];
   for (const o of orphans) {
+    if (pid !== undefined && pid !== o.pid) continue;
     const agent = orphanAgent(o.agent);
     if (!agent) continue;
     const cwd = await lsofCwd(run, o.pid);
     const override = dirOverrides[agent.sessions.dirOptKey];
     const dir = typeof override === 'string' && override ? override : agent.sessions.dir(home);
-    const meta = cwd ? await agent.sessions.resolve(dir, cwd, { busyMs, now }) : {};
+    const meta = cwd && pid === undefined ? await agent.sessions.resolve(dir, cwd, { busyMs, now }) : {};
     const cwdLabel = cwd ? path.basename(cwd) : '';
     results.push({
       pid: o.pid,

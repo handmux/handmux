@@ -1,3 +1,4 @@
+import { isTerminalLauncher } from '../../server/src/terminalLauncher.js';
 import { startupFields, type Startup } from './agentHistory.js';
 import type { NormalizedPaneLayout } from './paneLayout.js';
 import { isPaneGridRestore, isSplitRatio } from '../../server/src/terminalBackendProtocol.js';
@@ -89,6 +90,8 @@ function parseAgentCatalogDescriptor(value: unknown): AgentCatalogDescriptor | n
     || (capabilityMetadata?.conversation !== undefined
       && (!conversationMetadata || typeof conversationMetadata.experimental !== 'boolean'))) return null;
   const conversationExperimental = conversationMetadata?.experimental as boolean | undefined;
+  const terminalLaunch = isTerminalLauncher(capabilityMetadata?.terminalLaunch)
+    ? capabilityMetadata.terminalLaunch : undefined;
   return {
     id: descriptor.id,
     label: descriptor.label,
@@ -125,8 +128,9 @@ function parseAgentCatalogDescriptor(value: unknown): AgentCatalogDescriptor | n
       }),
       subscriptionUsage: capabilities.subscriptionUsage,
     },
-    ...(conversationExperimental === undefined ? {} : { capabilityMetadata: {
-      conversation: { experimental: conversationExperimental },
+    ...(conversationExperimental === undefined && !terminalLaunch ? {} : { capabilityMetadata: {
+      ...(terminalLaunch ? { terminalLaunch } : {}),
+      ...(conversationExperimental === undefined ? {} : { conversation: { experimental: conversationExperimental } }),
     } }),
   };
 }
@@ -545,8 +549,10 @@ export const deleteSession = (id: string, expected?: TmuxSession): Promise<unkno
   });
 export const renameWindow = (id: string, name: string): Promise<unknown> =>
   req('/api/windows', { method: 'PATCH', body: JSON.stringify({ id, name }) });
-export const deleteWindow = (id: string, scope?: 'window' | 'session'): Promise<unknown> =>
-  req(`/api/windows?window=${encodeURIComponent(id)}${scope ? `&scope=${scope}` : ''}`, { method: 'DELETE' });
+export const deleteWindow = (id: string, scope: 'window' | 'session', expected?: TmuxSession): Promise<unknown> =>
+  req(`/api/windows?window=${encodeURIComponent(id)}&scope=${scope}`, {
+    method: 'DELETE', ...(expected ? { body: JSON.stringify({ expected }) } : {}),
+  });
 export const swapWindows = (a: string, b: string): Promise<unknown> =>
   req('/api/windows/swap', { method: 'POST', body: JSON.stringify({ a, b }) });
 export const splitPane = (pane: string, dir: string): Promise<unknown> =>
@@ -818,6 +824,7 @@ export const clearBrowserProxyProfile = (origin: string | null = null): Promise<
 // takeoverOrphan spawns `claude --resume` in tmux and (default) SIGTERMs the original. Takeover involves a
 // process scan + tmux spawn + up-poll, so it gets a longer timeout.
 export interface OrphanProcess {
+  processStart?: number;
   pid: number;
   cwd: string;
   cwdLabel?: string;
@@ -830,8 +837,8 @@ export interface OrphanProcess {
   lastActivity?: number | null;
 }
 
-export const getOrphans = async (): Promise<OrphanProcess[]> => {
-  const value = await req<unknown>('/api/orphans', { timeoutMs: 8_000 });
+export const getOrphans = async (pid?: number): Promise<OrphanProcess[]> => {
+  const value = await req<unknown>(pid === undefined ? '/api/orphans' : '/api/orphans?pid=' + pid, { timeoutMs: 8_000 });
   if (!Array.isArray(value)) return [];
   return value.flatMap((candidate): OrphanProcess[] => {
     const orphan = recordOf(candidate);
@@ -841,6 +848,7 @@ export const getOrphans = async (): Promise<OrphanProcess[]> => {
     const lastActivity = finiteOrUndefined(orphan.lastActivity);
     return [{
       pid: orphan.pid,
+      ...(typeof orphan.processStart === 'number' && orphan.processStart > 0 ? { processStart: orphan.processStart } : {}),
       cwd: orphan.cwd,
       ...(typeof orphan.cwdLabel === 'string' ? { cwdLabel: orphan.cwdLabel } : {}),
       ...(typeof orphan.sessionId === 'string' || orphan.sessionId === null ? { sessionId: orphan.sessionId } : {}),
@@ -853,8 +861,8 @@ export const getOrphans = async (): Promise<OrphanProcess[]> => {
     }];
   });
 };
-export const takeoverOrphan = async (body: unknown): Promise<TmuxLocationResult & { killed: boolean }> => {
-  const response = await req('/api/orphans/takeover', { method: 'POST', body: JSON.stringify(body), timeoutMs: 15_000 });
+export const takeoverOrphan = async (body: unknown, signal?: AbortSignal): Promise<TmuxLocationResult & { killed: boolean }> => {
+  const response = await req('/api/orphans/takeover', { method: 'POST', body: JSON.stringify(body), timeoutMs: 15_000, ...(signal ? { signal } : {}) });
   return { ...parseTmuxLocation(response), killed: recordOf(response)?.killed === true };
 };
 

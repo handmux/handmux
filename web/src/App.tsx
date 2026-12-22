@@ -212,8 +212,7 @@ interface HostWindow extends WorkspaceWindow {
   height?: number;
   activePaneId?: string;
   paneList?: HostPane[];
-  manageSessionId?: string;
-  manageSessionName?: string;
+  manageSession?: HostSession;
   manageSessionWindows?: HostWindow[];
   manageError?: string;
   managementOwner?: symbol;
@@ -411,8 +410,7 @@ const managedWindow = (
 ): HostWindow => ({
   ...window,
   managementOwner,
-  manageSessionId: session.id,
-  manageSessionName: session.name,
+  manageSession: session,
   manageSessionWindows: [...windows],
 });
 
@@ -1940,9 +1938,9 @@ function AppContent() {
   const deleteManagedWindow = useCallback(async (lastWindow: boolean) => {
     const w = manageWindow;
     const session = current?.session;
-    const sessionId = w?.manageSessionId ?? session?.id;
-    const sessionName = w?.manageSessionName ?? session?.name;
-    if (!w || !sessionId || !sessionName) return;
+    const expected = w?.manageSession;
+    if (!w || !expected) return;
+    const { id: sessionId, name: sessionName } = expected;
     windowDeletion.dismiss();
     const rex = isRexWindowAddress(w.id);
     const navigationEpoch = sessionSelectionRef.current;
@@ -1950,7 +1948,7 @@ function AppContent() {
     const ownsMenu = (existing: HostWindow | null) => existing?.managementOwner === w.managementOwner && existing?.id === w.id;
     try {
       if (rex) await deleteWindow(w.id, lastWindow ? 'session' : 'window');
-      else await deleteWindow(w.id);
+      else await deleteWindow(w.id, lastWindow ? 'session' : 'window', expected);
     } catch (error) {
       if (handledAuth(error)) return;
       if (rex && error instanceof ApiError && error.code === 'REX_TOPOLOGY_CHANGED') {
@@ -1960,7 +1958,7 @@ function AppContent() {
           const fresh = windows.find(candidate => candidate.id === w.id);
           setCurrent(existing => existing?.session.id === sessionId ? withNavigationWindows(existing, windows) : existing);
           setManageWindow(existing => ownsMenu(existing)
-            ? fresh ? { ...managedWindow(fresh, { id: sessionId, name: sessionName }, windows, w.managementOwner),
+            ? fresh ? { ...managedWindow(fresh, expected, windows, w.managementOwner),
               manageError: t('app.windowScopeChanged') } : null
             : existing);
           return;
@@ -1968,7 +1966,12 @@ function AppContent() {
           if (handledAuth(refreshError)) return;
         }
       }
-      windowDeletion.error(t('app.deleteFailed'));
+      if (error instanceof ApiError && error.code === 'TMUX_TOPOLOGY_CHANGED') {
+        setDrawerWindowOrderVersion(version => version + 1);
+        windowDeletion.warning(t('app.windowTargetChanged'));
+      } else if (error instanceof ApiError && error.code === 'TMUX_WINDOW_LINKED') {
+        windowDeletion.warning(t('app.windowLinked'));
+      } else windowDeletion.error(t('app.deleteFailed'));
       setManageWindow(existing => ownsMenu(existing) ? null : existing);
       return;
     }
@@ -2045,8 +2048,8 @@ function AppContent() {
   // reorders, and the active highlight follows the window id.
   const moveManagedWindow = useCallback(async (dir: 'left' | 'right') => {
     const w = manageWindow;
-    const sessionId = w?.manageSessionId ?? current?.session?.id;
-    const sessionName = w?.manageSessionName ?? current?.session?.name;
+    const sessionId = w?.manageSession?.id ?? current?.session?.id;
+    const sessionName = w?.manageSession?.name ?? current?.session?.name;
     const targetWindows = w?.manageSessionWindows
       ?? (current?.session?.id === sessionId ? current?.windows : undefined)
       ?? [];
@@ -2063,7 +2066,7 @@ function AppContent() {
       }
       const fresh = windows.find((x) => x.id === w.id);
       setManageWindow(fresh && sessionName
-        ? managedWindow(hostWindow(fresh), { id: sessionId, name: sessionName }, windows.map(hostWindow))
+        ? managedWindow(hostWindow(fresh), w.manageSession ?? { id: sessionId, name: sessionName }, windows.map(hostWindow))
         : null); // refresh in place (or close if gone)
       setDrawerWindowOrderVersion((version) => version + 1);
     } catch (e) {
@@ -3139,12 +3142,13 @@ function AppContent() {
   // target (new session, or a new window of an existing session) and — if kill — SIGTERMs the original,
   // returning the new {session,window,pane}; we navigate into it. Throws on failure (409 gone / session
   // changed / spawn failed) so the takeover sheet can surface it; success closes the sheet + inbox.
-  const doTakeover = useCallback(async ({ target, kill, name }: OrphanTakeoverRequest) => {
+  const doTakeover = useCallback(async ({ signal, sessionId, processStart, target, kill, name }: OrphanTakeoverRequest) => {
     const o = takeoverTarget;
     if (!o) return;
     const navigationEpoch=beginNavigation();
     try {
-      const out = await takeoverOrphan({ pid: o.pid, sessionId: o.sessionId, target, kill, name });
+      const out = await takeoverOrphan({ pid: o.pid, sessionId, processStart, target, kill, name }, signal);
+      if (signal.aborted || takeoverTargetRef.current !== o) return;
       // Pin the target session into this device's list so the taken-over session is reachable later —
       // without this a brand-new `cc-…` session would vanish from the drawer the moment you navigate away.
       if (out.name) {
@@ -3152,7 +3156,6 @@ function AppContent() {
         catch { toast.warning(t('app.bindingNotSaved')); }
       }
       if (kill && !out.killed) toast.warning(t('inbox.orphans.endUnconfirmed'));
-      if (takeoverTargetRef.current !== o) return;
       setTakeoverTarget(null);
       setInboxOpen(false);
       try {
@@ -3398,7 +3401,7 @@ function AppContent() {
     } catch (e) {
       if (!handledAuth(e)) setManageWindow(managedWindow(win, session, current.windows));
     }
-  }, [current?.session?.id, handledAuth, toast]);
+  }, [current?.session, current?.windows, handledAuth, toast]);
 
   const projectSizeMenu = rootView === 'project' ? (projectTerminalMenu ?? projectRoleMenu) : projectRoleMenu;
   const projectSizeMenuId = projectSizeMenu?.sizeMenu;
@@ -3573,7 +3576,7 @@ function AppContent() {
   const resizeManagedWindowDimension = async (win: HostWindow, axis: 'width' | 'height', delta: number, displayedSize: number) => {
     if (!Number.isFinite(displayedSize) || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
     const size = axis === 'width' ? clampCols(displayedSize + delta) : clampRows(displayedSize + delta);
-    const sessionId = win.manageSessionId ?? current?.session?.id;
+    const sessionId = win.manageSession?.id ?? current?.session?.id;
     const request = ++sizeRequest.current;
     setWindowSizeUnconfirmed(false);
     const resized = watchGridResize(win.id, sessionId);
@@ -3598,8 +3601,8 @@ function AppContent() {
   };
 
   const restoreManagedWindowSize = async (win: HostWindow) => {
-    const sessionId = win.manageSessionId ?? current?.session?.id;
-    const sessionName = win.manageSessionName ?? current?.session?.name;
+    const sessionId = win.manageSession?.id ?? current?.session?.id;
+    const sessionName = win.manageSession?.name ?? current?.session?.name;
     if (!sessionId || (win.projectSizeOwner && win.projectSizeOwner.epoch !== sessionSelectionRef.current)) return;
     const request = ++sizeRequest.current;
     setWindowSizeUnconfirmed(false);
@@ -3613,7 +3616,7 @@ function AppContent() {
       if (fresh && sessionName) {
         setManageWindow(managed => managed?.id === win.id && managed.projectSizeOwner === win.projectSizeOwner
           ? { ...managed, ...managedWindow({ ...hostWindow(fresh), panes: panes.length, paneList: panes.map((pane) => ({ ...pane })) },
-            { id: sessionId, name: sessionName }, windows.map(hostWindow)) }
+            win.manageSession ?? { id: sessionId, name: sessionName }, windows.map(hostWindow)) }
           : managed);
       }
       resized?.(panes);
@@ -3872,8 +3875,8 @@ function AppContent() {
   // window (a background window has no map to long-press). We split its active pane, then switch the
   // view to that window and land on the new pane, so you actually see the split you just made.
   const splitWindowAction = useCallback(async (win: HostWindow, dir: string) => {
-    const sessionId = win.manageSessionId ?? current?.session?.id;
-    const sessionName = win.manageSessionName ?? current?.session?.name;
+    const sessionId = win.manageSession?.id ?? current?.session?.id;
+    const sessionName = win.manageSession?.name ?? current?.session?.name;
     if (!win || !sessionId) return;
     const navigationEpoch = sessionSelectionRef.current;
     const windowEpoch = windowSwitchRef.current;
@@ -3934,8 +3937,8 @@ function AppContent() {
     // the user explicitly chooses this action; opening the Window action menu must leave it open.
     setDrawerOpen(false);
     let paneId = current?.paneId;
-    const targetSessionId = win.manageSessionId ?? current?.session?.id;
-    const targetSessionName = win.manageSessionName ?? current?.session?.name;
+    const targetSessionId = win.manageSession?.id ?? current?.session?.id;
+    const targetSessionName = win.manageSession?.name ?? current?.session?.name;
     if (targetSessionId !== current?.session?.id) {
       setManageWindow(null);
       if (!targetSessionName || !await selectSession(targetSessionName, win.id)) return;
@@ -5200,7 +5203,7 @@ function AppContent() {
       }
       if (windowResizePending === 0 && windows) {
         setManageWindow((managed) => {
-          if (!managed || (managed.manageSessionId ?? current?.session.id) !== fresh.sessionId) return managed;
+          if (!managed || (managed.manageSession?.id ?? current?.session.id) !== fresh.sessionId) return managed;
           const window = windows.find((candidate) => candidate.id === managed.id);
           return window ? { ...managed, ...window } : managed;
         });
@@ -5254,7 +5257,7 @@ function AppContent() {
 
   // Only the drawer displays unmanaged Agents. Opening it starts an immediate scan.
   usePollingLoop({
-    fetch: getOrphans,
+    fetch: () => getOrphans(),
     apply: (o) => setOrphans(Array.isArray(o) ? o : []),
     intervalMs: 15000,
     enabled: !needToken && drawerOpen && rootView === 'session',
@@ -5575,15 +5578,14 @@ function AppContent() {
         onReloadApp={() => window.location.reload()}
         orphans={orphans}
         onTakeoverRequest={(orphan) => {
-          if (orphan.sessionId) setTakeoverTarget({ ...orphan, sessionId: orphan.sessionId });
+          if (orphan.cwd) setTakeoverTarget({ ...orphan });
         }}
         projectTaskBeta={projectTaskBeta}
         onSwitchProject={() => switchPerspective('project')}
         onSwitchSession={() => switchPerspective('session')}
         onOpenSettings={openSettings}
         onNewWindow={openNewWindowForSession}
-        onManageWindow={(sessionName, window, sessionId, sessionWindows) => {
-          const targetSession = sessionId ? { id: sessionId, name: sessionName } : null;
+        onManageWindow={(sessionName, window, targetSession, sessionWindows) => {
           if (targetSession && sessionWindows?.length) {
             const windows = sessionWindows.map(hostWindow);
             const targetWindow = windows.find((item) => item.id === window.id) || hostWindow(window);
@@ -5805,8 +5807,8 @@ function AppContent() {
           {
             key: 'rename', icon: <PencilIcon />, label: t('common.rename'),
             onClick: () => {
-              const sessionId = manageWindow.manageSessionId ?? current?.session?.id;
-              const sessionName = manageWindow.manageSessionName ?? current?.session?.name;
+              const sessionId = manageWindow.manageSession?.id ?? current?.session?.id;
+              const sessionName = manageWindow.manageSession?.name ?? current?.session?.name;
               setRenameTarget({
                 kind: 'window', id: manageWindow.id, name: manageWindow.name || '',
                 ...(sessionId ? { sessionId } : {}),

@@ -7,7 +7,21 @@ import { codebuddy } from './codebuddy.js';
 import { codex } from './codex.js';
 import { piAgentAdapter } from './pi.js';
 import { validateAgentAdapters } from '../agent-runtime/adapter.js';
-import type { AgentAdapter } from '../agent-runtime/adapter.js';
+import type { AgentAdapter, ForegroundProcessIdentity, ProcessContext } from '../agent-runtime/adapter.js';
+import type { RunCommand } from './scanUtils.js';
+
+export interface HandoffEvidence {
+  cwd: string;
+  dir: string;
+  home: string;
+  process: ForegroundProcessIdentity;
+  run: RunCommand;
+}
+
+export interface HandoffTarget extends HandoffEvidence {
+  sessionId: string;
+  target: { pane: string; context: ProcessContext };
+}
 
 export interface AgentDriver extends AgentAdapter {
   procName: string;
@@ -33,6 +47,9 @@ export interface AgentDriver extends AgentAdapter {
     resumeArgs(id: string): string[];
     resumeCmd(id: string): string;
     managedResumeCmd?(id: string): string;
+    sourceSession(evidence: HandoffEvidence): Promise<{ sessionId: string; file: string } | null>;
+    snippet(tail: string): string;
+    verifyHandoff(evidence: HandoffTarget): Promise<boolean>;
   };
 }
 

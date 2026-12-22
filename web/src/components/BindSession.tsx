@@ -1,10 +1,10 @@
 import { isValidSessionName } from '../../../server/src/terminalBackendProtocol.js';
 import { isRexSessionBinding, terminalSessionBackend, terminalSessionLabel } from '../terminalSessions.js';
 import type { TerminalBackend, TerminalSessionIdentity } from '../terminalSessions.js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getSessions, createSession, UnauthorizedError } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
-import { readStartup, rememberStartup, type StartupKind } from '../terminalStartup.js';
+import { useTerminalStartup, type StartupKind } from '../terminalStartup.js';
 import { t } from '../i18n';
 import DirPicker from './DirPicker.jsx';
 import { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
@@ -53,27 +53,35 @@ const parseSessions = (value: unknown): HostSession[] => {
 
 // Bind a session by picking it. The bottom sheet lists host sessions that are not already bound on this
 // device; the create actions open the corresponding launcher directly.
-export default function BindSession({ open, onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail }: BindSessionProps) {
+export default function BindSession(props: BindSessionProps) {
+  return props.open ? <BindForm {...props}/> : null;
+}
+
+function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail }: BindSessionProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
   const [view, setView] = useState<'pick' | StartupKind>('pick');
   const [name, setName] = useState('');        // new-session name (create mode)
   const [backend, setBackend] = useState<TerminalBackend>('tmux');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null);
-  const [commands, setCommands] = useState(readStartup);
+  const {commands, setCommands, remember, canLaunch} = useTerminalStartup();
   const [choice, setHistory] = useState<HistoryChoice>();
   const history = view === 'agent' ? choice : undefined;
+  const unavailable = view === 'agent' && !canLaunch(history?.ref);
   const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  // A completed POST can outlive its sheet. It must not navigate away from a newer draft.
+  const active = useRef(true);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
   useEffect(() => {
-    if (!open) { setView('pick'); setHistory(undefined); return undefined; }
     let cancelled = false;
-    setName(''); setError(''); setBusy(false); setCwd(null); setPickerOpen(false); setBackend('tmux');
-    setCommands(readStartup());
-    setSessionsLoading(true);
     getSessions()
       .then((response) => {
         const list = parseSessions(response);
@@ -86,7 +94,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
       })
       .finally(() => { if (!cancelled) setSessionsLoading(false); });
     return () => { cancelled = true; };
-  }, [open]);
+  }, []);
 
   // Focus the name field the moment we enter create mode so the soft keyboard pops right up.
   useEffect(() => {
@@ -94,9 +102,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     const timer = setTimeout(() => inputRef.current?.focus(), 0);
     return () => clearTimeout(timer);
   }, [view]);
-  useBackButton(open && pickerOpen, () => setPickerOpen(false));
-
-  if (!open) return null;
+  useBackButton(pickerOpen, () => setPickerOpen(false));
 
   // Released sessions can keep their generated names. The server resolves ownership.
   const avail = sessions.filter(s => !s.projectOwned && !bound.includes(s.name));
@@ -108,6 +114,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
       if (session.backend) await onExistingBound(session.name, terminalSessionLabel(session));
       else await onExistingBound(session.name);
     } catch (caught) {
+      if (!active.current) return;
       if (caught instanceof UnauthorizedError) onAuthFail?.();
       else setError(caught instanceof Error ? caught.message : t('bind.checkFailed'));
       setBusy(false);
@@ -115,7 +122,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   };
 
   const submit = async (): Promise<void> => {
-    if (busy || view === 'pick') return;
+    if (busy || unavailable || view === 'pick') return;
 
     // Create mode: validate, create, then open.
     const n = name.trim();
@@ -129,7 +136,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
     const cmd = commands[view];
     const startup = history?.ref ?? (cmd || undefined);
     const directory = history?.row.cwd ?? (cwd || undefined);
-    rememberStartup(view, cmd);
+    remember(view);
     try {
       if (backend === 'rex') {
         const created = await createSession(n, directory, startup, backend);
@@ -137,12 +144,13 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
           || !('binding' in created) || typeof created.binding !== 'string' || !isRexSessionBinding(created.binding)) {
           throw new Error('Invalid Rex session binding');
         }
-        void onBound(created.binding);
+        if (active.current) void onBound(created.binding);
       } else {
         await createSession(n, directory, startup);
-        void onBound(n);
+        if (active.current) void onBound(n);
       }
     } catch (caught) {
+      if (!active.current) return;
       if (caught instanceof UnauthorizedError) onAuthFail?.();
       else setError(history ? historyError(caught) : t('bind.createFailed'));
       setBusy(false);
@@ -257,7 +265,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
             </>}</div>
             <div className="settings-btns bind-actions">
               <button type="button" className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
-              <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || !name.trim()}>
+              <button type="button" className="fontbtn bind-confirm" onClick={() => { void submit(); }} disabled={busy || unavailable || !name.trim()}>
                 {busy ? t('bind.creating') : t(history ? 'agentHistory.open' : 'bind.createAndOpen')}
               </button>
             </div>

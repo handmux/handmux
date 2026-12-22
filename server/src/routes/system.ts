@@ -18,7 +18,8 @@ import {
   defaultAgentIntegrationContext,
   enableAgentIntegration,
 } from '../cli/agentIntegration.js';
-import { scanOrphans, takeoverOrphan, defaultProjectsDir } from '../orphans.js';
+import { readBeforeAbort } from '../readBeforeAbort.js';
+import { previewOrphan, scanOrphans, takeoverOrphan, defaultProjectsDir } from '../orphans.js';
 import { readCache, isNewer, shouldRefresh, refreshLatestAsync } from '../cli/updateCheck.js';
 import { normalizeShortcuts } from '../shortcutConfig.js';
 import { projectLegacyInboxStates } from '../agent-runtime/legacyInboxProjection.js';
@@ -327,31 +328,47 @@ export function systemRoutes({
       tmuxMembership: () => commands.paneSnapshot!.rows(['pane_tty', 'pane_pid']),
     } : {}),
   }), TMUX_DISCOVERY_MS);
-  r.get('/orphans', async (_req: Request, res: Response) => {
+  r.get('/orphans', async (req: Request, res: Response) => {
+    if (req.query.pid !== undefined) {
+      const pid = typeof req.query.pid === 'string' ? Number(req.query.pid) : NaN;
+      if (!Number.isSafeInteger(pid) || pid <= 0) return res.status(400).json({ error: 'bad pid' });
+      return res.json(await readBeforeAbort(AbortSignal.timeout(7500), () =>
+        previewOrphan(pid, orphanScanOpts('fresh'))).catch(() => []));
+    }
     // Empty the drawer on failure, but never cache the failed observation.
     return res.json(await orphanDisplay.read().catch(() => []));
   });
 
-  // Take over an orphan: spawn `claude --resume <sessionId>` in tmux and (default) SIGTERM the original.
-  // pid/sessionId are re-verified against a fresh scan server-side; sessionId must be a UUID (it's typed
-  // into a shell). target.mode 'new' (fresh session) or 'window' (into an existing session id).
+  // Two devices can submit the same handoff while the first destination is still starting.
+  const transferring = new Set<string>();
   r.post('/orphans/takeover', async (req: Request, res: Response, next: NextFunction) => {
     const requestBody: unknown = req.body;
     const body = isRecord(requestBody) ? requestBody : {};
     const { pid, sessionId, kill } = body;
+    if (typeof sessionId === 'string') {
+      if (transferring.has(sessionId)) return res.status(409).json({ error: 'Handoff in progress', code: 'ORPHAN_TRANSFERRING' });
+      transferring.add(sessionId);
+    }
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    res.once('close', cancel);
     try {
       const out = await takeoverOrphan(
-        { commands, scanOpts: orphanScanOpts('fresh'), async sessionForWrite(id, expected) {
+        { commands, signal: abort.signal, scanOpts: orphanScanOpts('fresh'), async sessionForWrite(id, expected) {
           if (!terminalBackends) return null;
           const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, id, expected);
           return verified?.target ?? null;
         } },
-        { pid, sessionId, target: body.target, name: body.name, kill: kill !== false },
+        { pid, processStart: body.processStart, sessionId, target: body.target, name: body.name, kill: kill !== false },
       );
       orphanDisplay.invalidate();
       if (out.error) return res.status(out.status ?? 500).json({ error: out.error, code: out.code });
       return res.json(out);
     } catch (e) { return next(e); }
+    finally {
+      res.off('close', cancel);
+      if (typeof sessionId === 'string') transferring.delete(sessionId);
+    }
   });
 
   return r;

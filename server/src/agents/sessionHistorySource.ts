@@ -1,3 +1,4 @@
+import { readRegistration } from './nativeRegistration.js';
 import { constants, lstat, open, opendir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, sep } from 'node:path';
 import { readCodexHistoryThreads } from './codexCliLaunch.js';
@@ -214,17 +215,6 @@ function sameCodeBuddyProcess(identity: Row | undefined, startedAt: number): boo
   // CodeBuddy derives ISO start time from uptime. Its own comparison allows
   // two seconds for the runtime's start delay and whole-second ps precision.
   return typeof identity?.procStart === 'string' && Math.abs(Date.parse(identity.procStart) - startedAt) <= 2000;
-}
-
-async function readRegistration(file: string) {
-  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const info = await fd.stat();
-    if (!info.isFile() || !info.size || info.size > 65536) return;
-    const bytes = Buffer.alloc(info.size);
-    if ((await fd.read(bytes)).bytesRead !== info.size) return;
-    try { return row(JSON.parse(bytes.toString())); } catch { return; }
-  } finally { await fd.close(); }
 }
 
 // Native terminals outside Handmux have no runtime lease. Check each registry

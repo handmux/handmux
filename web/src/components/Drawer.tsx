@@ -191,7 +191,7 @@ interface DrawerProps {
   reloadRequired?: boolean;
   onReloadApp?: () => void;
   onNewWindow?: (sessionName: string) => void;
-  onManageWindow?: (sessionName: string, window: TmuxWindow, sessionId?: string, windows?: TmuxWindow[]) => void;
+  onManageWindow?: (sessionName: string, window: TmuxWindow, session?: TmuxSession, windows?: TmuxWindow[]) => void;
   onRenameSession?: (session: TmuxSession) => void;
   onDeleteSession?: (session: TmuxSession) => void;
   onMoveSession?: (sessionName: string, direction: 'up' | 'down', neighbor?: string) => void;
@@ -1307,7 +1307,7 @@ export default function Drawer({
                             </button>}
                             {canManage && <button type="button" className="session-window-menu" aria-label={`${windowLabel} ${t('common.more')}`} onClick={(event) => {
                               event.stopPropagation();
-                              onManageWindow(name, window, topologyCache.current.ids[name], sessionWindows[name] || []);
+                              onManageWindow(name, window, session, sessionWindows[name] || []);
                             }}><MoreHorizontalIcon /></button>}
                           </span>
                         </div>
@@ -1329,16 +1329,17 @@ export default function Drawer({
                 <>
                   <div className="drawer-orphans-hint">{t('drawer.orphans.hint')}</div>
                   {orphans.map((o) => {
-                    const noSession = !o.sessionId;
-                    const disabled = o.state === 'busy' || noSession;
+                    // Directory hints cannot distinguish two processes sharing a project.
+                    const shared = orphans.some(other => other.pid !== o.pid && other.cwd === o.cwd && other.agentLabel === o.agentLabel);
+                    const disabled = !o.cwd;
                     return (
                       <div key={o.pid} className="drawer-orphan-row">
                         <div className="drawer-orphan-head">
-                          <span className="drawer-orphan-cwd" title={o.cwd}>{o.cwdLabel || o.cwd}</span>
+                          <span className="drawer-orphan-cwd" title={o.cwd}>{o.cwdLabel || o.cwd || t('inbox.orphans.noSession')}</span>
                           <button
                             className="drawer-orphan-btn"
                             disabled={disabled}
-                            title={noSession ? t('inbox.orphans.noSession') : undefined}
+                            title={disabled ? t('inbox.orphans.noSession') : undefined}
                             onClick={() => onTakeoverRequest?.(o)}
                           >
                             {t('inbox.orphans.takeover')}
@@ -1346,11 +1347,8 @@ export default function Drawer({
                         </div>
                         <div className="drawer-orphan-meta">
                           {o.agentLabel && <span className="drawer-orphan-agent">{o.agentLabel}</span>}
-                          <span className={`drawer-orphan-state ${o.state === 'busy' ? 'busy' : 'idle'}`}>
-                            {o.state === 'busy' ? t('inbox.orphans.busy') : t('inbox.orphans.idle')}
-                          </span>
-                          <span className="drawer-orphan-time">{relTime(o.startedAt || o.lastActivity || 0, Date.now())}</span>
-                          {o.snippet && <span className="drawer-orphan-msg">{o.snippet}</span>}
+                          {shared && <span>PID {o.pid}</span>}
+                          {!!o.startedAt && <span className="drawer-orphan-time">{relTime(o.startedAt, Date.now())}</span>}
                         </div>
                       </div>
                     );

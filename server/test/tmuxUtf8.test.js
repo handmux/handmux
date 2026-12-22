@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { defaultShellName, listWindows } from '../src/tmux/commands.js';
+import { createOwnedAgentTmux } from '../src/agent-runtime/ownedTmux.js';
+import { defaultShellName, listWindows, runTmux } from '../src/tmux/commands.js';
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal(),
@@ -40,4 +41,19 @@ it('reads inherited options for windows and never exposes paths or custom startu
     expect(read).toHaveBeenLastCalledWith('tmux', ['-u', 'show-options', ...flags, 'default-shell',
       ';', 'show-options', ...flags, 'default-command'], expect.objectContaining({ timeout: 2500 }), expect.any(Function));
   }
+});
+
+it('cancels the tmux environment client with the history read, without starting another read', async () => {
+  const controller = new AbortController();
+  const run = vi.mocked(execFile).mockClear();
+  run.mockImplementationOnce((_file, _args, opts, callback) => {
+    opts.signal.addEventListener('abort', () => callback(new Error('aborted'), '', ''));
+  });
+  const read = createOwnedAgentTmux(runTmux).readLaunchEnvironment;
+  const pending = read(['HOME','PATH'], {allowAbsentServer:true, signal:controller.signal});
+  controller.abort();
+  await expect(pending).rejects.toThrow('aborted');
+  expect(run).toHaveBeenCalledWith('tmux', ['-u','show-options','-gv','update-environment'],
+    expect.objectContaining({signal:controller.signal, killSignal:'SIGKILL'}), expect.any(Function));
+  expect(run).toHaveBeenCalledOnce();
 });

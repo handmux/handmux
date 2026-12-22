@@ -1,7 +1,7 @@
 import { useDefaultShell } from '../useDefaultShell.js';
-import { AGENT_LAUNCHERS, type StartupKind } from '../terminalStartup.js';
+import type { StartupKind } from '../terminalStartup.js';
 import { t } from '../i18n';
-import { useAgentCatalogDescriptor } from '../agentCatalog.js';
+import { useTerminalLaunchers } from '../agentCatalog.js';
 import type { TerminalBackend } from '../terminalSessions.js';
 import AgentHistoryPicker, { type HistoryChoice } from './AgentHistoryPicker.js';
 import Dropdown from './Dropdown.jsx';
@@ -40,8 +40,10 @@ export default function StartupCmdPicker({
   kind, backend, tmuxSession, value = '', onChange, directory, history, disabled = false,
 }: StartupCmdPickerProps) {
   const shell = useDefaultShell(kind === 'terminal' && backend === 'tmux', tmuxSession);
-  const agentId = kind === 'agent' ? AGENT_LAUNCHERS.find(preset => preset.value === value)?.agentId : undefined;
-  const { descriptor } = useAgentCatalogDescriptor(agentId ?? '');
+  const launchers = useTerminalLaunchers();
+  const descriptor = kind === 'agent' ? launchers.find(entry => entry.value === value)?.descriptor : undefined;
+  const agentId = descriptor?.id;
+  const stale = history?.choice && (history.choice.ref.agentId !== agentId || !descriptor?.capabilities.sessionHistory);
   const onPick = (command: string) => {
     if (command !== value) history?.onChange(undefined);
     onChange?.(command);
@@ -61,14 +63,21 @@ export default function StartupCmdPicker({
             onClick={directory.reset}>{directory.resetLabel}</button>}
         </>}
         {kind === 'agent'
-          ? <Dropdown disabled={disabled} value={value} options={AGENT_LAUNCHERS} onChange={onPick}
-              inlineLabel ariaLabel={t('project.agent.type')} />
+          ? launchers.length
+            ? <Dropdown disabled={disabled} value={value} options={launchers} onChange={onPick}
+                inlineLabel ariaLabel={t('project.agent.type')} />
+            : <div className="settings-hint" role="status">{t('project.agent.noTypes')}</div>
           : <div className="startup-shell">
               <span>{t('startup.defaultShell')}</span>
               {shell && <span>{shell}</span>}
             </div>}
       </div>
-      {history && history.cwd !== null && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
+      {stale && <div role="alert" className="bind-error">
+        {t('agentHistory.invalid')}
+        <button type="button" className="fontbtn" disabled={disabled}
+          onClick={() => history?.onChange(undefined)}>{t('project.agent.new')}</button>
+      </div>}
+      {!stale && history && history.cwd !== null && agentId && descriptor?.capabilities.sessionHistory &&
         <AgentHistoryPicker agentId={agentId} label={descriptor?.label ?? agentId}
           source={{cwd: history.cwd, backend, ...(tmuxSession && backend === 'tmux' ? {tmuxSession} : {})}}
           disabled={disabled} choice={history.choice} onChange={history.onChange}/>}

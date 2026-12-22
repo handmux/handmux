@@ -1,3 +1,4 @@
+import { nativeTerminalLaunch } from './nativeTerminalLaunch.js';
 // The Claude Code agent driver. Everything handmux knows that is SPECIFIC to Claude Code lives here (or, for
 // the hook scripts that must run standalone under ~/.claude/hooks, in ../../hooks). A driver is a plain
 // descriptor the shared engine consumes; adding another agent (see codex.js) is a second descriptor, not a
@@ -9,8 +10,11 @@
 //   classify       (src, payload) → { kind, msg } | null   — normalize a hook event to an inbox state
 //   sessions       cwd → session resolution + the `resume` command, for orphan takeover
 import path from 'node:path';
+import type { HandoffEvidence, HandoffTarget } from './index.js';
+import { readRegistration } from './nativeRegistration.js';
+import { sameProcessStart } from './claudeNativeTail.js';
 import os from 'node:os';
-import { resolveEncodedDirSession, isSessionUuid } from './scanUtils.js';
+import { encodeProjectDir, lastUserSnippet, resolveEncodedDirSession, isSessionUuid } from './scanUtils.js';
 import { resolveByExecutable, executableBasename } from './processIdentity.js';
 import { createTranscriptParser, parseTranscript } from '../transcriptParse.js';
 import { hookErrorMessage } from './hookEvents.js';
@@ -152,6 +156,13 @@ export function classifyClaude(src: unknown, rawBody: unknown = {}): ClaudeClass
 
 export const projectsDir = (home = os.homedir()): string => path.join(home, '.claude', 'projects');
 
+async function registeredSession({ dir, process, cwd }: HandoffEvidence) {
+  const row = await readRegistration(path.join(dir, '..', 'sessions', process.pid + '.json'));
+  if (row?.pid !== process.pid || row.kind !== 'interactive' || row.cwd !== cwd
+    || !isSessionUuid(row.sessionId) || !sameProcessStart(row.procStart, process.startedAt)) return null;
+  return { sessionId: row.sessionId, file: path.join(dir, encodeProjectDir(cwd), row.sessionId + '.jsonl') };
+}
+
 export const claude = {
   adapterApiVersion: 1 as const,
   id: 'claude',
@@ -171,6 +182,7 @@ export const claude = {
     },
   },
   capabilities: {
+    terminalLaunch: nativeTerminalLaunch({ command: 'claude', legacyCommand: 'claude --continue' }, '--resume', ['CLAUDE_CONFIG_DIR']),
     cliLaunch: { apiVersion: 1 as const },
     inbox: { apiVersion: 1 as const },
     conversation: { apiVersion: 1 as const, experimental: true },
@@ -197,6 +209,11 @@ export const claude = {
     // Resolve a cwd to its Claude session within `dir`: newest jsonl in the encoded project dir whose
     // recorded cwd matches. Layout: ~/.claude/projects/<enc-cwd>/<uuid>.jsonl.
     resolve: (dir: string, cwd: string, opts = {}) => resolveEncodedDirSession(dir, cwd, opts),
+    sourceSession: registeredSession,
+    snippet: lastUserSnippet,
+    async verifyHandoff(evidence: HandoffTarget) {
+      return (await registeredSession(evidence))?.sessionId === evidence.sessionId;
+    },
     // `claude --resume <uuid>` appends to the SAME jsonl with no OS lock, so the takeover kills the original
     // to guarantee a single writer (see orphans.js).
     resumeArgs: (id: string): string[] => ['claude', '--resume', id],

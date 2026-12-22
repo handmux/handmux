@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { tmpHome } from './tmphome.js';
+import { beforeEach, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -215,7 +216,7 @@ describe('takeoverOrphan', () => {
     let startup;
     const launch = commands.launchAgentPane;
     commands.launchAgentPane = async (...args) => { startup = args; return launch(...args); };
-    await takeoverOrphan({ commands, scanFn: async () => [orphan], delay: async () => {}, pollTries: 1 }, {
+    await takeoverOrphan({ commands, scanOpts: { home }, processContext, scanFn: async () => [orphan], delay: async () => {}, pollTries: 1 }, {
       pid: orphan.pid, sessionId: orphan.sessionId, kill: false,
     });
     expect(startup).toEqual([expect.any(String), orphan.cwd, 'claude', `claude --resume ${orphan.sessionId}`]);
@@ -223,7 +224,22 @@ describe('takeoverOrphan', () => {
 
   const orphan = { pid: 4717, sessionId: UUID, cwd: '/home/user/zxy', cwdLabel: 'zxy' };
   const nap = () => Promise.resolve();
-  const processContext = { inspectForegroundFresh: async () => ({ pid: 11, startedAt: 12, tty: '/dev/pts/11' }) };
+  let home;
+  const register = (pid, sessionId, procStart = '12') => {
+    const folder = path.join(home, '.claude', 'sessions');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, pid + '.json'), JSON.stringify({
+      pid, sessionId, cwd: orphan.cwd, kind: 'interactive', procStart,
+    }));
+  };
+  beforeEach(() => {
+    home = tmpHome('orphan-source-');
+    seed(path.join(home, '.claude', 'projects'), orphan.cwd, UUID, { mtime: 2_000_000 });
+    register(orphan.pid, UUID);
+    register(11, UUID);
+  });
+  const inspectProcess = async pid => ({ pid, startedAt: 12 });
+  const processContext = { inspectProcess, inspectForegroundFresh: async () => ({ pid: 11, startedAt: 12, tty: '/dev/pts/11' }) };
 
   function fakeCommands({ paneCmds, existing = [{ id: '$1', name: 'jly' }], created }) {
     let poll = 0;
@@ -242,7 +258,7 @@ describe('takeoverOrphan', () => {
 
   it('never launches or kills without a fresh complete scan, even when display evidence is supplied', async () => {
     const created = [], killed = [];
-    const projectsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orphan-takeover-'));
+    const projectsDir = path.join(home, '.claude', 'projects');
     try {
       seed(projectsDir, orphan.cwd, UUID, { lastUser: 'hello', mtime: 2_000_000 });
       let verified = false, reads = 0;
@@ -271,9 +287,26 @@ describe('takeoverOrphan', () => {
     } finally { fs.rmSync(projectsDir, { recursive: true, force: true }); }
   });
 
+  it('checks the exact file for activity immediately before launch but not after the destination can write', async () => {
+    const created = [], killed = [];
+    const projects = path.join(home, '.claude', 'projects');
+    const touch = () => seed(projects, orphan.cwd, UUID);
+    const options = {
+      scanOpts: { home }, processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
+      scanFn: async () => [orphan], delay: async () => touch(), killProc: pid => killed.push(pid),
+    };
+    touch();
+    expect(await takeoverOrphan(options, orphan)).toMatchObject({ status: 409, code: 'ORPHAN_SOURCE_UNVERIFIED' });
+    expect(created).toEqual([]);
+    seed(projects, orphan.cwd, UUID, { mtime: 2_000_000 });
+    expect(await takeoverOrphan(options, orphan)).toMatchObject({ killed: true });
+    expect(killed).toEqual([orphan.pid]);
+  });
+
   it('spawns a new session, confirms claude up, then SIGTERMs the original', async () => {
     const killed = [];
     const out = await takeoverOrphan({
+      scanOpts: { home },
       processContext, commands: fakeCommands({ paneCmds: ['zsh', 'zsh', 'claude'] }), // shell → shell → claude up
       scanFn: async () => [orphan],
       killProc: (pid, sig) => killed.push([pid, sig]),
@@ -283,9 +316,70 @@ describe('takeoverOrphan', () => {
     expect(killed).toEqual([[4717, 'SIGTERM']]);
   });
 
+  it('does not start another writer for an unverified directory match, even with kill disabled', async () => {
+    for (const mismatch of [{ session: '11111111-2222-3333-4444-555555555555' }, { session: UUID, start: '14' }]) {
+      register(orphan.pid, mismatch.session, mismatch.start);
+      const created = [];
+      const result = await takeoverOrphan({
+        scanOpts: { home }, processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
+        scanFn: async () => [orphan], delay: nap, pollTries: 1,
+      }, { ...orphan, kill: false });
+      expect(result).toMatchObject({ status: 409, code: 'ORPHAN_SOURCE_UNVERIFIED' });
+      expect(created).toEqual([]);
+    }
+  });
+
+  it('preserves a created destination and never signals the source after a stalled recheck is cancelled', async () => {
+    const abort = new AbortController();
+    const killed = [];
+    let reads = 0;
+    let release;
+    const target = await processContext.inspectForegroundFresh();
+    const out = await takeoverOrphan({
+      scanOpts: { home }, commands: fakeCommands({ paneCmds: ['claude'] }),
+      processContext: { inspectProcess, inspectForegroundFresh: async () => {
+        if (++reads === 1) return target;
+        abort.abort();
+        return new Promise(resolve => { release = resolve; });
+      } },
+      signal: abort.signal, scanFn: async () => [orphan], delay: nap, killProc: pid => killed.push(pid),
+    }, orphan);
+    expect(out).toMatchObject({ pane: '%9', killed: false });
+    release(target);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(killed).toEqual([]);
+  });
+
+  it('keeps the source when it switches conversations during launch', async () => {
+    const killed = [];
+    const result = await takeoverOrphan({
+      scanOpts: { home }, processContext, commands: fakeCommands({ paneCmds: ['claude'] }),
+      scanFn: async () => [orphan], delay: async () => register(orphan.pid, '11111111-2222-3333-4444-555555555555'),
+      pollTries: 1, killProc: pid => killed.push(pid),
+    }, orphan);
+    expect(result).toMatchObject({ killed: false, agentUp: true });
+    expect(killed).toEqual([]);
+  });
+
+  it('keeps the source when the destination runs the expected agent but another conversation', async () => {
+    register(11, '11111111-2222-3333-4444-555555555555');
+    const killed = [];
+    const result = await takeoverOrphan({
+      scanOpts: { home },
+      commands: fakeCommands({ paneCmds: ['claude'] }),
+      processContext: { inspectProcess, inspectForegroundFresh: async () => ({
+        pid: 11, startedAt: 12, tty: '/dev/pts/11', commandLine: 'claude --resume 11111111-2222-3333-4444-555555555555',
+      }) },
+      scanFn: async () => [orphan], delay: nap, pollTries: 1, killProc: pid => killed.push(pid),
+    }, orphan);
+    expect(result).toMatchObject({ killed: false, agentUp: false });
+    expect(killed).toEqual([]);
+  });
+
   it('does NOT kill when the resumed claude never comes up', async () => {
     const killed = [];
     const out = await takeoverOrphan({
+      scanOpts: { home },
       processContext, commands: fakeCommands({ paneCmds: ['zsh'] }), // stays a shell forever
       scanFn: async () => [orphan],
       killProc: (pid, sig) => killed.push([pid, sig]),
@@ -300,6 +394,7 @@ describe('takeoverOrphan', () => {
     'preserves the original when the target cannot be verified (%s then %s)', async (first, second) => {
       const killed = [];
       const result = await takeoverOrphan({
+        scanOpts: { home },
         processContext, commands: fakeCommands({ paneCmds: [first, second] }),
         scanFn: async () => [orphan], pollTries: 1, delay: nap, killProc: pid => killed.push(pid),
       }, { ...orphan, target: { mode: 'new' } });
@@ -313,8 +408,9 @@ describe('takeoverOrphan', () => {
       const killed = [];
       let probes = 0;
       const result = await takeoverOrphan({
+        scanOpts: { home },
         commands: fakeCommands({ paneCmds: ['claude'] }),
-        processContext: { inspectForegroundFresh: async () => ({ pid: 11, startedAt: 12, ...(probes++ ? replacement : {}) }) },
+        processContext: { inspectProcess, inspectForegroundFresh: async () => ({ pid: 11, startedAt: 12, ...(probes++ ? replacement : {}) }) },
         scanFn: async () => [orphan], pollTries: 1, delay: nap, killProc: pid => killed.push(pid),
       }, orphan);
       expect(result).toMatchObject({ agentUp: true, killed: false });
@@ -324,6 +420,7 @@ describe('takeoverOrphan', () => {
   it('respects kill:false (takeover without killing)', async () => {
     const killed = [];
     const out = await takeoverOrphan({
+      scanOpts: { home },
       processContext, commands: fakeCommands({ paneCmds: ['claude'] }),
       scanFn: async () => [orphan],
       killProc: (pid, sig) => killed.push([pid, sig]),
@@ -337,6 +434,7 @@ describe('takeoverOrphan', () => {
   it('preserves an explicit name including repeated and trailing hyphens', async () => {
     const created = [];
     const out = await takeoverOrphan({
+      scanOpts: { home },
       processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
     }, { ...orphan, kill: false, name: 'My--Work-' });
@@ -352,6 +450,7 @@ describe('takeoverOrphan', () => {
   it('does not rename or launch when a typed name is taken', async () => {
     const created = [];
     const out = await takeoverOrphan({
+      scanOpts: { home },
       processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
     }, { ...orphan, kill: false, name: 'jly' });
@@ -369,6 +468,7 @@ describe('takeoverOrphan', () => {
       return launch(candidate);
     };
     const out = await takeoverOrphan({
+      scanOpts: { home },
       processContext, commands, scanFn: async () => [orphan], delay: nap,
     }, { ...orphan, kill: false, name });
     expect(attempts).toEqual(name ? ['cc-zxy-2'] : ['cc-zxy-2', 'cc-zxy-3']);
@@ -378,7 +478,7 @@ describe('takeoverOrphan', () => {
   it('falls back to the generated name when no name is sent', async () => {
     const created = [];
     await takeoverOrphan({
-      processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
+      scanOpts: { home }, processContext, commands: fakeCommands({ paneCmds: ['claude'], created }),
       scanFn: async () => [orphan], delay: nap,
     }, { pid: 4717, sessionId: UUID, kill: false });
     expect(created).toEqual(['cc-zxy-1']);
@@ -397,7 +497,8 @@ describe('takeoverOrphan', () => {
   });
 
   it('409s when the pid now maps to a different session', async () => {
-    const out = await takeoverOrphan({ commands: {}, scanFn: async () => [{ ...orphan, sessionId: 'ffffffff-0000-0000-0000-000000000000' }] },
+    register(orphan.pid, 'ffffffff-0000-0000-0000-000000000000');
+    const out = await takeoverOrphan({ commands: fakeCommands({ paneCmds: [] }), scanOpts: {home}, processContext, scanFn: async () => [orphan] },
       { pid: 4717, sessionId: UUID, kill: true });
     expect(out).toMatchObject({ status: 409 });
   });
@@ -405,6 +506,7 @@ describe('takeoverOrphan', () => {
   it('keeps absent legacy agent as Claude but rejects an explicit unknown agent id', async () => {
     const commands = fakeCommands({ paneCmds: ['claude'] });
     const out = await takeoverOrphan({
+      scanOpts: { home },
       commands,
       scanFn: async () => [{ ...orphan, agent: 'future-agent' }],
       delay: nap,

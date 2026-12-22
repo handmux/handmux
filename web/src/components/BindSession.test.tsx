@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   getSessions: vi.fn(),
@@ -195,4 +195,29 @@ describe('BindSession bottom sheet', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     expect(document.querySelector('.bind-sheet-page-picker')).toBeTruthy();
   });
+});
+
+it.each(['success','failure'])('isolates a late %s from a reopened creation form', async outcome => {
+  mocks.getSessions.mockResolvedValue([]);
+  let finish!: () => void;
+  mocks.createSession.mockReturnValueOnce(new Promise((resolve, reject) => {
+    finish = () => outcome === 'success' ? resolve({}) : reject(new Error('offline'));
+  }));
+  const form = (open: boolean) => <BindSession open={open} bound={[]} onClose={vi.fn()} onBound={mocks.onBound}/>;
+  const view = render(form(true));
+  const create = async (name: string) => {
+    await screen.findByText('暂无可添加的终端');
+    fireEvent.click(screen.getByRole('button', {name:'新建终端'}));
+    fireEvent.change(screen.getByLabelText('终端名称'), {target:{value:name}});
+  };
+  await create('first');
+  fireEvent.click(screen.getByRole('button', {name:'新建并打开'}));
+  expect(mocks.createSession).toHaveBeenCalledOnce();
+  view.rerender(form(false));
+  view.rerender(form(true));
+  await create('second');
+  await act(async () => finish());
+  expect(mocks.onBound).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByDisplayValue('second')).toBeTruthy();
 });

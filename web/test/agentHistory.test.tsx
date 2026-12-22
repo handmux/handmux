@@ -5,13 +5,18 @@ import NewWindowModal from '../src/components/NewWindowModal.js';
 import BindSession from '../src/components/BindSession.js';
 import ProjectAgentSheet from '../src/components/ProjectAgentSheet.js';
 import {readStartup,rememberStartup} from '../src/terminalStartup.js';
-import {createWindow} from '../src/api.js';
+import {createWindow,getAgentCatalog} from '../src/api.js';
 import type {Project} from '../src/projectTask/contracts.js';
 
 const descriptor = (id: string, enabled = true) => ({id, label:id, capabilities:{
   sessionHistory:enabled, cliLaunch:true, inbox:false, interaction:false, conversation:true, subscriptionUsage:false,
 }});
-const adapters = [descriptor('codex'), descriptor('claude'), descriptor('pi',false)];
+const adapters = [
+  {...descriptor('claude'), label:'Claude Code', capabilityMetadata:{terminalLaunch:{command:'claude',legacyCommand:'claude --continue'}}},
+  {...descriptor('codex'), capabilityMetadata:{terminalLaunch:{command:'handmux codex',preferred:true}}},
+  {...descriptor('pi',false), label:'Pi', capabilityMetadata:{terminalLaunch:{command:'pi'}}},
+  {...descriptor('codebuddy'), label:'CodeBuddy', capabilityMetadata:{terminalLaunch:{command:'codebuddy'}}},
+];
 const row = {sessionId:'chosen',title:'Latest',cwd:'/work',updatedAt:2000,state:'available'};
 const sessions = [
   {...row,sessionId:'old',title:'Older',updatedAt:1000}, row,
@@ -316,7 +321,7 @@ it('separates terminal and Agent creation above existing sessions and preserves 
   expect(screen.getByRole('dialog',{name:'新建 Agent'})).toBeTruthy();
   expect(screen.queryByDisplayValue('npm start')).toBeNull();
   click('Agent 类型');
-  expect(screen.getAllByRole('option').map(option=>option.querySelector('.dd-option-label')?.textContent)).toEqual(['Claude Code','Pi','Codex','CodeBuddy']);
+  expect(screen.getAllByRole('option').map(option=>option.querySelector('.dd-option-label')?.textContent)).toEqual(['Claude Code','codex','Pi','CodeBuddy']);
   fireEvent.click(screen.getByRole('option',{name:'Claude Code'}));
   fireEvent.change(screen.getByRole('textbox'),{target:{value:'dev'}});
   click('新建并打开');
@@ -386,4 +391,50 @@ it('reads the target tmux session shell only for a terminal and never sends its 
   click('终端');
   click('新建');
   expect(create).toHaveBeenCalledWith('',undefined,undefined);
+});
+
+it('uses only valid launchers from discovery and keeps the terminal form available without a catalog', async () => {
+  const extra = {...descriptor('extra',false),label:'Extra Agent',capabilityMetadata:{terminalLaunch:{command:'extra run'}}};
+  const unsafe = {...descriptor('unsafe'), capabilityMetadata:{terminalLaunch:{command:'unsafe; echo x'}}};
+  vi.stubGlobal('fetch', vi.fn(async () => response({adapters:[extra,descriptor('project-only'),unsafe]})));
+  const loaded = await getAgentCatalog();
+  const create = vi.fn();
+  const view = (ready:boolean) => <AgentCatalogProvider descriptors={ready ? loaded : []} loaded={ready}>
+    <NewWindowModal open onClose={()=>{}} onCreate={create}/>
+  </AgentCatalogProvider>;
+  const form = render(view(false));
+  click('Agent');
+  expect(screen.getByRole('button',{name:'新建'})).toHaveProperty('disabled',true);
+  fireEvent.keyDown(screen.getByRole('textbox'),{key:'Enter'});
+  expect(create).not.toHaveBeenCalled();
+  click('终端');
+  expect(screen.getByRole('button',{name:'新建'})).toHaveProperty('disabled',false);
+  click('Agent');
+  form.rerender(view(true));
+  click('Agent 类型');
+  expect(screen.getAllByRole('option')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('option',{name:'Extra Agent'}));
+  expect(screen.queryByText('选历史')).toBeNull();
+  click('新建');
+  expect(create).toHaveBeenCalledWith('',undefined,'extra run');
+});
+
+it('requires a deliberate new conversation if a selected Agent disappears during discovery', async () => {
+  rememberStartup('agent','handmux codex');
+  vi.stubGlobal('fetch',vi.fn(async()=>response({sessions})));
+  const create=vi.fn();
+  const view=(all:boolean)=><AgentCatalogProvider loaded descriptors={all ? adapters : adapters.slice(0,1)}>
+    <NewWindowModal open onCreate={create} onClose={()=>{}}/>
+  </AgentCatalogProvider>;
+  const form=render(view(true));
+  click('选历史');
+  await screen.findByText('Latest');
+  click(/Latest/);
+  form.rerender(view(false));
+  expect(screen.getByRole('alert').textContent).toContain('此对话已不可用');
+  expect(screen.getByRole('button',{name:'继续对话'})).toHaveProperty('disabled',true);
+  expect(create).not.toHaveBeenCalled();
+  click('新对话');
+  click('新建');
+  expect(create).toHaveBeenCalledWith('',undefined,'claude');
 });

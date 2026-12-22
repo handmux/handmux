@@ -4,6 +4,7 @@ import request from 'supertest';
 import express from 'express';
 import * as tmuxCommands from '../src/tmux/commands.js';
 import * as agentScan from '../src/agents/scanUtils.js';
+import * as agentProcess from '../src/agent-runtime/tmuxRuntime.js';
 import { expressAuth } from '../src/auth.js';
 import { createTerminalBackends } from '../src/terminalBackends.js';
 import { createApiRouter } from '../src/httpApi.js';
@@ -20,6 +21,7 @@ function appWith(commands, workspace) {
 }
 const auth = (r) => r.set('Authorization', 'Bearer good');
 
+const windowSession = { id: '$0', name: 'main', epoch: '1:100' };
 const baseCommands = {
   listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }]),
   listWindows: vi.fn(async () => [{ id: '@1', name: 'w', active: true, panes: 2 }]),
@@ -121,7 +123,7 @@ describe('REST API', () => {
     const workspace = { requestReconcile: vi.fn(), confirmEmpty: vi.fn(async () => {}) };
     const app = appWith({
       ...baseCommands,
-      listSessions: baseCommands.listSessions,
+      listSessions: vi.fn(async () => [windowSession]),
       newSession: vi.fn(async () => '$7'),
       newWindow: vi.fn(async () => '@9'),
       renameSession: vi.fn(async () => {}),
@@ -129,7 +131,7 @@ describe('REST API', () => {
       swapWindows: vi.fn(async () => {}),
       splitPane: vi.fn(async () => '%91'),
       killPane: vi.fn(async () => {}),
-      killWindow: vi.fn(async () => {}),
+      killWindow: vi.fn(async () => 'deleted'),
     }, workspace);
 
     await auth(request(app).post('/api/sessions')).send({ name: 'new' }).expect(201);
@@ -139,7 +141,7 @@ describe('REST API', () => {
     await auth(request(app).post('/api/windows/swap')).send({ a: '@1', b: '@2' }).expect(200);
     await auth(request(app).post('/api/panes/split')).send({ pane: '%1', dir: 'h' }).expect(201);
     await auth(request(app).delete('/api/panes?pane=%2')).expect(204);
-    await auth(request(app).delete('/api/windows?window=@2')).expect(204);
+    await auth(request(app).delete('/api/windows?window=@2&scope=window')).send({expected: windowSession}).expect(204);
 
     expect(workspace.requestReconcile).toHaveBeenCalledTimes(7);
     expect(workspace.confirmEmpty).toHaveBeenCalledOnce();
@@ -152,13 +154,13 @@ describe('REST API', () => {
     };
     const app = appWith({
       ...baseCommands,
-      listSessions: vi.fn(async () => []),
+      listSessions: vi.fn(async () => [windowSession]),
       newSession: vi.fn(async () => '$7'),
-      killWindow: vi.fn(async () => {}),
+      killWindow: vi.fn(async () => 'deleted'),
     }, workspace);
 
     await auth(request(app).post('/api/sessions')).send({ name: 'new' }).expect(201);
-    await auth(request(app).delete('/api/windows?window=@2')).expect(204);
+    await auth(request(app).delete('/api/windows?window=@2&scope=window')).send({expected: windowSession}).expect(204);
   });
 
   it('requires auth', async () => {
@@ -732,16 +734,31 @@ describe('REST API', () => {
     expect(cmds.renameWindow).not.toHaveBeenCalled();
   });
 
-  it('DELETE /windows kills a window when it is not the only one', async () => {
-    const cmds = { ...baseCommands, sessionWindowCount: vi.fn(async () => 3), killWindow: vi.fn(async () => {}) };
-    await auth(request(appWith(cmds)).delete('/api/windows?window=@2')).expect(204);
-    expect(cmds.killWindow).toHaveBeenCalledWith('@2');
+  it.each(['window', 'session'])('DELETE /windows passes the confirmed %s scope and verified session to tmux', async scope => {
+    const cmds = { ...baseCommands, listSessions: async () => [windowSession], killWindow: vi.fn(async () => 'deleted') };
+    await auth(request(appWith(cmds)).delete('/api/windows?window=@2').query({scope})).send({expected: windowSession}).expect(204);
+    expect(cmds.killWindow).toHaveBeenCalledWith('@2', windowSession, scope);
   });
 
-  it('DELETE /windows kills the only window too (taking the session down — client-confirmed)', async () => {
-    const cmds = { ...baseCommands, sessionWindowCount: vi.fn(async () => 1), killWindow: vi.fn(async () => {}) };
-    await auth(request(appWith(cmds)).delete('/api/windows?window=@2')).expect(204);
-    expect(cmds.killWindow).toHaveBeenCalledWith('@2');
+  it('DELETE /windows rejects stale, legacy, project-owned and linked tmux targets', async () => {
+    const workspace = { confirmEmpty: vi.fn() };
+    const killWindow = vi.fn().mockResolvedValueOnce('stale').mockResolvedValueOnce('linked');
+    let live = windowSession;
+    const api = request(appWith({ ...baseCommands, listSessions: async () => [live], killWindow }, workspace));
+    const remove = (expected, scope = 'window') =>
+      auth(api.delete('/api/windows?window=@2').query({scope})).send({expected}).expect(409);
+    await auth(api.delete('/api/windows?window=@2')).expect(409);
+    await remove({id:'$0',name:'main'});
+    await remove(windowSession, 'bad');
+    for (const change of [{name:'new'}, {epoch:'1:101'}, {projectOwned:true}]) {
+      live = { ...windowSession, ...change };
+      await remove(windowSession);
+    }
+    expect(killWindow).not.toHaveBeenCalled();
+    live = windowSession;
+    expect((await remove(windowSession)).body.code).toBe('TMUX_TOPOLOGY_CHANGED');
+    expect((await remove(windowSession)).body.code).toBe('TMUX_WINDOW_LINKED');
+    expect(workspace.confirmEmpty).not.toHaveBeenCalled();
   });
 
   it('DELETE /windows rejects a bad window id', async () => {
@@ -1781,7 +1798,7 @@ describe('Agent integration API', () => {
 
 describe('orphans routes', () => {
   const app = appWith(baseCommands);
-  let run, tmux;
+  let run, tmux, context;
   beforeEach(() => {
     tmux = vi.spyOn(tmuxCommands, 'runTmux').mockResolvedValue('/dev/ttys011|4201');
     // Keep the scan and takeover logic real while supplying a fixed host process list.
@@ -1790,7 +1807,7 @@ describe('orphans routes', () => {
     ));
   });
 
-  afterEach(() => { run.mockRestore(); tmux.mockRestore(); });
+  afterEach(() => { run.mockRestore(); tmux.mockRestore(); context?.mockRestore(); });
 
   it('GET /api/orphans returns an array', async () => {
     const res = await auth(request(app).get('/api/orphans')).expect(200);
@@ -1834,6 +1851,23 @@ describe('orphans routes', () => {
       expect(run).not.toHaveBeenCalled();
     });
 
+  it('does not start a second writer while a handoff for this conversation is in flight', async () => {
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    let started;
+    const firstScan = new Promise(resolve => { started = resolve; });
+    tmux.mockImplementationOnce(async () => { started(); await blocked; return ''; });
+    const send = () => auth(request(app).post('/api/orphans/takeover')).send({
+      pid: 4717, sessionId: '4442e3d0-8d46-4cce-9822-b86558f69922',
+    });
+    const first = send().then(response => response);
+    await firstScan;
+    try { expect((await send().expect(409)).body.code).toBe('ORPHAN_TRANSFERRING'); }
+    finally { release(); }
+    expect((await first).status).toBe(409);
+    expect((await send().expect(409)).body.code).not.toBe('ORPHAN_TRANSFERRING');
+  });
+
   it('honours a typed name and only opens an existing target after fresh identity and ownership checks', async () => {
     const home = tmpHome('hm-orphan-');
     const cwd = '/tmp/test';
@@ -1842,6 +1876,15 @@ describe('orphans routes', () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, sessionId + '.jsonl'), JSON.stringify({ type: 'attachment', cwd }) + '\n');
     run.mockImplementation(async cmd => cmd === 'ps' ? '4717 4200 S+ 01:00 ttys010 claude' : 'n' + cwd);
+    const registry = path.join(home, '.claude', 'sessions');
+    fs.mkdirSync(registry);
+    for (const pid of [4717, 4718]) fs.writeFileSync(path.join(registry, pid + '.json'), JSON.stringify({
+      pid, cwd, sessionId, procStart: '12', kind: 'interactive',
+    }));
+    context = vi.spyOn(agentProcess, 'createLocalAgentProcessContext').mockReturnValue({
+      inspectProcess: async pid => ({ pid, startedAt: 12 }),
+      inspectForegroundFresh: async () => ({ pid: 4718, startedAt: 12, tty: 'ttys011' }),
+    });
     const expected = { id: '$1', name: 'work', epoch: '1:1', logicalId: 'record' };
     const launchAgentPane = vi.fn(async target => ({
       session: '$1', name: target.name ?? target, window: '@1', pane: '%1', epoch: '1:1',
@@ -1852,6 +1895,16 @@ describe('orphans routes', () => {
     const readLayout = vi.fn(async () => ({ listSessions }));
     const terminalBackends = createTerminalBackends(commands, undefined, readLayout);
     host.use('/api', createApiRouter({ token: 'good', home, commands, terminalBackends }));
+    const other = 'ffffffff-0000-0000-0000-000000000000';
+    fs.utimesSync(path.join(dir, sessionId + '.jsonl'), 1, 1);
+    fs.writeFileSync(path.join(dir, other + '.jsonl'), JSON.stringify({ type: 'attachment', cwd }) + '\n');
+    const preview = () => auth(request(host).get('/api/orphans?pid=4717')).expect(200);
+    expect((await preview()).body).toMatchObject([{ sessionId, state: 'idle', processStart: 12 }]);
+    tmux.mockResolvedValueOnce('/dev/ttys010|4200');
+    expect((await preview()).body).toEqual([]);
+    await auth(request(host).post('/api/orphans/takeover'))
+      .send({ pid: 4717, sessionId, processStart: 11 }).expect(409);
+    expect(launchAgentPane).not.toHaveBeenCalled();
     const send = (target, name) => auth(request(host).post('/api/orphans/takeover'))
       .send({ pid: 4717, sessionId, kill: false, target, name });
     const target = { mode: 'window', session: '$1', expected };

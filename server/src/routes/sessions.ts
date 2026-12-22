@@ -13,14 +13,14 @@ import type { LivePane } from '../agent-runtime/adapter.js';
 interface SessionCommands {
   defaultShellName(session?: string): Promise<string | null>;
   listSessions(released?: ReleasedProjectCarriers): Promise<TmuxSession[]>;
-  newSession(name: string, cwd?: string | null, command?: string | null): Promise<string>;
-  newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null): Promise<string>;
+  newSession(name: string, cwd?: string | null, command?: string | null, onDispatch?: () => void): Promise<string>;
+  newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null, onDispatch?: () => void): Promise<string>;
   paneCurrentPath(paneId: string): Promise<string>;
   renameSession(sessionId: string, name: string, expected?: TmuxSession): Promise<unknown>;
   killSession(sessionId: string, expected?: TmuxSession): Promise<unknown>;
   renameWindow(windowId: string, name: string): Promise<unknown>;
   swapWindows(firstWindowId: string, secondWindowId: string): Promise<unknown>;
-  killWindow(windowId: string): Promise<unknown>;
+  killWindow: typeof import('../tmux/commands.js').killWindow;
   splitPane(paneId: string, direction: 'h' | 'v', cwd: string): Promise<string>;
   windowPaneCount(paneId: string): Promise<number>;
   killPane(paneId: string): Promise<unknown>;
@@ -116,9 +116,9 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
         if ('error' in out) return res.status(out.status).json({ error: out.error });
         startDir = out.real;
       }
-      return await withHistoryCommand(agentHistory, body.history, startDir, cmd, backend === 'rex' ? 'rex' : 'tmux', async command => {
-        if (backend === 'rex') return res.status(201).json(await terminalBackends.createRexSession(name, startDir, command || undefined, res));
-        const id = await commands.newSession(name, startDir, command || undefined);
+      return await withHistoryCommand(agentHistory, body.history, startDir, cmd, backend === 'rex' ? 'rex' : 'tmux', async (command, ...dispatch) => {
+        if (backend === 'rex') return res.status(201).json(await terminalBackends.createRexSession(name, startDir, command || undefined, res, ...dispatch));
+        const id = await commands.newSession(name, startDir, command || undefined, ...dispatch);
         notify('requestReconcile');
         return res.status(201).json({ id, name });
       });
@@ -161,12 +161,12 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
         if ('error' in out) return res.status(out.status).json({ error: out.error });
         startDir = out.real;
       }
-      return await withHistoryCommand(agentHistory, body.history, startDir, cmd, tmux ? {tmuxSession:session} : 'rex', async command => {
+      return await withHistoryCommand(agentHistory, body.history, startDir, cmd, tmux ? {tmuxSession:session} : 'rex', async (command, ...dispatch) => {
         if (!tmux) return res.status(201).json(await terminalBackends.newRexWindow(
-          session, typeof pane === 'string' ? pane : undefined, startDir, wname || undefined, command || undefined, res,
+          session, typeof pane === 'string' ? pane : undefined, startDir, wname || undefined, command || undefined, res, ...dispatch,
         ));
         const directory = startDir ?? await commands.paneCurrentPath(pane as string);
-        const id = await commands.newWindow(session, directory, wname || undefined, command || undefined);
+        const id = await commands.newWindow(session, directory, wname || undefined, command || undefined, ...dispatch);
         notify('requestReconcile');
         return res.status(201).json({ id });
       });
@@ -247,7 +247,18 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
     if (!isTerminalWindowId(window)) return res.status(400).json({ error: 'bad window id' });
     try {
       if (isWindowId(window)) {
-        await commands.killWindow(window);
+        const expected = requestBody(req).expected;
+        const stale = () => res.status(409).json({ code: 'TMUX_TOPOLOGY_CHANGED',
+          error: 'Window or terminal changed. Refresh the page and confirm deletion again.' });
+        // Legacy requests lack both the session generation and the confirmed scope.
+        if ((scope !== 'session' && scope !== 'window') || !isRecord(expected)
+          || !isSessionId(expected.id) || !expected.epoch || expected.backend !== undefined) return stale();
+        const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, expected.id, expected);
+        if (!verified) return stale();
+        const result = await commands.killWindow(window, verified.target, scope);
+        if (result === 'linked') return res.status(409).json({ code: 'TMUX_WINDOW_LINKED',
+          error: 'This window is shared by multiple terminals. Manage it on the computer.' });
+        if (result !== 'deleted') return stale();
         notify('confirmEmpty');
       } else {
         if (scope !== undefined && scope !== 'session' && scope !== 'window') {

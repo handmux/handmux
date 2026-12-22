@@ -586,7 +586,41 @@ describe('renameSession (integration)', () => {
   });
 });
 
+async function windowOwner(name) {
+  const { stdout } = await execFile('tmux', ['display-message', '-p', '-t', '=' + name + ':', '#{session_id} #{pid}:#{start_time}']);
+  const [id, epoch] = stdout.trim().split(' ');
+  return { name, id, epoch };
+}
+
 describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
+  it('checks the original server, session, window and scope at deletion time', async () => {
+    if (!hasTmux) return;
+    const name = SES + '_delete';
+    const owner = await windowOwner(SES);
+    await execFile('tmux', ['new-session', '-d', '-s', name]);
+    try {
+      const expected = await windowOwner(name);
+      const [{ id }] = await listWindows(expected.id);
+      const other = await newWindow(expected.id);
+      expect(await killWindow(id, expected, 'session')).toBe('stale');
+      expect(await killWindow(id, { ...expected, epoch: '1:1' }, 'window')).toBe('stale');
+      expect(await killWindow(id, { ...expected, id: owner.id }, 'window')).toBe('stale');
+      expect(await killWindow(id, { ...expected, name: owner.name }, 'window')).toBe('stale');
+      expect(await killWindow(id, owner, 'window')).toBe('stale');
+      expect(await killWindow('@99999999', expected, 'window')).toBe('stale');
+      await execFile('tmux', ['link-window', '-d', '-s', id, '-t', SES + ':']);
+      expect(await killWindow(id, expected, 'window')).toBe('linked');
+      await execFile('tmux', ['unlink-window', '-t', SES + ':' + id]);
+      expect(await killWindow(other, expected, 'window')).toBe('deleted');
+      expect(await killWindow(id, expected, 'window')).toBe('stale');
+      expect((await listWindows(expected.id)).map(w => w.id)).toEqual([id]);
+      expect(await killWindow(id, expected, 'session')).toBe('deleted');
+      expect((await listSessions()).some(row => row.name === name)).toBe(false);
+    } finally {
+      await execFile('tmux', ['kill-session', '-t', '=' + name]).catch(() => {});
+    }
+  });
+
   it('renames a window, counts windows, and kills a window', async () => {
     if (!hasTmux) return;
     const s = (await listSessions()).find((x) => x.name === SES);
@@ -598,7 +632,7 @@ describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
     await renameWindow(wid, 'renamed-win');
     expect((await listWindows(s.id)).find((w) => w.id === wid).name).toBe('renamed-win');
 
-    await killWindow(wid);
+    expect(await killWindow(wid, await windowOwner(SES), 'window')).toBe('deleted');
     expect((await listWindows(s.id)).some((w) => w.id === wid)).toBe(false);
     expect(await sessionWindowCount((await listWindows(s.id))[0].id)).toBe(before);
   });
@@ -643,7 +677,7 @@ describe('splitPane / windowPaneCount / killPane (integration)', () => {
 
     await killPane(bottom);
     expect(await windowPaneCount(base)).toBe(2);
-    await killWindow(wid);
+    expect(await killWindow(wid, await windowOwner(SES), 'window')).toBe('deleted');
   });
 
   it('splitPane -c opens the new pane in the given cwd', async () => {
@@ -653,7 +687,7 @@ describe('splitPane / windowPaneCount / killPane (integration)', () => {
     const tmpPath = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
     const p = await splitPane(base, 'h', tmpPath);
     expect(await paneCurrentPath(p)).toBe(tmpPath);
-    await killWindow(wid);
+    expect(await killWindow(wid, await windowOwner(SES), 'window')).toBe('deleted');
   });
 });
 

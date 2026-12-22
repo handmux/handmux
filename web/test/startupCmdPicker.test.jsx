@@ -1,13 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
+import {AgentCatalogProvider} from '../src/agentCatalog.js';
 import StartupCmdPicker from '../src/components/StartupCmdPicker.jsx';
 
 let container, root;
 beforeEach(() => { container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 
-const render = (props) => act(() => root.render(<StartupCmdPicker {...props} />));
+const descriptors = [
+  ['claude','Claude Code','claude'], ['pi','Pi','pi'], ['codex','Codex','handmux codex'], ['codebuddy','CodeBuddy','codebuddy'],
+].map(([id,label,command]) => ({ id, label, capabilities:{}, capabilityMetadata:{terminalLaunch:{command}} }));
+const render = (props) => act(() => root.render(
+  <AgentCatalogProvider loaded descriptors={descriptors}><StartupCmdPicker {...props} /></AgentCatalogProvider>
+));
 const click = (el) => act(() => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 const trigger = () => container.querySelector('.dd-trigger');
 const options = () => [...container.querySelectorAll('.dd-option')];

@@ -336,7 +336,10 @@ describe('CodeBuddy capability gating', () => {
     expect(adapter?.capabilities.interaction).toEqual({ apiVersion: 1 });
     // Subscription usage stays absent: CodeBuddy exposes no quota source at all.
     expect(adapter?.capabilities.cliLaunch).toEqual({ apiVersion: 1 });
-    expect(Object.keys(adapter?.capabilities ?? {})).toEqual(['cliLaunch', 'inbox', 'conversation', 'interaction']);
+    expect(adapter?.capabilities.terminalLaunch).toMatchObject({
+      apiVersion: 1, preset: {command:'codebuddy'}, history: {resumeArg:'--resume', keys:['CODEBUDDY_CONFIG_DIR']},
+    });
+    expect(Object.keys(adapter?.capabilities ?? {}).sort()).toEqual(['cliLaunch', 'conversation', 'inbox', 'interaction', 'terminalLaunch']);
     expect(agentName('codebuddy')).toBe('codebuddy');
   });
 

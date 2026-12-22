@@ -44,7 +44,7 @@ async function fixture() {
   const calls: any[] = [];
   const behavior = { readOnly: false, failResume: false, unknownInput: false, deferResume: false };
   const deferred: Array<() => void> = [];
-  const thread = (id: string) => ({ id, sessionId: id, parentThreadId: id === CHILD ? ROOT : null,
+  const thread = (id: string) => ({ id, cwd: '/work', sessionId: id, parentThreadId: id === CHILD ? ROOT : null,
     threadSource: id === CHILD ? 'subagent' : 'user', ephemeral: false,
     canAcceptDirectInput: behavior.unknownInput ? null : !behavior.readOnly });
   wss.on('connection', (ws) => ws.on('message', (raw) => {
@@ -70,6 +70,7 @@ describe('pane-owned shared Codex relay', () => {
   it('verifies an exact loaded root and rejects subagent ownership without resuming anything', async () => {
     const f = await fixture();
     await expect(probeSharedCodexRoot(f.upstreamPath, ROOT)).resolves.toBe('loaded');
+    await expect(probeSharedCodexRoot(f.upstreamPath, ROOT, '/work')).resolves.toBe('absent');
     await expect(probeSharedCodexRoot(f.upstreamPath, 'cccccccc-cccc-cccc-cccc-cccccccccccc')).resolves.toBe('absent');
     await expect(probeSharedCodexRoot(f.upstreamPath, CHILD)).rejects.toThrow(/root/);
     f.behavior.unknownInput = true;
@@ -84,6 +85,8 @@ describe('pane-owned shared Codex relay', () => {
     const tui = await client(f.socketPath, 'codex-tui');
     await tui.rpc('thread/resume', { threadId: ROOT });
     await expect(observer.rpc('thread/loaded/list')).resolves.toEqual({ data: [ROOT], nextCursor: null });
+    await expect(probeSharedCodexRoot(f.socketPath, ROOT, '/work')).resolves.toBe('loaded');
+    await expect(probeSharedCodexRoot(f.socketPath, ROOT, '/other')).resolves.toBe('absent');
     await expect(observer.rpc('turn/start', { threadId: OTHER })).rejects.toThrow(/bound/);
     await expect(observer.rpc('turn/start', { threadId: ROOT })).resolves.toEqual({ ok: true });
     await expect(observer.rpc('thread/items/list', { threadId: ROOT })).resolves.toEqual({ ok: true });

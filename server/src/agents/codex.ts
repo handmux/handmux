@@ -1,6 +1,11 @@
+import { nativeTerminalLaunch } from './nativeTerminalLaunch.js';
 // Codex process/session discovery. App Server owns chat, approvals, stopping, inbox state and exact thread
 // identity; plain Codex is identified only as a live process until the user opts into managed mode.
 import path from 'node:path';
+import type { HandoffEvidence, HandoffTarget } from './index.js';
+import { sameIdentity, verifyManagedCodexProcessFamily } from './codexProcessFamily.js';
+import { codexAppSocketPath } from '../cli/codexManaged.js';
+import { probeSharedCodexRoot } from '../cli/codexPaneRelay.js';
 import os from 'node:os';
 import { promises as fsp } from 'node:fs';
 import { readHead, readTail, firstCwd, isSessionUuid } from './scanUtils.js';
@@ -212,6 +217,7 @@ export const codex = {
     },
   },
   capabilities: {
+    terminalLaunch: nativeTerminalLaunch({ command: 'handmux codex', preferred: true }, 'resume', ['CODEX_HOME', 'CODEX_SQLITE_HOME']),
     cliLaunch: { apiVersion: 1 as const },
     inbox: { apiVersion: 1 as const },
     conversation: { apiVersion: 1 as const },
@@ -237,6 +243,21 @@ export const codex = {
     dirOptKey: 'sessionsDir', // scanOrphans option that overrides `dir`
     dir: sessionsDir,
     resolve: (dir: string, cwd: string, opts = {}) => resolveCodexSession(dir, cwd, opts),
+    async sourceSession({ process, cwd, dir, run }: HandoffEvidence) {
+      const { inspectCodexOpenRootSession } = await import('./codexOpenSession.js');
+      const root = await inspectCodexOpenRootSession(process.pid, dir, { run });
+      return root?.cwd === cwd ? root : null;
+    },
+    snippet: codexUserSnippet,
+    async verifyHandoff({ process, cwd, sessionId, target, home }: HandoffTarget) {
+      const socket = codexAppSocketPath(target.pane, home);
+      if (!process.tty || !target.context.inspectForegroundGroupFresh) return false;
+      const group = await target.context.inspectForegroundGroupFresh({ tty: process.tty });
+      const family = verifyManagedCodexProcessFamily(group, socket);
+      if (!family || !sameIdentity(process, family.tui)
+        || !family.tui.commandLine?.endsWith(' resume ' + sessionId)) return false;
+      return await probeSharedCodexRoot(socket, sessionId, cwd) === 'loaded';
+    },
     // `codex resume <uuid>` continues the session from its rollout file.
     resumeArgs: (id: string): string[] => ['codex', 'resume', id],
     resumeCmd: (id: string): string => `codex resume ${id}`,

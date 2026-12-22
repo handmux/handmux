@@ -1,3 +1,4 @@
+import { nativeTerminalLaunch } from './nativeTerminalLaunch.js';
 import type { AgentAdapter } from '../agent-runtime/adapter.js';
 
 import { createNativeProjectCliLaunch } from './nativeProjectLaunch.js';
@@ -25,6 +26,7 @@ export const piAgentAdapter: AgentAdapter = {
     },
   },
   capabilities: {
+    terminalLaunch: nativeTerminalLaunch({ command: 'pi' }, '--session', ['PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR']),
     cliLaunch: { apiVersion: 1 },
     inbox: { apiVersion: 1 },
     conversation: { apiVersion: 1, experimental: true },

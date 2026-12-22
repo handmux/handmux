@@ -1,3 +1,4 @@
+import { isTerminalLauncher, type TerminalLauncher } from '../terminalLauncher.js';
 import type { LocalAgentBridgeHost } from './bridgeTypes.js';
 import type { AgentResourceRegistry } from './resourceTypes.js';
 import type { AgentRunRegistry, ScopedAgentRunController } from './run.js';
@@ -133,6 +134,16 @@ export interface ConversationCapabilityAdapter extends VersionedCapabilityAdapte
   experimental?: boolean;
 }
 
+export interface TerminalLaunchCapability extends VersionedCapabilityAdapter {
+  preset: TerminalLauncher;
+  history?: {
+    keys: readonly string[];
+    resumeArg: string;
+    read(input: {agentId: string; cwd: string; signal: AbortSignal; sessionId?: string; env: NodeJS.ProcessEnv}):
+      Promise<{sessionId: string; title: string; cwd: string; updatedAt: number; running?: boolean}[]>;
+  };
+}
+
 export interface AgentAdapter {
   adapterApiVersion: 1;
   id: string;
@@ -141,6 +152,7 @@ export interface AgentAdapter {
   process: AgentProcessIdentity;
   activate?(context: AgentAdapterContext): Promise<void | (() => void)>;
   capabilities: {
+    terminalLaunch?: TerminalLaunchCapability;
     cliLaunch?: VersionedCapabilityAdapter;
     inbox?: VersionedCapabilityAdapter;
     conversation?: ConversationCapabilityAdapter;
@@ -193,10 +205,17 @@ function validCapabilities(value: unknown): boolean {
   const allowed = new Set([
     'inbox', 'conversation', 'conversationActivation', 'conversationRestart', 'conversationGoal', 'conversationPlan',
     'conversationContext', 'conversationPermission', 'conversationCommands', 'interaction', 'sessionControl',
-    'subscriptionUsage', 'cliLaunch',
+    'subscriptionUsage', 'cliLaunch', 'terminalLaunch',
   ]);
   for (const [key, capability] of Object.entries(value)) {
     if (!allowed.has(key) || !isRecord(capability) || capability.apiVersion !== 1) return false;
+    if (key === 'terminalLaunch') {
+      if (!isTerminalLauncher(capability.preset)) return false;
+      const history = capability.history;
+      if (history !== undefined && (!isRecord(history) || typeof history.read !== 'function'
+        || typeof history.resumeArg !== 'string' || !/^[\w-]+$/.test(history.resumeArg)
+        || !Array.isArray(history.keys) || !history.keys.every(k => typeof k === 'string' && /^[A-Z_][A-Z0-9_]*$/.test(k)))) return false;
+    }
     if (key === 'conversation' && capability.experimental !== undefined
       && typeof capability.experimental !== 'boolean') return false;
     if (key !== 'conversation' && capability.experimental !== undefined) return false;
@@ -284,6 +303,20 @@ export function validateAgentAdapters(values: readonly unknown[]): ValidatedAgen
       adapterIds: owners.map((owner) => owner.id).sort(),
       command,
       message: `Exact Agent command has multiple owners: ${command}`,
+    });
+  }
+
+  // The terminal menu and migrated preferences must resolve a command to exactly one adapter.
+  const presets = mapOwners(valid, adapter => {
+    const preset = adapter.capabilities.terminalLaunch?.preset;
+    return preset && [preset.command, ...(preset.legacyCommand ? [preset.legacyCommand] : [])];
+  });
+  for (const [command, owners] of presets) {
+    if (owners.length < 2) continue;
+    owners.forEach(owner => unavailable.add(owner));
+    issues.push({
+      code: 'duplicate-command', command, adapterIds: owners.map(owner => owner.id).sort(),
+      message: `Terminal launcher has multiple owners: ${command}`,
     });
   }
 

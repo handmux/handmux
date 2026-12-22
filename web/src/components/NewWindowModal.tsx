@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { fetchPaneCwd } from '../api.js';
 import { isImeKey } from '../keyboardEvent.js';
-import { readStartup, rememberStartup, startupDefaults } from '../terminalStartup.js';
+import { useTerminalStartup } from '../terminalStartup.js';
 import DirPicker from './DirPicker.jsx';
 import { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
 import { terminalSessionBackend, type TerminalSessionIdentity } from '../terminalSessions.js';
@@ -46,11 +46,12 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
   const [defaultCwd, setDefaultCwd] = useState(projectCwd ?? ''); // pane cwd, shown as the default label
   const projectTerminal = projectCwd !== undefined;
   const title = t(projectTerminal ? 'project.terminal.new' : 'newwindow.title');
-  const [commands, setCommands] = useState(() => projectTerminal ? startupDefaults() : readStartup());
+  const {commands, setCommands, remember, canLaunch} = useTerminalStartup(projectTerminal);
   const kind = projectTerminal ? 'terminal' : commands.kind;
   const cmd = commands[kind];
   const [choice, setHistory] = useState<HistoryChoice>();
   const history = kind === 'agent' ? choice : undefined;
+  const unavailable = kind === 'agent' && !canLaunch(history?.ref);
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
@@ -67,12 +68,12 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
   const nameLabel = t(projectTerminal ? 'newwindow.terminalName' : 'newwindow.window_name');
   const directory = cwd || defaultCwd || (paneId ? null : '');
   const submit = async (): Promise<void> => {
-    if (busy) return;
+    if (busy || unavailable) return;
     const n = name.trim();
     if (n && !NAME_RE.test(n)) { setError(t('newwindow.name_rule')); return; }
     setBusy(true);
     setError('');
-    if (!projectTerminal) rememberStartup(kind, cmd);
+    if (!projectTerminal) remember(kind);
     try {
       if (history) await onCreate(n, history.row.cwd, history.ref);
       else await onCreate(n, cwd || (projectTerminal ? defaultCwd : undefined), cmd || undefined);
@@ -137,7 +138,7 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
           </div>
           <div className="settings-btns bind-actions">
             <button className="fontbtn" onClick={onClose}>{t('common.cancel')}</button>
-            <button className="fontbtn bind-confirm" onClick={submit} disabled={busy}>
+            <button className="fontbtn bind-confirm" onClick={submit} disabled={busy || unavailable}>
               {busy ? t('newwindow.creating') : t(history ? 'agentHistory.open' : 'common.create')}
             </button>
           </div>

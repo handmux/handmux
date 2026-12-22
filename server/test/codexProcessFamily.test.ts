@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as roots from '../src/agents/codexOpenSession.js';
+import * as relay from '../src/cli/codexPaneRelay.js';
 import { takeoverOrphan } from '../src/orphans.js';
 import { createLocalAgentProcessContext } from '../src/agent-runtime/tmuxRuntime.js';
 import { codexAppSocketPath } from '../src/cli/codexManaged.js';
@@ -54,6 +56,10 @@ describe('managed Codex process identity', () => {
       return rows.map(row => [row.pid, row.ppid, 'S+', '01:00', 'ttys028', row.commandLine].join(' ')).join('\n');
     };
     const original = { pid: 123, agent: 'codex', sessionId: thread, cwd: '/work' };
+    const inspect = vi.spyOn(roots, 'inspectCodexOpenRootSession').mockResolvedValue({
+      sessionId: thread, cwd: '/work', fd: '4', device: '1', inode: '2', file: fileURLToPath(import.meta.url),
+    });
+    const probe = vi.spyOn(relay, 'probeSharedCodexRoot').mockResolvedValue('loaded');
     const killProc = vi.fn();
     const resume = () => takeoverOrphan({
       commands: {
@@ -61,11 +67,18 @@ describe('managed Codex process identity', () => {
         launchAgentPane: async () => ({ epoch: '4160:1', name: pane.sessionName, session: '$11', window: pane.windowId, pane: pane.paneId }),
         readAgentLaunchPane: async () => ({ command, tty: pane.tty }),
       },
-      scanOpts: { run, home }, scanFn: async () => [original], delay: async () => {}, pollTries: 1, killProc,
+      scanOpts: { run, home, now: () => Date.now() + 10_000 }, scanFn: async () => [original], delay: async () => {}, pollTries: 1, killProc,
     }, { ...original, kill });
     await expect(resume()).resolves.toMatchObject({ agentUp: false, killed: false });
     expect(killProc).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
     rows.push(tui);
+    probe.mockResolvedValueOnce('absent');
+    await expect(resume()).resolves.toMatchObject({ agentUp: false, killed: false });
+    expect(killProc).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledWith(socket, thread, '/work');
+    inspect.mockResolvedValueOnce(null);
+    await expect(resume()).resolves.toMatchObject({ status: 409, code: 'ORPHAN_SOURCE_UNVERIFIED' });
     await expect(resume()).resolves.toMatchObject({ agentUp: true, killed: kill });
     expect(killProc).toHaveBeenCalledTimes(kill ? 1 : 0);
   });

@@ -74,7 +74,7 @@ export async function inspectSharedCodexEmptyRoot(socketPath: string, id: string
   } catch { return null; }
 }
 
-export async function probeSharedCodexRoot(socketPath: string, id: string): Promise<'loaded' | 'absent'> {
+export async function probeSharedCodexRoot(socketPath: string, id: string, paneCwd?: string): Promise<'loaded' | 'absent'> {
   if (!isSessionUuid(id)) throw new Error('Invalid Codex root identity');
   return await withSharedCodex(socketPath, async (rpc) => {
     let cursor: string | null = null;
@@ -84,8 +84,12 @@ export async function probeSharedCodexRoot(socketPath: string, id: string): Prom
       if (!Array.isArray(result.data) || !result.data.every((entry: unknown) => typeof entry === 'string')) {
         throw new Error('Shared Codex returned invalid loaded roots');
       }
+      // A shared daemon may own several roots, but a new handoff pane must
+      // independently prove which one it selected before the source can exit.
+      if (paneCwd !== undefined && (result.nextCursor || result.data.length !== 1)) return 'absent';
       if (result.data.includes(id)) {
         const result = await rpc('thread/read', { threadId: id, includeTurns: false });
+        if (paneCwd !== undefined && result.thread?.cwd !== paneCwd) return 'absent';
         if (!rootThread(result.thread, id)) throw new Error('Shared Codex session is not a writable root');
         return 'loaded';
       }

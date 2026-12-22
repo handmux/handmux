@@ -11,6 +11,16 @@ it.each([true, false, undefined])('preserves confirmed takeover termination only
   await expect(takeoverOrphan({})).resolves.toEqual({ session: '$1', killed: killed === true });
 });
 
+it('forwards a cancelled handoff to the pending HTTP request', async () => {
+  const controller = new AbortController();
+  vi.stubGlobal('fetch', vi.fn(async (_, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  })));
+  const request = takeoverOrphan({ pid: 100 }, controller.signal);
+  controller.abort();
+  await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+});
+
 describe('Agent capability catalog', () => {
   it('validates descriptors at the network boundary and deduplicates ids', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, { adapters: [
@@ -218,7 +228,7 @@ describe('api request timeout', () => {
 
   it('a non-2xx with no json body still carries the status (serverError null)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ status: 500, ok: false, json: async () => { throw new Error('no body'); } })));
-    const err = await deleteWindow('@1').catch((e) => e);
+    const err = await deleteWindow('@1', 'window').catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(500);
     expect(err.serverError).toBeNull();
@@ -424,8 +434,11 @@ describe('api request timeout', () => {
   it('deleteWindow DELETEs /api/windows with the id in the query (204 → unchanged sentinel)', async () => {
     const fetchMock = vi.fn(async () => ({ status: 204, ok: true, json: async () => { throw new Error('no body'); } }));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(deleteWindow('@2')).resolves.toEqual({ unchanged: true });
-    expect(fetchMock).toHaveBeenCalledWith('/api/windows?window=%402', expect.objectContaining({ method: 'DELETE' }));
+    const expected = { id: '$1', name: 'work', epoch: '1:101' };
+    await expect(deleteWindow('@2', 'session', expected)).resolves.toEqual({ unchanged: true });
+    expect(fetchMock).toHaveBeenCalledWith('/api/windows?window=%402&scope=session', expect.objectContaining({
+      method: 'DELETE', body: JSON.stringify({expected}),
+    }));
   });
 });
 

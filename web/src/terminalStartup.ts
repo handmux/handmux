@@ -1,25 +1,17 @@
-export const AGENT_LAUNCHERS = [
-  { value: 'claude', agentId: 'claude', label: 'Claude Code' },
-  { value: 'pi', agentId: 'pi', label: 'Pi' },
-  { value: 'handmux codex', agentId: 'codex', label: 'Codex' },
-  { value: 'codebuddy', agentId: 'codebuddy', label: 'CodeBuddy' },
-];
+import { useState } from 'react';
+import type { AgentHistoryRef } from './agentHistory.js';
+import { useTerminalLaunchers } from './agentCatalog.js';
 
 export type StartupKind = 'terminal' | 'agent';
 interface StartupPreferences {
   kind: StartupKind;
   terminal: string;
   agent: string;
+  legacy?: string;
 }
 
 const KEY = 'tw_terminal_startup';
-const isAgent = (cmd: unknown) => AGENT_LAUNCHERS.some(entry => entry.value === cmd);
-
-export function startupDefaults(cmd = ''): StartupPreferences {
-  return isAgent(cmd)
-    ? {kind: 'agent', terminal: '', agent: cmd}
-    : {kind: 'terminal', terminal: cmd, agent: 'handmux codex'};
-}
+const empty: StartupPreferences = {kind: 'terminal', terminal: '', agent: ''};
 
 export function readStartup(): StartupPreferences {
   try {
@@ -27,18 +19,42 @@ export function readStartup(): StartupPreferences {
     if (saved) return {
       kind: saved.kind === 'agent' ? 'agent' : 'terminal',
       terminal: typeof saved.terminal === 'string' ? saved.terminal : '',
-      agent: isAgent(saved.agent) ? saved.agent : 'handmux codex',
+      agent: typeof saved.agent === 'string' ? saved.agent : '',
     };
-    // Migrate the retired preset without replaying an unspecified conversation.
-    const legacy = localStorage.getItem('tw_startup_cmd') || '';
-    return startupDefaults(legacy === 'claude --continue' ? 'claude' : legacy);
-  } catch { return startupDefaults(); }
+    const legacy = localStorage.getItem('tw_startup_cmd');
+    return legacy ? {...empty, legacy} : empty;
+  } catch { return empty; }
+}
+
+type Launchers = ReturnType<typeof useTerminalLaunchers>;
+function resolveStartup(saved: StartupPreferences, launchers: Launchers): StartupPreferences {
+  // Never replay a retired Agent preset as a custom shell command while discovery is loading.
+  if (saved.legacy && launchers.length) {
+    const legacy = launchers.find(entry => entry.value === saved.legacy || entry.preset.legacyCommand === saved.legacy);
+    if (legacy) return {kind: 'agent', terminal: '', agent: legacy.value};
+    return {...empty, terminal: saved.legacy};
+  }
+  return saved;
+}
+
+export function useTerminalStartup(projectTerminal = false) {
+  const launchers = useTerminalLaunchers();
+  const [draft, setCommands] = useState(() => projectTerminal ? empty : readStartup());
+  const saved = resolveStartup(draft, launchers);
+  const selected = launchers.find(entry => entry.value === saved.agent)
+    ?? launchers.find(entry => entry.preset.preferred) ?? launchers[0];
+  const commands = {kind: saved.kind, terminal: saved.terminal, agent: selected?.value ?? ''};
+  const remember = (kind: StartupKind) => rememberStartup(kind, commands[kind], launchers);
+  const canLaunch = (history?: AgentHistoryRef) => !!selected && (!history ||
+    (selected.descriptor.capabilities.sessionHistory === true && history.agentId === selected.descriptor.id));
+  return {commands, setCommands, remember, canLaunch};
 }
 
 // Only persist the selected launcher. History references and the other draft stay in memory.
-export function rememberStartup(kind: StartupKind, command: string): void {
+export function rememberStartup(kind: StartupKind, command: string, launchers: Launchers = []): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({...readStartup(), kind, [kind]: command}));
+    const saved = resolveStartup(readStartup(), launchers);
+    localStorage.setItem(KEY, JSON.stringify({terminal: saved.terminal, agent: saved.agent, kind, [kind]: command}));
     localStorage.removeItem('tw_startup_cmd');
   } catch { /* A denied preference must not block creation. */ }
 }

@@ -1,3 +1,4 @@
+import { builtinHistory } from '../src/agents/builtinHistory.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1770,13 +1771,13 @@ describe('AgentRuntime composition root', () => {
         id: 'claude', capabilities: expect.objectContaining({
           inbox: true, conversation: true, conversationRestart: false, interaction: false,
           sessionControl: false, subscriptionUsage: true,
-        }), capabilityMetadata: { conversation: { experimental: true } },
+        }), capabilityMetadata: { conversation: { experimental: true }, terminalLaunch: {command:'claude', legacyCommand:'claude --continue'} },
       }),
       expect.objectContaining({
         id: 'codex', capabilities: expect.objectContaining({
           inbox: true, conversation: true, conversationRestart: true, interaction: true,
           sessionControl: false, subscriptionUsage: true,
-        }), capabilityMetadata: { conversation: { experimental: false } },
+        }), capabilityMetadata: { conversation: { experimental: false }, terminalLaunch: {command:'handmux codex', preferred:true} },
       }),
     ]));
     expect(runtime.capabilities().filter((item) => item.id !== 'codex')
@@ -2255,4 +2256,30 @@ it.each([true,false])('retries a failed metadata handoff on at most two verified
     await vi.waitFor(()=>expect(inspectForeground.mock.calls.length).toBeGreaterThan(before));
   }
   expect(save).toHaveBeenCalledTimes(recovers?2:3);
+});
+
+it('publishes only the public preset and routes native history through a new adapter declaration', async () => {
+  const preset = {command: 'future chat', privateField: 'private'};
+  const read = vi.fn(async () => [{sessionId:'id1', cwd:'/dev', title:'t', updatedAt:1}]);
+  const agent = adapter('future', {terminalLaunch: {apiVersion:1, preset,
+    history:{keys:['FUTURE_HOME'], resumeArg:'--restore', read}}});
+  const basic = adapter('basic', {terminalLaunch: {apiVersion:1, preset:{command:'basic'}}});
+  const runtime = new AgentRuntime({
+    adapters:[agent,basic,adapter('no-launch')], panes:new TestPanes([]),
+    process:{inspectForeground:async()=>null}, stateDirectory:directory(), authToken:AUTH_TOKEN,
+  });
+  runtimes.push(runtime);
+  expect(runtime.capabilities().map(item => item.capabilityMetadata)).toEqual([
+    {terminalLaunch:{command:'future chat'}}, {terminalLaunch:{command:'basic'}}, undefined,
+  ]);
+  const environment = vi.fn(async () => ({FUTURE_HOME:'/dev'}));
+  const history = builtinHistory({ adapters:runtime.adapters, active:()=>[], bound:()=>[], environment });
+  expect(history.supports('future')).toBe(true);
+  expect(history.supports('basic')).toBe(false);
+  expect(history.supports('no-launch')).toBe(false);
+  const launch = await history.terminal({agentId:'future',sessionId:'id1'},'/dev',{tmuxSession:'$1'},new AbortController().signal);
+  expect(environment).toHaveBeenCalledWith(['HOME','PATH','FUTURE_HOME'],{tmuxSession:'$1',signal:expect.any(AbortSignal)});
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({agentId:'future',sessionId:'id1', env:expect.objectContaining({FUTURE_HOME:'/dev'})}));
+  expect(launch.command).toBe('future chat --restore id1');
+  launch.release();
 });

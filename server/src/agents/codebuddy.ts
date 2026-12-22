@@ -1,3 +1,4 @@
+import { nativeTerminalLaunch } from './nativeTerminalLaunch.js';
 // The CodeBuddy Code agent adapter. Everything here is what Handmux knows that is SPECIFIC to CodeBuddy;
 // the shared engine consumes this descriptor like any other provider.
 //
@@ -105,6 +106,7 @@ export const codebuddy: AgentAdapter = {
   // The classification of its `src`→kind events lives in ../../codebuddyEvents.ts, next to the shared
   // Hook vocabulary, because that is the module the Connector consumes.
   capabilities: {
+    terminalLaunch: nativeTerminalLaunch({ command: 'codebuddy' }, '--resume', ['CODEBUDDY_CONFIG_DIR']),
     cliLaunch: { apiVersion: 1 as const },
     inbox: { apiVersion: 1 as const },
     conversation: { apiVersion: 1 as const, experimental: true },

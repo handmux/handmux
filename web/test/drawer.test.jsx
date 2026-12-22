@@ -214,6 +214,19 @@ describe('Drawer (bound sessions)', () => {
     expect(scroll.scrollTo).toHaveBeenCalledWith({ top: scroll.scrollHeight, behavior: 'smooth' });
   });
 
+  it('passes the original terminal identity with a window opened from the Drawer', async () => {
+    const session = { id: '$1', name: 'main', epoch: '21:111', logicalId: 'before' };
+    const window = shellWindow('@1', 'work');
+    getSessions.mockResolvedValue([session]);
+    persistentTopology([{ session, windows: [window] }]);
+    localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({main: true}));
+    const onManageWindow = vi.fn();
+    await render({bound: ['main'], onManageWindow});
+    await vi.waitFor(() => expect(container.querySelector('.session-window-menu')).not.toBeNull());
+    await act(async () => container.querySelector('.session-window-menu').click());
+    expect(onManageWindow).toHaveBeenCalledWith('main', window, session, [window]);
+  });
+
   it('requests topology only for expanded bound sessions', async () => {
     getSessionTopology.mockClear();
     localStorage.setItem('handmux.drawer.expanded-sessions', JSON.stringify({ main: true, server: false }));
@@ -1168,15 +1181,26 @@ describe('Drawer (bound sessions)', () => {
       expect([...container.querySelectorAll('.drawer-orphan-btn')]).toHaveLength(3);
     });
 
-    it('在终端中继续 fires onTakeoverRequest for idle; disabled for busy / no history', async () => {
+    it('does not apply the same busy history hint to two processes in the same directory', async () => {
+      await render({ orphans: [orphans[1], { ...orphans[1], pid: 201 }] });
+      await act(async () => container.querySelector('.drawer-orphans-head').click());
+      expect([...container.querySelectorAll('.drawer-orphan-btn')].every(button => !button.disabled)).toBe(true);
+      expect(container.querySelector('.drawer-orphan-msg')).toBeNull();
+      expect(container.textContent).toContain('PID 201');
+    });
+
+    it('opens an exact preview even for missing or busy directory hints and only disables missing cwd', async () => {
       const onTakeoverRequest = vi.fn();
-      await render({ orphans, onTakeoverRequest });
+      await render({ orphans: [...orphans, {pid: 400, cwd: ''}], onTakeoverRequest });
       await act(async () => { container.querySelector('.drawer-orphans-head').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
       const btns = [...container.querySelectorAll('.drawer-orphan-btn')];
       expect(btns[0].disabled).toBe(false); // idle + session
-      expect(btns[1].disabled).toBe(true);  // busy
-      expect(btns[2].disabled).toBe(true);  // no resumable history
-      expect(btns[2].getAttribute('title')).toBe('没有可继续的对话');
+      expect(btns[1].disabled).toBe(false);
+      expect(btns[2].disabled).toBe(false);
+      expect(btns[3].disabled).toBe(true);
+      expect(container.querySelector('.drawer-orphan-msg')).toBeNull();
+      expect(container.textContent).not.toContain('PID 100');
+      expect(btns[3].getAttribute('title')).toBe('没有可继续的对话');
       await act(async () => { btns[0].dispatchEvent(new MouseEvent('click', { bubbles: true })); });
       expect(onTakeoverRequest).toHaveBeenCalledWith(orphans[0]);
     });

@@ -2011,6 +2011,29 @@ describe('App management dimensions', () => {
       } finally { spy.mockRestore(); }
     });
 
+  it.each([
+    ['TMUX_TOPOLOGY_CHANGED', '请刷新后重新选择窗口'],
+    ['TMUX_WINDOW_LINKED', '多个终端共用'],
+  ])('keeps the original tmux window confirmation scoped and never retries %s', async (code, message) => {
+    const expected = { ...session, epoch: '7:101' };
+    localStorage.setItem('tw_bound', JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([expected]);
+    api.getWindows.mockResolvedValue([staleWindow, { ...staleWindow, id: '@2' }]);
+    api.getPanes.mockResolvedValue(stalePanes);
+    await renderApp();
+    await act(async () => { await windowBarProps().onManageWindow(staleWindow); });
+    fireEvent.click(screen.getByRole('button', { name: '删除窗口' }));
+    api.getSessions.mockResolvedValue([{ ...session, epoch: '8:102' }]);
+    api.getWindows.mockResolvedValue([staleWindow]);
+    api.deleteWindow.mockRejectedValueOnce(new ApiError('changed', 409, null, code));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除?再点一次' }));
+    await flush();
+    expect(api.deleteWindow.mock.calls).toEqual([[staleWindow.id, 'window', expected]]);
+    expect(screen.queryByRole('button', { name: '删除窗口' })).toBeNull();
+    expect(requiredElement(document, '.action-toast').textContent).toContain(message);
+    expect(getBoundSessions()).toEqual([session.name]);
+  });
+
   it.each(['gone', 'survived', 'replaced', 'unavailable', 'incomplete'] as const)(
     'verifies the tmux session after a last-window delete (%s)', async outcome => {
       await renderManagedSession();
@@ -2036,6 +2059,7 @@ describe('App management dimensions', () => {
       }]);
       confirm();
       await flush();
+      expect(api.deleteWindow).toHaveBeenLastCalledWith(staleWindow.id, 'session', session);
       expect(api.getSessionTopology).toHaveBeenCalledWith([session.id], { fresh: true });
       expect(getBoundSessions()).toEqual(outcome === 'gone' ? [] : [session.name]);
       if (outcome === 'gone') {

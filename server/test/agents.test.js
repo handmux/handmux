@@ -324,7 +324,7 @@ describe('scanOrphans + takeover across agents', () => {
     const sessionsDir = path.join(home, '.codex', 'sessions');
     const cwd = '/home/user/proj';
     const id = 'dddddddd-0000-0000-0000-000000000009';
-    seedRollout(sessionsDir, { y: '2026', m: '06', d: '29', id, cwd, lastUser: 'wire codex', mtime: 2_000_000 });
+    const file = seedRollout(sessionsDir, { y: '2026', m: '06', d: '29', id, cwd, lastUser: 'wire codex', mtime: 2_000_000 });
 
     const PS = '  777 1 S+ 02:03:04 ttys010 codex';
     const PANES = '/dev/ttys000|35089';
@@ -339,6 +339,8 @@ describe('scanOrphans + takeover across agents', () => {
     expect(rows[0]).toMatchObject({ pid: 777, agent: 'codex', agentLabel: 'Codex CLI', cwd, sessionId: id, snippet: 'wire codex' });
 
     // takeover: capture the command the driver builds (via newSession's 3rd arg).
+    vi.spyOn(getAgent('codex').sessions, 'sourceSession').mockResolvedValue({ sessionId: id, file });
+    vi.spyOn(getAgent('codex').sessions, 'verifyHandoff').mockResolvedValue(true);
     let spawnedCmd = null;
     const commands = {
       listSessions: async () => [],
@@ -350,7 +352,7 @@ describe('scanOrphans + takeover across agents', () => {
     const out = await takeoverOrphan(
       {
         commands, scanFn: async () => rows, delay: () => Promise.resolve(), killProc: () => {},
-        processContext: { inspectForegroundFresh: async () => ({ pid: 91, startedAt: 123, tty: 'ttys010' }) },
+        processContext: { inspectProcess: async pid => ({pid, startedAt: 123}), inspectForegroundFresh: async () => ({ pid: 91, startedAt: 123, tty: 'ttys010' }) },
       },
       { pid: 777, sessionId: id, kill: false },
     );

@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 
-vi.mock('../src/api.js', () => ({ getSessionTopology: vi.fn(async () => [{ id: '$1', name: 'jly' }, { id: '$2', name: 'work' }].map(session => ({session:{ ...session, epoch:'1:1' }}))) }));
+vi.mock('../src/api.js', () => ({ getOrphans: vi.fn(async pid => [{ ...orphan, pid, sessionId: 'confirmed', processStart: 12 }]), getSessionTopology: vi.fn(async () => [{ id: '$1', name: 'jly' }, { id: '$2', name: 'work' }].map(session => ({session:{ ...session, epoch:'1:1' }}))) }));
 
 import OrphanTakeoverSheet from '../src/components/OrphanTakeoverSheet.jsx';
-import { getSessionTopology } from '../src/api.js';
+import { getOrphans, getSessionTopology } from '../src/api.js';
 import { ApiError } from '../src/apiErrors.js';
 
 let container; let root;
@@ -17,6 +17,45 @@ const render = async (props) => { await act(async () => { root.render(<OrphanTak
 const click = async (el) => { await act(async () => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); }); };
 
 describe('OrphanTakeoverSheet', () => {
+  it('only allows the exact source preview and ignores late responses for a previous process', async () => {
+    let finish;
+    getOrphans.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await render({});
+    expect(container.querySelector('.bind-confirm').disabled).toBe(true);
+    expect(container.textContent).not.toContain(orphan.snippet);
+    getOrphans.mockResolvedValueOnce([]);
+    await render({ orphan: { ...orphan, pid: 200 } });
+    await act(async () => finish([{ ...orphan, processStart: 12 }]));
+    expect(container.querySelector('.bind-confirm').disabled).toBe(true);
+    expect(container.querySelector('[role=alert]').textContent).toContain('原对话');
+    expect(container.textContent).not.toContain(orphan.snippet);
+  });
+
+  it.each(['.settings-backdrop', '.settings-close', '.bind-actions button:first-child', null])(
+    'aborts pending handoff on close or unmount (%s)', async selector => {
+      const onConfirm = vi.fn(() => new Promise(() => {}));
+      await render({ onConfirm });
+      await click(container.querySelector('.bind-confirm'));
+      const { signal } = onConfirm.mock.calls[0][0];
+      expect(signal.aborted).toBe(false);
+      if (selector) await click(container.querySelector(selector));
+      else await render({ open: false });
+      expect(signal.aborted).toBe(true);
+    });
+
+  it('retries unavailable and busy sources only on demand', async () => {
+    getOrphans.mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...orphan, processStart: 12, state: 'busy' }]);
+    const retry = () => [...container.querySelectorAll('button')].find(b => b.textContent === '重试');
+    await render({});
+    expect(container.querySelector('.bind-confirm').disabled).toBe(true);
+    await click(retry());
+    expect(container.textContent).toContain('运行中');
+    expect(container.querySelector('.bind-confirm').disabled).toBe(true);
+    await click(retry());
+    expect(retry()).toBeUndefined();
+    expect(container.querySelector('.bind-confirm').disabled).toBe(false);
+  });
+
   it('defaults to new session + kill on, lists existing sessions as targets', async () => {
     await render({});
     const targets = [...container.querySelectorAll('.orphan-targets:not(.orphan-kill) .fontbtn')];
@@ -68,7 +107,7 @@ describe('OrphanTakeoverSheet', () => {
     await enterName('');
     expect(container.querySelector('.orphan-cmd')).toBeNull();
     await click(container.querySelector('.bind-confirm'));
-    expect(onConfirm).toHaveBeenCalledWith({ target: { mode: 'new' }, kill: true });
+    expect(onConfirm).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), sessionId: 'confirmed', processStart: 12, target: { mode: 'new' }, kill: true });
   });
 
   it.each([['bad name', '只能用'], [' valid', '只能用'], ['valid ', '只能用'], [' ', '只能用'], ['x'.repeat(17), '只能用'], ['work', '已存在']])(
@@ -84,7 +123,15 @@ describe('OrphanTakeoverSheet', () => {
       expect(container.querySelector('[role=alert]')).toBeNull();
       expect(container.querySelector('.orphan-cmd').textContent).toBe('handmux open My--Work-');
       await click(container.querySelector('.bind-confirm'));
-      expect(onConfirm).toHaveBeenCalledWith({ target: { mode: 'new' }, kill: true, name: 'My--Work-' });
+      expect(onConfirm).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), sessionId: 'confirmed', processStart: 12, target: { mode: 'new' }, kill: true, name: 'My--Work-' });
+    });
+
+  it.each([['ORPHAN_SOURCE_UNVERIFIED', '原对话'], ['ORPHAN_TRANSFERRING', '正在转入终端']])(
+    'explains why the handoff could not start (%s)', async (code, message) => {
+      const onConfirm = vi.fn().mockRejectedValueOnce(new ApiError('handoff', 409, null, code));
+      await render({ onConfirm });
+      await click(container.querySelector('.bind-confirm'));
+      expect(container.querySelector('[role=alert]').textContent).toContain(message);
     });
 
   it.each([['ORPHAN_NAME_TAKEN', '已存在'], ['ORPHAN_NAME_INVALID', '只能用']])(
@@ -98,7 +145,7 @@ describe('OrphanTakeoverSheet', () => {
       expect(container.querySelector('.orphan-cmd')).toBeNull();
       await enterName('retry');
       await click(container.querySelector('.bind-confirm'));
-      expect(onConfirm).toHaveBeenLastCalledWith({ target: { mode: 'new' }, kill: true, name: 'retry' });
+      expect(onConfirm).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal), sessionId: 'confirmed', processStart: 12, target: { mode: 'new' }, kill: true, name: 'retry' });
     });
 
   it('confirms into an existing session with kill toggled off', async () => {
@@ -108,7 +155,7 @@ describe('OrphanTakeoverSheet', () => {
     await click(targets[1]); // 'jly' → $1
     await click([...container.querySelectorAll('.orphan-kill .fontbtn')][1]); // 保留 → kill off
     await click(container.querySelector('.bind-confirm'));
-    expect(onConfirm).toHaveBeenCalledWith({ target: { mode: 'window', session: '$1', expected: { id: '$1', name: 'jly', epoch: '1:1' } }, kill: false, name: undefined });
+    expect(onConfirm).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), sessionId: 'confirmed', processStart: 12, target: { mode: 'window', session: '$1', expected: { id: '$1', name: 'jly', epoch: '1:1' } }, kill: false, name: undefined });
     expect(localStorage.getItem('tw_orphan_kill')).toBe('0'); // choice remembered
   });
 
