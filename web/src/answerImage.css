@@ -60,31 +60,31 @@
 
 .answer-image-page footer {
   box-sizing: border-box;
-  padding: 36px 0 0 47px;
-  background: url('/icons/logo.svg') left 39px / 36px 36px no-repeat,
-    linear-gradient(#e8edf1, #e8edf1) 0 19px / 100% .75px no-repeat;
+  padding: 29px 0 0 40px;
+  background: url('/icons/logo.svg') left 31px / 31px 31px no-repeat,
+    linear-gradient(#e8edf1, #e8edf1) 0 15px / 100% .75px no-repeat;
   color: #65717d;
-  font: 12px/16px system-ui, sans-serif;
+  font: 11px/14px system-ui, sans-serif;
 }
 .answer-image-page footer div {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   white-space: nowrap;
   overflow-wrap: normal;
 }
 .answer-image-page footer div > * { flex: none; }
 .answer-image-page .answer-image-source {
   margin-right: auto;
-  padding: 2px 8px 2px 24px;
+  padding: 2px 7px 2px 21px;
   border-radius: 12px;
-  background: #f1f3f5 url('/icons/github.svg') 7px center / 13px 13px no-repeat;
-  font: 500 11px/16px system-ui, sans-serif;
+  background: #f1f3f5 url('/icons/github.svg') 6px center / 11px 11px no-repeat;
+  font: 500 10px/14px system-ui, sans-serif;
   color: #394553;
 }
 .answer-image-page footer strong {
-  font: 650 17px/20px ui-rounded, -apple-system, system-ui, sans-serif;
+  font: 650 15px/18px ui-rounded, -apple-system, system-ui, sans-serif;
   letter-spacing: -.45px;
   color: #202936;
 }
-.answer-image-page footer small { display: block; margin-top: 6px; font-size: 11px; }
+.answer-image-page footer small { display: block; margin-top: 4px; font-size: 10px; }
