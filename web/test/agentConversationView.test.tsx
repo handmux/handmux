@@ -3241,10 +3241,10 @@ describe('generic Agent Conversation UI', () => {
       } },
     ] })} />, { wrapper: OverlayProvider });
     expect(resolveAnswerPrompt).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '生成长图' }));
+    fireEvent.click(screen.getByRole('button', { name: '分享会话' }));
     expect(await screen.findByRole('checkbox', { name: '包含我的提问' })).toBeTruthy();
     expect(resolveAnswerPrompt).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '生成' }));
+    fireEvent.click(screen.getByRole('button', { name: '生成长截图' }));
     expect(resolveAnswerPrompt).toHaveBeenCalledWith('durable:answer', expect.any(AbortSignal));
   });
 
@@ -3259,7 +3259,7 @@ describe('generic Agent Conversation UI', () => {
         role: 'assistant', content: [{ type: 'text', text: '回答' }],
       } },
     ] })} />, { wrapper: OverlayProvider });
-    fireEvent.click(screen.getByRole('button', { name: '生成长图' }));
+    fireEvent.click(screen.getByRole('button', { name: '分享会话' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '包含我的提问' }).checked).toBe(true);
   });
 
@@ -3391,7 +3391,7 @@ describe('generic Agent Conversation UI', () => {
       const actions = row.querySelector('.chat-answer-actions')!;
       expect(actions.firstElementChild?.classList.contains('chat-ts')).toBe(true);
       expect(Array.from(actions.querySelectorAll('button'), button => button.getAttribute('aria-label')))
-        .toEqual(['复制回答 Markdown', '生成长图', '回答信息']);
+        .toEqual(['复制回答 Markdown', '分享会话', '回答信息']);
       move(900); // The answer ends exactly at the bottom, with the footer still below.
       expect(jump()).toBeTruthy();
       move(918); // The action bar is visible.

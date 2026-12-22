@@ -144,6 +144,7 @@ export function AnswerImageDialog({ text, prompt, close }: {
               <input type="checkbox" checked={include} onChange={event => setInclude(event.target.checked)} />
               {t('chat.answerImage.include')}
             </label>}
+            {status === 'ready' && <p>{t('chat.answerImage.hint')}</p>}
             {status === 'failed' && <p role="alert" className="cc-queue-dialog-error">{t('chat.answerImage.failed')}</p>}
             <div className="settings-confirm-actions">
               <button type="button" ref={cancelRef} onClick={cancel}>{t('common.cancel')}</button>
