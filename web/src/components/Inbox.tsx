@@ -4,7 +4,8 @@ import { VIEW_LABEL, relTime, viewCounts } from '../inbox.js';
 import { t } from '../i18n';
 import type { InboxRow, InboxView } from '../inbox.js';
 import type { ClaudeHooksStatus } from '../hooks/useServerConfig.js';
-import { terminalSessionLabel } from '../terminalSessions.js';
+import { useAgentCatalogDescriptor } from '../agentCatalog.js';
+import { terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 
 interface InboxGroup {
   key: string;
@@ -23,6 +24,14 @@ interface InboxProps {
   reconnecting?: boolean;
   hooksStatus: ClaudeHooksStatus | null;
   onEnableHooks?: (() => Promise<unknown>) | null;
+}
+
+function InboxLocation({ row }: { row: InboxRow }) {
+  const { descriptor } = useAgentCatalogDescriptor(row.agent ?? '');
+  const label = row.projectAgent?.roleName || row.projectTerminal?.terminalName || terminalWindowLabel({
+    id: row.window, name: row.windowName, autoName: descriptor?.label || row.agent || '',
+  });
+  return <span className="inbox-loc">{label}</span>;
 }
 
 // Top-bar inbox: tray icon + a single priority dot (orange needs > green done > blue working) that
@@ -115,7 +124,7 @@ export default function Inbox({
                     <div className="inbox-row-head">
                       <span className={`inbox-chip ${r.view}`}>{VIEW_LABEL[r.view]}</span>
                       <AgentMark agent={r.agent} />
-                      <span className="inbox-loc">{r.projectAgent?.roleName || r.projectTerminal?.terminalName || r.windowName || r.window}</span>
+                      <InboxLocation row={r} />
                       <span className="inbox-time">{relTime(r.ts, now)}</span>
                     </div>
                     {r.msg && <div className="inbox-msg">{r.msg}</div>}
