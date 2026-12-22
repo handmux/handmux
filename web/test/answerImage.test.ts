@@ -45,10 +45,20 @@ describe('answer image', () => {
       expect(page.querySelector('iframe, img, svg, style, [onclick], [srcset], .evil')).toBeNull();
       expect(page.innerHTML).not.toContain('tracker.example');
       expect(page.textContent).not.toContain('private');
+      expect(page.textContent).toContain('visible sibling');
       throw new Error('canvas failed');
     });
     await expect(exportAnswerImage({
-      text: '**answer**\n\n<span class="evil" style="background:url(https://tracker.example)">ok</span><span hidden>private</span><span style="display:none">private</span>',
+      text: [
+        '**answer**',
+        '<span class="evil" style="background:url(https://tracker.example)">ok</span>',
+        '<span hidden>private</span><span style="display:none">private</span>',
+        '<section hidden><b>private</b></section>',
+        '<section style="display:none">private</section>',
+        '<section style="visibility:collapse">private</section>',
+        '<section style="opacity:0%">private</section>',
+        '<section style="opacity:0.5">visible sibling</section>',
+      ].join('\n\n'),
       prompt: '<b>my question</b>', signal: new AbortController().signal,
     })).rejects.toThrow('canvas failed');
     expect(document.querySelector('.answer-image-page')).toBeNull();

@@ -69,19 +69,23 @@ function lineSpans(body: HTMLElement): Span[] {
 
 function answerBody(text: string, prompt?: string) {
   const body = document.createElement('article');
-  // Keep formatting but never import author styles, network resources or controls.
-  const content = DOMPurify.sanitize(renderMarkdown(text, { assistant: true }), {
-    ALLOWED_TAGS: 'p div span b strong em i s del u mark a sup sub br hr code pre blockquote h1 h2 h3 h4 h5 h6 ul ol li table caption thead tbody tfoot tr th td input details summary kbd'.split(' '),
-    ALLOWED_ATTR: ['hidden', 'style', 'start', 'colspan', 'rowspan', 'class', 'checked', 'data-md-source', 'data-md-math', 'data-chat-mermaid'],
-    ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true,
-  });
+  // Filtering tags first would unwrap hidden containers and expose their text.
+  const template = document.createElement('template');
+  template.innerHTML = renderMarkdown(text, { assistant: true });
   // Check explicit hiding before removing styles, while the fragment is inert.
-  for (const node of content.querySelectorAll<HTMLElement>('[hidden], [style]')) {
-    const { display, visibility, opacity, contentVisibility } = node.style;
-    if (node.hidden || display === 'none' || visibility === 'hidden' || contentVisibility === 'hidden'
-      || opacity === '0') node.remove();
+  for (const node of template.content.querySelectorAll<HTMLElement>('[hidden], [style]')) {
+    if (node.hasAttribute('hidden')) { node.remove(); continue; }
+    const style = node.style;
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+      || style.contentVisibility === 'hidden' || Number.parseFloat(style.opacity) <= 0)) node.remove();
     node.removeAttribute('style');
   }
+  // Keep formatting but never import author styles, network resources or controls.
+  const content = DOMPurify.sanitize(template.content, {
+    ALLOWED_TAGS: 'p div span b strong em i s del u mark a sup sub br hr code pre blockquote h1 h2 h3 h4 h5 h6 ul ol li table caption thead tbody tfoot tr th td input details summary kbd'.split(' '),
+    ALLOWED_ATTR: ['start', 'colspan', 'rowspan', 'class', 'checked', 'data-md-source', 'data-md-math', 'data-chat-mermaid'],
+    ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true,
+  });
   body.append(content);
   for (const node of body.querySelectorAll('[class]')) {
     if (!node.matches('pre > code') || !/^language-[\w+#-]+$/.test(node.className)) node.removeAttribute('class');
