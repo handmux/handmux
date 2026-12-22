@@ -60,8 +60,8 @@
 
 .answer-image-page footer {
   box-sizing: border-box;
-  padding: 8px var(--answer-inset) 8px calc(var(--answer-inset) + 40px);
-  background: #f1f5f9 url('/icons/logo.svg') var(--answer-inset) center / 31px 31px no-repeat;
+  padding: 14px var(--answer-inset) 14px calc(var(--answer-inset) + 37px);
+  background: #f1f5f9 url('/icons/logo.svg') var(--answer-inset) center / 28px 28px no-repeat;
   color: #65717d;
   font: 11px/14px system-ui, sans-serif;
 }
@@ -82,7 +82,7 @@
   color: #394553;
 }
 .answer-image-page footer strong {
-  font: 650 15px/18px ui-rounded, -apple-system, system-ui, sans-serif;
+  font: 650 14px/18px ui-rounded, -apple-system, system-ui, sans-serif;
   letter-spacing: -.45px;
   color: #202936;
 }
