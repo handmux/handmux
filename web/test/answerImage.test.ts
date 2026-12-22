@@ -37,8 +37,8 @@ describe('answer image', () => {
       const footer = page.querySelector('footer')!;
       expect(footer.previousElementSibling?.querySelector('article')).toBeTruthy();
       expect(footer.querySelector('strong')?.textContent).toBe('handmux');
-      expect(footer.querySelector('.answer-image-source')?.textContent).toBe('GitHub 开源');
-      expect(footer.querySelector('small')?.textContent).toBeTruthy();
+      expect(footer.querySelector('.answer-image-source')?.textContent).toBe('GitHub 开源免费');
+      expect(footer.querySelector('small')?.textContent).toBe('随时随地，掌控你的终端和Agent');
       expect(footer.querySelector('div > span:last-child')?.textContent).toBe('handmux.com');
       expect(page.textContent).toContain('<b>my question</b>');
       expect(page.querySelector('strong')?.textContent).toBe('answer');
