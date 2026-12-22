@@ -347,7 +347,7 @@ export default {
   'chat.answerImage.title': '分享会话',
   'chat.answerImage.hint': '将生成长截图，预览后可保存或分享。',
   'chat.answerImage.openSource': 'GitHub 开源',
-  'chat.answerImage.slogan': '一部手机，掌控所有终端和 Agent ｜ 免费，通用，无中转',
+  'chat.answerImage.slogan': '一部手机，掌控你的终端和 Agent ｜ 免费，通用，无中转',
   'chat.answerImage.include': '包含我的提问',
   'chat.answerImage.onlyAnswer': '未找到对应提问，仅生成回答图片。',
   'chat.answerImage.generate': '生成长截图',
