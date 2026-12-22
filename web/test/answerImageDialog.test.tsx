@@ -85,7 +85,7 @@ describe('answer image dialog', () => {
     vi.stubGlobal('navigator', { canShare: () => true, share });
     const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     open('question');
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '包含我的提问' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('switch', { name: '包含我的提问' }).checked).toBe(true);
     expect(generate).not.toHaveBeenCalled();
     click('生成长截图');
     const image = await screen.findByRole('img');
@@ -110,7 +110,7 @@ describe('answer image dialog', () => {
   it('excludes the question on request, handles retry and keeps saving available without sharing support', async () => {
     generate.mockRejectedValueOnce(new Error('private details')).mockResolvedValueOnce([first]);
     open('question');
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('switch'));
     click('生成长截图');
     expect((await screen.findByRole('alert')).textContent).toContain('无法生成长截图');
     expect(screen.queryByText('private details')).toBeNull();
@@ -143,7 +143,7 @@ describe('answer image dialog', () => {
     let finish!: (pages: Blob[]) => void;
     generate.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     const view = open();
-    expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('switch').checked).toBe(true);
     expect(screen.queryByText(/仅生成回答图片/)).toBeNull();
     click('生成长截图');
     expect(screen.getByRole('status').textContent).toContain('正在生成长截图');
@@ -168,7 +168,7 @@ it('resolves earlier questions only after confirmation and cancels on close', as
   click('分享会话');
   expect(lookup).not.toHaveBeenCalled();
   expect(screen.queryByRole('status')).toBeNull();
-  expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>('switch').checked).toBe(true);
   click('生成长截图');
   expect(screen.getByRole('status').textContent).toContain('正在生成长截图');
   expect(screen.queryByText(/仅生成回答图片/)).toBeNull();
@@ -200,7 +200,7 @@ it('skips history entirely when unchecked and keeps the same title after renderi
   generate.mockResolvedValue([first]);
   render(<OverlayProvider><AnswerActions text={answer} prompt={lookup} info={undefined}>12:34</AnswerActions></OverlayProvider>);
   click('分享会话');
-  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('switch'));
   click('生成长截图');
   await screen.findByRole('img');
   expect(screen.getByRole('dialog', { name: '分享会话' })).toBeTruthy();

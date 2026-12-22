@@ -3242,7 +3242,7 @@ describe('generic Agent Conversation UI', () => {
     ] })} />, { wrapper: OverlayProvider });
     expect(resolveAnswerPrompt).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '分享会话' }));
-    expect(await screen.findByRole('checkbox', { name: '包含我的提问' })).toBeTruthy();
+    expect(await screen.findByRole('switch', { name: '包含我的提问' })).toBeTruthy();
     expect(resolveAnswerPrompt).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '生成长截图' }));
     expect(resolveAnswerPrompt).toHaveBeenCalledWith('durable:answer', expect.any(AbortSignal));
@@ -3260,7 +3260,7 @@ describe('generic Agent Conversation UI', () => {
       } },
     ] })} />, { wrapper: OverlayProvider });
     fireEvent.click(screen.getByRole('button', { name: '分享会话' }));
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: '包含我的提问' }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('switch', { name: '包含我的提问' }).checked).toBe(true);
   });
 
   it('copies the original final Markdown and shows only reported answer facts in a dismissible popover', async () => {

@@ -12,7 +12,7 @@ interface Options { text: string; prompt?: string; signal: AbortSignal }
 interface Span { top: number; bottom: number }
 
 const INSET = 24;
-const FOOTER_HEIGHT = 62;
+const FOOTER_HEIGHT = 78;
 const PAGE_OVERHEAD = 2 * INSET + FOOTER_HEIGHT;
 const MAX_PIXELS = 10_000_000;
 const MAX_HEIGHT = 14_000;

@@ -140,11 +140,17 @@ export function AnswerImageDialog({ text, prompt, close }: {
           <div className="settings-confirm cc-confirm-dialog answer-image-confirm" role="dialog" aria-modal="true"
             aria-label={t('chat.answerImage.title')}>
             <h2>{t('chat.answerImage.title')}</h2>
-            {busy ? <p role="status">{t('chat.answerImage.busy')}</p> : <label>
-              <input type="checkbox" checked={include} onChange={event => setInclude(event.target.checked)} />
-              {t('chat.answerImage.include')}
-            </label>}
-            {status === 'ready' && <p>{t('chat.answerImage.hint')}</p>}
+            {busy ? <p role="status">{t('chat.answerImage.busy')}</p> : <>
+              {status === 'ready' && <p>{t('chat.answerImage.hint')}</p>}
+              <label>
+                {t('chat.answerImage.include')}
+                <span className="cmd-switch">
+                  <input type="checkbox" role="switch" checked={include} onChange={event => setInclude(event.target.checked)} />
+                  <span className="cmd-switch-track" aria-hidden="true" />
+                  <span className="cmd-switch-knob" aria-hidden="true" />
+                </span>
+              </label>
+            </>}
             {status === 'failed' && <p role="alert" className="cc-queue-dialog-error">{t('chat.answerImage.failed')}</p>}
             <div className="settings-confirm-actions">
               <button type="button" ref={cancelRef} onClick={cancel}>{t('common.cancel')}</button>
