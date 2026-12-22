@@ -1,6 +1,7 @@
 // Run from web/ with Playwright and its Chromium and WebKit browsers installed.
 // Exercise the real SSE parser, conversation hook and view with a local memory stream.
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { build } = require('esbuild');
 const { chromium, webkit } = require('playwright');
 
@@ -11,12 +12,15 @@ async function check(engine, files) {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://fixture.test/**', route => {
-      const path = new URL(route.request().url()).pathname;
-      if (path === '/') return route.fulfill({
+      const pathname = new URL(route.request().url()).pathname;
+      if (/^\/icons\/[\w-]+\.svg$/.test(pathname)) {
+        return route.fulfill({ path: path.join(__dirname, '../public', pathname) });
+      }
+      if (pathname === '/') return route.fulfill({
         contentType: 'text/html',
         body: '<meta name="viewport" content="width=device-width"><main style="display:flex;flex-direction:column;height:400px"></main><script type="module" src="/stdin.js"></script>',
       });
-      const file = files.find(entry => entry.path.endsWith(path));
+      const file = files.find(entry => entry.path.endsWith(pathname));
       return file ? route.fulfill({ contentType: 'text/javascript', body: Buffer.from(file.contents) }) : route.abort();
     });
     await page.addInitScript(() => {
@@ -156,6 +160,8 @@ async function main() {
       window.showRun = run => root.render(<App run={run} />);
       window.showRun(window.run);
     `, loader: 'tsx', resolveDir: process.cwd() },
+    // Vite serves public icons at the root. Keep imported ?raw SVGs as text.
+    external: ['/icons/*.svg'],
     loader: { '.svg': 'text', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
     bundle: true, write: false, jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     format: 'esm', splitting: true, outdir: 'dist',
