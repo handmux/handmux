@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { listWindows } from '../src/tmux/commands.js';
+import { defaultShellName, listWindows } from '../src/tmux/commands.js';
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal(),
@@ -25,4 +25,19 @@ describe('tmux UTF-8 output', () => {
       expect.any(Function),
     );
   });
+});
+
+it('reads inherited options for windows and never exposes paths or custom startup commands', async () => {
+  const read = vi.mocked(execFile);
+  for (const [session, flags, output, expected] of [
+    [undefined, ['-gv'], '/bin/zsh\n\n', 'zsh'],
+    ['$3', ['-Av', '-t', '$3'], '/usr/local/bin/fish\n\n', 'fish'],
+    ['$4', ['-Av', '-t', '$4'], '/bin/bash\nexec other\n', null],
+    [undefined, ['-gv'], '/bin/zsh\n', null],
+  ]) {
+    read.mockImplementationOnce((_file, _args, _options, callback) => callback(null, output, ''));
+    await expect(defaultShellName(session)).resolves.toBe(expected);
+    expect(read).toHaveBeenLastCalledWith('tmux', ['-u', 'show-options', ...flags, 'default-shell',
+      ';', 'show-options', ...flags, 'default-command'], expect.objectContaining({ timeout: 2500 }), expect.any(Function));
+  }
 });

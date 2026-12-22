@@ -63,7 +63,8 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null);
   const [commands, setCommands] = useState(readStartup);
-  const [history, setHistory] = useState<HistoryChoice>();
+  const [choice, setHistory] = useState<HistoryChoice>();
+  const history = view === 'agent' ? choice : undefined;
   const [pickerOpen, setPickerOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -149,6 +150,7 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
   };
 
   const showDesktopCommand = !name.trim().startsWith('-'); // handmux open rejects names starting with a dash.
+  const nameLabel = t(view === 'agent' ? 'bind.agentName' : 'bind.sessionName');
   const title = t(view === 'pick' ? 'bind.title' : view === 'agent' ? 'bind.createAgent' : 'bind.createTerminal');
   return (
     <>
@@ -224,11 +226,11 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 </div>
               </div>}
               <div className="opt">
-                <div className="settings-label">{t('bind.sessionName')}</div>
+                <div className="settings-label">{nameLabel}</div>
                 <input
                   ref={inputRef}
                   className="bind-input"
-                  aria-label={t('bind.sessionName')}
+                  aria-label={nameLabel}
                   value={name}
                   placeholder={t('bind.namePlaceholder')}
                   onChange={(e) => { setName(e.target.value); setError(''); }}
@@ -240,12 +242,12 @@ export default function BindSession({ open, onClose, onBound, onExistingBound = 
                 />
               </div>
               <div className="opt">
-                <StartupCmdPicker kind={view} value={commands[view]} disabled={busy}
+                <StartupCmdPicker kind={view} backend={backend} value={commands[view]} disabled={busy}
                   onChange={cmd => setCommands({...commands, [view]: cmd})} directory={{
                   value: cwd || t('bind.homeDirDefault'), choose: () => setPickerOpen(true),
                   resetLabel: t('bind.reset'), reset: cwd ? () => {setCwd(null); setHistory(undefined); setError('');} : null,
                 }} history={{
-                  source: {cwd: cwd || '', backend}, choice: history, onChange: choice => {setHistory(choice); setError('');},
+                  cwd: cwd || '', choice: history, onChange: choice => {setHistory(choice); setError('');},
                 }} />
               </div>
             {error && <div className="bind-error" role="alert">{error}</div>}

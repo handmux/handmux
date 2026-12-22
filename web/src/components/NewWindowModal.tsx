@@ -20,7 +20,7 @@ export interface NewWindowModalProps {
   paneId?: string | null;
   useHomeDirectory?: boolean;
   session?: (TerminalSessionIdentity & {id: string}) | null;
-  defaultCwd?:string;initialCommand?:string;rememberCommand?:boolean;title?:string;
+  projectCwd?: string | undefined;
   className?:string;
 }
 
@@ -38,30 +38,32 @@ export default function NewWindowModal(props: NewWindowModalProps) {
   return props.open ? <WindowForm key={JSON.stringify([props.session?.id, props.paneId])} {...props}/> : null;
 }
 
-function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = false,defaultCwd:projectCwd,initialCommand,rememberCommand=true,title,className='' }: NewWindowModalProps) {
+function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = false, projectCwd, className = '' }: NewWindowModalProps) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [cwd, setCwd] = useState<string | null>(null); // null → server inherits the pane's dir
   const [defaultCwd, setDefaultCwd] = useState(projectCwd ?? ''); // pane cwd, shown as the default label
-  const [commands, setCommands] = useState(() => initialCommand === undefined ? readStartup() : startupDefaults(initialCommand));
-  const {kind} = commands;
+  const projectTerminal = projectCwd !== undefined;
+  const title = t(projectTerminal ? 'project.terminal.new' : 'newwindow.title');
+  const [commands, setCommands] = useState(() => projectTerminal ? startupDefaults() : readStartup());
+  const kind = projectTerminal ? 'terminal' : commands.kind;
   const cmd = commands[kind];
-  const [history, setHistory] = useState<HistoryChoice>();
+  const [choice, setHistory] = useState<HistoryChoice>();
+  const history = kind === 'agent' ? choice : undefined;
   const [pickerOpen, setPickerOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    if (paneId && !projectCwd) fetchPaneCwd(paneId).then((response) => {
+    if (paneId && !projectTerminal) fetchPaneCwd(paneId).then((response) => {
       const paneCwd = cwdOf(response);
       if (!cancelled) setDefaultCwd(paneCwd || '');
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [paneId]);
+  }, [paneId, projectTerminal]);
   useBackButton(pickerOpen, () => setPickerOpen(false));
 
   const backend = session ? terminalSessionBackend(session) : 'tmux';
-  const projectTerminal = !!projectCwd && !session;
   const nameLabel = t(projectTerminal ? 'newwindow.terminalName' : 'newwindow.window_name');
   const directory = cwd || defaultCwd || (paneId ? null : '');
   const submit = async (): Promise<void> => {
@@ -70,10 +72,10 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
     if (n && !NAME_RE.test(n)) { setError(t('newwindow.name_rule')); return; }
     setBusy(true);
     setError('');
-    if (rememberCommand && !projectTerminal) rememberStartup(kind, cmd);
+    if (!projectTerminal) rememberStartup(kind, cmd);
     try {
       if (history) await onCreate(n, history.row.cwd, history.ref);
-      else await onCreate(n, cwd || (projectCwd?defaultCwd:undefined) || undefined, cmd || undefined);
+      else await onCreate(n, cwd || (projectTerminal ? defaultCwd : undefined), cmd || undefined);
     } catch (cause) {
       if (history) setError(historyError(cause, cause instanceof Error ? cause.message : undefined));
       else if(cause instanceof Error&&cause.message)setError(cause.message);
@@ -83,10 +85,10 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
 
   return (
     <>
-      <AgentHistorySheet title={title??t('newwindow.title')} onClose={onClose} className={`creation-sheet ${className}`}>
+      <AgentHistorySheet title={title} onClose={onClose} className={`creation-sheet ${className}`}>
         <div className="settings-head">
           <span className="bind-sheet-back is-hidden" aria-hidden="true" />
-          <span className="settings-title">{title??t('newwindow.title')}</span>
+          <span className="settings-title">{title}</span>
           <button className="settings-close" onClick={onClose} aria-label={t('common.close')}><XIcon /></button>
         </div>
         <div className="bind-sheet-body bind-sheet-form-body">
@@ -121,15 +123,14 @@ function WindowForm({ onClose, onCreate, paneId, session, useHomeDirectory = fal
             {error && <div className="bind-error" role="alert">{error}</div>}
           </div>
           <div className="opt">
-            <StartupCmdPicker key={kind} kind={projectTerminal ? 'all' : kind} value={cmd} disabled={busy}
+            <StartupCmdPicker kind={kind} backend={backend} tmuxSession={session?.id} value={cmd} disabled={busy}
               onChange={value => setCommands({...commands, [kind]: value})} directory={{
               value: cwd || defaultCwd || t(useHomeDirectory ? 'bind.homeDirDefault' : 'newwindow.session_dir_default'),
               choose: () => setPickerOpen(true),
               resetLabel: t(projectTerminal ? 'newwindow.resetToProject' : useHomeDirectory ? 'newwindow.reset_to_home' : 'newwindow.reset_to_session_dir'),
               reset: cwd ? () => {setCwd(null); setHistory(undefined); setError('');} : null,
             }} history={{
-              source: directory === null ? null : {cwd: directory, backend,
-                ...(session && backend === 'tmux' ? {tmuxSession: session.id} : {})},
+              cwd: directory,
               choice: history,
               onChange: choice => {setHistory(choice); setError('');},
             }} />

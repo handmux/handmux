@@ -16,12 +16,12 @@ const optByText = (t) => options().find((o) => o.textContent.includes(t));
 describe('StartupCmdPicker', () => {
   it('shows the current preset on the trigger and emits the chosen preset', () => {
     const onChange = vi.fn();
-    render({ value: '', onChange });
-    expect(trigger().textContent).toContain('Shell');
+    render({ kind: 'agent', value: 'handmux codex', onChange });
+    expect(trigger().textContent).toContain('Codex');
     expect(options()).toHaveLength(0);          // 关闭态:无菜单
     click(trigger());                            // 打开
     expect(options().map(o=>o.querySelector('.dd-option-label').textContent))
-      .toEqual(['Shell','Claude Code','Pi','Codex','CodeBuddy','自定义…']);
+      .toEqual(['Claude Code','Pi','Codex','CodeBuddy']);
     click(optByText('Claude Code'));             // 选 claude
     expect(onChange).toHaveBeenLastCalledWith('claude');
     expect(options()).toHaveLength(0);           // 选完收起
@@ -30,7 +30,7 @@ describe('StartupCmdPicker', () => {
   it('exposes the directory and launcher in one group and reveals the menu without clipping', () => {
     const choose=vi.fn(), reset=vi.fn(), onChange=vi.fn();
     const value='/Users/example/Projects/handmux';
-    render({value:'handmux codex',directory:{value,choose,reset,resetLabel:'重置'},onChange});
+    render({kind:'agent',value:'handmux codex',directory:{value,choose,reset,resetLabel:'重置'},onChange});
     const group=container.querySelector('.creation-launch');
     expect(group.querySelector('.cwd-path').textContent).toBe('…/Projects/handmux');
     expect(group.querySelector('.cwd-path').title).toBe(value);
@@ -39,8 +39,8 @@ describe('StartupCmdPicker', () => {
     expect(choose).toHaveBeenCalledOnce();
     click(group.querySelector('.cwd-reset'));
     expect(reset).toHaveBeenCalledOnce();
-    expect(trigger().getAttribute('aria-label')).toBe('启动程序');
-    expect(trigger().textContent).toBe('启动程序Codex');
+    expect(trigger().getAttribute('aria-label')).toBe('Agent 类型');
+    expect(trigger().textContent).toBe('Agent 类型Codex');
     const scroll=vi.fn();
     group.querySelector('.dd').scrollIntoView=scroll;
     click(trigger());
@@ -49,24 +49,23 @@ describe('StartupCmdPicker', () => {
     expect(onChange).toHaveBeenCalledWith('codebuddy');
   });
 
-  it('custom mode reveals a text input and emits the typed command', () => {
+  it('keeps the terminal command editable without a launcher menu or a Rex shell probe', () => {
     const onChange = vi.fn();
-    render({ value: '', onChange });
-    click(trigger());
-    click(optByText('自定义'));
-    const input = container.querySelector('.startup-custom');
-    expect(input).not.toBe(null);
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(input, 'claude "fix it"');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    expect(onChange).toHaveBeenLastCalledWith('claude "fix it"');
-  });
-
-  it('a non-preset value opens in custom mode pre-filled', () => {
-    render({ value: 'npm run dev', onChange: vi.fn() });
-    expect(container.querySelector('.startup-custom').value).toBe('npm run dev');
-    expect(trigger().textContent).toContain('自定义');
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    try {
+      render({ kind: 'terminal', backend: 'rex', value: 'npm run dev', onChange });
+      expect(trigger()).toBeNull();
+      expect(container.textContent).toContain('默认 Shell');
+      expect(fetch).not.toHaveBeenCalled();
+      const input = container.querySelector('.startup-command input');
+      expect(input.value).toBe('npm run dev');
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, 'claude "fix it"');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(onChange).toHaveBeenLastCalledWith('claude "fix it"');
+    } finally { vi.unstubAllGlobals(); }
   });
 });

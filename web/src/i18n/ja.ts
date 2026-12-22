@@ -291,7 +291,7 @@ export default {
   'newwindow.reset_to_home': 'ホームディレクトリに戻す',
   'newwindow.reset_to_session_dir': '現在のペインのディレクトリに戻す',
   'newwindow.creating': '作成中…',
-  'startup.label': '起動アプリ',
+  'startup.defaultShell': 'デフォルトシェル',
   'agentHistory.retryHint': '作成時に選択した会話を続けます。',
   'agentHistory.source': '{agent} · 現在のディレクトリ',
   'agentHistory.mode': '会話',
@@ -315,8 +315,8 @@ export default {
   'agentHistory.failed': '会話の状態を確認できません。接続を確認し、再試行してください。',
   'agentHistory.conflict': '会話が変更されたか使用中です。更新して選択し直してください。',
   'agentHistory.invalid': 'この会話は利用できません。別の会話を選択してください。',
-  'startup.custom': 'カスタム…',
-  'startup.custom_placeholder': '例：claude "ログインバグを修正"',
+  'startup.command': '起動コマンド（任意）',
+  'startup.custom_placeholder': '例：npm run dev',
 
   // bind / actionsheet / dirpicker
   'bind.createTerminal': '新規ターミナル',
@@ -357,6 +357,7 @@ export default {
   'project.terminal.adoptUnavailable': '移動できるターミナルを読み込めません。接続を確認して再試行してください。',
   'project.terminal.adoptChanged': 'ターミナルまたはペインの位置が変わりました。一覧を更新して選び直してください。',
   'bind.title': 'ターミナルまたは Agent を追加',
+  'bind.agentName': '名前',
   'bind.sessionName': 'ターミナル名',
   'bind.pickSession': 'この端末に追加するターミナルを選択',
   'bind.noAvailable': '追加できるターミナルはありません',

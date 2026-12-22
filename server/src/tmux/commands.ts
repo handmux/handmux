@@ -71,7 +71,7 @@ export const isValidStartupCmd = (value: unknown): value is string =>
     return code >= 0x20 && code !== 0x7f;
   });
 
-// One stalled client must not pin every reader. Only the snapshot's read-only
+// One stalled client must not pin every reader. The snapshot's read-only
 // tmux child has a hard deadline, before the next background discovery tick.
 const inventory = createTmuxPaneSnapshot(args => execTmux(args, { timeout: 2_500, killSignal: 'SIGKILL' }));
 // Display consumers cannot invalidate the shared generation or force another scan.
@@ -101,6 +101,15 @@ function execTmux(args: string[], limits?: { timeout: number; killSignal: NodeJS
       }
     });
   });
+}
+
+// Read both options with one client, only when a creation form opens.
+// A configured default-command can start something other than the shell.
+export async function defaultShellName(session?: string): Promise<string | null> {
+  const show = session === undefined ? ['show-options', '-gv'] : ['show-options', '-Av', '-t', session];
+  const output = await execTmux([...show, 'default-shell', ';', ...show, 'default-command'],
+    { timeout: 2500, killSignal: 'SIGKILL' });
+  return /^\/(?:[^\r\n]*\/)?([\w.+-]+)\n\n$/.exec(output)?.[1] ?? null;
 }
 
 // Keep large payloads out of tmux's command argument buffer. `load-buffer -` reads the payload from

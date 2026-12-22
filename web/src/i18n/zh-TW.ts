@@ -289,7 +289,7 @@ export default {
   'newwindow.reset_to_home': '恢復預設目錄',
   'newwindow.reset_to_session_dir': '重設為目前分割窗格目錄',
   'newwindow.creating': '建立中…',
-  'startup.label': '啟動程式',
+  'startup.defaultShell': '預設 Shell',
   'agentHistory.retryHint': '將繼續建立時選取的對話。',
   'agentHistory.source': '來自 {agent} · 目前目錄',
   'agentHistory.mode': '對話',
@@ -313,8 +313,8 @@ export default {
   'agentHistory.failed': '無法確認對話狀態，請檢查連線後重試。',
   'agentHistory.conflict': '此對話已變更或被占用，請重新整理後再選擇。',
   'agentHistory.invalid': '此對話已無法使用，請重新選擇。',
-  'startup.custom': '自訂…',
-  'startup.custom_placeholder': '例如 claude "修復登入 bug"',
+  'startup.command': '啟動指令（選填）',
+  'startup.custom_placeholder': '例如 npm run dev',
 
   // bind / actionsheet / dirpicker
   'bind.createTerminal': '新增終端機',
@@ -355,6 +355,7 @@ export default {
   'project.terminal.adoptUnavailable': '暫時無法讀取可移入的終端機，請檢查連線後重試。',
   'project.terminal.adoptChanged': '終端機或分割窗格位置已變更，請重新整理清單後再選。',
   'bind.title': '加入終端機或 Agent',
+  'bind.agentName': '名稱',
   'bind.sessionName': '終端機名稱',
   'bind.pickSession': '選擇要加入此裝置的終端機',
   'bind.noAvailable': '暫無可加入的終端機',

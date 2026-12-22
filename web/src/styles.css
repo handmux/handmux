@@ -632,10 +632,9 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 }
 /* Bind modal reuses the settings card/backdrop; these style its name input + actions. */
 .bind-input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #444; background: #1a1b1e; color: #fff; font-size: 14px; }
-.startup-custom { margin-top: 6px; }
 
 /* New window/session options — one consistent "field" look across the name input, the start-dir
-   picker and the startup-command dropdown, with even spacing between them. */
+   picker and the Agent type dropdown, with even spacing between them. */
 .opt + .opt { margin-top: 14px; }
 .field { width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 8px;
   padding: 10px; border-radius: 8px; border: 1px solid #444; background: #1a1b1e; color: #fff;
@@ -5715,7 +5714,11 @@ textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog tex
 .creation-sheet .bind-sheet-form-body .bind-input:focus { outline: 1px solid #5bacff; outline-offset: -1px; }
 .creation-sheet .bind-sheet-form-body .field:active { background: #3a3a3c; }
 .creation-sheet .creation-launch { border-radius: 12px; background: #2c2c2e; }
-.creation-sheet .creation-launch .dd::before { content: ''; position: absolute; left: 14px; right: 0; top: 0;
+.creation-sheet .startup-shell { display: flex; align-items: center; justify-content: space-between;
+  position: relative; min-height: 48px; padding: 0 14px; gap: 8px; }
+.creation-sheet .startup-shell > span + span { color: #bdbdc5; font-size: 15px; overflow-wrap: anywhere; }
+.creation-sheet .startup-command { display: block; margin-top: 16px; }
+.creation-sheet .creation-launch :is(.dd,.startup-shell)::before { content: ''; position: absolute; left: 14px; right: 0; top: 0;
   height: .5px; background: #515154; }
 .creation-sheet .bind-sheet-form-body .cwd-reset { display: block; margin: 0 0 0 auto; padding: 0 14px; min-height: 44px; color: #5bacff; font-size: 14px; }
 .creation-sheet .cwd-field > svg { flex: none; width: 14px; height: 14px; color: #98989f; }

@@ -11,6 +11,7 @@ import type { TerminalBackends } from '../terminalBackends.js';
 import type { LivePane } from '../agent-runtime/adapter.js';
 
 interface SessionCommands {
+  defaultShellName(session?: string): Promise<string | null>;
   listSessions(released?: ReleasedProjectCarriers): Promise<TmuxSession[]>;
   newSession(name: string, cwd?: string | null, command?: string | null): Promise<string>;
   newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null): Promise<string>;
@@ -73,6 +74,14 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
   function notify(method: keyof WorkspaceNotifier): void {
     try { Promise.resolve(workspace?.[method]?.()).catch(() => {}); } catch { /* optional best effort */ }
   }
+
+  r.get('/default-shell', async (req: Request, res: Response) => {
+    const { session } = req.query;
+    if (session !== undefined && !isSessionId(session)) return res.status(400).json({ error: 'bad session id' });
+    // This hint is optional, including before the first tmux server starts.
+    const shell = await commands.defaultShellName(session).catch(() => null);
+    return res.json({ shell });
+  });
 
   r.get('/sessions', async (_req: Request, res: Response, next: NextFunction) => {
     try { return res.json(await terminalBackends.sessions(projectAgentLaunch?.releasedCarriers)); } catch (e) { if (!replyTerminalError(res, e)) return next(e); }

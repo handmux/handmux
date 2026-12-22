@@ -68,7 +68,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
       return new Promise(()=>{});
     }
     if(path==='/api/agents/history'){
-      expect(body).toEqual({agentId:'codex',cwd:'/work',backend:'tmux',tmuxSession:'$1'});
+      expect(body).toEqual({agentId:'codex',cwd:'',backend:'tmux',tmuxSession:'$1'});
       return response({sessions});
     }
     return response({id:'@1'});
@@ -79,7 +79,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
     await createWindow('$1','%2',name,cwd,cmd);
   });
   const view=(open:boolean,id='$1')=><AgentCatalogProvider descriptors={adapters} loaded>
-    <NewWindowModal open={open} session={{id,name:'window-target'}} defaultCwd="/work" onClose={()=>{}} onCreate={create}/>
+    <NewWindowModal open={open} session={{id,name:'window-target'}} onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>;
   const {rerender}=render(view(true));
   click(/选历史/);
@@ -128,14 +128,14 @@ it('clears the choice on backend change and uses the selected home directory for
     <BindSession open canCreateRex onBound={onBound} bound={[]} onClose={()=>{}}/>
   </AgentCatalogProvider>);
   click('新建 Agent');
-  fireEvent.change(screen.getByRole('textbox',{name:'终端名称'}),{target:{value:'test'}});
+  fireEvent.change(screen.getByRole('textbox',{name:'名称'}),{target:{value:'test'}});
   click(/选历史/);
   await screen.findByText('Latest');click(/Latest/);
   click('Rex');
   expect(screen.queryByText('Latest')).toBeNull();
   click(/选历史/);
   await screen.findByText('Latest');click(/Latest/);
-  const name=screen.getByRole('textbox',{name:'终端名称'});
+  const name=screen.getByRole('textbox',{name:'名称'});
   name.focus();
   fireEvent.keyDown(name,{key:'Enter'});
   expect(document.activeElement).not.toBe(name);
@@ -190,19 +190,16 @@ it('keeps manual names and responsibilities across replacing, backing out and cl
   expect(close).not.toHaveBeenCalled();
 });
 
-it('refreshes failed project terminal history without replacing the draft or launcher preference',async()=>{
+it('refreshes failed Agent window history without replacing the draft',async()=>{
   const create=vi.fn();
   const fetch=vi.fn().mockResolvedValueOnce(response({error:'bad',code:'AGENT_HISTORY_UNAVAILABLE'},503))
     .mockResolvedValueOnce(response({sessions:[]})).mockResolvedValueOnce(response({sessions}));
   vi.stubGlobal('fetch',fetch);
-  localStorage.setItem('tw_startup_cmd','custom');
+  rememberStartup('agent','handmux codex');
   render(<AgentCatalogProvider descriptors={adapters} loaded>
-    <NewWindowModal open defaultCwd="/work" initialCommand="" rememberCommand={false} onClose={()=>{}} onCreate={create}/>
+    <NewWindowModal open session={{id:'$1', name:'dev'}} onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>);
   fireEvent.change(screen.getByRole('textbox'),{target:{value:'proj'}});
-  expect(screen.queryByText('选历史')).toBeNull();
-  click('启动程序');
-  fireEvent.click(screen.getByRole('option',{name:/codex/i}));
   click(/选历史/);
   await screen.findByRole('alert');
   click('重试');
@@ -213,8 +210,7 @@ it('refreshes failed project terminal history without replacing the draft or lau
   expect(create).not.toHaveBeenCalled();
   click('继续对话');
   await waitFor(()=>expect(create).toHaveBeenCalledWith('proj','/work',{agentId:'codex',sessionId:'old'}));
-  expect(localStorage.getItem('tw_startup_cmd')).toBe('custom');
-  expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({agentId:'codex',cwd:'/work',backend:'tmux'});
+  expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({agentId:'codex',cwd:'',backend:'tmux',tmuxSession:'$1'});
 });
 
 it('shows separate modes, elapsed time and distinct occupancy badges, and only fetches on history selection',async()=>{
@@ -228,8 +224,9 @@ it('shows separate modes, elapsed time and distinct occupancy badges, and only f
   const fetch=vi.fn(async()=>response({sessions:rows}));
   vi.stubGlobal('fetch',fetch);
   const create=vi.fn();
+  rememberStartup('agent','handmux codex');
   render(<AgentCatalogProvider descriptors={adapters} loaded>
-    <NewWindowModal open defaultCwd="/work" initialCommand="handmux codex" onClose={()=>{}} onCreate={create}/>
+    <NewWindowModal open session={{id:'$1', name:'dev'}} onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>);
   const mode=screen.getByRole('group',{name:'对话'});
   expect(mode.querySelectorAll('button')).toHaveLength(2);
@@ -262,8 +259,9 @@ it('explains one occupied conversation at a time without changing the choice or 
   const fetch=vi.fn(async()=>response({sessions}));
   vi.stubGlobal('fetch',fetch);
   const create=vi.fn();
+  rememberStartup('agent','handmux codex');
   render(<AgentCatalogProvider descriptors={adapters} loaded>
-    <NewWindowModal open defaultCwd="/work" initialCommand="handmux codex" onClose={()=>{}} onCreate={create}/>
+    <NewWindowModal open session={{id:'$1', name:'dev'}} onClose={()=>{}} onCreate={create}/>
   </AgentCatalogProvider>);
   click('选历史');
   fireEvent.click(await screen.findByRole('button',{name:/Latest/}));
@@ -311,9 +309,8 @@ it('separates terminal and Agent creation above existing sessions and preserves 
   expect(buttons.indexOf('新建 Agent')).toBeLessThan(buttons.indexOf('existing'));
   click('新建终端');
   expect(screen.getByDisplayValue('npm start')).toBeTruthy();
-  click('启动程序');
-  expect(screen.getAllByRole('option').map(option=>option.querySelector('.dd-option-label')?.textContent)).toEqual(['Shell','自定义…']);
-  fireEvent.click(screen.getByRole('option',{name:'Shell'}));
+  expect(screen.queryByRole('button',{name:'Agent 类型'})).toBeNull();
+  fireEvent.change(screen.getByRole('textbox',{name:'启动命令（可选）'}),{target:{value:''}});
   click('返回');
   click('新建 Agent');
   expect(screen.getByRole('dialog',{name:'新建 Agent'})).toBeTruthy();
@@ -350,4 +347,43 @@ it('drops history on window category changes even when custom text matches a lau
   click('新建');
   expect(create).toHaveBeenCalledWith('',undefined,'claude');
   expect(readStartup()).toEqual({kind:'terminal',terminal:'claude',agent:'handmux codex'});
+});
+
+it('keeps project terminals independent of both launcher preferences, even for a literal Agent command',async()=>{
+  rememberStartup('terminal','npm start');
+  rememberStartup('agent','handmux codex');
+  const fetch=vi.fn(async()=>response({shell:'zsh'}));
+  vi.stubGlobal('fetch',fetch);
+  const create=vi.fn();
+  render(<AgentCatalogProvider descriptors={adapters} loaded>
+    <NewWindowModal open projectCwd="/work" onClose={()=>{}} onCreate={create}/>
+  </AgentCatalogProvider>);
+  await screen.findByText('zsh');
+  expect(screen.queryByRole('button',{name:'Agent'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'Agent 类型'})).toBeNull();
+  const input=screen.getByRole('textbox',{name:'启动命令（可选）'});
+  expect(input).toHaveProperty('value','');
+  fireEvent.change(input,{target:{value:'handmux codex'}});
+  expect(screen.queryByText('选历史')).toBeNull();
+  click('新建');
+  expect(create).toHaveBeenCalledWith('','/work','handmux codex');
+  expect(readStartup()).toEqual({kind:'agent',terminal:'npm start',agent:'handmux codex'});
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledWith('/api/default-shell',expect.anything());
+});
+
+it('reads the target tmux session shell only for a terminal and never sends its name as a command',async()=>{
+  const fetch=vi.fn().mockResolvedValueOnce(response({shell:'fish'})).mockReturnValueOnce(new Promise(()=>{}));
+  vi.stubGlobal('fetch',fetch);
+  const create=vi.fn();
+  render(<NewWindowModal open session={{id:'$2',name:'dev'}} onClose={()=>{}} onCreate={create}/>);
+  await screen.findByText('fish');
+  click('Agent');
+  expect(screen.queryByText('fish')).toBeNull();
+  expect(screen.queryByRole('textbox',{name:/启动命令/})).toBeNull();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledWith('/api/default-shell?session=%242',expect.anything());
+  click('终端');
+  click('新建');
+  expect(create).toHaveBeenCalledWith('',undefined,undefined);
 });

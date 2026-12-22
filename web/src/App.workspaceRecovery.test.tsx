@@ -2160,7 +2160,7 @@ describe('App management dimensions', () => {
     for (const name of ['first', 'second']) {
       await act(async () => windowBarProps().onNewWindow());
       const form = within(screen.getByRole('dialog', { name: '新建窗口' }));
-      fireEvent.change(form.getByRole('textbox'), { target: { value: name } });
+      fireEvent.change(form.getByRole('textbox', { name: /窗口名称/ }), { target: { value: name } });
       fireEvent.click(form.getByRole('button', { name: '新建' }));
       await flush();
       expect(screen.queryByRole('dialog', { name: '新建窗口' })).toBeNull();
@@ -7478,13 +7478,13 @@ it('ignores a late create failure while a reopened window form is submitting', a
   await flush();
   fireEvent.click(form().getByRole('button', { name: '关闭' }));
   await act(async () => windowBarProps().onNewWindow());
-  fireEvent.change(form().getByRole('textbox'), { target: { value: 'new-draft' } });
+  fireEvent.change(form().getByRole('textbox', { name: /窗口名称/ }), { target: { value: 'new-draft' } });
   fireEvent.click(form().getByRole('button', { name: '新建' }));
   await flush();
   expect(api.createWindow).toHaveBeenCalledTimes(2);
   await act(async () => first.reject(Error('stale failure')));
   expect(document.querySelector('.bind-error')).toBeNull();
-  expect(form().getByRole('textbox')).toHaveProperty('value', 'new-draft');
+  expect(form().getByRole('textbox', { name: /窗口名称/ })).toHaveProperty('value', 'new-draft');
   expect(requiredElement(document, '.bind-confirm')).toHaveProperty('disabled', true);
   await act(async () => second.reject(Error('current failure')));
   expect(form().getByText('current failure')).toBeTruthy();
@@ -7503,11 +7503,11 @@ it('keeps a newer Rex window form open when an older create finishes', async () 
   fireEvent.click(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('button', { name: '关闭' }));
   await act(async () => { await windowBarProps().onSelectWindow(only); });
   await act(async () => windowBarProps().onNewWindow());
-  const draft = within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox');
+  const draft = within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox', { name: /窗口名称/ });
   fireEvent.change(draft, { target: { value: 'new-draft' } });
   await act(async () => creating.resolve({ id: mixed.id }));
   await flush();
-  expect(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox')).toHaveProperty('value', 'new-draft');
+  expect(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox', { name: /窗口名称/ })).toHaveProperty('value', 'new-draft');
   expect(windowBarProps().currentWindowId).toBe(only.id);
 });
 

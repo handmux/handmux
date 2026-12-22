@@ -291,7 +291,7 @@ export default {
   'newwindow.reset_to_home': '홈 디렉터리로 재설정',
   'newwindow.reset_to_session_dir': '현재 분할창 디렉터리로 재설정',
   'newwindow.creating': '생성 중…',
-  'startup.label': '시작 프로그램',
+  'startup.defaultShell': '기본 셸',
   'agentHistory.retryHint': '생성할 때 선택한 대화를 이어갑니다.',
   'agentHistory.source': '{agent} · 현재 디렉터리',
   'agentHistory.mode': '대화',
@@ -315,8 +315,8 @@ export default {
   'agentHistory.failed': '대화 상태를 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요.',
   'agentHistory.conflict': '대화가 변경되었거나 사용 중입니다. 새로 고침한 후 다시 선택하세요.',
   'agentHistory.invalid': '이 대화를 더 이상 사용할 수 없습니다. 다시 선택하세요.',
-  'startup.custom': '사용자 정의…',
-  'startup.custom_placeholder': '예：claude "로그인 버그 수정"',
+  'startup.command': '시작 명령어(선택)',
+  'startup.custom_placeholder': '예: npm run dev',
 
   // bind / actionsheet / dirpicker
   'bind.createTerminal': '새 터미널',
@@ -357,6 +357,7 @@ export default {
   'project.terminal.adoptUnavailable': '이동할 터미널을 불러올 수 없습니다. 연결을 확인하고 다시 시도하세요.',
   'project.terminal.adoptChanged': '터미널 또는 분할창 위치가 변경되었습니다. 목록을 새로 고침하고 다시 선택하세요.',
   'bind.title': '터미널 또는 Agent 추가',
+  'bind.agentName': '이름',
   'bind.sessionName': '터미널 이름',
   'bind.pickSession': '이 기기에 추가할 터미널 선택',
   'bind.noAvailable': '추가할 터미널이 없습니다',

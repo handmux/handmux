@@ -5660,7 +5660,7 @@ function AppContent() {
         open={newWinOpen||!!projectNewTerminal}
         onClose={closeNewWindow}
         onCreate={projectNewTerminal?createProjectWindow:createNewWindow}
-        {...(projectNewTerminal?{defaultCwd:projectNewTerminal.project.rootPath,initialCommand:'',rememberCommand:false,title:t('project.terminal.new')}:{})}
+        projectCwd={projectNewTerminal?.project.rootPath}
         paneId={projectNewTerminal?null:newWindowTarget?.cwdPaneId ?? null}
         session={projectNewTerminal ? null : newWindowTarget?.session ?? null}
         useHomeDirectory={newWindowTarget?.session.backend === 'rex' && !newWindowTarget.cwdPaneId}

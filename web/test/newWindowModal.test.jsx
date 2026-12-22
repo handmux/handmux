@@ -180,17 +180,17 @@ describe('NewWindowModal', () => {
 
 it('uses project cwd and plain shell defaults without replacing the ordinary sticky launcher',async()=>{
  const {rememberStartup,readStartup}=await import('../src/terminalStartup.js');rememberStartup('agent','claude');
- const create=vi.fn(async()=>{});await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false,title:'新建终端',onCreate:create});
+ const create=vi.fn(async()=>{});await render({...base,projectCwd:'/project',onCreate:create});
  expect(container.textContent).toContain('/project');expect(container.textContent).toContain('新建终端');
  expect(container.querySelector('input.bind-input').getAttribute('aria-label')).toBe('终端名称（可选）');
  expect(container.querySelector('.cwd-path').textContent).toBe('/project');
  await fire(container.querySelector('.bind-confirm'),'click');await settle();expect(create).toHaveBeenCalledWith('','/project',undefined);expect(readStartup()).toEqual({kind:'agent',agent:'claude',terminal:''});
 });
 it('does not reset project form drafts when metadata refreshes while open',async()=>{
- await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false});await typeInto(container.querySelector('.bind-input'),'debug');
- await render({...base,defaultCwd:'/updated',initialCommand:'',rememberCommand:false});expect(container.querySelector('.bind-input').value).toBe('debug');expect(container.textContent).toContain('/project');
+ await render({...base,projectCwd:'/project'});await typeInto(container.querySelector('.bind-input'),'debug');
+ await render({...base,projectCwd:'/updated'});expect(container.querySelector('.bind-input').value).toBe('debug');expect(container.textContent).toContain('/project');
 });
 it('keeps the project creation draft and displays an actionable write error for retry',async()=>{
- await render({...base,defaultCwd:'/project',initialCommand:'',rememberCommand:false,onCreate:async()=>{throw Error('Directory is unavailable; choose another directory')}});await typeInto(container.querySelector('.bind-input'),'debug');await fire(container.querySelector('.bind-confirm'),'click');await settle();
+ await render({...base,projectCwd:'/project',onCreate:async()=>{throw Error('Directory is unavailable; choose another directory')}});await typeInto(container.querySelector('.bind-input'),'debug');await fire(container.querySelector('.bind-confirm'),'click');await settle();
  expect(container.querySelector('.bind-input').value).toBe('debug');expect(container.querySelector('.bind-error')?.textContent).toContain('Directory is unavailable');expect(container.querySelector('.bind-confirm').disabled).toBe(false);
 });

@@ -51,6 +51,18 @@ const baseCommands = {
 };
 
 describe('REST API', () => {
+  it('scopes the optional shell hint to a tmux session or the global defaults', async () => {
+    const defaultShellName = vi.fn().mockResolvedValueOnce('zsh').mockRejectedValueOnce(new Error('no server'));
+    const api = request(appWith({ ...baseCommands, defaultShellName }));
+    await api.get('/api/default-shell').expect(401);
+    await auth(api.get('/api/default-shell?session=bad')).expect(400);
+    expect(defaultShellName).not.toHaveBeenCalled();
+    await auth(api.get('/api/default-shell?session=%242')).expect(200, { shell: 'zsh' });
+    expect(defaultShellName).toHaveBeenCalledWith('$2');
+    await auth(api.get('/api/default-shell')).expect(200, { shell: null });
+    expect(defaultShellName).toHaveBeenLastCalledWith(undefined);
+  });
+
   it('shares ordinary and legacy layout reads while explicit reads query the live target', async () => {
     const live = { ...baseCommands, listWindows: vi.fn(async () => []), listPanes: vi.fn(async () => []) };
     const terminalBackends = createTerminalBackends(live, undefined, async () => baseCommands);

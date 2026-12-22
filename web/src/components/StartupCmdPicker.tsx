@@ -1,21 +1,16 @@
-import { useState } from 'react';
+import { useDefaultShell } from '../useDefaultShell.js';
 import { AGENT_LAUNCHERS, type StartupKind } from '../terminalStartup.js';
-import type { ChangeEvent } from 'react';
 import { t } from '../i18n';
 import { useAgentCatalogDescriptor } from '../agentCatalog.js';
-import type { TerminalHistorySource } from '../agentHistory.js';
+import type { TerminalBackend } from '../terminalSessions.js';
 import AgentHistoryPicker, { type HistoryChoice } from './AgentHistoryPicker.js';
 import Dropdown from './Dropdown.jsx';
 import { ChevronRightIcon } from './icons.jsx';
 
-const SHELL = { value: '', label: 'Shell' };
-const CUSTOM = '__custom__';
-const customOption = { value: CUSTOM, label: t('startup.custom') };
-const OPTIONS = [SHELL, ...AGENT_LAUNCHERS, customOption];
-const TERMINAL_OPTIONS = [SHELL, customOption];
-
 export interface StartupCmdPickerProps {
-  kind?: StartupKind | 'all';
+  kind: StartupKind;
+  backend: TerminalBackend;
+  tmuxSession?: string | undefined;
   value?: string;
   onChange?: (command: string) => void;
   directory?: {
@@ -25,7 +20,7 @@ export interface StartupCmdPickerProps {
     reset: (() => void) | null;
   };
   history?: {
-    source: TerminalHistorySource | null;
+    cwd: string | null;
     choice: HistoryChoice;
     onChange: (choice: HistoryChoice) => void;
   };
@@ -41,25 +36,14 @@ function directoryLabel(path: string) {
   return '…' + (slash >= 0 && slash < tail.length-1 ? tail.slice(slash) : tail);
 }
 
-// Pick a startup command via the themed Dropdown, with a free-text "自定义" fallback. Reports the
-// final command string out via onChange ('' = none). `value` seeds the initial selection (e.g. the
-// last-used command), read once at mount — the parent owns the value, this just edits it.
-export default function StartupCmdPicker({ kind, value = '', onChange, directory, history, disabled = false }: StartupCmdPickerProps) {
-  const options = kind === 'agent' ? AGENT_LAUNCHERS : kind === 'terminal' ? TERMINAL_OPTIONS : OPTIONS;
-  const isPreset = options.some(p => p.value === value && p.value !== CUSTOM);
-  const [mode, setMode] = useState(isPreset ? value : CUSTOM);
-  const [custom, setCustom] = useState(isPreset ? '' : value);
-
-  const agentId = kind !== 'terminal' ? AGENT_LAUNCHERS.find(preset => preset.value === mode)?.agentId : undefined;
+export default function StartupCmdPicker({
+  kind, backend, tmuxSession, value = '', onChange, directory, history, disabled = false,
+}: StartupCmdPickerProps) {
+  const shell = useDefaultShell(kind === 'terminal' && backend === 'tmux', tmuxSession);
+  const agentId = kind === 'agent' ? AGENT_LAUNCHERS.find(preset => preset.value === value)?.agentId : undefined;
   const { descriptor } = useAgentCatalogDescriptor(agentId ?? '');
-  const onPick = (modeValue: string): void => {
-    if (modeValue !== mode) history?.onChange(undefined);
-    setMode(modeValue);
-    onChange?.(modeValue === CUSTOM ? custom : modeValue);
-  };
-  const onCustomInput = (event: ChangeEvent<HTMLInputElement>): void => {
-    const command = event.target.value;
-    setCustom(command);
+  const onPick = (command: string) => {
+    if (command !== value) history?.onChange(undefined);
     onChange?.(command);
   };
 
@@ -76,23 +60,25 @@ export default function StartupCmdPicker({ kind, value = '', onChange, directory
           {directory.reset && <button type="button" className="cwd-reset" disabled={disabled}
             onClick={directory.reset}>{directory.resetLabel}</button>}
         </>}
-        <Dropdown disabled={disabled} value={mode} options={options} onChange={onPick}
-          inlineLabel ariaLabel={t(kind === 'agent' ? 'project.agent.type' : 'startup.label')} />
+        {kind === 'agent'
+          ? <Dropdown disabled={disabled} value={value} options={AGENT_LAUNCHERS} onChange={onPick}
+              inlineLabel ariaLabel={t('project.agent.type')} />
+          : <div className="startup-shell">
+              <span>{t('startup.defaultShell')}</span>
+              {shell && <span>{shell}</span>}
+            </div>}
       </div>
-      {history?.source && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
-        <AgentHistoryPicker agentId={agentId} label={descriptor?.label ?? agentId} source={history.source}
+      {history && history.cwd !== null && agentId && (descriptor?.capabilities.sessionHistory || history.choice) &&
+        <AgentHistoryPicker agentId={agentId} label={descriptor?.label ?? agentId}
+          source={{cwd: history.cwd, backend, ...(tmuxSession && backend === 'tmux' ? {tmuxSession} : {})}}
           disabled={disabled} choice={history.choice} onChange={history.onChange}/>}
-      {mode === CUSTOM && (
-        <input
-          disabled={disabled}
-          className="bind-input startup-custom" aria-label={t('startup.custom')}
-          value={custom}
-          placeholder={t('startup.custom_placeholder')}
-          onChange={onCustomInput}
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-        />
+      {kind === 'terminal' && (
+        <label className="startup-command">
+          <span className="settings-label">{t('startup.command')}</span>
+          <input className="bind-input" disabled={disabled} value={value}
+            placeholder={t('startup.custom_placeholder')} onChange={event => onChange?.(event.target.value)}
+            autoCapitalize="off" autoCorrect="off" spellCheck={false}/>
+        </label>
       )}
     </>
   );
