@@ -334,6 +334,23 @@ describe('workspace checkpointer', () => {
     }
   });
 
+  it.each(['missing', 'empty'])('stays ready without a tmux server when live state is %s', async (state) => {
+    const environment = { id: 'env-empty', bootIdentity: oldEnvironment.bootIdentity, tmuxServerId: null };
+    const d = deps({ observeEnvironment: vi.fn(async () => ({ ...environment, status: 'absent' })) });
+    if (state === 'empty') {
+      d.store.readLive.mockResolvedValue({ status: 'ok', value: snapshot(environment, undefined, true) });
+    }
+    const checkpointer = createCheckpointer(d);
+
+    await checkpointer.start();
+    expect(checkpointer.health()).toEqual({ status: 'ready', detail: null });
+    await checkpointer.reconcile('timer');
+    expect(checkpointer.health()).toEqual({ status: 'ready', detail: null });
+    expect(d.capture).not.toHaveBeenCalled();
+    expect(d.store.writeLive).not.toHaveBeenCalled();
+    expect(d.store.archiveEnvironment).not.toHaveBeenCalled();
+  });
+
   it('writes explicit empty only when a handmux deletion confirms tmux is empty', async () => {
     const emptyEnvironment = { id: 'env-empty', bootIdentity: oldEnvironment.bootIdentity, tmuxServerId: null };
     const empty = snapshot(emptyEnvironment, '2026-07-20T12:00:00.000Z', true);

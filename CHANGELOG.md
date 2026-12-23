@@ -24,6 +24,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复没有运行中的 tmux 会话时，handmux 可能提示启动超时的问题。
 - 修复外部 Agent「在终端中继续」时可能忽略手填名称或意外新建终端的问题。现在只列出可用的普通 tmux 终端，目标失效时提示重选，无法确认新 Agent 启动时保留原进程。
 
 ## [0.41.0] - 2026-12-19

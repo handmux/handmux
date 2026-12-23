@@ -85,16 +85,15 @@ async function reconcileOnce(
     if (live.status === 'corrupt') return live;
     const previous = live.status === 'ok' ? live.value.environment : null;
     let change = detectEnvironmentChange(previous, observed);
-    if (cause === 'confirmed-empty' && observed.status === 'absent') {
-      change = { status: 'same', reason: 'same', current: observed };
+    if (observed.status === 'absent') {
+      if (cause === 'confirmed-empty') {
+        change = { status: 'same', reason: 'same', current: observed };
+      } else if (change.status !== 'changed') {
+        // No tmux server and no generation to archive. Stay ready without writing an empty snapshot.
+        return { status: 'unchanged' };
+      }
     }
     if (change.status === 'unknown') return change;
-
-    // An absent tmux server only ends a known live generation. An already-empty generation remains
-    // unknown unless a Handmux deletion explicitly confirms it.
-    if (observed.status === 'absent' && cause !== 'confirmed-empty' && change.status !== 'changed') {
-      return { status: 'unknown' };
-    }
 
     const current = 'current' in change ? change.current : observed;
     const captured = await deps.capture(snapshotEnvironment(current), live.status === 'ok' ? live.value : undefined);
