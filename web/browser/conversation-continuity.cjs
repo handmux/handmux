@@ -13,6 +13,7 @@ async function check(engine, files) {
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://fixture.test/**', route => {
       const pathname = new URL(route.request().url()).pathname;
+      if (pathname === '/assets/readme-banner.png') return route.fulfill({ path: path.join(__dirname, '../..', pathname) });
       if (/^\/icons\/[\w-]+\.svg$/.test(pathname)) {
         return route.fulfill({ path: path.join(__dirname, '../public', pathname) });
       }
@@ -31,7 +32,7 @@ async function check(engine, files) {
       const streams = window.streams = [];
       const fetchAsset = window.fetch.bind(window);
       window.fetch = async (url, init) => {
-        if (new URL(url, location.href).pathname.startsWith('/icons/')) return fetchAsset(url, init);
+        if (new URL(url, location.href).pathname.startsWith('/icons/') || url.endsWith('/assets/readme-banner.png')) return fetchAsset(url, init);
         const body = init?.body ? JSON.parse(init.body) : {};
         const active = body.run ?? body.target;
         if (url.endsWith('/discover')) return Response.json({ descriptor: {
@@ -161,13 +162,12 @@ async function check(engine, files) {
       await pending.catch(error => { if (error.name !== 'AbortError') throw error; });
       return content;
     }), 'visible');
-    // Check the exported pixels: a solid substitute or lost text clipping must fail.
+    // Verify the README artwork is actually embedded in the exported PNG.
     await page.addStyleTag({ path: 'src/answerImage.css' });
-    const gradient = await page.evaluate(async () => {
+    const footer = await page.evaluate(async () => {
       const { exportAnswerImage } = await window.loadAnswerImage();
       const pending = exportAnswerImage({ text: 'test', signal: new AbortController().signal });
-      const box = document.querySelector('.answer-image-page .handmux-wordmark span').getBoundingClientRect();
-      const mark = document.querySelector('.answer-image-page .handmux-wordmark').getBoundingClientRect();
+      const box = document.querySelector('.answer-image-brand').getBoundingClientRect();
       const width = document.querySelector('.answer-image-page').offsetWidth;
       const [blob] = await pending;
       const image = new Image();
@@ -181,23 +181,18 @@ async function check(engine, files) {
       const ctx = canvas.getContext('2d');
       ctx.drawImage(image, -Math.round(box.x * scale), -Math.round(box.y * scale));
       const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      const greens = [];
+      let dark = 0;
+      let green = 0;
       for (let i = 0; i < pixels.length; i += 4) {
-        if (pixels[i + 1] - pixels[i] > 100) greens.push(pixels[i + 1]);
-      }
-      ctx.drawImage(image, -Math.round(mark.x * scale), -Math.round(mark.y * scale));
-      const hand = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      let light = 0;
-      for (let i = 0; i < hand.length; i += 4) {
-        if (hand[i] > 225 && hand[i + 1] > 225 && hand[i + 2] > 225) light++;
+        if (pixels[i + 1] < 70) dark++;
+        if (pixels[i + 1] - pixels[i] > 100) green++;
       }
       ctx.drawImage(image, 0, canvas.height - image.height);
       const background = Array.from(ctx.getImageData(1, canvas.height - 2, 1, 1).data);
-      return [greens.length, Math.min(...greens), Math.max(...greens), light, background];
+      return { dark, green, background };
     });
-    assert.ok(gradient[0] > 20 && gradient[1] < 225 && gradient[2] > 232, JSON.stringify(gradient));
-    assert.ok(gradient[3] > 20, 'Expected light hand lettering');
-    assert.deepEqual(gradient[4], [34, 35, 42, 255]);
+    assert.ok(footer.dark > 1000 && footer.green > 20, JSON.stringify(footer));
+    assert.deepEqual(footer.background, [255, 255, 255, 255]);
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'passed');
   } finally {
@@ -218,7 +213,7 @@ async function main() {
       window.showRun(window.run);
     `, loader: 'tsx', resolveDir: process.cwd() },
     // Vite serves public icons at the root. Keep imported ?raw SVGs as text.
-    external: ['/icons/*.svg'],
+    external: ['/icons/*.svg', '../../assets/readme-banner.png'],
     loader: { '.svg': 'text', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
     bundle: true, write: false, jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     format: 'esm', splitting: true, outdir: 'dist',
