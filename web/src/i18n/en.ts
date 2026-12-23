@@ -493,7 +493,7 @@ export default {
   'drawer.panesEmpty': 'No splits available',
   'drawer.paneSwitcher': 'Switch split',
   'drawer.unbind': 'Remove from this device',
-  'drawer.bind': 'Add terminal or Agent',
+  'drawer.bind': 'Add terminal',
   'drawer.logout': 'Log out',
   'windowbar.newWindow': 'New window',
 
@@ -542,7 +542,7 @@ export default {
   // bind / actionsheet / dirpicker
   'bind.createTerminal': 'New terminal',
   'bind.createAgent': 'New Agent',
-  'bind.title': 'Add terminal or Agent',
+  'bind.title': 'Add terminal',
   'bind.agentName': 'Name',
   'bind.sessionName': 'Terminal name',
   'bind.pickSession': 'Choose a terminal to add to this device',
@@ -1236,7 +1236,7 @@ export default {
   'app.cannotLocate': 'Cannot locate',
   'app.pickItsDir': ', pick the directory it lives in:',
   'app.noBoundSession': 'No terminals added yet',
-  'app.tapToBind': 'Tap to add a terminal or Agent',
+  'app.tapToBind': 'Tap to add a terminal',
   'app.selectSessionHint': 'Tap ☰ at the top left to select a terminal',
   'app.backToExit': 'Press Back again to exit',
 

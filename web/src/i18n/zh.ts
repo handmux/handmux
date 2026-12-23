@@ -490,7 +490,7 @@ export default {
   'drawer.panesEmpty': '没有可用的分屏',
   'drawer.paneSwitcher': '切换分屏',
   'drawer.unbind': '从本机移除',
-  'drawer.bind': '添加终端或 Agent',
+  'drawer.bind': '添加终端',
   'drawer.logout': '退出登录',
   'windowbar.newWindow': '新建窗口',
 
@@ -539,7 +539,7 @@ export default {
   // bind / actionsheet / dirpicker
   'bind.createTerminal': '新建终端',
   'bind.createAgent': '新建 Agent',
-  'bind.title': '添加终端或 Agent',
+  'bind.title': '添加终端',
   'bind.agentName': '名称',
   'bind.sessionName': '终端名称',
   'bind.pickSession': '选择要添加到本机的终端',
@@ -1233,7 +1233,7 @@ export default {
   'app.cannotLocate': '无法定位',
   'app.pickItsDir': '，请选它所在的目录：',
   'app.noBoundSession': '尚未添加终端',
-  'app.tapToBind': '点此添加终端或 Agent',
+  'app.tapToBind': '点此添加终端',
   'app.selectSessionHint': '点击左上角 ☰ 选择终端',
   'app.backToExit': '再按一次返回键退出',
 

@@ -93,7 +93,7 @@ describe('BindSession bottom sheet', () => {
     render(<BindSession open onClose={vi.fn()} onBound={mocks.onBound} bound={[]} />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: '新建终端' })).toBeTruthy());
-    expect(screen.getByRole('dialog', {name:'添加终端或 Agent'})).toBeTruthy();
+    expect(screen.getByRole('dialog', {name:'添加终端'})).toBeTruthy();
     expect(screen.queryByText('新建')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
     expect(screen.getByRole('dialog', {name:'新建终端'})).toBeTruthy();
@@ -111,7 +111,7 @@ describe('BindSession bottom sheet', () => {
     expect(screen.queryByRole('group', { name: '终端后端' })).toBeNull();
     expect(screen.getByText('创建后，在电脑上打开此终端')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', {name:'返回'}));
-    expect(screen.getByRole('dialog', {name:'添加终端或 Agent'})).toBeTruthy();
+    expect(screen.getByRole('dialog', {name:'添加终端'})).toBeTruthy();
   });
 
   it('offers Rex even with no Rex sessions and binds the created Rex session by its reference', async () => {

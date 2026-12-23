@@ -277,7 +277,7 @@ export default {
   'drawer.panesEmpty': '사용 가능한 분할이 없습니다',
   'drawer.paneSwitcher': '분할 전환',
   'drawer.unbind': '이 기기에서 제거',
-  'drawer.bind': '터미널 또는 Agent 추가',
+  'drawer.bind': '터미널 추가',
   'drawer.logout': '로그아웃',
   'windowbar.newWindow': '새 창',
 
@@ -361,7 +361,7 @@ export default {
   'project.terminal.adoptEmptyHint': '기존 일반 터미널 분할창이 여기에 표시됩니다.',
   'project.terminal.adoptUnavailable': '이동할 터미널을 불러올 수 없습니다. 연결을 확인하고 다시 시도하세요.',
   'project.terminal.adoptChanged': '터미널 또는 분할창 위치가 변경되었습니다. 목록을 새로 고침하고 다시 선택하세요.',
-  'bind.title': '터미널 또는 Agent 추가',
+  'bind.title': '터미널 추가',
   'bind.agentName': '이름',
   'bind.sessionName': '터미널 이름',
   'bind.pickSession': '이 기기에 추가할 터미널 선택',
@@ -577,7 +577,7 @@ export default {
   'app.cannotLocate': '위치를 찾을 수 없습니다',
   'app.pickItsDir': '，디렉토리를 선택하세요：',
   'app.noBoundSession': '추가한 터미널이 없습니다',
-  'app.tapToBind': '탭하여 터미널 또는 Agent 추가',
+  'app.tapToBind': '탭하여 터미널 추가',
   'app.selectSessionHint': '왼쪽 위 ☰에서 터미널을 선택하세요',
   'app.backToExit': '한 번 더 뒤로가기를 누르면 종료됩니다',
 

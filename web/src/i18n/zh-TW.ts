@@ -275,7 +275,7 @@ export default {
   'drawer.sessionWindowTitle': '終端機與視窗',
   'drawer.empty': '尚未加入終端機',
   'drawer.unbind': '從此裝置移除',
-  'drawer.bind': '加入終端機或 Agent',
+  'drawer.bind': '加入終端機',
   'drawer.logout': '登出',
   'windowbar.newWindow': '新增視窗',
 
@@ -359,7 +359,7 @@ export default {
   'project.terminal.adoptEmptyHint': '現有的一般終端機分割窗格會顯示在這裡。',
   'project.terminal.adoptUnavailable': '暫時無法讀取可移入的終端機，請檢查連線後重試。',
   'project.terminal.adoptChanged': '終端機或分割窗格位置已變更，請重新整理清單後再選。',
-  'bind.title': '加入終端機或 Agent',
+  'bind.title': '加入終端機',
   'bind.agentName': '名稱',
   'bind.sessionName': '終端機名稱',
   'bind.pickSession': '選擇要加入此裝置的終端機',
@@ -575,7 +575,7 @@ export default {
   'app.cannotLocate': '無法定位',
   'app.pickItsDir': '，請選擇所在目錄：',
   'app.noBoundSession': '尚未加入終端機',
-  'app.tapToBind': '點此加入終端機或 Agent',
+  'app.tapToBind': '點此加入終端機',
   'app.selectSessionHint': '點選左上角 ☰ 選擇終端機',
   'app.backToExit': '再按一次返回鍵結束',
 
