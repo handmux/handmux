@@ -351,6 +351,7 @@ export default {
   'chat.answerImage.hint': 'Preview the long screenshot before saving or sharing it.',
   'chat.answerImage.openSource': 'Open source on GitHub',
   'chat.answerImage.slogan': 'Best mobile workspace | Free, no login or relay.',
+  'chat.answerImage.credit': 'Long screenshot by handmux',
   'chat.answerImage.include': 'Include my question',
   'chat.answerImage.onlyAnswer': 'No matching question found. Only the answer will be included.',
   'chat.answerImage.generate': 'Create screenshot',

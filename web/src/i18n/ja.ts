@@ -77,6 +77,7 @@ export default {
   'chat.answerImage.hint': '縦長の画像を確認してから保存・共有できます。',
   'chat.answerImage.openSource': 'GitHub で公開中',
   'chat.answerImage.slogan': 'スマホに最適な遠隔操作｜無料、登録不要、中継なし。',
+  'chat.answerImage.credit': 'handmuxの長いスクショで作成',
   'chat.answerImage.include': '自分の質問を含める',
   'chat.answerImage.onlyAnswer': '質問が見つからないため、回答のみを画像にします。',
   'chat.answerImage.generate': '画像を作成',

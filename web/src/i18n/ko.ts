@@ -77,6 +77,7 @@ export default {
   'chat.answerImage.hint': '긴 스크린샷을 미리 본 후 저장하거나 공유할 수 있습니다.',
   'chat.answerImage.openSource': 'GitHub 오픈 소스',
   'chat.answerImage.slogan': '가장 쓰기 편한 모바일 원격 작업 공간 | 무료, 계정·중계 없음.',
+  'chat.answerImage.credit': 'handmux 긴 스크린샷으로 생성',
   'chat.answerImage.include': '내 질문 포함',
   'chat.answerImage.onlyAnswer': '질문을 찾을 수 없어 답변만 이미지에 포함됩니다.',
   'chat.answerImage.generate': '이미지 만들기',

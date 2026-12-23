@@ -7,7 +7,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 ### Added
 
 - 项目和终端都能继续 Codex、Claude Code、CodeBuddy 和 Pi 的历史对话。新建 Agent 或在新窗口中启动 Agent 时，点「选历史」可按标题搜索当前目录下最近的 100 条对话。列表按最近活动时间排序，不可选的对话会说明原因。
-- 在回答下方点「分享会话」，可以把回答生成长截图，选择是否包含提问，预览后保存或分享。超长回答会自动分成多张图片。
+- 在回答下方点「分享会话」，可以把回答生成长截图，选择是否包含提问，预览后保存或分享。超长回答会自动分成多张图片，每张右下角都标有生成来源。
 
 ### Changed
 

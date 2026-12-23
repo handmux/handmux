@@ -348,6 +348,7 @@ export default {
   'chat.answerImage.hint': '将生成长截图，预览后可保存或分享。',
   'chat.answerImage.openSource': 'GitHub 开源免费',
   'chat.answerImage.slogan': '随时随地，掌控你的终端和Agent',
+  'chat.answerImage.credit': '由handmux长截图功能生成',
   'chat.answerImage.include': '包含我的提问',
   'chat.answerImage.onlyAnswer': '未找到对应提问，仅生成回答图片。',
   'chat.answerImage.generate': '生成长截图',

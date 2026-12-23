@@ -77,6 +77,7 @@ export default {
   'chat.answerImage.hint': '將產生長截圖，預覽後可儲存或分享。',
   'chat.answerImage.openSource': 'GitHub 開源',
   'chat.answerImage.slogan': '最好用的手機遠端工作台 ｜ 免費，無帳號，無中轉。',
+  'chat.answerImage.credit': '由handmux長截圖功能產生',
   'chat.answerImage.include': '包含我的提問',
   'chat.answerImage.onlyAnswer': '找不到對應提問，僅產生回答圖片。',
   'chat.answerImage.generate': '產生長截圖',
