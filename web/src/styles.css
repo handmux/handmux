@@ -1,5 +1,6 @@
 * { box-sizing: border-box; }
 :root {
+  --drawer-bg-rgb: 34, 35, 42;
   /* The app owns its dark palette. `only` opts out of Chromium/Android's
      heuristic forced-dark transform, which otherwise re-inverts already-dark
      surfaces and can turn text, raster marks, and small icons invisible. */
@@ -1047,12 +1048,12 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .input-text:focus { outline: none; }
 .input-text::placeholder { color: #6b7280; }
 .token-prompt button { padding: 8px 14px; border: none; border-radius: 8px; background: var(--blue); color: #fff; }
-.drawer { position: fixed; top: 0; left: 0; width: min(80vw, 320px); max-width: 320px; height: 100%; background: rgba(34,35,42,.99); border-right:1px solid rgba(255,255,255,.07); -webkit-backdrop-filter: blur(30px) saturate(1.3); backdrop-filter: blur(30px) saturate(1.3); transform: translateX(-100%); transition: transform .28s cubic-bezier(.22,.8,.25,1); z-index: var(--z-overlay-drawer); padding: calc(14px + env(safe-area-inset-top, 0px)) 0 calc(14px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; overflow: hidden; box-shadow: 18px 0 50px rgba(0,0,0,.38); }
+.drawer { position: fixed; top: 0; left: 0; width: min(80vw, 320px); max-width: 320px; height: 100%; background: rgba(var(--drawer-bg-rgb),.99); border-right:1px solid rgba(255,255,255,.07); -webkit-backdrop-filter: blur(30px) saturate(1.3); backdrop-filter: blur(30px) saturate(1.3); transform: translateX(-100%); transition: transform .28s cubic-bezier(.22,.8,.25,1); z-index: var(--z-overlay-drawer); padding: calc(14px + env(safe-area-inset-top, 0px)) 0 calc(14px + env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; overflow: hidden; box-shadow: 18px 0 50px rgba(0,0,0,.38); }
 .drawer, .drawer * { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
 .drawer.open { transform: translateX(0); }
 .drawer.is-dragging { transition: none; }
 .drawer-list { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
-.drawer-fixed-header { flex:none; z-index:2; padding:0 12px; background:rgba(34,35,42,.97); -webkit-backdrop-filter:blur(20px); backdrop-filter:blur(20px); }
+.drawer-fixed-header { flex:none; z-index:2; padding:0 12px; background:rgba(var(--drawer-bg-rgb),.97); -webkit-backdrop-filter:blur(20px); backdrop-filter:blur(20px); }
 .drawer-scroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; touch-action:pan-y; scrollbar-width:none; }
 .drawer-scroll-content { min-height:100%; transform:translate3d(0,0,0); will-change:transform; }
 .drawer-scroll::-webkit-scrollbar { display:none; }
@@ -1065,7 +1066,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .drawer-reload, .drawer-settings { margin-left: auto; }
 .drawer-reload + .drawer-settings { margin-left: 0; }
 .drawer-reload svg, .drawer-settings svg { width: 19px; height: 19px; }
-.drawer-reload-dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px rgba(34,35,42,.99); }
+.drawer-reload-dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px rgba(var(--drawer-bg-rgb),.99); }
 .drawer-reload:active, .drawer-settings:active { background: rgba(118,118,128,.2); color: #fff; }
 .drawer-footer { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 12px 0; border-top: .5px solid rgba(84,84,88,.45); }
 .drawer-footer button { width: auto; min-width: 104px; min-height: 44px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: flex-start; gap: 8px; border: none; border-radius: 12px; background: rgba(118,118,128,.16); color: rgba(235,235,245,.78); font: 14px/1 -apple-system,system-ui,sans-serif; touch-action: manipulation; }

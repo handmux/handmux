@@ -62,8 +62,8 @@
   box-sizing: border-box;
   display: flex; flex-direction: column; justify-content: center;
   padding: 0 var(--answer-inset) 0 calc(var(--answer-inset) + 37px);
-  background: #f1f5f9 url('/icons/logo.svg') var(--answer-inset) center / 28px 28px no-repeat;
-  color: #65717d;
+  background: rgb(var(--drawer-bg-rgb)) url('/icons/logo.svg') var(--answer-inset) center / 28px 28px no-repeat;
+  color: #c3cad4;
   font: 11px/14px system-ui, sans-serif;
 }
 .answer-image-page footer div {
@@ -85,7 +85,6 @@
 .answer-image-page .handmux-wordmark {
   font-size: 14px;
   line-height: 18px;
-  color: #202936;
 }
 .answer-image-page footer div:last-child {
   margin-top: 4px;

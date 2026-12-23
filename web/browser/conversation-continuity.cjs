@@ -167,6 +167,7 @@ async function check(engine, files) {
       const { exportAnswerImage } = await window.loadAnswerImage();
       const pending = exportAnswerImage({ text: 'test', signal: new AbortController().signal });
       const box = document.querySelector('.answer-image-page .handmux-wordmark span').getBoundingClientRect();
+      const mark = document.querySelector('.answer-image-page .handmux-wordmark').getBoundingClientRect();
       const width = document.querySelector('.answer-image-page').offsetWidth;
       const [blob] = await pending;
       const image = new Image();
@@ -184,9 +185,19 @@ async function check(engine, files) {
       for (let i = 0; i < pixels.length; i += 4) {
         if (pixels[i + 1] - pixels[i] > 100) greens.push(pixels[i + 1]);
       }
-      return [greens.length, Math.min(...greens), Math.max(...greens)];
+      ctx.drawImage(image, -Math.round(mark.x * scale), -Math.round(mark.y * scale));
+      const hand = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let light = 0;
+      for (let i = 0; i < hand.length; i += 4) {
+        if (hand[i] > 225 && hand[i + 1] > 225 && hand[i + 2] > 225) light++;
+      }
+      ctx.drawImage(image, 0, canvas.height - image.height);
+      const background = Array.from(ctx.getImageData(1, canvas.height - 2, 1, 1).data);
+      return [greens.length, Math.min(...greens), Math.max(...greens), light, background];
     });
     assert.ok(gradient[0] > 20 && gradient[1] < 225 && gradient[2] > 232, JSON.stringify(gradient));
+    assert.ok(gradient[3] > 20, 'Expected light hand lettering');
+    assert.deepEqual(gradient[4], [34, 35, 42, 255]);
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'passed');
   } finally {
