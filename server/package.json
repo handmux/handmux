@@ -1,6 +1,6 @@
 {
   "name": "handmux",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "description": "A mobile vibe-coding cockpit — built on tmux: drive your live session, Claude Code / Codex — anything a terminal can run — from your phone.",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -76,13 +76,13 @@
     "vitest": "^2.0.0"
   },
   "whatsNew": [
+    {"version":"0.42.0","date":"2026-12-23","zh":"继续 Agent 历史对话，分享回答长截图","en":"Resume Agent chats and share long screenshots"},
     {"version":"0.41.0","date":"2026-12-19","zh":"对话和 Markdown 支持数学公式，长回答阅读更稳定","en":"Math in chats and Markdown, smoother reading in long replies"},
     {"version":"0.40.1","date":"2026-12-18","zh":"修复 Mac 更新 Codex 后旧对话连接卡住的问题","en":"Reconnect to existing chats after updating Codex on macOS"},
     {"version":"0.40.0","date":"2026-12-17","zh":"对话里看图、一键复制回答，手机上读源码","en":"View diagrams, copy Markdown replies and read source files"},
     {"version":"0.39.0","date":"2026-12-16","zh":"手机上比较 Git 分支，按需恢复工作区会话","en":"Compare Git branches on mobile and restore selected sessions"},
     {"version":"0.38.3","date":"2026-12-14","zh":"修复 Codex 会话恢复问题，新增浏览器诊断信息","en":"Codex session recovery fixes and browser diagnostics"},
     {"version":"0.38.2","date":"2026-12-14","zh":"修复项目 Agent 恢复和终端关闭问题","en":"Fixes for resuming project Agents and closing stopped terminals"},
-    {"version":"0.38.1","date":"2026-12-14","zh":"降低多窗格待机开销，修复 tmux 中文显示","en":"Lower idle overhead and corrected Chinese text in tmux"},
-    {"version":"0.38.0","date":"2026-12-14","zh":"本机 Rex 终端接入与 Codex 对话回退","en":"Local Rex terminals and Codex conversation rollback"}
+    {"version":"0.38.1","date":"2026-12-14","zh":"降低多窗格待机开销，修复 tmux 中文显示","en":"Lower idle overhead and corrected Chinese text in tmux"}
   ]
 }
