@@ -680,7 +680,7 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .windowbar-leading { display: flex; }
 .win-tab.project-home-tab { width: var(--win-edge-width); justify-content: center; padding: 0; padding-inline-start: 4px; border-radius: 0; background: var(--win-edge-fill); color: #cdd6e3; }
 .win-tab.project-home-tab:active { color: var(--blue); }
-.project-home-tab svg { flex: none; width: 20px; height: 20px; }
+.project-home-tab svg { flex: none; width: 16px; height: 16px; }
 .windowbar-scroll { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-x; }
 .lens-toggle {
   display: inline-flex; align-items: center; justify-content: center;

@@ -91,3 +91,30 @@ it('updates saved project details while hidden and does not let an older catalog
  await screen.findByRole('button',{name:/^Saved project 添加/});expect(screen.queryByRole('button',{name:/^Product 添加/})).toBeNull();
  view.rerender(<Drawer {...props} open={false} savedProject={project}/>);view.rerender(<Drawer {...props} savedProject={project}/>);await screen.findByRole('button',{name:/^Saved project 添加/});await act(async()=>{});expect(screen.queryByRole('button',{name:/^Product 添加/})).toBeNull();
 });
+
+it.each([
+  ['terminal', 't', null, '.session-window-row.is-current', 290, 50],
+  ['agent', null, 'r1', '.session-window-row.is-current', 80, -20],
+  ['home', null, null, '.session-section-header', 150, 0],
+] as const)('reveals the project %s only when clipped on opening', async (_, terminalId, roleId, selector, top, delta) => {
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('.drawer-scroll')) return new DOMRect(0, 100, 300, 180);
+    if (this.matches(selector)) return new DOMRect(0, top, 300, 40);
+    return new DOMRect();
+  });
+  try {
+    const selected = {...props, currentProjectTerminalId: terminalId, currentProjectRoleId: roleId};
+    const view = render(<Drawer {...selected}/>);
+    await screen.findByText('debug');
+    const scroll = view.container.querySelector('.drawer-scroll')!;
+    await waitFor(() => expect(scroll.scrollTop).toBe(delta));
+    scroll.scrollTop = 100;
+    view.rerender(<Drawer {...selected}/>);
+    expect(scroll.scrollTop).toBe(100);
+    view.rerender(<Drawer {...selected} open={false}/>);
+    view.rerender(<Drawer {...selected}/>);
+    await waitFor(() => expect(scroll.scrollTop).toBe(100 + delta));
+  } finally {
+    rect.mockRestore();
+  }
+});

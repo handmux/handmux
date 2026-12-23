@@ -1,4 +1,3 @@
-import { wordmark } from '../wordmark.js';
 import { useToast } from '../overlays/Toast.js';
 import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
@@ -741,21 +740,42 @@ export default function Drawer({
       : current);
   }, [selectedSessionName, currentWindowId, revealRevision, rootView]); // eslint-disable-line react-hooks/exhaustive-deps -- preference map is intentionally read at the event edge
 
-  // Once the Drawer is visible and its outline is ready, bring the shared current Window into view.
-  // The query uses data attributes rather than interpolating tmux ids into a CSS selector.
+  // Reveal once per opening or selection. Later refreshes must leave manual scrolling alone.
   useLayoutEffect(() => {
-    if (!open || rootView !== 'session') {
+    if (!open) {
       drawerRevealKeyRef.current = null;
       return;
     }
-    if (!sessionsReady || !currentSessionName || !currentWindowId) return;
-    const target = Array.from(drawerScrollRef.current?.querySelectorAll<HTMLElement>('[data-session-name][data-window-id]') || [])
-      .find((node) => node.dataset.sessionName === currentSessionName && node.dataset.windowId === currentWindowId);
-    const revealKey = `${revealRevision}\0${currentSessionName}\0${currentWindowId}`;
-    if (target && drawerRevealKeyRef.current === revealKey) return;
-    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
-    if (target) drawerRevealKeyRef.current = revealKey;
-  }, [open, rootView, sessionsReady, currentSessionName, currentWindowId, revealRevision, sessionWindows, expandedPreferences]);
+    const scroll = drawerScrollRef.current;
+    if (!scroll) return;
+    const project = rootView === 'project';
+    const key = JSON.stringify(project
+      ? [rootView, currentProjectId, currentProjectRoleId, currentProjectTerminalId]
+      : [rootView, revealRevision, currentSessionName, currentWindowId]);
+    if (drawerRevealKeyRef.current === key) return;
+
+    if (project) {
+      if (!projectsReady || !currentProjectId) return;
+      // Rows above the selection can shift while the two member lists arrive independently.
+      for (const { id } of orderedProjects) {
+        if (expandedProjects[id] !== false && (!projectAgents.states[id]?.initialReadSettled
+          || !terminals.states[id]?.initialReadSettled)) return;
+        if (id === currentProjectId) break;
+      }
+    } else if (!sessionsReady || !currentSessionName) return;
+
+    const title = scroll.querySelector<HTMLElement>('.session-section-title[aria-current="page"]');
+    const memberSelected = project ? currentProjectRoleId || currentProjectTerminalId : currentWindowId;
+    const target = memberSelected && title?.getAttribute('aria-expanded') === 'true'
+      ? scroll.querySelector<HTMLElement>('.session-window-row.is-current')
+      : title?.closest<HTMLElement>('.session-section-header');
+    if (!target) return;
+    drawerRevealKeyRef.current = key;
+    const row = target.getBoundingClientRect();
+    const viewport = scroll.getBoundingClientRect();
+    if (row.top < viewport.top) scroll.scrollTop += row.top - viewport.top;
+    else if (row.bottom > viewport.bottom) scroll.scrollTop += row.bottom - viewport.bottom;
+  });
 
   // A newly pinned session is appended to the list. Keep the drawer open and move to its end only
   // when that new row (or its loaded window list) falls outside the visible scroll region.
@@ -1131,7 +1151,7 @@ export default function Drawer({
         <div className="drawer-fixed-header">
         <div className="drawer-brand">
           <img src="/icons/logo.svg" alt="" aria-hidden="true" />
-            <strong className="handmux-wordmark" dangerouslySetInnerHTML={wordmark} />
+            <strong className="handmux-wordmark">hand<span>mux</span></strong>
             {reloadRequired && <button type="button" className="drawer-reload" onClick={onReloadApp}
               aria-label={t('app.serverUpdatedReload')} title={t('app.serverUpdatedReload')}>
               <RefreshIcon />
