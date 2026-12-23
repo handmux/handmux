@@ -200,6 +200,10 @@ export async function resolveCodexSession(
   return {};
 }
 
+// Foreground servers, batch jobs and remote clients can also own a terminal.
+// Match complete tokens anywhere because CLI options may precede a subcommand.
+const externalCodex = /^(?:\S*\/)?codex(?=\s|$)(?!.*\s(?:app-server|exec-server|mcp-server|remote-control|exec|e|review|--remote|--listen)(?=[=\s]|$))/;
+
 export const codex = {
   adapterApiVersion: 1 as const,
   id: 'codex',
@@ -235,7 +239,7 @@ export const codex = {
   procName: 'codex',
   // Ambiguous `node` launchers are normalized by resolveCodexComms only after real-executable proof.
   procNames: ['codex'],
-  procMatch: /^(\S*\/)?codex(\s|$)/,
+  procMatch: externalCodex,
   takeoverPrefix: 'cx', // tmux session name prefix for a takeover (cx-<label>-<n>)
   transcript: { createParser: createCodexTranscriptParser, parse: parseCodexTranscript },
   sessions: {
@@ -249,10 +253,10 @@ export const codex = {
       if (root === 'unassociated') return 'manual' as const;
       return root?.cwd === cwd ? root : null;
     },
-    interactiveSource({ executable, commandLine }: HandoffEvidence['process']) {
-      // Do not offer to terminate an app-server, exec job, MCP helper or remote client.
-      return !!executable && executableBasename(executable) === 'codex' && !!commandLine
-        && /^(?:\S*\/)?codex(?:\s+(?:--dangerously-bypass-approvals-and-sandbox|--yolo|--no-alt-screen|resume|--last|[\da-f-]{36}))*$/i.test(commandLine);
+    interactiveSource({ executable, commandLine }: HandoffEvidence['process'], linked = false) {
+      if (!executable || executableBasename(executable) !== 'codex' || !commandLine) return false;
+      // Without a native association, allow only an unambiguous interactive invocation.
+      return linked ? externalCodex.test(commandLine) : /^(?:\S*\/)?codex(?:\s+(?:--dangerously-bypass-approvals-and-sandbox|--yolo|--no-alt-screen|resume|--last|[\da-f-]{36}))*$/i.test(commandLine);
     },
     snippet: codexUserSnippet,
     async verifyHandoff({ process, cwd, sessionId, target, home }: HandoffTarget) {

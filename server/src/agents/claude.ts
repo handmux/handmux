@@ -160,7 +160,7 @@ async function registeredSession({ dir, process, cwd }: HandoffEvidence) {
   const row = await readRegistration(path.join(dir, '..', 'sessions', process.pid + '.json'));
   if (row?.pid !== process.pid || row.kind !== 'interactive' || row.cwd !== cwd
     || !isSessionUuid(row.sessionId) || !sameProcessStart(row.procStart, process.startedAt)) return null;
-  return { sessionId: row.sessionId, file: path.join(dir, encodeProjectDir(cwd), row.sessionId + '.jsonl') };
+  return { interactiveRegistration: true as const, sessionId: row.sessionId, file: path.join(dir, encodeProjectDir(cwd), row.sessionId + '.jsonl') };
 }
 
 export const claude = {

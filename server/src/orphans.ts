@@ -157,11 +157,13 @@ async function verifySource(
 ) {
   if (!process.startedAt || process.pid !== pid) return null;
   const session = await agent.sessions.sourceSession({ ...evidence, process });
-  if (session === 'manual') {
+  if (!session) return null;
+  // An open conversation alone does not prove the process is interactive.
+  if (session === 'manual' || !session.interactiveRegistration) {
     if (!tty) return null;
     const group = await context.inspectForegroundGroupFresh?.({ tty });
     const current = group?.find(row => row.pid === pid && row.startedAt === process.startedAt);
-    if (!current || normTty(current.tty) !== normTty(tty) || !agent.sessions.interactiveSource(current)) return null;
+    if (!current || normTty(current.tty) !== normTty(tty) || !agent.sessions.interactiveSource(current, session !== 'manual')) return null;
   }
   const live = await context.inspectProcess?.(pid);
   return live?.pid === pid && live.startedAt === process.startedAt ? session : null;
@@ -265,7 +267,7 @@ export async function takeoverOrphan(
       const current = (await scan())?.find(row => row.pid === pid);
       if (!current || current.agent !== o.agent || current.cwd !== o.cwd || current.tty !== o.tty) return false;
     }
-    const session = await verifySource(agent, pid, evidence, processContext, source, manual ? o.tty : undefined);
+    const session = await verifySource(agent, pid, evidence, processContext, source, o.tty);
     if (session === 'manual') return manual;
     if (manual || session?.sessionId !== sessionId) return false;
     // Both processes write this file after launch. Only before launch can recent
@@ -367,7 +369,7 @@ export async function takeoverOrphan(
     const still = (await scan())?.find(x => x.pid === pid && x.agent === o.agent);
     const running = await check(() => isRunning(true), false);
     if (running === null) return stale;
-    if (still?.cwd === o.cwd && (!manual || still.tty === o.tty) && running && await sourceVerified('terminate') && !deadline.aborted) {
+    if (still?.cwd === o.cwd && still.tty === o.tty && running && await sourceVerified('terminate') && !deadline.aborted) {
       assertRequestAuthority();
       try { killProc(pid, 'SIGTERM'); killed = true; } catch { /* already exited */ }
     }

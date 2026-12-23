@@ -50,21 +50,26 @@ describe('managed Codex process identity', () => {
 
   it.each([[true, 'codex'], [false, 'codex'], [true, 'node']] as const)('waits for a managed TUI before confirming external takeover (kill=%s, %s)', async (kill, command) => {
     const rows = [{ ...wrapper, commandLine: 'node /bin/handmux codex resume ' + thread }, server];
+    const original = { pid: 123, agent: 'codex', sessionId: thread, cwd: '/work', tty: 'ttys010' };
+    const originalArgv = '/bin/codex --model current --cd /work resume ' + thread;
+    let sourceArgv = originalArgv;
     const run = async (command: string, args: string[]) => {
       if (command === 'ps' && args[0] === '-p') return 'Mon Dec 14 13:03:52 2026';
+      if (command === 'lsof' && args[2] === '123') return 'n/bin/codex';
+      if (command === 'ps' && args[1] === original.tty) return sourceArgv ? '123 1 S+ 01:00 ttys010 ' + sourceArgv : '123 1 S 01:00 ttys010 codex';
       if (command === 'lsof') return 'n' + rows.find(row => row.pid === Number(args[2]))!.executable;
       return rows.map(row => [row.pid, row.ppid, 'S+', '01:00', 'ttys028', row.commandLine].join(' ')).join('\n');
     };
-    const original = { pid: 123, agent: 'codex', sessionId: thread, cwd: '/work' };
     const inspect = vi.spyOn(roots, 'inspectCodexRootEvidence').mockResolvedValue({
       sessionId: thread, cwd: '/work', fd: '4', device: '1', inode: '2', file: fileURLToPath(import.meta.url),
     });
     const probe = vi.spyOn(relay, 'probeSharedCodexRoot').mockResolvedValue('loaded');
     const killProc = vi.fn();
+    const launchAgentPane = vi.fn(async () => ({ epoch: '4160:1', name: pane.sessionName, session: '$11', window: pane.windowId, pane: pane.paneId }));
     const resume = () => takeoverOrphan({
       commands: {
         listSessions: async () => [],
-        launchAgentPane: async () => ({ epoch: '4160:1', name: pane.sessionName, session: '$11', window: pane.windowId, pane: pane.paneId }),
+        launchAgentPane,
         readAgentLaunchPane: async () => ({ command, tty: pane.tty }),
       },
       scanOpts: { run, home, now: () => Date.now() + 10_000 }, scanFn: async () => [original], delay: async () => {}, pollTries: 1, killProc,
@@ -79,6 +84,19 @@ describe('managed Codex process identity', () => {
     expect(probe).toHaveBeenCalledWith(socket, thread, '/work');
     inspect.mockResolvedValueOnce(null);
     await expect(resume()).resolves.toMatchObject({ status: 409, code: 'ORPHAN_SOURCE_UNVERIFIED' });
+    // An exact root is insufficient: a server or batch process may own that same file.
+    launchAgentPane.mockClear();
+    for (sourceArgv of ['codex app-server', 'codex --model current exec task', 'codex e task', 'codex review', 'codex --remote socket', '']) {
+      await expect(resume()).resolves.toMatchObject({ status: 409, code: 'ORPHAN_SOURCE_UNVERIFIED' });
+    }
+    expect(launchAgentPane).not.toHaveBeenCalled();
+    sourceArgv = originalArgv;
+    if (kill) {
+      probe.mockImplementationOnce(async () => { sourceArgv = 'codex app-server'; return 'loaded' as const; });
+      await expect(resume()).resolves.toMatchObject({ agentUp: true, killed: false });
+      expect(killProc).not.toHaveBeenCalled();
+      sourceArgv = originalArgv;
+    }
     await expect(resume()).resolves.toMatchObject({ agentUp: true, killed: kill });
     expect(killProc).toHaveBeenCalledTimes(kill ? 1 : 0);
   });

@@ -14,7 +14,8 @@ import {
   codexSessionCwd,
 } from '../src/agents/codex.js';
 import { parseAgentProcs } from '../src/agents/scanUtils.js';
-import { scanOrphans, takeoverOrphan } from '../src/orphans.js';
+import * as tmuxRuntime from '../src/agent-runtime/tmuxRuntime.js';
+import { previewOrphan, scanOrphans, takeoverOrphan } from '../src/orphans.js';
 
 describe('registry', () => {
   it('resolves only registered driver ids and fails closed for unknown identity', () => {
@@ -312,6 +313,9 @@ describe('parseAgentProcs (multi-agent tagging)', () => {
       '  300 1 S+ 01:00 ttys3 codex resume abc',
       '  400 1 S+ 01:00 ttys4 node build/codex.js',
       '  500 1 S+ 01:00 ttys5 vim claude.md',
+      '  600 1 S+ 01:00 ttys6 codex app-server --listen stdio://',
+      '  700 1 S+ 01:00 ttys7 codex -m model exec task',
+      '  800 1 S+ 01:00 ttys8 codex --remote unix:///tmp/example',
     ].join('\n');
     const procs = parseAgentProcs(ps, AGENTS);
     expect(procs.map((p) => [p.pid, p.agent])).toEqual([[100, 'claude'], [200, 'codex'], [300, 'codex']]);
@@ -338,21 +342,32 @@ describe('scanOrphans + takeover across agents', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ pid: 777, agent: 'codex', agentLabel: 'Codex CLI', cwd, sessionId: id, snippet: 'wire codex' });
 
-    // takeover: capture the command the driver builds (via newSession's 3rd arg).
     vi.spyOn(getAgent('codex').sessions, 'sourceSession').mockResolvedValue({ sessionId: id, file });
     vi.spyOn(getAgent('codex').sessions, 'verifyHandoff').mockResolvedValue(true);
+    const foreground = { pid: 777, startedAt: 123, tty: 'ttys010', executable: '/bin/codex', commandLine: 'codex app-server' };
+    const processContext = {
+      inspectProcess: async pid => ({ pid, startedAt: 123 }),
+      inspectForegroundFresh: async () => ({ pid: 91, startedAt: 123, tty: 'ttys011' }),
+      inspectForegroundGroupFresh: async () => [foreground],
+    };
+    vi.spyOn(tmuxRuntime, 'createLocalAgentProcessContext').mockReturnValue(processContext);
+    const preview = () => previewOrphan(777, { run, sessionsDir });
+    expect(await preview()).toEqual([]);
+    foreground.commandLine = 'codex';
+    expect(await preview()).toMatchObject([{ pid: 777, sessionId: id, processStart: 123 }]);
+
     let spawnedCmd = null;
     const commands = {
       listSessions: async () => [],
       launchAgentPane: async (name, cwdArg, proc, cmd) => {
         spawnedCmd = cmd; return { session: '$5', window: '@5', pane: '%5', name, epoch: '1:1' };
       },
-      readAgentLaunchPane: async () => ({ command: 'codex', tty: 'ttys010' }),
+      readAgentLaunchPane: async () => ({ command: 'codex', tty: 'ttys011' }),
     };
     const out = await takeoverOrphan(
       {
-        commands, scanFn: async () => rows, delay: () => Promise.resolve(), killProc: () => {},
-        processContext: { inspectProcess: async pid => ({pid, startedAt: 123}), inspectForegroundFresh: async () => ({ pid: 91, startedAt: 123, tty: 'ttys010' }) },
+        commands, scanOpts: { run, sessionsDir }, delay: () => Promise.resolve(), killProc: () => {},
+        processContext,
       },
       { pid: 777, sessionId: id, kill: false },
     );

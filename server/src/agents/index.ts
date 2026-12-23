@@ -48,8 +48,8 @@ export interface AgentDriver extends AgentAdapter {
     resumeCmd(id: string): string;
     managedResumeCmd?(id: string): string;
     // Only an absent native association permits an explicit manual handoff. Conflicts and read failures block it.
-    sourceSession(evidence: HandoffEvidence): Promise<{ sessionId: string; file: string } | 'manual' | null>;
-    interactiveSource(process: ForegroundProcessIdentity): boolean;
+    sourceSession(evidence: HandoffEvidence): Promise<{ sessionId: string; file: string; interactiveRegistration?: true } | 'manual' | null>;
+    interactiveSource(process: ForegroundProcessIdentity, linked: boolean): boolean;
     snippet(tail: string): string;
     verifyHandoff(evidence: HandoffTarget): Promise<boolean>;
   };
