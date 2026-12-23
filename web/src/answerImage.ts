@@ -67,19 +67,61 @@ function lineSpans(body: HTMLElement): Span[] {
   return spans.sort((a, b) => b.top - a.top);
 }
 
+// Ignore ordinary text and table formatting. Other layout or paint effects can hide
+// text in ways a standalone export cannot reproduce, so omit their whole subtree.
+const visibilityProperties = ['display', 'visibility', 'content-visibility', 'opacity', 'font-size', 'color', '-webkit-text-fill-color'];
+const formattingProperties = new Set([
+  'font-weight', 'font-style', 'font-family', 'line-height', 'white-space', 'text-align', 'text-transform',
+  'table-layout', 'border-collapse', 'border-spacing', 'vertical-align', 'background-color',
+]);
+
+// Resolve calc(), variables and color alpha before stripping author styles. Only empty
+// probes with text visibility properties enter the document, never the original HTML.
+function omitHiddenContent(fragment: DocumentFragment) {
+  for (const node of fragment.querySelectorAll('[hidden]')) node.remove();
+  const styled = fragment.querySelectorAll<HTMLElement>('[style]');
+  if (!styled.length) return;
+  const host = document.createElement('div');
+  host.hidden = true;
+  const root = host.attachShadow({ mode: 'closed' });
+  const probes = new Map<Element, HTMLElement>();
+  for (const node of styled) {
+    const keys = Array.from(node.style);
+    if (keys.some(key => !key.startsWith('--') && !visibilityProperties.includes(key) && !formattingProperties.has(key)
+      && !/^(border|padding|text-decoration)(-|$)/.test(key)
+      && !(key === 'width' && node.matches('table, th, td')))) {
+      node.remove();
+      continue;
+    }
+    const probe = document.createElement('span');
+    const variables = keys.filter(key => key.startsWith('--'));
+    for (const key of [...visibilityProperties, ...variables]) {
+      const value = node.style.getPropertyValue(key);
+      if (value) probe.style.setProperty(key, value);
+    }
+    const parent = node.parentElement?.closest('[style]');
+    ((parent && probes.get(parent)) ?? root).append(probe);
+    probes.set(node, probe);
+  }
+  document.body.append(host);
+  try {
+    for (const [node, probe] of probes) {
+      const style = getComputedStyle(probe);
+      const color = style.getPropertyValue('-webkit-text-fill-color') || style.color;
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+        || style.contentVisibility === 'hidden' || Number.parseFloat(style.opacity) <= 0
+        || style.fontSize === '0px' || color === 'transparent' || /^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(color)) node.remove();
+      node.removeAttribute('style');
+    }
+  } finally { host.remove(); }
+}
+
 function answerBody(text: string, prompt?: string) {
   const body = document.createElement('article');
   // Filtering tags first would unwrap hidden containers and expose their text.
   const template = document.createElement('template');
   template.innerHTML = renderMarkdown(text, { assistant: true });
-  // Check explicit hiding before removing styles, while the fragment is inert.
-  for (const node of template.content.querySelectorAll<HTMLElement>('[hidden], [style]')) {
-    if (node.hasAttribute('hidden')) { node.remove(); continue; }
-    const style = node.style;
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
-      || style.contentVisibility === 'hidden' || Number.parseFloat(style.opacity) <= 0)) node.remove();
-    node.removeAttribute('style');
-  }
+  omitHiddenContent(template.content);
   // Keep formatting but never import author styles, network resources or controls.
   const content = DOMPurify.sanitize(template.content, {
     ALLOWED_TAGS: 'p div span b strong em i s del u mark a sup sub br hr code pre blockquote h1 h2 h3 h4 h5 h6 ul ol li table caption thead tbody tfoot tr th td input details summary kbd'.split(' '),

@@ -142,6 +142,23 @@ async function check(engine, files) {
     });
     await page.waitForFunction(() => document.querySelector('.chat-scroll')?.textContent.includes('Live after switch'));
     assert.equal(await page.locator('.chat-scroll li').count(), 60);
+    // jsdom cannot resolve calc() or CSS variables. Inspect the actual export DOM before capture.
+    assert.equal(await page.evaluate(async () => {
+      const { exportAnswerImage } = await window.loadAnswerImage();
+      const controller = new AbortController();
+      const text = '<span style="opacity:calc(0)">private</span>'
+        + '<span style="--alpha:0"><b style="opacity:var(--alpha)">private</b></span>'
+        + '<span style="font-size:0">private</span><span style="color:transparent">private</span>'
+        + '<span style="filter:opacity(0)">private</span>'
+        + '<span style="display:inline-block;transform:scale(0)">private</span>'
+        + '<span style="display:inline-block;width:0;overflow:hidden">private</span>'
+        + '<span style="opacity:calc(0.5);color:red;font-weight:bold">visible</span>';
+      const pending = exportAnswerImage({ text, signal: controller.signal });
+      const content = document.querySelector('.answer-image-page article')?.textContent.trim();
+      controller.abort();
+      await pending.catch(error => { if (error.name !== 'AbortError') throw error; });
+      return content;
+    }), 'visible');
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'passed');
   } finally {
@@ -155,6 +172,7 @@ async function main() {
       import { createRoot } from 'react-dom/client';
       import View from './src/components/AgentConversationView.tsx';
       import { useAgentConversation } from './src/hooks/useAgentConversation.ts';
+      window.loadAnswerImage = () => import('./src/answerImage.ts');
       function App({ run }) { return <View conversation={useAgentConversation(run)} /> }
       const root = createRoot(document.querySelector('main'));
       window.showRun = run => root.render(<App run={run} />);

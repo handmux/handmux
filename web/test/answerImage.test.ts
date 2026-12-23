@@ -48,6 +48,8 @@ describe('answer image', () => {
       expect(page.innerHTML).not.toContain('tracker.example');
       expect(page.textContent).not.toContain('private');
       expect(page.textContent).toContain('visible sibling');
+      expect(page.textContent).toContain('colored');
+      expect(Array.from(page.querySelectorAll('table td'), cell => cell.textContent)).toEqual(['markdown cell', 'html cell']);
       throw new Error('canvas failed');
     });
     await expect(exportAnswerImage({
@@ -59,7 +61,17 @@ describe('answer image', () => {
         '<section style="display:none">private</section>',
         '<section style="visibility:collapse">private</section>',
         '<section style="opacity:0%">private</section>',
+        '<span style="font-size:0">private</span>',
+        '<section style="color:transparent"><b>private</b></section>',
+        '<span style="color:#1230">private</span>',
+        '<span style="-webkit-text-fill-color:transparent">private</span>',
+        '<section style="filter:opacity(0)"><i>private</i></section>',
+        '<span style="display:inline-block;transform:scale(0)">private</span>',
+        '<span style="display:inline-block;width:0;overflow:hidden">private</span>',
         '<section style="opacity:0.5">visible sibling</section>',
+        '<span style="color:red;background-color:yellow;font-weight:bold">colored</span>',
+        '| header |\n| :--- |\n| markdown cell |',
+        '<table style="width:100%;border-collapse:collapse"><tr><td style="padding:3px">html cell</td></tr></table>',
       ].join('\n\n'),
       prompt: '<b>my question</b>', signal: new AbortController().signal,
     })).rejects.toThrow('canvas failed');
