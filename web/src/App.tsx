@@ -1804,9 +1804,15 @@ function AppContent() {
     const isCurrentForm = () => newWindowTargetRef.current === target && !projectNewTerminalRef.current;
     let created;
     try {
-      created = await createWindow(sessionId, paneId, name || undefined, cwd, cmd);
+      created = await createWindow(session, paneId, name || undefined, cwd, cmd);
     } catch (error) {
       if (handledAuth(error) || !isCurrentForm()) return;
+      if (!rex && error instanceof ApiError && error.code === 'TMUX_TOPOLOGY_CHANGED') {
+        closeNewWindow();
+        setDrawerWindowOrderVersion(version => version + 1);
+        toast.warning(t('app.sessionTargetChanged'));
+        return;
+      }
       throw error;
     }
     // A successful POST consumes the form. A failed readback must never offer another create.
@@ -1815,8 +1821,8 @@ function AppContent() {
     setDrawerWindowOrderVersion((version) => version + 1);
     const ownsSelection = () => ownsForm && generation === newWindowGenerationRef.current
       && navigationEpoch === sessionSelectionRef.current && windowEpoch === windowSwitchRef.current;
-    if (!ownsSelection()) return;
     if (created.startupUnconfirmed) toast.warning(t('app.windowStartupUnconfirmed'));
+    if (!ownsSelection()) return;
     try {
       const windows = await getWindows(sessionId, { fresh: true });
       if (!ownsSelection()) return;
@@ -5648,6 +5654,7 @@ function AppContent() {
         open={bindOpen}
         bound={bound}
         onBound={bindSession}
+        onStartupUnconfirmed={() => toast.warning(t('app.sessionStartupUnconfirmed'))}
         canCreateRex={serverConfig?.sessionCreateBackends?.includes('rex') === true}
         onExistingBound={bindExistingSession}
         onClose={() => setBindOpen(false)}

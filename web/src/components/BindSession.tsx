@@ -30,6 +30,7 @@ export interface BindSessionProps {
   canCreateRex?: boolean;
   bound: readonly string[];
   onAuthFail?: () => void;
+  onStartupUnconfirmed?: () => void;
 }
 
 const parseSessions = (value: unknown): HostSession[] => {
@@ -57,7 +58,7 @@ export default function BindSession(props: BindSessionProps) {
   return props.open ? <BindForm {...props}/> : null;
 }
 
-function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail }: BindSessionProps) {
+function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = false, bound, onAuthFail, onStartupUnconfirmed }: BindSessionProps) {
   const [sessions, setSessions] = useState<HostSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [view, setView] = useState<'pick' | StartupKind>('pick');
@@ -138,17 +139,21 @@ function BindForm({ onClose, onBound, onExistingBound = onBound, canCreateRex = 
     const directory = history?.row.cwd ?? (cwd || undefined);
     remember(view);
     try {
+      const created = backend === 'rex'
+        ? await createSession(n, directory, startup, backend)
+        : await createSession(n, directory, startup);
+      let binding = n;
       if (backend === 'rex') {
-        const created = await createSession(n, directory, startup, backend);
         if (!created || typeof created !== 'object' || !('backend' in created) || created.backend !== 'rex'
           || !('binding' in created) || typeof created.binding !== 'string' || !isRexSessionBinding(created.binding)) {
           throw new Error('Invalid Rex session binding');
         }
-        if (active.current) void onBound(created.binding);
-      } else {
-        await createSession(n, directory, startup);
-        if (active.current) void onBound(n);
+        binding = created.binding;
       }
+      if (created && typeof created === 'object' && 'startupUnconfirmed' in created && created.startupUnconfirmed === true) {
+        onStartupUnconfirmed?.();
+      }
+      if (active.current) void onBound(binding);
     } catch (caught) {
       if (!active.current) return;
       if (caught instanceof UnauthorizedError) onAuthFail?.();

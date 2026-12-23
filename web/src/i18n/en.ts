@@ -1201,6 +1201,8 @@ export default {
   'app.windowTargetChanged': 'The terminal or window changed. Refresh and select the window again.',
   'app.windowLinked': 'Multiple terminals share this window. Manage it on your computer.',
   'app.windowScopeChanged': 'The Rex layout changed. Confirm the deletion scope again.',
+  'app.sessionTargetChanged': 'The terminal changed. Refresh and select the terminal again.',
+  'app.sessionStartupUnconfirmed': 'Terminal created. Check the new terminal to see whether the startup command ran.',
   'app.windowStartupUnconfirmed': 'Window created. Check the new terminal to see whether the startup command ran.',
   'pane.splitH': 'Split left/right',
   'pane.splitV': 'Split top/bottom',

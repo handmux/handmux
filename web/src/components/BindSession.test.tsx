@@ -197,13 +197,14 @@ describe('BindSession bottom sheet', () => {
   });
 });
 
-it.each(['success','failure'])('isolates a late %s from a reopened creation form', async outcome => {
+it.each(['success','failure','unconfirmed'])('isolates a late %s from a reopened creation form', async outcome => {
   mocks.getSessions.mockResolvedValue([]);
   let finish!: () => void;
   mocks.createSession.mockReturnValueOnce(new Promise((resolve, reject) => {
-    finish = () => outcome === 'success' ? resolve({}) : reject(new Error('offline'));
+    finish = () => outcome === 'failure' ? reject(new Error('offline')) : resolve({ startupUnconfirmed: outcome === 'unconfirmed' });
   }));
-  const form = (open: boolean) => <BindSession open={open} bound={[]} onClose={vi.fn()} onBound={mocks.onBound}/>;
+  const warn = vi.fn();
+  const form = (open: boolean) => <BindSession onStartupUnconfirmed={warn} open={open} bound={[]} onClose={vi.fn()} onBound={mocks.onBound}/>;
   const view = render(form(true));
   const create = async (name: string) => {
     await screen.findByText('暂无可添加的终端');
@@ -217,6 +218,7 @@ it.each(['success','failure'])('isolates a late %s from a reopened creation form
   view.rerender(form(true));
   await create('second');
   await act(async () => finish());
+  expect(warn).toHaveBeenCalledTimes(outcome === 'unconfirmed' ? 1 : 0);
   expect(mocks.onBound).not.toHaveBeenCalled();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByDisplayValue('second')).toBeTruthy();

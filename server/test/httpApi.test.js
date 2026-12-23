@@ -39,9 +39,9 @@ const baseCommands = {
   getWindowLayout: vi.fn(async () => 'c89a,200x50,0,0{100x50,0,0,1,99x50,101,0,2}'),
   applyWindowLayout: vi.fn(async () => {}),
   restoreWindowSize: vi.fn(async () => {}),
-  newSession: vi.fn(async () => '$7'),
+  newSession: vi.fn(async () => ({ id: '$7' })),
   paneCurrentPath: vi.fn(async () => '/home/u/proj'),
-  newWindow: vi.fn(async () => '@9'),
+  newWindow: vi.fn(async () => ({ id: '@9' })),
   renameSession: vi.fn(async () => {}),
   renameWindow: vi.fn(async () => {}),
   sessionWindowCount: vi.fn(async () => 2),
@@ -124,8 +124,8 @@ describe('REST API', () => {
     const app = appWith({
       ...baseCommands,
       listSessions: vi.fn(async () => [windowSession]),
-      newSession: vi.fn(async () => '$7'),
-      newWindow: vi.fn(async () => '@9'),
+      newSession: vi.fn(async () => ({ id: '$7' })),
+      newWindow: vi.fn(async () => ({ id: '@9' })),
       renameSession: vi.fn(async () => {}),
       renameWindow: vi.fn(async () => {}),
       swapWindows: vi.fn(async () => {}),
@@ -135,7 +135,7 @@ describe('REST API', () => {
     }, workspace);
 
     await auth(request(app).post('/api/sessions')).send({ name: 'new' }).expect(201);
-    await auth(request(app).post('/api/windows')).send({ session: '$0', pane: '%1' }).expect(201);
+    await auth(request(app).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession }).expect(201);
     await auth(request(app).patch('/api/sessions')).send({ id: '$0', name: 'renamed' }).expect(200);
     await auth(request(app).patch('/api/windows')).send({ id: '@1', name: 'renamed' }).expect(200);
     await auth(request(app).post('/api/windows/swap')).send({ a: '@1', b: '@2' }).expect(200);
@@ -155,7 +155,7 @@ describe('REST API', () => {
     const app = appWith({
       ...baseCommands,
       listSessions: vi.fn(async () => [windowSession]),
-      newSession: vi.fn(async () => '$7'),
+      newSession: vi.fn(async () => ({ id: '$7' })),
       killWindow: vi.fn(async () => 'deleted'),
     }, workspace);
 
@@ -248,20 +248,20 @@ describe('REST API', () => {
   });
 
   it('POST /sessions creates a session with a valid new name', async () => {
-    const cmds = { ...baseCommands, listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }]), newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }]), newSession: vi.fn(async () => ({ id: '$7' })) };
     const res = await auth(request(appWith(cmds)).post('/api/sessions')).send({ name: 'new-sess' }).expect(201);
     expect(res.body).toEqual({ id: '$7', name: 'new-sess' });
     expect(cmds.newSession).toHaveBeenCalledWith('new-sess', undefined, undefined);
   });
 
   it('POST /sessions returns 409 for an existing name and does not create', async () => {
-    const cmds = { ...baseCommands, listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }]), newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, listSessions: vi.fn(async () => [{ id: '$0', name: 'main' }]), newSession: vi.fn(async () => ({ id: '$7' })) };
     await auth(request(appWith(cmds)).post('/api/sessions')).send({ name: 'main' }).expect(409);
     expect(cmds.newSession).not.toHaveBeenCalled();
   });
 
   it('POST /sessions returns 400 for an invalid name and does not create', async () => {
-    const cmds = { ...baseCommands, newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, newSession: vi.fn(async () => ({ id: '$7' })) };
     await auth(request(appWith(cmds)).post('/api/sessions')).send({ name: 'bad name' }).expect(400);
     await auth(request(appWith(cmds)).post('/api/sessions')).send({ name: '会话' }).expect(400);
     expect(cmds.newSession).not.toHaveBeenCalled();
@@ -271,58 +271,85 @@ describe('REST API', () => {
     await request(appWith(baseCommands)).post('/api/sessions').send({ name: 'x' }).expect(401);
   });
 
+  it('rejects legacy, recycled and project window targets instead of dispatching into a different terminal', async () => {
+    const newWindow = vi.fn();
+    const listSessions = vi.fn(async () => [windowSession]);
+    const app = appWith({ ...baseCommands, newWindow, listSessions });
+    const create = expected => auth(request(app).post('/api/windows')).send({
+      session: '$0', pane: '%1', expected, cmd: 'echo hi',
+    }).expect(409, /TMUX_TOPOLOGY_CHANGED/);
+    await create(undefined);
+    await create({ ...windowSession, epoch: undefined });
+    await create({ ...windowSession, epoch: '2:100' });
+    await create({ ...windowSession, name: 'previous' });
+    listSessions.mockResolvedValueOnce([{ ...windowSession, projectOwned: true }]);
+    await create(windowSession);
+    expect(newWindow).not.toHaveBeenCalled();
+  });
+
+  it('reports a created session or window even when its startup command is unconfirmed', async () => {
+    const app = appWith({ ...baseCommands, listSessions: async () => [windowSession],
+      newWindow: async () => ({ id: '@9', startupUnconfirmed: true }),
+      newSession: async () => ({ id: '$7', startupUnconfirmed: true }),
+    });
+    await auth(request(app).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession, cmd: 'echo hi' })
+      .expect(201, { id: '@9', startupUnconfirmed: true });
+    await auth(request(app).post('/api/sessions')).send({ name: 'test', cmd: 'echo hi' })
+      .expect(201, { id: '$7', name: 'test', startupUnconfirmed: true });
+  });
+
   it('POST /windows resolves the pane cwd then creates an auto-named window (no name)', async () => {
-    const cmds = { ...baseCommands, paneCurrentPath: vi.fn(async () => '/home/u/proj'), newWindow: vi.fn(async () => '@9') };
-    const res = await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1' }).expect(201);
+    const cmds = { ...baseCommands, listSessions: async () => [windowSession], paneCurrentPath: vi.fn(async () => '/home/u/proj'), newWindow: vi.fn(async () => ({ id: '@9' })) };
+    const res = await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession }).expect(201);
     expect(res.body).toEqual({ id: '@9' });
-    expect(cmds.paneCurrentPath).toHaveBeenCalledWith('%1');
-    expect(cmds.newWindow).toHaveBeenCalledWith('$0', '/home/u/proj', undefined, undefined); // blank name → auto-name
+    expect(cmds.paneCurrentPath).toHaveBeenCalledWith('%1', windowSession);
+    expect(cmds.newWindow).toHaveBeenCalledWith(windowSession, '/home/u/proj', undefined, undefined); // blank name → auto-name
   });
 
   it('POST /windows passes a valid name through to newWindow', async () => {
-    const cmds = { ...baseCommands, paneCurrentPath: vi.fn(async () => '/home/u/proj'), newWindow: vi.fn(async () => '@9') };
-    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', name: 'build-1' }).expect(201);
-    expect(cmds.newWindow).toHaveBeenCalledWith('$0', '/home/u/proj', 'build-1', undefined);
+    const cmds = { ...baseCommands, listSessions: async () => [windowSession], paneCurrentPath: vi.fn(async () => '/home/u/proj'), newWindow: vi.fn(async () => ({ id: '@9' })) };
+    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession, name: 'build-1' }).expect(201);
+    expect(cmds.newWindow).toHaveBeenCalledWith(windowSession, '/home/u/proj', 'build-1', undefined);
   });
 
   it('POST /windows rejects an invalid window name and does not create', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9') };
-    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', name: 'bad name' }).expect(400);
+    const cmds = { ...baseCommands, newWindow: vi.fn(async () => ({ id: '@9' })) };
+    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession, name: 'bad name' }).expect(400);
     expect(cmds.newWindow).not.toHaveBeenCalled();
   });
 
   it('POST /windows forwards a startup command (auto-run in the new window)', async () => {
-    const cmds = { ...baseCommands, paneCurrentPath: vi.fn(async () => '/home/u/proj'), newWindow: vi.fn(async () => '@9') };
-    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', cmd: 'claude -c' }).expect(201);
-    expect(cmds.newWindow).toHaveBeenCalledWith('$0', '/home/u/proj', undefined, 'claude -c');
+    const cmds = { ...baseCommands, listSessions: async () => [windowSession], paneCurrentPath: vi.fn(async () => '/home/u/proj'), newWindow: vi.fn(async () => ({ id: '@9' })) };
+    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession, cmd: 'claude -c' }).expect(201);
+    expect(cmds.newWindow).toHaveBeenCalledWith(windowSession, '/home/u/proj', undefined, 'claude -c');
   });
 
   it('POST /windows rejects a startup command with control chars (e.g. a newline) and does not create', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9') };
-    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', cmd: 'claude\nrm -rf /' }).expect(400);
+    const cmds = { ...baseCommands, newWindow: vi.fn(async () => ({ id: '@9' })) };
+    await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '%1', expected: windowSession, cmd: 'claude\nrm -rf /' }).expect(400);
     expect(cmds.newWindow).not.toHaveBeenCalled();
   });
 
   it('POST /sessions forwards a startup command', async () => {
-    const cmds = { ...baseCommands, listSessions: vi.fn(async () => []), newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, listSessions: vi.fn(async () => []), newSession: vi.fn(async () => ({ id: '$7' })) };
     await auth(request(appWith(cmds)).post('/api/sessions')).send({ name: 'proj', cmd: 'claude' }).expect(201);
     expect(cmds.newSession).toHaveBeenCalledWith('proj', undefined, 'claude');
   });
 
   it('POST /windows rejects a bad session id and does not create', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9') };
+    const cmds = { ...baseCommands, newWindow: vi.fn(async () => ({ id: '@9' })) };
     await auth(request(appWith(cmds)).post('/api/windows')).send({ session: 'main', pane: '%1' }).expect(400);
     expect(cmds.newWindow).not.toHaveBeenCalled();
   });
 
   it('POST /windows rejects a bad pane id and does not create', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9') };
+    const cmds = { ...baseCommands, newWindow: vi.fn(async () => ({ id: '@9' })) };
     await auth(request(appWith(cmds)).post('/api/windows')).send({ session: '$0', pane: '1' }).expect(400);
     expect(cmds.newWindow).not.toHaveBeenCalled();
   });
 
   it('POST /windows requires auth', async () => {
-    await request(appWith(baseCommands)).post('/api/windows').send({ session: '$0', pane: '%1' }).expect(401);
+    await request(appWith(baseCommands)).post('/api/windows').send({ session: '$0', pane: '%1', expected: windowSession }).expect(401);
   });
 
   it('GET /windows validates session id and returns per-window pane counts', async () => {
@@ -871,20 +898,20 @@ function appWithDocs(commands, docs) {
 
 describe('POST /sessions with cwd', () => {
   it('validates and passes a picked cwd to newSession', async () => {
-    const cmds = { ...baseCommands, newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, newSession: vi.fn(async () => ({ id: '$7' })) };
     const docs = { resolveCwd: vi.fn(async () => ({ real: '/home/u/proj' })) };
     await auth(request(appWithDocs(cmds, docs)).post('/api/sessions').send({ name: 'web', cwd: '/home/u/proj' })).expect(201);
     expect(docs.resolveCwd).toHaveBeenCalledWith('/home/u/proj');
     expect(cmds.newSession).toHaveBeenCalledWith('web', '/home/u/proj', undefined);
   });
   it('rejects an invalid cwd without creating', async () => {
-    const cmds = { ...baseCommands, newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, newSession: vi.fn(async () => ({ id: '$7' })) };
     const docs = { resolveCwd: vi.fn(async () => ({ error: 'outside home', status: 400 })) };
     await auth(request(appWithDocs(cmds, docs)).post('/api/sessions').send({ name: 'web', cwd: '/etc' })).expect(400);
     expect(cmds.newSession).not.toHaveBeenCalled();
   });
   it('creates with no cwd (old behavior) when none given', async () => {
-    const cmds = { ...baseCommands, newSession: vi.fn(async () => '$7') };
+    const cmds = { ...baseCommands, newSession: vi.fn(async () => ({ id: '$7' })) };
     await auth(request(appWith(cmds)).post('/api/sessions').send({ name: 'web' })).expect(201);
     expect(cmds.newSession).toHaveBeenCalledWith('web', undefined, undefined);
   });
@@ -892,21 +919,21 @@ describe('POST /sessions with cwd', () => {
 
 describe('POST /windows with cwd', () => {
   it('validates and passes a picked cwd to newWindow', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9'), paneCurrentPath: vi.fn(async () => '/home/u/proj') };
+    const cmds = { ...baseCommands, listSessions: async () => [windowSession], newWindow: vi.fn(async () => ({ id: '@9' })), paneCurrentPath: vi.fn(async () => '/home/u/proj') };
     const docs = { resolveCwd: vi.fn(async () => ({ real: '/home/u/sub' })) };
-    await auth(request(appWithDocs(cmds, docs)).post('/api/windows').send({ session: '$0', pane: '%1', name: 'build-1', cwd: '/home/u/sub' })).expect(201);
-    expect(cmds.newWindow).toHaveBeenCalledWith('$0', '/home/u/sub', 'build-1', undefined);
-    expect(cmds.paneCurrentPath).not.toHaveBeenCalled();
+    await auth(request(appWithDocs(cmds, docs)).post('/api/windows').send({ session: '$0', pane: '%1', expected: windowSession, name: 'build-1', cwd: '/home/u/sub' })).expect(201);
+    expect(cmds.newWindow).toHaveBeenCalledWith(windowSession, '/home/u/sub', 'build-1', undefined);
+    expect(cmds.paneCurrentPath).toHaveBeenCalledWith('%1', windowSession);
   });
   it('falls back to pane cwd when none given', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9'), paneCurrentPath: vi.fn(async () => '/home/u/proj') };
-    await auth(request(appWith(cmds)).post('/api/windows').send({ session: '$0', pane: '%1' })).expect(201);
-    expect(cmds.newWindow).toHaveBeenCalledWith('$0', '/home/u/proj', undefined, undefined);
+    const cmds = { ...baseCommands, listSessions: async () => [windowSession], newWindow: vi.fn(async () => ({ id: '@9' })), paneCurrentPath: vi.fn(async () => '/home/u/proj') };
+    await auth(request(appWith(cmds)).post('/api/windows').send({ session: '$0', pane: '%1', expected: windowSession })).expect(201);
+    expect(cmds.newWindow).toHaveBeenCalledWith(windowSession, '/home/u/proj', undefined, undefined);
   });
   it('rejects an invalid cwd without creating', async () => {
-    const cmds = { ...baseCommands, newWindow: vi.fn(async () => '@9') };
+    const cmds = { ...baseCommands, newWindow: vi.fn(async () => ({ id: '@9' })) };
     const docs = { resolveCwd: vi.fn(async () => ({ error: 'not a directory', status: 400 })) };
-    await auth(request(appWithDocs(cmds, docs)).post('/api/windows').send({ session: '$0', pane: '%1', cwd: '/home/u/x' })).expect(400);
+    await auth(request(appWithDocs(cmds, docs)).post('/api/windows').send({ session: '$0', pane: '%1', expected: windowSession, cwd: '/home/u/x' })).expect(400);
     expect(cmds.newWindow).not.toHaveBeenCalled();
   });
 });

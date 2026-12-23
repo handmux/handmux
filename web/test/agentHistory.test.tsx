@@ -81,7 +81,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   vi.stubGlobal('fetch',fetch);
   localStorage.setItem('tw_startup_cmd','claude --continue');
   const create=vi.fn(async(name:string,cwd?:string,cmd?:import('../src/agentHistory.js').Startup)=>{
-    await createWindow('$1','%2',name,cwd,cmd);
+    await createWindow({id:'$1',name:'window-target',epoch:'1:2'},'%2',name,cwd,cmd);
   });
   const view=(open:boolean,id='$1')=><AgentCatalogProvider descriptors={adapters} loaded>
     <NewWindowModal open={open} session={{id,name:'window-target'}} onClose={()=>{}} onCreate={create}/>
@@ -109,7 +109,7 @@ it('migrates the old continue preset, drops stale lists on launcher change and s
   await waitFor(()=>expect(fetch).toHaveBeenCalledTimes(3));
   const [path,options]=fetch.mock.calls[2]!;
   expect(path).toBe('/api/windows');
-  expect(JSON.parse(String(options.body))).toEqual({name:'',session:'$1',pane:'%2',cwd:'/work',history});
+  expect(JSON.parse(String(options.body))).toEqual({name:'',session:'$1',expected:{id:'$1',name:'window-target',epoch:'1:2'},pane:'%2',cwd:'/work',history});
   expect(readStartup()).toEqual({kind:'agent',agent:'handmux codex',terminal:''});
   rerender(view(true,'$2'));
   expect(screen.queryByText('Latest')).toBeNull();

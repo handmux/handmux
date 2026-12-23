@@ -2,7 +2,7 @@ import type { TmuxPaneSnapshot } from '../tmux/paneSnapshot.js';
 import { stat } from 'node:fs/promises';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { AgentLaunchNotCreatedError } from './cliLaunch.js';
-import { isTmuxServerAbsent, tmuxFormat, parseTmuxRows } from '../tmux/format.js';
+import { isTmuxServerAbsent, tmuxFormat, tmuxLiteral, parseTmuxRows } from '../tmux/format.js';
 import type { CarrierObservation } from '../projectTask/agentLaunch.js';
 import type { OwnedAgentTarget } from '../projectTask/agentLaunchStore.js';
 export interface ProjectCarrierRead { resourceStatus?: boolean; fresh?: boolean }
@@ -120,7 +120,7 @@ export function createOwnedProjectTmux(run: (args: string[]) => Promise<string>,
             }
             await beforeCreate?.();
             assertRequestAuthority();
-            const args = ['new-session', '-d', '-s', intent.sessionName, '-c', intent.cwd, '-e', `HANDMUX_PROJECT_OWNER=${intent.ownerToken}`, '-e', `${identityKey}=${intent.identityId}`, '-e', `HANDMUX_PROJECT_OPERATION=${intent.operationId}`];
+            const args = ['new-session', '-d', '-s', intent.sessionName, '-c', tmuxLiteral(intent.cwd), '-e', `HANDMUX_PROJECT_OWNER=${intent.ownerToken}`, '-e', `${identityKey}=${intent.identityId}`, '-e', `HANDMUX_PROJECT_OPERATION=${intent.operationId}`];
             if (intent.projectId) args.push('-e', projectKey+'='+intent.projectId);
             if (name)
                 args.push('-n', name);

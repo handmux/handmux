@@ -545,6 +545,8 @@ export default {
   'app.windowTargetChanged': '터미널 또는 창이 변경되었습니다. 새로 고침한 후 창을 다시 선택하세요.',
   'app.windowLinked': '여러 터미널에서 공유하는 창입니다. 컴퓨터에서 관리하세요.',
   'app.windowScopeChanged': 'Rex 레이아웃이 변경되었습니다. 삭제 범위를 다시 확인하세요.',
+  'app.sessionTargetChanged': '터미널이 변경되었습니다. 새로 고침한 후 터미널을 다시 선택하세요.',
+  'app.sessionStartupUnconfirmed': '터미널을 만들었습니다. 새 터미널에서 시작 명령이 실행되었는지 확인하세요.',
   'app.windowStartupUnconfirmed': '창을 만들었습니다. 새 터미널에서 시작 명령이 실행되었는지 확인하세요.',
   'pane.splitH': '좌우 분할',
   'pane.splitV': '상하 분할',

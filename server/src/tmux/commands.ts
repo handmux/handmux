@@ -2,7 +2,7 @@ import type { ReleasedProjectCarriers } from '../projectTask/agentLaunchStore.js
 import { createTmuxPaneSnapshot } from './paneSnapshot.js';
 import { execFile } from 'node:child_process';
 import os from 'node:os';
-import { parseTmuxRows, tmuxFormat } from './format.js';
+import { parseTmuxRows, tmuxFormat, tmuxLiteral } from './format.js';
 import { TmuxPaneOutputCapture } from './paneOutputCapture.js';
 import { assertRequestAuthority } from '../requestAuthority.js';
 import { isValidSessionName, sgrMouseReport } from '../terminalBackendProtocol.js';
@@ -444,26 +444,23 @@ export async function applyWindowLayout(windowId: string, layout: string): Promi
 }
 
 // -d: detached (the node server has no tty). -c cwd (defaults to $HOME): start dir for the session.
-// -P -F prints the new session id so the caller can confirm/route. A duplicate name makes tmux
-// error (runTmux rejects) — the route pre-checks and returns a clean 409 before reaching here.
-// Self-guard the name even though the route validates first: this is an exported boundary to tmux,
-// and a name with target-syntax chars ('$', ':', …) would create a hard-to-address session.
+// Session and window creation are final once tmux returns the pane receipt.
+// A failed startup write must not send users back to create the same target twice.
 export async function newSession(
-  name: string,
-  cwd?: string | null,
-  cmd?: string | null,
-  onDispatch?: () => void,
-): Promise<string> {
-  if (!isValidSessionName(name)) throw new Error(`invalid session name: ${JSON.stringify(name)}`);
-  const out = await runTmux(['new-session', '-d', '-s', name, '-c', cwd || os.homedir(), '-P', '-F', '#{session_id}']);
-  const id = out.trim(); // e.g. "$7"
-  if (cmd) { onDispatch?.(); await runStartupCmd(id, cmd); } // auto-run the startup command in the new session's first pane
-  return id;
+  name: string, cwd?: string | null, cmd?: string | null, onDispatch?: () => void,
+) {
+  const created = await createLaunchPane(name, cwd || os.homedir(), undefined);
+  return finishCreation(created, created.session, cmd, onDispatch);
 }
 
-// Type a startup command into a freshly-created window/session and press Enter — same path as a user
-// typing it. The target ($id / @id) resolves to the new shell's active pane. Runs inside the shell (we
-// don't pass it to new-window/new-session as the pane command) so the pane survives the command exiting.
+async function finishCreation(created: AgentLaunchPane, id: string, cmd?: string | null, onDispatch?: () => void) {
+  if (cmd) {
+    try { await startCreatedPane(created, cmd, runTmux, onDispatch); }
+    catch { return { id, startupUnconfirmed: true }; }
+  }
+  return { id };
+}
+
 async function runStartupCmd(target: string, cmd: string, beforeWrite?:()=>Promise<void>): Promise<void> {
   await beforeWrite?.();
   await submitStartupCommand(cmd, text => sendText(target, text, beforeWrite), async () => {
@@ -481,27 +478,24 @@ export async function runPaneCommand(paneId: string, cmd: string, beforeWrite?:(
 }
 
 // Read a pane's working directory, so a new window can open in the dir you're working in.
-export async function paneCurrentPath(paneId: string): Promise<string> {
-  const out = await runTmux(['display-message', '-p', '-t', paneId, '#{pane_current_path}']);
-  return out.trim();
+export async function paneCurrentPath(paneId: string, expected?: TmuxSession): Promise<string> {
+  // display-message can resolve a linked pane to a different session, or
+  // combine a specified session with a pane that does not belong to it.
+  const format = tmuxFormat(['pid', 'start_time', 'session_id', 'pane_id', 'pane_current_path']);
+  const output = await runTmux(expected
+    ? ['list-panes', '-s', '-t', expected.id, '-F', format]
+    : ['display-message', '-p', '-t', paneId, format]);
+  const row = parseTmuxRows(output, 5).find(fields => fields[3] === paneId);
+  if (!row || (expected && (row[2] !== expected.id || row[0] + ':' + row[1] !== expected.epoch)))
+    throw new Error('Session target changed');
+  return row[4];
 }
 
-// -d: don't steal the active window from the PC (the phone navigates to it itself). -c: start dir
-// (omitted when cwd is falsy → tmux uses the session default). -n: window name (omitted when falsy →
-// tmux auto-names after the running command). -P -F prints the new window id.
 export async function newWindow(
-  sessionId: string,
-  cwd?: string | null,
-  name?: string | null,
-  cmd?: string | null,
-  onDispatch?: () => void,
-): Promise<string> {
-  const args = ['new-window', '-d', '-t', sessionId, '-P', '-F', '#{window_id}'];
-  if (cwd) args.push('-c', cwd); // tmux accepts -c in any position; push mirrors resizeWindow's style
-  if (name) args.push('-n', name);
-  const id = (await runTmux(args)).trim(); // e.g. "@32"
-  if (cmd) { onDispatch?.(); await runStartupCmd(id, cmd); } // auto-run the startup command in the new window's pane
-  return id;
+  target: TmuxSession, cwd?: string | null, name?: string | null, cmd?: string | null, onDispatch?: () => void,
+) {
+  const created = await createLaunchPane(target, cwd, name);
+  return finishCreation(created, created.window, cmd, onDispatch);
 }
 
 // rename-session keeps the session's $id — only the name changes. Self-guard the name (exported
@@ -536,7 +530,7 @@ export async function splitPane(
 ): Promise<string> {
   const flag = dir === 'v' ? '-v' : '-h';
   const args = ['split-window', '-d', flag, '-t', paneId, '-P', '-F', '#{pane_id}'];
-  if (cwd) args.push('-c', cwd);
+  if (cwd) args.push('-c', tmuxLiteral(cwd));
   return (await runTmux(args)).trim(); // e.g. "%91"
 }
 
@@ -577,27 +571,45 @@ export async function killWindow(id: string, expected: TmuxSession, scope: 'sess
   return result.trim() === 'linked' ? 'linked' : result.trim() ? 'stale' : 'deleted';
 }
 
-// External Agent handoff needs a receipt from the actual creation command:
+// Use the receipt from the actual creation command for every terminal launch:
 // a subsequent window lookup can point at an entirely different tmux server.
 const launchFields = ['pid', 'start_time', 'session_id', 'session_name', 'window_id', 'pane_id'];
 export interface AgentLaunchPane { epoch: string; session: string; name: string; window: string; pane: string }
 
 export async function readAgentLaunchPane(target: AgentLaunchPane, run = runTmux) {
   const format = tmuxFormat([...launchFields, 'pane_current_command', 'pane_tty']);
-  const row = parseTmuxRows(await run(['display-message', '-p', '-t', target.pane, format]), 8)[0];
+  const output = await run(['list-panes', '-s', '-t', target.session, '-F', format]);
+  const row = parseTmuxRows(output, 8).find(fields => fields[5] === target.pane);
   if (!row || row[0] + ':' + row[1] !== target.epoch || row[2] !== target.session || row[3] !== target.name
-    || row[4] !== target.window || row[5] !== target.pane) return null;
+    || row[4] !== target.window) return null;
   return { command: row[6], tty: row[7] };
 }
 
 export async function launchAgentPane(
   target: TmuxSession | string, cwd: string, windowName: string, cmd: string, run = runTmux, beforeDispatch?: () => void,
 ) {
+  const created = await createLaunchPane(target, cwd, windowName, run);
+  if (cmd) await startCreatedPane(created, cmd, run, beforeDispatch);
+  return created;
+}
+
+async function startCreatedPane(created: AgentLaunchPane, cmd: string, run: typeof runTmux, beforeDispatch?: () => void) {
+  await runStartupCmd(created.pane, cmd, async () => {
+    if (!await readAgentLaunchPane(created, run)) throw new Error('Session target changed');
+    beforeDispatch?.();
+  });
+}
+
+async function createLaunchPane(
+  target: TmuxSession | string, cwd: string | null | undefined, windowName: string | null | undefined, run = runTmux,
+) {
   if (typeof target === 'string' && !isValidSessionName(target)) throw new Error('Invalid session name');
   const args = typeof target === 'string'
     ? ['new-session', '-d', '-s', target]
-    : ['new-window', '-d', '-t', target.id, '-n', windowName];
-  args.push('-c', cwd.replaceAll('#', '##'), '-P', '-F', tmuxFormat(launchFields));
+    : ['new-window', '-d', '-t', target.id];
+  if (windowName && typeof target !== 'string') args.push('-n', windowName);
+  if (cwd) args.push('-c', tmuxLiteral(cwd));
+  args.push('-P', '-F', tmuxFormat(launchFields));
   // if-shell parses its command as tmux syntax. Quote every word, including the external cwd.
   const output = typeof target === 'string' ? await run(args)
     : await guardedSessionWrite(target.id, target, args.map(word => "'" + word.replaceAll("'", `'"'"'`) + "'").join(' '), run);
@@ -606,12 +618,7 @@ export async function launchAgentPane(
   if (!isSessionId(session) || !isWindowId(window) || !isPaneId(pane) || !pid || !start
     || name !== (typeof target === 'string' ? target : target.name)
     || (typeof target !== 'string' && (session !== target.id || target.epoch !== pid + ':' + start))) throw new Error('Session target changed');
-  const created = { epoch: pid + ':' + start, session, name, window, pane };
-  if (cmd) await runStartupCmd(pane, cmd, async () => {
-    if (!await readAgentLaunchPane(created, run)) throw new Error('Session target changed');
-    beforeDispatch?.();
-  });
-  return created;
+  return { epoch: pid + ':' + start, session, name, window, pane };
 }
 
 export async function changeSession(id: string, expected: TmuxSession, change: 'delete' | { rename: string }, run = runTmux): Promise<void> {

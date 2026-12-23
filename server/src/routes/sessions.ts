@@ -13,9 +13,9 @@ import type { LivePane } from '../agent-runtime/adapter.js';
 interface SessionCommands {
   defaultShellName(session?: string): Promise<string | null>;
   listSessions(released?: ReleasedProjectCarriers): Promise<TmuxSession[]>;
-  newSession(name: string, cwd?: string | null, command?: string | null, onDispatch?: () => void): Promise<string>;
-  newWindow(sessionId: string, cwd?: string | null, name?: string | null, command?: string | null, onDispatch?: () => void): Promise<string>;
-  paneCurrentPath(paneId: string): Promise<string>;
+  newSession: typeof import('../tmux/commands.js').newSession;
+  newWindow: typeof import('../tmux/commands.js').newWindow;
+  paneCurrentPath: typeof import('../tmux/commands.js').paneCurrentPath;
   renameSession(sessionId: string, name: string, expected?: TmuxSession): Promise<unknown>;
   killSession(sessionId: string, expected?: TmuxSession): Promise<unknown>;
   renameWindow(windowId: string, name: string): Promise<unknown>;
@@ -118,9 +118,9 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
       }
       return await withHistoryCommand(agentHistory, body.history, startDir, cmd, backend === 'rex' ? 'rex' : 'tmux', async (command, ...dispatch) => {
         if (backend === 'rex') return res.status(201).json(await terminalBackends.createRexSession(name, startDir, command || undefined, res, ...dispatch));
-        const id = await commands.newSession(name, startDir, command || undefined, ...dispatch);
+        const created = await commands.newSession(name, startDir, command || undefined, ...dispatch);
         notify('requestReconcile');
-        return res.status(201).json({ id, name });
+        return res.status(201).json({ ...created, name });
       });
     } catch (e) { if (backend !== 'rex' || !replyTerminalError(res, e)) return next(e); }
   });
@@ -154,6 +154,10 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
     if (wname && !isValidSessionName(wname)) return res.status(400).json({ error: 'bad window name' });
     const cmd = typeof body.cmd === 'string' ? body.cmd.trim() : '';
     if (cmd && !isValidStartupCmd(cmd)) return res.status(400).json({ error: 'bad startup command' });
+    const stale = () => res.status(409).json({ code: 'TMUX_TOPOLOGY_CHANGED',
+      error: 'Terminal changed. Refresh the page and select the terminal again.' });
+    const { expected } = body;
+    if (tmux && (!isRecord(expected) || !expected.epoch || expected.backend !== undefined)) return stale();
     try {
       let startDir: string | undefined;
       if (cwd != null) {
@@ -165,12 +169,19 @@ export function sessionRoutes({ agentHistory, commands, terminalBackends, docs, 
         if (!tmux) return res.status(201).json(await terminalBackends.newRexWindow(
           session, typeof pane === 'string' ? pane : undefined, startDir, wname || undefined, command || undefined, res, ...dispatch,
         ));
-        const directory = startDir ?? await commands.paneCurrentPath(pane as string);
-        const id = await commands.newWindow(session, directory, wname || undefined, command || undefined, ...dispatch);
+        // History lookup can take seconds. Verify the original selection after it
+        // completes, then guard the actual creation in the same tmux command.
+        const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, session, expected);
+        if (!verified) return stale();
+        const inherited = await commands.paneCurrentPath(pane as string, verified.target);
+        const created = await commands.newWindow(verified.target, startDir ?? inherited, wname || undefined, command || undefined, ...dispatch);
         notify('requestReconcile');
-        return res.status(201).json({ id });
+        return res.status(201).json(created);
       });
-    } catch (e) { if (!replyTerminalError(res, e)) return next(e); }
+    } catch (e) {
+      if (tmux && e instanceof Error && /Session target changed|can't find (session|pane):/.test(e.message)) return stale();
+      if (!replyTerminalError(res, e)) return next(e);
+    }
   });
 
   r.patch('/sessions', async (req: Request, res: Response, next: NextFunction) => {

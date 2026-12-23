@@ -330,21 +330,22 @@ describe('api request timeout', () => {
     await expect(getPanes(window)).resolves.toEqual([{ id: pane, splitSizeOwner: { dividerIds: [id] } }]);
   });
 
+  const expected = { id: '$0', name: 'work', epoch: '1:2' };
   it('createWindow POSTs to /api/windows with session + pane + name', async () => {
     const fetchMock = vi.fn(async () => jsonRes(201, { id: '@9' }));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(createWindow('$0', '%1', 'build-1')).resolves.toEqual({ id: '@9' });
+    await expect(createWindow(expected, '%1', 'build-1')).resolves.toEqual({ id: '@9' });
     expect(fetchMock).toHaveBeenCalledWith('/api/windows', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ session: '$0', pane: '%1', name: 'build-1' }),
+      method: 'POST', body: JSON.stringify({ session: '$0', expected, pane: '%1', name: 'build-1' }),
     }));
   });
 
   it('createWindow drops name from the body when it is undefined (auto-name)', async () => {
     const fetchMock = vi.fn(async () => jsonRes(201, { id: '@9' }));
     vi.stubGlobal('fetch', fetchMock);
-    await createWindow('$0', '%1', undefined);
+    await createWindow(expected, '%1', undefined);
     expect(fetchMock).toHaveBeenCalledWith('/api/windows', expect.objectContaining({
-      body: JSON.stringify({ session: '$0', pane: '%1' }), // JSON.stringify omits undefined
+      body: JSON.stringify({ session: '$0', expected, pane: '%1' }), // JSON.stringify omits undefined
     }));
   });
 
@@ -367,16 +368,16 @@ describe('api request timeout', () => {
   it('createWindow includes cwd in the body only when given', async () => {
     const fetchMock = vi.fn(async () => jsonRes(201, { id: '@10' }));
     vi.stubGlobal('fetch', fetchMock);
-    await createWindow('$0', '%1', 'build', '/home/u/sub');
+    await createWindow(expected, '%1', 'build', '/home/u/sub');
     expect(fetchMock).toHaveBeenCalledWith('/api/windows', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ session: '$0', pane: '%1', name: 'build', cwd: '/home/u/sub' }),
+      method: 'POST', body: JSON.stringify({ session: '$0', expected, pane: '%1', name: 'build', cwd: '/home/u/sub' }),
     }));
     vi.unstubAllGlobals();
     const fetchMock2 = vi.fn(async () => jsonRes(201, { id: '@11' }));
     vi.stubGlobal('fetch', fetchMock2);
-    await createWindow('$0', '%1', 'build');
+    await createWindow(expected, '%1', 'build');
     expect(fetchMock2).toHaveBeenCalledWith('/api/windows', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ session: '$0', pane: '%1', name: 'build' }),
+      method: 'POST', body: JSON.stringify({ session: '$0', expected, pane: '%1', name: 'build' }),
     }));
   });
 

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { homedir } from 'node:os';
 import { createAgentRunner } from './agentRunner.js';
-import { isTmuxServerAbsent, parseTmuxRows, tmuxFormat } from '../tmux/format.js';
+import { isTmuxServerAbsent, parseTmuxRows, tmuxFormat, tmuxLiteral } from '../tmux/format.js';
 import type { CapturedTopology } from './capture.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -558,7 +558,7 @@ export function createWorkspaceTmux({
     if (!/^hm-r-[0-9a-f]{8}$/i.test(name)) throw new Error('could not allocate temporary session name');
     const args = ['new-session', '-d', '-P', '-F', tmuxFormat(['session_id', 'window_id', 'pane_id', 'window_index']), '-s', name];
     if (hasSeed) args.push('-n', windowName as string);
-    args.push('-c', cwd);
+    args.push('-c', tmuxLiteral(cwd));
     const output = await run(args);
     let sessionId: string;
     let windowId: string;
@@ -616,7 +616,7 @@ export function createWorkspaceTmux({
     if (!Number.isInteger(windowIndex) || windowIndex < 0) throw new Error('window index must be a non-negative integer');
     requireLogicalId(windowLogicalId, 'windowLogicalId');
     requireLogicalId(paneLogicalId, 'paneLogicalId');
-    const parsed = rows(await run(['new-window', '-d', '-P', '-F', tmuxFormat(['window_id', 'pane_id']), '-t', `${sessionId}:${windowIndex}`, '-n', name, '-c', cwd]), 2, 'created window')[0];
+    const parsed = rows(await run(['new-window', '-d', '-P', '-F', tmuxFormat(['window_id', 'pane_id']), '-t', `${sessionId}:${windowIndex}`, '-n', name, '-c', tmuxLiteral(cwd)]), 2, 'created window')[0];
     if (!parsed) throw new Error('tmux did not return created window ids');
     const windowId = field(parsed, 0, 'created window id');
     const paneId = field(parsed, 1, 'created pane id');
@@ -642,7 +642,7 @@ export function createWorkspaceTmux({
     ensureWritable();
     guard(targetPaneId);
     requireLogicalId(paneLogicalId, 'paneLogicalId');
-    const paneId = text(await run(['split-window', '-d', '-P', '-F', '#{pane_id}', '-t', targetPaneId, '-c', cwd])).trim();
+    const paneId = text(await run(['split-window', '-d', '-P', '-F', '#{pane_id}', '-t', targetPaneId, '-c', tmuxLiteral(cwd)])).trim();
     requireCreatedRuntime(paneId, '%', 'created pane id');
     created.add(paneId);
     trackPane(targetPaneId, paneId);

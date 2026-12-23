@@ -403,8 +403,7 @@ export function createTerminalBackends(commands: Tmux, rexSocket?: string | (() 
           try { await runRexStartupCommand(terminal, target, cmd, response); }
           catch (error) {
             if (!(error instanceof RexTerminalError)) throw error;
-            throw new RexTerminalError(error.status === 504 ? 504 : 502, 'REX_STARTUP_UNCONFIRMED',
-              'The Rex session was created. Open it to check whether the startup command ran.');
+            return { ...rexSession(target, name), startupUnconfirmed: true };
           }
         }
         return rexSession(target, name);

@@ -1198,6 +1198,8 @@ export default {
   'app.windowTargetChanged': '终端或窗口已变化，请刷新后重新选择窗口。',
   'app.windowLinked': '此窗口由多个终端共用，请在电脑上处理。',
   'app.windowScopeChanged': 'Rex 布局已变化，请重新确认删除范围',
+  'app.sessionTargetChanged': '终端已变化，请刷新后重新选择终端。',
+  'app.sessionStartupUnconfirmed': '终端已创建。请在新终端中确认启动命令是否已运行。',
   'app.windowStartupUnconfirmed': '窗口已创建。请在新终端中确认启动命令是否已运行。',
   'pane.splitH': '左右分屏',
   'pane.splitV': '上下分屏',

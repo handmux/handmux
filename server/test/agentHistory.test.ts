@@ -10,6 +10,7 @@ import { tmpHome } from './tmphome.js';
 
 const selected = {agentId:'codex', sessionId:'abc'};
 const cwd = '/project';
+const target = (id:string) => ({id,name:'work',epoch:'1:2'});
 function fixture() {
   const rows = [{sessionId:'abc', title:'first', cwd, updatedAt:1, path:'/private/file'},
     {sessionId:'xyz',title:'second',cwd,updatedAt:2,path:'/other/file'}];
@@ -20,8 +21,8 @@ function fixture() {
     read, active: () => active, bound: () => bound, supports: id => id === 'codex',
     terminalCommand: entry => 'handmux codex resume ' + entry.sessionId,
   });
-  const commands = {listSessions:async()=>[],newSession:vi.fn(async(_name:string,_cwd?:string,_cmd?:string,dispatch?:()=>void)=>{ dispatch?.(); return '$1'; }),
-    newWindow:vi.fn(async(_session:string,_cwd?:string,_name?:string,_cmd?:string,dispatch?:()=>void)=>{ dispatch?.(); return '@1'; })};
+  const commands = {listSessions:async()=>[target('$3'),target('$1')],paneCurrentPath:async()=>cwd,newSession:vi.fn(async(_name:string,_cwd?:string,_cmd?:string,dispatch?:()=>void)=>{ dispatch?.(); return { id: '$1' }; }),
+    newWindow:vi.fn(async(_session:ReturnType<typeof target>,_cwd?:string,_name?:string,_cmd?:string,dispatch?:()=>void)=>{ dispatch?.(); return { id: '@1' }; })};
   const runtime = { capabilities:()=>[{id:'codex',capabilities:{}}],health:()=>[],activeRuns:()=>active };
   const app = express();
   app.use('/api',createApiRouter({token:'good',agentHistory,
@@ -64,7 +65,7 @@ describe('history at creation',()=>{
     await post('agents/history',{...query,tmuxSession:'invalid'}).expect(400);
     await post('agents/history',{...query,backend:'rex'}).expect(400);
     await post('agents/history',query).expect(200);
-    await post('windows',{session:'$3',pane:'%5',cwd,history:selected}).expect(201);
+    await post('windows',{session:'$3',expected:target('$3'),pane:'%5',cwd,history:selected}).expect(201);
     expect(read).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenNthCalledWith(1,expect.objectContaining({target:{tmuxSession:'$3'}}));
     expect(read).toHaveBeenNthCalledWith(2,expect.objectContaining({target:{tmuxSession:'$3'},sessionId:'abc'}));
@@ -93,10 +94,10 @@ describe('history at creation',()=>{
     const body={name:'test',cwd,history:selected};
     await post('sessions',body).expect(201);
     expect(commands.newSession).toHaveBeenCalledWith('test',cwd,'handmux codex resume abc',expect.any(Function));
-    const window={...body,session:'$1',pane:'%1'};
+    const window={...body,session:'$1',expected:target('$1'),pane:'%1'};
     await post('windows',window).expect(409);
     await post('windows',{...window,history:{...selected,sessionId:'xyz'}}).expect(201);
-    expect(commands.newWindow).toHaveBeenCalledTimes(1); expect(commands.newWindow).toHaveBeenCalledWith('$1',cwd,'test','handmux codex resume xyz',expect.any(Function));
+    expect(commands.newWindow).toHaveBeenCalledTimes(1); expect(commands.newWindow).toHaveBeenCalledWith(target('$1'),cwd,'test','handmux codex resume xyz',expect.any(Function));
   });
   it('reuses project terminal creation receipts without dispatching the history twice',async()=>{
     const runtime=await createProjectTaskRuntime({home:tmpHome('history-terminal-')});

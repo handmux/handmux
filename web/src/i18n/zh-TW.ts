@@ -543,6 +543,8 @@ export default {
   'app.windowTargetChanged': '終端機或視窗已變更，請重新整理後再選擇視窗。',
   'app.windowLinked': '此視窗由多個終端機共用，請在電腦上處理。',
   'app.windowScopeChanged': 'Rex 版面配置已變更，請重新確認刪除範圍',
+  'app.sessionTargetChanged': '終端機已變更，請重新整理後再選擇終端機。',
+  'app.sessionStartupUnconfirmed': '終端機已建立。請在新終端機中確認啟動指令是否已執行。',
   'app.windowStartupUnconfirmed': '視窗已建立。請在新終端中確認啟動指令是否已執行。',
   'pane.splitH': '左右分割',
   'pane.splitV': '上下分割',

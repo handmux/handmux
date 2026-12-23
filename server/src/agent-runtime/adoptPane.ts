@@ -5,7 +5,7 @@ import type {
   AdoptedPaneIdentity, AdoptionSource, OwnedAgentTarget, ReleasedProjectCarriers,
 } from '../projectTask/agentLaunchStore.js';
 import { ProjectTaskError } from '../projectTask/schema.js';
-import { tmuxFormat, parseTmuxRows } from '../tmux/format.js';
+import { tmuxFormat, tmuxLiteral, parseTmuxRows } from '../tmux/format.js';
 import type { createOwnedProjectTmux, OwnedProjectIntent } from './ownedProjectTmux.js';
 
 export type PaneAdoption<I> = {
@@ -126,7 +126,7 @@ export function createPaneAdoption<I>(run: Run, shared: ReturnType<typeof create
         // A short-lived process reserves the destination. Recheck its pane ID, owner, epoch, PID and
         // original command immediately before replacing it with the live source.
         await run([
-          'new-session', '-d', '-s', owned.sessionName, '-n', source.windowName.replaceAll('#', '##'), '-c', source.cwd.replaceAll('#', '##'),
+          'new-session', '-d', '-s', owned.sessionName, '-n', tmuxLiteral(source.windowName), '-c', tmuxLiteral(source.cwd),
           '-x', String(source.width), '-y', String(source.height),
           '-e', 'HANDMUX_PROJECT_OWNER=' + owned.ownerToken, '-e', shared.identityKey + '=' + owned.identityId,
           '-e', 'HANDMUX_PROJECT_OPERATION=' + owned.operationId, '-e', shared.projectKey + '=' + owned.projectId,

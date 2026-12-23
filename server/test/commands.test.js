@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { realpathSync } from 'node:fs';
+import { tmpHome } from './tmphome.js';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { execFile as _execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
@@ -482,7 +484,7 @@ describe('newSession (integration)', () => {
     const name = `twnew${process.pid}`.slice(0, 16); // letters+digits, ≤16 chars
     let id;
     try {
-      id = await newSession(name);
+      id = (await newSession(name)).id;
       expect(isSessionId(id)).toBe(true);
       const s = (await listSessions()).find((x) => x.name === name);
       expect(s).toBeTruthy();
@@ -496,7 +498,7 @@ describe('newSession (integration)', () => {
 describe('newWindow / paneCurrentPath (integration)', () => {
   it('reads a pane path and creates a new window in the session', async () => {
     if (!hasTmux) return;
-    const s = (await listSessions()).find((x) => x.name === SES);
+    const s = await windowOwner(SES);
     const w0 = (await listWindows(s.id))[0];
     const pane = (await listPanes(w0.id))[0].id;
 
@@ -507,7 +509,7 @@ describe('newWindow / paneCurrentPath (integration)', () => {
     const before = (await listWindows(s.id)).length;
     let wid;
     try {
-      wid = await newWindow(s.id, path);
+      wid = (await newWindow(s, path)).id;
       expect(isWindowId(wid)).toBe(true);
       const after = await listWindows(s.id);
       expect(after.length).toBe(before + 1);
@@ -522,10 +524,10 @@ describe('newWindow / paneCurrentPath (integration)', () => {
 
   it('names the new window when a name is given', async () => {
     if (!hasTmux) return;
-    const s = (await listSessions()).find((x) => x.name === SES);
+    const s = await windowOwner(SES);
     let wid;
     try {
-      wid = await newWindow(s.id, null, 'build-1');
+      wid = (await newWindow(s, null, 'build-1')).id;
       const w = (await listWindows(s.id)).find((x) => x.id === wid);
       expect(w.name).toBe('build-1');
     } finally {
@@ -533,14 +535,86 @@ describe('newWindow / paneCurrentPath (integration)', () => {
     }
   });
 
+  it('rejects a replaced session and returns the exact created target when dispatch fails', async () => {
+    if (!hasTmux) return;
+    const target = await windowOwner(SES);
+    const before = await listWindows(target.id);
+    await expect(newWindow({ ...target, epoch: '1:1' })).rejects.toThrow('Session target changed');
+    expect(await listWindows(target.id)).toHaveLength(before.length);
+    const fail = () => { throw new Error('dispatch unavailable'); };
+    const name = `ack-${process.pid}`;
+    const created = await newSession(name, null, 'echo first', fail);
+    try {
+      expect(created).toEqual({ id: (await windowOwner(name)).id, startupUnconfirmed: true });
+      const owner = await windowOwner(name);
+      const other = await newWindow(owner, null, 'second', 'echo second', fail);
+      expect(other.startupUnconfirmed).toBe(true);
+      expect((await listWindows(owner.id)).map(row => row.id)).toContain(other.id);
+      const [pane] = await listPaneIds(other.id);
+      await expect(paneCurrentPath(pane, target)).rejects.toThrow('Session target changed');
+    } finally { await execFile('tmux', ['kill-session', '-t', created.id]); }
+  });
+
+  it('reads the selected session when a pane belongs to two sessions', async () => {
+    if (!hasTmux) return;
+    const owner = await windowOwner(SES);
+    const name = `link-${process.pid}`;
+    const {id} = await newSession(name);
+    try {
+      const other = await windowOwner(name);
+      const [window] = await listWindows(owner.id);
+      const [pane] = await listPaneIds(window.id);
+      await execFile('tmux', ['link-window', '-d', '-s', window.id, '-t', id + ':']);
+      const cwd = await paneCurrentPath(pane);
+      expect(await paneCurrentPath(pane, owner)).toBe(cwd);
+      expect(await paneCurrentPath(pane, other)).toBe(cwd);
+    } finally { await execFile('tmux', ['kill-session', '-t', id]); }
+  });
+
+  it('confirms startup in a detached window shared across a session group', async () => {
+    if (!hasTmux) return;
+    const name = `group-${process.pid}`;
+    const {id} = await newSession(name);
+    const other = name + '-other';
+    try {
+      await execFile('tmux', ['new-session', '-d', '-s', other, '-t', id]);
+      const owner = await windowOwner(name);
+      const result = await newWindow(owner, null, 'detached', 'printf GROUP_READY');
+      expect(result.startupUnconfirmed).toBeUndefined();
+      const [pane] = await listPaneIds(result.id);
+      expect(await paneCurrentPath(pane, owner)).toBeTruthy();
+      expect(await paneCurrentPath(pane, await windowOwner(other))).toBeTruthy();
+      await vi.waitFor(async () => expect(await capturePane(pane, 20)).toContain('GROUP_READY'));
+    } finally {
+      await execFile('tmux', ['kill-session', '-t', id]);
+      await execFile('tmux', ['kill-session', '-t', other]);
+    }
+  });
+
+  it('keeps tmux format characters literal in session, window and split working directories', async () => {
+    if (!hasTmux) return;
+    const cwd = realpathSync(tmpHome('hm #S #{session_name} ##-'));
+    const session = (await newSession(`cwd-${process.pid}`, cwd)).id;
+    try {
+      const [first] = await listWindows(session);
+      const [pane] = await listPaneIds(first.id);
+      const window = (await newWindow(await windowOwner(`cwd-${process.pid}`), cwd)).id;
+      const [next] = await listPaneIds(window);
+      const split = await splitPane(next, 'h', cwd);
+      expect(await Promise.all([pane, next, split].map(id => paneCurrentPath(id)))).toEqual([cwd, cwd, cwd]);
+    } finally {
+      await execFile('tmux', ['kill-session', '-t', session]);
+    }
+  });
+
   it('newSession honours an explicit start dir', async () => {
     if (!hasTmux) return;
-    const s = (await listSessions()).find((x) => x.name === SES);
+    const s = await windowOwner(SES);
     const w0 = (await listWindows(s.id))[0];
     const pane0 = (await listPanes(w0.id))[0].id;
     // use the test session's pane cwd as our reference dir (already an absolute realpath via tmux)
     const dir = await paneCurrentPath(pane0);
-    const sid = await newSession(`cwd-sess-${Date.now()}`.slice(0, 16), dir);
+    const sid = (await newSession(`cwd-sess-${Date.now()}`.slice(0, 16), dir)).id;
     try {
       const pane = (await listPanes((await listWindows(sid))[0].id))[0];
       expect(pane.cwd).toBe(dir);
@@ -551,10 +625,10 @@ describe('newWindow / paneCurrentPath (integration)', () => {
 
   it('types a validated command into an existing shell pane', async () => {
     if (!hasTmux) return;
-    const s = (await listSessions()).find((x) => x.name === SES);
+    const s = await windowOwner(SES);
     let wid;
     try {
-      const created = await newWindow(s.id);
+      const created = (await newWindow(s)).id;
       wid = created;
       const pane = (await listPanes(wid))[0].id;
       await runPaneCommand(pane, 'printf HANDMUX_RUN_READY');
@@ -573,7 +647,7 @@ describe('renameSession (integration)', () => {
     const b = `twren2${process.pid}`.slice(0, 16);
     let id, current = a;
     try {
-      id = await newSession(a);
+      id = (await newSession(a)).id;
       await renameSession(id, b);
       current = b;
       const s = (await listSessions()).find((x) => x.name === b);
@@ -601,7 +675,7 @@ describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
     try {
       const expected = await windowOwner(name);
       const [{ id }] = await listWindows(expected.id);
-      const other = await newWindow(expected.id);
+      const other = (await newWindow(expected)).id;
       expect(await killWindow(id, expected, 'session')).toBe('stale');
       expect(await killWindow(id, { ...expected, epoch: '1:1' }, 'window')).toBe('stale');
       expect(await killWindow(id, { ...expected, id: owner.id }, 'window')).toBe('stale');
@@ -623,10 +697,10 @@ describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
 
   it('renames a window, counts windows, and kills a window', async () => {
     if (!hasTmux) return;
-    const s = (await listSessions()).find((x) => x.name === SES);
+    const s = await windowOwner(SES);
     const before = await sessionWindowCount((await listWindows(s.id))[0].id);
 
-    const wid = await newWindow(s.id, null, 'tmp-win');
+    const wid = (await newWindow(s, null, 'tmp-win')).id;
     expect(await sessionWindowCount(wid)).toBe(before + 1); // session_windows counts the whole session
 
     await renameWindow(wid, 'renamed-win');
@@ -641,11 +715,11 @@ describe('renameWindow / sessionWindowCount / killWindow (integration)', () => {
 describe('swapWindows (integration)', () => {
   it('swaps two windows positions in the session order', async () => {
     if (!hasTmux) return;
-    const s = (await listSessions()).find((x) => x.name === SES);
+    const s = await windowOwner(SES);
     let a, b;
     try {
-      a = await newWindow(s.id, null, 'swap-a'); // created first → lower index → comes first
-      b = await newWindow(s.id, null, 'swap-b');
+      a = (await newWindow(s, null, 'swap-a')).id; // created first → lower index → comes first
+      b = (await newWindow(s, null, 'swap-b')).id;
       const before = (await listWindows(s.id)).map((w) => w.id);
       expect(before.indexOf(a)).toBeLessThan(before.indexOf(b));
 
@@ -663,7 +737,7 @@ describe('swapWindows (integration)', () => {
 describe('splitPane / windowPaneCount / killPane (integration)', () => {
   it('splits a pane, counts panes, then kills the new pane', async () => {
     if (!hasTmux) return;
-    const wid = await newWindow(SES, null, 'split-tmp');
+    const wid = (await newWindow(await windowOwner(SES), null, 'split-tmp')).id;
     const [base] = await listPaneIds(wid);
     expect(await windowPaneCount(base)).toBe(1);
 
@@ -682,7 +756,7 @@ describe('splitPane / windowPaneCount / killPane (integration)', () => {
 
   it('splitPane -c opens the new pane in the given cwd', async () => {
     if (!hasTmux) return;
-    const wid = await newWindow(SES, null, 'split-cwd');
+    const wid = (await newWindow(await windowOwner(SES), null, 'split-cwd')).id;
     const [base] = await listPaneIds(wid);
     const tmpPath = process.platform === 'darwin' ? '/private/tmp' : '/tmp';
     const p = await splitPane(base, 'h', tmpPath);

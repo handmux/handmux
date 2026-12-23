@@ -377,15 +377,16 @@ describe('workspace restore command safety', () => {
     await Promise.all(agentWaits.values());
     expect(executableWaits).toEqual(['codex', 'claude']);
     const temp = await tmux.createTemporarySession({
-      cwd: '/work dir', sessionLogicalId: IDS.sessionA, windowLogicalId: IDS.window, paneLogicalId: IDS.paneA,
+      cwd: '/work #S dir', sessionLogicalId: IDS.sessionA, windowLogicalId: IDS.window, paneLogicalId: IDS.paneA,
       windowName: 'first window', windowIndex: 3,
     });
     expect(temp).toEqual({ sessionId: '$10', windowId: '@20', paneId: '%30', name: 'hm-r-abcdef12' });
     const second = await tmux.createWindow('$10', {
-      name: 'two words', index: 7, cwd: '/other dir', windowLogicalId: IDS.sessionB, paneLogicalId: IDS.paneB,
+      name: 'two words', index: 7, cwd: '/other #S dir', windowLogicalId: IDS.sessionB, paneLogicalId: IDS.paneB,
     });
     expect(second).toEqual({ windowId: '@21', paneId: '%31' });
-    expect(await tmux.splitPane('%31', { cwd: '/pane dir', paneLogicalId: IDS.server })).toBe('%32');
+    expect(await tmux.splitPane('%31', { cwd: '/pane #S dir', paneLogicalId: IDS.server })).toBe('%32');
+    expect(calls.find(args => args[0] === 'split-window')?.slice(-2)).toEqual(['-c', '/pane ##S dir']);
     await tmux.linkWindow('@21', '$10', 8);
     await tmux.applyLayout('@21', 'abcd,80x24,0,0,1');
     const beforeInvalidLayout = calls.length;
@@ -393,9 +394,9 @@ describe('workspace restore command safety', () => {
     expect(calls).toHaveLength(beforeInvalidLayout);
     await tmux.startAgent('%32', 'codex', ['resume', IDS.server]);
 
-    expect(calls).toContainEqual(['new-session', '-d', '-P', '-F', '#{q:session_id}|#{q:window_id}|#{q:pane_id}|#{q:window_index}', '-s', 'hm-r-abcdef12', '-n', 'first window', '-c', '/work dir']);
+    expect(calls).toContainEqual(['new-session', '-d', '-P', '-F', '#{q:session_id}|#{q:window_id}|#{q:pane_id}|#{q:window_index}', '-s', 'hm-r-abcdef12', '-n', 'first window', '-c', '/work ##S dir']);
     expect(calls).toContainEqual(['move-window', '-s', '@20', '-t', '$10:3']);
-    expect(calls).toContainEqual(['new-window', '-d', '-P', '-F', '#{q:window_id}|#{q:pane_id}', '-t', '$10:7', '-n', 'two words', '-c', '/other dir']);
+    expect(calls).toContainEqual(['new-window', '-d', '-P', '-F', '#{q:window_id}|#{q:pane_id}', '-t', '$10:7', '-n', 'two words', '-c', '/other ##S dir']);
     expect(calls).toContainEqual(['link-window', '-s', '@21', '-t', '$10:8']);
     expect(prepared).toEqual([{ paneId: '%32', cmd: 'codex', args: ['resume', IDS.server] }]);
     expect(calls).toContainEqual(['send-keys', '-t', '%32', '-l', '--', 'handmux-agent-runner']);

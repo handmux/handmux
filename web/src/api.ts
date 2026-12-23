@@ -533,13 +533,15 @@ const parseTmuxLocation = (value: unknown): TmuxLocationResult => {
 };
 
 export const createWindow = async (
-  session: string,
+  target: TmuxSession,
   pane: string | undefined,
   name?: string,
   cwd?: string,
   cmd?: Startup,
 ): Promise<TmuxLocationResult> => parseTmuxLocation(await req(
-  '/api/windows', { method: 'POST', body: JSON.stringify({ session, pane, name, cwd, ...startupFields(cmd) }) },
+  '/api/windows', { method: 'POST', body: JSON.stringify({
+    session: target.id, expected: target.backend === 'rex' ? undefined : target, pane, name, cwd, ...startupFields(cmd),
+  }) },
 ));
 export const renameSession = (id: string, name: string, expected?: TmuxSession): Promise<unknown> =>
   req('/api/sessions', { method: 'PATCH', body: JSON.stringify({ id, name, expected }) });

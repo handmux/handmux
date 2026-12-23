@@ -2196,17 +2196,72 @@ describe('App management dimensions', () => {
     expect(api.getPanes).not.toHaveBeenCalledWith(first.id, { fresh: true });
   });
 
-  it('uses the created tmux window identity after successful readback', async () => {
+  it('rejects creation in a replaced session and prompts for a new selection', async () => {
+    const expected = { ...session, epoch: '7:101' };
+    localStorage.setItem('tw_bound', JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([expected]);
+    api.getSessionTopology.mockResolvedValue([{session:expected,windows:[staleWindow]}]);
+    api.getWindows.mockResolvedValue([staleWindow]);
+    api.getPanes.mockResolvedValue(stalePanes);
+    await renderApp();
+    api.fetchPaneCwd.mockResolvedValue({cwd:'/tmp'});
+    const realApi = await vi.importActual<typeof import('./api.js')>('./api.js');
+    api.createWindow.mockImplementationOnce(realApi.createWindow);
+    let body;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/windows' && init?.method === 'POST') {
+        body = JSON.parse(String(init.body));
+        return Response.json({error:'changed',code:'TMUX_TOPOLOGY_CHANGED'}, {status:409});
+      }
+      throw new Error('Unexpected request ' + url);
+    }));
+    await act(async () => windowBarProps().onNewWindow());
+    fireEvent.click(within(screen.getByRole('dialog',{name:'新建窗口'})).getByRole('button',{name:'新建'}));
+    await flush();
+    expect(screen.queryByRole('dialog',{name:'新建窗口'})).toBeNull();
+    expect(body).toMatchObject({session:session.id,expected,pane:'%1'});
+    expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('终端已变化');
+  });
+
+  it('opens a created terminal and preserves the startup warning after closing the form', async () => {
+    await renderManagedSession();
+    const added = { id: '$8', name: 'fresh' };
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/config') return Response.json({});
+      if (url === '/api/sessions' && init?.method === 'POST') {
+        api.getSessions.mockResolvedValue([session, added]);
+        api.getSessionTopology.mockResolvedValue([{ session: added, windows: [staleWindow] }]);
+        return Response.json({ ...added, startupUnconfirmed: true }, { status: 201 });
+      }
+      throw new Error('Unexpected request ' + url);
+    }));
+    fireEvent.click(requiredElement(document, '.hamburger'));
+    await flush();
+    fireEvent.click(requiredElement(document, '.drawer-bind'));
+    await flush();
+    const binder = within(screen.getByRole('dialog', { name: '添加终端' }));
+    fireEvent.click(binder.getByRole('button', { name: '新建终端' }));
+    fireEvent.change(binder.getByLabelText('终端名称'), { target: { value: added.name } });
+    fireEvent.click(binder.getByRole('button', { name: '新建并打开' }));
+    await flush();
+    expect(screen.queryByRole('dialog', { name: '添加终端' })).toBeNull();
+    expect(getBoundSessions()).toContain(added.name);
+    expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('终端已创建');
+  });
+
+  it.each([false, true])('uses the created tmux window identity after readback (startupUnconfirmed %s)', async startupUnconfirmed => {
     await renderManagedSession();
     api.fetchPaneCwd.mockResolvedValue({cwd:'/tmp'});
-    api.createWindow.mockResolvedValue({id:'@new'});
+    api.createWindow.mockResolvedValue({id:'@new',startupUnconfirmed});
     await act(async () => windowBarProps().onNewWindow());
     api.getWindows.mockResolvedValue([{...staleWindow,id:'@new',panes:1},staleWindow]);
     api.getPanes.mockResolvedValue([{...stalePanes[0],id:'%9'}]);
     fireEvent.click(within(screen.getByRole('dialog',{name:'新建窗口'})).getByRole('button',{name:'新建'}));
     await flush();
     expect(windowBarProps().currentWindowId).toBe('@new');
-    expect(document.querySelector('.action-toast')).toBeNull();
+    expect(api.createWindow.mock.calls[0]?.[0]).toMatchObject(session);
+    if (startupUnconfirmed) expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('启动命令');
+    else expect(document.querySelector('.action-toast')).toBeNull();
   });
 
   it('keeps the previous workspace and explains an explicit window switch failure', async () => {
@@ -7175,7 +7230,7 @@ it('opens same-named tmux and Rex bindings in the shared terminal with their own
   expect(api.sendInput).toHaveBeenCalledTimes(1);
 });
 
-it('creates a Rex session in the original binding sheet and opens its returned binding', async () => {
+it.each([true, false])('creates a Rex session in the original binding sheet and opens its returned binding (startupUnconfirmed %s)', async startupUnconfirmed => {
   const tmuxSession = { id: '$17', name: 'shared' };
   const sessionRef = '9f3e281d-81b1-4dbd-bc89-dba19bbdf43f';
   const binding = `rex:session:${sessionRef}`;
@@ -7205,7 +7260,7 @@ it('creates a Rex session in the original binding sheet and opens its returned b
       api.getSessionTopology.mockResolvedValue([
         { session: tmuxSession, windows: [tmuxWindow] }, { session: rexSession, windows: [rexWindow] },
       ]);
-      return Response.json({ ...rexSession, name: 'shared', binding }, { status: 201 });
+      return Response.json({ ...rexSession, name: 'shared', binding, startupUnconfirmed }, { status: 201 });
     }
     throw new Error(`Unexpected request: ${url}`);
   }));
@@ -7224,6 +7279,8 @@ it('creates a Rex session in the original binding sheet and opens its returned b
 
   await flush();
   expect(createRequests).toEqual([{ name: 'shared', backend: 'rex' }]);
+  if (startupUnconfirmed) expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('启动命令');
+  else expect(document.querySelector('.action-toast.is-warning')).toBeNull();
   expect(terminalProps().pane).toBe(rexPane.id);
   expect(terminalProps().writeEnabled).toBe(true);
   expect(getBoundSessions()).toEqual(['shared', binding]);
@@ -7515,9 +7572,9 @@ it('ignores a late create failure while a reopened window form is submitting', a
   expect(requiredElement(document, '.bind-confirm')).toHaveProperty('disabled', false);
 });
 
-it('keeps a newer Rex window form open when an older create finishes', async () => {
+it.each([true, false])('keeps a newer Rex window form open when an older create finishes (startupUnconfirmed %s)', async startupUnconfirmed => {
   const { mixed, only } = rexManagementWorkspace();
-  const creating = deferred<{ id: string }>();
+  const creating = deferred<{ id: string; startupUnconfirmed: boolean }>();
   api.fetchPaneCwd.mockResolvedValue({ cwd: '/shell' });
   api.createWindow.mockReturnValueOnce(creating.promise);
   await renderApp();
@@ -7529,10 +7586,12 @@ it('keeps a newer Rex window form open when an older create finishes', async () 
   await act(async () => windowBarProps().onNewWindow());
   const draft = within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox', { name: /窗口名称/ });
   fireEvent.change(draft, { target: { value: 'new-draft' } });
-  await act(async () => creating.resolve({ id: mixed.id }));
+  await act(async () => creating.resolve({ id: mixed.id, startupUnconfirmed }));
   await flush();
   expect(within(screen.getByRole('dialog', { name: '新建窗口' })).getByRole('textbox', { name: /窗口名称/ })).toHaveProperty('value', 'new-draft');
   expect(windowBarProps().currentWindowId).toBe(only.id);
+  if (startupUnconfirmed) expect(requiredElement(document,'.action-toast.is-warning').textContent).toContain('启动命令');
+  else expect(document.querySelector('.action-toast.is-warning')).toBeNull();
 });
 
 it('opens the selectable Rex window while retaining an empty window in navigation', async () => {

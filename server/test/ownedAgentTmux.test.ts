@@ -1,3 +1,4 @@
+import {tmpHome} from './tmphome.js';
 import {expect,it,vi} from 'vitest';
 import {createOwnedAgentTmux} from '../src/agent-runtime/ownedTmux.js';
 import {AgentLaunchNotCreatedError} from '../src/agent-runtime/cliLaunch.js';
@@ -31,4 +32,12 @@ it('retains only the exact owned carrier before native startup, never a mismatch
  await retainOwnedAgentPane(env,run);expect(run).toHaveBeenLastCalledWith(['set-option','-w','-t','%1','remain-on-exit','on']);
  run.mockClear();run.mockImplementation(async args=>args[0]==='display-message'?'$1':'HANDMUX_PROJECT_OWNER=other');
  await expect(retainOwnedAgentPane(env,run)).rejects.toThrow();expect(run.mock.calls.some(([args])=>args[0]==='set-option')).toBe(false);
+});
+
+it('treats the verified project directory as a literal tmux path', async () => {
+  const cwd = tmpHome('hm-#S-');
+  const f = fake();
+  await f.carrier.create({...intent, cwd}, {executable:'/node', args:[]});
+  const create = f.run.mock.calls[0]![0];
+  expect(create[create.indexOf('-c') + 1]).toBe(cwd.replace('#S', '##S'));
 });

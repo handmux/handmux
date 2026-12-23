@@ -545,6 +545,8 @@ export default {
   'app.windowTargetChanged': 'ターミナルまたはウインドウが変更されました。更新してウインドウを選び直してください。',
   'app.windowLinked': '複数のターミナルで共有されているウインドウです。パソコンで操作してください。',
   'app.windowScopeChanged': 'Rex のレイアウトが変わりました。削除範囲を再確認してください。',
+  'app.sessionTargetChanged': 'ターミナルが変更されました。更新してターミナルを選び直してください。',
+  'app.sessionStartupUnconfirmed': 'ターミナルを作成しました。起動コマンドが実行されたか新しいターミナルで確認してください。',
   'app.windowStartupUnconfirmed': 'ウィンドウを作成しました。起動コマンドが実行されたか新しい端末で確認してください。',
   'pane.splitH': '左右に分割',
   'pane.splitV': '上下に分割',

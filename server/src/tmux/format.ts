@@ -14,6 +14,12 @@ type FixedTuple<T, N extends number, Acc extends T[] = []> = number extends N
     ? Acc
     : FixedTuple<T, N, [...Acc, T]>;
 
+// tmux expands formats in -c even when execFile passes the path as a single argument.
+// Escape only at the tmux boundary so history and filesystem checks see the real path.
+export function tmuxLiteral(value: string): string {
+  return value.replaceAll('#', '##');
+}
+
 export function tmuxFormat(fields: unknown): string {
   if (!Array.isArray(fields) || fields.length === 0) throw new Error('tmux format fields are required');
   return fields.map((field) => {

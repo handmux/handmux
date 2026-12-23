@@ -122,7 +122,7 @@ function app(socket?: Parameters<typeof createTerminalBackends>[1], inspect?: Re
   const commands = {
     ...tmux, listSessions: async () => [tmuxSession], listWindows: async () => [tmuxWindow],
     listAllPanes: async () => [{ ...tmuxPane, tty: '/dev/pts/1', windowId: tmuxWindow.id }],
-    exitCopyModeIfActive: async () => {}, sendKey: tmuxWrites, newSession: async () => '$9',
+    exitCopyModeIfActive: async () => {}, sendKey: tmuxWrites, newSession: async () => ({ id: '$9' }),
   };
   api.use('/api', createApiRouter({ token: 'good', commands, docs: { ...defaultDocs, resolveCwd }, terminalBackends: createTerminalBackends(commands, socket) }));
   return request(api);
@@ -940,8 +940,9 @@ describe('shared terminal routes', () => {
   it('keeps a created Rex shell and signals an unconfirmed command without automatic retries', async () => {
     const { api, creates, writes } = await startRex({ empty: true, writeError: true });
     const input = { backend: 'rex', name: 'new-session', cmd: 'printf test' };
-    const failed = await api.post('/api/sessions').set(auth).send(input).expect(502);
-    expect(failed.body.code).toBe('REX_STARTUP_UNCONFIRMED');
+    const created = await api.post('/api/sessions').set(auth).send(input).expect(201);
+    expect(created.body).toMatchObject({ backend: 'rex', name: input.name,
+      binding: expect.stringMatching(/^rex:session:/), startupUnconfirmed: true });
     const { body: roster } = await api.get('/api/sessions').set(auth).expect(200);
     expect(roster).toContainEqual(expect.objectContaining({ backend: 'rex', name: 'new-session' }));
     await api.post('/api/sessions').set(auth).send(input).expect(409);
