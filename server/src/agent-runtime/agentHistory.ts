@@ -95,11 +95,12 @@ export function createAgentHistory(options: HistoryOptions) {
 export async function withHistoryCommand<T>(
   service: HistoryService | undefined, input: unknown, cwd: string | undefined, cmd: string,
   target: LaunchTarget, run: (command: string, onDispatch?: () => void) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   if (input === undefined) return run(cmd);
   if (cmd || !cwd) return invalidHistory();
   if (!service) return unavailable();
-  const launch = await service.terminal(input, cwd, target, AbortSignal.timeout(15_000));
+  const launch = await service.terminal(input, cwd, target, signal ?? AbortSignal.timeout(15_000));
   let dispatched = false;
   try {
     assertRequestAuthority();

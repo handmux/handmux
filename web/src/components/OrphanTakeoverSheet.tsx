@@ -5,13 +5,14 @@ import { t } from '../i18n';
 import { getOrphans, getSessionTopology, type TmuxSession } from '../api.js';
 import { ApiError } from '../apiErrors.js';
 import { getOrphanKill, setOrphanKill } from '../storage.js';
+import AgentHistoryPicker, { AgentHistorySheet, type HistoryChoice } from './AgentHistoryPicker.js';
+import { historyError } from '../agentHistory.js';
 
-// Takeover sheet for an orphan Claude session (running outside tmux). Choose WHERE to resume it —
-// a brand-new tmux session, or a new window inside an existing session — and whether to SIGTERM the
-// original afterwards (default ON, remembered per device: a resumed session shares the same jsonl with
-// no lock, so two live writers corrupt history — see server/src/orphans.js). onConfirm performs the
-// takeover (App navigates into the new pane + closes on success) and throws on failure so we can show it.
-// Native <select> is avoided per project convention — targets are a fontbtn group with aria-pressed.
+type Source = { processStart: number } & (
+  | { manual: true; agent: string; agentLabel: string }
+  | { manual?: false; sessionId: string; state: 'busy' | 'idle'; snippet: string | undefined }
+);
+
 export interface OrphanSession {
   pid: number;
   cwd: string;
@@ -20,14 +21,13 @@ export interface OrphanSession {
 
 export type OrphanTakeoverTarget = { mode: 'new' } | { mode: 'window'; session: string; expected: TmuxSession };
 
-export interface OrphanTakeoverRequest {
+export type OrphanTakeoverRequest = {
   signal: AbortSignal;
   sessionId: string;
   processStart: number;
   target: OrphanTakeoverTarget;
-  kill: boolean;
   name?: string;
-}
+} & ({ manual?: false; kill: boolean } | { manual: true; agent: string; cwd: string; kill: true });
 
 interface OrphanTakeoverSheetProps {
   open: boolean;
@@ -54,9 +54,8 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
   useLayoutEffect(() => () => submission.current?.abort(), []);
   const close = () => { submission.current?.abort(); onClose(); };
   const [sourceReload, setSourceReload] = useState(0);
-  const [source, setSource] = useState<{
-    sessionId: string; processStart: number; snippet?: string; state?: string;
-  } | null>();
+  const [source, setSource] = useState<Source | null>();
+  const [choice, setChoice] = useState<HistoryChoice>();
   const [sessions, setSessions] = useState<TmuxSession[]>([]);
   const [target, setTarget] = useState<'new' | TmuxSession | null>('new');
   const [reload, setReload] = useState(0);
@@ -70,8 +69,14 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
     let cancelled = false;
     void getOrphans(orphan.pid).then(([row]) => {
       if (cancelled) return;
-      setSource(row?.pid === orphan.pid && row.cwd === orphan.cwd && row.sessionId && row.processStart && (row.state === 'busy' || row.state === 'idle')
-        ? { ...row, sessionId: row.sessionId, processStart: row.processStart } : null);
+      if (row?.pid !== orphan.pid || row.cwd !== orphan.cwd || !row.processStart) return setSource(null);
+      const { processStart, manual, agent, agentLabel, sessionId, state, snippet } = row;
+      if (manual) {
+        setSource(agent && agentLabel && state === 'unknown' && !sessionId
+          ? { manual, agent, agentLabel, processStart } : null);
+      } else {
+        setSource(sessionId && (state === 'busy' || state === 'idle') ? { sessionId, processStart, state, snippet } : null);
+      }
     }).catch(() => {
       if (!cancelled) setSource(null);
     });
@@ -92,10 +97,19 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
   const displayName = target === 'new' ? name : target?.name || '';
   const nameTaken = target === 'new' && sessions.some(s => s.name === displayName);
   const nameInvalid = target === 'new' && !!displayName && !isValidSessionName(displayName);
-  const select = (choice: 'new' | TmuxSession) => { setTarget(choice); setError(''); };
+  const select = (next: 'new' | TmuxSession | null) => {
+    if (next !== target) setChoice(undefined);
+    setTarget(next); setError('');
+  };
+  const history = source?.manual && {
+    agentId: source.agent, label: source.agentLabel, hint: t('inbox.orphans.manualChoose'), disabled: busy || !target,
+    source: { cwd: orphan.cwd, backend: 'tmux' as const, ...(target && target !== 'new' ? { tmuxSession: target.id } : {}) },
+    choice, onChange: (next: HistoryChoice) => { setChoice(next); setError(''); },
+  };
+  const sessionId = source?.manual ? choice?.ref.sessionId : source?.state === 'idle' ? source.sessionId : undefined;
 
   const submit = async (): Promise<void> => {
-    if (busy || !target || !source || source.state !== 'idle') return;
+    if (busy || !target || !source || !sessionId) return;
     if (nameInvalid || nameTaken) {
       setError(t(nameInvalid ? 'bind.invalidName' : 'bind.alreadyExists'));
       return;
@@ -103,15 +117,15 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
     const controller = new AbortController();
     submission.current = controller;
     setBusy(true); setError('');
-    setOrphanKill(kill); // remember the choice for next time
+    if (!source.manual) setOrphanKill(kill);
     const tgt: OrphanTakeoverTarget = target === 'new'
       ? { mode: 'new' } : { mode: 'window', session: target.id, expected: target };
     try {
       await onConfirm({
         signal: controller.signal,
-        sessionId: source.sessionId, processStart: source.processStart,
+        sessionId, processStart: source.processStart,
         target: tgt,
-        kill,
+        ...(source.manual ? { manual: true as const, agent: source.agent, cwd: orphan.cwd, kill: true as const } : { kill }),
         ...(target === 'new' && displayName ? { name: displayName } : {}),
       });
     } // success → App closes this sheet
@@ -119,7 +133,7 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
       if (controller.signal.aborted) return;
       setBusy(false);
       if (cause instanceof ApiError && cause.code === 'ORPHAN_TARGET_INVALID') {
-        setTarget(null);
+        select(null);
         setReload(n => n + 1);
         setError(t('inbox.orphans.targetChanged'));
       } else if (cause instanceof ApiError && cause.code === 'ORPHAN_NAME_TAKEN') {
@@ -127,32 +141,34 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
       } else if (cause instanceof ApiError && cause.code === 'ORPHAN_NAME_INVALID') {
         setError(t('bind.invalidName'));
       } else if (cause instanceof ApiError && cause.code === 'ORPHAN_SOURCE_UNVERIFIED') {
+        setChoice(undefined);
         setSource(null);
       } else if (cause instanceof ApiError && cause.code === 'ORPHAN_TRANSFERRING') {
         setError(t('inbox.orphans.transferring'));
-      } else setError(t('inbox.orphans.failed'));
+      } else {
+        if (source.manual && cause instanceof ApiError && (cause.code === 'AGENT_HISTORY_CONFLICT' || cause.code === 'AGENT_HISTORY_INVALID'))
+          setChoice(undefined);
+        setError(historyError(cause, t('inbox.orphans.failed')));
+      }
     }
   };
 
-  return (
+  const form = (
     <>
-      <div className="settings-backdrop" onClick={close} />
-      <div
-        className="settings-card form-dialog"
-        role="dialog" aria-label={t('inbox.orphans.takeover')} aria-modal="true"
-      >
         <div className="settings-head">
+          {history && <span/>}
           <span className="settings-title">{t('inbox.orphans.takeover')}</span>
           <button className="settings-close" onClick={close} aria-label={t('common.close')}>✕</button>
         </div>
-        <div className="settings-section">
+        <div className={history ? 'bind-sheet-body' : 'settings-section'}>
           <div className="opt">
-            <div className="settings-label">{orphan.cwdLabel || orphan.cwd}</div>
+            <div className="settings-label">{history && history.label + ' · '}{orphan.cwdLabel || orphan.cwd}</div>
             {source === undefined && <div className="inbox-msg">{t('common.loading')}</div>}
-            {source?.snippet && <div className="inbox-msg">{source.snippet}</div>}
+            {history && <AgentHistoryPicker {...history} historyOnly/>}
+            {!source?.manual && source?.snippet && <div className="inbox-msg">{source.snippet}</div>}
             {source === null && <div className="bind-error" role="alert">{t('inbox.orphans.sourceUnverified')}</div>}
-            {source?.state === 'busy' && <div className="inbox-msg">{t('inbox.orphans.busy')}</div>}
-            {(source === null || source?.state === 'busy') && (
+            {!source?.manual && source?.state === 'busy' && <div className="inbox-msg">{t('inbox.orphans.busy')}</div>}
+            {(source === null || (!source?.manual && source?.state === 'busy')) && (
               <button className="fontbtn" onClick={() => { setSource(undefined); setSourceReload(n => n + 1); }}>
                 {t('common.retry')}
               </button>
@@ -189,16 +205,18 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
             </div>
           )}
           <div className="opt">
-            <div className="settings-label">{t('inbox.orphans.killTitle')}</div>
-            <div className="orphan-targets orphan-kill">
-              <button className="fontbtn" aria-pressed={kill} disabled={busy} onClick={() => setKill(true)}>
-                {t('inbox.orphans.killEnd')}<span className="orphan-reco">{t('inbox.orphans.recommended')}</span>
-              </button>
-              <button className="fontbtn" aria-pressed={!kill} disabled={busy} onClick={() => setKill(false)}>
-                {t('inbox.orphans.killKeep')}
-              </button>
-            </div>
-            <div className="orphan-help">{t('inbox.orphans.killWhy')}</div>
+            {history ? <div className="settings-hint">{t('inbox.orphans.manualHint')}</div> : <>
+              <div className="settings-label">{t('inbox.orphans.killTitle')}</div>
+              <div className="orphan-targets orphan-kill">
+                <button className="fontbtn" aria-pressed={kill} disabled={busy} onClick={() => setKill(true)}>
+                  {t('inbox.orphans.killEnd')}<span className="orphan-reco">{t('inbox.orphans.recommended')}</span>
+                </button>
+                <button className="fontbtn" aria-pressed={!kill} disabled={busy} onClick={() => setKill(false)}>
+                  {t('inbox.orphans.killKeep')}
+                </button>
+              </div>
+              <div className="orphan-help">{t('inbox.orphans.killWhy')}</div>
+            </>}
             {target && !nameTaken && !error && isValidSessionName(displayName) && !displayName.startsWith('-') && <div className="orphan-help">
               {t('inbox.orphans.reopenPre')}{' '}
               <code className="orphan-cmd">handmux open {displayName}</code>
@@ -207,12 +225,20 @@ function OrphanForm({ orphan, onConfirm, onClose }: Omit<OrphanTakeoverSheetProp
           {error && <div className="bind-error" role="alert">{error}</div>}
           <div className="settings-btns bind-actions">
             <button className="fontbtn" onClick={close}>{t('common.cancel')}</button>
-            <button className="fontbtn bind-confirm" onClick={() => void submit()} disabled={busy || !target || source?.state !== 'idle'}>
-              {busy ? t('inbox.orphans.working') : t('inbox.orphans.takeover')}
+            <button className="fontbtn bind-confirm" onClick={() => void submit()} disabled={busy || !target || !sessionId}>
+              {busy ? t('inbox.orphans.working') : t(history ? 'inbox.orphans.manualConfirm' : 'inbox.orphans.takeover')}
             </button>
           </div>
         </div>
-      </div>
     </>
   );
+
+  const title = t('inbox.orphans.takeover');
+  if (history) return <AgentHistorySheet className="orphan-manual" title={title} onClose={close} busy={busy} initialPage={history}>
+    {form}
+  </AgentHistorySheet>;
+  return <>
+    <div className="settings-backdrop" onClick={close} />
+    <div className="settings-card form-dialog" role="dialog" aria-label={title} aria-modal="true">{form}</div>
+  </>;
 }

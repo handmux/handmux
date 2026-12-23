@@ -1,3 +1,4 @@
+import type { HistoryService } from '../agent-runtime/agentHistory.js';
 import type {ProjectTerminalRuntime} from '../projectTask/terminalRuntime.js';
 import type {ProjectAgentLaunchService} from '../projectTask/agentLaunch.js';
 // Capabilities / agents / inbox routes: what optional integrations are configured (/config), the update
@@ -46,6 +47,7 @@ interface ClaudeEvents {
 interface SystemRouteOptions {
   commands: TakeoverCommands & LivePaneCommands;
   claudeEvents: ClaudeEvents;
+  agentHistory?: HistoryService;
   projectAgentLaunch?: ProjectAgentLaunchService | null;
   projectTerminals?:ProjectTerminalRuntime|null;
   agentRuntime?: (Pick<AgentRuntime, 'activeRuns' | 'inbox' | 'deprecatedSubscriptionUsage'>
@@ -79,7 +81,7 @@ const requestFillerFilter = (value: unknown): FillerFilterLevel | null => {
 };
 
 export function systemRoutes({
-  commands, claudeEvents, agentRuntime, projectAgentLaunch, projectTerminals, asrEnv, shortcuts, home, stateFile, previewDomain,
+  commands, claudeEvents, agentHistory, agentRuntime, projectAgentLaunch, projectTerminals, asrEnv, shortcuts, home, stateFile, previewDomain,
   agentIntegrationContext, shortcutState, terminalBackends, additionalManagedPanes,
 }: SystemRouteOptions): Router {
   const r = express.Router();
@@ -333,33 +335,35 @@ export function systemRoutes({
       const pid = typeof req.query.pid === 'string' ? Number(req.query.pid) : NaN;
       if (!Number.isSafeInteger(pid) || pid <= 0) return res.status(400).json({ error: 'bad pid' });
       return res.json(await readBeforeAbort(AbortSignal.timeout(7500), () =>
-        previewOrphan(pid, orphanScanOpts('fresh'))).catch(() => []));
+        previewOrphan(pid, orphanScanOpts('fresh'), agentHistory)).catch(() => []));
     }
     // Empty the drawer on failure, but never cache the failed observation.
     return res.json(await orphanDisplay.read().catch(() => []));
   });
 
   // Two devices can submit the same handoff while the first destination is still starting.
-  const transferring = new Set<string>();
+  const transferring = new Set<string | number>();
   r.post('/orphans/takeover', async (req: Request, res: Response, next: NextFunction) => {
     const requestBody: unknown = req.body;
     const body = isRecord(requestBody) ? requestBody : {};
     const { pid, sessionId, kill } = body;
-    if (typeof sessionId === 'string') {
-      if (transferring.has(sessionId)) return res.status(409).json({ error: 'Handoff in progress', code: 'ORPHAN_TRANSFERRING' });
-      transferring.add(sessionId);
+    const keys = [pid, sessionId].filter((key): key is number | string => typeof key === 'number' || typeof key === 'string');
+    if (keys.some(key => transferring.has(key))) {
+      return res.status(409).json({ error: 'Handoff in progress', code: 'ORPHAN_TRANSFERRING' });
     }
+    keys.forEach(key => transferring.add(key));
     const abort = new AbortController();
     const cancel = () => abort.abort();
     res.once('close', cancel);
     try {
       const out = await takeoverOrphan(
-        { commands, signal: abort.signal, scanOpts: orphanScanOpts('fresh'), async sessionForWrite(id, expected) {
+        { commands, agentHistory, signal: abort.signal, scanOpts: orphanScanOpts('fresh'), async sessionForWrite(id, expected) {
           if (!terminalBackends) return null;
           const verified = await tmuxSessionForWrite(terminalBackends, projectAgentLaunch?.releasedCarriers, id, expected);
           return verified?.target ?? null;
         } },
-        { pid, processStart: body.processStart, sessionId, target: body.target, name: body.name, kill: kill !== false },
+        { pid, processStart: body.processStart, sessionId, target: body.target, name: body.name,
+          manual: body.manual, agent: body.agent, cwd: body.cwd, kill },
       );
       orphanDisplay.invalidate();
       if (out.error) return res.status(out.status ?? 500).json({ error: out.error, code: out.code });
@@ -367,7 +371,7 @@ export function systemRoutes({
     } catch (e) { return next(e); }
     finally {
       res.off('close', cancel);
-      if (typeof sessionId === 'string') transferring.delete(sessionId);
+      keys.forEach(key => transferring.delete(key));
     }
   });
 

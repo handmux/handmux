@@ -10,7 +10,7 @@ import { ApiError } from '../src/apiErrors.js';
 
 let container; let root;
 beforeEach(() => { localStorage.clear(); container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container); });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 
 const orphan = { pid: 100, cwd: '/u/proj', cwdLabel: 'proj', sessionId: 's-1', snippet: 'resume me', state: 'idle', suggestedName: 'cc-proj-1' };
 const render = async (props) => { await act(async () => { root.render(<OrphanTakeoverSheet open orphan={orphan} onConfirm={vi.fn()} onClose={vi.fn()} {...props} />); }); };
@@ -94,6 +94,74 @@ describe('OrphanTakeoverSheet', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   };
+
+  const manualPreview = { pid: orphan.pid, cwd: orphan.cwd, processStart: 12, manual: true,
+    agent: 'future', agentLabel: 'Future', state: 'unknown', sessionId: null };
+  async function manual(props) {
+    const row = { sessionId: 'chosen', cwd: orphan.cwd, title: 'My history', updatedAt: 1500, state: 'available' };
+    const fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ sessions: [
+      row, { ...row, title: 'Busy', sessionId: 'other', state: 'running', updatedAt: 1900 },
+    ] }) }));
+    vi.stubGlobal('fetch', fetch);
+    getOrphans.mockResolvedValueOnce([manualPreview]);
+    await render(props);
+    return fetch;
+  }
+
+  it('opens native history directly and only ends the original on explicit confirmation', async () => {
+    const onConfirm = vi.fn();
+    localStorage.setItem('tw_orphan_kill', '0');
+    const fetch = await manual({ onConfirm });
+    expect(container.querySelector('.agent-history-page').textContent).toContain('未能自动识别原对话');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ agentId: 'future', cwd: orphan.cwd, backend: 'tmux' });
+    expect(container.querySelector('.agent-history-modes, .orphan-kill')).toBeNull();
+    const confirm = container.querySelector('.bind-confirm');
+    expect(confirm.disabled).toBe(true);
+    await click(container.querySelectorAll('.bind-session-row')[0]);
+    expect(container.querySelector('.agent-history-reason')).not.toBeNull();
+    expect(confirm.disabled).toBe(true);
+    await click(container.querySelectorAll('.bind-session-row')[1]);
+    expect(container.querySelector('.agent-history-page')).toBeNull();
+    expect(container.querySelector('.agent-history-summary').textContent).toContain('My history');
+    expect(container.textContent).toContain('未完成的任务可能中断');
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(confirm.textContent).toBe('终止原会话并开启新会话');
+    await enterName('fresh');
+    await click(confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ signal: expect.any(AbortSignal), sessionId: 'chosen', processStart: 12,
+      target: { mode: 'new' }, kill: true, name: 'fresh', manual: true, agent: 'future', cwd: orphan.cwd });
+    expect(localStorage.getItem('tw_orphan_kill')).toBe('0');
+  });
+
+  it('discards a manual choice when the target changes or the selected history is occupied', async () => {
+    const onConfirm = vi.fn().mockRejectedValueOnce(new ApiError('conflict', 409, null, 'AGENT_HISTORY_CONFLICT'));
+    const fetch = await manual({ onConfirm });
+    await click(container.querySelectorAll('.bind-session-row')[1]);
+    await click(container.querySelectorAll('.orphan-targets button')[1]);
+    const confirm = container.querySelector('.bind-confirm');
+    expect(confirm.disabled).toBe(true);
+    await click(container.querySelector('.agent-history-summary'));
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ agentId: 'future', cwd: orphan.cwd, backend: 'tmux', tmuxSession: '$1' });
+    await click(container.querySelectorAll('.bind-session-row')[1]);
+    await click(confirm);
+    expect(onConfirm.mock.calls[0][0].target.session).toBe('$1');
+    expect(container.querySelector('[role=alert]').textContent).toContain('被占用');
+    expect(confirm.disabled).toBe(true);
+  });
+
+  it('backs out of the history picker or cancels a pending manual request without an implicit confirmation', async () => {
+    const onConfirm = vi.fn(() => new Promise(() => {}));
+    await manual({ onConfirm });
+    await click(container.querySelector('.bind-sheet-back'));
+    expect(container.querySelector('.bind-confirm').disabled).toBe(true);
+    await click(container.querySelector('.agent-history-summary'));
+    await click(container.querySelectorAll('.bind-session-row')[1]);
+    expect(onConfirm).not.toHaveBeenCalled();
+    await click(container.querySelector('.bind-confirm'));
+    await click(container.querySelector('.settings-backdrop'));
+    expect(onConfirm.mock.calls[0][0].signal.aborted).toBe(true);
+  });
 
   it('leaves the name blank even with a suggestion and never guesses an automatic command', async () => {
     const onConfirm = vi.fn();

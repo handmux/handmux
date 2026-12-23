@@ -1,3 +1,4 @@
+import { createAgentHistory } from '../src/agent-runtime/agentHistory.js';
 import { tmpHome } from './tmphome.js';
 import { beforeEach, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -255,6 +256,93 @@ describe('takeoverOrphan', () => {
       },
     };
   }
+
+  describe('manual handoff', () => {
+    const row = { ...orphan, agent: 'claude', tty: 'ttys010' };
+    const request = { ...row, manual: true, kill: true, processStart: 12, name: 'chosen' };
+    function fixture() {
+      fs.unlinkSync(path.join(home, '.claude', 'sessions', orphan.pid + '.json'));
+      const killed = [], launched = [], reads = [];
+      const commands = fakeCommands({ paneCmds: ['claude'] });
+      const foreground = { pid: orphan.pid, startedAt: 12, tty: row.tty, commandLine: 'claude', executable: '/bin/claude' };
+      const users = [];
+      const agentHistory = createAgentHistory({
+        supports: () => true, active: () => [], bound: () => users,
+        read: async input => { reads.push(input); return [{ sessionId: UUID, cwd: row.cwd, title: 'history', updatedAt: 1 }]; },
+        terminalCommand: entry => 'verified ' + entry.sessionId,
+      });
+      const options = {
+        agentHistory, scanOpts: { home }, scanFn: async () => [row],
+        processContext: { ...processContext, inspectForegroundGroupFresh: async () => [foreground] },
+        commands: { ...commands, launchAgentPane: async (...args) => {
+          launched.push(args.slice(0, 4));
+          const receipt = await commands.launchAgentPane(...args);
+          args[5]?.();
+          return receipt;
+        } },
+        delay: nap, pollTries: 1, killProc: pid => killed.push(pid),
+      };
+      return { options, users, killed, launched, reads, foreground };
+    }
+    it('requires an explicit choice, a verified interactive source and no conflicting registration', async () => {
+      const { options, launched, killed, foreground } = fixture();
+      for (const change of [{ kill: false }, { kill: undefined }, { processStart: undefined }, { processStart: 13 },
+        { agent: 'codex' }, { cwd: '/other' }, { manual: false }]) {
+        expect((await takeoverOrphan(options, { ...request, ...change })).status).toBeGreaterThanOrEqual(400);
+      }
+      foreground.commandLine = 'claude --print';
+      expect((await takeoverOrphan(options, request)).status).toBe(409);
+      foreground.commandLine = 'claude';
+      for (const start of ['12', '14']) {
+        register(orphan.pid, UUID, start);
+        expect((await takeoverOrphan(options, request)).status).toBe(409);
+      }
+      expect(launched).toEqual([]);
+      expect(killed).toEqual([]);
+    });
+    it('checks history for the actual destination and only terminates after exact confirmation', async () => {
+      const { options, launched, killed, reads, users } = fixture();
+      const session = { id: '$1', epoch: '1:1', name: 'work' };
+      options.sessionForWrite = async () => session;
+      const target = { mode: 'window', session: '$1', expected: session };
+      users.push({ agentId: 'claude', sessionId: UUID });
+      await expect(takeoverOrphan(options, { ...request, target })).rejects.toMatchObject({ code: 'AGENT_HISTORY_CONFLICT' });
+      expect(launched).toEqual([]);
+      users.pop();
+      options.delay = async () => expect(killed).toEqual([]);
+      expect(await takeoverOrphan(options, { ...request, target })).toMatchObject({ killed: true, agentUp: true });
+      expect(launched).toEqual([[session, row.cwd, 'claude', 'verified ' + UUID]]);
+      expect(reads.at(-1)).toMatchObject({ target: { tmuxSession: '$1' }, cwd: row.cwd, sessionId: UUID });
+      expect(killed).toEqual([orphan.pid]);
+    });
+    it('releases the reservation after a definite name collision and retries an automatic name', async () => {
+      const { options, launched } = fixture();
+      const create = options.commands.launchAgentPane;
+      options.commands.launchAgentPane = async (...args) => {
+        if (args[0] === 'cc-zxy-1') throw new Error('duplicate session: cc-zxy-1');
+        return create(...args);
+      };
+      expect(await takeoverOrphan(options, { ...request, name: '' })).toMatchObject({ killed: true });
+      expect(launched[0][0]).toBe('cc-zxy-2');
+    });
+    it.each(['switched', 'wrong target', 'aborted', 'managed', 'reused'])('retains source after launch if %s', async reason => {
+      const { options, launched, killed, foreground } = fixture();
+      const abort = new AbortController();
+      options.signal = abort.signal;
+      let managed = false;
+      options.scanFn = async () => managed ? [] : [row];
+      options.delay = async () => {
+        if (reason === 'switched') register(orphan.pid, UUID);
+        if (reason === 'wrong target') register(11, '11111111-2222-3333-4444-555555555555');
+        if (reason === 'aborted') abort.abort();
+        if (reason === 'managed') managed = true;
+        if (reason === 'reused') foreground.startedAt++;
+      };
+      expect(await takeoverOrphan(options, request)).toMatchObject({ killed: false });
+      expect(launched[0][0]).toBe('chosen');
+      expect(killed).toEqual([]);
+    });
+  });
 
   it('never launches or kills without a fresh complete scan, even when display evidence is supplied', async () => {
     const created = [], killed = [];

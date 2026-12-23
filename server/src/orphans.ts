@@ -15,6 +15,7 @@
 // This module is now the agent-AGNOSTIC engine: which processes count, where a cwd's session lives, and how
 // to resume it all come from the driver descriptors in ./agents (parseAgentProcs tags each proc with its
 // agent; scan/takeover dispatch through getAgent). The pure parse/file helpers live in ./agents/scanUtils.
+import { withHistoryCommand, type HistoryService } from './agent-runtime/agentHistory.js';
 import { lstat } from 'node:fs/promises';
 import os from 'node:os';
 import { readBeforeAbort } from './readBeforeAbort.js';
@@ -53,6 +54,8 @@ export interface OrphanScanResult {
   lastActivity: number;
   startedAt: number;
   processStart?: number;
+  manual?: true;
+  tty?: string;
 }
 interface OrphanCommands {
   listSessions(): Promise<TmuxSession[]>;
@@ -78,6 +81,7 @@ interface ScanOptions {
 type ScanFunction = (options?: ScanOptions) => Promise<OrphanCandidate[]>;
 interface TakeoverDependencies {
   commands: OrphanCommands;
+  agentHistory?: HistoryService | undefined;
   signal?: AbortSignal;
   sessionForWrite?: (id: string, expected: unknown) => Promise<TmuxSession | null>;
   scanFn?: ScanFunction;
@@ -93,7 +97,10 @@ interface TakeoverInput {
   processStart?: unknown;
   sessionId?: unknown;
   target?: unknown;
-  kill?: boolean;
+  kill?: unknown;
+  manual?: unknown;
+  agent?: unknown;
+  cwd?: unknown;
   name?: unknown;
 }
 export interface TakeoverResult {
@@ -146,10 +153,16 @@ function sourceEvidence(agent: AgentDriver, cwd: string, opts: ScanOptions) {
 
 async function verifySource(
   agent: AgentDriver, pid: number, evidence: ReturnType<typeof sourceEvidence>,
-  context: ProcessContext, process: ForegroundProcessIdentity,
+  context: ProcessContext, process: ForegroundProcessIdentity, tty?: string,
 ) {
   if (!process.startedAt || process.pid !== pid) return null;
   const session = await agent.sessions.sourceSession({ ...evidence, process });
+  if (session === 'manual') {
+    if (!tty) return null;
+    const group = await context.inspectForegroundGroupFresh?.({ tty });
+    const current = group?.find(row => row.pid === pid && row.startedAt === process.startedAt);
+    if (!current || normTty(current.tty) !== normTty(tty) || !agent.sessions.interactiveSource(current)) return null;
+  }
   const live = await context.inspectProcess?.(pid);
   return live?.pid === pid && live.startedAt === process.startedAt ? session : null;
 }
@@ -162,7 +175,7 @@ async function sourceActivity(file: string, { now = Date.now, busyMs = 8000 }: S
 
 // Only an opened sheet needs the exact native conversation. Never display the
 // newest file in a directory as evidence about one particular process.
-export async function previewOrphan(pid: number, opts: ScanOptions): Promise<OrphanScanResult[]> {
+export async function previewOrphan(pid: number, opts: ScanOptions, history?: HistoryService): Promise<OrphanScanResult[]> {
   const { tmuxMembership: _displayOnly, ...fresh } = opts;
   const [row] = await scanOrphans({ ...fresh, pid });
   const agent = row && getAgent(row.agent);
@@ -170,13 +183,17 @@ export async function previewOrphan(pid: number, opts: ScanOptions): Promise<Orp
   const context = createLocalAgentProcessContext({ batchTerminals: false });
   const process = await context.inspectProcess?.(pid);
   if (!process?.startedAt) return [];
-  const session = await verifySource(agent, pid, sourceEvidence(agent, row.cwd, opts), context, process);
+  const { tty, ...preview } = row;
+  const session = await verifySource(agent, pid, sourceEvidence(agent, row.cwd, opts), context, process, tty);
+  if (session === 'manual') {
+    return history?.supports(agent.id) ? [{ ...preview, manual: true, processStart: process.startedAt }] : [];
+  }
   if (!session) return [];
   const { sessionId, file } = session;
   const activity = await sourceActivity(file, opts);
   if (!activity || firstCwd(await readHead(file)) !== row.cwd) return [];
   return [{
-    ...row, sessionId, processStart: process.startedAt, snippet: agent.sessions.snippet(await readTail(file)),
+    ...preview, sessionId, processStart: process.startedAt, snippet: agent.sessions.snippet(await readTail(file)),
     ...activity,
   }];
 }
@@ -190,7 +207,7 @@ export async function previewOrphan(pid: number, opts: ScanOptions): Promise<Orp
 // writers corrupt history — killing guarantees a single writer. Injectable deps make it unit-testable.
 export async function takeoverOrphan(
   {
-    commands, sessionForWrite, scanFn = scanOrphans, scanOpts = {}, signal,
+    commands, agentHistory, sessionForWrite, scanFn = scanOrphans, scanOpts = {}, signal,
     processContext = createLocalAgentProcessContext({
       batchTerminals: false,
       selectForeground: selectManagedCodexForeground(scanOpts.home ?? os.homedir()),
@@ -200,11 +217,15 @@ export async function takeoverOrphan(
     delay = (ms) => new Promise((r) => setTimeout(r, ms)),
     pollTries = 16, pollMs = 400,
   }: TakeoverDependencies,
-  { pid, processStart, sessionId, target = { mode: 'new' }, kill = true, name: wantName }: TakeoverInput = {},
+  { pid, processStart, sessionId, target = { mode: 'new' }, kill, name: wantName, manual = false, agent: expectedAgent, cwd: expectedCwd }: TakeoverInput = {},
 ): Promise<TakeoverResult> {
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return { error: 'bad pid', status: 400 };
   // Both agents use UUID session ids; validate up front (takeover types the id into a shell via send-keys).
   if (!isSessionUuid(sessionId)) return { error: 'bad session id', status: 400 };
+
+  if (typeof manual !== 'boolean' || (manual && (kill !== true || typeof processStart !== 'number'))) {
+    return { error: 'Explicit handoff confirmation required', code: 'ORPHAN_SOURCE_UNVERIFIED', status: 400 };
+  }
 
   // Only pre-picker clients may omit the target. Never reinterpret a bad selection as creation.
   const destination = record(target);
@@ -235,34 +256,55 @@ export async function takeoverOrphan(
   const agent = orphanAgent(o.agent);
   if (!agent) return { error: 'unknown agent', status: 409 };
   const evidence = { ...sourceEvidence(agent, o.cwd, scanOpts), sessionId };
-  // A directory match is a display hint only. The native provider must bind the exact
-  // conversation to the live source generation before launch and again before SIGTERM.
+  // Manual selection authorizes a replacement only while the source still has no native association.
+  // A known conversation must always use the exact, idle automatic handoff.
   const source = await check(() => processContext.inspectProcess?.(pid), null);
   const sourceVerified = (stage: 'launch' | 'terminate') => check(async () => {
     if (!source?.startedAt || (processStart !== undefined && processStart !== source.startedAt)) return false;
-    const session = await verifySource(agent, pid, evidence, processContext, source);
-    if (session?.sessionId !== sessionId) return false;
+    if (manual && stage === 'launch') {
+      const current = (await scan())?.find(row => row.pid === pid);
+      if (!current || current.agent !== o.agent || current.cwd !== o.cwd || current.tty !== o.tty) return false;
+    }
+    const session = await verifySource(agent, pid, evidence, processContext, source, manual ? o.tty : undefined);
+    if (session === 'manual') return manual;
+    if (manual || session?.sessionId !== sessionId) return false;
     // Both processes write this file after launch. Only before launch can recent
     // activity indicate that the original is no longer idle.
     return stage === 'terminate' || (await sourceActivity(session.file, scanOpts))?.state === 'idle';
   }, false);
   const unverified = { error: 'Cannot verify original conversation', code: 'ORPHAN_SOURCE_UNVERIFIED', status: 409 };
-  const cmd = agent.sessions.managedResumeCmd
+  if (manual && (o.agent !== expectedAgent || expectedAgent !== agent.id || expectedCwd !== o.cwd || !o.tty)) return unverified;
+  const cmd = manual ? '' : agent.sessions.managedResumeCmd
     ? agent.sessions.managedResumeCmd(sessionId)
     : agent.sessions.resumeArgs(sessionId).join(' ');
 
   const stale = { error: 'terminal changed', code: 'ORPHAN_TARGET_INVALID', status: 409 };
   const taken = { error: 'session name already in use', code: 'ORPHAN_NAME_TAKEN', status: 409 };
   let created: Awaited<ReturnType<typeof launchAgentPane>> | undefined;
+  const cwd = o.cwd;
+  const launch = (destination: TmuxSession | string) => withHistoryCommand(
+    agentHistory, manual ? { agentId: agent.id, sessionId } : undefined, cwd, cmd,
+    windowTarget ? { tmuxSession: windowTarget.session } : 'tmux',
+    async (command, dispatch) => {
+      if (!await sourceVerified('launch') || deadline.aborted) return undefined;
+      assertRequestAuthority();
+      if (!dispatch) return commands.launchAgentPane(destination, cwd, agent.procName, command);
+      // A duplicate name never reached command dispatch and can safely release the reservation.
+      return commands.launchAgentPane(destination, cwd, agent.procName, command, undefined, () => {
+        deadline.throwIfAborted();
+        assertRequestAuthority();
+        dispatch();
+      });
+    }, deadline,
+  );
   if (windowTarget) {
     const expected = record(windowTarget.expected);
     if (!expected?.epoch || expected.backend !== undefined) return stale;
     const verified = await check(() => sessionForWrite?.(windowTarget.session, windowTarget.expected), null);
     if (!verified || verified.projectOwned || verified.id !== windowTarget.session || !verified.epoch) return stale;
     try {
-      if (!await sourceVerified('launch') || deadline.aborted) return unverified;
-      assertRequestAuthority();
-      created = await commands.launchAgentPane(verified, o.cwd, agent.procName, cmd);
+      created = await launch(verified);
+      if (!created) return unverified;
     } catch (error) {
       if (error instanceof Error && /Session target changed|can't find session:/.test(error.message)) return stale;
       throw error;
@@ -276,9 +318,8 @@ export async function takeoverOrphan(
       const candidate = explicit || takeoverSessionName(o.cwdLabel, i, agent.takeoverPrefix);
       if (!existing.has(candidate)) {
         try {
-          if (!await sourceVerified('launch') || deadline.aborted) return unverified;
-          assertRequestAuthority();
-          created = await commands.launchAgentPane(candidate, o.cwd, agent.procName, cmd);
+          created = await launch(candidate);
+          if (!created) return unverified;
           break;
         } catch (error) {
           // Only a definite new-session collision is safe to retry. A later failure may have launched the agent.
@@ -322,11 +363,11 @@ export async function takeoverOrphan(
   }
 
   let killed = false;
-  if (kill && up) {
+  if (kill !== false && up) {
     const still = (await scan())?.find(x => x.pid === pid && x.agent === o.agent);
     const running = await check(() => isRunning(true), false);
     if (running === null) return stale;
-    if (still?.cwd === o.cwd && running && await sourceVerified('terminate') && !deadline.aborted) {
+    if (still?.cwd === o.cwd && (!manual || still.tty === o.tty) && running && await sourceVerified('terminate') && !deadline.aborted) {
       assertRequestAuthority();
       try { killProc(pid, 'SIGTERM'); killed = true; } catch { /* already exited */ }
     }
@@ -400,6 +441,7 @@ export async function scanOrphans({
     const cwdLabel = cwd ? path.basename(cwd) : '';
     results.push({
       pid: o.pid,
+      ...(pid !== undefined ? { tty: o.tty } : {}),
       agent: agent.id,
       agentLabel: agent.label,
       cwd: cwd || '',

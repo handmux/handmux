@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { inspectCodexOpenRootSession, sameCodexOpenSession } from '../src/agents/codexOpenSession.js';
+import { codex } from '../src/agents/codex.js';
+import { inspectCodexRootEvidence, inspectCodexOpenRootSession, sameCodexOpenSession } from '../src/agents/codexOpenSession.js';
 
 const ROOT_ID = '12345678-1234-1234-1234-123456789abc';
 const OTHER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
@@ -40,6 +41,32 @@ function lsof(...files: string[]): string {
 }
 
 describe('Codex foreground open-session identity', () => {
+  it('distinguishes an unassociated process from incomplete or conflicting native evidence', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-unassociated-'));
+    const first = rollout(root, ROOT_ID), second = rollout(root, OTHER_ID);
+    const inspect = (files: string) => inspectCodexRootEvidence(123, root, { platform: 'darwin', run: async () => files });
+    await expect(inspect(lsof(root))).resolves.toBe('unassociated');
+    await expect(inspect('')).resolves.toBeNull();
+    await expect(inspect(lsof(first, second))).resolves.toBeNull();
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-other-home-'));
+    const unrelated = path.join(other, OTHER_ID + '.jsonl');
+    fs.writeFileSync(unrelated, '{}');
+    await expect(inspect(lsof(unrelated))).resolves.toBe('unassociated');
+    await expect(inspect(lsof(first, unrelated))).resolves.toMatchObject({ sessionId: ROOT_ID });
+    const outside = rollout(path.join(other, 'sessions'), OTHER_ID);
+    const locks = path.join(other, 'thread-writer-locks');
+    fs.mkdirSync(locks);
+    const lock = path.join(locks, OTHER_ID + '.lock');
+    fs.writeFileSync(lock, '');
+    for (const file of [outside, lock]) {
+      await expect(inspect(lsof(file))).resolves.toBeNull();
+      await expect(inspect(lsof(first, file))).resolves.toBeNull();
+    }
+    await expect(inspect(lsof(first).replace('i' + fs.statSync(first).ino, 'i0'))).resolves.toBeNull();
+    const interactive = (commandLine: string) => codex.sessions.interactiveSource({ pid: 123, executable: '/bin/codex', commandLine });
+    expect(interactive('codex')).toBe(true);
+    for (const args of ['app-server', 'exec', '--remote socket', 'mcp-server']) expect(interactive('codex ' + args)).toBe(false);
+  });
   it('keeps the unique root when its process also holds a verified subagent writer lock', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-lock-'));
     const root = path.join(home, 'sessions');

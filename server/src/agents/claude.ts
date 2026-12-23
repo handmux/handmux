@@ -25,7 +25,7 @@ import type {
   ProcessPane,
   ResolveExecutableOptions,
 } from './processIdentity.js';
-import type { LivePane, ProcessContext } from '../agent-runtime/adapter.js';
+import type { ForegroundProcessIdentity, LivePane, ProcessContext } from '../agent-runtime/adapter.js';
 import { createNativeProjectCliLaunch } from './nativeProjectLaunch.js';
 
 export const createClaudeCliLaunch = () => createNativeProjectCliLaunch('claude');
@@ -209,7 +209,19 @@ export const claude = {
     // Resolve a cwd to its Claude session within `dir`: newest jsonl in the encoded project dir whose
     // recorded cwd matches. Layout: ~/.claude/projects/<enc-cwd>/<uuid>.jsonl.
     resolve: (dir: string, cwd: string, opts = {}) => resolveEncodedDirSession(dir, cwd, opts),
-    sourceSession: registeredSession,
+    async sourceSession(evidence: HandoffEvidence) {
+      try { return await registeredSession(evidence); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'manual' as const;
+        throw error;
+      }
+    },
+    interactiveSource({ executable, commandLine }: ForegroundProcessIdentity) {
+      if (!executable || !commandLine) return false;
+      const base = executableBasename(executable);
+      return (base === 'claude' || (VERSION_COMM_RE.test(base) && CLAUDE_PATH_RE.test(executable)))
+        && /^(?:\S*\/)?claude(?:\s+(?:--dangerously-skip-permissions|--continue|-c|--resume|-r|[\da-f-]{36}))*$/i.test(commandLine);
+    },
     snippet: lastUserSnippet,
     async verifyHandoff(evidence: HandoffTarget) {
       return (await registeredSession(evidence))?.sessionId === evidence.sessionId;

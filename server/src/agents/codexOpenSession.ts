@@ -71,7 +71,9 @@ async function procOpenFiles(
       const file = await fs.readlink(path.join(directory, fd));
       // Retain deleted evidence: alongside another root it makes current ownership ambiguous.
       if (file) files.push({ fd, file });
-    } catch { /* the descriptor closed while enumerating */ }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return [];
+    }
   }
   return files;
 }
@@ -119,6 +121,13 @@ function inside(root: string, file: string): boolean {
 // may also hold many subagent rollouts; metadata, not cwd or mtime, distinguishes the single TUI root.
 // Every uncertainty fails closed before activation can interrupt the process.
 export async function inspectCodexOpenRootSession(
+  pid: number, sessionsRoot: string, options: CodexOpenSessionOptions = {},
+): Promise<CodexOpenSession | null> {
+  const root = await inspectCodexRootEvidence(pid, sessionsRoot, options);
+  return root === 'unassociated' ? null : root;
+}
+
+export async function inspectCodexRootEvidence(
   pid: number,
   sessionsRoot: string,
   {
@@ -126,7 +135,7 @@ export async function inspectCodexOpenRootSession(
     run = defaultRun,
     fs = fsp,
   }: CodexOpenSessionOptions = {},
-): Promise<CodexOpenSession | null> {
+): Promise<CodexOpenSession | 'unassociated' | null> {
   if (!Number.isSafeInteger(pid) || pid <= 0 || !path.isAbsolute(sessionsRoot)) return null;
   let canonicalRoot: string;
   try { canonicalRoot = await fs.realpath(sessionsRoot); } catch { return null; }
@@ -168,10 +177,10 @@ export async function inspectCodexOpenRootSession(
   for (const open of openFiles) {
     const observedFile = open.file.replace(/ \(deleted\)$/, '');
     const observedName = path.basename(observedFile);
-    const expectedRollout = (inside(canonicalRoot, observedFile) || inside(sessionsRoot, observedFile))
-      && isSessionUuid(rolloutSessionId(observedName));
-    const expectedLock = (path.dirname(observedFile) === locksRoot
-      || path.dirname(observedFile) === path.join(path.dirname(sessionsRoot), 'thread-writer-locks'))
+    // Another CODEX_HOME is positive evidence too. Never downgrade its writer to an unassociated TUI.
+    const expectedRollout = (observedName.startsWith('rollout-') || inside(canonicalRoot, observedFile)
+      || inside(sessionsRoot, observedFile)) && isSessionUuid(rolloutSessionId(observedName));
+    const expectedLock = path.basename(path.dirname(observedFile)) === 'thread-writer-locks'
       && observedName.endsWith('.lock') && isSessionUuid(observedName.slice(0, -5));
     if (observedFile !== open.file) {
       if (expectedRollout || expectedLock) return null;
@@ -184,9 +193,10 @@ export async function inspectCodexOpenRootSession(
     }
     if ((expectedRollout && !inside(canonicalRoot, canonicalFile))
       || (expectedLock && path.dirname(canonicalFile) !== locksRoot)) return null;
-    const lockName = path.basename(canonicalFile);
-    const lockId = lockName.endsWith('.lock') ? lockName.slice(0, -5) : '';
-    if (path.dirname(canonicalFile) === locksRoot && isSessionUuid(lockId)) {
+    const canonicalName = path.basename(canonicalFile);
+    const lockId = canonicalName.endsWith('.lock') ? canonicalName.slice(0, -5) : '';
+    if (path.basename(path.dirname(canonicalFile)) === 'thread-writer-locks' && isSessionUuid(lockId)) {
+      if (path.dirname(canonicalFile) !== locksRoot) return null;
       // Codex's WriterLockGuard owns the exact thread UUID until its recorder has finished all work.
       // Ownership alone is not durable history: require one matching root rollout independently.
       let lockStat;
@@ -206,8 +216,11 @@ export async function inspectCodexOpenRootSession(
       candidates.set(candidate.sessionId, candidate);
     } else {
       // Unrelated descriptors are harmless; an unreadable or replaced rollout cannot prove a unique root.
-      if (!inside(canonicalRoot, canonicalFile)
-        || !isSessionUuid(rolloutSessionId(path.basename(canonicalFile)))) continue;
+      if (!isSessionUuid(rolloutSessionId(canonicalName))) continue;
+      if (!inside(canonicalRoot, canonicalFile)) {
+        if (canonicalName.startsWith('rollout-')) return null;
+        continue;
+      }
       if (!await matchesDescriptor(open, canonicalFile)) return null;
       const candidate = await readCandidate(canonicalFile, open.fd);
       if (candidate === 'non-root') continue;
@@ -217,6 +230,8 @@ export async function inspectCodexOpenRootSession(
       if (!previous?.ownership) candidates.set(candidate.sessionId, candidate);
     }
   }
+  // A missing association is distinct from unreadable descriptors or conflicting roots.
+  if (!candidates.size) return 'unassociated';
   return candidates.size === 1 ? [...candidates.values()][0] ?? null : null;
 }
 

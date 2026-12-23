@@ -1,10 +1,21 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getHistory, getPanes, getStates, getWindows, createSession, createWindow, renameSession, deleteSession, getSessions, renameWindow, deleteWindow, swapWindows, createDir, UnauthorizedError, ApiError, fetchDoc, fetchDir, signAsr, createAsrSession, recognizeSentence, sendInput, getAgentCatalog, getAgentDiscovery, markAgentTerminalNotificationsRead, gitWorktree } from '../src/api.js';
-import { takeoverOrphan, createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexGrid } from '../src/api.js';
+import { getOrphans, takeoverOrphan, createPreview, getPreviews, deletePreview, previewUrl, fetchImageUrl, resizeRexGrid } from '../src/api.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const jsonRes = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+
+it('only accepts a complete manual handoff preview for the requested process', async () => {
+  const preview = { manual: true, pid: 321, cwd: '/proj', processStart: 100, agent: 'future', agentLabel: 'Future',
+    sessionId: null, state: 'unknown' };
+  vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, [
+    preview, ...[{ agent: false }, { pid: 322 }, { sessionId: 'guess' }, { state: 'busy' }, { processStart: 0 }]
+      .map(changes => ({ ...preview, ...changes })),
+  ])));
+  await expect(getOrphans(321)).resolves.toEqual([preview]);
+  await expect(getOrphans()).resolves.toEqual([]);
+});
 
 it.each([true, false, undefined])('preserves confirmed takeover termination only for true (%s)', async killed => {
   vi.stubGlobal('fetch', vi.fn(async () => jsonRes(200, { session: '$1', killed })));

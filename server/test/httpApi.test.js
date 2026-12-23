@@ -1862,10 +1862,54 @@ describe('orphans routes', () => {
     });
     const first = send().then(response => response);
     await firstScan;
-    try { expect((await send().expect(409)).body.code).toBe('ORPHAN_TRANSFERRING'); }
+    try {
+      expect((await send().expect(409)).body.code).toBe('ORPHAN_TRANSFERRING');
+      const other = await auth(request(app).post('/api/orphans/takeover')).send({
+        pid: 4717, manual: true, kill: true, sessionId: 'ffffffff-0000-0000-0000-000000000000',
+      }).expect(409);
+      expect(other.body.code).toBe('ORPHAN_TRANSFERRING');
+    }
     finally { release(); }
     expect((await first).status).toBe(409);
     expect((await send().expect(409)).body.code).not.toBe('ORPHAN_TRANSFERRING');
+  });
+
+  it('offers manual history only for an unassociated interactive source and rechecks selection on submission', async () => {
+    const home = tmpHome('hm-orphan-manual-');
+    const cwd = '/tmp/work';
+    const pid = 4717;
+    const sessionId = '4442e3d0-8d46-4cce-9822-b86558f69922';
+    const foreground = { pid, startedAt: 12, commandLine: 'claude', executable: '/bin/claude', tty: 'ttys010' };
+    run.mockImplementation(async cmd => cmd === 'ps' ? '4717 4200 S+ 01:00 ttys010 claude' : 'n' + cwd);
+    context = vi.spyOn(agentProcess, 'createLocalAgentProcessContext').mockReturnValue({
+      inspectProcess: async () => foreground, inspectForegroundGroupFresh: async () => [foreground],
+    });
+    const host = express();
+    const release = vi.fn();
+    const terminal = vi.fn(async () => ({ command: 'verified', release }));
+    const launchAgentPane = vi.fn(async (name, cwd, agent, command, run, dispatch) => {
+      dispatch();
+      return { name, session: '$1', window: '@1', pane: '%1', epoch: '1:1' };
+    });
+    const commands = { ...baseCommands, launchAgentPane, readAgentLaunchPane: async () => null };
+    host.use('/api', createApiRouter({ token: 'good', home, commands, agentHistory: { supports: () => true, terminal } }));
+    const preview = () => auth(request(host).get('/api/orphans?pid=4717')).expect(200);
+    const selection = { pid, cwd, processStart: 12, agent: 'claude', manual: true };
+    expect((await preview()).body).toMatchObject([{ ...selection, sessionId: null, state: 'unknown' }]);
+    const send = kill => auth(request(host).post('/api/orphans/takeover')).send({ ...selection, sessionId, kill, name: 'chosen' });
+    await send(undefined).expect(400);
+    await send(false).expect(400);
+    expect(terminal).not.toHaveBeenCalled();
+    await send(true).expect(409); // target vanished
+    expect(terminal).toHaveBeenCalledWith({ agentId: 'claude', sessionId }, cwd, 'tmux', expect.any(AbortSignal));
+    expect(launchAgentPane).toHaveBeenCalledWith('chosen', cwd, 'claude', 'verified', undefined, expect.any(Function));
+    const registry = path.join(home, '.claude', 'sessions');
+    fs.mkdirSync(registry, { recursive: true });
+    fs.writeFileSync(path.join(registry, pid + '.json'), 'broken');
+    expect((await preview()).body).toEqual([]);
+    await send(true).expect(409);
+    expect(launchAgentPane).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledOnce();
   });
 
   it('honours a typed name and only opens an existing target after fresh identity and ownership checks', async () => {

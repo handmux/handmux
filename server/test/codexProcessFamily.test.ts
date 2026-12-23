@@ -56,7 +56,7 @@ describe('managed Codex process identity', () => {
       return rows.map(row => [row.pid, row.ppid, 'S+', '01:00', 'ttys028', row.commandLine].join(' ')).join('\n');
     };
     const original = { pid: 123, agent: 'codex', sessionId: thread, cwd: '/work' };
-    const inspect = vi.spyOn(roots, 'inspectCodexOpenRootSession').mockResolvedValue({
+    const inspect = vi.spyOn(roots, 'inspectCodexRootEvidence').mockResolvedValue({
       sessionId: thread, cwd: '/work', fd: '4', device: '1', inode: '2', file: fileURLToPath(import.meta.url),
     });
     const probe = vi.spyOn(relay, 'probeSharedCodexRoot').mockResolvedValue('loaded');

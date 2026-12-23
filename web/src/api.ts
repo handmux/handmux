@@ -820,10 +820,10 @@ export const clearBrowserProxyProfile = (origin: string | null = null): Promise<
     body: JSON.stringify({ origin }),
   });
 
-// Orphan Claude sessions running outside tmux (see server/src/orphans.js). getOrphans returns the roster;
-// takeoverOrphan spawns `claude --resume` in tmux and (default) SIGTERMs the original. Takeover involves a
-// process scan + tmux spawn + up-poll, so it gets a longer timeout.
+// Only a fresh preview can offer a choice of native history for an external Agent.
 export interface OrphanProcess {
+  manual?: true;
+  agent?: string;
   processStart?: number;
   pid: number;
   cwd: string;
@@ -844,10 +844,15 @@ export const getOrphans = async (pid?: number): Promise<OrphanProcess[]> => {
     const orphan = recordOf(candidate);
     if (!orphan || typeof orphan.pid !== 'number' || !Number.isFinite(orphan.pid)
       || typeof orphan.cwd !== 'string') return [];
+    if (orphan.manual === true && (pid !== orphan.pid || !orphan.cwd || orphan.sessionId != null
+      || orphan.state !== 'unknown' || typeof orphan.agent !== 'string' || !AGENT_ID_RE.test(orphan.agent)
+      || typeof orphan.agentLabel !== 'string' || !orphan.agentLabel.trim()
+      || typeof orphan.processStart !== 'number' || !Number.isFinite(orphan.processStart) || orphan.processStart <= 0)) return [];
     const startedAt = finiteOrUndefined(orphan.startedAt);
     const lastActivity = finiteOrUndefined(orphan.lastActivity);
     return [{
       pid: orphan.pid,
+      ...(orphan.manual === true && typeof orphan.agent === 'string' ? { manual: true, agent: orphan.agent } : {}),
       ...(typeof orphan.processStart === 'number' && orphan.processStart > 0 ? { processStart: orphan.processStart } : {}),
       cwd: orphan.cwd,
       ...(typeof orphan.cwdLabel === 'string' ? { cwdLabel: orphan.cwdLabel } : {}),

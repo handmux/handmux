@@ -590,7 +590,9 @@ export async function readAgentLaunchPane(target: AgentLaunchPane, run = runTmux
   return { command: row[6], tty: row[7] };
 }
 
-export async function launchAgentPane(target: TmuxSession | string, cwd: string, windowName: string, cmd: string, run = runTmux) {
+export async function launchAgentPane(
+  target: TmuxSession | string, cwd: string, windowName: string, cmd: string, run = runTmux, beforeDispatch?: () => void,
+) {
   if (typeof target === 'string' && !isValidSessionName(target)) throw new Error('Invalid session name');
   const args = typeof target === 'string'
     ? ['new-session', '-d', '-s', target]
@@ -607,6 +609,7 @@ export async function launchAgentPane(target: TmuxSession | string, cwd: string,
   const created = { epoch: pid + ':' + start, session, name, window, pane };
   if (cmd) await runStartupCmd(pane, cmd, async () => {
     if (!await readAgentLaunchPane(created, run)) throw new Error('Session target changed');
+    beforeDispatch?.();
   });
   return created;
 }

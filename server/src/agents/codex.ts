@@ -244,9 +244,15 @@ export const codex = {
     dir: sessionsDir,
     resolve: (dir: string, cwd: string, opts = {}) => resolveCodexSession(dir, cwd, opts),
     async sourceSession({ process, cwd, dir, run }: HandoffEvidence) {
-      const { inspectCodexOpenRootSession } = await import('./codexOpenSession.js');
-      const root = await inspectCodexOpenRootSession(process.pid, dir, { run });
+      const { inspectCodexRootEvidence } = await import('./codexOpenSession.js');
+      const root = await inspectCodexRootEvidence(process.pid, dir, { run });
+      if (root === 'unassociated') return 'manual' as const;
       return root?.cwd === cwd ? root : null;
+    },
+    interactiveSource({ executable, commandLine }: HandoffEvidence['process']) {
+      // Do not offer to terminate an app-server, exec job, MCP helper or remote client.
+      return !!executable && executableBasename(executable) === 'codex' && !!commandLine
+        && /^(?:\S*\/)?codex(?:\s+(?:--dangerously-bypass-approvals-and-sandbox|--yolo|--no-alt-screen|resume|--last|[\da-f-]{36}))*$/i.test(commandLine);
     },
     snippet: codexUserSnippet,
     async verifyHandoff({ process, cwd, sessionId, target, home }: HandoffTarget) {

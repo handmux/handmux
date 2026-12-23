@@ -3464,6 +3464,10 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .bind-mode .seg:disabled { opacity: .4; }
 
 /* Takeover sheet: target picker (fontbtn group, aria-pressed = selected) + kill toggle. */
+.orphan-manual .settings-label, .orphan-manual .fontbtn { overflow-wrap: anywhere; }
+.orphan-manual .fontbtn { min-height: 44px; max-width: 100%; white-space: normal; }
+.orphan-manual .bind-confirm { flex: 1; color: #fff; background: #c52b24; font-weight: 600; }
+.orphan-manual .settings-hint { font-size: 13px; color: #aaaab2; }
 .orphan-targets { display: flex; flex-wrap: wrap; gap: 6px; }
 .orphan-targets .fontbtn[aria-pressed="true"] { background: var(--blue); color: #fff; border-color: var(--blue); }
 .orphan-reco { margin-left: 6px; font-size: 10px; color: #7ee0a0; }

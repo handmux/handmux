@@ -3138,16 +3138,13 @@ function AppContent() {
     } finally { resumeProjectOpening(selectionEpoch); }
   }, [getWindows, selectCachedSession, reportNavigationError, markCanonicalTerminalRead, openProjectAgentTarget,openProjectTerminalTarget, beginNavigation,resumeProjectOpening]);
 
-  // Take over an orphan (claude running outside tmux): the server spawns `claude --resume` in the chosen
-  // target (new session, or a new window of an existing session) and — if kill — SIGTERMs the original,
-  // returning the new {session,window,pane}; we navigate into it. Throws on failure (409 gone / session
-  // changed / spawn failed) so the takeover sheet can surface it; success closes the sheet + inbox.
-  const doTakeover = useCallback(async ({ signal, sessionId, processStart, target, kill, name }: OrphanTakeoverRequest) => {
+  // Forward the confirmed source and selected history together, never the local abort signal.
+  const doTakeover = useCallback(async ({ signal, ...request }: OrphanTakeoverRequest) => {
     const o = takeoverTarget;
     if (!o) return;
     const navigationEpoch=beginNavigation();
     try {
-      const out = await takeoverOrphan({ pid: o.pid, sessionId, processStart, target, kill, name }, signal);
+      const out = await takeoverOrphan({ ...request, pid: o.pid }, signal);
       if (signal.aborted || takeoverTargetRef.current !== o) return;
       // Pin the target session into this device's list so the taken-over session is reachable later —
       // without this a brand-new `cc-…` session would vanish from the drawer the moment you navigate away.
@@ -3155,7 +3152,7 @@ function AppContent() {
         try { setBound(addBoundSession(out.name)); void reportBound(); }
         catch { toast.warning(t('app.bindingNotSaved')); }
       }
-      if (kill && !out.killed) toast.warning(t('inbox.orphans.endUnconfirmed'));
+      if (request.kill && !out.killed) toast.warning(t('inbox.orphans.endUnconfirmed'));
       setTakeoverTarget(null);
       setInboxOpen(false);
       try {

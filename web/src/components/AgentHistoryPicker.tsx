@@ -13,6 +13,7 @@ interface Props {
   label: string;
   source: HistorySource;
   projectDirectory?: string;
+  hint?: string;
   choice: HistoryChoice;
   onChange: (value: HistoryChoice) => void;
   disabled: boolean;
@@ -26,11 +27,12 @@ interface SheetProps {
   className?: string;
   busy?: boolean;
   children: ReactNode;
+  initialPage?: Props;
 }
 
 // Keep the form mounted so returning from the list preserves fields, launcher drafts and scroll.
-export function AgentHistorySheet({title, onClose, className, busy, children}: SheetProps) {
-  const [page, setPage] = useState<Props>();
+export function AgentHistorySheet({title, onClose, className, busy, children, initialPage}: SheetProps) {
+  const [page, setPage] = useState<Props | undefined>(initialPage);
   const back = () => setPage(undefined);
   const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
@@ -70,7 +72,7 @@ function Time({row}: {row: HistoryRow}) {
   return <time title={exact} dateTime={date.toISOString()}>{ago || exact}</time>;
 }
 
-function HistoryPage({agentId, label, source, projectDirectory, choice, onChange, onBack}: Props & {onBack:()=>void}) {
+function HistoryPage({agentId, label, source, projectDirectory, hint, choice, onChange, onBack}: Props & {onBack:()=>void}) {
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -115,6 +117,7 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
         <span>{t('agentHistory.source',{agent:label})}</span>
         <span><bdi>{directory}</bdi></span>
       </div>
+      {hint && <div className="settings-hint">{hint}</div>}
       <input type="search" className="bind-input" aria-label={t('agentHistory.search')} placeholder={t('agentHistory.search')}
         value={query} onChange={event => {setExpanded(null); setQuery(event.target.value);}} />
       <div className="agent-history-results" key={revision + ':' + query}>
@@ -157,25 +160,27 @@ function HistoryPage({agentId, label, source, projectDirectory, choice, onChange
   </>;
 }
 
-export default function AgentHistoryPicker(props: Props) {
+export default function AgentHistoryPicker(props: Props & {historyOnly?: boolean}) {
   const {choice, onChange, disabled} = props;
   const open = useContext(OpenHistory);
   if (!open) return null;
   return <div className="opt agent-history">
-    <div className="settings-label">{t('agentHistory.mode')}</div>
-    <div className="creation-segments agent-history-modes" role="group" aria-label={t('agentHistory.mode')}>
-      <button type="button" disabled={disabled} aria-pressed={!choice} onClick={() => {if (choice) onChange(undefined);}}>
-        <PlusIcon/>{t('project.agent.new')}
-      </button>
-      <button type="button" className="agent-history-trigger" disabled={disabled} aria-pressed={!!choice}
-        onClick={event => open(props,event.currentTarget)}>
-        <ClockIcon/>{t('agentHistory.choose')}<ChevronRightIcon/>
-      </button>
-    </div>
-    {choice && <button type="button" className="agent-history-summary" disabled={disabled}
+    {!props.historyOnly && <>
+      <div className="settings-label">{t('agentHistory.mode')}</div>
+      <div className="creation-segments agent-history-modes" role="group" aria-label={t('agentHistory.mode')}>
+        <button type="button" disabled={disabled} aria-pressed={!choice} onClick={() => {if (choice) onChange(undefined);}}>
+          <PlusIcon/>{t('project.agent.new')}
+        </button>
+        <button type="button" className="agent-history-trigger" disabled={disabled} aria-pressed={!!choice}
+          onClick={event => open(props,event.currentTarget)}>
+          <ClockIcon/>{t('agentHistory.choose')}<ChevronRightIcon/>
+        </button>
+      </div>
+    </>}
+    {(choice || props.historyOnly) && <button type="button" className="agent-history-summary" disabled={disabled}
       onClick={event => open(props,event.currentTarget)}>
-      <span>{choice.row.title || t('agentHistory.untitled')}</span>
-      <Time row={choice.row}/>
+      <span>{choice ? choice.row.title || t('agentHistory.untitled') : t('agentHistory.choose')}</span>
+      {choice && <Time row={choice.row}/>}
       <ChevronRightIcon/>
     </button>}
   </div>;
