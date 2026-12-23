@@ -19,6 +19,36 @@ export interface ChangelogEntry {
 // `entryId`/`LATEST_RELEASE` use `version` when present, else `date`, as the stable unread-dot id.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.42.0',
+    date: '2026-12-23',
+    highlight: {
+      zh: '继续 Agent 历史对话，分享回答长截图',
+      en: 'Resume Agent chats and share long screenshots',
+    },
+    items: {
+      zh: [
+        '继续历史对话。 在项目或终端里新建 Agent，点「选历史」，可按标题搜索当前目录最近的 100 条对话。支持 Codex、Claude Code、CodeBuddy 和 Pi。',
+        '分享会话。 在回答下方点「分享会话」，可选是否带上提问，预览后保存或分享。超长回答会自动分成多张图片。',
+        '更快找到当前会话。 打开抽屉时自动定位到当前项。「新建终端」和「新建 Agent」也有了各自的入口。',
+        '在终端中继续。 能确认外部 Agent 进程但找不到对应对话时，可以从历史里选。确认新会话已载入所选对话后，才会尝试结束原进程。',
+        'Mermaid 图表。 修复标签带换行时图表可能只显示源码的问题。',
+        '窗口操作。 修复 tmux 重启后旧页面可能在其他终端新建窗口的问题。升级前已打开的页面，请先刷新再新建或删除窗口。',
+        '文件和网页链接卡片直接显示中文，复制时保留原地址。Rex 窗口优先显示自定义名称。',
+        '修复特殊目录名导致终端进入错误目录的问题。启动命令发送结果不明时，保留已创建的终端并提示检查。',
+      ],
+      en: [
+        'Resume a chat. In projects and terminals, search the 100 most recent chats in the current directory by title. Supports Codex, Claude Code, CodeBuddy and Pi.',
+        'Share a reply. Include the question if you like, then preview, save or share the screenshot. Very long replies split into multiple images.',
+        'Find your work faster. The drawer scrolls to the current item. Terminals and Agents have separate creation options.',
+        'Move an Agent into a terminal. If Handmux can verify the process but cannot identify its chat, you can select one from history. Handmux checks that the chosen chat loaded before trying to stop the original process.',
+        'Mermaid diagrams. Fixed a rendering failure for labels with line breaks.',
+        'Window targeting. Fixed cases where a stale page could open a window in the wrong terminal after tmux restarted. Refresh pages left open during the upgrade before creating or deleting windows.',
+        'Link cards show readable Chinese text and preserve the original address when copied. Rex windows show custom names first.',
+        'Fixed terminals opening in the wrong folder for some directory names. If startup is unconfirmed, the new terminal stays available for inspection.',
+      ],
+    },
+  },
+  {
     version: '0.41.0',
     date: '2026-12-19',
     highlight: {
