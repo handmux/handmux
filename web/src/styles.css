@@ -4013,8 +4013,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .answer-image-preview svg { width: 18px; height: 18px; }
 .answer-image-preview .file-tabs button:first-of-type:not(.file-min) svg { transform: rotate(180deg); }
 .answer-image-preview span { color: var(--ct-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.answer-image-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
-.answer-image-scroll img { display: block; width: min(100%, 560px); height: auto; margin: auto; }
+.answer-image-scroll { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
+.answer-image-scroll img { flex: none; width: min(100%, 560px); height: auto; margin: auto; }
 .answer-image-actions { border-top: 1px solid var(--ct-line); }
 .answer-image-actions button { flex: 1; font-size: 14px; color: var(--ct-accent); }
 .answer-image-preview p { color: var(--ct-muted); text-align: center; font-size: 13px; padding: 8px; margin: 0; }
