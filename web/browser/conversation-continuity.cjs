@@ -13,7 +13,6 @@ async function check(engine, files) {
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://fixture.test/**', route => {
       const pathname = new URL(route.request().url()).pathname;
-      if (pathname === '/assets/readme-banner.png') return route.fulfill({ path: path.join(__dirname, '../..', pathname) });
       if (/^\/icons\/[\w-]+\.svg$/.test(pathname)) {
         return route.fulfill({ path: path.join(__dirname, '../public', pathname) });
       }
@@ -32,7 +31,7 @@ async function check(engine, files) {
       const streams = window.streams = [];
       const fetchAsset = window.fetch.bind(window);
       window.fetch = async (url, init) => {
-        if (new URL(url, location.href).pathname.startsWith('/icons/') || url.endsWith('/assets/readme-banner.png')) return fetchAsset(url, init);
+        if (new URL(url, location.href).pathname.startsWith('/icons/')) return fetchAsset(url, init);
         const body = init?.body ? JSON.parse(init.body) : {};
         const active = body.run ?? body.target;
         if (url.endsWith('/discover')) return Response.json({ descriptor: {
@@ -162,12 +161,12 @@ async function check(engine, files) {
       await pending.catch(error => { if (error.name !== 'AbortError') throw error; });
       return content;
     }), 'visible');
-    // Verify the README artwork is actually embedded in the exported PNG.
+    // Check the wordmark separately from the full-color square icon.
     await page.addStyleTag({ path: 'src/answerImage.css' });
     const footer = await page.evaluate(async () => {
       const { exportAnswerImage } = await window.loadAnswerImage();
       const pending = exportAnswerImage({ text: 'test', signal: new AbortController().signal });
-      const box = document.querySelector('.answer-image-brand').getBoundingClientRect();
+      const box = document.querySelector('.answer-image-page .handmux-wordmark').getBoundingClientRect();
       const width = document.querySelector('.answer-image-page').offsetWidth;
       const [blob] = await pending;
       const image = new Image();
@@ -191,7 +190,7 @@ async function check(engine, files) {
       const background = Array.from(ctx.getImageData(1, canvas.height - 2, 1, 1).data);
       return { dark, green, background };
     });
-    assert.ok(footer.dark > 1000 && footer.green > 20, JSON.stringify(footer));
+    assert.ok(footer.dark > 100 && footer.green === 0, JSON.stringify(footer));
     assert.deepEqual(footer.background, [255, 255, 255, 255]);
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'passed');
@@ -213,7 +212,7 @@ async function main() {
       window.showRun(window.run);
     `, loader: 'tsx', resolveDir: process.cwd() },
     // Vite serves public icons at the root. Keep imported ?raw SVGs as text.
-    external: ['/icons/*.svg', '../../assets/readme-banner.png'],
+    external: ['/icons/*.svg'],
     loader: { '.svg': 'text', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' },
     bundle: true, write: false, jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     format: 'esm', splitting: true, outdir: 'dist',

@@ -98,7 +98,6 @@ export default defineConfig({
   plugins: [resolveMigratedTypeScript(), compileDocInlineInput(), mermaidBuildCache(), react(), asyncAppCss()],
   server: {
     host: true,
-    fs: { allow: [here, path.resolve(here, '../assets/readme-banner.png')] },
     port: devWebPort, // 开发前端(vite dev)监听端口；API 端口可由 HANDMUX_DEV_API_PORT 覆盖
     proxy: {
       // 用 127.0.0.1(而非 localhost)强制 IPv4,避免 localhost 先解析到 ::1 与后端绑定的
