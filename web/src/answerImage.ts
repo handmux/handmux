@@ -6,6 +6,7 @@ import { diagramUrl, renderMermaidSvg } from './docMermaid.js';
 import { fencedLanguage } from './codeLanguage.js';
 import { loadHighlighter, type Highlighter } from './codeHighlightCore.js';
 import { t } from './i18n';
+import { wordmark } from './wordmark.js';
 import './answerImage.css';
 
 interface Options { text: string; prompt?: string; signal: AbortSignal }
@@ -194,7 +195,7 @@ async function renderPage(page: HTMLElement, scale: number, signal: AbortSignal)
 function brandFooter() {
   const footer = document.createElement('footer');
   footer.style.height = FOOTER_HEIGHT + 'px';
-  footer.innerHTML = '<div><strong>hand<span>mux</span></strong><span class="answer-image-source"></span><span>handmux.com</span></div><div><small></small><small class="answer-image-credit"></small></div>';
+  footer.innerHTML = `<div><strong class="handmux-wordmark">${wordmark.__html}</strong><span class="answer-image-source"></span><span>handmux.com</span></div><div><small></small><small class="answer-image-credit"></small></div>`;
   footer.querySelector('.answer-image-source')!.textContent = t('chat.answerImage.openSource');
   footer.querySelector('small')!.textContent = t('chat.answerImage.slogan');
   footer.querySelector('.answer-image-credit')!.textContent = t('chat.answerImage.credit');

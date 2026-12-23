@@ -29,7 +29,9 @@ async function check(engine, files) {
       const prompt = { id: 'prompt', sessionId: 's', status: 'complete', kind: 'message', role: 'user',
         content: [{ type: 'text', text: 'Question' }] };
       const streams = window.streams = [];
+      const fetchAsset = window.fetch.bind(window);
       window.fetch = async (url, init) => {
+        if (new URL(url, location.href).pathname.startsWith('/icons/')) return fetchAsset(url, init);
         const body = init?.body ? JSON.parse(init.body) : {};
         const active = body.run ?? body.target;
         if (url.endsWith('/discover')) return Response.json({ descriptor: {
@@ -159,6 +161,32 @@ async function check(engine, files) {
       await pending.catch(error => { if (error.name !== 'AbortError') throw error; });
       return content;
     }), 'visible');
+    // Check the exported pixels: a solid substitute or lost text clipping must fail.
+    await page.addStyleTag({ path: 'src/answerImage.css' });
+    const gradient = await page.evaluate(async () => {
+      const { exportAnswerImage } = await window.loadAnswerImage();
+      const pending = exportAnswerImage({ text: 'test', signal: new AbortController().signal });
+      const box = document.querySelector('.answer-image-page .handmux-wordmark span').getBoundingClientRect();
+      const width = document.querySelector('.answer-image-page').offsetWidth;
+      const [blob] = await pending;
+      const image = new Image();
+      image.src = URL.createObjectURL(blob);
+      await image.decode();
+      URL.revokeObjectURL(image.src);
+      const scale = image.width / width;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(box.width * scale);
+      canvas.height = Math.round(box.height * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, -Math.round(box.x * scale), -Math.round(box.y * scale));
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const greens = [];
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 1] - pixels[i] > 100) greens.push(pixels[i + 1]);
+      }
+      return [greens.length, Math.min(...greens), Math.max(...greens)];
+    });
+    assert.ok(gradient[0] > 20 && gradient[1] < 225 && gradient[2] > 232, JSON.stringify(gradient));
     assert.deepEqual(errors, []);
     console.log(engine.name(), 'passed');
   } finally {

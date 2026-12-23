@@ -82,12 +82,11 @@
   font: 500 10px/14px system-ui, sans-serif;
   color: #394553;
 }
-.answer-image-page footer strong {
-  font: 650 14px/18px ui-rounded, -apple-system, system-ui, sans-serif;
-  letter-spacing: -.45px;
+.answer-image-page .handmux-wordmark {
+  font-size: 14px;
+  line-height: 18px;
   color: #202936;
 }
-.answer-image-page footer strong span { color: #00866e; }
 .answer-image-page footer div:last-child {
   margin-top: 4px;
   justify-content: space-between;

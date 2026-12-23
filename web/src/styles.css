@@ -1059,8 +1059,8 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 .drawer-brand { display:flex; align-items:center; gap:10px; min-height:52px; padding:2px 6px 14px; }
 .drawer-brand img { width: 30px; height: 30px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.22); }
 .drawer-brand div { min-width: 0; display: grid; gap: 2px; }
-.drawer-brand-wordmark { font-family: ui-rounded, -apple-system, system-ui, sans-serif; font-size: 19px; line-height: 1; font-weight: 650; letter-spacing: -.45px; color: #f1f4ee; white-space: nowrap; }
-.drawer-brand-wordmark span { background: linear-gradient(95deg, #7cf0d6, #33d69a); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+.handmux-wordmark { font-family: ui-rounded, -apple-system, system-ui, sans-serif; font-size: 19px; line-height: 1; font-weight: 650; letter-spacing: -.45px; color: #f1f4ee; white-space: nowrap; }
+.handmux-wordmark span { background: linear-gradient(95deg, #7cf0d6, #33d69a); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 .drawer-reload, .drawer-settings { flex: none; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: none; border-radius: 11px; background: transparent; color: rgba(235,235,245,.62); touch-action: manipulation; position: relative; }
 .drawer-reload, .drawer-settings { margin-left: auto; }
 .drawer-reload + .drawer-settings { margin-left: 0; }

@@ -1,3 +1,4 @@
+import { wordmark } from '../wordmark.js';
 import { useToast } from '../overlays/Toast.js';
 import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
 import {useProjectTerminals} from '../projectTask/useProjectTerminals.js';
@@ -1130,7 +1131,7 @@ export default function Drawer({
         <div className="drawer-fixed-header">
         <div className="drawer-brand">
           <img src="/icons/logo.svg" alt="" aria-hidden="true" />
-            <strong className="drawer-brand-wordmark">hand<span>mux</span></strong>
+            <strong className="handmux-wordmark" dangerouslySetInnerHTML={wordmark} />
             {reloadRequired && <button type="button" className="drawer-reload" onClick={onReloadApp}
               aria-label={t('app.serverUpdatedReload')} title={t('app.serverUpdatedReload')}>
               <RefreshIcon />
