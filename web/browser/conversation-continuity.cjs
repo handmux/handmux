@@ -69,7 +69,7 @@ async function check(engine, files) {
         type: 'item.delta', sequence, provisionalId: 'answer',
         delta: { op: 'text.append', target: 'message.content', blockIndex: 0, text },
       });
-      window.answer = 'Start\n\n```mermaid\nflowchart TD\nA-->B-->C-->D\n```\n\n'
+      window.answer = 'Start\n\n```mermaid\nflowchart TD\nA["业务数据<br/>source_table"]-->B-->C-->D\n```\n\n'
         + Array.from({ length: 60 }, (_, i) => '- row ' + i + ' 这是一条较长的多行列表内容，用于检查阅读位置。\n').join('');
       window.openReply(stream, window.answer);
     });

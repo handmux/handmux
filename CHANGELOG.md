@@ -24,6 +24,7 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ### Fixed
 
+- 修复带换行标签的 Mermaid 图表在对话和长截图中可能只显示源码的问题。
 - 修复没有运行中的 tmux 会话时，handmux 可能提示启动超时的问题。
 - 修复创建终端后关闭面板，旧请求返回时可能打断下一次创建的问题。
 - 修复在其他设备关闭窗口后，删除普通窗口可能意外结束整个 tmux 终端的问题。升级前打开的页面需先刷新再删除窗口。多个终端共用的窗口请在电脑上处理。
