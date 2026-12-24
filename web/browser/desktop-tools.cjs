@@ -60,9 +60,24 @@ async function check(engine, files) {
     assert.equal(await page.locator('.doc-player button:visible').count(),3);
     await page.locator('.doc-player button').first().click();
     await page.locator('.doc-player button').last().click();
-    for (const width of [320,375,390]) {
+    for (const width of [320,375,390,430]) {
       await page.setViewportSize({width,height:380});
-      const overflow = await page.locator('.doc-toolbar').evaluate(el=>el.scrollWidth - el.clientWidth);
+      const {overflow, actual, singleRow, fits} = await page.locator('.doc-toolbar').evaluate(el => {
+        // Compare every visible control to the original single-row mobile layout.
+        const bounds = () => [...el.querySelectorAll('button')].filter(b=>b.offsetWidth)
+          .map(b=>{const {x,y,width,height} = b.getBoundingClientRect(); return [x,y,width,height];});
+        const actual = bounds();
+        const overflow = el.scrollWidth - el.clientWidth;
+        el.style.flexWrap = 'nowrap';
+        el.style.justifyContent = 'normal';
+        const singleRow = bounds();
+        const fits = el.scrollWidth <= el.clientWidth + 1;
+        el.style.removeProperty('flex-wrap');
+        el.style.removeProperty('justify-content');
+        return {overflow, actual, singleRow, fits};
+      });
+      if (width >= 375) assert.ok(fits, engine.name() + ' expected one row @' + width);
+      if (fits) assert.deepEqual(actual, singleRow, engine.name() + ' mobile toolbar positions @' + width);
       assert.ok(overflow <= 1, engine.name() + ' toolbar overflow ' + overflow + ' @' + width);
     }
     await page.setViewportSize({width:320,height:460});
@@ -97,7 +112,25 @@ async function check(engine, files) {
     await page.setViewportSize({width:420,height:650});
     await page.locator('.git-review-files').waitFor({state:'detached'});
     await page.locator('.git-diff-pair').first().waitFor({state:'detached'});
+    // A wide phone or tablet must still get the mobile layout. Switch modes in place.
+    await page.setViewportSize({width:1024,height:650});
+    for (const mode of ['desktop','mobile','tablet']) {
+      await device(mode);
+      await page.evaluate(mode => window.home(mode), mode);
+      await page.locator('[data-mode="'+mode+'"] .project-resource-add').first().waitFor();
+      const layout = await page.locator('.project-content').evaluate(home => {
+        const [first,second] = home.querySelectorAll('.project-resource-section');
+        return [
+          getComputedStyle(home.querySelector('.project-description p')).webkitLineClamp,
+          home.querySelector('.project-resource-add').offsetWidth,
+          home.querySelectorAll('.project-overview-counts dd').length,
+          first.offsetTop === second.offsetTop,
+        ];
+      });
+      assert.deepEqual(layout, mode === 'desktop' ? ['1',44,0,true] : ['3',32,2,false]);
+    }
     for (const desktop of [true,false]) {
+      await device(desktop ? 'desktop' : 'mobile');
       await page.setViewportSize({width:desktop ? 734 : 320,height:380});
       await page.evaluate(desktop=>window.approval(desktop), desktop);
       const option = page.locator('.chat-gate-opt');
@@ -108,6 +141,8 @@ async function check(engine, files) {
         const box = button.getBoundingClientRect();
         return box.left >= outer.left && box.right <= outer.right;
       }), 'approval controls fit the pane');
+      assert.ok(await option.locator('.chat-gate-opt-desc').evaluate(el =>
+        el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), 'full approval scope is readable');
       if (desktop) {
         await page.locator('#other').focus();
         await page.locator('.inline-request .settings-title').click();
@@ -139,6 +174,11 @@ async function main() {
       import DocView from './src/components/DocView.tsx';
       import {GitReader} from './src/components/GitReader.tsx';
       const root = createRoot(document.querySelector('main'));
+      import ProjectPage from './src/projectTask/ProjectPage.tsx';
+      window.home = mode => root.render(<div className="project-ui" data-mode={mode}>
+        <ProjectPage desktop={mode==='desktop'} projectId="demo" description={'Example '.repeat(140)}
+          items={[]} repositoryRoot={null} scrollTop={0} onScrollChange={()=>{}} />
+      </div>);
       window.approval = desktop => {
         window.responses = 0;
         const request = {id:'request',type:'approval',intent:'command_approval',prompt:'command',
