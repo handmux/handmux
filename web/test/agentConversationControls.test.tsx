@@ -125,6 +125,32 @@ describe('Agent Conversation controls UI', () => {
     view.rerender(control('idle'));
     expect(compact.disabled).toBe(false);
   });
+  it('does not re-enable compact from stale idle state when the post-command read fails', async () => {
+    const idle: controlsApi.ConversationControlsSnapshot = { activity: 'idle', commands: ['compact', 'clear'] };
+    const read = vi.spyOn(controlsApi, 'readConversationControls')
+      .mockResolvedValueOnce(idle).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(idle);
+    const command = vi.spyOn(controlsApi, 'executeConversationCommand').mockResolvedValue(undefined);
+    function Harness() {
+      const controls = useAgentConversationControls({ agentId: 'future-agent', paneId: '%1', runId: 'r1', sessionId: 's1' }, true);
+      return <AgentConversationContextControl controller={controls} sessionId="s1" />;
+    }
+    try {
+      render(<Harness />);
+      fireEvent.click(await screen.findByRole('button', { name: '上下文状态，用量暂不可用' }));
+      const compact = screen.getByRole<HTMLButtonElement>('button', { name: '压缩上下文' });
+      await act(async () => { fireEvent.click(compact); });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(compact.disabled).toBe(true);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: '新对话' }).disabled).toBe(false);
+      fireEvent.click(compact);
+      expect(command).toHaveBeenCalledOnce();
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      expect(compact.disabled).toBe(false);
+    } finally {
+      read.mockRestore();
+      command.mockRestore();
+    }
+  });
   it('does not carry an old session command or its late error into the next session', async () => {
     let reject!: (cause: Error) => void;
     const oldCommand = vi.fn(() => new Promise<void>((_resolve, rejectPromise) => { reject = rejectPromise; }));

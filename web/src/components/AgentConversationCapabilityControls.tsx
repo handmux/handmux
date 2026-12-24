@@ -767,7 +767,7 @@ export function AgentConversationContextControl({
                   ? t('chat.restart.submitting') : t('chat.restart.action')}
               </button>}
               {commands.includes('compact') && <button type="button"
-                disabled={actionBusy || compacting} aria-busy={compacting}
+                disabled={actionBusy || compacting || controller.snapshotIsCurrent === false} aria-busy={compacting}
                 onClick={() => { void execute('compact'); }}>
                 {t(compacting ? 'chat.status.compacting' : 'chat.commands.compact')}
               </button>}
