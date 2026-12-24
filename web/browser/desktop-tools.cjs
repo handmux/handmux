@@ -66,6 +66,28 @@ async function check(engine, files) {
     await page.setViewportSize({width:420,height:650});
     await page.locator('.git-review-files').waitFor({state:'detached'});
     await page.locator('.git-diff-pair').first().waitFor({state:'detached'});
+    for (const desktop of [true,false]) {
+      await page.setViewportSize({width:desktop ? 734 : 320,height:380});
+      await page.evaluate(desktop=>window.approval(desktop), desktop);
+      const option = page.locator('.chat-gate-opt');
+      await option.waitFor();
+      await page.waitForTimeout(340);
+      assert.ok(await option.evaluate(button => {
+        const outer = button.closest('.chat-gate').getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        return box.left >= outer.left && box.right <= outer.right;
+      }), 'approval controls fit the pane');
+      if (desktop) {
+        await page.locator('#other').focus();
+        await page.locator('.inline-request .settings-title').click();
+        assert.equal(await option.isVisible(),false);
+        await page.locator('.inline-request .settings-title').click();
+      }
+      await option.click();
+      assert.equal(await page.evaluate(()=>window.responses),0);
+      await page.locator('.chat-gate-btn.primary').click();
+      assert.equal(await page.evaluate(()=>window.responses),1);
+    }
     assert.deepEqual(errors,[]);
     console.log(engine.name(),'passed');
   } finally { await browser.close(); }
@@ -77,10 +99,25 @@ async function main() {
       import {createRoot} from 'react-dom/client';
       import './src/styles.css';
       import './src/components/desktopToolContents.css';
+      import AgentInteractionLayer from './src/components/AgentInteractionLayer.tsx';
+      import './src/overlays/desktopPanels.css';
       import BrowserSheet from './src/components/BrowserSheet.tsx';
       import DocView from './src/components/DocView.tsx';
       import {GitReader} from './src/components/GitReader.tsx';
       const root = createRoot(document.querySelector('main'));
+      window.approval = desktop => {
+        window.responses = 0;
+        const request = {id:'request',type:'approval',intent:'command_approval',prompt:'command',
+          details:[{type:'text',kind:'reason',text:'long reason '.repeat(120)}],
+          options:[{id:'grant',label:'grant',description:'example'.repeat(65),approvalScope:'session'}]};
+        root.render(<div className="app" data-device={desktop?'desktop':'mobile'} data-chat-tone="dusk">
+          <input id="other"/><section className="conversation-page pane-surface-page" style={{width:desktop?'50%':'100%'}}>
+            <div style={{flex:1}}/>
+            <AgentInteractionLayer key={String(desktop)} desktop={desktop}
+              controller={{pending:[request],respond:async()=>{window.responses++}}}/>
+            <textarea/>
+          </section></div>);
+      };
       const doc = () => root.render(<div className="file-sheet open"><div className="file-body">
         <DocView type="markdown" name="a.md" path="/a.md" content={'# A\\n## B\\n## C\\nExample'} onEdit={()=>{}} />
       </div></div>);
