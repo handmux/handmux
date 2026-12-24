@@ -1,5 +1,8 @@
 // 中文 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+  'delete.idea': '永久删除这条想法？',
+  'delete.notification': '从本设备删除这条通知？',
+  'delete.history': '从当前窗口的历史中删除这条记录？',
   'share.destination': '分享至',
   'share.choose': '选择其他工作',
   'share.idea': '保存为想法',

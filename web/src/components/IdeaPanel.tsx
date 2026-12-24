@@ -1,4 +1,4 @@
-import { useBackButton } from '../hooks/useBackButton.js';
+import { DeleteConfirmation } from './DeleteConfirmation.js';
 import { useToast } from '../overlays/Toast.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getIdeas as loadIdeas, setIdeas as saveIdeas } from '../storage.js';
@@ -39,7 +39,6 @@ export default function IdeaPanel({
   const [value, setValue] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Idea | null>(null);
-  useBackButton(open && !!deleting, () => setDeleting(null));
   const [dragId, setDragId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -185,16 +184,8 @@ export default function IdeaPanel({
   const editing = editingId != null;
   return (
     <>
-      {deleting && <div className="settings-confirm-backdrop" onClick={() => setDeleting(null)}>
-        <div className="settings-confirm" role="alertdialog" aria-modal="true" aria-label={t('common.delete')} onClick={e => e.stopPropagation()}>
-          <h2>{t('common.delete')} · {label}</h2>
-          <p>{deleting.text}</p>
-          <div className="settings-confirm-actions">
-            <button type="button" autoFocus onClick={() => setDeleting(null)}>{t('common.cancel')}</button>
-            <button type="button" className="danger" onClick={() => { remove(deleting.id); setDeleting(null); }}>{t('common.delete')}</button>
-          </div>
-        </div>
-      </div>}
+      {deleting && <DeleteConfirmation kind="idea" subject={[label,deleting.text].filter(Boolean).join(' · ')}
+        onClose={() => setDeleting(null)} onConfirm={() => remove(deleting.id)} />}
       <div className="cmd-backdrop" onClick={onClose} />
       <div className="idea-panel" role="dialog" aria-label={t('idea.title')}>
         <div className="cmd-head">

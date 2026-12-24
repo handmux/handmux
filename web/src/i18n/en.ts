@@ -1,6 +1,9 @@
 // English strings (the default + fallback locale). Keys are namespaced by area: common.*, token.*,
 // settings.*, … Keep this file complete; other locales may omit keys and fall back here.
 export default {
+  'delete.idea': 'Permanently delete this idea?',
+  'delete.notification': 'Delete this notification from this device?',
+  'delete.history': 'Remove this entry from this window’s history?',
   'share.destination': 'Share to',
   'share.choose': 'Choose another workspace',
   'share.idea': 'Save as idea',

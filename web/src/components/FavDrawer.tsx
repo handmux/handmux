@@ -1,6 +1,7 @@
+import { DeleteConfirmation } from './DeleteConfirmation.js';
 import { useToast } from '../overlays/Toast.js';
 import { useCopyFeedback } from '../hooks/useCopyFeedback.js';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { loadFavs, addFav, removeFav } from '../favStore.js';
 import { isImeKey } from '../keyboardEvent.js';
 import { XIcon, CopyIcon, CheckIcon } from './icons.jsx';
@@ -32,6 +33,8 @@ export default function FavDrawer({
   historyOnly = false,
 }: FavDrawerProps) {
   const toast = useToast();
+  const [deleting, setDeleting] = useState<string | null>(null);
+  useEffect(() => { if (!open) setDeleting(null); }, [open]);
   const { copied, copy } = useCopyFeedback(open ? mode : '');
   const [items, setItems] = useState(() => loadFavs(mode));
   // Uncontrolled adder: read the field via a ref so the value survives a raw programmatic set (React's
@@ -59,6 +62,8 @@ export default function FavDrawer({
 
   return (
     <>
+      {deleting && recent.includes(deleting) && onDelete && <DeleteConfirmation kind="history" subject={deleting}
+        onClose={() => setDeleting(null)} onConfirm={() => onDelete(deleting)} />}
       <div className="cmd-backdrop" onClick={onClose} />
       <div className={`cmd-panel${historyOnly ? ' history' : ''}`} role="dialog" aria-label={t(historyOnly ? 'dock.history' : 'fav.title')}>
         <div className="cmd-head">
@@ -87,7 +92,7 @@ export default function FavDrawer({
               <button type="button" className="cmd-execute" onClick={() => onSend(cmd)}>{t('history.run')}</button>
               <button className="cmd-copy" onClick={() => void copy(cmd, cmd)} aria-label={t(copied === cmd ? 'common.copied' : 'common.copy')}>{copied === cmd ? <CheckIcon /> : <CopyIcon />}</button>
               {onDelete && (
-                <button className="cmd-del" onClick={() => onDelete(cmd)} aria-label={t('common.delete')}><XIcon /></button>
+                <button className="cmd-del" onClick={() => setDeleting(cmd)} aria-label={t('common.delete')}><XIcon /></button>
               )}
             </div>
           ))}

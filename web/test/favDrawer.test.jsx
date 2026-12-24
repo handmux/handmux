@@ -38,3 +38,15 @@ describe('FavDrawer', () => {
     expect(container.textContent).toContain('npm test');
   });
 });
+
+it('deletes only a confirmed history entry', () => {
+  const onDelete = vi.fn();
+  render({historyOnly:true,recent:['pwd'],onDelete});
+  act(() => container.querySelector('.cmd-del').click());
+  expect(onDelete).not.toHaveBeenCalled();
+  act(() => container.querySelector('[role=alertdialog] button').click());
+  expect(onDelete).not.toHaveBeenCalled();
+  act(() => container.querySelector('.cmd-del').click());
+  act(() => container.querySelector('[role=alertdialog] .danger').click());
+  expect(onDelete.mock.calls).toEqual([['pwd']]);
+});

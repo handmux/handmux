@@ -51,6 +51,11 @@ describe('InboxPage list', () => {
     render(<InboxPage open items={items} readIds={[]} detailId={null}
       onOpenDetail={() => {}} onCloseDetail={() => {}} onClose={() => {}} onDelete={onDelete} />);
     fireEvent.click(screen.getAllByLabelText(/删除|Delete/i)[0]);
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('alertdialog').querySelector('button'));
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByLabelText(/删除|Delete/i)[0]);
+    fireEvent.click(screen.getByRole('alertdialog').querySelector('.danger'));
     expect(onDelete).toHaveBeenCalledWith('2');
   });
 });
@@ -86,6 +91,8 @@ describe('InboxPage detail', () => {
     render(<InboxPage open items={items} readIds={[]} detailId="2"
       onOpenDetail={() => {}} onCloseDetail={onCloseDetail} onClose={() => {}} onDelete={onDelete} />);
     fireEvent.click(screen.getByText(/^删除$/));
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('alertdialog').querySelector('.danger'));
     expect(onDelete).toHaveBeenCalledWith('2');
     expect(onCloseDetail).not.toHaveBeenCalled();
     finish(true);
@@ -97,6 +104,8 @@ describe('InboxPage detail', () => {
     render(<InboxPage open items={items} readIds={[]} detailId="2"
       onOpenDetail={() => {}} onCloseDetail={onCloseDetail} onClose={() => {}} onDelete={onDelete} />);
     fireEvent.click(screen.getByText(/^删除$/));
+    expect(onDelete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('alertdialog').querySelector('.danger'));
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith('2'));
     expect(onCloseDetail).not.toHaveBeenCalled();
   });

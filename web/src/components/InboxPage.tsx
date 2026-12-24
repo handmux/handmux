@@ -1,3 +1,5 @@
+import { DeleteConfirmation } from './DeleteConfirmation.js';
+import { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { ChevronDownIcon } from './icons.jsx';
 import { sanitizeNotificationUrl } from '../urlPolicy.js';
@@ -60,6 +62,15 @@ function deliveryLabel(delivery: PushDelivery | null | undefined, withReason = f
 // Classes stay push-inbox-* (not inbox-*) — .inbox-* belongs to the unrelated pane-status Inbox.
 export default function InboxPage({ open, detailId, items, readIds = [], onOpenDetail, onCloseDetail, onClose,
   onDelete, deletingId = null, error = '', onRetry, onMarkAllRead, unreadCount = 0 }: InboxPageProps) {
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const detailOwner = useRef({open, detailId});
+  if (detailOwner.current.open !== open || detailOwner.current.detailId !== detailId) detailOwner.current = {open,detailId};
+  const owner = detailOwner.current;
+  const candidate = open && deleting ? items.find(item => item.id === deleting) : undefined;
+  useEffect(() => {
+    setDeleting(null);
+    return () => { if (detailOwner.current === owner) detailOwner.current = {open:false, detailId:null}; };
+  }, [open,detailId]);
   const readSet = new Set(readIds);
   const inDetail = detailId != null;
   const detail = inDetail ? items.find((x) => x.id === detailId) : null;
@@ -69,6 +80,10 @@ export default function InboxPage({ open, detailId, items, readIds = [], onOpenD
 
   return (
     <OverlayPortal>
+      {candidate && <DeleteConfirmation kind="notification" subject={candidate.title || candidate.body}
+        onClose={() => setDeleting(null)} onConfirm={async () => {
+          if (await onDelete(candidate.id) && detailOwner.current === owner && candidate.id === detailId) onCloseDetail();
+        }} />}
       <div className={`file-sheet push-inbox-sheet ${open ? 'open' : ''}`} aria-hidden={!open}
       role="dialog" aria-label={t('pushInbox.title')}>
       <div className="file-tabs push-inbox-head">
@@ -107,7 +122,7 @@ export default function InboxPage({ open, detailId, items, readIds = [], onOpenD
               <div className="push-inbox-detail-text">{detail.body}</div>
               {detailUrl && <a className="fontbtn push-inbox-openurl" href={detailUrl}>{t('pushInbox.openUrl')}</a>}
               <button className="fontbtn push-inbox-detail-del" disabled={deletingId != null}
-                onClick={async () => { if (await onDelete(detail.id)) onCloseDetail(); }}>
+                onClick={() => setDeleting(detail.id)}>
                 {t('pushInbox.delete')}
               </button>
             </div>
@@ -131,7 +146,7 @@ export default function InboxPage({ open, detailId, items, readIds = [], onOpenD
                   <div className="push-inbox-row-body">{n.body}</div>
                 </button>
                 <button className="push-inbox-del" disabled={deletingId != null}
-                  onClick={() => void onDelete(n.id)} aria-label={t('pushInbox.delete')}>✕</button>
+                  onClick={() => setDeleting(n.id)} aria-label={t('pushInbox.delete')}>✕</button>
               </li>
             ))}
           </ul>

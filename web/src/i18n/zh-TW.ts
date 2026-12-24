@@ -1,5 +1,8 @@
 // 繁體中文 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+  'delete.idea': '永久刪除這條想法？',
+  'delete.notification': '從此裝置刪除這則通知？',
+  'delete.history': '從目前視窗的歷史中刪除這筆記錄？',
   'share.destination': '分享至',
   'share.choose': '選擇其他工作',
   'share.idea': '儲存為想法',

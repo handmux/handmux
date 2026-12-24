@@ -5760,3 +5760,6 @@ textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog tex
 .agent-interaction-layer :is(.chat-gate-opt-label,.chat-gate-opt-desc,.chat-gate-prompt) {
   display: block; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.settings-confirm-backdrop.item-delete { z-index: var(--z-overlay-confirm); }
+.item-delete .settings-confirm { max-height: 90dvh; overflow-y: auto; }
+.item-delete .settings-confirm p { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 36dvh; overflow: auto; }

@@ -1,5 +1,8 @@
 // 日本語 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+  'delete.idea': 'このアイデアを完全に削除しますか？',
+  'delete.notification': 'この端末から通知を削除しますか？',
+  'delete.history': 'このウィンドウの履歴から削除しますか？',
   'share.destination': '共有先',
   'share.choose': '別の作業を選択',
   'share.idea': 'アイデアとして保存',

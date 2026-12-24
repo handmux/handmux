@@ -535,6 +535,8 @@ describe('BottomDock', () => {
     render({ pane: '%1', agent: 'claude', onAuthFail: vi.fn(), onKey: vi.fn(), onText: vi.fn(), recent: ['npm test'], onRemoveRecent });
     fire(container.querySelector('.input-history'), 'click');
     fire(container.querySelector('.cmd-row .cmd-del'), 'click');
+    expect(onRemoveRecent).not.toHaveBeenCalled();
+    fire(container.querySelector('.item-delete .danger'), 'click');
     expect(onRemoveRecent).toHaveBeenCalledWith('npm test');
   });
 

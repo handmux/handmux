@@ -1,5 +1,8 @@
 // 한국어 strings. Missing keys fall back to English (see ./index.ts translate()).
 export default {
+  'delete.idea': '이 아이디어를 영구 삭제할까요?',
+  'delete.notification': '이 기기에서 알림을 삭제할까요?',
+  'delete.history': '현재 창의 기록에서 삭제할까요?',
   'share.destination': '공유 대상',
   'share.choose': '다른 작업 선택',
   'share.idea': '아이디어로 저장',
