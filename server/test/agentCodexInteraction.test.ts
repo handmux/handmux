@@ -84,8 +84,8 @@ describe('Codex Interaction adapter', () => {
         { kind: 'working_directory', type: 'path', text: '/work' },
       ],
       options: [
-        { id: 'accept', label: 'Allow once' },
-        { id: 'structured:1', label: 'Allow command policy' },
+        { id: 'accept', label: 'Allow once', approvalScope: 'once' },
+        { id: 'structured:1', label: 'Allow command policy', approvalScope: 'policy' },
         { id: 'decline', label: 'Deny' },
       ],
     });
@@ -143,6 +143,9 @@ describe('Codex Interaction adapter', () => {
     });
     const handle = await h.service.open(h.lease, () => {});
     const approval = handle.pending.find((item) => item.type === 'approval')!;
+    expect(approval.options).toMatchObject([
+      { approvalScope: 'turn', label: 'Allow for turn' }, { approvalScope: 'session' }, { approvalScope: 'deny' },
+    ]);
     expect(await h.service.respond(h.lease, {
       interactionId: approval.id, resolutionToken: approval.resolutionToken,
       value: { type: 'approval', optionId: 'acceptForSession' },

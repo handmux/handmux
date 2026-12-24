@@ -90,6 +90,9 @@ function options(value: unknown): InteractionOption[] | undefined | null {
     ids.add(option.id);
     normalized.push({
       id: option.id, label: option.label,
+      ...(option.approvalScope === 'once' || option.approvalScope === 'deny'
+        || option.approvalScope === 'turn' || option.approvalScope === 'session'
+        || option.approvalScope === 'policy' ? { approvalScope: option.approvalScope } : {}),
       ...(option.description === undefined ? {} : { description: option.description as string }),
     });
   }

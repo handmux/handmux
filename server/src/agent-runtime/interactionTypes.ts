@@ -13,6 +13,7 @@ export interface InteractionOption {
   id: string;
   label: string;
   description?: string;
+  approvalScope?: 'once' | 'deny' | 'turn' | 'session' | 'policy';
 }
 
 export interface InteractionDetail {

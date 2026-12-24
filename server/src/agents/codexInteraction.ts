@@ -12,6 +12,7 @@ import type {
   InteractionAdapterEventSink,
   InteractionAdapterPending,
   InteractionFormField,
+  InteractionOption,
   InteractionReceipt,
   InteractionValue,
 } from '../agent-runtime/interactionTypes.js';
@@ -77,6 +78,16 @@ function decisionLabel(value: NormalizedApproval['decisions'][number]): string {
   return `${value.action === 'deny' ? 'Deny' : 'Allow'} command policy`;
 }
 
+function approvalOption(value: NormalizedApproval, decision: NormalizedApproval['decisions'][number]): InteractionOption {
+  const option = { id: decisionId(decision), label: decisionLabel(decision) };
+  if (typeof decision !== 'string') return { ...option, approvalScope: 'policy' };
+  if (decision === 'accept') return value.type === 'permissions'
+    ? { ...option, label: 'Allow for turn', approvalScope: 'turn' } : { ...option, approvalScope: 'once' };
+  if (decision === 'acceptForSession') return { ...option, approvalScope: 'session' };
+  if (decision === 'decline' || decision === 'cancel') return { ...option, approvalScope: 'deny' };
+  return option;
+}
+
 function approval(value: NormalizedApproval): NativeInteraction {
   const sourceId = `approval:${value.id}`;
   const intent = value.type === 'command' ? 'command_approval' as const
@@ -90,7 +101,7 @@ function approval(value: NormalizedApproval): NativeInteraction {
     }] : []),
   ];
   const options = [...new Map(value.decisions.map((decision) => [
-    decisionId(decision), { id: decisionId(decision), label: decisionLabel(decision) },
+    decisionId(decision), approvalOption(value, decision),
   ])).values()];
   if (!options.length) {
     return {
