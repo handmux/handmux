@@ -1,3 +1,6 @@
+import {useEffect, useState} from 'react';
+import {inboxRows} from '../../inbox.js';
+import {pendingCount, syncBadge} from './appBadge.js';
 import { getStates } from '../../api.js';
 import { usePollingLoop } from '../../hooks/usePollingLoop.js';
 import type { useProjectSelection } from '../../workspace/useProjectSelection.js';
@@ -9,7 +12,7 @@ import type { useAccessState } from '../../app/useAccessState.js';
 interface Inputs {
   projects: Pick<ReturnType<typeof useProjectSelection>, 'projectAgent'>;
   boundSessions: Pick<ReturnType<typeof useBoundSessions>, 'bound'>;
-  inboxState: Pick<ReturnType<typeof useInboxState>, 'setStates' | 'activityTick'>;
+  inboxState: Pick<ReturnType<typeof useInboxState>, 'setStates' | 'activityTick' | 'states' | 'seen' | 'readTs'>;
   conversationAccess: Pick<ReturnType<typeof useConversationAccess>, 'chatLens'>;
   access: Pick<ReturnType<typeof useAccessState>, 'needToken'>;
 }
@@ -20,6 +23,13 @@ export function useRoster({ projects, boundSessions, inboxState, conversationAcc
   const { setStates, activityTick } = inboxState;
   const { chatLens } = conversationAccess;
   const { needToken } = access;
+
+  const [loaded, setLoaded] = useState(false);
+  const count = pendingCount(inboxRows(inboxState.states, inboxState.seen, inboxState.readTs ?? Infinity));
+  useEffect(() => {
+    if (needToken) { setLoaded(false); void syncBadge(0); }
+    else if (loaded) void syncBadge(count);
+  }, [count, loaded, needToken]);
 
   // Poll pane states for the inbox. Light cadence; paused while the tab is hidden. This is
   // separate from the terminal's own poll — it only feeds the inbox roster / unread count. Re-polls
@@ -36,6 +46,7 @@ export function useRoster({ projects, boundSessions, inboxState, conversationAcc
     apply: (s) => {
       const next = s || {};
       setStates(next);
+      setLoaded(true);
     },
     intervalMs: 5_000,
     burstKey: activityTick,

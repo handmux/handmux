@@ -6,6 +6,7 @@
   "start_url": ".",
   "scope": ".",
   "display_override": ["window-controls-overlay", "standalone"],
+  "launch_handler": { "client_mode": "focus-existing" },
   "display": "standalone",
   "background_color": "#1a1b1e",
   "theme_color": "#1a1b1e",
@@ -20,6 +21,7 @@
     "method": "POST",
     "enctype": "multipart/form-data",
     "params": {
+      "title": "title", "text": "text", "url": "url",
       "files": [
         {
           "name": "file",

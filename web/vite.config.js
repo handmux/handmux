@@ -82,7 +82,7 @@ function asyncAppCss() {
       return html.replace(
         /<link rel="stylesheet"([^>]*)>/g,
         (_m, attrs) =>
-          `<link rel="stylesheet"${attrs} media="print" onload="this.media='all'">` +
+          `<link rel="stylesheet"${attrs} media="print" onload="this.media='all'" onerror="this.dataset.bootError='true'">` +
           `<noscript><link rel="stylesheet"${attrs}></noscript>`,
       );
     },

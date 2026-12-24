@@ -63,3 +63,21 @@ describe('takeSharedFile', () => {
     expect(await takeSharedFile()).toBeNull();
   });
 });
+
+it('consumes only the chosen POST, retaining text, URL and all files without reading a later share', async () => {
+  const cache = new FakeCache();
+  globalThis.caches = { open: async () => cache };
+  const {takeShare} = await import('../src/shareIntake.js');
+  const keys = ['first','second'].map(id => origin + SHARE_PREFIX + '?ticket=' + id);
+  for (const key of keys) await cache.put(key,{ formData:async () => {
+    const form = new FormData();
+    form.set('text','note');
+    form.set('url','https://example.org/');
+    form.append('file',new File(['a'],'a.txt'));
+    form.append('file',new File(['b'],'b.txt'));
+    return form;
+  }});
+  expect((await takeShare('first')).map(item => item.name ?? item.text)).toEqual(['note\nhttps://example.org/','a.txt','b.txt']);
+  expect(await takeShare('first')).toEqual([]);
+  expect((await cache.keys()).map(item => item.url)).toEqual([keys[1]]);
+});

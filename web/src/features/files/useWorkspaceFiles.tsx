@@ -1,10 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useToast } from '../../overlays/Toast.js';
 import { ApiError, fetchPaneCwd } from '../../api.js';
 import { isAbsolute, joinPath } from '../../docPath.js';
 import { t } from '../../i18n';
 import { getPaneBase, setPaneBase, type RootView } from '../../storage.js';
-import { hasShareFlag, takeSharedFile, clearShareFlag } from '../../shareIntake.js';
 import FileManager from '../../components/FileManager.jsx';
 import DirPicker from '../../components/DirPicker.jsx';
 import type { CurrentWorkspace } from '../../workspace/types.js';
@@ -39,22 +38,6 @@ export function useWorkspaceFiles({
   const [pendingShare, setPendingShare] = useState<File | null>(null); // a File shared in via Web Share Target, awaiting a destination
   const [basePrompt, setBasePrompt] = useState<BasePrompt | null>(null); // { rawPath } while asking for a relative path's base dir
   const toast = useToast();
-  // Web Share Target: when launched from the system share sheet (Android only — iOS Safari has no
-  // share target, so this never fires there), sw.js stashed the file in a cache and redirected with
-  // ?share. Pull it out and open the file browser to pick a destination + upload. Runs once on launch;
-  // clearing the flag up front keeps StrictMode's double-invoke (and any refresh) from re-triggering.
-  useEffect(() => {
-    if (!hasShareFlag()) return;
-    clearShareFlag();
-    let cancelled = false;
-    (async () => {
-      const file = await takeSharedFile();
-      if (cancelled || !file) return;
-      setPendingShare(file);
-      tools.openShare();
-    })();
-    return () => { cancelled = true; };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- launch-time intake, run once
   // req() throws Error("/api/... -> 404"); map the trailing status to a readable reason.
   const friendlyDocError = (error: unknown): string => {
     const message = error instanceof Error ? error.message : '';
@@ -130,6 +113,12 @@ export function useWorkspaceFiles({
 
   return {
     onOpenDoc,
+    shareToDirectory(file: File) {
+      if (pendingShare) return false;
+      setPendingShare(file);
+      tools.openShare();
+      return true;
+    },
     fileManager: (
       <FileManager
         desktop={tools.desktop} docked={tools.files.docked}

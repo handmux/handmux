@@ -1,3 +1,5 @@
+import { ShareDestination } from './features/files/ShareDestination.js';
+import { useDesktopGridMode } from './features/panes/DesktopGrid.js';
 import { IdeaEntry } from './features/ideas/IdeaButton.js';
 import './overlays/desktopPanels.css';
 import { useDesktopMenuAnchor } from './overlays/desktopMenu.js';
@@ -160,8 +162,7 @@ function AppContent() {
 
   // Initial navigation establishes the epoch used to reject stale discovery and topology reads.
   const discovery = useDiscovery({ workspace, projects, discoveryState, authentication, access });
-  const tiled = preferences.device === 'desktop' && workspace.rootView === 'session'
-    && (workspace.current?.panes.length ?? 0) > 1;
+  const tiled = useDesktopGridMode(workspace.current, preferences.device === 'desktop' && workspace.rootView === 'session');
   const chatRecovery = useRecovery({ discoveryState, surface, suspended: tiled, preferences, authentication, workspace, inboxState, conversationTarget,
     projects, restartNotice });
   const conversationAccess = useConversationAccess({ suspended:tiled, discovery, workspace, discoveryState, chatRecovery, surface, conversationTarget, projects,
@@ -216,15 +217,17 @@ function AppContent() {
         takeover }} />
       <WorkspaceSheets {...{ projectActions, viewport, windowDialogs, terminalManagement, workspace, management,
         toolsHost, surface, projects }} />
-      {/* App-wide upload lock (portal on <body>) — driven by the shared uploadJob store from either the
-          chat ＋ or the file browser; blocks interaction during a transfer, Cancel is the only control. */}
-      <UploadOverlay />
+      {/* Keep the active desktop pane usable while a transfer is in progress. */}
+      <UploadOverlay desktop={device === 'desktop'} />
       {/* One-time "Add to Home Screen" coach — self-gates (standalone / dismissed / desktop → nothing). */}
       <AddToHome />
       {resources.browserSheet}
       <WorkspaceNotices {...{ restartNotice, workspaceStatus, boundSessions, exitGuard }} />
       {resources.docLinkPrompt}
       {resources.webLinkPrompt}
+      <ShareDestination current={surface.currentPaneIsPlaceholder ? null : workspace.current}
+        handles={handles} ideas={windowIdeas} directory={resources.shareToDirectory}
+        openDrawer={layout.openDrawer} onAuthFail={authentication.onAuthFail} />
       <WindowIdeas {...{ windowIdeas, workspace, settings, surface, handles }} />
       {resources.directoryPicker()}
       <IdeaEntry.Provider value={device !== 'desktop' && windowIdeas.ideaWin ? () => windowIdeas.setIdeaOpen(true) : null}>

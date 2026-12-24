@@ -41,6 +41,10 @@
       .boot-word { font: 600 22px/1 -apple-system, system-ui, sans-serif; letter-spacing: .5px; color: #e9efe9; }
       .boot-word span { background: linear-gradient(95deg, #7cf0d6, #33d69a); -webkit-background-clip: text;
         background-clip: text; -webkit-text-fill-color: transparent; }
+      #boot-recovery { max-width: min(85vw, 360px); text-align: center; font: 15px/1.5 system-ui, sans-serif; color: #e9efe9; }
+      #boot-recovery button { min-height: 44px; padding: 0 20px; border: 0; border-radius: 12px;
+        font: inherit; color: white; background: #1769c2; cursor: pointer; }
+      #boot-splash:has(#boot-recovery:not([hidden])) .boot-dots { display: none; }
       .boot-dots { display: flex; gap: 7px; }
       .boot-dots i { width: 6px; height: 6px; border-radius: 50%; background: #6fe2ac; opacity: .22;
         animation: bootDot 1.3s ease-in-out infinite; }
@@ -58,22 +62,57 @@
       </div>
       <div class="boot-word">hand<span>mux</span></div>
       <div class="boot-dots"><i></i><i></i><i></i></div>
+      <div id="boot-recovery" hidden><p role="status"></p><button type="button"></button></div>
     </div>
     <div id="root"></div>
     <div id="overlay-root"></div>
     <script>
-      // Hide the splash once the app has painted (main.tsx), but keep it up at least ~650ms so the glow
-      // is actually seen, not a flicker. Slow or unavailable bundles leave this branded loading state visible.
-      window.__bootStart = Date.now();
-      window.__hideBootSplash = function () {
-        var el = document.getElementById('boot-splash');
-        if (!el || el.classList.contains('boot-hide')) return;
-        var wait = Math.max(0, 650 - (Date.now() - (window.__bootStart || 0)));
-        setTimeout(function () {
-          el.classList.add('boot-hide');
-          setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 500);
-        }, wait);
-      };
+      // Keep recovery independent from the app bundle and stylesheet.
+      (function () {
+        var saved;
+        try { saved = localStorage.getItem('tw_lang'); } catch (_) {}
+        var choices = [saved].concat(navigator.languages || [navigator.language]);
+        var lang = 'en';
+        for (var i = 0; i < choices.length; i++) {
+          var code = String(choices[i] || '').toLowerCase().replace(/_/g, '-');
+          if (/^zh-(hant|tw|hk|mo)(-|$)/.test(code)) { lang = 'zh-TW'; break; }
+          if (/^(zh|en|ja|ko)(-|$)/.test(code)) { lang = code.split('-')[0]; break; }
+        }
+        document.documentElement.lang = lang;
+        var copy = {
+          en: ['Loading is taking longer than expected.', 'App resources failed to load.', 'Check your network connection.', 'Retry'],
+          zh: ['启动时间较长，可继续等待或重试。', '应用资源加载失败。', '网络已断开，请检查连接。', '重试'],
+          'zh-TW': ['啟動時間較長，可繼續等待或重試。', '應用程式資源載入失敗。', '網路已中斷，請檢查連線。', '重試'],
+          ja: ['起動に時間がかかっています。', 'アプリの読み込みに失敗しました。', 'ネットワーク接続を確認してください。', '再試行'],
+          ko: ['시작이 지연되고 있습니다.', '앱 리소스를 불러오지 못했습니다.', '네트워크 연결을 확인하세요.', '다시 시도']
+        }[lang];
+        var splash = document.getElementById('boot-splash');
+        var recovery = document.getElementById('boot-recovery');
+        var slow = setTimeout(function () { show(0); }, 12000);
+        function show(reason) {
+          if (!splash || !recovery || splash.classList.contains('boot-hide')) return;
+          clearTimeout(slow);
+          splash.removeAttribute('aria-hidden');
+          recovery.querySelector('p').textContent = copy[navigator.onLine === false ? 2 : reason];
+          var retry = recovery.querySelector('button');
+          retry.textContent = copy[3];
+          retry.onclick = function () { location.reload(); };
+          recovery.hidden = false;
+        }
+        function failed(event) {
+          if (event.target && event.target.matches && event.target.matches('script[type=module],link[rel=stylesheet]')) show(1);
+        }
+        window.addEventListener('error', failed, true);
+        if (document.querySelector('link[data-boot-error]')) show(1);
+        window.__hideBootSplash = function () {
+          clearTimeout(slow);
+          window.removeEventListener('error', failed, true);
+          if (!splash || splash.classList.contains('boot-hide')) return;
+          splash.classList.add('boot-hide');
+          splash.setAttribute('aria-hidden', 'true');
+          setTimeout(function () { splash.remove(); }, 500);
+        };
+      })();
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

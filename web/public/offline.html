@@ -1,19 +1,23 @@
 <!doctype html>
-<html lang="zh">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <title>tmux web</title>
+    <title>handmux</title>
     <!-- Self-contained: inline CSS + inline JS, NO external resources, so this page is immutable and
          works with no network. The service worker caches it once and serves it when a navigation
          can't reach the network (replacing the browser's own ERR_NETWORK_CHANGED error page). -->
     <style>
       html, body {
         margin: 0; height: 100%; background: #1a1b1e; color: #9aa0a6; color-scheme: dark; color-scheme: only dark;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+        font-family: system-ui, sans-serif;
         display: flex; align-items: center; justify-content: center;
       }
-      .box { text-align: center; }
+      .box { max-width: min(85vw, 360px); text-align: center; }
+      button { min-height: 44px; padding: 0 20px; border-radius: 12px; background: #1769c2;
+        border: none; color: white; font: inherit; cursor: pointer; }
+      strong { display: block; margin-bottom: 24px; color: white; font-size: 22px; }
+      @media (prefers-reduced-motion: reduce) { .dots .dot { animation: none; } }
       .dots { display: flex; gap: 6px; justify-content: center; }
       .dot {
         width: 8px; height: 8px; border-radius: 50%; background: #4a7cff;
@@ -27,8 +31,10 @@
   </head>
   <body>
     <div class="box">
-      <div class="dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
-      <p>连接中…</p>
+      <strong>handmux</strong>
+      <div class="dots" aria-hidden="true"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div>
+      <p role="status"></p>
+      <button type="button"></button>
     </div>
     <script>
       // We are the SW's offline fallback. Probe connectivity and reload into the real app the moment
@@ -36,13 +42,46 @@
       // intercept it — it goes straight to the network. Reloading while still offline just re-shows
       // this page (the browser never gets to show its own error page).
       (function () {
-        function probe() {
-          fetch('/', { cache: 'no-store' })
-            .then(function (r) { if (r && r.ok) location.reload(); })
-            .catch(function () { /* still offline — keep waiting */ });
+        var saved;
+        try { saved = localStorage.getItem('tw_lang'); } catch (_) {}
+        var choices = [saved].concat(navigator.languages || [navigator.language]);
+        var lang = 'en';
+        for (var i = 0; i < choices.length; i++) {
+          var code = String(choices[i] || '').toLowerCase().replace(/_/g, '-');
+          if (/^zh-(hant|tw|hk|mo)(-|$)/.test(code)) { lang = 'zh-TW'; break; }
+          if (/^(zh|en|ja|ko)(-|$)/.test(code)) { lang = code.split('-')[0]; break; }
         }
-        setInterval(probe, 2000);
+        document.documentElement.lang = lang;
+        var copy = {
+          en: ['Cannot reach the host. Retrying automatically.', 'Retry now'],
+          zh: ['暂时无法连接主机，正在自动重试。', '立即重试'],
+          'zh-TW': ['暫時無法連線至主機，正在自動重試。', '立即重試'],
+          ja: ['ホストに接続できません。自動的に再試行します。', '今すぐ再試行'],
+          ko: ['호스트에 연결할 수 없습니다. 자동으로 다시 시도합니다.', '지금 다시 시도']
+        }[lang];
+        document.querySelector('p').textContent = copy[0];
+        var retry = document.querySelector('button');
+        retry.textContent = copy[1];
+        retry.onclick = function () { location.reload(); };
+        var timer;
+        var busy = false;
+        function probe() {
+          if (busy || document.hidden) return;
+          clearTimeout(timer);
+          busy = true;
+          var controller = new AbortController();
+          var deadline = setTimeout(function () { controller.abort(); }, 6000);
+          fetch('/', { cache: 'no-store', signal: controller.signal })
+            .then(function (r) { if (r && r.ok) location.reload(); })
+            .catch(function () { /* still offline */ })
+            .finally(function () {
+              clearTimeout(deadline);
+              busy = false;
+              timer = setTimeout(probe, 2000);
+            });
+        }
         addEventListener('online', probe);
+        document.addEventListener('visibilitychange', probe);
         probe();
       })();
     </script>

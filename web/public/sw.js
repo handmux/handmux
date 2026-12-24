@@ -4,7 +4,7 @@
 // (offline.html) and NEVER caches app code or /api — every launch fetches the latest app from the
 // network, so deploys always take effect (no stale-shell trap).
 // See docs/superpowers/specs/2026-06-04-cold-launch-offline-shell-design.md
-const CACHE = 'tmw-offline-v1';
+const CACHE = 'tmw-offline-v2';
 const OFFLINE_URL = '/offline.html';
 // Web Share Target intake: a shared file arrives as a POST navigation to /share-target. We can't hand
 // a File to the page across the redirect, so we stash it in this cache; the page consumes it on boot
@@ -31,24 +31,24 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Stash a shared file, then redirect into the app with ?share so it knows to pick it up. The File
-// can't ride the redirect, so we cache it under SHARE_PREFIX+name (the name rides the key; the type
-// rides the cached Response's Content-Type). Failures still redirect — the page just finds nothing.
+// Cache each POST separately. Only an opaque ticket reaches browser history.
 async function handleShareTarget(request) {
+  let ticket = 'error';
   try {
     const form = await request.formData();
-    const files = form.getAll('file').filter((f) => f && typeof f.name === 'string');
-    if (files.length) {
-      const cache = await caches.open(SHARE_CACHE);
-      for (const k of await cache.keys()) await cache.delete(k); // keep only the latest share
-      const f = files[0];
-      await cache.put(
-        SHARE_PREFIX + encodeURIComponent(f.name || 'shared'),
-        new Response(f, { headers: { 'Content-Type': f.type || 'application/octet-stream' } }),
-      );
+    const cache = await caches.open(SHARE_CACHE);
+    const id = crypto.randomUUID();
+    await cache.put(SHARE_PREFIX + '?ticket=' + id, new Response(form, {
+      headers: { 'X-Shared-At': String(Date.now()) },
+    }));
+    ticket = id;
+    // Only remove abandoned shares, never another launch's in-flight payload.
+    for (const key of await cache.keys()) {
+      const saved = Number((await cache.match(key))?.headers.get('X-Shared-At'));
+      if (saved && Date.now() - saved > 86400000) await cache.delete(key);
     }
-  } catch { /* fall through to the redirect; the page finds no pending file and carries on */ }
-  return Response.redirect('/?share=1', 303);
+  } catch { /* let the receiving page report the failure */ }
+  return Response.redirect('/?share=' + ticket, 303);
 }
 
 self.addEventListener('fetch', (event) => {

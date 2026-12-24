@@ -63,7 +63,7 @@ describe('service worker', () => {
     const event = { waitUntil(p) { this.waited = p; } };
     handlers.install(event);
     await event.waited;
-    expect(caches.open).toHaveBeenCalledWith('tmw-offline-v1');
+    expect(caches.open).toHaveBeenCalledWith('tmw-offline-v2');
     expect(add).toHaveBeenCalledWith('/offline.html');
     expect(self.skipWaiting).toHaveBeenCalled();
   });
@@ -71,7 +71,7 @@ describe('service worker', () => {
   it('deletes stale caches and claims clients on activate', async () => {
     const del = vi.fn(() => Promise.resolve());
     const caches = {
-      keys: vi.fn(() => Promise.resolve(['tmw-offline-v1', 'tmw-old'])),
+      keys: vi.fn(() => Promise.resolve(['tmw-offline-v2', 'tmw-old'])),
       delete: del,
     };
     const { handlers, self } = loadSW({ caches });
@@ -79,7 +79,7 @@ describe('service worker', () => {
     handlers.activate(event);
     await event.waited;
     expect(del).toHaveBeenCalledWith('tmw-old');
-    expect(del).not.toHaveBeenCalledWith('tmw-offline-v1');
+    expect(del).not.toHaveBeenCalledWith('tmw-offline-v2');
     expect(self.clients.claim).toHaveBeenCalled();
   });
 
