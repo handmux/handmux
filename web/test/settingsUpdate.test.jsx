@@ -28,6 +28,13 @@ const releases = [
 ];
 
 describe('Settings update notice', () => {
+  it('separates npm and Homebrew commands from restarting the service and refreshing the app', async () => {
+    await render(releases);
+    const how = container.querySelector('details.settings-update-how');
+    expect(how.open).toBe(false);
+    expect([...how.querySelectorAll('code')].map(el => el.textContent)).toEqual(['handmux update','brew upgrade handmux','handmux restart']);
+    expect(how.textContent).toContain('仅重新加载应用不会升级主机');
+  });
   it('shows the latest release on the settings root and keeps older releases collapsed until expanded', async () => {
     await render(releases);
     const card = container.querySelector('.settings-update');

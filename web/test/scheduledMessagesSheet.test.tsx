@@ -439,7 +439,7 @@ it('labels exception records explicitly without moving the long reason into the 
   expect(container.querySelector('.scheduled-page .scheduled-status-exception')?.textContent).toBe('scheduled.exception');
 });
 
-it('counts enabled active tasks while retaining paused and blocked rows and updates exceptions from the shared pane snapshot', () => {
+it('counts every displayed active task including paused and blocked rows and updates exceptions from the shared pane snapshot', () => {
   const task: ScheduledTask = { id: 'active', revision: 1, text: 'message', target, timeZone: 'UTC', state: 'active', enabled: true, nextAt: serverNow + 60000, rule: { frequency: 'once', slots: [{ date: '2026-10-21', time: '09:00' }] } };
   const exception = { id: 'exception', revision: 1, taskId: 'active', text: 'message', target, timeZone: 'UTC', scheduledAt: serverNow, reason: 'missed', unknown: false };
   const controller = { snapshot: null as ScheduledSnapshot | null, error: '', refresh: vi.fn(async () => {}) };
@@ -448,7 +448,7 @@ it('counts enabled active tasks while retaining paused and blocked rows and upda
   expect(screen.getByRole('tab', { name: 'scheduled.active' }).textContent).toBe('scheduled.active');
   controller.snapshot = { ...snapshot, tasks: [task, { ...task, id: 'paused', enabled: false }, { ...task, id: 'blocked', enabled: false, blocked: true }, { ...task, id: 'ended', state: 'ended' }], exceptions: [exception] };
   rerender(<ScheduledMessagesSheet {...props} controller={controller} />);
-  expect(screen.getByRole('tab', { name: 'scheduled.active 1' })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'scheduled.active 3' })).toBeTruthy();
   expect(screen.getByRole('tab', { name: 'scheduled.exceptions 1' })).toBeTruthy();
   expect(screen.getByRole('tab', { name: 'scheduled.ended' }).textContent).toBe('scheduled.ended');
   controller.snapshot = { ...snapshot, tasks: [task], exceptions: [] };

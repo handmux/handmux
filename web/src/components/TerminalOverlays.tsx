@@ -10,7 +10,6 @@ import type { TerminalTransport } from '../terminalTransport.js';
 import { t } from '../i18n';
 import LensBoot from './LensBoot.jsx';
 
-const CALLOUT_W = 200;
 const PAGER_STORAGE_KEY = 'tw_terminal_pager';
 interface PagerPreference { expanded: boolean; position: number }
 interface PagerDrag {
@@ -146,7 +145,7 @@ export default function TerminalOverlays({
     const position = Math.max(0, Math.min(1, (drag.startTop + dy - bounds.top - padding) / range));
     changePagerPreference({ ...pagerPreferenceRef.current, position });
   };
-  const pagerToggleLabel = pagerExpanded ? '收起终端工具' : '展开终端工具';
+  const pagerToggleLabel = pagerExpanded ? t('terminal.collapseTools') : t('terminal.expandTools');
   const recoverySeconds = connectionInfo?.recoveryAt
     ? Math.max(0, Math.ceil((connectionInfo.recoveryAt - transportNow) / 1000))
     : null;
@@ -235,14 +234,14 @@ export default function TerminalOverlays({
       {scrollInfo && (
         <button type="button" className="new-output" onPointerDown={(event) => {
           if (shouldKeepKeyboard(document.activeElement)) event.preventDefault();
-        }} onClick={onResume}>↓ 回到底部</button>
+        }} onClick={onResume}>↓ {t('terminal.backToBottom')}</button>
       )}
       {altScreen && (
         <div
           className="term-pager"
           style={{ '--pager-position': pagerPreference.position } as CSSProperties}
           role="group"
-          aria-label="翻页"
+          aria-label={t('terminal.pager')}
           onPointerDown={(event) => {
             if (shouldKeepKeyboard(document.activeElement) && event.cancelable) event.preventDefault();
           }}
@@ -285,27 +284,27 @@ export default function TerminalOverlays({
             </button>
           </div>
           <div className="term-pager-grp" aria-hidden={!pagerExpanded}>
-            <button type="button" className="term-pager-btn" aria-label="上翻页" tabIndex={pagerExpanded ? 0 : -1} onClick={() => onPageScroll('up')}>
+            <button type="button" className="term-pager-btn" aria-label={t('terminal.pageUp')} tabIndex={pagerExpanded ? 0 : -1} onClick={() => onPageScroll('up')}>
               <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
                 <path d="M6 14.5l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
             <span className="term-pager-div" aria-hidden="true" />
-            <button type="button" className="term-pager-btn" aria-label="下翻页" tabIndex={pagerExpanded ? 0 : -1} onClick={() => onPageScroll('down')}>
+            <button type="button" className="term-pager-btn" aria-label={t('terminal.pageDown')} tabIndex={pagerExpanded ? 0 : -1} onClick={() => onPageScroll('down')}>
               <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
                 <path d="M6 9.5l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
           </div>
           <div className="term-pager-grp" aria-hidden={!pagerExpanded}>
-            <button type="button" className="term-pager-btn" aria-label="适配高度" title="适配高度" tabIndex={pagerExpanded ? 0 : -1} onClick={onFitScreen}>
+            <button type="button" className="term-pager-btn" aria-label={t('terminal.fitScreen')} title={t('terminal.fitScreen')} tabIndex={pagerExpanded ? 0 : -1} onClick={onFitScreen}>
               <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
                 <path d="M5 4.5h14M5 19.5h14" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
                 <path d="M12 8.5v7M9.8 10.8L12 8.5l2.2 2.3M9.8 13.2L12 15.5l2.2-2.3" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
             <span className="term-pager-div" aria-hidden="true" />
-            <button type="button" className="term-pager-btn" aria-label="定位光标行" title="定位光标行" aria-pressed={locateOn} tabIndex={pagerExpanded ? 0 : -1} onClick={onToggleLocate}>
+            <button type="button" className="term-pager-btn" aria-label={t('terminal.locateLine')} title={t('terminal.locateLine')} aria-pressed={locateOn} tabIndex={pagerExpanded ? 0 : -1} onClick={onToggleLocate}>
               <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
                 <path d="M5 7h14M5 17h14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" opacity="0.7" />
                 <rect x="4" y="10.5" width="16" height="3" rx="1.5" fill="currentColor" />
@@ -318,8 +317,10 @@ export default function TerminalOverlays({
         const minX = Math.min(selUI.start.x, selUI.end.x);
         const minY = Math.min(selUI.start.y, selUI.end.y);
         const maxY = Math.max(selUI.start.y, selUI.end.y);
-        const calloutLeft = Math.max(8, Math.min(minX, (selUI.wrapW ?? 0) - CALLOUT_W - 8));
-        const aboveY = minY - 44;
+        const calloutLeft = Math.max(8, minX);
+        // Translate only the overflow. The menu's intrinsic width varies with the language.
+        const remaining = selUI.wrapW - calloutLeft - 8;
+        const aboveY = minY - 52;
         const belowY = maxY + (selUI.start.ch || 0) + 8;
         const calloutTop = aboveY < 4 ? belowY : aboveY;
         return (
@@ -330,14 +331,15 @@ export default function TerminalOverlays({
             <div className="sel-handle sel-handle--end"
                  style={{ left: selUI.end.x, top: selUI.end.y, '--h': `${selUI.end.ch}px` } as CSSProperties}
                  data-end="end" />
-            <div className="sel-callout" style={{ left: calloutLeft, top: calloutTop }}>
-              <button type="button" onClick={onCopy}>拷贝</button>
+            <div className="sel-callout term-selection-callout" style={{ left: calloutLeft, top: calloutTop,
+              maxWidth: Math.max(0, selUI.wrapW - 16), transform: `translateX(min(0px, calc(${remaining}px - 100%)))` }}>
+              <button type="button" onClick={onCopy}>{t('terminal.copySelection')}</button>
               <button type="button" onClick={() => {
                 const actions = selActionsRef.current;
                 const term = termRef.current;
                 const range = actions?.currentRange();
                 if (actions && term && range) actions.selectRange(expandToLines(range, term.cols));
-              }}>整行</button>
+              }}>{t('terminal.wholeLine')}</button>
               <button type="button" onClick={() => {
                 const actions = selActionsRef.current;
                 const term = termRef.current;
@@ -351,7 +353,7 @@ export default function TerminalOverlays({
                   0,
                   buffer.length - 1,
                 ));
-              }}>整段</button>
+              }}>{t('terminal.paragraph')}</button>
             </div>
           </>
         );

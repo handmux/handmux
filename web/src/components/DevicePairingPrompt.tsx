@@ -105,15 +105,14 @@ export default function DevicePairingPrompt({ onSaved }: { onSaved: () => void }
   const remaining = Math.max(0, Math.ceil(((pairing?.expiresAt ?? now) - now) / 1000));
   const usableCode = waiting && remaining > 0 && /^\d{6}$/.test(pairing?.code ?? '') ? pairing?.code : null;
   const expired = pairing?.state === 'expired' || waiting && remaining === 0;
-  const codeVisible = Boolean(waiting || expired || pairing?.state === 'canceled');
-  const displayCode = usableCode ?? (codeVisible ? '------' : null);
-  const countdownTone = !usableCode ? 'expired' : remaining <= 10 ? 'danger' : remaining <= 20 ? 'warning' : 'normal';
+  const canceled = pairing?.state === 'canceled';
+  const countdownTone = remaining <= 10 ? 'danger' : remaining <= 20 ? 'warning' : 'normal';
   useEffect(() => {
     pollingPaused.current = Boolean(expired || pairing?.state === 'canceled');
   }, [expired, pairing?.state]);
   const refreshCode = async () => {
     if (busy) return;
-    if (pairing && !await request('DELETE', false)) return;
+    if (pairing && !expired && !canceled && !await request('DELETE', false)) return;
     await request('POST');
   };
   const cancelPairing = async () => {
@@ -152,19 +151,19 @@ export default function DevicePairingPrompt({ onSaved }: { onSaved: () => void }
   </AuthFrame>;
 
   return <AuthFrame title={t('auth.deviceRequired')} showHelp={false}>
-    <section className="token-prompt pairing-prompt" aria-live="polite">
+    <section className="token-prompt pairing-prompt">
       {!pairing && busy && <p className="pairing-loading">{t('auth.preparingCode')}</p>}
-      {displayCode && <>
+      {usableCode && <>
         <div className="pairing-code-card">
           <div className="pairing-code-heading">
             <span className="pairing-code-label">{t('auth.verificationCode')}</span>
             <button type="button" className="pairing-refresh" onClick={() => { void refreshCode(); }} disabled={busy}>{t('auth.refreshCode')}</button>
           </div>
-          <strong className={`pairing-code${usableCode ? '' : ' pairing-code-placeholder'}`}>{displayCode}</strong>
+          <strong className="pairing-code" role="status">{usableCode}</strong>
           <div className="pairing-code-meta">
-            <span className={`pairing-countdown pairing-countdown-${countdownTone}`}>{usableCode ? t('auth.codeRemaining', { seconds: remaining }) : t('auth.codeExpired')}</span>
+            <span className={`pairing-countdown pairing-countdown-${countdownTone}`}>{t('auth.codeRemaining', { seconds: remaining })}</span>
           </div>
-          {usableCode && <progress className={`pairing-progress pairing-progress-${countdownTone}`} max={60} value={Math.min(60, remaining)} aria-label={t('auth.codeRemaining', { seconds: remaining })} />}
+          <progress className={`pairing-progress pairing-progress-${countdownTone}`} max={60} value={Math.min(60, remaining)} aria-label={t('auth.codeRemaining', { seconds: remaining })} />
         </div>
         <div className="pairing-method-list">
           <p className="pairing-method-caption">{t('auth.chooseOneMethod')}</p>
@@ -178,12 +177,15 @@ export default function DevicePairingPrompt({ onSaved }: { onSaved: () => void }
           </div>
         </div>
       </>}
-      {configuring && <div className="pairing-state"><p>{t('auth.pending')}</p><p className="auth-secondary">{t(pairing?.source === 'web' ? 'auth.finishWeb' : 'auth.finishCli')}</p></div>}
-      {pairing?.state === 'canceled' && <div className="pairing-state"><p>{t('auth.canceled')}</p></div>}
+      {configuring && <div className="pairing-state" role="status"><p>{t('auth.pending')}</p><p className="auth-secondary">{t(pairing?.source === 'web' ? 'auth.finishWeb' : 'auth.finishCli')}</p></div>}
+      {(expired || canceled) && <div className="pairing-state" role="status">
+        <p>{t(canceled ? 'auth.canceled' : 'auth.codeExpired')}</p>
+      </div>}
       {error && <p className="auth-error" role="alert">{error}</p>}
       {busy && pairing && <p className="auth-secondary" role="status">{t('common.loading')}</p>}
-      {(waiting || configuring) && <button type="button" className="pairing-cancel" disabled={busy} onClick={() => { void cancelPairing(); }}>{t('auth.cancelPairing')}</button>}
-      {!displayCode && !pairing && <button type="button" className="auth-primary pairing-new-code" disabled={busy} onClick={() => { void request('POST'); }}>{t('auth.requestNewCode')}</button>}
+      {(usableCode || configuring) && <button type="button" className="pairing-cancel" disabled={busy} onClick={() => { void cancelPairing(); }}>{t('auth.cancelPairing')}</button>}
+      {!usableCode && !configuring && <button type="button" className="auth-primary pairing-new-code" disabled={busy}
+        onClick={() => { void refreshCode(); }}>{t('auth.requestNewCode')}</button>}
     </section>
   </AuthFrame>;
 }

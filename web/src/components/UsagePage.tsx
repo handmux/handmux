@@ -727,6 +727,9 @@ function ApiBalanceTab({ active, onAuthFail }: {
   active: boolean; onAuthFail?: () => void;
 }) {
   const [accounts, setAccounts] = useState<ApiAccountView[] | null>(null);
+  const [listError, setListError] = useState('');
+  const [reading, setReading] = useState(false);
+  const listVersion = useRef(0);
   const [error, setError] = useState('');
   const [queryFeedback, setQueryFeedback] = useState<Record<string, string>>({});
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
@@ -743,7 +746,7 @@ function ApiBalanceTab({ active, onAuthFail }: {
     else setForm(null);
   });
   const replace = (account: ApiAccountView) => setAccounts((current) => (
-    current ? current.map((candidate) => candidate.id === account.id ? account : candidate) : [account]
+    current?.map((candidate) => candidate.id === account.id ? account : candidate) ?? null
   ));
   const clearQueryFeedback = (id: string) => setQueryFeedback((current) => {
     if (!(id in current)) return current;
@@ -752,6 +755,13 @@ function ApiBalanceTab({ active, onAuthFail }: {
   const reportQueryFeedback = (id: string, message: string) => setQueryFeedback((current) => (
     { ...current, [id]: message }
   ));
+  const forgetAccount = (id: string) => {
+    listVersion.current++;
+    setReading(false);
+    setAccounts(current => current?.filter(item => item.id !== id) ?? null);
+    setError('');
+    clearQueryFeedback(id);
+  };
   const refresh = async (account: ApiAccountView) => {
     setBusyIds((current) => new Set(current).add(account.id));
     try {
@@ -764,54 +774,57 @@ function ApiBalanceTab({ active, onAuthFail }: {
     } catch (reason) {
       if (reason instanceof UnauthorizedError) onAuthFail?.();
       else if (reason instanceof ApiError && reason.status === 404) {
-        setAccounts((current) => current?.filter((candidate) => candidate.id !== account.id) ?? []);
-        setError(''); clearQueryFeedback(account.id);
+        forgetAccount(account.id);
       } else {
         reportQueryFeedback(account.id, apiAccountQueryErrorText(reason));
-        try {
-          const parsed = parseApiAccounts(await getApiAccounts());
-          if (parsed) { setAccounts(parsed); setError(''); }
-          else setError(t('apiBalance.loadFailed'));
-        } catch (reloadError) {
-          if (reloadError instanceof UnauthorizedError) onAuthFail?.();
-          else setError(t('apiBalance.loadFailed'));
-        }
+        await loadAccounts(false);
       }
     } finally {
       setBusyIds((current) => { const next = new Set(current); next.delete(account.id); return next; });
     }
   };
-  useEffect(() => {
-    if (!active || accounts !== null) return;
-    let cancelled = false;
-    getApiAccounts().then((raw) => {
-      if (cancelled) return;
-      const parsed = parseApiAccounts(raw);
-      if (!parsed) { setError(t('apiBalance.loadFailed')); return; }
-      setAccounts(parsed); setError('');
-      const stale = parsed.filter((account) => !account.lastSuccessAt || Date.now() - account.lastSuccessAt > 60_000);
-      for (const account of stale) void refresh(account);
-    }).catch((reason) => {
-      if (cancelled) return;
+  // A successful single-account operation does not establish the full list. Only the latest
+  // list response may replace it, and failed reconciliation keeps the last known cards.
+  async function loadAccounts(refreshStale: boolean, addedId?: string) {
+    const version = ++listVersion.current;
+    setReading(true);
+    try {
+      const parsed = parseApiAccounts(await getApiAccounts());
+      if (version !== listVersion.current) return;
+      if (!parsed || (addedId && !parsed.some(account => account.id === addedId))) {
+        setListError(t('apiBalance.loadFailed'));
+        return;
+      }
+      setAccounts(parsed);
+      setListError('');
+      if (refreshStale) {
+        for (const account of parsed) {
+          if (!account.lastSuccessAt || Date.now() - account.lastSuccessAt > 60_000) void refresh(account);
+        }
+      }
+    } catch (reason) {
+      if (version !== listVersion.current) return;
       if (reason instanceof UnauthorizedError) onAuthFail?.();
-      else if (reason instanceof ApiError && reason.code === 'storage_unavailable') {
-        setError(apiAccountSaveErrorText(reason));
-      } else setError(t('apiBalance.loadFailed'));
-    });
-    return () => { cancelled = true; };
-  // Loading is intentionally once per open UsagePage instance; refresh updates accounts separately.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, accounts, onAuthFail]);
+      else setListError(reason instanceof ApiError && reason.code === 'storage_unavailable'
+        ? apiAccountSaveErrorText(reason) : t('apiBalance.loadFailed'));
+    } finally {
+      if (version === listVersion.current) setReading(false);
+    }
+  }
+  useEffect(() => {
+    if (active && accounts === null) void loadAccounts(true);
+    // Preserve successful reads across tab changes. A closed UsagePage is unmounted.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+  useEffect(() => () => { listVersion.current++; }, []);
   const remove = async (account: ApiAccountView) => {
     try {
       await deleteApiAccount(account.id);
-      setAccounts((current) => current?.filter((item) => item.id !== account.id) ?? []);
-      setError(''); clearQueryFeedback(account.id);
+      forgetAccount(account.id);
     } catch (reason) {
       if (reason instanceof UnauthorizedError) onAuthFail?.();
       else if (reason instanceof ApiError && reason.status === 404) {
-        setAccounts((current) => current?.filter((item) => item.id !== account.id) ?? []);
-        setError(''); clearQueryFeedback(account.id);
+        forgetAccount(account.id);
       } else if (reason instanceof ApiError && reason.code === 'storage_unavailable') {
         setError(apiAccountSaveErrorText(reason));
       } else setError(t('apiBalance.deleteFailed'));
@@ -821,22 +834,30 @@ function ApiBalanceTab({ active, onAuthFail }: {
   if (!active) return null;
   return <div className="api-balance-tab">
     {error && <div className="api-balance-error api-balance-global-error">{error}</div>}
-    {accounts === null && !error ? <div className="api-balance-skeletons" role="status" aria-label={t('common.loading')}>
+    {listError && <div className="api-balance-error api-balance-global-error" role="alert">
+      <span>{listError}{accounts !== null && ' ' + t('apiBalance.staleList')}</span>
+      <button type="button" className="fontbtn api-balance-retry" disabled={reading}
+        onClick={() => { void loadAccounts(accounts === null); }}>{t(reading ? 'common.loading' : 'common.retry')}</button>
+    </div>}
+    {accounts === null && !listError ? <div className="api-balance-skeletons" role="status" aria-label={t('common.loading')}>
       <ApiAccountSkeleton />
-    </div> : accounts?.length === 0 ? <div className="api-balance-empty">
+    </div> : accounts?.length === 0 && !listError ? <div className="api-balance-empty">
       <strong>{t('apiBalance.empty')}</strong><span>{t('apiBalance.emptyHint')}</span>
     </div> : accounts?.map((account) => <ApiAccountCard key={account.id} account={account}
       busy={busyIds.has(account.id)} feedback={queryFeedback[account.id]}
       menuOpen={menu?.account.id === account.id}
       onMenu={(selected, anchor) => setMenu({ account: selected, anchor })} />)}
-    <button type="button" className="api-balance-add-row" onClick={() => setProviderPicker(true)}>
+    <button type="button" className="api-balance-add-row" disabled={accounts === null || reading} onClick={() => setProviderPicker(true)}>
       <span aria-hidden="true">＋</span><strong>{t('apiBalance.addAccount')}</strong>
     </button>
     <p className="api-balance-storage-note">{t('apiBalance.storageNote')}</p>
     {form && <OverlayPortal className="usage-nested-overlay"><ApiAccountForm {...form} onClose={() => setForm(null)}
       {...(onAuthFail ? { onAuthFail } : {})} onSaved={(saved) => {
-      setAccounts((current) => form.mode === 'add' ? [...(current ?? []), saved]
-        : (current ?? []).map((account) => account.id === saved.id ? saved : account));
+      listVersion.current++;
+      setReading(false);
+      setAccounts(current => !current ? null : form.mode === 'add' ? [...current, saved]
+        : current.map(account => account.id === saved.id ? saved : account));
+      if (form.mode === 'add') void loadAccounts(false, saved.id);
       setError(''); clearQueryFeedback(saved.id);
     }} /></OverlayPortal>}
     {providerPicker && <OverlayPortal className="usage-nested-overlay"><ActionSheet open

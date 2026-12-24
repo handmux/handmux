@@ -9,6 +9,17 @@ import ko from '../src/i18n/ko.js';
 const LOCALES = { en: {}, zh: {} };
 
 describe('detectLang', () => {
+  it.each(['zh-TW','zh-tw','zh_HK','zh-Hant-TW','zh-MO'])('matches traditional Chinese %s before the base language', code => {
+    expect(detectLang(null,[code,'en-US'])).toBe('zh-TW');
+  });
+  it('canonicalizes saved language and excludes prototype keys', () => {
+    expect(detectLang('ZH_tw',['en'])).toBe('zh-TW');
+    expect(detectLang('constructor',['ko-KR'])).toBe('ko');
+    expect(document.documentElement.lang).toBe('zh');
+  });
+  it.each([en,zh,zhTW,ja,ko])('translates terminal navigation, copy and host upgrade controls', dict => {
+    for(const key of ['lens.toChat','lens.toTerminal','auth.codeExpired','auth.canceled','auth.requestNewCode','terminal.expandTools','terminal.collapseTools','terminal.pageUp','terminal.pageDown','terminal.copySelection','terminal.wholeLine','terminal.paragraph','settings.update_host','settings.update_restart']) expect(dict[key],key).toBeTruthy();
+  });
   it('prefers a saved override that we support', () => {
     expect(detectLang('zh', ['en-US'], LOCALES)).toBe('zh');
   });

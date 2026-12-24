@@ -128,12 +128,28 @@ describe('device authorization flow', () => {
     server.pairing = { id: 'pair_1', state: 'waiting', code: '038271', expiresAt: Date.now() + 1000 };
     render(<DevicePairingPrompt onSaved={vi.fn()} />); await flush();
     await tick(1100);
-    expect(screen.getByText('------')).toBeTruthy();
+    expect(screen.queryByText('------')).toBeNull();
+    expect(screen.queryByRole('button', {name: t('auth.cancelPairing')})).toBeNull();
     expect(screen.getByText(t('auth.codeExpired'))).toBeTruthy();
-    expect(screen.getByRole('button', { name: t('auth.refreshCode') })).toBeTruthy();
+    expect(screen.getByRole('button', { name: t('auth.requestNewCode') })).toBeTruthy();
     const callsAfterExpiry = fetcher.mock.calls.length;
     await tick(5000);
     expect(fetcher.mock.calls.length).toBe(callsAfterExpiry);
+  });
+
+  it('shows one recovery action after remote cancellation and keeps the countdown outside live regions', async () => {
+    server.pairing = { id:'pair_1', state:'waiting', code:'038271', expiresAt:Date.now()+60000 };
+    render(<DevicePairingPrompt onSaved={vi.fn()} />); await flush();
+    expect(screen.getByText(t('auth.codeRemaining',{seconds:60})).closest('[aria-live],[role=status]')).toBeNull();
+    server.pairing = {...server.pairing, state:'canceled'};
+    await tick(1500);
+    expect(screen.getByText(t('auth.canceled'))).toBeTruthy();
+    expect(screen.queryByText(t('auth.codeExpired'))).toBeNull();
+    expect(screen.queryByText('------')).toBeNull();
+    fireEvent.click(screen.getByRole('button',{name:t('auth.requestNewCode')}));
+    await flush();
+    expect(screen.getByText('492610')).toBeTruthy();
+    expect(fetcher.mock.calls.map(call => call[1].method)).not.toContain('DELETE');
   });
 
   it('cancels by the actual request ID and returns to Token login', async () => {

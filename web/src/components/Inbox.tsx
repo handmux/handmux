@@ -76,7 +76,9 @@ export default function Inbox({
 
   return (
     <>
-      <button className="topbar-icon inbox-btn" onClick={onToggle} aria-label={t('inbox.title')} title={t('inbox.title')}>
+      <button className="topbar-icon inbox-btn" onClick={onToggle} aria-expanded={open} aria-haspopup="dialog"
+        aria-description={(['needs','done','error','working'] as const).map(key => VIEW_LABEL[key] + ' ' + counts[key]).join(', ')}
+        aria-label={t('inbox.title')} title={t('inbox.title')}>
         <InboxIcon />
         {top && <span className={`inbox-dot ${top}`} aria-hidden="true" />}
       </button>

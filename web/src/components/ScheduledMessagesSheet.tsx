@@ -442,7 +442,7 @@ export default function ScheduledMessagesSheet({ scope, run, onClose, controller
 
   const title = page === 'list' ? t('scheduled.title') : page === 'detail' ? t('scheduled.detail')
     : t(editor?.task ? 'scheduled.edit' : editor?.exception ? 'scheduled.reschedule' : 'scheduled.add');
-  const activeCount = snapshot?.tasks.filter(task => task.state === 'active' && task.enabled).length;
+  const activeCount = snapshot?.tasks.filter(task => task.state === 'active').length;
   const tasks = snapshot?.tasks.filter((task) => task.state === tab) ?? [];
   if (tab === 'ended') tasks.sort((a, b) => (b.endedAt ?? b.lastAt ?? 0) - (a.endedAt ?? a.lastAt ?? 0));
   const items: Selection[] = tab === 'exceptions'

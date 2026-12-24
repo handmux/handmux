@@ -150,3 +150,42 @@ it('indexes the continuous settings list on desktop and keeps the same settings 
   show('mobile');
   expect(container.querySelector('.settings-index')).toBeNull();
 });
+
+it('allows three persisted navigation densities only in desktop mode', () => {
+  const key = 'handmux.desktop.navigation.density';
+  localStorage.removeItem(key);
+  const show = mode => act(() => root.render(<Settings open deviceMode={mode} onClose={vi.fn()} termRef={termRef} />));
+  show('desktop');
+  act(() => row('设备模式').click());
+  expect(row('标准').getAttribute('aria-pressed')).toBe('true');
+  act(() => row('紧凑').click());
+  expect(localStorage.getItem(key)).toBe('compact');
+  act(() => row('宽松').click());
+  expect(localStorage.getItem(key)).toBe('relaxed');
+  show('tablet');
+  expect(row('宽松')).toBeUndefined();
+  show('desktop');
+  expect(row('宽松').getAttribute('aria-pressed')).toBe('true');
+  localStorage.removeItem(key);
+});
+
+it('shields the workspace, wraps desktop Tab and restores focus after dismissal', () => {
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  try {
+    opener.focus();
+    const close = vi.fn();
+    const show = open => act(() => root.render(<Settings open={open} deviceMode="desktop" onClose={close} termRef={termRef} />));
+    show(true);
+    const dismiss = container.querySelector('.settings-dismiss');
+    expect(document.activeElement).toBe(dismiss);
+    dismiss.dispatchEvent(new KeyboardEvent('keydown', { key:'Tab', shiftKey:true, bubbles:true, cancelable:true }));
+    expect(document.activeElement).toBe([...container.querySelectorAll('button:not(:disabled), a[href]')].at(-1));
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key:'Tab', bubbles:true, cancelable:true }));
+    expect(document.activeElement).toBe(dismiss);
+    act(() => container.querySelector('.settings-page-shield').click());
+    expect(close).toHaveBeenCalledOnce();
+    show(false);
+    expect(document.activeElement).toBe(opener);
+  } finally { opener.remove(); }
+});

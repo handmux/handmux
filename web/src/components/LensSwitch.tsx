@@ -1,7 +1,6 @@
+import { t } from '../i18n';
 // The swap icon switches views in one tap. The accessible name and tooltip name the target view.
 export type WorkspaceLens = 'terminal' | 'chat';
-
-const LABEL: Record<WorkspaceLens, string> = { terminal: '终端', chat: '对话' };
 
 // Two stacked horizontal arrows pointing opposite ways — the standard iOS swap icon. currentColor so it
 // inherits the button's text colour in either theme.
@@ -22,7 +21,7 @@ export interface LensSwitchProps {
 
 export default function LensSwitch({ value, onChange }: LensSwitchProps) {
   const next = value === 'chat' ? 'terminal' : 'chat';
-  const label = `切换到${LABEL[next]}视图`;
+  const label = t(next === 'chat' ? 'lens.toChat' : 'lens.toTerminal');
   return (
     <button
       type="button"

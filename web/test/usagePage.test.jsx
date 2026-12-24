@@ -910,7 +910,7 @@ describe('UsagePage', () => {
       latestSuccess: { providerType: 'deepseek', isAvailable: true, balances: [] },
     };
     getAgentUsage.mockResolvedValue({ agents: [] });
-    getApiAccounts.mockResolvedValue([]);
+    getApiAccounts.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([saved]);
     createApiAccount.mockResolvedValue(saved);
     await render(); await settle();
     const apiTab = [...container.querySelectorAll('[role="tab"]')][1];
@@ -941,6 +941,13 @@ describe('UsagePage', () => {
       providerType: 'deepseek', credential: { kind: 'apiKey', value: sentinel },
     }), expect.any(AbortSignal));
     expect(container.textContent).not.toContain(sentinel);
+    expect(container.querySelector('[data-account-id="account-2"]')).toBeTruthy();
+    expect(container.querySelector('.api-balance-global-error').textContent).toMatch(/账户列表可能已过期|out of date/);
+    await act(async () => container.querySelector('.api-balance-retry').click());
+    await settle();
+    expect(container.querySelector('.api-balance-global-error')).toBeNull();
+    expect(getApiAccounts).toHaveBeenCalledTimes(3);
+    expect(createApiAccount).toHaveBeenCalledOnce();
   });
 
   it('passes the mocked keyboard inset through the portal to the centered account form', async () => {
@@ -1016,6 +1023,22 @@ describe('UsagePage', () => {
     expect(container.querySelector('.api-balance-card .api-balance-account-error')).not.toBeNull();
     expect(container.querySelector('.api-balance-global-error')).toBeNull();
     expect(container.textContent).not.toContain('Before refresh');
+  });
+
+  it('does not present unknown accounts as empty or allow replacing them, and retries in place', async () => {
+    getAgentUsage.mockResolvedValue({agents:[]});
+    getApiAccounts.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]);
+    await render(); await settle();
+    await act(async () => container.querySelectorAll('[role="tab"]')[1].click());
+    await settle();
+    expect(container.querySelector('.api-balance-empty')).toBeNull();
+    expect(container.querySelector('.api-balance-add-row').disabled).toBe(true);
+    await act(async () => container.querySelector('.api-balance-retry').click());
+    await settle();
+    expect(getApiAccounts).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('.api-balance-empty')).toBeTruthy();
+    expect(container.querySelector('.api-balance-add-row').disabled).toBe(false);
+    expect(container.querySelector('.api-balance-retry')).toBeNull();
   });
 
   it('shows the storage recovery hint when the first account load is unavailable', async () => {
@@ -1193,7 +1216,7 @@ describe('UsagePage', () => {
     };
     const added = { ...existing, id: 'account-added', name: 'DeepSeek', updatedAt: 2 };
     getAgentUsage.mockResolvedValue({ agents: [] });
-    getApiAccounts.mockResolvedValue([existing]);
+    getApiAccounts.mockResolvedValueOnce([existing]).mockResolvedValue([existing, added]);
     deleteApiAccount.mockRejectedValue(new Error('offline'));
     createApiAccount.mockResolvedValue(added);
     await render(); await settle();
@@ -1226,6 +1249,8 @@ describe('UsagePage', () => {
     await settle();
     expect(container.querySelector('.api-balance-global-error')).toBeNull();
     expect(container.textContent).toContain('DeepSeek');
+    expect(container.textContent).toContain('Existing');
+    expect(getApiAccounts).toHaveBeenCalledTimes(2);
   });
 
   it('does not resurrect an account deleted while its Provider query fails', async () => {

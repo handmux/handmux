@@ -1,3 +1,4 @@
+import { wrapModalTab } from '../hooks/useModalFocusTrap.js';
 import { useNavigationDensity } from './desktopNavigationDensity.js';
 import { useToast } from '../overlays/Toast.js';
 import type { DeviceKind, DeviceMode } from '../desktopInput.js';
@@ -366,7 +367,14 @@ function UpdateNotice({ updateInfo }: { updateInfo: UpdateInfo | null | undefine
           </ul>
         </details>
       )}
-      <div className="settings-update-how">{t('settings.update_how')} <code>handmux update</code></div>
+      <details className="settings-update-how">
+        <summary>{t('settings.update_host')}</summary>
+        <div>{t('settings.update_choose')}</div>
+        <div>npm · <code>handmux update</code></div>
+        <div>Homebrew · <code>brew upgrade handmux</code></div>
+        <div>{t('settings.update_restart')}</div>
+        <code>handmux restart</code>
+      </details>
     </div>
   );
 }
@@ -400,7 +408,22 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   const [notifyMsg, setNotifyMsg] = useState('');
   const [notifyDisableConfirm, setNotifyDisableConfirm] = useState(false);
   const [scriptPushKey, setScriptPushKey] = useState<string | null>(null);
+  const device = deviceMode === 'auto' ? detectedDevice : deviceMode;
+  const dialog = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open || device !== 'desktop') return;
+    const previous = document.activeElement;
+    dialog.current?.querySelector<HTMLElement>('.settings-dismiss')?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected && !previous.closest('[inert]'))
+        previous.focus({ preventScroll: true });
+    };
+  }, [open, device]);
+  useLayoutEffect(() => {
+    if (open && device === 'desktop' && !recoveryOpen && document.activeElement === document.body)
+      dialog.current?.querySelector<HTMLElement>('.settings-page-back')?.focus({ preventScroll: true });
+  }, [open, device, page, recoveryOpen, notifyDisableConfirm]);
   const rootScrollRef = useRef(0);
 
   const notificationsSupported = pushSupported();
@@ -455,11 +478,13 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
     if (delta < 0 && next > size) return; // a fitted font can already be smaller than 8px
     const applied = termRef.current?.setFontSize?.(next);
     if (applied == null) setFont(next);
+    window.dispatchEvent(new Event('handmux:terminal-preferences'));
     setTerminalFont({ size: applied ?? next, auto: false });
   };
   const autoFont = (): void => {
     termRef.current?.autoFont?.();
     clearFont();
+    window.dispatchEvent(new Event('handmux:terminal-preferences'));
     setTerminalFont({ size: null, auto: true });
   };
   const stepConversationFont = (delta: -1 | 1): void => {
@@ -470,7 +495,7 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   const toggleDocHl = (on: boolean): void => {
     setDocHl(on);
     setDocHighlight(on);
-    termRef.current?.setDocHighlight?.(on);
+    window.dispatchEvent(new Event('handmux:terminal-preferences'));
   };
 
   const setNotificationEnabled = async (enabled: boolean): Promise<void> => {
@@ -584,7 +609,6 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
 
   const detectedLabel = detectedDevice ? t(`settings.device_mode_${detectedDevice}`) : null;
   const deviceLabel = t(`settings.device_mode_${deviceMode}`);
-  const device = deviceMode === 'auto' ? detectedDevice : deviceMode;
   const index = ['general','terminal','chat','agent_integration','notifications','voice','about'];
   const rootContent = (
     <>
@@ -804,7 +828,15 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
   };
 
   return (
-    <div className="settings-page" data-device={device} {...(recoveryOpen ? { inert: '' as const } : {})} aria-hidden={recoveryOpen} role="dialog" aria-label={t('settings.title')} aria-modal="true">
+    <>
+    {device === 'desktop' && <div className="settings-page-shield" aria-hidden="true"
+      onClick={() => { if (!recoveryOpen && !notifyDisableConfirm) onClose(); }} />}
+    <div ref={dialog} className="settings-page" data-device={device}
+      onKeyDown={event => {
+        if (device !== 'desktop' || event.key !== 'Tab' || event.defaultPrevented
+          || !event.currentTarget.contains(event.target as Node)) return;
+        wrapModalTab(event.currentTarget.querySelector<HTMLElement>('[role="alertdialog"]') ?? event.currentTarget, event);
+      }} {...(recoveryOpen ? { inert: '' as const } : {})} aria-hidden={recoveryOpen} role="dialog" aria-label={t('settings.title')} aria-modal="true">
       <SettingsHeader root={page === 'root'} close={device === 'desktop' ? onClose : undefined} title={page === 'root' ? t('settings.title') : t(DETAIL_TITLE[page])}
         onBack={page === 'root' ? onClose : page === 'deviceHistory' ? () => setPage('devices') : backToRoot} />
       {(device === 'desktop' || device === 'tablet') && page === 'root' && (
@@ -840,5 +872,6 @@ export default function Settings({ open, onClose, termRef, onOpenChangelog = () 
         </div>
       )}
     </div>
+    </>
   );
 }
