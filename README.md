@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/readme-banner.png" alt="handmux" width="420"></p>
 
-<p align="center">🌐 <b>English</b> &nbsp;·&nbsp; 🇨🇳 <a href="README.zh-CN.md"><b>中文</b></a></p>
+<p align="center"><strong>Your terminal and agents, wherever you go.</strong></p>
 
-<p align="center"><a href="https://handmux.com"><b>handmux.com</b></a></p>
+<p align="center">🌐 <b>English</b> &nbsp;·&nbsp; 🇨🇳 <a href="README.zh-CN.md"><b>中文</b></a> &nbsp;·&nbsp; <a href="https://handmux.com/">handmux.com</a> &nbsp;·&nbsp; <a href="https://handmux.com/docs">Docs</a></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/handmux"><img src="https://img.shields.io/npm/v/handmux?color=cb3837&logo=npm" alt="npm"></a>
@@ -11,43 +11,35 @@
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.16-339933?logo=node.js&logoColor=white" alt="node"></a>
 </p>
 
-> **Your terminal and agents, wherever you go.**
-
-handmux is a free, open-source tool you host on your computer. Open the same live tmux terminal in your phone’s browser. Find an agent by project, answer its questions, review the Git diff and try the site running on your computer. No phone app or handmux account required.
-
-<p align="center">
-  <img src="assets/handmux-run.gif" alt="handmux: say what you need, Claude Code writes it, then tap the filename to preview the result" width="280">
-  &nbsp;&nbsp;
-  <img src="assets/handmux-doc.gif" alt="handmux: a push pings you when a pane needs you, and you review the git repo and each agent's usage" width="280">
-  <br>
-  <em>Left: ask Claude Code to write a document and preview it. Right: receive a notification and check Git and usage.</em>
-</p>
-
-**[📖 Docs](https://handmux.com/docs)** · **[🧭 Roadmap](ROADMAP.md)** · **[📝 Changelog](CHANGELOG.md)** · **[📦 npm](https://www.npmjs.com/package/handmux)**
+handmux is free, open source and self-hosted. Pick up an agent conversation on your phone, run tests in the same tmux terminal, review the Git diff and try the updated page. No phone app or handmux account required.
 
 ## Quick start
 
-Install on your computer. On macOS, Homebrew also installs Node and tmux.
+Choose one way to install and start handmux on your computer.
 
-```bash
-brew install handmux/tap/handmux
-```
-
-If you already have Node ≥ 22.16 and tmux ≥ 3.0, you can use npm instead.
+**npm** · Requires Node ≥ 22.16 and tmux ≥ 3.0.
 
 ```bash
 npm i -g handmux
-```
-
-Start the server on your computer.
-
-```bash
 handmux start
 ```
 
-On the same trusted network, scan the QR code with your phone and enter the token shown on your computer. If asked to authorize the browser, run `handmux auth device add` on your computer and check the request against your phone before approving.
+**Homebrew** · On macOS, Homebrew also installs Node and tmux.
 
-The QR code contains only the address. Treat the token like a password and authorize only your own browsers. [Connection and authorization guide](https://handmux.com/docs#quickstart)
+```bash
+brew install handmux/tap/handmux
+handmux start
+```
+
+Connect both devices to the same trusted network. Scan the QR code with your phone and enter the token displayed separately on your computer. If prompted, run `handmux auth device add` on the computer and check the request against your phone before approving.
+
+Keep the token private and approve only your own devices. [Connection and authorization guide](https://handmux.com/docs#quickstart)
+
+<p align="center">
+  <a href="https://handmux.com/#see"><img src="assets/workflow-zh.gif" alt="Continue a Codex chat, run tests, inspect the Git diff and try a signup form on your phone" width="320"></a><br>
+  <em>Mobile development · Sample project in Chinese</em><br>
+  <a href="https://handmux.com/#overview">Inbox, web preview and usage demo (Chinese) →</a>
+</p>
 
 ## Where do you want to pick up?
 
@@ -63,7 +55,7 @@ The QR code contains only the address. Treat the token like a password and autho
 - **Check the result** — review Git diffs and branch history, then preview a running site or static folder.
 - **Work with files** — search within source files, edit Markdown and HTML, and transfer files in either direction.
 - **Capture ideas** — keep notes per window or set up voice input.
-- **Track usage** — check supported agent subscription limits and configured API balances.
+- **[Track usage](https://handmux.com/docs#usage)** — check supported agent subscription limits and configured API balances.
 - **Recover a workspace** — rebuild tmux windows and pane layouts from a saved snapshot after a reboot.
 
 Run `handmux agent list` to see local integrations. Available chat actions vary by agent. [Integration guide](https://handmux.com/docs#cmd-agent) · [Projects](https://handmux.com/docs#projects) · [History](https://handmux.com/docs#history)
@@ -78,7 +70,7 @@ Run handmux on macOS, Linux or [WSL2 on Windows](https://handmux.com/docs#window
 
 ## Feedback & community
 
-Hit a bug, or wish handmux did something? [**Open an issue**](https://github.com/handmux/handmux/issues) — that's the channel that actually gets tracked (Chinese or English both welcome). Users in China can also join the [**WeChat user group**](https://handmux.com/#community).
+Report bugs or suggest features in English or Chinese on [**GitHub Issues**](https://github.com/handmux/handmux/issues). You can also join the [**WeChat user group**](https://handmux.com/#community).
 
 ## Contributors
 

@@ -44,9 +44,10 @@ server/LICENSE
 # superpowers brainstorm artifacts
 .superpowers/
 
-# stray uploads / temp artifacts (real site assets are svg/png/gif — an mp4 in site/ is a test upload;
-# .uploading-<hex> is an interrupted-upload temp file that should never be committed)
+# Ignore stray uploads except the two published demos.
 site/*.mp4
+!site/handmux-mobile.mp4
+!site/handmux-at-a-glance.mp4
 *.uploading-*
 
 # per-release bilingual GitHub-release notes draft (consumed by release.sh, never committed)

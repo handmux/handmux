@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/readme-banner.png" alt="handmux" width="420"></p>
 
-<p align="center">🌐 <a href="README.md">English</a> &nbsp;·&nbsp; 🇨🇳 <b>中文</b></p>
+<p align="center"><strong>随时随地，掌控你的终端和Agent</strong></p>
 
-<p align="center"><a href="https://handmux.com"><b>handmux.com</b></a></p>
+<p align="center">🌐 <a href="README.md">English</a> &nbsp;·&nbsp; 🇨🇳 <b>中文</b> &nbsp;·&nbsp; <a href="https://handmux.com/zh">handmux.com</a> &nbsp;·&nbsp; <a href="https://handmux.com/docs">使用指南</a></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/handmux"><img src="https://img.shields.io/npm/v/handmux?color=cb3837&logo=npm" alt="npm"></a>
@@ -11,43 +11,35 @@
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.16-339933?logo=node.js&logoColor=white" alt="node"></a>
 </p>
 
-> **随时随地，掌控你的终端和Agent**
-
-handmux 是开源免费的自托管工具。电脑上跑着的 tmux 终端，手机浏览器打开就能接着用。按项目找到正在工作的 Agent，回复它的问题，查看 Git 改动，再打开电脑上的开发网站验收。手机免装 App，无需注册 handmux 账号。
-
-<p align="center">
-  <img src="assets/handmux-run.gif" alt="handmux:说出需求,Claude Code 写好,点文件名即可预览结果" width="280">
-  &nbsp;&nbsp;
-  <img src="assets/handmux-doc.gif" alt="handmux:需要你时推送提醒,查看 git 仓库和每个 agent 的用量" width="280">
-  <br>
-  <em>左图演示用 Claude Code 写文档并预览，右图演示接收通知、查看 Git 和用量。</em>
-</p>
-
-**[📖 文档](https://handmux.com/docs)** · **[🧭 路线图](ROADMAP.md#中文)** · **[📝 更新日志](CHANGELOG.md)** · **[📦 npm](https://www.npmjs.com/package/handmux)**
+handmux 是运行在你电脑上的开源免费工具。用手机接着和 Agent 对话，切到同一个 tmux 终端跑测试，查看 Git 改动，再亲手试用刚改好的网页。免装 App，无需注册 handmux 账号。
 
 ## 快速上手
 
-在电脑上任选一种方式安装。macOS 可用 Homebrew 一起安装 Node 和 tmux。
+在电脑上选择一种方式安装并启动。
 
-```bash
-brew install handmux/tap/handmux
-```
-
-已安装 Node ≥ 22.16 和 tmux ≥ 3.0 的用户也可用 npm。
+**npm** · 已安装 Node ≥ 22.16 和 tmux ≥ 3.0。
 
 ```bash
 npm i -g handmux
-```
-
-在电脑上启动服务。
-
-```bash
 handmux start
 ```
 
-手机连到同一可信网络，扫码打开地址，输入电脑显示的 Token。首次连接如提示设备授权，在电脑上运行 `handmux auth device add`，核对手机上的授权信息后确认。
+**Homebrew** · macOS 上可同时安装 Node 和 tmux。
 
-二维码只包含地址。请像保管密码一样保管 Token，只授权自己的浏览器。[连接与授权指南](https://handmux.com/docs#quickstart)
+```bash
+brew install handmux/tap/handmux
+handmux start
+```
+
+手机和电脑连到同一可信网络。扫码打开地址，输入电脑单独显示的 Token。若提示授权，在电脑上运行 `handmux auth device add`，核对手机上的信息后确认。
+
+请妥善保管 Token，只授权自己的设备。[连接与授权指南](https://handmux.com/docs#quickstart)
+
+<p align="center">
+  <a href="https://handmux.com/zh#see"><img src="assets/workflow-zh.gif" alt="在手机上继续 Codex 对话，运行测试，检查 Git 改动并预览报名页" width="320"></a><br>
+  <em>手机开发 · 示例项目</em><br>
+  <a href="https://handmux.com/zh#overview">看收件箱、网页预览与用量演示 →</a>
+</p>
 
 ## 从哪里接着做？
 
@@ -63,7 +55,7 @@ handmux start
 - **检查结果** — 对照 Git 差异和分支历史，预览电脑上运行的网站或静态目录。
 - **处理文件** — 搜索源码、编辑 Markdown 和 HTML，在手机和电脑间传文件。
 - **随手记录** — 在窗口里记下想法，也可配置语音输入。
-- **跟踪用量** — 查看支持的 Agent 订阅额度和已配置的 API 余额。
+- **[跟踪用量](https://handmux.com/docs#usage)** — 查看支持的 Agent 订阅额度和已配置的 API 余额。
 - **恢复工作区** — 电脑重启后，可从保存的记录重建 tmux 窗口和分屏布局。
 
 运行 `handmux agent list` 查看本机接入情况。不同 Agent 支持的对话操作有所不同。[接入指南](https://handmux.com/docs#cmd-agent) · [项目](https://handmux.com/docs#projects) · [历史对话](https://handmux.com/docs#history)
@@ -78,7 +70,7 @@ handmux start
 
 ## 反馈与交流
 
-遇到 bug、或者希望 handmux 多干点什么?[**发个 Issue**](https://github.com/handmux/handmux/issues)——这是真正会被跟踪处理的渠道(中英文都行)。也欢迎加入**用户微信群**,反馈直达、用法交流:
+欢迎用中文或英文在 [**GitHub Issues**](https://github.com/handmux/handmux/issues) 反馈问题和建议，也可以扫码加入**用户微信群**交流用法。
 
 <img src="https://handmux.com/wechat-qr.png" alt="微信用户群:扫码加作者微信,备注 handmux" width="180">
 
