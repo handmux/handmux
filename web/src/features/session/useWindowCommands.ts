@@ -5,7 +5,7 @@ import { pickId, withNavigationWindows } from '../../workspace/navigation.js';
 import { useCallback } from 'react';
 import { t } from '../../i18n';
 import { getLastPane, remember, renameBoundSession,
-  moveBoundSession as moveBoundSessionInStorage, renameWindowIdeas } from '../../storage.js';
+  moveBoundSession as moveBoundSessionInStorage } from '../../storage.js';
 import { getSessionTopology, getWindows, getPanes, createWindow, renameSession, deleteSession,
   renameWindow, ApiError } from '../../api.js';
 import { reportBound } from '../../push.js';
@@ -15,7 +15,7 @@ import { useLongPress } from '../../hooks/useLongPress.js';
 import { writeSessionHash } from '../../hashRoute.js';
 import { sessionCandidates } from './sessionCandidates.js';
 import { sessionRenameTarget } from './windowTargets.js';
-import { legacyRexWindowIdeaName, migrateRexWindowIdeas } from '../ideas/windowIdentity.js';
+import { renameTmuxIdeas, legacyRexWindowIdeaName, migrateRexWindowIdeas } from '../ideas/windowIdentity.js';
 import type { useWindowDialogs } from './useWindowDialogs.js';
 import type { useNavigationState } from '../../workspace/useNavigationState.js';
 import type { useProjectForms } from '../project/useProjectForms.js';
@@ -173,8 +173,12 @@ export function useWindowCommands({ windowDialogs, workspace, forms, boundSessio
       const sessionName = target.sessionName ?? current?.session?.name;
       if (!sessionName || !sessionId) return;
       const rex = isRexWindowAddress(target.id);
-      if (!rex) migrateWindowIdeas(() => renameWindowIdeas(sessionName, target.name || target.id, newName));
       const windows = await getWindows(sessionId, { fresh: true }).catch(windowRefreshFailed);
+      if (!rex) {
+        const known = windows ?? (current?.session.id === sessionId ? current.windows : null);
+        if (known) migrateWindowIdeas(() => renameTmuxIdeas(sessionName, target, newName, known));
+        else toast.warning(t('app.windowIdeasNotMoved'));
+      }
       if (!windows) return;
       if (rex) {
         migrateWindowIdeas(() => migrateRexWindowIdeas(sessionName,

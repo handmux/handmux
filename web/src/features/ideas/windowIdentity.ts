@@ -1,5 +1,5 @@
 import { t } from '../../i18n';
-import { getIdeas, setIdeas } from '../../storage.js';
+import { getIdeas, setIdeas, renameWindowIdeas } from '../../storage.js';
 import { isRexWindowAddress } from '../../terminalSessions.js';
 import type { HostWindow } from '../../workspace/types.js';
 
@@ -24,4 +24,29 @@ export function migrateRexWindowIdeas(sessionName: string, windows: readonly Pic
     if (!getIdeas(sessionName, key).length) setIdeas(sessionName, key, legacy);
   }
   setIdeas(sessionName, oldName, []);
+}
+
+type NamedWindow = Pick<HostWindow,'id'|'name'>;
+const tmuxKey = (window: NamedWindow) => '\0tmux:' + JSON.stringify([window.name,window.id]);
+
+// Retain the legacy name bucket for the oldest unambiguous window. A duplicate
+// that has saved its own list must keep it even after the other window closes.
+export function tmuxIdeaKey(session: string, window: NamedWindow, windows: readonly NamedWindow[]): string {
+  const own = tmuxKey(window);
+  if (getIdeas(session,own).length) return own;
+  const older = windows.some(other => other.name === window.name && other.id !== window.id
+    && other.id.localeCompare(window.id,'en',{numeric:true}) < 0 && !getIdeas(session,tmuxKey(other)).length);
+  return older ? own : window.name || window.id;
+}
+
+export function renameTmuxIdeas(session: string, before: NamedWindow, name: string, windows: readonly NamedWindow[]): void {
+  if (before.name === name) return;
+  const previous = windows.map(window => window.id === before.id ? before : window);
+  const source = tmuxIdeaKey(session,before,previous);
+  if (!getIdeas(session,source).length) return;
+  const collision = windows.some(window => window.id !== before.id && window.name === name)
+    || getIdeas(session,name).length > 0;
+  const destination = collision ? tmuxKey({...before,name}) : name;
+  if (getIdeas(session,destination).length) throw new Error('Idea destination already occupied');
+  renameWindowIdeas(session,source,destination);
 }
