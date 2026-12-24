@@ -11,92 +11,70 @@
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.16-339933?logo=node.js&logoColor=white" alt="node"></a>
 </p>
 
-> **一部手机,一整套移动 Vibe Coding 驾驶舱。** 基于 tmux——电脑上一行命令、手机扫码,你正跑着的会话、Claude Code、Codex、git、预览、文档全到手里,创造力随时随地都在你手上。
+> **随时随地，掌控你的终端和Agent**
 
-handmux 把电脑上的**同一个实时 tmux 工作区**带到手机或桌面浏览器。你可以继续使用 Claude Code、Codex、Pi 或任何终端工具，查看改动、处理确认、预览应用和传输文件，而不用另开一套远程会话。它完全开源、自托管，手机无需安装 App，也无需注册 handmux 账号。
+handmux 是开源免费的自托管工具。电脑上跑着的 tmux 终端，手机浏览器打开就能接着用。按项目找到正在工作的 Agent，回复它的问题，查看 Git 改动，再打开电脑上的开发网站验收。手机免装 App，无需注册 handmux 账号。
 
 <p align="center">
   <img src="assets/handmux-run.gif" alt="handmux:说出需求,Claude Code 写好,点文件名即可预览结果" width="280">
   &nbsp;&nbsp;
   <img src="assets/handmux-doc.gif" alt="handmux:需要你时推送提醒,查看 git 仓库和每个 agent 的用量" width="280">
   <br>
-  <em>真实手机浏览器、真实 pane——左:说出需求,Claude Code 直接写好,点文件名即可预览;右:需要你时推送提醒,查看 git 仓库与各 agent 用量。</em>
+  <em>左图演示用 Claude Code 写文档并预览，右图演示接收通知、查看 Git 和用量。</em>
 </p>
 
 **[📖 文档](https://handmux.com/docs)** · **[🧭 路线图](ROADMAP.md#中文)** · **[📝 更新日志](CHANGELOG.md)** · **[📦 npm](https://www.npmjs.com/package/handmux)**
 
-## 快速上手 · 约一分钟
+## 快速上手
 
-**电脑上**需要 tmux 和 Node ≥ 22.16(手机只要个浏览器)。二选一:
-
-**Homebrew —— macOS 首选** · 顺带帮你装好 Node + tmux:
+在电脑上任选一种方式安装。macOS 可用 Homebrew 一起安装 Node 和 tmux。
 
 ```bash
 brew install handmux/tap/handmux
 ```
 
-**npm —— 任意平台** · 若你已经有 Node:
+已安装 Node ≥ 22.16 和 tmux ≥ 3.0 的用户也可用 npm。
 
 ```bash
 npm i -g handmux
 ```
 
-然后跑起来:
+在电脑上启动服务。
 
 ```bash
-handmux start        # 仅本机 / 同 wifi,不对外暴露
+handmux start
 ```
 
-`start` 会打印一个**二维码**(外加地址和 token)。**手机扫它**——token 在码里,首次打开即登录。你会看到自己真实的 tmux 会话,点一个就开始操作。
+手机连到同一可信网络，扫码打开地址，输入电脑显示的 Token。首次连接如提示设备授权，在电脑上运行 `handmux auth device add`，核对手机上的授权信息后确认。
 
-想从**任何地方**都连得上?加一个参数开一条免费公网 HTTPS 链接:
+二维码只包含地址。请像保管密码一样保管 Token，只授权自己的浏览器。[连接与授权指南](https://handmux.com/docs#quickstart)
 
-```bash
-handmux start --tunnel cloudflare   # 即时公网地址(自动装 cloudflared)
-```
+## 从哪里接着做？
 
-> 隧道类型、自建、Windows/WSL2、完整命令与参数 → 见 **[文档](https://handmux.com/docs)**。
+- **按项目找。** 把同一目录下的 Agent 和终端放在一起，给 Agent 起名、分配职责，随时查看分支和最近提交。
+- **直接进终端。** 在手机和电脑上操作同一个 tmux 窗口和分屏，继续运行 Shell、编辑器或其他命令行工具。
+- **找回以前的对话。** 在项目或终端中搜索当前目录下 Codex、Claude Code、CodeBuddy 或 Pi 的历史对话，选中后接着聊。
 
-## 为什么是 handmux
+## 手机上能做什么？
 
-- **🧶 同一个工作区，到处继续。** 手机操控的是电脑上正在运行的真实 tmux pane，不是截图，也不是另一套云端会话。
-- **🔔 不必守着 Agent。** 随时查看哪些 pane 正在工作或等你处理，需要时收到通知并在手机上确认。
-- **🧰 完整的移动开发驾驶舱。** 终端、Agent 对话、Git、预览、文档、文件、用量和想法收集集中在一起。
-- **🔒 天生自托管。** 浏览器连接你自己的电脑，中间没有 handmux 账号服务或中转服务器。
+- **跟进任务** — 从收件箱找到等待处理的 Agent，接收通知，回复问题或确认权限。
+- **阅读和分享** — 在对话中查看代码、表格、公式和 Mermaid 图表，把回答生成长截图。
+- **安排后续工作** — 排队发送消息，或定时把指令交给 Agent。
+- **检查结果** — 对照 Git 差异和分支历史，预览电脑上运行的网站或静态目录。
+- **处理文件** — 搜索源码、编辑 Markdown 和 HTML，在手机和电脑间传文件。
+- **随手记录** — 在窗口里记下想法，也可配置语音输入。
+- **跟踪用量** — 查看支持的 Agent 订阅额度和已配置的 API 余额。
+- **恢复工作区** — 电脑重启后，可从保存的记录重建 tmux 窗口和分屏布局。
 
-## 功能一览
-
-- **实时终端**——手机和电脑操控同一个 tmux pane，支持历史记录、物理键盘输入和原生复制粘贴。
-- **Agent 对话**——以流式对话操作 Codex；可选的 Claude Code 与 Pi 接入也能在支持的对话流程里使用同一个工作区。
-- **收件箱与确认**——集中查看多个 pane、接收推送，并远程处理权限或计划确认。
-- **Git 与预览**——查看仓库，并从浏览器打开运行中的网站、内网页面或静态目录。
-- **文档与文件**——打开可读文件、听文档朗读，并双向上传、下载或分享文件。
-- **想法与语音**——按窗口保存想法，并通过支持的讯飞或腾讯识别模式输入文字。
-- **用量概览**——查看支持的 Agent 订阅额度和已配置 API 服务商余额，完整密钥不会返回浏览器。
-- **会话韧性**——弱网下自动恢复连接，电脑重启后可恢复已保存的 tmux 工作区结构。
-- **脚本推送**——通过 `handmux push` 从本地脚本或 CI 向手机发送通知。
-- **零安装 PWA**——添加到主屏即可全屏使用，支持中文、English、日本語和 한국어。
-
-## Agent 接入
-
-Codex 接入已内置；Pi 和 Claude Code 接入可按需开启：
-
-```bash
-handmux codex [args...]
-handmux pi [args...]
-handmux agent enable pi
-handmux agent enable claude
-```
-
-状态、关闭、兼容和 reload 行为见 **[Agent 接入文档](https://handmux.com/docs#cmd-agent)**。
+运行 `handmux agent list` 查看本机接入情况。不同 Agent 支持的对话操作有所不同。[接入指南](https://handmux.com/docs#cmd-agent) · [项目](https://handmux.com/docs#projects) · [历史对话](https://handmux.com/docs#history)
 
 ## 连接方式
 
-默认由浏览器直连你自己的电脑。离开家庭或办公网络时，可使用公网地址，或通过自己的 Cloudflare、natapp、cpolar、SSH 配置建立隧道。详见 **[连接文档](https://handmux.com/docs#tunnels)**。
+保持电脑开机、联网且不休眠。可信局域网可直连，外网访问可使用自己的 HTTPS 入口或选择隧道。handmux 不运营终端中转服务，使用第三方隧道时流量会经过该服务商。[连接指南](https://handmux.com/docs#tunnels)
 
 ## 环境要求
 
-电脑需 **Node ≥ 22.16** 与 **tmux ≥ 3.0**;手机只要浏览器。**Windows** 请装进 **WSL2**(真 Linux 内核 + 真 tmux)——见 [文档](https://handmux.com/docs#windows)。
+电脑支持 macOS、Linux 和 [Windows 上的 WSL2](https://handmux.com/docs#windows)。手机只需浏览器，也可添加到主屏幕。
 
 ## 反馈与交流
 

@@ -11,92 +11,70 @@
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A522.16-339933?logo=node.js&logoColor=white" alt="node"></a>
 </p>
 
-> **One phone, a whole mobile vibe-coding cockpit.** Built on tmux — one command on your computer, scan a QR, and your live session, Claude Code, Codex, git, previews and docs are all in your hand, creativity ready wherever you are.
+> **Your terminal and agents, wherever you go.**
 
-handmux puts the *same live tmux workspace* from your computer in any phone or desktop browser. Keep coding with Claude Code, Codex, Pi, or any terminal tool; review changes, answer prompts, preview apps, and move files without starting a separate remote session. It is self-hosted, open-source, and needs no phone app or handmux account.
+handmux is a free, open-source tool you host on your computer. Open the same live tmux terminal in your phone’s browser. Find an agent by project, answer its questions, review the Git diff and try the site running on your computer. No phone app or handmux account required.
 
 <p align="center">
   <img src="assets/handmux-run.gif" alt="handmux: say what you need, Claude Code writes it, then tap the filename to preview the result" width="280">
   &nbsp;&nbsp;
   <img src="assets/handmux-doc.gif" alt="handmux: a push pings you when a pane needs you, and you review the git repo and each agent's usage" width="280">
   <br>
-  <em>Real phone browser, real panes — say what you need and Claude Code writes it, then tap a filename to preview (left); a push pings you when needed, and you review the git repo &amp; each agent's usage (right).</em>
+  <em>Left: ask Claude Code to write a document and preview it. Right: receive a notification and check Git and usage.</em>
 </p>
 
 **[📖 Docs](https://handmux.com/docs)** · **[🧭 Roadmap](ROADMAP.md)** · **[📝 Changelog](CHANGELOG.md)** · **[📦 npm](https://www.npmjs.com/package/handmux)**
 
-## Quick start · about a minute
+## Quick start
 
-Your computer needs tmux and Node ≥ 22.16; the phone just needs a browser. Pick one:
-
-**Homebrew — macOS (recommended)** · installs Node + tmux for you:
+Install on your computer. On macOS, Homebrew also installs Node and tmux.
 
 ```bash
 brew install handmux/tap/handmux
 ```
 
-**npm — any platform** · if you already have Node:
+If you already have Node ≥ 22.16 and tmux ≥ 3.0, you can use npm instead.
 
 ```bash
 npm i -g handmux
 ```
 
-Then run it:
+Start the server on your computer.
 
 ```bash
-handmux start        # local / same-wifi, nothing exposed
+handmux start
 ```
 
-`start` prints a **QR code** (plus a URL and token). **Scan it with your phone** — the token rides in the code, so you're signed in on first open. You'll see your real tmux session; tap one and start driving.
+On the same trusted network, scan the QR code with your phone and enter the token shown on your computer. If asked to authorize the browser, run `handmux auth device add` on your computer and check the request against your phone before approving.
 
-Want to reach it from **anywhere**? Add one flag for a free public HTTPS link:
+The QR code contains only the address. Treat the token like a password and authorize only your own browsers. [Connection and authorization guide](https://handmux.com/docs#quickstart)
 
-```bash
-handmux start --tunnel cloudflare   # instant public URL (cloudflared auto-installed)
-```
+## Where do you want to pick up?
 
-> Tunnel types, self-hosting, Windows/WSL2, and the full command & flag reference → see the **[docs](https://handmux.com/docs)**.
+- **Open a project.** Group agents and terminals by directory, assign names and roles, and check the branch and recent commits.
+- **Go straight to the terminal.** Use the same tmux windows and panes on your phone and computer with your usual shell, editor or CLI.
+- **Return to a conversation.** From either view, search the current directory’s Codex, Claude Code, CodeBuddy or Pi history and continue a previous conversation.
 
-## Why handmux
+## What can you do from your phone?
 
-- **🧶 One workspace, everywhere.** Your phone drives the real tmux panes already running on your computer—not a screenshot or a separate cloud session.
-- **🔔 Stop babysitting agents.** See which panes are working or waiting, get notified when you are needed, and approve from your phone.
-- **🧰 A complete coding cockpit.** Terminal, Agent conversations, Git, previews, docs, files, usage, and idea capture stay together.
-- **🔒 Self-hosted by design.** Your browser connects to your computer; handmux runs no account service or relay in between.
+- **Follow tasks** — find agents waiting in the inbox, get notifications, answer questions and review permission requests.
+- **Read and share** — view code, tables, math and Mermaid diagrams in chat and share an answer as a long screenshot.
+- **Plan follow-ups** — queue messages or schedule instructions for later.
+- **Check the result** — review Git diffs and branch history, then preview a running site or static folder.
+- **Work with files** — search within source files, edit Markdown and HTML, and transfer files in either direction.
+- **Capture ideas** — keep notes per window or set up voice input.
+- **Track usage** — check supported agent subscription limits and configured API balances.
+- **Recover a workspace** — rebuild tmux windows and pane layouts from a saved snapshot after a reboot.
 
-## Features
-
-- **Live terminal** — use the same tmux pane from phone and desktop, with history, physical-keyboard input, and native copy/paste.
-- **Agent conversations** — work with Codex in a streaming chat view; optional Claude Code and Pi integrations bring the same workspace into their supported conversation flows.
-- **Inbox and approvals** — follow multiple panes, receive push notifications, and answer permission or plan prompts remotely.
-- **Git and previews** — review repositories and open running sites, intranet pages, or static folders from the browser.
-- **Docs and files** — open readable files, listen to documents, and upload, download, or share files in either direction.
-- **Ideas and voice** — keep notes per window and dictate text through supported iFlytek or Tencent recognition modes.
-- **Usage at a glance** — view supported Agent subscription limits and configured API-provider balances without exposing full keys to the browser.
-- **Resilient sessions** — reconnect across weak networks and restore saved tmux workspace structure after a restart.
-- **Script push** — send a notification to your phone from local scripts or CI with `handmux push`.
-- **Zero-install PWA** — add it to your home screen for a full-screen experience in English, Chinese, Japanese, or Korean.
-
-## Agent integration
-
-Codex integration is built in. Pi and Claude Code integration are optional:
-
-```bash
-handmux codex [args...]
-handmux pi [args...]
-handmux agent enable pi
-handmux agent enable claude
-```
-
-See the **[Agent integration guide](https://handmux.com/docs#cmd-agent)** for status, disable, compatibility, and reload behavior.
+Run `handmux agent list` to see local integrations. Available chat actions vary by agent. [Integration guide](https://handmux.com/docs#cmd-agent) · [Projects](https://handmux.com/docs#projects) · [History](https://handmux.com/docs#history)
 
 ## Connectivity
 
-The default is a direct connection to your own computer. For access away from home or work, use a public address or a tunnel on your own Cloudflare, natapp, cpolar, or SSH setup. See the **[connectivity guide](https://handmux.com/docs#tunnels)**.
+Keep your computer awake and online. Connect directly on a trusted LAN or use your own HTTPS endpoint or tunnel for remote access. handmux operates no terminal relay. Third-party tunnels route traffic through the provider you choose. [Connectivity guide](https://handmux.com/docs#tunnels)
 
 ## Requirements
 
-Your computer needs **Node ≥ 22.16** and **tmux ≥ 3.0**; the phone just needs a browser. On **Windows**, run it inside **WSL2** (a real Linux kernel + real tmux) — see the [docs](https://handmux.com/docs#windows).
+Run handmux on macOS, Linux or [WSL2 on Windows](https://handmux.com/docs#windows). On your phone, use a browser or add the site to your home screen.
 
 ## Feedback & community
 

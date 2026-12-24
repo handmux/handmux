@@ -32,16 +32,14 @@ notice work that needs attention
 
 ### Where the product is today
 
-handmux currently acts as a **self-hosted, tmux-native remote development cockpit**:
+handmux runs on your own computer and gives you two ways to continue work in a browser.
 
-- it connects to the same real tmux panes used on the computer;
-- it provides live terminal output, mobile and desktop input, session management, and workspace recovery;
-- it brings together agent status, notifications, Git, files, documents, previews, and usage;
-- it supports multiple connection paths without operating a handmux data relay.
+- Open a project to find its agents, terminals, Git status and files together.
+- Open a terminal to control live tmux windows and panes. Local Rex support is experimental.
+- In either view, resume Codex, Claude Code, CodeBuddy or Pi conversations from directory history.
+- Review questions and approvals, inspect changes, preview sites and share answers as screenshots.
 
-The current phase is about making this cockpit trustworthy enough to depend on every day. The future phase
-expands it from controlling running sessions to managing the projects, agents, and capabilities that make
-up the entire development environment.
+The next steps build on these workflows with better reliability, task isolation and capability management.
 
 ### Product model
 
@@ -57,7 +55,7 @@ Machine
         │   └── connectivity and recovery
         ├── Agent sessions
         │   ├── Claude Code
-        │   ├── Codex
+        │   ├── Codex, CodeBuddy, Pi
         │   └── future agent drivers
         ├── Capability environment
         │   ├── project instructions
@@ -88,7 +86,7 @@ Machine
 2. **Self-hosted data path by default.** Connectivity stays pluggable; operating a hosted terminal-data
    relay is not a prerequisite for using the product.
 3. **tmux-native continuity.** The same live pane is more valuable than a disconnected remote copy.
-4. **Agent-neutral core.** Claude Code, Codex, and future agents use adapters around shared session,
+4. **Agent-neutral core.** Claude Code, Codex, CodeBuddy, Pi and future agents use adapters around shared session,
    transcript, status, capability, and recovery contracts.
 5. **Complete workflows over isolated features.** A feature matters when it helps complete the
    notice → inspect → decide → verify → continue loop.
@@ -129,7 +127,7 @@ Focus:
   flow;
 - preserve strong origin, cookie, device, and SSRF boundaries before replacing the existing dynamic
   preview path;
-- finish Codex conversation-view support and move transcript/status behavior behind agent-neutral drivers;
+- improve consistency between conversation history and live status across agent integrations;
 - add a read-only Capability Center showing the effective instructions, skills, plugins, MCP connections,
   hooks, and subagents for each agent and project.
 
@@ -195,9 +193,9 @@ security/compliance review. It is exploration, not a current delivery commitment
 | **P0** | Terminal, input, reconnection, recovery, performance, diagnostics, and real-device reliability. |
 | **P1** | Read-only capability inventory and health diagnostics. |
 | **P1** | Built-in browser and the remote result-verification loop. |
-| **P1** | Codex conversation view and agent-neutral session/transcript contracts. |
+| **P1** | Consistent conversation history and live status across agents. |
 | **P2** | Safe Agent installation/upgrades, skill/plugin/MCP lifecycle management, and project capability declarations. |
-| **P2** | Project grouping, project overview, and optional worktree workflows. |
+| **P2** | Extend project views with task isolation and optional worktree workflows. |
 | **P2** | Opt-in workspace-recovery extensions such as selected startup commands or checkpoint import/export. |
 | **P3 / Explore** | Multi-machine directory, central static client, WebRTC/signalling, and advanced multi-agent coordination. |
 
@@ -253,15 +251,14 @@ handmux 将发展为一个**运行在用户自己机器上的开发环境控制�
 
 ### 当前产品方向
 
-handmux 当前是一个**自托管、以 tmux 为底座的远程开发驾驶舱**：
+handmux 运行在自己的电脑上，手机或桌面浏览器都可以接着工作。
 
-- 手机和电脑操作的是同一个真实 tmux pane；
-- 提供实时终端、手机与电脑输入、会话管理和工作区恢复；
-- 把 Agent 状态、通知、Git、文件、文档、预览和用量集中到一起；
-- 支持多种连接路径，但 handmux 自身不经营终端数据中继。
+- 打开项目，集中查看 Agent、终端、Git 状态和文件。
+- 打开终端，直接操控 tmux 窗口和分屏，也可试用本机 Rex 支持。
+- 在两个视角下都能从目录历史中继续 Codex、Claude Code、CodeBuddy 或 Pi 的对话。
+- 回复问题、处理审批、检查改动、预览网站，或把回答生成长截图分享。
 
-当前阶段的重点，是让这套驾驶舱可靠到可以每天依赖。未来阶段则从“控制正在运行的会话”继续扩展到
-“管理构成整个开发环境的项目、Agent 和能力”。
+接下来会继续提升这些操作的可靠性，完善任务隔离和能力管理。
 
 ### 产品模型
 
@@ -277,7 +274,7 @@ handmux 当前是一个**自托管、以 tmux 为底座的远程开发驾驶舱*
         │   └── 连接与恢复
         ├── Agent 会话
         │   ├── Claude Code
-        │   ├── Codex
+        │   ├── Codex, CodeBuddy, Pi
         │   └── 未来的 Agent driver
         ├── 能力环境
         │   ├── 项目指令
@@ -306,7 +303,7 @@ handmux 当前是一个**自托管、以 tmux 为底座的远程开发驾驶舱*
 1. **用户机器是真相源。** handmux 不把代码或执行迁移到 handmux 云端。
 2. **默认保持自托管数据路径。** 连接方式可插拔；使用产品不应依赖 handmux 运营终端数据中继。
 3. **坚持 tmux 原位连续性。** 操作同一个真实 pane，比创建一个断开的远程副本更重要。
-4. **核心保持 Agent-neutral。** Claude Code、Codex 和未来 Agent 通过共享的会话、转录、状态、
+4. **核心保持 Agent-neutral。** Claude Code、Codex、CodeBuddy、Pi 和未来 Agent 通过共享的会话、转录、状态、
    能力与恢复契约接入。
 5. **完整流程优先于孤立功能。** 功能必须帮助完成“发现 → 查看 → 决策 → 验证 → 继续”闭环。
 6. **先读后写。** 能力和配置管理从盘点、诊断开始，只有作用域、影响和恢复方式明确后才增加写操作。
@@ -338,7 +335,7 @@ handmux 当前是一个**自托管、以 tmux 为底座的远程开发驾驶舱*
 - 提供内置浏览器路径，访问开发电脑上的 localhost 服务、内网系统和普通网页；
 - 把终端链接、预览、Git 改动、文件和通知串成完整验证流程；
 - 在替换现有动态预览前，先守住 Origin、Cookie、设备隔离和 SSRF 安全边界；
-- 完成 Codex 对话视图，让转录和状态行为进入 Agent-neutral driver；
+- 持续改善各 Agent 历史对话与实时运行状态的一致性；
 - 增加只读的“能力中心”，按 Agent 和项目展示实际生效的指令、Skill、Plugin、MCP、Hook 和
   Subagent。
 
@@ -394,9 +391,9 @@ handmux 应复用现有 Agent 生态和市场，不需要另建一套 handmux Pl
 | **P0** | 终端、输入、重连、恢复、性能、诊断和真机可靠性。 |
 | **P1** | 只读的能力盘点与健康诊断。 |
 | **P1** | 内置浏览器与远程结果验证闭环。 |
-| **P1** | Codex 对话视图与 Agent-neutral 会话/转录契约。 |
+| **P1** | 各 Agent 的对话历史和实时状态一致性。 |
 | **P2** | Agent 的安全安装与升级、Skill/Plugin/MCP 生命周期管理和项目能力声明。 |
-| **P2** | 项目归类、项目总览和可选 worktree 工作流。 |
+| **P2** | 在项目视角中完善任务隔离和可选的 worktree 工作流。 |
 | **P2** | 用户明确开启的工作区恢复增强，例如启动命令、checkpoint 导入导出。 |
 | **P3 / 探索** | 多机器目录、中心静态客户端、WebRTC/信令和高级多 Agent 协作。 |
 

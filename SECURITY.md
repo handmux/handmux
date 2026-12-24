@@ -21,20 +21,22 @@ handmux is pre-1.0; only the latest released version receives security fixes.
 
 ## Security model (what to expect)
 
-- **The access token is the only thing protecting your session.** Every request requires it. The QR
-  code carries the token (scan it to sign in one-tap); the printed plain link is token-free and safe to
-  share. Treat the token — and the token-bearing QR — like a password. If you don't pass `--token`, one
-  is generated and printed on start.
-- **Secrets stay on the server.** VAPID and iFlytek keys live only in your config file (written `0600`);
-  the phone receives only short-lived signed URLs, never the keys.
-- **Tunnels expose the URL, not extra trust.** A tunnel makes the URL reachable from anywhere; the token
-  still gates everything. Rotate the token (restart with a new `--token`) if the token (or the QR that
-  carries it) leaks.
-- **The git viewer is read-only** and never writes to your working tree.
+- **Protect the token and your authorized browsers.** The startup QR code contains the address only.
+  Enter the token separately. New installations also enable trusted-device and address checks.
+  Check your settings on upgraded installations. If device protection is off, anyone with the token
+  and access to the service can control your terminal.
+- **Approve only requests you recognize.** Check the browser and address before approving. Revoke lost
+  devices and replace exposed tokens using `handmux setup`. Save and restart to apply the change.
+  Restarting alone does not rotate a saved token.
+  See the [authorization guide](https://handmux.com/docs#cmd-auth).
+- **Use a trusted network.** Local HTTP does not encrypt traffic. For remote access use HTTPS and
+  choose your tunnel or reverse proxy carefully. A public URL makes the service reachable remotely.
+- **Authorized access includes writes.** The terminal can run commands with your user permissions.
+  File edits can change the working tree, and a confirmed Git fetch can update remote-tracking refs.
 
 ## Out of scope
 
-- Attacks that require already knowing the access token (the token *is* the auth boundary).
+- Attacks that require already knowing the access token.
 - Running handmux bound to a public interface **without** a tunnel/proxy and **without** a token — that's
   a misconfiguration, not a vulnerability.
 - Third-party tunnel providers (Cloudflare) and their infrastructure.

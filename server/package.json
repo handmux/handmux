@@ -1,7 +1,7 @@
 {
   "name": "handmux",
   "version": "0.42.0",
-  "description": "A mobile vibe-coding cockpit — built on tmux: drive your live session, Claude Code / Codex — anything a terminal can run — from your phone.",
+  "description": "Control your live tmux terminals and coding agents from a phone browser. Self-hosted, with project views, conversation history, Git diffs and site previews.",
   "type": "module",
   "license": "AGPL-3.0-only",
   "author": "yuanyuanzijin",
@@ -18,6 +18,8 @@
     "mobile",
     "terminal",
     "claude-code",
+    "codex",
+    "codebuddy",
     "remote",
     "pwa"
   ],
