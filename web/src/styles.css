@@ -2278,6 +2278,9 @@ button.cmd-text { background: none; border: none; text-align: left; }
 
 /* ── File viewer (bottom-sheet) ───────────────────────────────────────────── */
 .file-sheet {
+  --tool-muted: #8b98a5;
+  --tool-accent: #81b9ff;
+  --tool-selection: rgba(var(--blue-rgb), .14);
   position: fixed;
   inset: 0;
   z-index: var(--z-overlay-workspace);
@@ -3783,8 +3786,7 @@ button.cmd-text { background: none; border: none; text-align: left; }
    surface (bubbles, activity chips, gate, composer) recolours from one place and the user can pick a
    tone in Settings. All three tones are WARM (the brand's amber/gold family, cf. the landing page:
    olive-black #0a0b09 · cream #ece6d4 · amber #ffb454). Default = 暖夜 (dusk) on `.app`; `data-chat-tone`
-   overrides it. Files, Git and browser panels share these tokens through toolTone.css.
-   The terminal and application chrome retain their own palette.
+   overrides it. Tools, terminal and application chrome retain their own palette.
    ---- 暖夜 dusk (DEFAULT — warm dark) ----
    Refined palette (对标 Bear/Things/Raycast 暖夜档): the base is a deep warm charcoal with a whisper of
    red, NOT a muddy brown; ink is a warm white; surfaces are SOLID warm greys that layer by lightness

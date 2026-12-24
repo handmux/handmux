@@ -1562,7 +1562,7 @@ export default {
   'settings.chat_tone_dusk': '暖夜',
   'settings.chat_tone_ink': '暖金',
   'settings.chat_tone_light': '暖黄',
-  'settings.chat_tone_hint': '对话、文件、Git 和网页预览共用配色。网页内容保留原色。',
+  'settings.chat_tone_hint': '仅调整对话配色。文件、Git 和浏览器保留原配色。',
   'settings.path_highlight': '高亮文件路径',
   'settings.path_highlight_hint': '给终端里可点开的文件路径加底色。无论开关与否，路径都可点开。',
   'settings.whats_new': '新功能',

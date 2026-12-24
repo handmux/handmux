@@ -30,6 +30,25 @@ async function check(engine, files) {
       window.SpeechSynthesisUtterance = class {};
     });
     await page.goto('https://fixture.test/');
+    // Portals inherit chat tokens even when tools use their own palette.
+    const palettes = await page.evaluate(() => {
+      const portal = document.body.appendChild(document.createElement('div'));
+      portal.className = 'chat-tone-surface';
+      const results = [];
+      for (const dock of ['', 'desktop-tool-sheet']) {
+        for (const [tool, tabs] of [['file-manager','file-tabs'], ['git-sheet','file-tabs'], ['browser-sheet','browser-tabs']]) {
+          portal.innerHTML = `<div class="file-sheet open ${tool} ${dock}"><div class="${tabs}"></div></div>`;
+          for (const tone of ['dusk','ink','light']) {
+            portal.dataset.chatTone = tone;
+            const panel = portal.firstElementChild;
+            results.push([getComputedStyle(panel).backgroundColor, getComputedStyle(panel.firstElementChild).backgroundColor]);
+          }
+        }
+      }
+      portal.remove();
+      return results;
+    });
+    for (const colors of palettes) assert.deepEqual(colors, ['rgb(11, 15, 20)', 'rgb(17, 22, 29)']);
     await page.locator('.browser-consent-enable').click();
     await page.locator('.doc-player button').first().click();
     await page.locator('.doc-player button').last().click();
@@ -94,10 +113,13 @@ async function check(engine, files) {
 }
 
 async function main() {
+  const entryStyles = require('node:fs').readFileSync('src/main.tsx','utf8')
+    .split('\n').filter(line => /^import ['"].*\.css['"]/.test(line))
+    .map(line => line.replace('./','./src/')).join('\n');
   const {outputFiles} = await build({
     stdin:{loader:'tsx',resolveDir:process.cwd(),contents:`
       import {createRoot} from 'react-dom/client';
-      import './src/styles.css';
+      ${entryStyles}
       import './src/components/desktopToolContents.css';
       import AgentInteractionLayer from './src/components/AgentInteractionLayer.tsx';
       import './src/overlays/desktopPanels.css';

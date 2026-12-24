@@ -1565,7 +1565,7 @@ export default {
   'settings.chat_tone_dusk': 'Warm Dusk',
   'settings.chat_tone_ink': 'Warm Gold',
   'settings.chat_tone_light': 'Warm Cream',
-  'settings.chat_tone_hint': 'Chat, Files, Git and the browser share this colour tone. Web pages keep their own colours.',
+  'settings.chat_tone_hint': 'Applies only to chat. Files, Git and the browser keep their original colours.',
   'settings.path_highlight': 'Highlight file paths',
   'settings.path_highlight_hint': 'Tint tappable file paths in the terminal. Paths stay tappable either way.',
   'settings.whats_new': "What's new",

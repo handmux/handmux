@@ -6,9 +6,6 @@ import ErrorBoundary from './components/ErrorBoundary.js';
 import { registerServiceWorker } from './sw-register.js';
 import './styles.css';
 import './desktopLayout.css';
-import './components/toolTone.css';
-import './components/gitTone.css';
-import './components/browserTone.css';
 
 declare global {
   interface Window {

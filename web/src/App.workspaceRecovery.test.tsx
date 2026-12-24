@@ -1423,7 +1423,7 @@ describe('App project guideline file viewer',()=>{
     const app = requiredElement(document, '.app');
     const bar = within(requiredElement(app, '.topbar'));
     const tool = (name:string) => bar.getByRole('button',{name});
-    const checkToolTone = (selector: string) => {
+    const checkToolPortal = (selector: string) => {
       const panel = requiredElement(document, selector);
       expect(panel.closest('.chat-tone-surface')?.getAttribute('data-chat-tone')).toBe('light');
     };
@@ -1431,7 +1431,7 @@ describe('App project guideline file viewer',()=>{
     await flush();
     expect(tool('文件').getAttribute('aria-pressed')).toBe('true');
     const files = requiredElement(document,'.desktop-tool-sheet.open');
-    checkToolTone('.file-manager.open');
+    checkToolPortal('.file-manager.open');
     const divider = screen.getByRole('separator',{name:'调整工具栏宽度'});
     const resizeWorkspace = (width: number) => {
       vi.stubGlobal('innerWidth', width);
@@ -1455,13 +1455,13 @@ describe('App project guideline file viewer',()=>{
     fireEvent.keyDown(window,{key:'Escape'});
     expect(app.dataset.toolExpanded).toBeUndefined();
     resize(false);
-    checkToolTone('.git-sheet.open');
+    checkToolPortal('.git-sheet.open');
     resize(true);
     expect(app.dataset.tool).toBe('git');
     fireEvent.click(tool('网页预览器'));
     await flush();
     expect(app.dataset.tool).toBe('browser');
-    checkToolTone('.browser-sheet.open');
+    checkToolPortal('.browser-sheet.open');
     fireEvent.click(tool('文件'));
     await flush();
     expect(requiredElement(document,'.desktop-tool-sheet.open')).toBe(files);
