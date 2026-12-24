@@ -4,20 +4,17 @@ import { useEscapeLayer } from '../hooks/useEscapeLayer.js';
 import { OverlayPortal } from '../overlays/OverlayHost.js';
 import type { ReactNode } from 'react';
 
-// App-wide upload lock: while a file is uploading, a full-screen backdrop swallows every tap so the
-// user can't stumble into other actions mid-transfer — the ONLY control is Cancel. Two phases:
-// 'sending' shows a real % bar (bytes leaving the browser); once the body is flushed it flips to
-// 'processing' — an indeterminate spinner labelled "receiving on server", because past 100%-sent the
-// remaining wait (server write + response, often behind nginx/a tunnel) has nothing left to measure.
-export default function UploadOverlay(): ReactNode {
+// A single transfer owns cancellation. Desktop leaves other panes interactive.
+export default function UploadOverlay({desktop = false}: {desktop?: boolean}): ReactNode {
   const job = useUploadJob();
-  useEscapeLayer(job.active, cancelUpload);
+  useEscapeLayer(job.active && !desktop, cancelUpload);
   if (!job.active) return null;
   const sending = job.phase === 'sending';
   const pct = Math.round((job.pct || 0) * 100);
   return (
     <OverlayPortal>
-      <div className="upload-overlay" role="alertdialog" aria-modal="true" aria-label={t('upload.title')}>
+      <div className={desktop ? 'upload-progress' : 'upload-overlay'} role={desktop ? 'status' : 'alertdialog'}
+        aria-modal={desktop ? undefined : true} aria-label={t('upload.title')}>
         <div className="upload-card">
           {job.label && <div className="upload-card-label">{job.label}</div>}
           {sending ? (

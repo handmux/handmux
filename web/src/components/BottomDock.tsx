@@ -1,6 +1,6 @@
 import { IdeaButton } from '../features/ideas/IdeaButton.js';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { isImeKey } from '../keyboardEvent.js';
+import { isDraftSendKey, isImeKey } from '../keyboardEvent.js';
 import type {
   ButtonHTMLAttributes,
   Dispatch,
@@ -60,7 +60,9 @@ export interface BottomDockProps {
   micAvailable?: boolean;
   voiceMode?: AsrMode;
   desktopUnified?: boolean;
+  commandEnter?: boolean;
   draftKey?: string;
+  onDraftSubmitting?: (active:boolean) => void;
   onDraftSubmitted?: () => void;
   onDraftDismiss?: () => void;
   terminalFocused?: boolean;
@@ -71,6 +73,7 @@ export interface BottomDockProps {
 export interface BottomDockHandle {
   fill(text: string): void;
   insert?(text: string): boolean;
+  insertOwner?: object;
   keepKeyboardForGesture(): boolean;
   hideKeyboard(): void;
   composerFocused(): boolean;
@@ -195,7 +198,7 @@ function BottomDock({
   pane, access, onAuthFail, onInputError, onKey: onKeyProp, onText: onTextProp, cwd = null, agent = null, windowId = null,
   recent = [], onSent, onRemoveRecent, shortcuts = null, micAvailable = false,
   voiceMode = 'streaming',
-  desktopUnified = false, draftKey, onDraftSubmitted, onDraftDismiss, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
+  desktopUnified = false, commandEnter = false, draftKey, onDraftSubmitting, onDraftSubmitted, onDraftDismiss, terminalFocused = false, onReturnToTerminal, onLeaveTerminal,
 }: BottomDockProps, fwdRef: ForwardedRef<BottomDockHandle>) {
   // Preserve the input DOM while live authority is rechecked. Each revoke/regrant or
   // carrier change invalidates callbacks, native picker returns and queued upload files.
@@ -831,6 +834,7 @@ function BottomDock({
     const text = value;
     submitInFlightRef.current = true;
     setSubmitting(true);
+    onDraftSubmitting?.(true);
     stopVoiceForSubmit();
     try {
       await sendText(pane, text, enter);
@@ -853,6 +857,7 @@ function BottomDock({
     } finally {
       submitInFlightRef.current = false;
       setSubmitting(false);
+      onDraftSubmitting?.(false);
     }
   };
   const send = () => submitDraft(true);
@@ -905,17 +910,16 @@ function BottomDock({
   };
 
   const onComposerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (!desktopUnified || isImeKey(event.nativeEvent)) return;
-    if (event.key === 'Escape') {
+    if (desktopUnified && event.key === 'Escape' && !isImeKey(event.nativeEvent)) {
       event.preventDefault();
       ref.current?.blur();
       if (onDraftDismiss) onDraftDismiss();
       else onReturnToTerminal?.();
       return;
     }
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (isDraftSendKey(event.nativeEvent, desktopUnified, commandEnter)) {
       event.preventDefault();
-      void send();
+      if (!event.repeat) void send();
     }
   };
 
@@ -986,7 +990,7 @@ function BottomDock({
   // single tap on the terminal dismisses the keyboard (blur whichever field — command capture or composer —
   // currently holds it; a no-op when it's already down). Kept synchronous inside the tap gesture.
   useImperativeHandle(fwdRef, () => ({
-    fill: pick, insert: pick,
+    fill: pick, insert: pick, insertOwner: accessOwner,
     keepKeyboardForGesture: () => {
       const active = document.activeElement;
       const keyboardOpen = physicalKeyboardUp()
@@ -1032,7 +1036,8 @@ function BottomDock({
     setValue((v) => (v && !/\s$/.test(v) ? `${v} ${text}` : v + text));
     requestAnimationFrame(() => {
       if (!isAccessCurrent(accessOwner)) return;
-      if (focusComposer) ref.current?.focus();
+      if (focusComposer && (!desktopUnified || document.activeElement === document.body
+        || document.activeElement === ref.current)) ref.current?.focus();
       autoGrow(ref.current);
     });
   };

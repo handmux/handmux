@@ -1,3 +1,4 @@
+import { useModalFocusTrap } from '../hooks/useModalFocusTrap.js';
 import { IdeaButton } from '../features/ideas/IdeaButton.js';
 import { observeConversationColumn } from './conversationColumn.js';
 import type { ScheduledClock } from '../scheduledMessagesPresentation.js';
@@ -8,7 +9,7 @@ import { useScheduledMessagesSnapshot } from '../hooks/useScheduledMessagesSnaps
 import ScheduledMessagesSheet from './ScheduledMessagesSheet.js';
 import type { AgentRunRef } from '../agentCatalog.js';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { isImeKey } from '../keyboardEvent.js';
+import { isDraftSendKey, isImeKey } from '../keyboardEvent.js';
 import { ArrowUpIcon, GearIcon, PlusIcon, StopIcon, ClockIcon } from './icons.jsx';
 import { t } from '../i18n';
 import {
@@ -71,6 +72,7 @@ export interface AgentConversationComposerProps {
   busy: boolean;
   activity?: ConversationActivity;
   desktop?: boolean;
+  commandEnter?: boolean;
   conversation: AgentConversationController;
   deliveryPaused?: boolean;
   submissionScope?: string;
@@ -89,6 +91,7 @@ export interface AgentConversationComposerProps {
   onSlashCommand?: (text: string) => Promise<boolean>;
   chatTone?: string;
   keyboardInset?: number;
+  observationPaused?: boolean;
   scheduledRun?: AgentRunRef | null;
   onScheduledClock?: (clock: ScheduledClock) => void;
   tmuxSession?: string;
@@ -101,6 +104,7 @@ function AgentConversationComposer({
   busy,
   activity,
   desktop = false,
+  commandEnter = false,
   conversation,
   deliveryPaused = false,
   submissionScope,
@@ -120,6 +124,7 @@ function AgentConversationComposer({
   chatTone = 'dusk',
   keyboardInset = 0,
   scheduledRun = null,
+  observationPaused = false,
   onScheduledClock,
   tmuxSession = '',
   paneId = '',
@@ -166,6 +171,16 @@ function AgentConversationComposer({
   const submitting = submittingOwner === editOwner;
   const [error, setError] = useState<string | null>(null);
   const [stopConfirm, setStopConfirm] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const stopDialog = useRef<HTMLDivElement>(null);
+  const cancelStop = useRef<HTMLButtonElement>(null);
+  const stopTrigger = useRef<HTMLButtonElement>(null);
+  const stopAttempt = useRef<typeof sendOwner | null>(null);
+  const closeStop = () => {
+    if (!conversation.interrupting && !stopAttempt.current) setStopConfirm(false);
+  };
+  useModalFocusTrap({ active: stopConfirm, dialogRef: stopDialog, initialFocusRef: cancelStop,
+    returnFocusRef: stopTrigger, onClose: closeStop, preventFocusScroll: true });
   const scheduledScope = { tmuxSession, paneId };
   const scheduledScopeKey = JSON.stringify([tmuxSession, paneId, agentId, sessionId]);
   const [scheduledOpen, setScheduledOpen] = useState<string | null>(null);
@@ -242,6 +257,7 @@ function AgentConversationComposer({
     submissionRef.current = null;
     setSubmittingOwner(null);
     setError(null);
+    stopAttempt.current = null;
     setStopConfirm(false);
     setEditOpen(false);
     autoGrow(ref.current);
@@ -267,7 +283,7 @@ function AgentConversationComposer({
   const displayDescriptor = pendingTarget ? null : conversation.displayDescriptor ?? conversation.descriptor;
   const capabilities = displayDescriptor?.capabilities;
   const canSend = canSendConversation(capabilities);
-  const scheduled = useScheduledMessagesSnapshot(scheduledScope, !!tmuxSession && !!paneId && canSend,
+  const scheduled = useScheduledMessagesSnapshot(scheduledScope, !observationPaused && !!tmuxSession && !!paneId && canSend,
     conversation.scheduleChanges, scheduledOpen === scheduledScopeKey);
   useEffect(() => {
     onScheduledClock?.({ key: scheduledScopeKey, now: scheduled.snapshot?.serverNow, sampledAt: scheduled.sampledAt });
@@ -299,7 +315,7 @@ function AgentConversationComposer({
       submission.deferred = appendConversationDraft(submission.deferred, text);
     }
   };
-  const fill = useCallback((text: string): void => {
+  const fill = useCallback((text: string, focus = true): void => {
     if (!text || !isEditCurrent(editOwner)) return;
     if (draftLockedRef.current) {
       deferText(text);
@@ -309,7 +325,7 @@ function AgentConversationComposer({
     const next = current && !/\s$/.test(current) ? `${current} ${text}` : current + text;
     voiceAnchorRef.current = null;
     saveDraft(next);
-    requestAnimationFrame(() => ref.current?.focus());
+    if (focus) requestAnimationFrame(() => { if (isEditCurrent(editOwner)) ref.current?.focus(); });
   }, [agentId, sessionId, editOwner]);
   const recoveryTarget = useRef({ agentId, sessionId, tmuxSession, paneId, canSend, scheduledRun, descriptor: conversation.descriptor });
   recoveryTarget.current = { agentId, sessionId, tmuxSession, paneId, canSend, scheduledRun, descriptor: conversation.descriptor };
@@ -362,7 +378,7 @@ function AgentConversationComposer({
     const text = paths.length === 1 ? first : paths.every((path) => path.startsWith(dir))
       ? `${dir}{${paths.map((path) => path.slice(dir.length)).join(',')}}`
       : paths.join(' ');
-    fill(text);
+    fill(text, !desktop);
   };
   const { upload, uploadFiles } = useUpload({
     cwd, onPaths: insertPaths, ...(onAuthFail ? { onAuthFail } : {}),
@@ -476,10 +492,17 @@ function AgentConversationComposer({
     }
   };
   const interrupt = async (): Promise<void> => {
-    setError(null);
-    try { await conversation.interrupt(); setStopConfirm(false); }
-    catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : t('chat.stopFailed'));
+    if (stopAttempt.current || conversation.interrupting || sendOwnerRef.current !== sendOwner) return;
+    stopAttempt.current = sendOwner;
+    setStopError(null);
+    try {
+      await conversation.interrupt();
+      if (mountedRef.current && sendOwnerRef.current === sendOwner) setStopConfirm(false);
+    } catch (cause) {
+      if (mountedRef.current && sendOwnerRef.current === sendOwner)
+        setStopError(cause instanceof Error && cause.message ? cause.message : t('chat.stopFailed'));
+    } finally {
+      if (stopAttempt.current === sendOwner) stopAttempt.current = null;
     }
   };
   useLayoutEffect(() => autoGrow(ref.current), [displayValue]);
@@ -590,16 +613,15 @@ function AgentConversationComposer({
             // On phones Enter belongs to the multiline keyboard. Desktop keeps the familiar
             // Enter-to-send / Shift+Enter-to-newline convention used by the mature Chat composer. Escape
             // only releases editor focus; stopping stays on the explicit button.
-            if (!desktop || isImeKey(event.nativeEvent)) return;
-            if (event.key === 'Escape') {
+            if (desktop && event.key === 'Escape' && !isImeKey(event.nativeEvent)) {
               event.preventDefault();
               event.stopPropagation();
               ref.current?.blur();
               return;
             }
-            if (event.key !== 'Enter' || event.shiftKey) return;
+            if (!isDraftSendKey(event.nativeEvent, desktop, commandEnter)) return;
             event.preventDefault();
-            void send();
+            if (!event.repeat) void send();
           }} />
         <div className="cc-actions">
           <div className="cc-actions-left">
@@ -621,7 +643,7 @@ function AgentConversationComposer({
               onToggle={toggleMic} />}
             {currentActivity === 'working' && canInterrupt && (
               <button type="button" className="cc-send cc-stop" aria-label={t('chat.stop')}
-                disabled={conversation.interrupting} onClick={() => setStopConfirm(true)}>
+                disabled={conversation.interrupting} ref={stopTrigger} onClick={() => { setStopError(null); setStopConfirm(true); }}>
                 <StopIcon />
               </button>
             )}
@@ -638,14 +660,15 @@ function AgentConversationComposer({
       {stopConfirm && (
         <OverlayPortal chatTone={chatTone} keyboardInset={keyboardInset}>
           <div className="settings-confirm-backdrop cc-queue-dialog-backdrop"
-            onClick={() => setStopConfirm(false)}>
-            <div className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
+            onClick={closeStop}>
+            <div ref={stopDialog} className="settings-confirm cc-confirm-dialog" role="alertdialog" aria-modal="true"
               aria-label={t('chat.stopTitle')} onClick={(event) => event.stopPropagation()}>
               <h2>{t('chat.stopTitle')}</h2>
               <p>{t('chat.stopBody')}</p>
+              {stopError && <p role="alert">{stopError}</p>}
               <div className="settings-confirm-actions">
-                <button type="button" autoFocus disabled={conversation.interrupting}
-                  onClick={() => setStopConfirm(false)}>{t('common.cancel')}</button>
+                <button type="button" ref={cancelStop} autoFocus disabled={conversation.interrupting}
+                  onClick={closeStop}>{t('common.cancel')}</button>
                 <button type="button" className="danger" disabled={conversation.interrupting}
                   onClick={() => { void interrupt(); }}>{t('chat.stop')}</button>
               </div>

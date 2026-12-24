@@ -8,6 +8,7 @@ import type { useAuthentication } from '../../app/useAuthentication.js';
 import type { useInboxState } from '../inbox/useInboxState.js';
 
 interface Inputs {
+  strictPane?: boolean;
   surface: Pick<ReturnType<typeof useSurface>, 'projectCarrierWritable' | 'projectAccessRef'>;
   workspace: Pick<ReturnType<typeof useNavigationState>, 'current'>;
   handles: Pick<ReturnType<typeof useWorkspaceRefs>, 'termRef'>;
@@ -15,7 +16,7 @@ interface Inputs {
   inboxState: Pick<ReturnType<typeof useInboxState>, 'noteActivity'>;
 }
 
-export function useTerminalInputQueue({ surface, workspace, handles, authentication, inboxState }: Inputs) {
+export function useTerminalInputQueue({ strictPane, surface, workspace, handles, authentication, inboxState }: Inputs) {
   const { projectCarrierWritable, projectAccessRef } = surface;
   const { current } = workspace;
   const { termRef } = handles;
@@ -30,7 +31,7 @@ export function useTerminalInputQueue({ surface, workspace, handles, authenticat
     owner: current?.session.backend ? current.paneId : 'tmux',
     canInput: pane => {
       const live = projectAccessRef.current;
-      const requiresCurrentPane = live.selection || isRexPaneAddress(pane) || isRexPaneAddress(live.paneId);
+      const requiresCurrentPane = strictPane || live.selection || isRexPaneAddress(pane) || isRexPaneAddress(live.paneId);
       return live.terminalReady && (!requiresCurrentPane || live.paneId === pane);
     },
     currentPane: current?.paneId ?? null,

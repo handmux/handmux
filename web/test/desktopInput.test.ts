@@ -77,3 +77,13 @@ describe('desktop terminal page keyboard routing', () => {
     expect(shouldRouteTerminalPageKey({ key: 'F12', target: document.body })).toBe(false);
   });
 });
+
+it('keeps activation keys on desktop overlays out of all terminals', () => {
+  const parent = document.createElement('div');
+  const button = document.createElement('button');
+  parent.append(button);
+  for (const name of ['upload-progress','settings-page','inline-request','conversation-page']) {
+    parent.className = name;
+    for (const key of ['Tab','Enter',' ']) expect(shouldRouteTerminalPageKey({key,target:button})).toBe(false);
+  }
+});

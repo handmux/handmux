@@ -26,3 +26,18 @@ describe('UploadOverlay', () => {
     expect(controller.signal.aborted).toBe(true);
   });
 });
+
+it('keeps desktop input available until explicit upload cancellation', () => {
+  const controller = new AbortController();
+  render(<><input /><UploadOverlay desktop /></>);
+  const editor = screen.getByRole('textbox');
+  editor.focus();
+  act(() => { startUpload(controller, 'draft.png'); });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain('draft.png');
+  fireEvent.keyDown(editor,{key:'Escape'});
+  expect(document.activeElement).toBe(editor);
+  expect(controller.signal.aborted).toBe(false);
+  fireEvent.click(screen.getByRole('button'));
+  expect(controller.signal.aborted).toBe(true);
+});

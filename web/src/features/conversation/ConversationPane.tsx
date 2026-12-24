@@ -44,7 +44,7 @@ interface Inputs {
   entryRequests: Pick<ReturnType<typeof useEntryRequests>,
     'completedEntryRequest' | 'consumeCompletedChatEntry' | 'chatFollowLatest'
   >;
-  preferences: Pick<ReturnType<typeof usePreferences>, 'conversationFontSize'>;
+  preferences: Pick<ReturnType<typeof usePreferences>, 'conversationFontSize' | 'desktopInput'>;
   handles: Pick<ReturnType<typeof useWorkspaceRefs>, 'scheduledClock' | 'agentComposerRef'>;
   projects: Pick<ReturnType<typeof useProjectSelection>, 'projectAgent'>;
   projectOpening: Pick<ReturnType<typeof useProjectOpening>, 'roleTarget'>;
@@ -79,7 +79,7 @@ export function ConversationPane({ chatRecovery, conversationTarget, surface, co
             localStorage.setItem(`tw_lens_${displayWorkspace.paneId}`, 'terminal');
           }} />
       ) : normalizedConversationIdentity ? (
-        <AgentConversationView
+        <AgentConversationView desktop={preferences.desktopInput}
           key={`conversation-view\0${normalizedConversationIdentity.agentId}\0${normalizedConversationIdentity.sessionId}`}
           conversation={projectedConversation}
           queueItems={agentConversationControls.snapshot?.queue?.items ?? []}

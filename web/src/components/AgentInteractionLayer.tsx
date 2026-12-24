@@ -95,12 +95,19 @@ function InteractionDetails({ interaction }: { interaction: InteractionFormData 
 
 interface AgentInteractionLayerProps {
   controller: AgentInteractionController;
+  desktop?: boolean;
   onOpenTerminal?: () => void;
 }
 
 export default function AgentInteractionLayer(props: AgentInteractionLayerProps) {
-  const interaction = props.controller.pending[0] ?? null;
-  return <InteractionForm key={interaction && isClarification(interaction) ? interaction.id : undefined}
+  const [reading, setReading] = useState<PendingAgentInteraction | null>(null);
+  const resolved = reading && props.controller.resolved === reading;
+  useEffect(() => {
+    if (props.controller.resolved && !resolved) props.controller.dismissResolved?.();
+  }, [props.controller, resolved]);
+  const interaction = resolved ? reading : props.controller.pending[0] ?? null;
+  return <InteractionForm key={interaction && JSON.stringify([interaction.runId, interaction.id, interaction.resolutionToken])}
+    desktop={!!props.desktop} resolved={!!resolved} onReading={setReading} request={interaction}
     interaction={interaction} busy={props.controller.respondingId === interaction?.id}
     errorCode={props.controller.error}
     onRespond={(value) => props.controller.respond(interaction!, value)}
@@ -108,6 +115,10 @@ export default function AgentInteractionLayer(props: AgentInteractionLayerProps)
 }
 
 interface InteractionProps {
+  desktop?: boolean;
+  resolved?: boolean;
+  request?: PendingAgentInteraction | null;
+  onReading?(item: PendingAgentInteraction | null): void;
   interaction: InteractionFormData | null;
   busy: boolean;
   errorCode?: AgentInteractionController['error'];
@@ -136,6 +147,13 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
   const dialogTitleId = useId();
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const reviewing = 'review' in props;
+  const desktop = !reviewing && !!props.desktop;
+  const [collapsed, setCollapsed] = useState(false);
+  const request = !reviewing && props.request;
+  const onReading = !reviewing && props.onReading;
+  useEffect(() => {
+    if (onReading) onReading(request && !collapsed ? request : null);
+  }, [request, collapsed, onReading]);
   if (!reviewing && !props.interaction) return null;
   const promptId = !reviewing && (props.conversationQuestion || isClarification(props.interaction!)) ? dialogTitleId : undefined;
   const close = props.onClose;
@@ -143,9 +161,9 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
     : props.interaction?.type === 'approval' || props.interaction?.intent?.endsWith('_approval')
       ? t('agentConversation.approvalTitle') : t('agentConversation.confirmationTitle');
   return <>
-    <div className="settings-backdrop bind-session-backdrop chat-gate-backdrop" onClick={close} />
-    <div className="settings-card bind-session-sheet chat-gate agent-interaction-layer" role="dialog"
-      aria-modal="true" aria-label={title}>
+    {!desktop && <div className="settings-backdrop bind-session-backdrop chat-gate-backdrop" onClick={close} />}
+    <div className={desktop ? "chat-gate agent-interaction-layer inline-request" : "settings-card bind-session-sheet chat-gate agent-interaction-layer"}
+      role={desktop ? "region" : "dialog"} aria-modal={desktop ? undefined : true} aria-label={title}>
       <div className="chat-gate-header"
         onTouchStart={(event) => {
           const point = event.touches[0];
@@ -162,12 +180,17 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
         }}>
         {close && <div className="bind-sheet-grabber" aria-hidden="true"><i /></div>}
         <div className="settings-head">
-          <span className="settings-title">{title}</span>
+          {desktop && !props.resolved
+            ? <button type="button" className="settings-title" aria-expanded={!collapsed}
+                onClick={() => setCollapsed(!collapsed)}>{title} {collapsed ? '▸' : '▾'}</button>
+            : <span className="settings-title">{title}</span>}
+          {!reviewing && props.resolved && <button type="button" className="chat-gate-btn"
+            onClick={() => props.onReading?.(null)}>{t('agentConversation.scopeResolved')} · {t('common.done')}</button>}
           {close && <button type="button" className="settings-close" onClick={close}
             aria-label={t('common.close')}><XIcon /></button>}
         </div>
       </div>
-      <div className="bind-sheet-body">
+      <div className="bind-sheet-body" hidden={collapsed}>
         {reviewing ? (
           <div className="agent-interaction-form">
             {props.review.map(({ prompt, options, answer }, index) => {
@@ -191,7 +214,7 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
 
 function EditableInteraction({
   busy, errorCode, onRespond, conversationQuestion = false, initialText = '', lockedText, checkingDelivery = false,
-  onOpenTerminal, interaction, promptId, initialOption, onDraft,
+  onOpenTerminal, interaction, promptId, initialOption, onDraft, desktop, resolved,
 }: InteractionProps & { promptId: string | undefined }) {
   const [selected, setSelected] = useState<string[]>(() => initialOption ? [initialOption] : []);
   const [text, setText] = useState(initialText);
@@ -206,7 +229,7 @@ function EditableInteraction({
     setError(null);
   }, [interaction?.id, initialText, initialOption]);
   useEffect(() => {
-    if (!interaction || (interaction.type !== 'text' && interaction.type !== 'editor')) return;
+    if (desktop || !interaction || (interaction.type !== 'text' && interaction.type !== 'editor')) return;
     // A pending interaction can arrive while the user is already typing in the conversation Composer.
     // Native autoFocus would steal that focus during hydration and make mobile browsers dismiss and
     // reopen the keyboard. Help only when the page has no other editor focused.
@@ -214,10 +237,10 @@ function EditableInteraction({
     if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       || active instanceof HTMLElement && active.isContentEditable) return;
     textInputRef.current?.focus({ preventScroll: true });
-  }, [interaction?.id, interaction?.type]);
+  }, [desktop, interaction?.id, interaction?.type]);
   if (!interaction) return null;
   const isResponding = (): boolean => busy || responseRef.current?.id === interaction.id;
-  const editingLocked = busy || lockedText !== undefined;
+  const editingLocked = resolved || busy || lockedText !== undefined;
   const canEdit = (): boolean => lockedText === undefined && !isResponding();
   const clarification = conversationQuestion || isClarification(interaction);
   const value = lockedText === undefined ? responseValue(interaction, selected, text, answers, conversationQuestion)
@@ -231,7 +254,11 @@ function EditableInteraction({
   const autoSubmitSelection = (interaction.type === 'select' && !clarification)
     || interaction.type === 'approval'
     || standaloneSelectField !== null;
-  const controllerError = errorCode === 'response_failed'
+  const approval = interaction.type === 'approval' || interaction.intent?.endsWith('_approval');
+  const needsConfirmation = (option: AgentInteractionOption) => approval
+    && option.approvalScope !== 'once' && option.approvalScope !== 'deny';
+  const chosen = interaction.options?.find(option => selected.includes(option.id) && needsConfirmation(option));
+  const controllerError = errorCode === 'check' ? t('agentConversation.scopeCheck') : errorCode === 'response_failed'
     ? t('agentConversation.interactionResponseFailed')
     : errorCode ? t('agentConversation.interactionUnavailable') : '';
   const inlineError = checkingDelivery ? t('chat.sendRetryExpired')
@@ -258,6 +285,7 @@ function EditableInteraction({
         : [...selected, optionId]
       : [optionId];
     setSelected(nextSelected);
+    if (interaction.options?.some(option => option.id === optionId && needsConfirmation(option))) return;
     if (clarification) {
       setText('');
       onDraft?.({ text: '', option: optionId });
@@ -292,6 +320,9 @@ function EditableInteraction({
   const content = (
     <>
       <div className="chat-gate-prompt" id={promptId}>{conversationQuestion ? interaction.prompt : interactionPrompt(interaction)}</div>
+      {approval && interaction.prompt !== interactionPrompt(interaction)
+        && !interaction.details?.length
+        && <div className="agent-interaction-text">{interaction.prompt}</div>}
       <InteractionDetails interaction={interaction} />
       {interaction.options && (
         <div className="chat-gate-options" role={interaction.type === 'multi_select'
@@ -378,7 +409,10 @@ function EditableInteraction({
       {interaction.type === 'local_only' && (
         <div className="chat-gate-hint">{t('agentConversation.interactionTerminal')}</div>
       )}
-      {inlineError && (
+      {chosen && !resolved && <p role="status">{t(chosen.approvalScope === 'turn' ? 'agentConversation.scopeTurn'
+        : chosen.approvalScope === 'session' ? 'agentConversation.scopeSession'
+        : chosen.approvalScope === 'policy' ? 'agentConversation.scopePolicy' : 'agentConversation.scopeUnknown')}</p>}
+      {inlineError && !resolved && (
         <div className="chat-turn-notice is-warning" role="status">
           {inlineError}
         </div>
@@ -388,12 +422,14 @@ function EditableInteraction({
         if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement)
           && event.currentTarget.parentElement?.contains(active)) event.preventDefault();
       }}>
-        {interaction.type === 'local_only' ? (
+        {resolved ? null : interaction.type === 'local_only' ? (
           <button type="button" className="chat-gate-btn primary" onClick={onOpenTerminal}>
             {t('agentConversation.openTerminal')}
           </button>
-        ) : autoSubmitSelection ? null : (
+        ) : autoSubmitSelection && !chosen ? null : (
           <>
+            {chosen && <button type="button" className="chat-gate-btn" disabled={busy}
+              onClick={() => setSelected([])}>{t('common.cancel')}</button>}
             {clarification && interaction.canCancel && (
               <button type="button" className="chat-gate-btn" disabled={busy}
                 onClick={() => respond({ type: 'cancel' })}>{t('common.cancel')}</button>

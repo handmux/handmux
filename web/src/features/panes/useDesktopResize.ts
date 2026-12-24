@@ -24,11 +24,14 @@ export function useDesktopResize(current: CurrentWorkspace, revisions: Map<strin
     const {pane,axis} = intent;
     const bump = () => revisions.set(windowId,(revisions.get(windowId) ?? 0) + 1);
     bump();
+    const start = revisions.get(windowId);
+    const active = () => alive.current && revisions.get(windowId) === start;
+    let observed: HostPane[] | undefined;
     try {
       const fresh = await getPanes(windowId,{fresh:true});
-      if (!alive.current) return;
+      if (!active()) return;
       if (signature(current.panes) !== signature(fresh)) {
-        refresh(windowId,fresh);
+        observed = fresh;
         toast.warning(t('resize.splitChanged'));
         return;
       }
@@ -38,10 +41,21 @@ export function useDesktopResize(current: CurrentWorkspace, revisions: Map<strin
         // The Rex grid contract accepts at most ten character cells per write.
         // Each write validates its divider identity, size lock and live membership.
         let remaining = intent.delta;
-        while (remaining && alive.current) {
+        while (remaining && active()) {
           const delta = Math.max(-10,Math.min(10,remaining));
-          await resizeRexGrid(pane,{axis,id:intent.id,delta});
+          const result = await resizeRexGrid(pane,{axis,id:intent.id,delta});
           remaining -= delta;
+          if (!remaining || !active()) break;
+          const check = await getPanes(windowId,{fresh:true});
+          if (!active()) return;
+          const actual = check.find(p => p.id === pane)?.splitRatios?.[axis];
+          const expected = 'dividers' in result ? result.dividers.find(d => d.id === intent.id) : null;
+          if (!actual || !expected || actual.id !== intent.id || Math.abs(actual.beforeRatio - expected.expectedRatio) > 1e-6
+            || check.length !== fresh.length || check.some((p,i) => p.id !== fresh[i]?.id || p.splitSizeOwner?.dividerIds.includes(intent.id))) {
+            observed = check;
+            toast.warning(t('resize.splitChanged'));
+            return;
+          }
         }
       }
     } catch (e) {
@@ -52,11 +66,11 @@ export function useDesktopResize(current: CurrentWorkspace, revisions: Map<strin
           code === 'REX_TOPOLOGY_CHANGED' ? 'resize.splitChanged' : 'resize.splitFailed'));
       }
     } finally {
-      bump();
-      const revision = revisions.get(windowId);
       try {
-        if (alive.current) {
-          const result = await getPanes(windowId,{fresh:true});
+        if (active()) {
+          bump();
+          const revision = revisions.get(windowId);
+          const result = observed ?? await getPanes(windowId,{fresh:true});
           if (alive.current && revisions.get(windowId) === revision) {
             bump();
             refresh(windowId,result);

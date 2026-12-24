@@ -33,6 +33,9 @@ function options(value: unknown): AgentInteractionOption[] | undefined | null {
       && (option.description === undefined || typeof option.description === 'string')
       ? [{
         id: option.id, label: option.label,
+        ...(option.approvalScope === 'once' || option.approvalScope === 'deny'
+          || option.approvalScope === 'turn' || option.approvalScope === 'session'
+          || option.approvalScope === 'policy' ? { approvalScope: option.approvalScope } : {}),
         ...(option.description === undefined ? {} : { description: option.description }),
       }] : [];
   });
@@ -168,6 +171,7 @@ export async function streamAgentInteractions(
   run: AgentRunRef,
   options: {
     signal: AbortSignal;
+    checkpointOnly?: boolean;
     onActivity?: () => void;
     onReady(checkpoint: {
       epoch: string; revision: number; pending: PendingAgentInteraction[];
@@ -220,6 +224,7 @@ export async function streamAgentInteractions(
               epoch: checkpoint.epoch,
               revision: Number(checkpoint.revision), pending: values as PendingAgentInteraction[],
             });
+            if (options.checkpointOnly) return;
           } else if (envelope?.type === 'event') {
             const parsed = event(envelope.event);
             if (!parsed) throw new Error('Invalid Interaction event');

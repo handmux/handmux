@@ -89,7 +89,7 @@ describe('built-in browser App composition', () => {
     expect(source).toContain('clearConversationActivation();');
     expect(source).toContain('&& !!currentAgentRun?.sessionId');
     expect(source).toContain('const controlsRun = conversationDisplayIdentity && projectLiveReady && conversationControlsEnabled ? normalizedConversationRun : null;');
-    expect(source).toContain('useAgentConversationControls(controlsRun, !!controlsRun, onAuthFail,');
+    expect(source).toContain("useAgentConversationControls(controlsRun, !!controlsRun && observation !== 'paused', onAuthFail,");
   });
 
   it('uses Catalog-driven Conversation preferences and never provider-specific Settings props', () => {

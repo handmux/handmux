@@ -21,6 +21,25 @@ function isVisibleControl(element: HTMLElement): boolean {
   return true;
 }
 
+export function wrapModalTab(dialog: HTMLElement, event: Pick<KeyboardEvent, 'shiftKey' | 'preventDefault'>): void {
+  const candidates = [...(dialog.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+  const first = candidates.find(isVisibleControl);
+  if (!first) {
+    event.preventDefault();
+    dialog.focus();
+    return;
+  }
+  const last = candidates.reverse().find(isVisibleControl) ?? first;
+  const current = document.activeElement;
+  if (event.shiftKey && (!dialog.contains(current) || current === first)) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (!dialog.contains(current) || current === last)) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 interface ModalFocusTrapOptions {
   active: boolean;
   dialogRef: RefObject<HTMLElement>;
@@ -49,22 +68,7 @@ export function useModalFocusTrap({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Tab') return;
       const dialog = dialogRef.current;
-      const candidates = [...(dialog?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
-      const first = candidates.find(isVisibleControl);
-      if (!first) {
-        event.preventDefault();
-        dialog?.focus();
-        return;
-      }
-      const last = candidates.reverse().find(isVisibleControl) ?? first;
-      const current = document.activeElement;
-      if (event.shiftKey && (!dialog?.contains(current) || current === first)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (!dialog?.contains(current) || current === last)) {
-        event.preventDefault();
-        first.focus();
-      }
+      if (dialog) wrapModalTab(dialog, event);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {

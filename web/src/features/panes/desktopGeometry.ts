@@ -52,7 +52,7 @@ export function desktopGeometry(panes: readonly HostPane[]): { cells: Cell[]; di
     const span = axis === 'width' ? 'height' : 'width';
     for (const a of cells) for (const b of cells) {
       const position = a[startKey] + a[axis];
-      if (a === b || a.layer || b.layer || Math.abs(position - b[startKey]) > 1e-8) continue;
+      if (a === b || a.layer !== b.layer || Math.abs(position - b[startKey]) > 1e-8) continue;
       const start = Math.max(a[cross], b[cross]), end = Math.min(a[cross] + a[span], b[cross] + b[span]);
       if (end - start < 1e-8) continue;
       const center = (a[startKey] + b[startKey] + b[axis]) / 2;
@@ -64,9 +64,18 @@ export function desktopGeometry(panes: readonly HostPane[]): { cells: Cell[]; di
       // Rex reports terminal dimensions separately from fractional layout. The
       // grid API scales changes in character units on the selected side.
       const left = a.pane.splitRatios?.[axis], right = b.pane.splitRatios?.[axis];
-      const target = left && a.pane.renderable !== false && a.pane[axis] && (left.id === right?.id || !right) ? a : b;
+      // Each leaf exposes only its nearest same-axis split. For A | (B | C),
+      // A can prove ownership of the outer seam by its ratio or the left edge.
+      // Never guess when both or neither side might own the border.
+      const before = !!left && Math.abs(left.ratio - left.beforeRatio) < 1e-8
+        && (a[startKey] < 1e-8 || Math.abs(left.ratio - .5) > 1e-8);
+      const after = !!right && Math.abs(1 - right.ratio - right.beforeRatio) < 1e-8
+        && (1 - b[startKey] - b[axis] < 1e-8 || Math.abs(right.ratio - .5) > 1e-8);
+      const same = !!left && left.id === right?.id;
+      if (!same && before === after) continue;
+      const target = same ? (a.pane.renderable !== false && a.pane[axis] ? a : b) : before ? a : b;
       const divider = target.pane.splitRatios?.[axis], size = target.pane[axis];
-      if (!divider || !size || target.pane.renderable === false || (left && right && left.id !== right.id)) continue;
+      if (!divider || !size || target.pane.renderable === false) continue;
       const locked = panes.some(p => p.splitSizeOwner?.dividerIds.includes(divider.id));
       const units = (target === a ? 1 : -1) * size / target[axis];
       dividers.push({...base,pane:target.pane.id,id:divider.id,size,units,locked,

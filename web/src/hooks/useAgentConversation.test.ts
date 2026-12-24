@@ -72,6 +72,24 @@ describe('useAgentConversation', () => {
       return hook;
     }
 
+    it('keeps the same reading anchor across snapshot, maximized sibling, and snapshot again',async()=>{
+      vi.mocked(discoverAgentConversation).mockResolvedValue({
+        ...page,session:run,run,capabilities:{history:true,live:'delta'},
+      });
+      vi.mocked(readAgentConversationPage).mockResolvedValueOnce(older([message('first','assistant')]))
+        .mockResolvedValueOnce(older([message('later','assistant')],'previous'));
+      const {result,rerender}=renderHook((hidden:boolean)=>useAgentConversation(run,undefined,undefined,run,
+        true,undefined,undefined,undefined,hidden?'paused':'snapshot'),{initialProps:false});
+      await waitFor(()=>expect(result.current.items[0]?.key).toBe('durable:first'));
+      result.current.setReadingAnchor?.('durable:first');
+      rerender(true);
+      rerender(false);
+      await waitFor(()=>expect(readAgentConversationPage).toHaveBeenCalledTimes(2));
+      expect(result.current.items[0]?.key).toBe('durable:first');
+      expect(result.current.atLatest).toBe(false);
+      expect(streamAgentConversation).not.toHaveBeenCalled();
+    });
+
     it('reads older turn evidence only on demand without consuming the visible history cursor', async () => {
       const { result } = await open([...tools(49, 18), message('reply', 'assistant')]);
       const before = result.current;

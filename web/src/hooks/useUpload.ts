@@ -67,7 +67,10 @@ export function useUpload({ cwd, onAuthFail, onPaths }: UseUploadOptions): Uploa
     const ac = new AbortController();
     const firstFile = list[0];
     if (!firstFile) return;
-    if (!startUpload(ac, t('dock.upload.progress', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) return;
+    if (!startUpload(ac, t('dock.upload.progress', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) {
+      toast.warning(t('upload.busy'));
+      return;
+    }
     clearUploadTimer();
     toast.dismiss();
     setUpload(null);

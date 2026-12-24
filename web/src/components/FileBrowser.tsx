@@ -441,6 +441,7 @@ export default function FileBrowser({
     // keeps its own inline `progress` bar — only uploads move to the overlay.
     const ac = new AbortController();
     if (!startUpload(ac, t('filebrowser.uploading', { name: firstFile.name, tag: total > 1 ? t('common.batchProgress', { done: 1, total }) : '' }))) {
+      toast.warning(t('upload.busy'));
       return false;
     }
     const listing = loadSequence.current;

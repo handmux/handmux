@@ -17,8 +17,8 @@ interface Inputs {
   >;
   preferences: Pick<ReturnType<typeof usePreferences>, 'terminalStream' | 'snapshotInterval' | 'desktopInput'>;
   input: Pick<ReturnType<typeof useInput>,
-    'terminalOverlayOpen' | 'setTerminalFocused' | 'focusDraft' | 'focusTerminal'
-  >;
+    'terminalOverlayOpen' | 'focusDraft' | 'focusTerminal'
+  > & {setTerminalFocused:(focused:boolean)=>void};
   projects: Pick<ReturnType<typeof useProjectSelection>, 'projectAgent'>;
   viewport: Pick<ReturnType<typeof useViewport>, 'inset'>;
   authentication: Pick<ReturnType<typeof useAuthentication>, 'onAuthFail'>;

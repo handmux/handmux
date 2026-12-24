@@ -6,8 +6,12 @@ import AgentConversationComposer from '../src/components/AgentConversationCompos
 import { ConversationSendError, type AgentConversationController } from '../src/hooks/useAgentConversation.js';
 import { beginConversationDraftSend, expireConversationDraftSend, saveConversationDraft } from '../src/conversationDraftStore.js';
 
+let completeUpload: (paths: string[]) => void;
 vi.mock('../src/hooks/useUpload.js', () => ({
-  useUpload: () => ({ uploadFiles: vi.fn(async () => {}) }),
+  useUpload: ({onPaths}: {onPaths: typeof completeUpload}) => {
+    completeUpload = onPaths;
+    return { uploadFiles: vi.fn(async () => {}) };
+  },
 }));
 vi.mock('../src/voice/usePushToTalk.js', () => ({
   usePushToTalk: () => ({
@@ -61,6 +65,21 @@ function pointerDown(target: Element): Event {
   fireEvent(target, event);
   return event;
 }
+
+it.each([false,true])('sends only on tablet Command+Enter and preserves native newlines (tablet %s)',async commandEnter=>{
+  const send=vi.fn(async()=>{});
+  render(<AgentConversationComposer agentId="pi" sessionId="external-keyboard" commandEnter={commandEnter}
+    busy={false} conversation={conversation(send)}/>);
+  const input=screen.getByRole('textbox');
+  fireEvent.change(input,{target:{value:'first\nsecond'}});
+  for(const modifiers of [{},{shiftKey:true},{metaKey:true,keyCode:229},{metaKey:true,isComposing:true},{ctrlKey:true}]){
+    expect(fireEvent.keyDown(input,{key:'Enter',...modifiers})).toBe(true);
+  }
+  expect(send).not.toHaveBeenCalled();
+  await act(async()=>{expect(fireEvent.keyDown(input,{key:'Enter',metaKey:true})).toBe(!commandEnter);});
+  expect(send).toHaveBeenCalledTimes(commandEnter?1:0);
+  if(commandEnter)expect(send).toHaveBeenCalledWith('first\nsecond',expect.anything());
+});
 
 it('leaves the Enter used to commit IME text in the desktop conversation composer', async () => {
   const send = vi.fn(async () => {});
@@ -237,4 +256,29 @@ describe('AgentConversationComposer mobile focus ownership', () => {
     await waitFor(() => expect(focus).not.toHaveBeenCalled());
     expect(document.activeElement).not.toBe(input);
   });
+});
+
+it('keeps interrupt failures inside the confirmation and supports retry', async () => {
+  const chat = conversation();
+  Object.assign(chat.descriptor!.capabilities, {interrupt:true});
+  vi.mocked(chat.interrupt).mockRejectedValueOnce(new Error('stop failed'));
+  render(<AgentConversationComposer agentId="pi" sessionId="stop" desktop busy activity="working" conversation={chat} />);
+  fireEvent.click(screen.getByRole('button',{name:'停止'}));
+  const button = screen.getByRole('alertdialog').querySelector('button.danger')!;
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.getByRole('alertdialog').textContent).toContain('stop failed'));
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(chat.interrupt).toHaveBeenCalledTimes(2);
+});
+
+it('does not focus an old desktop composer on asynchronous attachment completion', async () => {
+  render(<><AgentConversationComposer agentId="pi" sessionId="upload-owner" desktop busy={false}
+    conversation={conversation()}/><input aria-label="other pane"/></>);
+  const other = screen.getByLabelText('other pane');
+  other.focus();
+  act(() => completeUpload(['/tmp/example.png']));
+  await act(async () => { await new Promise(requestAnimationFrame); });
+  expect(screen.getByDisplayValue('/tmp/example.png')).toBeTruthy();
+  expect(document.activeElement).toBe(other);
 });

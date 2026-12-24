@@ -64,3 +64,20 @@ it('uses interaction heartbeats to detect a silently stalled stream', async () =
     await check;
   } finally { vi.useRealTimers(); vi.unstubAllGlobals(); }
 });
+
+it('releases the background interaction stream immediately after its checkpoint',async()=>{
+  const cancel=vi.fn();
+  const body=new ReadableStream({
+    start(controller){controller.enqueue(new TextEncoder().encode('data: {"type":"ready","checkpoint":{"epoch":"a","revision":1,"pending":[]}}\n\n'));},
+    cancel,
+  });
+  vi.stubGlobal('fetch',async()=>new Response(body));
+  try {
+    const onReady=vi.fn();
+    await streamAgentInteractions({agentId:'any',paneId:'%1',runId:'r'},{
+      signal:new AbortController().signal,checkpointOnly:true,onReady,onEvent:vi.fn(),
+    });
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
+  } finally {vi.unstubAllGlobals();}
+});

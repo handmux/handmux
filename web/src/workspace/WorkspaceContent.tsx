@@ -48,7 +48,7 @@ interface Inputs {
     'conversationEnabled' | 'currentAgentDescriptor' | 'projectChatLensEnabled' | 'chatLens' | 'chatLensAvailable'
   >;
   projectOpening: Pick<ReturnType<typeof useProjectOpening>, 'roleTarget'>;
-  inbox: Pick<ReturnType<typeof useInbox>, 'projectInbox'>;
+  inbox: Pick<ReturnType<typeof useInbox>, 'projectInbox' | 'inboxReconnecting'>;
   toolsHost: Pick<ReturnType<typeof useResources>, 'openTool' | 'tools' | 'onOpenDoc'>;
   workspaceStatus: Pick<ReturnType<typeof useWorkspaceStatus>,
     'agentsNeedRecovery' | 'terminalsNeedRecovery' | 'retryAgentList' | 'retryTerminalList'
@@ -109,6 +109,7 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
         selectedProject?.id === selectedProjectItem.projectId && <ProjectHome key={selectedProject.id}
           selectedProject={selectedProject} tabs={projectTabs} management={projectManagement} selectProjectItem={selectProjectItem}
           home={projectHome} projectResourceRefresh={projectResourceRefresh} inboxStatus={projectInbox[selectedProject.id]}
+          inboxReconnecting={inbox.inboxReconnecting}
           onOpenGit={() => openTool('git')} agentsNeedRecovery={agentsNeedRecovery} terminalsNeedRecovery={terminalsNeedRecovery}
           retryAgentList={retryAgentList} retryTerminalList={retryTerminalList} covered={tools.files.ownsHistory}
           onOpenGuideline={(path, paths) => { tools.beginGuideline(); return onOpenDoc(path, undefined, paths); }}

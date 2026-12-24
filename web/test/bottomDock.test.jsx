@@ -756,6 +756,24 @@ describe('BottomDock', () => {
     expect(styles).toMatch(/@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)\s*\{[\s\S]*\.desktop-unified \.input-text,[\s\S]*font-size:\s*15px[^}]*line-height:\s*21px/);
   });
 
+  it('reserves Enter for multiline tablet drafts and sends only with Command+Enter',async()=>{
+    render({pane:'%1',commandEnter:true});
+    const input=container.querySelector('.input-text');
+    typeInto(input,'first\nsecond');
+    const key=async modifiers=>{
+      const event=new KeyboardEvent('keydown',{key:'Enter',cancelable:true,bubbles:true,...modifiers});
+      await act(async()=>{input.dispatchEvent(event);});
+      return event.defaultPrevented;
+    };
+    for(const modifiers of [{},{shiftKey:true},{metaKey:true,keyCode:229},{metaKey:true,isComposing:true},{ctrlKey:true}]){
+      expect(await key(modifiers)).toBe(false);
+    }
+    expect(sendText).not.toHaveBeenCalled();
+    expect(await key({metaKey:true})).toBe(true);
+    expect(sendText).toHaveBeenCalledWith('%1','first\nsecond',true);
+    expect(sendText).toHaveBeenCalledOnce();
+  });
+
   it('desktop Enter sends and stays in draft mode, Shift+Enter stays multiline, and Escape returns', async () => {
     const onReturnToTerminal = vi.fn();
     render({ pane: '%1', desktopUnified: true, onReturnToTerminal });

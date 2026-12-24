@@ -27,6 +27,13 @@ describe('desktop window geometry', () => {
     expect(resizeIntent(result.dividers[0]!, .5)).toEqual({ pane:'rex:p:1',axis:'width',id:'s',delta:-15 });
     expect(desktopGeometry([panes[0]!, {...panes[1]!,splitSizeOwner:{dividerIds:['s']}}]).dividers[0]?.locked).toBe(true);
   });
+  it('attributes nested same-axis edges to the actual Rex divider, separately for each layer', () => {
+    const panes = [0,1].flatMap(layer=>[0,.5,.75].map((x,i)=>({
+      id:layer+'-'+i,width:i?40:80,layout:{x,y:0,width:i?.25:.5,height:1,layer},
+      splitRatios:{width:{id:layer+(i?'inner':'outer'),ratio:.5,beforeRatio:.5}},
+    })));
+    expect(desktopGeometry(panes).dividers.map(row=>row.id)).toEqual(['0outer','0inner','1outer','1inner']);
+  });
   it('does not invent a writable split when coordinates are missing', () => {
     const result = desktopGeometry([{id:'%1'},{id:'%2'}]);
     expect(result.dividers).toEqual([]);

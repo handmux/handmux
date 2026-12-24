@@ -340,6 +340,24 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     setDocHighlight: (on) => { docHighlightRef.current = !!on; refreshDecosRef.current?.(); },
   }), []);
 
+  // Settings are shared even when another pane (or a conversation) is selected.
+  useEffect(() => {
+    const syncPreferences = () => {
+      const highlight = getDocHighlight();
+      if (docHighlightRef.current !== highlight) {
+        docHighlightRef.current = highlight;
+        refreshDecosRef.current?.();
+      }
+      const size = getFont();
+      if (fontRef.current === size) return;
+      fontRef.current = size;
+      if (termRef.current) termRef.current.options.fontSize = size ?? 14;
+      fitRef.current?.();
+    };
+    window.addEventListener('handmux:terminal-preferences', syncPreferences);
+    return () => window.removeEventListener('handmux:terminal-preferences', syncPreferences);
+  }, []);
+
   // Keyboard open/close changes the visible height above the keyboard. App only translateY(-inset)s the
   // page, so our clientHeight is unchanged and the container ResizeObserver never fires — re-fit here on
   // the inset change. This is the ONLY inset-driven refit; the ResizeObserver stays grow-only (no typing
@@ -1001,7 +1019,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
     visualViewport?.addEventListener('resize', onResize);
     // The bottom dock's height changes (swiping to the composer, the composer growing to multi-line)
     // resize THIS container without firing a window resize, so a plain resize listener misses them.
-    // Re-fit ONLY when the container GREW: the grid is bottom-aligned, so a container that grew leaves a
+    // On mobile re-fit ONLY when the container GREW: the grid is bottom-aligned, so a container that grew leaves a
     // blank strip at the TOP (needs a fit to fill), while a container that SHRANK just clips a few top
     // rows harmlessly — the bottom (the live prompt) stays put. Re-fitting on every shrink is exactly
     // what made multi-line typing flash: fit() calls term.resize(), which reflows and repaints the whole
@@ -1015,12 +1033,12 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
       ? new ResizeObserver(() => {
           const h = elRef.current?.clientHeight || 0;
           if (!h) return;
-          const grew = h > lastFitH;
+          const heightChanged = desktop ? h !== lastFitH : h > lastFitH;
           lastFitH = h;
           const w = elRef.current?.clientWidth || 0;
           const widthChanged = w > 0 && w !== lastFitW;
           lastFitW = w;
-          if (grew || widthChanged) onResize();
+          if (heightChanged || widthChanged) onResize();
         })
       : null;
     if (ro && elRef.current) ro.observe(elRef.current);

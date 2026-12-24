@@ -91,6 +91,7 @@ const api = vi.hoisted(() => ({
   swapWindows: vi.fn(),
 }));
 const storage = vi.hoisted(() => ({ applyWorkspaceRestoreMapping: vi.fn() }));
+const streamOverride = vi.hoisted(() => ({ run: null as typeof import('./agentConversationApi.js').streamAgentConversation | null }));
 const conversationApi = vi.hoisted(() => ({
   discoverAgentConversation: vi.fn(), readAgentConversationPage: vi.fn(),
   sendAgentConversationMessage: vi.fn(), queryAgentConversationSubmission: vi.fn(),
@@ -150,9 +151,15 @@ vi.mock('./hooks/useAgentConversation.js', async (importOriginal) => {
     return conversation.controller;
   } };
 });
-vi.mock('./agentConversationApi.js', async (importOriginal) => ({
-  ...(await importOriginal()), ...conversationApi,
-}));
+vi.mock('./agentConversationApi.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./agentConversationApi.js')>();
+  return {
+    ...actual, ...conversationApi,
+    // Keep the live transport for steady-read checks. Only the multi-pane test simulates streams.
+    streamAgentConversation: (...args: Parameters<typeof actual.streamAgentConversation>) =>
+      (streamOverride.run ?? actual.streamAgentConversation)(...args),
+  };
+});
 vi.mock('./agentConversationActivationApi.js', async (importOriginal) => ({
   ...(await importOriginal()), ...recoveryApi,
 }));
@@ -470,6 +477,7 @@ async function triggerLogout() {
 }
 
 beforeEach(() => {
+  streamOverride.run = null;
   windowBar.renderNavigation = false;
   roleEntry.drawer=null;roleEntry.inbox=null;projectGuideProbe.render.mockClear();
   Object.values(projectRoleApi).forEach(mock=>mock.mockReset());
@@ -1349,7 +1357,7 @@ describe('App project guideline file viewer',()=>{
     await openProjectHome({...project,repositoryRoot});
 
     const overview = within(screen.getByRole('region',{name:'项目概况'}));
-    expect(overview.getAllByRole('definition').map(total => total.textContent)).toEqual(['0','0']);
+    expect(Array.from(document.querySelectorAll('.project-resource-count'),total => total.textContent)).toEqual(['0','0']);
     expect(api.gitBranches).toHaveBeenCalledTimes(1);
     expect(api.gitBranches).toHaveBeenCalledWith(repositoryRoot);
     expect(api.gitLog).toHaveBeenCalledTimes(1);
@@ -1358,7 +1366,7 @@ describe('App project guideline file viewer',()=>{
     expect(overview.getByText('↓2')).toBeTruthy();
     expect(overview.getByText('Polish the project layout')).toBeTruthy();
     expect(overview.getByText('2 hours ago')).toBeTruthy();
-    fireEvent.click(overview.getByRole('button',{name:/^main.*Polish the project layout/}));
+    fireEvent.click(overview.getByRole('button',{name:/main.*Polish the project layout/}));
     await flush();
     expect(requiredElement(document,'.git-sheet.open')).toBeTruthy();
     expect(api.gitWorktree).toHaveBeenCalledWith(repositoryRoot);
@@ -1486,7 +1494,7 @@ describe('App project guideline file viewer',()=>{
       expect(browser.getByText('src')).toBeTruthy();
     };
     const bar = within(requiredElement(document, '.topbar'));
-    const tools = ['收件箱', '用量', '网页预览器', 'Git', '文件'];
+    const tools = ['想法', '收件箱', '用量', '网页预览器', 'Git', '文件'];
     const gitShell = requiredElement(document, '.git-sheet');
     expect(bar.getAllByRole('button').slice(2).map(button => button.title)).toEqual(tools);
     expect(api.fetchDir).not.toHaveBeenCalled();
@@ -1538,7 +1546,7 @@ describe('App project guideline file viewer',()=>{
     await chooseIndependentSession();
     await flush();
     expect(within(requiredElement(document,'.topbar')).getAllByRole('button').slice(2).map(button => button.title))
-      .toEqual(['想法', ...tools]);
+      .toEqual(tools);
   });
   it.each(['minimize','Back'])('opens a project-root guideline without any terminal and returns by %s with draft and scroll intact',async mode=>{
     const f=await openSettings(),pending=deferred();api.fetchDoc.mockReturnValueOnce(pending.promise);
@@ -1896,6 +1904,7 @@ describe('App navigation identity projection', () => {
 });
 
 describe('App automatic navigation identities', () => {
+  beforeEach(() => localStorage.setItem('tw_keyboard_mode','mobile'));
   const session = {id:'$7',name:'current'};
   const firstPane = {id:'%1',command:'zsh',active:true,width:80,height:24};
   const otherPane = {id:'%2',command:'node',active:true,width:80,height:24};
@@ -1908,6 +1917,22 @@ describe('App automatic navigation identities', () => {
     api.getWindows.mockResolvedValue(windows);
     api.getSessionTopology.mockResolvedValue([{session,windows}]);
   };
+
+  it('selects a desktop sibling through the title while retaining the host navigation identity', async () => {
+    localStorage.setItem('tw_keyboard_mode','desktop');
+    configure();
+    api.getPanes.mockImplementation(async id => id === '@2' ? [{...otherPane,agent:'codex'}] : [{...firstPane,agent:null}]);
+    const view = await renderApp();
+    const slot = requiredElement(view.container, '#desktop-window-slot');
+    fireEvent.click(requiredElement(slot, '.window-picker-trigger'));
+    expect(slot.querySelector('[data-win="@2"] .agent-mark')).toBeTruthy();
+    expect(terminalProps().pane).toBe('%1');
+    fireEvent.click(requiredElement(slot, '[data-win="@2"]'));
+    await flush();
+    expect(terminalProps().pane).toBe('%2');
+    expect(slot.querySelector('.dd-menu')).toBeNull();
+    expect(requiredElement(slot,'.window-picker-trigger').textContent).toContain('other');
+  });
 
   it('uses fresh identity after a structural selection and a foreground wake, sharing only timer reads', async () => {
     configure();
@@ -2020,9 +2045,12 @@ describe('App automatic navigation identities', () => {
           fireEvent.click(requiredElement(document,'.settings-card .bind-confirm'));await flush();
           expect(api.renameWindow).toHaveBeenCalledWith('@2','renamed');
         } else if (publication === 'swap') {
-          api.swapWindows.mockResolvedValue(undefined);
+          api.swapWindows.mockImplementationOnce(async () => {
+            api.getSessionTopology.mockResolvedValue([{session,windows:[...windows].reverse()}]);
+          });
           fireEvent.click(screen.getByRole('button',{name:'前移'}));await flush();
           expect(api.swapWindows).toHaveBeenCalledWith('@2','@1');
+          expect(windowBarProps().windows.map(item => item.id)).toEqual(['@2','@1']);
         }
       }
       expect(windowBarProps().currentWindowId).toBe('@2');
@@ -2230,6 +2258,28 @@ describe('App management dimensions', () => {
     fireEvent.doubleClick(requiredElement(view.container,'.pane-divider'));
     await flush();
     expect(api.resizePane).toHaveBeenCalledWith('%1',40,undefined);
+    api.getPanes.mockResolvedValue([{...stalePanes[1],left:0,width:80,active:true}]);
+    await flush(5000);
+    expect(view.container.querySelectorAll('.desktop-cell')).toHaveLength(1);
+    expect(requiredElement(document,'.pane-draft').hidden).toBe(false);
+    expect(requiredElement(document,'.pane-draft [data-testid="dock-input"]').dataset.inputAllowed).toBe('false');
+  });
+
+  it('exposes only the selected Rex layer and releases hidden terminal readers',async()=>{
+    localStorage.setItem('tw_bound',JSON.stringify([session.name]));
+    api.getSessions.mockResolvedValue([session]);
+    api.getWindows.mockResolvedValue([staleWindow]);
+    api.getPanes.mockResolvedValue(stalePanes.map((p,layer)=>({...p,layout:{x:0,y:0,width:1,height:1,layer}})));
+    const view=await renderApp();
+    const active=()=>requiredElement(view.container,'.desktop-cell:not([hidden])').dataset.pane;
+    expect(active()).toBe('%1');
+    expect(terminal.byPane.get('%2')?.readEnabled).toBe(false);
+    fireEvent.click(requiredElement(view.container,'.pane-layers .dd-trigger'));
+    fireEvent.click(requiredElement(view.container,'.pane-layers [role="option"]:last-child'));
+    await flush();
+    expect(active()).toBe('%2');
+    expect(terminal.byPane.get('%1')?.readEnabled).toBe(false);
+    expect(terminal.byPane.get('%2')?.readEnabled).toBe(true);
   });
 
   it('reports a confirmed notification deletion', async () => {
@@ -3421,6 +3471,7 @@ describe('App window switching', () => {
   });
 
   it('keeps the terminal input focused when a cached pane is corrected and a restore plan arrives', async () => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
     const pane = { id: '%1', active: true, width: 80, agent: null };
     localStorage.setItem('tw_bound', JSON.stringify(['current']));
     api.getSessions.mockResolvedValue([{ id: '$7', name: 'current' }]);
@@ -3693,6 +3744,7 @@ describe('App unified drawer navigation', () => {
 });
 
 describe('App perspective restore request stages',()=>{
+  beforeEach(() => localStorage.setItem('tw_keyboard_mode','mobile'));
   const session={id:'$801',name:'ordinary'},pane={id:'%801',command:'sh',active:true,agent:null};
   const win={id:'@801',name:'main',panes:1,active:true,paneList:[pane]};
   async function ordinary(){
@@ -4812,7 +4864,8 @@ describe('App workspace recovery', () => {
 
 
 describe('App consumes conversation control commands', () => {
-  async function openControls(commandsOnly = false) {
+  async function openControls(commandsOnly = false, mode='mobile') {
+    localStorage.setItem('tw_keyboard_mode',mode);
     const pane = { id: '%73', active: true, width: 80, height: 24, command: 'codex', cwd: '/work', agent: 'codex' };
     const otherPane = { ...pane, id: '%74', active: false };
     const run = { agentId: 'codex', paneId: pane.id, runId: 'control-run', sessionId: 'control-session' };
@@ -4844,9 +4897,59 @@ describe('App consumes conversation control commands', () => {
   async function sendCommand(command: string) {
     const input = requiredElement(document, '.cc-text');
     fireEvent.change(input, { target: { value: command } });
-    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(requiredElement(document,'.cc-send'));
     await flush();
   }
+  it('limits three desktop chats to two live streams and releases hidden panes on maximize',async()=>{
+    localStorage.setItem('tw_bound','["three"]');
+    api.getSessions.mockResolvedValue([{id:'$1',name:'three'}]);
+    api.getWindows.mockResolvedValue([{id:'@1',name:'three',active:true,panes:3}]);
+    const panes=['%1','%2','%3'].map((id,i)=>({id,active:!i,agent:'fixture',command:'fixture'}));
+    const runs=panes.map(({id})=>({agentId:'fixture',runId:'run'+id,sessionId:'session'+id,paneId:id}));
+    for(const {id} of panes)localStorage.setItem('tw_lens_'+id,'chat');
+    api.getPanes.mockResolvedValue(panes);
+    api.getAgentDiscovery.mockResolvedValue({descriptors:[{id:'fixture',label:'Fixture',capabilities:{conversation:true}}],runs,health:[]});
+    conversationApi.discoverAgentConversation.mockImplementation(async run=>({
+      session:run,run,viewId:run.sessionId,historyVersion:'1',capabilities:{history:true,live:'delta'},
+    }));
+    const live=new Set<string>();
+    streamOverride.run = async(run,opts)=>{
+      live.add(run.paneId);
+      await new Promise<void>(resolve=>opts?.signal?.addEventListener('abort',()=>{live.delete(run.paneId);resolve();}));
+    };
+    conversationApi.readAgentConversationPage.mockImplementation(async run=>({
+      status:'ok',page:{sessionId:run.sessionId,viewId:run.sessionId,historyVersion:'1',hasMore:false,items:[]},
+    }));
+    const view=await renderApp();
+    expect(live).toEqual(new Set(['%1','%2']));
+    expect(conversationApi.readAgentConversationPage.mock.calls.some(([run])=>run.paneId==='%3')).toBe(true);
+    act(()=>windowBarProps().onSelectPane('%3'));
+    await flush();
+    expect(live).toEqual(new Set(['%1','%3']));
+    fireEvent.click(within(requiredElement(view.container,'.desktop-cell[data-active]')).getByRole('button',{name:'最大化窗格'}));
+    await flush();
+    expect(live).toEqual(new Set(['%3']));
+    conversationApi.readAgentConversationPage.mockClear();
+    await flush(7000);
+    expect(conversationApi.readAgentConversationPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps two desktop conversations independent when switching one cell to a terminal', async () => {
+    await openControls(false,'desktop');
+    const [a,b] = document.querySelectorAll<HTMLElement>('.desktop-cell');
+    const first = requiredElement<HTMLTextAreaElement>(a!,'.cc-text');
+    const second = requiredElement<HTMLTextAreaElement>(b!,'.cc-text');
+    fireEvent.change(first,{target:{value:'one'}});
+    fireEvent.change(second,{target:{value:'two'}});
+    fireEvent.click(requiredElement(a!,'.pane-lens button:first-child'));
+    await flush();
+    expect(requiredElement(a!,'[data-testid="terminal-pane"]').textContent).toBe('%73');
+    expect(requiredElement(b!,'.cc-text')).toBe(second);
+    expect(second.value).toBe('two');
+    fireEvent.click(requiredElement(a!,'.pane-lens button:last-child'));
+    await flush();
+    expect(requiredElement<HTMLTextAreaElement>(a!,'.cc-text').value).toBe('one');
+  });
   it('mounts the session action popover for a commands-only Agent in the real App', async () => {
     controlsApi.readConversationControls.mockResolvedValue(parseConversationControls({ commands: ['compact', 'clear'] }));
     await openControls(true);
@@ -6208,7 +6311,7 @@ describe('project ordinary terminal composition',()=>{
    await checkTools();
    await act(async () => roleEntry.drawer!.onSelectProject!(f.project));
    await flush();
-   expect(screen.getByRole('region',{name:'项目概况'})).toBeTruthy();
+   expect(screen.getByRole('region',{name:'项目'})).toBeTruthy();
    await checkTools();
    expect(api.fetchPaneCwd).not.toHaveBeenCalled();
  });
@@ -6229,6 +6332,7 @@ describe('project ordinary terminal composition',()=>{
   expect(f.view.container.querySelector('.session-name')?.textContent).toBe(f.project.name);expect(projectGuideProbe.render).not.toHaveBeenCalled();expect(projectRoleApi.startProjectAgent).not.toHaveBeenCalled();expect(f.view.container.textContent).not.toContain('hm-t-hidden');
  });
  it.each(['success','failure'])('publishes project window tabs together after a slower agent list (%s)', async outcome => {
+  localStorage.setItem('tw_keyboard_mode','mobile');
    windowBar.renderNavigation = true;
    const roles = deferred<ProjectAgentRole[]>();
    projectRoleApi.listProjectAgents.mockReturnValue(roles.promise);
@@ -6262,6 +6366,7 @@ describe('project ordinary terminal composition',()=>{
    expect(windowBarProps().windows.map(row => row.id)).toEqual([role.id, f.terminalResource.id]);
  });
  it('returns to the saved home scroll position and expanded description from the fixed icon-only back button', async () => {
+  localStorage.setItem('tw_keyboard_mode','mobile');
    windowBar.renderNavigation = true;
    localStorage.setItem('handmux.project-page-ui.v1', JSON.stringify({
      'terminal-project': {tab: 'retired-view', scrollPositions: {resources: 160, settings: 320}},
@@ -7170,6 +7275,7 @@ describe('project ordinary terminal composition',()=>{
   expect(screen.queryByRole('dialog', {name: '终端配置'})).toBeNull();
  });
  it.each(['tab', 'drawer'])('closes only the top terminal rename layer on Back from %s', async entry => {
+  localStorage.setItem('tw_keyboard_mode','mobile');
   const f = await terminalFixture();
   if (entry === 'drawer') {
    fireEvent.click(requiredElement(document, '.session-name'));
@@ -7650,6 +7756,7 @@ it('includes the existing Rex binding in the shared inbox and keeps its stable p
 });
 
 it('opens Conversation from the existing terminal lens switch for a discovered Rex run', async () => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
   const { session, shell, placeholder, mixed, only } = rexManagementWorkspace();
   const { agent: _agent, ...renderablePane } = shell;
   const windows = [{ ...mixed, paneList: [renderablePane, placeholder] }, only];
@@ -7690,6 +7797,7 @@ it('opens Conversation from the existing terminal lens switch for a discovered R
 });
 
 it('selects an unsupported Rex pane in the current window and suppresses terminal and cwd requests', async () => {
+    localStorage.setItem('tw_keyboard_mode','mobile');
   const { shell, placeholder, only, otherPane } = rexManagementWorkspace();
   await renderApp();
   const previousInput = terminalProps().onInputData;
@@ -7734,6 +7842,7 @@ it('prefills the Rex display name and preserves its binding, history, and deep l
 });
 
 it('updates the open mobile drawer when the selected Rex session gains a second window', async () => {
+  localStorage.setItem('tw_keyboard_mode','mobile');
   const { session, mixed, only } = rexManagementWorkspace();
   api.getSessionTopology.mockResolvedValue([{ session, windows: [mixed] }]);
   api.getWindows.mockResolvedValue([mixed]);

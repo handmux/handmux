@@ -1,5 +1,5 @@
 import { answerTurnCrossesPage, conversationAnswerPrompts, conversationContentText } from '../conversationPresentation.js';
-import { useStreamEpoch } from './useStreamEpoch.js';
+import { useStreamEpoch, BACKGROUND_REFRESH_MS, type ObservationMode } from './useStreamEpoch.js';
 import { backoffDelay } from '../backoff.js';
 import { createRequestId } from '../requestId.js';
 import { questionSubmissionId } from '../agentConversationTypes.js';
@@ -438,6 +438,7 @@ export function useAgentConversation(
   access?: { key: string; allowed: boolean; displayKey?: string },
   captureSendReadback?: (target: AgentRunRef) => (() => Promise<void>) | null,
   onModelChanged?: (target: AgentRunRef) => void,
+  observation: ObservationMode = 'live',
 ): AgentConversationController {
   const modelChangedRef = useRef(onModelChanged);
   modelChangedRef.current = onModelChanged;
@@ -643,6 +644,7 @@ export function useAgentConversation(
     follow: boolean;
     forcedFollowUp?: Promise<void>;
   } | null>(null);
+  const previousObservation = useRef(observation);
   const connectionRunKeyRef = useRef<string | null>(null);
   const connectionIdentityKeyRef = useRef<string | null>(null);
   const foregroundEpochRef = useRef(0);
@@ -721,7 +723,10 @@ export function useAgentConversation(
   }, []);
 
   useEffect(() => {
-    if (document.hidden) return;
+    if (document.hidden || observation === 'paused') {
+      previousObservation.current = 'paused';
+      return;
+    }
     const generation = ++generationRef.current;
     loadOlderInFlightRef.current = null;
     loadLatestInFlightRef.current = null;
@@ -733,7 +738,8 @@ export function useAgentConversation(
       && connectionAccessKeyRef.current === displayAccessKey;
     connectionAccessKeyRef.current = displayAccessKey;
     const foregroundReconnect = runKey !== null && connectionRunKeyRef.current === runKey
-      && foregroundEpochRef.current !== foregroundEpoch;
+      && (foregroundEpochRef.current !== foregroundEpoch || previousObservation.current !== observation);
+    previousObservation.current = observation;
     const runTransition = connectionRunKeyRef.current !== runKey;
     const preserveProjection = sameIdentity && (foregroundReconnect || runTransition);
     connectionRunKeyRef.current = runKey;
@@ -863,7 +869,7 @@ export function useAgentConversation(
           if (!discovered) throw new Error('This Agent has no readable conversation');
           if (!current()) return;
           setDescriptor(discovered);
-          if (discovered.capabilities.live === 'poll') {
+          if (observation === 'snapshot' || discovered.capabilities.live === 'poll') {
             replayRef.current = null;
             await readLatest(discovered.viewId, discovered.historyVersion);
             if (!current()) return;
@@ -872,7 +878,7 @@ export function useAgentConversation(
             setError(null);
             failures = 0;
             noteActivity();
-            await waitForRetry(controller.signal, 1_500);
+            await waitForRetry(controller.signal, observation === 'snapshot' ? BACKGROUND_REFRESH_MS : 1_500);
             continue;
           }
           let sawTerminalGap = false;
@@ -999,7 +1005,7 @@ export function useAgentConversation(
       takePendingDeltas();
     };
   }, [activeIdentityKey, applyLatestPage, applyLiveEvents, displayAccessKey, publishLatest, publishVisible, takePendingDeltas,
-    foregroundEpoch, recoverRun, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
+    observation, foregroundEpoch, recoverRun, run?.agentId, run?.paneId, run?.runId, run?.sessionId]);
 
   // React renders the new pane before the passive connection effect clears the previous pane's state.
   // Scope every render-time value to the identity that produced it so the new surface can never receive

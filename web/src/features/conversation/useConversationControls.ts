@@ -18,7 +18,10 @@ import type { useProjectOpening } from '../project/useProjectOpening.js';
 import type { useAuthentication } from '../../app/useAuthentication.js';
 import type { useRestartNotice } from './useRestartNotice.js';
 
+import type { ObservationMode } from '../../hooks/useStreamEpoch.js';
+
 interface Inputs {
+  observation?: ObservationMode;
   projects: Pick<ReturnType<typeof useProjectSelection>, 'projectAgent' | 'projectTerminal'>;
   surface: Pick<ReturnType<typeof useSurface>,
     'projectConversationDisplayKey' | 'displayWorkspace' | 'projectConversationDisplayIdentity'
@@ -39,7 +42,7 @@ interface Inputs {
   restartNotice: Pick<ReturnType<typeof useRestartNotice>, 'setRestartToast'>;
 }
 
-export function useConversationControls({ projects, surface, workspace, access, conversationAccess, chatRecovery, conversationTarget,
+export function useConversationControls({ observation, projects, surface, workspace, access, conversationAccess, chatRecovery, conversationTarget,
   projectOpening, authentication, restartNotice }: Inputs) {
   const { projectAgent, projectTerminal } = projects;
   const { projectConversationDisplayKey, displayWorkspace, projectConversationDisplayIdentity,
@@ -93,6 +96,7 @@ export function useConversationControls({ projects, surface, workspace, access, 
     projectLiveReady && conversationControlCapabilities?.interaction === true,
     onAuthFail,
     currentAgentDescriptor && conversationControlCapabilities?.interaction !== true ? null : conversationDisplayIdentity,
+    observation,
   );
   const sessionControlRun = chatLens && currentAgentDescriptor?.capabilities.sessionControl === true
     && !!currentAgentRun?.sessionId && currentAgentRun.agentId === normalizedConversationIdentity?.agentId
@@ -111,6 +115,7 @@ export function useConversationControls({ projects, surface, workspace, access, 
       currentAgentRun?.runId, currentAgentRun?.sessionId]), displayKey: conversationDisplayKey, allowed: conversationAccessReady },
     captureControlsReadback,
     agentSessionControl.onModelChanged,
+    observation,
   );
   const conversationSendable = canSendConversation((genericConversation.displayDescriptor ?? genericConversation.descriptor)?.capabilities);
   const conversationControlsEnabled = !!conversationControlCapabilities && [
@@ -121,7 +126,7 @@ export function useConversationControls({ projects, surface, workspace, access, 
     conversationControlCapabilities.conversationCommands,
   ].some(Boolean) || conversationSendable;
   const controlsRun = conversationDisplayIdentity && projectLiveReady && conversationControlsEnabled ? normalizedConversationRun : null;
-  const agentConversationControls = useAgentConversationControls(controlsRun, !!controlsRun, onAuthFail,
+  const agentConversationControls = useAgentConversationControls(controlsRun, !!controlsRun && observation !== 'paused', onAuthFail,
     conversationControlsEnabled || !currentAgentDescriptor ? conversationDisplayIdentity : null);
   const showConversationMilestones = conversationControlCapabilities?.conversationGoal === true
     || conversationControlCapabilities?.conversationPlan === true || !!agentConversationControls.snapshot?.goal

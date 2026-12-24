@@ -141,6 +141,21 @@ describe('AgentInteractionLayer', () => {
     expect(screen.getByRole('radio', { name: 'Blue' }).getAttribute('aria-checked')).toBe('false');
   });
 
+  it('keeps unknown approvals local until confirmation and drops selection on token replacement', () => {
+    const approval: PendingAgentInteraction = { id:'a',runId:'r',resolutionToken:'old',type:'select',
+      intent:'permission_approval',prompt:'Grant access?',options:[{id:'ok',label:'Allow'}] };
+    const first = controller([approval]);
+    const view = render(<AgentInteractionLayer controller={first} desktop />);
+    fireEvent.click(screen.getByRole('radio',{name:'Allow'}));
+    expect(first.respond).not.toHaveBeenCalled();
+    expect(screen.getByText('授权范围未明确')).toBeTruthy();
+    const second = controller([{...approval,resolutionToken:'new'}]);
+    view.rerender(<AgentInteractionLayer controller={second} desktop />);
+    expect(screen.queryByText('授权范围未明确')).toBeNull();
+    fireEvent.click(screen.getByRole('radio',{name:'Allow'}));
+    fireEvent.click(screen.getByRole('button',{name:'确认'}));
+    expect(second.respond).toHaveBeenCalledTimes(1);
+  });
   it('keeps direct submission for a review select and an approval', () => {
     const review: PendingAgentInteraction = {
       id: 'review-1', runId: 'run-1', resolutionToken: 'resolution-1',
@@ -149,7 +164,7 @@ describe('AgentInteractionLayer', () => {
     const approval: PendingAgentInteraction = {
       id: 'approval-1', runId: 'run-1', resolutionToken: 'resolution-2',
       type: 'approval', intent: 'command_approval', prompt: 'Allow command?',
-      options: [{ id: 'allow', label: 'Allow' }],
+      options: [{ id: 'allow', label: 'Allow', approvalScope: 'once' }],
     };
     const reviewing = controller([review]);
     const allowing = controller([approval]);
@@ -244,6 +259,25 @@ describe('AgentInteractionLayer', () => {
 
     rerender(<AgentInteractionLayer onOpenTerminal={onOpenTerminal} controller={controller([])} />);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('allows one response during snapshot to live promotion without waiting for a second checkpoint',async()=>{
+    const run = {agentId:'fixture',paneId:'%1',runId:'run-1',sessionId:'s'};
+    const interaction=question();
+    vi.mocked(streamAgentInteractions).mockImplementation(async (_run,{signal,onReady,checkpointOnly})=>{
+      if (checkpointOnly) {
+        onReady({epoch:'first',revision:1,pending:[interaction]});
+        return;
+      }
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+    });
+    vi.mocked(respondAgentInteraction).mockClear().mockResolvedValue({status:'accepted'});
+    const {result,rerender}=renderHook((live:boolean)=>useAgentInteraction(run,true,undefined,run,live?'live':'snapshot'),{initialProps:false});
+    expect(result.current.pending).toEqual([interaction]);
+    rerender(true);
+    await act(async()=>result.current.respond(interaction,{type:'cancel'}));
+    expect(respondAgentInteraction).toHaveBeenCalledOnce();
+    expect(result.current.pending).toEqual([]);
   });
 
   it('keeps native pending during reconnect for the same run only', async () => {
@@ -413,7 +447,7 @@ describe('AgentInteractionLayer', () => {
     const interaction: PendingAgentInteraction = {
       id: 'interaction-3', runId: 'run-1', resolutionToken: 'resolution-3',
       type: 'approval', intent: 'permission_approval', prompt: 'native fallback',
-      options: [{ id: 'allow', label: 'Allow' }],
+      options: [{ id: 'allow', label: 'Allow', approvalScope: 'once' }],
     };
     const value = controller([interaction], {
       respond: vi.fn(async () => {
@@ -443,4 +477,21 @@ describe('AgentInteractionLayer', () => {
     expect(document.querySelector('.chat-gate-input')).not.toBe(composer);
     composer.remove();
   });
+});
+
+it('keeps a remotely resolved approval in place until dismissed and never confirms the next request', () => {
+  const approval: PendingAgentInteraction = {...question(),type:'approval',intent:'command_approval',
+    options:[{id:'session',label:'Session',approvalScope:'session'}]};
+  const view = render(<AgentInteractionLayer desktop controller={controller([approval])}/>);
+  const card = screen.getByRole('region');
+  fireEvent.click(screen.getByRole('radio'));
+  expect(screen.getByText('授权至会话结束')).toBeTruthy();
+  const next = controller([{...question(),id:'second'}], {resolved:approval});
+  view.rerender(<AgentInteractionLayer desktop controller={next}/>);
+  expect(screen.getByRole('region')).toBe(card);
+  expect(screen.queryByRole('button',{name:'确认'})).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('radio').disabled).toBe(true);
+  fireEvent.click(screen.getByText(/已处理/));
+  expect(screen.getByText('Which color?')).toBeTruthy();
+  expect(next.respond).not.toHaveBeenCalled();
 });

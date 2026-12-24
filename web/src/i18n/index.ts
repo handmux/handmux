@@ -29,12 +29,18 @@ export function detectLang(
   languages: readonly unknown[] | null | undefined,
   available: Record<string, Locale> = LOCALES,
 ): LanguageCode {
-  if (typeof saved === 'string' && available[saved]) return saved as LanguageCode;
-  for (const l of (languages?.length ? languages : ['en'])) {
-    const full = String(l).toLowerCase();
-    if (available[full]) return full as LanguageCode;
-    const base = full.split('-')[0];
-    if (base && available[base]) return base as LanguageCode;
+  const codes = new Map(Object.keys(available).map(code => [code.toLowerCase(), code as LanguageCode]));
+  const normalize = (code: string) => code.trim().replaceAll('_', '-').toLowerCase();
+  const chosen = typeof saved === 'string' && codes.get(normalize(saved));
+  if (chosen) return chosen;
+  for (const language of languages ?? []) {
+    if (typeof language !== 'string') continue;
+    const full = normalize(language);
+    const exact = codes.get(full);
+    if (exact) return exact;
+    if (/^zh-(hant|tw|hk|mo)(-|$)/.test(full) && codes.has('zh-tw')) return 'zh-TW';
+    const base = codes.get(full.split('-')[0] ?? '');
+    if (base) return base;
   }
   return 'en';
 }
@@ -63,6 +69,7 @@ const saved = (): string | null => {
 };
 
 let current = detectLang(saved(), navLangs());
+if (typeof document !== 'undefined') document.documentElement.lang = current;
 
 export function t(key: string, vars?: Record<string, unknown>): string {
   return translate(LOCALES[current], en, key, vars);
@@ -70,9 +77,10 @@ export function t(key: string, vars?: Record<string, unknown>): string {
 export function getLangCode(): LanguageCode { return current; }
 
 export function setLang(code: unknown): void {
-  if (typeof code !== 'string' || !(code in LOCALES) || code === current) return;
+  if (typeof code !== 'string' || !Object.hasOwn(LOCALES, code) || code === current) return;
   try { localStorage.setItem(LANG_KEY, code); } catch { /* private mode: in-memory only */ }
   current = code as LanguageCode;
+  if (typeof document !== 'undefined') document.documentElement.lang = current;
   // The terminal is rebuilt from a fresh capture on load, so a reload is cheap and avoids threading
   // i18n reactivity through every component just to retranslate static labels.
   if (typeof location !== 'undefined') location.reload();

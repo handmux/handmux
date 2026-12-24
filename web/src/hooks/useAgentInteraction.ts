@@ -1,4 +1,4 @@
-import { useStreamEpoch } from './useStreamEpoch.js';
+import { useStreamEpoch, BACKGROUND_REFRESH_MS, type ObservationMode } from './useStreamEpoch.js';
 import { backoffDelay } from '../backoff.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { respondAgentInteraction, streamAgentInteractions } from '../agentInteractionApi.js';
@@ -13,13 +13,15 @@ import type { AgentConversationIdentity } from './useAgentConversation.js';
 export interface AgentInteractionController {
   pending: PendingAgentInteraction[];
   status: 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'error';
-  error: 'unavailable' | 'response_failed' | null;
+  error: 'unavailable' | 'response_failed' | 'check' | null;
+  resolved?: PendingAgentInteraction | null;
+  dismissResolved?(): void;
   respondingId: string | null;
   respond(interaction: PendingAgentInteraction, value: AgentInteractionValue): Promise<void>;
 }
 
 const emptyState = {
-  pending: [] as PendingAgentInteraction[], status: 'idle', error: null, respondingId: null,
+  resolved: null, pending: [] as PendingAgentInteraction[], status: 'idle', error: null, respondingId: null,
 } as const;
 
 type InteractionState = Omit<AgentInteractionController, 'respond'> & {
@@ -50,6 +52,7 @@ export function useAgentInteraction(
   enabled: boolean,
   onAuthFail?: () => void,
   displayIdentity?: AgentConversationIdentity | null,
+  observation: ObservationMode = 'live',
 ): AgentInteractionController {
   const identity = displayIdentity === undefined ? (enabled ? run : null) : displayIdentity;
   const implicitRunId = displayIdentity === undefined ? run?.runId : undefined;
@@ -63,6 +66,7 @@ export function useAgentInteraction(
   const { epoch: foregroundEpoch, noteActivity } = useStreamEpoch(!!binding);
   const bindingRef = useRef(binding);
   const responseRef = useRef<{binding: AgentRunRef; id: string} | null>(null);
+  const handoff = useRef<{binding:AgentRunRef;epoch:number;pending:PendingAgentInteraction[]}|null>(null);
   const ownerRef = useRef<Observation | null>(null);
   const authRef = useRef(onAuthFail);
   const [state, setState] = useState<InteractionState>({ ...emptyState, display: null, binding: null });
@@ -70,12 +74,20 @@ export function useAgentInteraction(
   authRef.current = onAuthFail;
 
   useEffect(() => {
+    // Pointer-down can promote a background card before its click. Carry only an
+    // already verified checkpoint of this exact binding across that focus change.
+    const retained = handoff.current;
+    handoff.current = null;
+    const pending = retained && retained.binding === binding && retained.epoch === foregroundEpoch
+      && observation !== 'paused' ? retained.pending : null;
     setState((current) => ({
       ...emptyState, display, binding,
+      resolved:current.binding === binding ? current.resolved ?? null : null,
+      status:pending ? 'ready' : 'idle',
       respondingId: responseRef.current?.binding === binding ? responseRef.current.id : null,
       pending: pendingForDisplay(current, display, confirmedRunId),
     }));
-    if (!binding || document.hidden) return;
+    if (!binding || document.hidden || observation === 'paused') return;
     const controller = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     // Revisions restart when the server opens a new observation, even for the same run.
@@ -87,7 +99,7 @@ export function useAgentInteraction(
       clearTimeout(reconnectTimer);
     };
     const owner: Observation = {
-      binding, pending: null,
+      binding, pending,
       isCurrent: () => ownerRef.current === owner && bindingRef.current === binding,
       updatePending: (pending) => {
         owner.pending = pending;
@@ -103,14 +115,17 @@ export function useAgentInteraction(
     let failures = 0;
     const connect = async (): Promise<void> => {
       if (!owner.isCurrent()) return;
-      setState((current) => ({ ...current, status: current.status === 'idle' ? 'connecting' : 'reconnecting' }));
+      const snapshot = observation === 'snapshot';
+      let received = false;
+      if (!owner.pending) setState((current) => ({ ...current, status: current.status === 'idle' ? 'connecting' : 'reconnecting' }));
       const startedAt = Date.now();
       try {
         await streamAgentInteractions(binding, {
-          signal: controller.signal,
+          signal: controller.signal, checkpointOnly:snapshot,
           onActivity: noteActivity,
           onReady: (checkpoint) => {
             if (!owner.isCurrent()) return;
+            received = true;
             noteActivity();
             if (checkpoint.epoch !== epoch) {
               epoch = checkpoint.epoch;
@@ -129,9 +144,22 @@ export function useAgentInteraction(
               owner.updatePending([
                 ...owner.pending.filter((item) => item.id !== event.interaction.id), event.interaction,
               ]);
-            } else owner.updatePending(owner.pending.filter((item) => item.id !== event.interactionId));
+            } else {
+              const first = owner.pending[0];
+              if (event.type === 'resolved' && first?.id === event.interactionId
+                && (first.type === 'approval' || first.intent?.endsWith('_approval'))
+                && responseRef.current?.id !== first.id) {
+                setState(current => ({ ...current, resolved: current.resolved ?? first }));
+              }
+              owner.updatePending(owner.pending.filter((item) => item.id !== event.interactionId));
+            }
           },
         });
+        if (snapshot && received && owner.isCurrent()) {
+          failures = 0;
+          reconnectTimer = setTimeout(() => { void connect(); }, BACKGROUND_REFRESH_MS);
+          return;
+        }
         if (!controller.signal.aborted) throw new Error('Agent Interaction stream closed');
       } catch (cause) {
         if (!owner.isCurrent()) return;
@@ -144,8 +172,13 @@ export function useAgentInteraction(
       }
     };
     void connect();
-    return disconnect;
-  }, [binding, display, confirmedRunId, foregroundEpoch, noteActivity]);
+    return () => {
+      if (owner.pending && owner.isCurrent() && !document.hidden) {
+        handoff.current = { binding, epoch:foregroundEpoch,pending:owner.pending };
+      }
+      disconnect();
+    };
+  }, [binding, display, confirmedRunId, foregroundEpoch, noteActivity, observation]);
 
   const respond = useCallback(async (
     interaction: PendingAgentInteraction,
@@ -167,7 +200,12 @@ export function useAgentInteraction(
       // Keep a clarification available while another client's response claim is pending.
       if (receipt.status === 'already_resolved' && current.type === 'select'
         && current.intent === 'input_request') return;
-      if (receipt.status === 'accepted' || receipt.status === 'already_resolved') {
+      if (receipt.status === 'already_resolved' || receipt.status === 'unknown') {
+        setState(state => state.binding === binding && state.pending.some(isTarget)
+          ? { ...state, error: 'check' } : state);
+        return;
+      }
+      if (receipt.status === 'accepted') {
         const attached = ownerRef.current;
         if (attached?.binding === binding && attached?.pending && attached.isCurrent()) {
           attached.updatePending(attached.pending.filter((item) => !isTarget(item)));
@@ -197,6 +235,8 @@ export function useAgentInteraction(
   const current = state.binding === binding && state.display === display ? state : emptyState;
   return {
     pending: pendingForDisplay(state, display, confirmedRunId),
+    resolved: current.resolved ?? null,
+    dismissResolved: () => setState(prev => prev.resolved ? { ...prev, resolved: null } : prev),
     status: current.status,
     error: current.error,
     respondingId: current.respondingId,

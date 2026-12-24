@@ -11,3 +11,14 @@
 .app[data-split] .conversation-page .chat-them { padding-inline: 0; }
 .app[data-split] .conversation-page .chat-jump { right: var(--conversation-gutter); }
 .app[data-split] .conversation-page .cc-notice { max-width: min(var(--conversation-width), 100% - 24px); }
+.chat-user-menu {
+  align-self: flex-end; color: var(--ct-muted); background: transparent; border: 0;
+  min-width: 32px; height: 24px; cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-entry-row[data-desktop-message]:not(:hover,:focus-within) .chat-user-menu,
+  .chat-entry-row[data-desktop-message="history"]:not(:hover,:focus-within) .chat-answer-actions > button,
+  .chat-entry-row[data-desktop-message="current"]:has(~ .chat-entry-row .chat-answer-actions):not(:hover,:focus-within) .chat-answer-actions > button {
+    opacity: 0;
+  }
+}

@@ -1,3 +1,4 @@
+import ActionSheet from './ActionSheet.jsx';
 import { useToast } from '../overlays/Toast.js';
 import { UnauthorizedError } from '../apiErrors.js';
 import './desktopConversation.css';
@@ -273,6 +274,7 @@ export default function AgentConversationView({
   onScheduleRecovery,
   scheduledClock,
   conversationFontSize = 15,
+  desktop = false,
   displayOnly = false,
 }: {
   conversation: AgentConversationController;
@@ -290,6 +292,7 @@ export default function AgentConversationView({
   onScheduleRecovery?: (recovery: ConversationRecovery) => void;
   scheduledClock?: ScheduledClock;
   conversationFontSize?: number;
+  desktop?: boolean;
   displayOnly?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -408,14 +411,18 @@ export default function AgentConversationView({
     [conversation.items, conversation.hasMore],
   );
   const firstTurn = conversation.hasMore ? firstAnswerGroup(conversation.items) : undefined;
-  const selectedRevertMessage = useMemo(() => {
-    if (!copy.ui?.rootId) return null;
+  const [messageMenu, setMessageMenu] = useState<string | null>(null);
+  useBackButton(!!messageMenu, () => setMessageMenu(null));
+  const revertByRoot = useMemo(() => {
+    const result = new Map<string, string>();
     const rows = conversation.canonicalItems ?? conversation.items;
     if (conversation.revertMessageIds) {
-      const row = rows.find(candidate => `${candidate.key}:message` === copy.ui?.rootId);
-      if (!row || row.provisional || row.live || row.outgoing || row.item.kind !== 'message'
-        || row.item.role !== 'user' || !('id' in row.item)) return null;
-      return conversation.revertMessageIds.has(row.item.id) ? row.item.id : null;
+      for (const row of rows) {
+        if (row.provisional || row.live || row.outgoing || row.item.kind !== 'message'
+          || row.item.role !== 'user' || !('id' in row.item)) continue;
+        if (conversation.revertMessageIds.has(row.item.id)) result.set(`${row.key}:message`, row.item.id);
+      }
+      return result;
     }
     // Compatibility with servers that do not send confirmed prompt IDs.
     const turns = new Set<string>();
@@ -426,17 +433,20 @@ export default function AgentConversationView({
       if (turns.has(item.groupingId)) continue;
       const partial = conversation.hasMore && turns.size === 0;
       turns.add(item.groupingId);
-      if (!partial && `${row.key}:message` === copy.ui.rootId && item.status === 'complete' && item.content.length === 1
+      if (!partial && item.status === 'complete' && item.content.length === 1
         && item.content[0]?.type === 'text' && item.content[0].text.trim()
-        && !item.extensions?.['conversation.answeredQuestions']) return item.id;
+        && !item.extensions?.['conversation.answeredQuestions']) result.set(`${row.key}:message`, item.id);
     }
-    return null;
-  }, [conversation.canonicalItems, conversation.items, conversation.hasMore, conversation.revertMessageIds, copy.ui?.rootId]);
+    return result;
+  }, [conversation.canonicalItems, conversation.items, conversation.hasMore, conversation.revertMessageIds]);
+  const selectedRevertMessage = revertByRoot.get(copy.ui?.rootId ?? '');
+  const menuRevertMessage = revertByRoot.get(`${messageMenu}:message`);
   const revertHistory = conversation.revertHistory;
-  const canRevert = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun?.sessionId && !!conversation.revertMessage
-    && conversation.descriptor?.capabilities.revert === true && !!revertHistory && !!selectedRevertMessage
+  const revertAllowed = !displayOnly && !!onRestoreRevertedPrompt && !!revertRun?.sessionId && !!conversation.revertMessage
+    && conversation.descriptor?.capabilities.revert === true && !!revertHistory
     && conversation.status === 'ready' && !conversation.sending && !conversation.interrupting
     && !working && (!activity || activity === 'idle') && !revertFlight.current;
+  const canRevert = revertAllowed && !!selectedRevertMessage;
   const confirmRevert = async (): Promise<void> => {
     if (!revertCandidate || revertFlight.current) return;
     if (!conversation.revertMessage || !revertRun) {
@@ -559,6 +569,8 @@ export default function AgentConversationView({
     typeof message.conversationAnchorId === 'string' && message.conversationAnchorId
       ? message.conversationAnchorId : messageIdentity(message)
   );
+  const menuMessage = desktop && messageMenu ? messages.find(message => rowKey(message) === messageMenu) : undefined;
+  useEffect(() => { if (!menuMessage) setMessageMenu(null); }, [menuMessage]);
   const sheetMessage = sheetKey == null ? null : messages.find((message) => (
     message.type === 'tool' && messageIdentity(message) === sheetKey
   )) ?? null;
@@ -918,10 +930,17 @@ export default function AgentConversationView({
         {messages.map((message, index) => {
           if (message.type === 'thinking' || message.type === 'plan') return null;
           const key = rowKey(message);
+          const actionable = desktop && message.type === 'text' && !!message.text && !message.streaming && !message.questions;
           const plan = historicalPlans.get(index);
           const outgoing = outgoingByKey.get(key);
           return (
             <div key={key} className="chat-entry-row" data-completed-entry-key={key}
+              data-desktop-message={desktop ? (atLatestWindow ? 'current' : 'history') : undefined}
+              onContextMenu={actionable ? event => {
+                if (window.getSelection()?.toString() || (event.target as Element).closest('a,pre,button,input,textarea')) return;
+                event.preventDefault();
+                setMessageMenu(key);
+              } : undefined}
               data-message-role={message.type === 'text' ? message.role : undefined}>
               {message.questions ? message.questions.map((question) => {
                 const status = questionStatus(question);
@@ -970,6 +989,8 @@ export default function AgentConversationView({
                 )}
                 {...(!displayOnly ? {downloadResource: conversation.downloadResource} : {})}
                 onOpenCompaction={(detail) => { onOpenTool?.(); setCompactionDetail(detail); }} />}
+              {actionable && message.role === 'user' && <button type="button" className="chat-user-menu chat-copy-ignore"
+                aria-label={t('common.more')} aria-haspopup="dialog" onClick={() => setMessageMenu(key)}>•••</button>}
               {timestamped.has(index) && <MessageFooter key={message.turnId} message={message}
                 prompt={answerPrompts.get(key) ?? (firstTurn && firstTurn === message.turnId
                   ? conversation.resolveAnswerPrompt?.bind(null, key) : undefined)}
@@ -1075,6 +1096,22 @@ export default function AgentConversationView({
       )}
       <ConversationPlanSheet plan={planSheet} onClose={() => setPlanSheet(null)} />
       <ConversationGoalSheet goal={goalSheet} onClose={() => setGoalSheet(null)} />
+      {menuMessage && <OverlayPortal>
+        <ActionSheet open title={t('common.more')} onClose={() => setMessageMenu(null)} actions={[
+          { key: 'copy', label: t('common.copy'), onClick: async () => {
+            setMessageMenu(null);
+            if (await copyText(menuMessage.text ?? '')) latestToast.success(t('common.copied'));
+            else latestToast.error(t('common.copyFailed'));
+          } },
+          ...(revertAllowed && menuRevertMessage ? [{
+            key: 'revert', label: t('agentConversation.revert'), onClick: () => {
+              setMessageMenu(null);
+              onOpenTool?.();
+              setRevertCandidate({ ...revertHistory, messageId: menuRevertMessage });
+            },
+          }] : []),
+        ]} />
+      </OverlayPortal>}
       {revertCandidate && <OverlayPortal>
         <dialog ref={revertDialog} className="settings-confirm-backdrop cc-queue-dialog-backdrop cc-revert-modal"
           role="alertdialog" aria-modal="true" aria-label={t('agentConversation.revert')}

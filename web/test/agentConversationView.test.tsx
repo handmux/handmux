@@ -4998,3 +4998,17 @@ describe('generic Agent Conversation UI', () => {
     expect(second.send).not.toHaveBeenCalled();
   });
 });
+
+it('exposes the same guarded revert through desktop message actions and never reverts on menu open', () => {
+  const { ready, restore, revertMessage, finish } = prepareRevertTest();
+  try {
+    const { container } = render(<AgentConversationView desktop conversation={ready} onRestoreRevertedPrompt={restore} />);
+    fireEvent.click(screen.getByRole('button', {name:'更多操作'}));
+    fireEvent.click(screen.getByRole('button', {name:'回退并编辑'}));
+    expect(screen.getByText('项目文件会保持不变。')).toBeTruthy();
+    expect(revertMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', {name:'取消'}));
+    fireEvent.contextMenu(container.querySelector('.chat-me')!);
+    expect(screen.getByRole('button', {name:'回退并编辑'})).toBeTruthy();
+  } finally { finish(); }
+});

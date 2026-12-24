@@ -35,7 +35,7 @@ interface Inputs {
   >;
   viewport: Pick<ReturnType<typeof useViewport>, 'inset'>;
   settings: Pick<ReturnType<typeof useSettings>, 'serverShortcuts' | 'micAvailable' | 'serverConfig'>;
-  preferences: Pick<ReturnType<typeof usePreferences>, 'desktopInput'>;
+  preferences: Pick<ReturnType<typeof usePreferences>, 'desktopInput' | 'device'>;
   input: Pick<ReturnType<typeof useInput>, 'terminalFocused' | 'focusTerminal'>;
 }
 
@@ -80,6 +80,7 @@ export function TerminalDock({ grid, projects, surface, handles, keys, authentic
     micAvailable: !!micAvailable,
     voiceMode: serverConfig?.asrMode ?? 'streaming',
     desktopUnified: desktopInput,
+    commandEnter: preferences.device === 'tablet',
     terminalFocused: terminalFocused,
     onLeaveTerminal: () => termRef.current?.blurInput?.(),
     onReturnToTerminal: () => { focusTerminal(); },

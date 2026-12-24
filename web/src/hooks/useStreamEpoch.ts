@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+// A focused pane may hold both live streams. Siblings release each HTTP connection
+// after a checkpoint so even HTTP/1.1 leaves room for sends and foreground reads.
+export type ObservationMode = 'live' | 'snapshot' | 'paused';
+export const BACKGROUND_REFRESH_MS = 6000;
+
 // A mobile restore can emit several wake events or only focus. A recent heartbeat
 // is enough to keep a focused tab's healthy stream, even after a long blur.
 export function useStreamEpoch(enabled: boolean) {

@@ -1,7 +1,7 @@
 export type AgentInteractionType =
   | 'approval' | 'select' | 'multi_select' | 'text' | 'editor' | 'form' | 'local_only';
 
-export interface AgentInteractionOption { id: string; label: string; description?: string }
+export interface AgentInteractionOption { id: string; label: string; description?: string; approvalScope?: 'once' | 'deny' | 'turn' | 'session' | 'policy'; }
 
 export interface AgentInteractionDetail {
   kind?: 'reason' | 'command' | 'working_directory' | 'context';

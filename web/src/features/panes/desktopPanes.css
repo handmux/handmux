@@ -18,8 +18,14 @@
     --conversation-gutter:max(24px,(100% - var(--conversation-width)) / 2);
   }
 }
-.app[data-device=desktop] .terminal { overflow-x:hidden; zoom:var(--terminal-scale,1); }
+.app[data-device=desktop] .terminal-wrap > .terminal { overflow-x:hidden; zoom:var(--terminal-scale,1); }
 .app[data-device=desktop] .terminal-wrap { min-width:0; }
+.pane-layers {
+  position:absolute; top:7px; left:8px; z-index:14; max-width:min(35%,160px);
+}
+.pane-layers .dd-trigger {
+  padding:5px; min-height:28px; font-size:12px; border-radius:8px; background:#24272cea; color:#e8ecf0; border:1px solid #ffffff1c;
+}
 .pane-tools {
   position:absolute; right:8px; top:7px; z-index:12; display:flex; gap:2px;
   align-items:center; max-width:calc(100% - 16px); flex-wrap:wrap; padding:3px;
