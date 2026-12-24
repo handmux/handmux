@@ -61,16 +61,21 @@
 .file-tab-pin:hover svg { color: var(--tool-accent); }
 
 
-/* Independent images can fill the Files surface. Conversation previews keep
-   their original bounded height. */
-.file-body > .doc-image-wrap { flex: 1 1 0; min-width: 0; height: 100%; max-height: none; }
+/* ImageViewer is shared with chat. Only the desktop adds mouse controls. */
+.doc-image-zoom button:is(.doc-image-zoom-val, [aria-haspopup]) { display: none; }
+body:has(.app[data-device=desktop]) .doc-image-zoom span.doc-image-zoom-val { display: none; }
+body:has(.app[data-device=desktop]) .doc-image-zoom button { display: inline-flex; }
+body:has(.app[data-device=desktop]) .file-body > .doc-image-wrap {
+  flex: 1 1 0; min-width: 0; height: 100%; max-height: none;
+}
 .doc-image-zoom button.doc-image-zoom-val { font-size: 13px; font-variant-numeric: tabular-nums; }
 .doc-image-zoom svg { width: 18px; height: 18px; }
 @media (pointer:coarse) {
-  .doc-image-zoom button { width: 44px; height: 44px; }
-  .doc-image-wrap .doc-image-zoom { bottom: max(6px, env(safe-area-inset-bottom)); }
+  body:has(.app[data-device=desktop]) .doc-image-zoom button { width: 44px; height: 44px; }
+  body:has(.app[data-device=desktop]) .doc-image-wrap .doc-image-zoom { bottom: max(6px, env(safe-area-inset-bottom)); }
 }
-.file-body .doc-toolbar:has(.doc-player) { flex-wrap: wrap; }
-.file-body .doc-toolbar:has(.doc-player) .doc-info { margin-left: auto; }
-/* Keep play and speed available before playback. */
-.file-body .doc-player > button:disabled { display: none; }
+/* Allow an extra row only when necessary. Keep More against the right edge
+   when it wraps, so its right-aligned popover stays on screen. */
+.file-body .doc-toolbar:has(.doc-player) { flex-wrap: wrap; justify-content: flex-end; }
+:is(.desktop-tool-sheet, body:has(.app[data-device=desktop])) .file-body .doc-toolbar:has(.doc-player) .doc-info { margin-left: auto; }
+:is(.desktop-tool-sheet, body:has(.app[data-device=desktop])) .file-body .doc-player > button:disabled { display: none; }

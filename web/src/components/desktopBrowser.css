@@ -25,7 +25,8 @@
 .browser-inline-controls { display: flex; flex: none; align-items: center; gap: 6px; }
 .browser-inline-controls .browser-view-segment button { padding-inline: 8px; min-height: 28px; }
 .browser-inline-controls .browser-zoom-stepper button { height: 30px; }
-.browser-sheet.browser-consent {
+.browser-sheet.desktop-tool-sheet.browser-consent,
+body:has(.app[data-device=desktop]) .browser-sheet.browser-consent {
   padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
     max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
@@ -35,4 +36,4 @@
   overscroll-behavior: contain;
 }
 .browser-consent-card .browser-consent-actions { flex-wrap: wrap; }
-.browser-consent-card .browser-consent-actions button { min-height: 44px; }
+:is(.desktop-tool-sheet, body:has(.app[data-device=desktop])) .browser-consent-actions button { min-height: 44px; }

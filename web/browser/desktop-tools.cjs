@@ -49,7 +49,15 @@ async function check(engine, files) {
       return results;
     });
     for (const colors of palettes) assert.deepEqual(colors, ['rgb(11, 15, 20)', 'rgb(17, 22, 29)']);
+    const device = mode => page.evaluate(mode => {
+      document.querySelector('main').className = 'app';
+      document.querySelector('main').dataset.device = mode;
+    }, mode);
+    await device('mobile');
+    assert.equal(await page.locator('.browser-consent').evaluate(el=>getComputedStyle(el).paddingLeft),'22px');
     await page.locator('.browser-consent-enable').click();
+    await page.locator('.doc-player').waitFor();
+    assert.equal(await page.locator('.doc-player button:visible').count(),3);
     await page.locator('.doc-player button').first().click();
     await page.locator('.doc-player button').last().click();
     for (const width of [320,375,390]) {
@@ -65,7 +73,11 @@ async function check(engine, files) {
     await page.evaluate(()=>window.picture());
     const picture = page.locator('.doc-image-wrap');
     await picture.waitFor();
+    assert.ok((await picture.boundingBox()).height <= 420);
+    assert.equal(await page.locator('.doc-image-zoom button:visible').count(),2);
+    await device('desktop');
     assert.ok((await picture.boundingBox()).height > 500);
+    assert.equal(await page.locator('.doc-image-zoom button:visible').count(),4);
     await page.evaluate(()=>window.review());
     await page.locator('.git-diff-pair').first().waitFor();
     for (const wrap of [true,false]) {

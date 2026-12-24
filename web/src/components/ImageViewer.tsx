@@ -205,6 +205,7 @@ export default function ImageViewer({ url, name }: ImageViewerProps) {
       />
       <div className="doc-image-zoom" onPointerDown={(e) => e.stopPropagation()}>
         <button onClick={() => zoomBy(1 / 1.5)} disabled={view.s <= 1} aria-label={t('imageviewer.zoomOut')}>−</button>
+        <span className="doc-image-zoom-val" aria-hidden="true">{Math.round(view.s * 100)}%</span>
         <button type="button" className="doc-image-zoom-val" aria-label={t('bind.reset')}
           title={t('bind.reset')} onClick={() => apply(1, 0, 0)}>{Math.round(view.s * 100)}%</button>
         <button onClick={() => zoomBy(1.5)} disabled={view.s >= MAX} aria-label={t('imageviewer.zoomIn')}>＋</button>

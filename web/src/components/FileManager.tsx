@@ -312,9 +312,18 @@ export default function FileManager({
     (async () => {
       const storedDir: unknown = getBrowseDir(windowId);
       const remembered = typeof storedDir === 'string' && storedDir ? storedDir : null;
-      let target: string | null = null;
-      if (pane) { try { target = cwdOf(await fetchPaneCwd(pane)); } catch { /* Try last readable directory. */ } }
-      if (!target && remembered) { try { await fetchDir(remembered); target = remembered; } catch { /* → $HOME */ } }
+      // A phone resumes browsing. A sidebar opens beside a live pane and follows its cwd.
+      const lastDirectory = async () => {
+        if (!remembered) return null;
+        try { await fetchDir(remembered); return remembered; } catch { return null; }
+      };
+      const paneDirectory = async () => {
+        if (!pane) return null;
+        try { return cwdOf(await fetchPaneCwd(pane)); } catch { return null; }
+      };
+      const target = desktop || docked
+        ? await paneDirectory() || await lastDirectory()
+        : await lastDirectory() || await paneDirectory();
       if (!cancelled && target) setBrowsePath(target);
     })();
     return () => { cancelled = true; };
@@ -386,13 +395,13 @@ export default function FileManager({
       <div className="file-tabs">
         <div className="file-tabs-scroll">
           {tabs.map((t) => (
-            <div key={t.key} className={`file-tab ${t.key === active ? 'active' : ''}${previewKey === t.key ? ' preview' : ''}`}>
-              <button className="file-tab-label" title={t.path} onClick={() => onActivate(t.key)}
-                onDoubleClick={() => { if (previewKey === t.key) setPreview(null); }}>
+            <div key={t.key} className={`file-tab ${t.key === active ? 'active' : ''}${desktop && previewKey === t.key ? ' preview' : ''}`}>
+              <button className="file-tab-label" title={desktop ? t.path : undefined} onClick={() => onActivate(t.key)}
+                onDoubleClick={desktop && previewKey === t.key ? () => setPreview(null) : undefined}>
                 {t.key === 'home'
                   ? <><FolderIcon />{tr('filemanager.files')}</>
                   : <span className="file-tab-name">{t.name}
-                    {tabs.some(other => t.key !== other.key && other.name === t.name) &&
+                    {desktop && tabs.some(other => t.key !== other.key && other.name === t.name) &&
                       <small> · {t.key.split('/').at(-2) || '/'}</small>}
                   </span>}
               </button>

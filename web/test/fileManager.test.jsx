@@ -64,6 +64,35 @@ const base = {
 };
 
 describe('FileManager', () => {
+  it('prefers the last readable folder on a phone, with the live cwd as fallback', async () => {
+    const { getBrowseDir } = await import('../src/storage.js');
+    const props = { ...base, windowId: '@1', pane: '%1', active: 'home' };
+    getBrowseDir.mockReturnValueOnce('/home/u/docs');
+    await render(props);
+    expect(q('.browse-input').value).toBe('docs/');
+    expect(fetchPaneCwd).not.toHaveBeenCalled();
+    await render({...props,open:false});
+    getBrowseDir.mockReturnValueOnce('/gone');
+    const read = fetchDir.getMockImplementation();
+    fetchDir.mockImplementation(async path => {
+      if (path === '/gone') throw new Error('not found');
+      return read(path);
+    });
+    fetchPaneCwd.mockResolvedValueOnce({cwd:'/home/u/w1'});
+    try {
+      await render(props);
+      expect(q('.browse-input').value).toBe('w1/');
+    } finally { fetchDir.mockImplementation(read); }
+  });
+
+  it('keeps same-name tabs compact on a phone and adds folder hints only on desktop', async () => {
+    const props = {...base, tabs:[...base.tabs, {...docTab,key:'/work/a.md',path:'/work/a.md'}]};
+    await render(props);
+    expect(qa('.file-tab-name').map(tab => tab.textContent)).toEqual(['a.md','a.md']);
+    await render({...props, desktop:true, docked:true});
+    expect(qa('.file-tab-name small').map(hint => hint.textContent)).toEqual([' · u',' · work']);
+  });
+
   it('anchors the open file tool to its original pane, then refreshes from the new cwd', async () => {
     const props = { ...base, docked:true, windowId:'@2', pane:'%1', active:'home' };
     fetchPaneCwd.mockResolvedValueOnce({cwd:'/home/u/w1'}).mockResolvedValueOnce({cwd:'/home/u/w2'});
