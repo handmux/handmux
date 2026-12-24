@@ -4,6 +4,7 @@ import type { BottomDockHandle } from '../components/BottomDock.jsx';
 import type { WorkspaceLens } from '../components/LensSwitch.jsx';
 import type { TerminalHandle } from '../components/Terminal.jsx';
 import type { DeviceKind } from '../desktopInput.js';
+import { topOverlayStackEntry } from '../overlays/overlayStack.js';
 import { isDraftShortcut, shouldRouteTerminalPageKey } from '../terminalPageKeyboard.js';
 
 type FocusOwner = 'terminal' | 'composer';
@@ -105,7 +106,7 @@ export function useWorkspaceInput({
   useEffect(() => {
     if (device === 'mobile' || overlayOpen || !paneId) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (previewingSidebar && event.key === 'Escape') return;
+      if (event.key === 'Escape' && (previewingSidebar || topOverlayStackEntry('escape'))) return;
       const draft = isDraftShortcut(event);
       // The hidden command input belongs to the terminal. Draft editors keep
       // their own Shift+Enter newline, including during IME composition.

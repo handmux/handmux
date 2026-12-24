@@ -165,7 +165,9 @@ export default function FileManager({
   const [refreshKey, setRefreshKey] = useState(0);
   const isHome = cur.type === 'home';
   const wide = useToolWide(fileBody, desktop && docked && open, 700);
-  const root = browsePath ?? listing?.path;
+  // The directory browser already loads this path. Reuse its result rather
+  // than racing another read from the tree while a listing is pending.
+  const root = isHome && homeMode === 'browse' ? listing?.path : browsePath ?? listing?.path;
   const showTree = desktop && docked && open && wide && !focusModal && (!projectDirectory || !!projectDirectory.path);
   const onListing = useCallback((dir: DirectoryListing) => setListing({...dir}), []);
   const toggleDirectory = (path: string) => setExpanded(prev => {
@@ -290,7 +292,11 @@ export default function FileManager({
 
   // Every time the sheet (re)opens, force a fresh directory listing + recents — the views stay mounted
   // while minimized, so a reopen must re-fetch even if the remembered dir is unchanged.
-  useEffect(() => { if (open) setRefreshKey((k) => k + 1); }, [open]);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (open && !wasOpen.current) setRefreshKey((k) => k + 1);
+    wasOpen.current = open;
+  }, [open]);
 
   // Land on the remembered dir (validated) or the pane's cwd, in the 目录 segment. Re-seeds when the
   // window changes while the sheet stays open (e.g. a notification-tap navigation), so each window

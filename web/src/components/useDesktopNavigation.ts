@@ -1,4 +1,4 @@
-import { useRef, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { sameOrder } from './desktopNavigationOrder.js';
 
 type Source = { group: string; id: string; order: string[] };
@@ -42,6 +42,7 @@ function menu(event: MouseEvent) {
 
 export function useDesktopNavigation(active: boolean) {
   const source = useRef<Source | null>(null);
+  const actionPressed = useRef(false);
   const marker = useRef<HTMLElement | null>(null);
   const clear = () => {
     marker.current?.removeAttribute('data-insert');
@@ -63,8 +64,11 @@ export function useDesktopNavigation(active: boolean) {
     };
     return {
       draggable: true,
+      onPointerDownCapture(event: PointerEvent<HTMLElement>) {
+        actionPressed.current = event.target instanceof Element && !!event.target.closest('.session-window-actions');
+      },
       onDragStart(event: DragEvent<HTMLElement>) {
-        if (event.target instanceof Element && event.target.closest('.session-window-actions')) {
+        if (actionPressed.current || (event.target instanceof Element && event.target.closest('.session-window-actions'))) {
           event.preventDefault(); return;
         }
         source.current = {group,id,order};

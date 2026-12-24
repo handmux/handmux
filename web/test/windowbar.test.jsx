@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { TerminalMark } from '../src/components/icons.jsx';
 import WindowBar from '../src/components/WindowBar.jsx';
+import { useOverlayActivity } from '../src/hooks/useOverlayActivity.js';
+import { useWorkspaceInput } from '../src/interaction/useWorkspaceInput.js';
 import { navigationAgentMaps } from '../src/paneAgents.js';
 
 const styles = readFileSync(path.resolve(process.cwd(), 'src/styles.css'), 'utf8');
@@ -914,6 +916,33 @@ describe('desktop WindowBar', () => {
     input.remove();
   });
 
+  it('reserves Escape but keeps the workspace keyboard live during a hover preview', () => {
+    vi.useFakeTimers();
+    const termRef = {current: {blurInput: vi.fn(), forwardPageKey: vi.fn(() => true)}};
+    const dockRef = {current: {hideKeyboard: vi.fn()}};
+    function Workspace() {
+      const overlayOpen = useOverlayActivity();
+      useWorkspaceInput({device:'desktop',lens:'terminal',paneId:'%1',overlayOpen,previewingSidebar:false,termRef,dockRef});
+      return <WindowBar {...base} desktop />;
+    }
+    act(() => root.render(<Workspace />));
+    const picker = slot.querySelector('.window-picker');
+    act(() => picker.dispatchEvent(Object.assign(new MouseEvent('pointerover',{bubbles:true}), {pointerType:'mouse'})));
+    act(() => vi.advanceTimersByTime(200));
+    expect(slot.querySelector('.dd-menu')).toBeTruthy();
+    expect(termRef.current.blurInput).not.toHaveBeenCalled();
+    expect(dockRef.current.hideKeyboard).not.toHaveBeenCalled();
+    const key = key => act(() => window.dispatchEvent(new KeyboardEvent('keydown', {key,bubbles:true,cancelable:true})));
+    key('x');
+    expect(termRef.current.forwardPageKey).toHaveBeenCalledOnce();
+    key('Escape');
+    expect(termRef.current.forwardPageKey).toHaveBeenCalledOnce();
+    expect(slot.querySelector('.dd-menu')).toBeNull();
+    fire(slot.querySelector('.window-picker-trigger'), 'click');
+    expect(termRef.current.blurInput).toHaveBeenCalledOnce();
+    expect(dockRef.current.hideKeyboard).toHaveBeenCalledOnce();
+  });
+
   it('lets the keyboard move from title to sibling and close back to its trigger', () => {
     render({ ...base, desktop: true });
     const trigger=slot.querySelector('.window-picker-trigger');
@@ -926,6 +955,19 @@ describe('desktop WindowBar', () => {
     key('Escape');
     expect(document.activeElement).toBe(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('distinguishes duplicate labels by sibling position while selecting the original identity', () => {
+    const onSelectWindow = vi.fn();
+    const siblings = windows.map(win => ({...win, name: 'Shell'}));
+    render({ ...base, windows: siblings, desktop: true, onSelectWindow });
+    const trigger = slot.querySelector('.window-picker-trigger');
+    expect(trigger.textContent).toContain('Shell · 1');
+    fire(trigger, 'click');
+    const second = slot.querySelector('[data-win="@2"]');
+    expect(second.textContent).toContain('Shell · 2');
+    fire(second, 'click');
+    expect(onSelectWindow).toHaveBeenCalledWith(siblings[1]);
   });
 
   it('selects only the clicked sibling', () => {

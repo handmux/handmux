@@ -118,6 +118,7 @@ export function useProjectHome(
   projectSettingsId: string | null,
   setProjectSettingsId: (value: string | null) => void,
 ) {
+  const attentionProjects = useRef(new Set<string>());
   const projectSettingsButtonRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (projectSettingsId && projectSettingsId !== visibleProjectPageId) setProjectSettingsId(null);
@@ -125,6 +126,7 @@ export function useProjectHome(
   const { projectPagePreferences, rememberProjectScroll, rememberProjectDescriptionExpansion } =
     useProjectPagePreferences(visibleProjectPageId);
   return {
+    attentionProjects,
     projectSettingsButtonRef,
     projectSettingsId,
     setProjectSettingsId,
@@ -142,6 +144,7 @@ export function ProjectHome({
   home,
   projectResourceRefresh,
   inboxStatus,
+  inboxReconnecting,
   onOpenGit,
   agentsNeedRecovery,
   terminalsNeedRecovery,
@@ -155,6 +158,7 @@ export function ProjectHome({
   selectedProject: Project;
   home: ReturnType<typeof useProjectHome>;
   projectResourceRefresh: number;
+  inboxReconnecting: boolean;
   inboxStatus: ProjectInboxStatus | undefined;
   onOpenGit(): void;
   agentsNeedRecovery: boolean;
@@ -186,6 +190,12 @@ export function ProjectHome({
         repositoryRoot={selectedProject.repositoryRoot}
         onOpenGit={onOpenGit}
         inboxStatus={inboxStatus}
+        inboxReconnecting={inboxReconnecting}
+        initialAttentionOnly={home.attentionProjects.current.has(selectedProject.id)}
+        onAttentionOnlyChange={value => {
+          if (value) home.attentionProjects.current.add(selectedProject.id);
+          else home.attentionProjects.current.delete(selectedProject.id);
+        }}
         descriptionExpanded={projectPagePreferences[selectedProject.id]?.descriptionExpanded ?? false}
         onDescriptionExpandedChange={(expanded) => rememberProjectDescriptionExpansion(selectedProject.id, expanded)}
         scrollTop={projectPagePreferences[selectedProject.id]?.scrollPositions.resources ?? 0}

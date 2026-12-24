@@ -17,7 +17,8 @@ const onKeyDown = (event: KeyboardEvent): void => {
   top.invoke();
 };
 
-export function useEscapeLayer(active: boolean, onEscape: () => void, layerId?: number): void {
+export function useEscapeLayer(active: boolean, onEscape: () => void, layerId?: number,
+  {preserveInput = false}: {preserveInput?: boolean} = {}): void {
   const callback = useRef(onEscape);
   const layer = useRef<OverlayStackEntry | null>(null);
   callback.current = onEscape;
@@ -30,11 +31,11 @@ export function useEscapeLayer(active: boolean, onEscape: () => void, layerId?: 
     if (!active) return undefined;
     const entry = layer.current;
     if (!entry) return undefined;
-    const unregister = registerOverlayStackEntry(entry);
+    const unregister = registerOverlayStackEntry(preserveInput ? {...entry, preserveInput} : entry);
     if (overlayStackSize('escape') === 1) window.addEventListener('keydown', onKeyDown, true);
     return () => {
       unregister();
       if (overlayStackSize('escape') === 0) window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [active]);
+  }, [active, preserveInput]);
 }

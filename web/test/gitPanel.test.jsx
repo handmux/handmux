@@ -90,6 +90,18 @@ describe('GitPanel', () => {
     expect(q('.git-tab.active').textContent).toContain('docs');
   });
 
+  it('discovers child repositories at the new pane directory even with an older binding', async () => {
+    store = ['/old'];
+    const api = await import('../src/api.js');
+    api.fetchPaneCwd.mockResolvedValueOnce({cwd:'/workspace'});
+    api.gitWorktree.mockResolvedValueOnce(null);
+    api.gitRepos.mockResolvedValueOnce({repos:[{path:'/workspace/api',name:'api'},{path:'/workspace/web',name:'web'}]});
+    await render({open:true,pane:'%2',docked:true});
+    expect(api.gitRepos).toHaveBeenCalledWith('/workspace');
+    expect(q('.git-tab.active').textContent).toContain('api');
+    expect(qa('.git-tab-label').map(tab => tab.textContent)).toEqual(['old','api','web']);
+  });
+
   it('keeps commits on a paging failure and retries only the failed read', async () => {
     const api = await import('../src/api.js');
     store = ['/repo'];

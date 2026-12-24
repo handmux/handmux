@@ -18,15 +18,15 @@ import { canOpenCreatedItem } from './useProjectForms.js';
 
 export function useProjectTerminalMenu(options: ProjectManagementOptions) {
   const {
-  projectTerminal,
-  tabs: { projectTerminals },
-  sessionSelectionRef,
-  projectSelectionRef,
-  enterProjectTerminal,
-  leaveProjectTerminal,
-  handledAuth,
-  blockInput,
-  forms: { projectRemoval, projectNewTerminal, closeProjectNewTerminal, projectNewTerminalRef },
+    projectTerminal,
+    tabs: { projectTerminals },
+    sessionSelectionRef,
+    projectSelectionRef,
+    enterProjectTerminal,
+    leaveProjectTerminal,
+    handledAuth,
+    blockInput,
+    forms: { projectRemoval, projectNewTerminal, closeProjectNewTerminal, projectNewTerminalRef },
   } = options;
   const [projectTerminalMenu, setProjectTerminalMenu] = useState<{
     project: Project;

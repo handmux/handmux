@@ -1,5 +1,17 @@
 import type { TmuxSession, TmuxSessionTopology, TmuxWindow } from '../api.js';
 
+// Match the visible order in the drawer and picker. Never expose a backend window address
+// just to disambiguate otherwise identical labels.
+export function siblingLabels<T extends {id: string}>(siblings: readonly T[], label: (item: T) => string) {
+  const names = siblings.map(label);
+  const totals = new Map<string, number>();
+  for (const name of names) totals.set(name, (totals.get(name) ?? 0) + 1);
+  return new Map(siblings.map((item, index) => {
+    const name = names[index]!;
+    return [item.id, totals.get(name) === 1 ? name : name + ' · ' + (index + 1)];
+  }));
+}
+
 export function sameOrder(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((id, index) => id === b[index]);
 }

@@ -370,7 +370,7 @@ const DiffContent = memo(function DiffContent({data, entry, selected, pickLine, 
       onContextMenu={event => { event.preventDefault(); press.onPointerCancel(); pickLine(line, true); }}>
       <button className="git-reader-gutter" aria-pressed={active} aria-label={location(entry, line)}
         onClick={event => { press.onClick(event); if (!event.defaultPrevented) pickLine(line, false); }}>
-         {side !== 'right' && <span aria-hidden="true" className="git-line-no">{line.before}</span>}
+        {side !== 'right' && <span aria-hidden="true" className="git-line-no">{line.before}</span>}
         {side !== 'left' && <span aria-hidden="true" className="git-line-no">{line.after}</span>}
       </button>
       <span aria-hidden="true" className="git-line-mark">{line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span>

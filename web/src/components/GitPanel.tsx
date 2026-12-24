@@ -210,12 +210,15 @@ function GitPanelContents({ open, docked = false, desktop = false, projectDirect
           const bound = previous && stored.includes(previous) ? previous : stored[0]!;
           const live = cwd ? await gitWorktree(cwd).catch(() => null) : null;
           if (!ownsRead()) return;
-          // Follow a pane moving between worktrees. Preserve a manually picked unrelated repo.
-          const preferLive = live && (!previous || !stored.includes(previous) || previous === live.path);
-          const path = preferLive ? live.path : bound;
-          setRepos(stored.includes(path) ? stored : [path,...stored]);
-          setActive(path);
-          return;
+          // A docked pane can also move to a parent of several repositories.
+          // Let discovery below run there even if its old bindings still exist.
+          if (live || !docked || !cwd) {
+            const preferLive = live && (!previous || !stored.includes(previous) || previous === live.path);
+            const path = preferLive ? live.path : bound;
+            setRepos(stored.includes(path) ? stored : [path,...stored]);
+            setActive(path);
+            return;
+          }
         }
         if (!cwd) return;
         // A project directory may be several directories below its repository root.
@@ -227,7 +230,7 @@ function GitPanelContents({ open, docked = false, desktop = false, projectDirect
         const next = found.length ? stringList(addGitRepos(windowId, found)) : stored;
         setRepos(next);
         const remembered = projectKey && getBrowseDir(projectKey);
-        setActive(remembered && next.includes(remembered) ? remembered : (projectDirectory ? found[0] : next[0]) ?? null);
+        setActive(remembered && next.includes(remembered) ? remembered : found[0] ?? (projectDirectory ? null : next[0] ?? null));
         if (projectDirectory) setProjectReposLoaded(true);
       } catch (caught) {
         if (!ownsRead()) return;

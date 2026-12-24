@@ -4,7 +4,6 @@ import { fetchDir, fetchDoc, gitDiff } from '../src/api.js';
 import FileManager from '../src/components/FileManager.js';
 import { GitReader } from '../src/components/GitReader.js';
 import { useDocumentReader } from '../src/features/files/useDocumentReader.js';
-import { t } from '../src/i18n';
 
 vi.mock('../src/api.js', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api.js')>(),
@@ -94,20 +93,20 @@ describe('desktop right tools', () => {
       return <FileManager desktop docked open projectDirectory={projectDirectory} {...reader.fileProps}
         onMinimize={vi.fn()} onOpenDoc={path=>reader.openAbsDoc({prepareDocument:()=>true,setFileManagerOpen:vi.fn()},path)} />;
     }
-    const { container } = render(<Host />);
+    render(<Host />);
     const q = (path: string) => document.querySelector<HTMLButtonElement>('.file-tree button[title="'+path+'"]')!;
     await waitFor(() => expect(q('/work/src')).toBeTruthy());
-    expect(vi.mocked(fetchDir)).not.toHaveBeenCalledWith('/work/src');
+    expect(vi.mocked(fetchDir).mock.calls).toEqual([['/work']]);
     fireEvent.click(q('/work/x.md'));
     fireEvent.click(q('/work/src'));
     await waitFor(() => expect(q('/work/src/x.md')).toBeTruthy());
-    fireEvent.click(q('/work/src/x.md'));
+    await act(async () => { fireEvent.click(q('/work/src/x.md')); });
     await act(async () => finish());
     expect(document.querySelector('.doc-md')?.textContent).toContain('/work/src/x.md');
     expect(document.querySelectorAll('.file-tab')).toHaveLength(2);
     expect(document.querySelector('.file-tab.preview')).toBeTruthy();
-    fireEvent.doubleClick(q('/work/src/x.md'));
-    fireEvent.click(q('/work/y.md'));
+    await act(async () => { fireEvent.doubleClick(q('/work/src/x.md')); });
+    await act(async () => { fireEvent.click(q('/work/y.md')); });
     await waitFor(() => expect(document.querySelectorAll('.file-tab')).toHaveLength(3));
     expect(document.querySelectorAll('.file-tab.preview')).toHaveLength(1);
     resize(420);
@@ -115,9 +114,8 @@ describe('desktop right tools', () => {
     resize(1000);
     await waitFor(() => expect(q('/work/src/x.md')).toBeTruthy());
     expect(document.querySelectorAll('.file-tab')).toHaveLength(3);
-    fireEvent.click(q('/work/src/x.md'));
+    await act(async () => { fireEvent.click(q('/work/src/x.md')); });
     expect(document.querySelector('.file-tab.active.preview')).toBeNull();
-    cleanup();
-    expect(container.isConnected).toBe(false);
+    expect(document.querySelector('.doc-md')?.textContent).toContain('/work/src/x.md');
   });
 });

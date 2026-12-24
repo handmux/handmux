@@ -132,40 +132,6 @@ export function useWindowManagement({
     windowDeletion.success(t('app.windowDeleted'));
   }, [manageWindow, current, handledAuth, windowDeletion, forgetDeletedSession]);
 
-  // Nudge the long-pressed window one slot left/right by swapping it with its neighbour. tmux window
-  // index is shared, so the PC's order follows (same opt-in family as 适配宽度). The sheet stays open —
-  // manageWindow re-points at the refreshed window so positions can be nudged repeatedly; it closes
-  // only if the window vanished (e.g. killed on the PC). The open pane/window is unchanged: swap only
-  // reorders, and the active highlight follows the window id.
-  const moveManagedWindow = useCallback(async (dir: 'left' | 'right') => {
-    const w = manageWindow;
-    const sessionId = w?.manageSession?.id ?? current?.session?.id;
-    const sessionName = w?.manageSession?.name ?? current?.session?.name;
-    const targetWindows = w?.manageSessionWindows
-      ?? (current?.session?.id === sessionId ? current?.windows : undefined)
-      ?? [];
-    if (!w || !sessionId) return;
-    const target = moveTarget(targetWindows, w.id, dir);
-    if (!target) return; // at the edge — the button is disabled anyway
-    try {
-      await swapWindows(w.id, target.id);
-      const windows = await getWindows(sessionId, { fresh: true }).catch(windowRefreshFailed);
-      if (!windows) { setManageWindow(null); return; }
-      if (current?.session?.id === sessionId) {
-        setCurrent((c) => (c && c.session.id === sessionId
-          ? withNavigationWindows(c, windows) : c));
-      }
-      const fresh = windows.find((x) => x.id === w.id);
-      setManageWindow(fresh && sessionName
-        ? managedWindow(hostWindow(fresh), w.manageSession ?? { id: sessionId, name: sessionName }, windows.map(hostWindow))
-        : null); // refresh in place (or close if gone)
-      setDrawerWindowOrderVersion((version) => version + 1);
-    } catch (e) {
-      if (handledAuth(e)) { setManageWindow(null); return; }
-      toast.error(t('app.moveFailed'));
-      setManageWindow(null);
-    }
-  }, [manageWindow, current, handledAuth, toast, windowRefreshFailed]);
   // Sizes can change outside handmux (another tmux client, terminal resize, etc.). Management sheets
   // must therefore resolve their target from tmux when they open instead of reusing the dimensions
   // captured when the session/window was first selected. If the refresh itself fails, keep the existing
@@ -217,25 +183,45 @@ export function useWindowManagement({
   }
 
   const reordering = useRef(false);
-  async function reorderDrawerWindow(session: HostSession, order: string[], id: string, destination: number) {
+  const reorderDrawerWindow = useCallback(async (session: HostSession, order: string[], id: string, destination: number) => {
     if (reordering.current) return;
     reordering.current = true;
     const read = () => getSessionTopology([session.id], {fresh:true});
     const publish = (windows: WorkspaceWindow[]) => setCurrent(active => active && sameOwner(active.session, session)
       ? withNavigationWindows(active, windows.map(hostWindow)) : active);
     try {
-      publish(await reorderWindows(session, order, id, destination, {read, swap:swapWindows}));
+      const windows = await reorderWindows(session, order, id, destination, {read, swap:swapWindows});
+      publish(windows);
+      return windows.map(hostWindow);
     } catch (error) {
-      if (handledAuth(error)) return;
+      if (handledAuth(error)) return null;
       toast.warning(t('app.moveFailed'));
       const rows = await read().catch(windowRefreshFailed);
       const fresh = rows?.find(entry => sameOwner(entry.session, session));
       if (fresh) publish(fresh.windows);
+      return null;
     } finally {
       reordering.current = false;
       setDrawerWindowOrderVersion(version => version + 1);
     }
-  }
+  }, [handledAuth, toast, setCurrent, setDrawerWindowOrderVersion, windowRefreshFailed]);
+
+  // The menu and drag use the same verified adjacent swaps. Ignore a response after the user
+  // has dismissed this menu or opened another, even if it refers to the same window.
+  const moveManagedWindow = useCallback(async (dir: 'left' | 'right') => {
+    const w = manageWindow;
+    const session = w?.manageSession;
+    const windows = w?.manageSessionWindows;
+    if (!w || !session || !windows) return;
+    const target = moveTarget(windows, w.id, dir);
+    if (!target) return;
+    const order = windows.map(item => item.id);
+    const updated = await reorderDrawerWindow(session, order, w.id, order.indexOf(target.id));
+    if (updated === undefined) return;
+    const fresh = updated?.find(item => item.id === w.id);
+    setManageWindow(existing => existing?.managementOwner !== w.managementOwner ? existing
+      : updated && fresh ? managedWindow(fresh, session, updated, w.managementOwner) : null);
+  }, [manageWindow, reorderDrawerWindow, setManageWindow]);
 
   return { reorderDrawerWindow, openDrawerWindow, openWindowManagement, deleteManagedWindow, moveManagedWindow };
 }

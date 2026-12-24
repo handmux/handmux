@@ -868,6 +868,14 @@ describe('Drawer (bound sessions)', () => {
     expect(container.querySelectorAll('.session-window-row')).toHaveLength(2);
   });
 
+  it('uses the displayed sibling order to distinguish same-name desktop windows', async () => {
+    persistentTopology([{ session: {id:'$1', name:'main'}, windows: [shellWindow('@1','shell'), shellWindow('@2','shell')] }]);
+    await render({desktopNavigation:true, bound:['main'], currentSessionId:'$1',currentSessionName:'main',currentWindowId:'@1'});
+    await vi.waitFor(() => expect(container.querySelectorAll('[data-window-id]')).toHaveLength(2));
+    expect(container.querySelector('[data-window-id="@1"] .session-window-label').textContent).toBe('shell · 1');
+    expect(container.querySelector('[data-window-id="@2"] .session-window-label').textContent).toBe('shell · 2');
+  });
+
   it('mirrors verified desktop windows without reloading or leaking stale pane targets', async () => {
     persistentTopology([
       { session: {id:'$1', name:'main'}, windows: [shellWindow('@1','old'), shellWindow('@2','deleted')] },

@@ -49,13 +49,19 @@ async function check(engine, files) {
     assert.ok((await picture.boundingBox()).height > 500);
     await page.evaluate(()=>window.review());
     await page.locator('.git-diff-pair').first().waitFor();
-    const rows = await page.locator('.git-diff-pair').evaluateAll(nodes=>nodes.map(node=>
-      [...node.children].map(el => {const box = el.getBoundingClientRect();return [box.x,box.y,box.height];})));
-    assert.equal(rows.length,3);
-    for (const [left,right] of rows) {
-      assert.equal(left[1],right[1]);
-      assert.equal(left[2],right[2]);
-      assert.equal(rows[0][1][0],right[0]);
+    for (const wrap of [true,false]) {
+      if (!wrap) await page.locator('.doc-wrap-toggle').click();
+      await page.locator('.git-reader-content[data-wrap="'+wrap+'"]').waitFor();
+      const rows = await page.locator('.git-diff-pair').evaluateAll(nodes=>nodes.map(node=>
+        [...node.children].map(el => {const box = el.getBoundingClientRect();return [box.x,box.y,box.height];})));
+      assert.equal(rows.length,3);
+      for (const [left,right] of rows) {
+        assert.equal(left[1],right[1]);
+        assert.equal(left[2],right[2]);
+        assert.equal(rows[0][1][0],right[0]);
+      }
+      const overflow = await page.locator('.git-diff').evaluate(el=>el.scrollWidth - el.clientWidth);
+      assert.equal(overflow > 1,!wrap);
     }
     await page.setViewportSize({width:420,height:650});
     await page.locator('.git-review-files').waitFor({state:'detached'});

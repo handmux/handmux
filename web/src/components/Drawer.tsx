@@ -1,6 +1,6 @@
 import { useNavigationDensity } from './desktopNavigationDensity.js';
 import { useDesktopNavigation } from './useDesktopNavigation.js';
-import { insertAt } from './desktopNavigationOrder.js';
+import { insertAt, siblingLabels } from './desktopNavigationOrder.js';
 import { useToast } from '../overlays/Toast.js';
 import './drawerNavigation.css';
 import { isRexSessionBinding, terminalPaneNavigationLabel, terminalSessionCapabilities, terminalSessionLabel, terminalWindowLabel } from '../terminalSessions.js';
@@ -1313,6 +1313,7 @@ export default function Drawer({
                   const snapshots = listings?.snapshots ?? [];
                   const items = roles.length || snapshots.length ? projectItems(project.id, roles, snapshots) : [];
                   const itemIds = items.map(item => item.id);
+                  const itemLabels = desktopNavigation ? siblingLabels(items, item => item.name) : undefined;
                   const settled = agents?.loaded && listings?.loaded;
                   const failed = agents?.error || listings?.error;
                   return <section key={project.id} data-project-id={project.id} className={`session-section${rootView === 'project' && project.id === currentProjectId ? ' is-current' : ''}`}>
@@ -1335,7 +1336,7 @@ export default function Drawer({
                       <div className="session-window-list">
                         {expanded && !settled && !failed && !items.length && <WindowSkeleton />}
                         {expanded && menuProjectId !== project.id && memberError(project.id)}
-                        {items.map(item => <ProjectItemRow key={item.id} item={item}
+                        {items.map(item => <ProjectItemRow key={item.id} item={item} label={itemLabels?.get(item.id) ?? item.name}
                           inboxView={item.kind==='agent'?projectInboxViews[project.id]?.agents[item.id]:projectInboxViews[project.id]?.terminals[item.id]}
                           current={rootView==='project' && project.id===currentProjectId && (item.kind==='agent'?item.id===currentProjectRoleId:item.id===currentProjectTerminalId)}
                           drag={settled && !failed ? navigation.bind('items:'+project.id, item.id, itemIds, (id, destination) => {
@@ -1374,6 +1375,7 @@ export default function Drawer({
             const canManage = terminalSessionCapabilities(identity).manage;
             const outline = hasCurrentRexTopology(name) ? sessionWindows[name] : undefined;
             const windowIds = outline?.map(item => item.id) ?? [];
+            const windowLabels = desktopNavigation && outline ? siblingLabels(outline, terminalWindowLabel) : undefined;
             const expanded = expandedSessions.has(name);
             const sessionActions = <>
               {canManage && <button
@@ -1410,7 +1412,7 @@ export default function Drawer({
                     const windowIsCurrent = name === currentSessionName && window.id === currentWindowId;
                     const windowIsPending = pendingWindow?.sessionName === name && pendingWindow.windowId === window.id;
                     const panePickerOpen = openPaneWindow === window.id;
-                    const windowLabel = terminalWindowLabel(window);
+                    const windowLabel = windowLabels?.get(window.id) ?? terminalWindowLabel(window);
                     const panes = windowIsCurrent && currentPanes.length ? currentPanes : windowPanes[window.id]?.panes || [];
                     const rememberedPaneId = getLastPane(window.id);
                     const paneTargetId = windowIsCurrent ? currentPaneId
@@ -1679,13 +1681,13 @@ export default function Drawer({
   );
 }
 
-function ProjectItemRow({drag,item,hidden,current,inboxView,onSelect,onManage}:{drag:RowDrag;item:ProjectItem;hidden:boolean;current:boolean;inboxView:InboxView|null|undefined;onSelect:()=>void;onManage:()=>void}) {
-  return <div {...drag} title={item.name} data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
+function ProjectItemRow({drag,item,label,hidden,current,inboxView,onSelect,onManage}:{drag:RowDrag;item:ProjectItem;label:string;hidden:boolean;current:boolean;inboxView:InboxView|null|undefined;onSelect:()=>void;onManage:()=>void}) {
+  return <div {...drag} title={label} data-project-agent-id={item.kind==='agent'?item.id:undefined} data-project-terminal-id={item.kind==='terminal'?item.id:undefined} className={`session-window-row${current?' is-current':''}`} aria-current={current?'page':undefined} role="button" tabIndex={hidden?-1:0}
     onClick={onSelect} onKeyDown={event=>{if(event.target===event.currentTarget && (event.key==='Enter'||event.key===' ')){event.preventDefault();onSelect();}}}>
     <DrawerInboxDot view={inboxView} className="session-window-inbox-dot"/>
-    <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<TerminalMark/>}</><span className="session-window-label">{item.name}</span>
+    <>{item.kind==='agent'?<AgentMark agent={item.role.agentId}/>:<TerminalMark/>}</><span className="session-window-label">{label}</span>
     <div className="session-window-actions"><button type="button" className="session-window-menu" tabIndex={hidden?-1:0}
-      aria-label={`${item.name} ${t('common.more')}`} title={t('common.more')}
+      aria-label={`${label} ${t('common.more')}`} title={t('common.more')}
       onClick={event=>{event.stopPropagation();onManage();}}><MoreHorizontalIcon /></button></div>
   </div>;
 }
