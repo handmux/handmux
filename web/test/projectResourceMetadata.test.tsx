@@ -6,12 +6,12 @@ import type {ProjectItem} from '../src/projectTask/projectItems.js';
 afterEach(cleanup);
 const role={id:'a',projectId:'p',name:'代码审查',agentId:'new-provider',responsibilities:'',version:1,createdAt:'now',updatedAt:'now'};
 const terminal={id:'t',projectId:'p',name:'开发服务',cwd:'/repo',description:'',version:1,createdAt:'now',updatedAt:'now'};
-function page(description:string,legacy=false,projectDescription=''){
+function page(description:string,legacy=false,projectDescription='',desktop=false){
  const {description:_,...oldTerminal}=terminal;
  const items:ProjectItem[]=[{kind:'agent',id:role.id,name:role.name,role:{...role,responsibilities:description}},
   {kind:'terminal',id:terminal.id,name:terminal.name,snapshot:{terminal:legacy?oldTerminal:{...terminal,description},runtime:{status:'running',operationId:'op'}}}];
  return render(<AgentCatalogProvider loaded descriptors={[{id:role.agentId,label:'New Provider',capabilities:{conversation:false,inbox:false,interaction:false,subscriptionUsage:false}}]}>
-  <ProjectPage projectId={role.projectId} description={projectDescription} repositoryRoot={null} onOpenGit={()=>{}}
+  <ProjectPage desktop={desktop} projectId={role.projectId} description={projectDescription} repositoryRoot={null} onOpenGit={()=>{}}
    scrollTop={0} onScrollChange={()=>{}} onOpenSettings={()=>{}} items={items}
    agentsState={{loaded:true,loading:false,error:null}} terminalsState={{loaded:true,loading:false,error:null}} onSelectItem={()=>{}} onManageItem={()=>{}} onAddAgent={()=>{}} onAddTerminal={()=>{}}/>
  </AgentCatalogProvider>);
@@ -31,7 +31,7 @@ it('shows real descriptions in a single summary line and treats an old missing t
  expect(summaries[0]?.textContent).toBe(description);expect(summaries[0]?.getAttribute('title')).toBe(description);
  expect(summaries[1]?.textContent).toBe('未填写');
 });
-it('offers to expand the project description only while it overflows one line',()=>{
+it.each([false,true])('uses mobile overview and three description lines unless desktop=%s',desktop=>{
  let onResize: ResizeObserverCallback | undefined;
  vi.stubGlobal('ResizeObserver',class {
   constructor(callback:ResizeObserverCallback){onResize=callback;}
@@ -40,7 +40,9 @@ it('offers to expand the project description only while it overflows one line',(
  });
  try {
   const text='项目在窄屏上的完整描述。'.repeat(30);
-  page('',false,text);
+  const view=page('',false,text,desktop);
+  expect(view.container.querySelectorAll('.project-overview-counts dd')).toHaveLength(desktop ? 0 : 2);
+  expect(view.container.querySelectorAll('.project-resource-count')).toHaveLength(desktop ? 2 : 0);
   const description=screen.getByText(text);
   let height=24;
   Object.defineProperty(description,'scrollHeight',{configurable:true,get:()=>height});
@@ -49,7 +51,12 @@ it('offers to expand the project description only while it overflows one line',(
 
   resize();
   expect(screen.queryByRole('button',{name:'展开'})).toBeNull();
-  height=48;
+  height=desktop ? 48 : 72;
+  if (!desktop) {
+   resize();
+   expect(screen.queryByRole('button',{name:'展开'})).toBeNull();
+   height=96;
+  }
   resize();
   const expand=screen.getByRole('button',{name:'展开'});
   expect(expand.getAttribute('aria-expanded')).toBe('false');
@@ -75,7 +82,7 @@ it('filters only current project cards, restores scroll, and clears after a conf
  ];
  const show=(needs:boolean,error:boolean,reconnecting=false,loading=false,initial=false)=>(
   <AgentCatalogProvider loaded descriptors={[]}>
-   <ProjectPage projectId="p" description="" repositoryRoot={null} onOpenGit={()=>{}}
+   <ProjectPage desktop projectId="p" description="" repositoryRoot={null} onOpenGit={()=>{}}
     initialAttentionOnly={initial} onAttentionOnlyChange={onChange} inboxReconnecting={reconnecting}
     inboxStatus={{view:'needs',agents:{a:needs?'needs':'working',foreign:'needs'},terminals:{t:error?'error':'done'}}}
     scrollTop={80} onScrollChange={()=>{}} onOpenSettings={()=>{}} items={items} agentsState={{...state,loading}}

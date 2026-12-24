@@ -17,6 +17,7 @@ interface ResourceListState {
 }
 
 interface ProjectPageProps {
+  desktop?: boolean;
   projectId: string;
   description: string;
   repositoryRoot: string | null;
@@ -71,10 +72,11 @@ function resourceDescription(description: string, activityAt?: number) {
   </span>;
 }
 
-function ResourceSection({id, title, count, matches, state, emptyLabel, addLabel, onAdd, children}: {
+function ResourceSection({id, title, count, desktop, matches, state, emptyLabel, addLabel, onAdd, children}: {
   id: string;
   title: string;
   count: number;
+  desktop: boolean;
   matches: number | null;
   state: ResourceListState | undefined;
   emptyLabel: string;
@@ -86,8 +88,8 @@ function ResourceSection({id, title, count, matches, state, emptyLabel, addLabel
   return <section className="project-resource-section" aria-labelledby={id}>
     <div className="project-resource-section-head">
       <h2 id={id}>{title}</h2>
-      <span className="project-resource-count">{!state?.loaded ? '—' : matches === null ? count :
-        <span role="img" aria-label={t('project.page.matchCount', {matches, count})}>{matches}/{count}</span>}</span>
+      {desktop && <span className="project-resource-count">{!state?.loaded ? '—' : matches === null ? count :
+        <span role="img" aria-label={t('project.page.matchCount', {matches, count})}>{matches}/{count}</span>}</span>}
       <button type="button" className="project-resource-add" aria-label={addLabel} title={addLabel} onClick={onAdd}>
         <PlusIcon />
       </button>
@@ -102,7 +104,7 @@ function ResourceSection({id, title, count, matches, state, emptyLabel, addLabel
   </section>;
 }
 
-function ProjectGitSummary({repositoryRoot, onOpenGit}: {repositoryRoot: string; onOpenGit: () => void}) {
+function ProjectGitSummary({desktop, repositoryRoot, onOpenGit}: {desktop: boolean; repositoryRoot: string; onOpenGit: () => void}) {
   const [branch, setBranch] = useState<GitBranch | null>(null);
   const [latest, setLatest] = useState<GitCommitSummary | 'loading' | 'unavailable' | null>('loading');
   useEffect(() => {
@@ -133,7 +135,7 @@ function ProjectGitSummary({repositoryRoot, onOpenGit}: {repositoryRoot: string;
     <GitIcon />
     <span className="project-overview-git-copy">
       <span className="project-overview-git-line">
-        <span className="project-overview-repository" title={repositoryRoot}>{repositoryRoot.split('/').filter(Boolean).at(-1) || '/'}</span>
+        {desktop && <span className="project-overview-repository" title={repositoryRoot}>{repositoryRoot.split('/').filter(Boolean).at(-1) || '/'}</span>}
         <span className="project-overview-branch" title={branch?.name}>{branch?.name ?? 'Git'}</span>
         {tracking && <span className="project-overview-difference" role="img" aria-label={comparison} title={comparison}>
           <span aria-hidden="true" className={tracking.ahead ? 'git-ahead' : undefined}>↑{tracking.ahead}</span>
@@ -197,7 +199,7 @@ function TerminalCard({item, presentation, inboxView, onOpen, onManage}: {
   </article>;
 }
 
-export default function ProjectPage({projectId, description, repositoryRoot, onOpenGit, descriptionExpanded = false, onDescriptionExpandedChange,
+export default function ProjectPage({desktop = false, projectId, description, repositoryRoot, onOpenGit, descriptionExpanded = false, onDescriptionExpandedChange,
   statusRefresh, inboxStatus, inboxReconnecting, initialAttentionOnly = false, onAttentionOnlyChange, scrollTop, onScrollChange, settingsButtonRef, onOpenSettings, items,
   agentsState, terminalsState, resourceRecovery, onSelectItem, onManageItem, onAddAgent, onAddTerminal}: ProjectPageProps) {
   const id = useId();
@@ -212,7 +214,7 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
     if (!node) return;
     const measure = () => {
       const lineHeight = parseFloat(getComputedStyle(node).lineHeight);
-      const next = node.scrollHeight > lineHeight + 1;
+      const next = node.scrollHeight > lineHeight * (desktop ? 1 : 3) + 1;
       setMeasurement(previous => previous?.content === content && previous.overflowing === next
         ? previous : {content, overflowing: next});
     };
@@ -224,7 +226,7 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [content]);
+  }, [content, desktop]);
 
   const [status, setStatus] = useState<ProjectResourceStatuses | null>(null);
   const hasResources = items.length > 0;
@@ -246,7 +248,7 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
     return true;
   });
   const listsReady = [agentsState, terminalsState].every(list => list?.loaded && !list.loading && !list.error);
-  const filtered = attentionOnly && (matches.length > 0 || !listsReady || !!inboxReconnecting);
+  const filtered = desktop && attentionOnly && (matches.length > 0 || !listsReady || !!inboxReconnecting);
   useLayoutEffect(() => {
     if (attentionOnly && !filtered) {
       setAttentionOnly(false);
@@ -297,7 +299,7 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
             onDescriptionExpandedChange?.(!expanded);
           }}>{t(expanded ? 'project.page.collapseDescription' : 'project.page.expandDescription')}</button>}
         </div>}
-        {(matches.length > 0 || filtered) && <button type="button" className="project-attention" aria-pressed={filtered}
+        {desktop && (matches.length > 0 || filtered) && <button type="button" className="project-attention" aria-pressed={filtered}
           onClick={() => {
             if (!filtered) rememberScroll(scroller.current?.scrollTop ?? scrollTop);
             setAttentionOnly(!filtered);
@@ -306,22 +308,26 @@ export default function ProjectPage({projectId, description, repositoryRoot, onO
           {matches.length > 0 && <span>{t('inbox.needs')} {attention.needs} · {t('scheduled.exception')} {attention.error}</span>}
           {filtered && <span>{t('project.page.showAll')}</span>}
         </button>}
-        {repositoryRoot && <section className="project-overview" aria-label={t('project.page.overview')}>
-          <ProjectGitSummary key={repositoryRoot} repositoryRoot={repositoryRoot} onOpenGit={onOpenGit} />
+        {(!desktop || repositoryRoot) && <section className="project-overview" aria-label={t('project.page.overview')}>
+          {!desktop && <dl className="project-overview-counts">
+            <div><dt>{t('project.page.agents')}</dt><dd>{agentsState?.loaded ? agents.length : '—'}</dd></div>
+            <div><dt>{t('project.page.terminals')}</dt><dd>{terminalsState?.loaded ? terminals.length : '—'}</dd></div>
+          </dl>}
+          {repositoryRoot && <ProjectGitSummary desktop={desktop} key={repositoryRoot} repositoryRoot={repositoryRoot} onOpenGit={onOpenGit} />}
         </section>}
         {resourceRecovery && <div className="agent-conversation-state" role="status">
           <p>{resourceRecovery.message}</p>
           <button type="button" className="fontbtn" onClick={resourceRecovery.retry}>{t('common.retry')}</button>
         </div>}
         <div className="project-resources">
-          <ResourceSection id={`${id}-agents`} title={t('project.page.agents')}
+          <ResourceSection desktop={desktop} id={`${id}-agents`} title={t('project.page.agents')}
             count={items.filter(item => item.kind === 'agent').length} matches={filtered ? agents.length : null}
             state={agentsState} emptyLabel={t('project.agent.empty')} addLabel={t('project.agent.add')} onAdd={onAddAgent}>
             {agents.map(resource => <AgentCard key={resource.id} item={resource}
               presentation={status?.agents[resource.id]} inboxView={inboxStatus?.agents[resource.id]}
               onOpen={() => openItem(resource)} onManage={() => onManageItem(resource)} />)}
           </ResourceSection>
-          <ResourceSection id={`${id}-terminals`} title={t('project.page.terminals')}
+          <ResourceSection desktop={desktop} id={`${id}-terminals`} title={t('project.page.terminals')}
             count={items.filter(item => item.kind === 'terminal').length} matches={filtered ? terminals.length : null}
             state={terminalsState} emptyLabel={t('project.page.noTerminals')} addLabel={t('project.terminal.add')} onAdd={onAddTerminal}>
             {terminals.map(resource => <TerminalCard key={resource.id} item={resource}

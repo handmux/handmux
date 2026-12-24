@@ -157,13 +157,14 @@ export function InteractionForm(props: InteractionProps | { review: QuestionRevi
   if (!reviewing && !props.interaction) return null;
   const promptId = !reviewing && (props.conversationQuestion || isClarification(props.interaction!)) ? dialogTitleId : undefined;
   const close = props.onClose;
+  const approval = !reviewing && (props.interaction?.type === 'approval' || props.interaction?.intent?.endsWith('_approval'));
   const title = reviewing ? t('agentConversation.reviewTitle') : close ? t('agentConversation.answerTitle')
-    : props.interaction?.type === 'approval' || props.interaction?.intent?.endsWith('_approval')
+    : approval
       ? t('agentConversation.approvalTitle') : t('agentConversation.confirmationTitle');
   return <>
     {!desktop && <div className="settings-backdrop bind-session-backdrop chat-gate-backdrop" onClick={close} />}
     <div className={desktop ? "chat-gate agent-interaction-layer inline-request" : "settings-card bind-session-sheet chat-gate agent-interaction-layer"}
-      role={desktop ? "region" : "dialog"} aria-modal={desktop ? undefined : true} aria-label={title}>
+      data-approval={approval || undefined} role={desktop ? "region" : "dialog"} aria-modal={desktop ? undefined : true} aria-label={title}>
       <div className="chat-gate-header"
         onTouchStart={(event) => {
           const point = event.touches[0];

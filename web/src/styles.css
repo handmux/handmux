@@ -986,7 +986,8 @@ button.settings-page-row:disabled, .settings-page-row.disabled { color: rgba(235
 /* width:max-content + nowrap keep the row intact near the right edge: an absolutely-positioned box with
    only `left` set is shrink-to-fit and gets squeezed by the container, which used to wrap each 2-char
    label onto two lines. Allow horizontal access even on very small split panes. */
-.term-selection-callout { overflow-x: auto; min-height: 44px; }
+.term-selection-callout { overflow-x: auto; }
+.terminal.desktop-input ~ .term-selection-callout { min-height: 44px; }
 .sel-callout button {
   border: none; background: none; color: #fff; font-size: 15px; font-weight: 500;
   padding: 9px 16px; touch-action: manipulation; white-space: nowrap; flex: none;
@@ -2684,7 +2685,8 @@ button.cmd-text { background: none; border: none; text-align: left; }
 .git-branch-pill.git-branch-same { color: #a1aab5; background: #ffffff0d; }
 .git-dd-item.git-tree-item { flex-wrap: wrap; row-gap: 4px; }
 /* Reserve the branch prefix against the full available row, even for short branches like main. */
-.git-trees .git-tree-label, .git-tree-item .git-tree-label { flex: 1; }
+:is(.desktop-tool-sheet, body:has(.app[data-device="desktop"])) .git-trees .git-tree-label,
+.git-tree-item .git-tree-label { flex: 1; }
 .git-tree-item[aria-pressed=true] strong { color: var(--blue); }
 .git-tree-path { flex: 0 0 100%; min-width: 0; white-space: pre-wrap; }
 .git-tree-item .git-latest { max-width: 40%; text-align: right; }
@@ -5505,7 +5507,8 @@ textarea.chat-answer-text { field-sizing: content; }
 .project-description { margin-bottom: 12px; }
 .project-description p { margin: 0; color: rgba(235,235,245,.72); font-size: 15px; line-height: 1.5;
   white-space: pre-wrap; overflow-wrap: anywhere; }
-.project-description p.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+.project-description p.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.app[data-device="desktop"] .project-description p.is-clamped { -webkit-line-clamp: 1; }
 .project-description button { min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--blue);
   font: inherit; font-size: 14px; touch-action: manipulation; }
 .project-content-footer { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
@@ -5516,6 +5519,13 @@ textarea.chat-answer-text { field-sizing: content; }
 .project-content-footer svg { width: 18px; height: 18px; }
 .project-overview { margin-bottom: 16px; border: .5px solid var(--project-line); border-radius: 12px;
   background: var(--project-field); }
+.project-overview-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+.project-overview-counts > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 8px; min-height: 46px; padding: 10px 14px; }
+.project-overview-counts > div + div { border-inline-start: .5px solid var(--project-line); }
+.project-overview-counts dt { color: var(--project-muted); font-size: 13px; }
+.project-overview-counts dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.project-overview-counts + .project-overview-git { border-top: .5px solid var(--project-line); border-radius: 0 0 12px 12px; }
 .project-attention { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
   width: 100%; min-height: 44px; margin-bottom: 8px; padding: 8px 14px; background: var(--project-field);
   color: var(--inbox-needs); border: .5px solid var(--project-line); border-radius: 12px; font: inherit;
@@ -5533,17 +5543,21 @@ textarea.chat-answer-text { field-sizing: content; }
 .project-overview-git-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
 .project-overview-branch, .project-overview-subject, .project-overview-date { min-width: 0; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; }
-.project-overview-branch { flex: 1; font-size: 14px; font-weight: 600; line-height: 18px; }
+.project-overview-repository + .project-overview-branch { flex: 1; }
+.project-overview-branch { font-size: 14px; font-weight: 600; line-height: 18px; }
 .project-overview-subject, .project-overview-date, .project-overview-difference { color: var(--project-muted); font-size: 12px; line-height: 16px; }
 .project-overview-date { flex: none; max-width: 45%; }
 .project-overview-difference { flex: none; display: flex; gap: 8px; font-variant-numeric: tabular-nums; }
-.project-resources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 20px; }
+.project-resources { display: grid; gap: 20px; }
+.app[data-device="desktop"] .project-resources { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
 .project-resource-section { min-width: 0; }
 .project-resource-count { margin-inline-end: auto; color: var(--project-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .project-resource-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .project-resource-section-head h2 { min-width: 0; margin: 0; font-size: 16px; font-weight: 600; }
 .project-resource-add { position: relative; flex: none; width: 44px; height: 44px;
   display: inline-flex; align-items: center; justify-content: center; margin: 0; padding: 0; border: 0; touch-action: manipulation; }
+.app:not([data-device="desktop"]) .project-resource-add { width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin: 6px; }
+.app:not([data-device="desktop"]) .project-resource-add::after { content: ''; position: absolute; inset: -6px; }
 .project-resource-add svg { width: 16px; height: 16px; }
 .project-resource-list { display: flex; flex-direction: column; gap: 8px; }
 .project-resource-empty { margin: 0; padding: 16px 4px; color: rgba(235,235,245,.45); font-size: 13px; }
@@ -5759,7 +5773,7 @@ textarea.bind-input, .conversation-goal-body textarea, .cc-queue-edit-dialog tex
 .inline-request button.settings-title { background: transparent; border: 0; color: inherit; cursor: pointer; }
 .inline-request .bind-sheet-body { margin: 0; min-height: 0; overflow-y: auto; padding: 8px 12px; }
 .inline-request .bind-sheet-body[hidden] { display: none; }
-.agent-interaction-layer :is(.chat-gate-opt-label,.chat-gate-opt-desc,.chat-gate-prompt) {
+:is(.inline-request, .agent-interaction-layer[data-approval]) :is(.chat-gate-opt-label,.chat-gate-opt-desc,.chat-gate-prompt) {
   display: block; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .settings-confirm-backdrop.item-delete { z-index: var(--z-overlay-confirm); }

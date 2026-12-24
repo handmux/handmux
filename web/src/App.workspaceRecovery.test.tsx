@@ -1344,6 +1344,13 @@ describe('App project guideline file viewer',()=>{
     expect(screen.getByRole('region',{name:'项目'})).toBe(home);
     expect(home.scrollTop).toBe(125);
   });
+  it.each(['mobile','tablet'])('keeps the original project summary on %s', async device => {
+    localStorage.setItem('tw_keyboard_mode',device);
+    await openProjectHome();
+    const overview = screen.getByRole('region',{name:'项目概况'});
+    expect(Array.from(overview.querySelectorAll('dd'), node => node.textContent)).toEqual(['0','0']);
+    expect(document.querySelector('.project-resource-count')).toBeNull();
+  });
   it('shows compact divergence arrows and the latest commit in the project summary', async () => {
     const repositoryRoot = project.rootPath;
     api.gitBranches.mockResolvedValue({branches:[

@@ -44,6 +44,7 @@ interface SelectionTerminal {
 }
 
 export interface TerminalOverlaysProps {
+  desktop?: boolean;
   statusAction?: {label: string; actionLabel?: string; onAction?: () => void};
   ready: boolean;
   connectionInfo: ConnectionTelemetryState | null;
@@ -74,6 +75,7 @@ export interface TerminalOverlaysProps {
 }
 
 export default function TerminalOverlays({
+  desktop = false,
   statusAction,
   ready,
   connectionInfo,
@@ -320,7 +322,7 @@ export default function TerminalOverlays({
         const calloutLeft = Math.max(8, minX);
         // Translate only the overflow. The menu's intrinsic width varies with the language.
         const remaining = selUI.wrapW - calloutLeft - 8;
-        const aboveY = minY - 52;
+        const aboveY = minY - (desktop ? 52 : 44);
         const belowY = maxY + (selUI.start.ch || 0) + 8;
         const calloutTop = aboveY < 4 ? belowY : aboveY;
         return (

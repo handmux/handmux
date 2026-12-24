@@ -2079,6 +2079,7 @@ const Terminal = forwardRef<TerminalHandle, TerminalProps>(function Terminal({
         </div>
       )}
       <TerminalOverlays
+        desktop={desktop}
         {...(statusAction ? {statusAction} : {})}
         ready={ready}
         connectionInfo={connectionInfo}

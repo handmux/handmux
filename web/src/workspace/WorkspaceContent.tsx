@@ -106,7 +106,7 @@ export function WorkspaceContent({ desktopContext, tiled, conversationPane, term
             localStorage.setItem('tw_lens_' + target.paneId, value);
           }} />}
       {rootView === 'project' && selectedProjectItem?.kind === 'project' ? (
-        selectedProject?.id === selectedProjectItem.projectId && <ProjectHome key={selectedProject.id}
+        selectedProject?.id === selectedProjectItem.projectId && <ProjectHome key={selectedProject.id} desktop={layout.device === 'desktop'}
           selectedProject={selectedProject} tabs={projectTabs} management={projectManagement} selectProjectItem={selectProjectItem}
           home={projectHome} projectResourceRefresh={projectResourceRefresh} inboxStatus={projectInbox[selectedProject.id]}
           inboxReconnecting={inbox.inboxReconnecting}

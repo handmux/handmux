@@ -137,6 +137,7 @@ export function useProjectHome(
 }
 
 export function ProjectHome({
+  desktop,
   selectedProject,
   tabs,
   management,
@@ -156,6 +157,7 @@ export function ProjectHome({
   onNotice,
 }: WorkspaceProps & {
   selectedProject: Project;
+  desktop: boolean;
   home: ReturnType<typeof useProjectHome>;
   projectResourceRefresh: number;
   inboxReconnecting: boolean;
@@ -183,6 +185,7 @@ export function ProjectHome({
   return (
     <>
       <ProjectPage
+        desktop={desktop}
         projectId={selectedProject.id}
         description={selectedProject.description}
         statusRefresh={projectResourceRefresh}
