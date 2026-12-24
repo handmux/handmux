@@ -5690,12 +5690,20 @@ describe('Codex App Server client', () => {
     await Promise.resolve();
     await app.compact('%1', 'thread-1');
     expect(await app.status('%1', 'thread-1')).toMatchObject({ activityKind: 'compacting' });
+    proxy.push({ jsonrpc: '2.0', method: 'turn/started', params: {
+      threadId: 'thread-1', turn: { id: 'turn-2', status: 'inProgress', items: [] },
+    } });
     proxy.push({ jsonrpc: '2.0', method: 'thread/status/changed', params: { threadId: 'thread-1', status: { type: 'active', activeFlags: [] } } });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await app.status('%1', 'thread-1')).toMatchObject({ activityKind: 'compacting' });
     proxy.push({ jsonrpc: '2.0', method: 'thread/compacted', params: { threadId: 'thread-1', turnId: 'turn-2' } });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await app.status('%1', 'thread-1')).toMatchObject({ activityKind: null });
+    proxy.push({ jsonrpc: '2.0', method: 'turn/started', params: {
+      threadId: 'thread-1', turn: { id: 'turn-3', status: 'inProgress', items: [] },
+    } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await app.status('%1', 'thread-1')).toMatchObject({ activityKind: 'working' });
     app.close();
   });
 

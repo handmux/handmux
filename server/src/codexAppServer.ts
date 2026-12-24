@@ -1471,8 +1471,7 @@ class CodexAppConnection {
       const prompt = userPromptFromItem(params.item);
       if (prompt && state.activeTurnId === params.turnId) {
         state.activePrompt = prompt;
-        if (this.isCurrentThread(params.threadId)
-          && this.inbox.kind !== 'permission' && this.inbox.kind !== 'compacting') {
+        if (this.isCurrentThread(params.threadId) && this.inbox.kind !== 'permission') {
           this.setInbox('working', prompt, `turn:${params.turnId}:started`);
         }
       }
@@ -1521,8 +1520,6 @@ class CodexAppConnection {
       const kind = activeKind(params.status);
       if (!this.isCurrentThread(params.threadId)) {
         /* retain the state for that thread, but never let a late background event rebind this pane */
-      } else if (kind === 'working' && this.inbox.kind === 'compacting') {
-        /* keep the more specific state until thread/compacted or idle */
       } else if (kind) {
         const pendingMessage = kind === 'permission' && this.inbox.kind === kind ? this.inbox.msg : '';
         const activeMessage = activeTurnPrompt(state)
@@ -1640,6 +1637,9 @@ class CodexAppConnection {
     ts?: number,
     correlationId?: string,
   ): void {
+    // The compact RPC can resolve before turn/started. Generic active events and
+    // snapshots describe that same work, not the end of compaction.
+    if (kind === 'working' && this.inbox.kind === 'compacting') return;
     if (this.inbox.key === key && this.inbox.kind === kind && this.inbox.msg === msg
       && this.inbox.correlationId === correlationId) return;
     this.inbox = {

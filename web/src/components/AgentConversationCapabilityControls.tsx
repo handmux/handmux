@@ -698,12 +698,14 @@ export function AgentConversationContextControl({
   const percent = hasUsage ? (context.usedTokens! / context.totalTokens!) * 100 : null;
   const level = percent !== null && percent >= 75 ? 'high'
     : percent !== null && percent >= 40 ? 'medium' : 'low';
-  const activityLabel = context.activity === 'compacting' ? t('chat.status.compacting')
-    : context.activity === 'waiting' ? t('chat.status.waitingInput')
-      : context.activity === 'working' ? t('chat.status.working') : t('chat.status.idle');
+  const activity = controller.snapshot?.activity === 'compacting' ? 'compacting' : context.activity;
+  const activityLabel = activity === 'compacting' ? t('chat.status.compacting')
+    : activity === 'waiting' ? t('chat.status.waitingInput')
+      : activity === 'working' ? t('chat.status.working') : t('chat.status.idle');
   const restarting = !!restartController
     && ['loading', 'restarting', 'recovering', 'waiting'].includes(restartController.status);
   const actionBusy = controller.busy || commandBusy !== null || restarting;
+  const compacting = commandBusy === 'compact' || activity === 'compacting';
   const execute = async (command: ConversationCommand): Promise<void> => {
     if (commandInFlight.current || actionBusy || !commands.includes(command)) return;
     commandInFlight.current = true;
@@ -732,7 +734,7 @@ export function AgentConversationContextControl({
       <section className="cc-context-popover" data-conversation-overlay role="dialog" aria-modal="true"
         aria-label={t('chat.status.title')}>
         <div className="cc-context-popover-title"><span>{t('chat.status.title')}</span>
-          <span className={`cc-status-activity ${context.activity}`}><i />{activityLabel}</span></div>
+          <span className={`cc-status-activity ${activity}`}><i />{activityLabel}</span></div>
         <div className="cc-context-list">
           {percent !== null && <div className={`cc-context-row cc-context-usage ${level}`}><span>{t('chat.context.percent')}</span>
             <strong className="cc-context-usage-value"><ContextRing percent={percent} />
@@ -765,9 +767,9 @@ export function AgentConversationContextControl({
                   ? t('chat.restart.submitting') : t('chat.restart.action')}
               </button>}
               {commands.includes('compact') && <button type="button"
-                disabled={actionBusy || context.activity === 'compacting'} aria-busy={commandBusy === 'compact'}
+                disabled={actionBusy || compacting} aria-busy={compacting}
                 onClick={() => { void execute('compact'); }}>
-                {t('chat.commands.compact')}
+                {t(compacting ? 'chat.status.compacting' : 'chat.commands.compact')}
               </button>}
               {commands.includes('clear') && <button type="button" disabled={actionBusy}
                 onClick={() => setConfirmClear(true)}>{t('chat.commands.clear')}</button>}

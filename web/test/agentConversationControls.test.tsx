@@ -95,14 +95,35 @@ describe('Agent Conversation controls UI', () => {
       command, snapshot: { context: { activity: 'idle' }, commands: ['compact', 'clear'] },
     })} />, { wrapper: OverlayProvider });
     fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
-    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
-    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
+    const compact = screen.getByRole<HTMLButtonElement>('button', { name: '压缩上下文' });
+    fireEvent.click(compact);
+    expect(compact.disabled).toBe(true);
+    expect(compact.textContent).toBe('压缩中');
+    fireEvent.click(compact);
     expect(command).toHaveBeenCalledTimes(1);
     expect((screen.getByRole('button', { name: '新对话' }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => { reject(new Error('private provider error')); });
+    expect(compact.disabled).toBe(false);
+    expect(compact.textContent).toBe('压缩上下文');
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toBe('未能压缩上下文，请稍后重试。');
     expect(alert.closest('.cc-context-popover')).toBeNull();
+  });
+  it('keeps compact disabled after acknowledgement until the session finishes compacting', async () => {
+    const command = vi.fn(async () => {});
+    const control = (activity: 'idle' | 'compacting') => <AgentConversationContextControl sessionId="one"
+      controller={controller({ command, snapshot: { activity, commands: ['compact'] } })} />;
+    const view = render(control('idle'));
+    fireEvent.click(screen.getByRole('button', { name: '上下文状态，用量暂不可用' }));
+    const compact = screen.getByRole<HTMLButtonElement>('button', { name: '压缩上下文' });
+    await act(async () => { fireEvent.click(compact); });
+    view.rerender(control('compacting'));
+    expect(compact.disabled).toBe(true);
+    expect(compact.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(compact);
+    expect(command).toHaveBeenCalledTimes(1);
+    view.rerender(control('idle'));
+    expect(compact.disabled).toBe(false);
   });
   it('does not carry an old session command or its late error into the next session', async () => {
     let reject!: (cause: Error) => void;

@@ -4,6 +4,10 @@ All notable changes to handmux. Format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Fixed
+
+- 点击「压缩上下文」后，按钮立即显示「压缩中」，修复了 Codex 仍在压缩时按钮提前恢复可用的问题。
+
 ## [0.42.0] - 2026-12-23
 
 ### Added
