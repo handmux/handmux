@@ -1259,6 +1259,8 @@ export default function Drawer({
   const empty = !hasProjects && !hasSessions && !orphans.length && !topologyError && (!projectError || !boundProjectIds.length)
     && (projectsReady || !boundProjectIds.length) && (sessionsReady || !bound.length);
   const menuProject = orderedProjects.find(project => project.id === menuProjectId);
+  // Touch navigation keeps creation in the + sheet. Desktop also offers it via right-click.
+  const showCreationActions = desktopNavigation || !onAddProjectItem;
   const menuRoles = menuProject && projectAgents.states[menuProject.id];
   const menuTerminals = menuProject && terminals.states[menuProject.id];
   const memberError = (id: string) => {
@@ -1316,19 +1318,21 @@ export default function Drawer({
                   const itemLabels = desktopNavigation ? siblingLabels(items, item => item.name) : undefined;
                   const settled = agents?.loaded && listings?.loaded;
                   const failed = agents?.error || listings?.error;
+                  const addItem = onAddProjectItem && <button type="button" className="session-section-new drawer-add-item"
+                        aria-label={`${project.name} ${t('project.item.add')}`} title={t('project.item.add')}
+                        onClick={event => { event.stopPropagation(); onAddProjectItem(project); }}><PlusIcon /></button>;
                   return <section key={project.id} data-project-id={project.id} className={`session-section${rootView === 'project' && project.id === currentProjectId ? ' is-current' : ''}`}>
                     <SectionHeader drag={navigation.bind('projects', project.id, projectIds, reorderProject)} name={project.name} expanded={expanded} icon={<><FolderIcon />
                       <DrawerInboxDot view={projectInboxViews[project.id]?.view} className="session-inbox-dot"/></>}
                       current={rootView === 'project' && project.id === currentProjectId && (currentProjectRoleId || currentProjectTerminalId
                         ? !expanded : !onSelectProject)}
                       onToggle={() => setExpandedProjects(rows => ({...rows, [project.id]: rows[project.id] === false}))}>
-                      {onAddProjectItem && <button type="button" className="session-section-new drawer-add-item"
-                        aria-label={`${project.name} ${t('project.item.add')}`} title={t('project.item.add')}
-                        onClick={event => { event.stopPropagation(); onAddProjectItem(project); }}><PlusIcon /></button>}
+                      {desktopNavigation && addItem}
                       {onSelectProject && <button type="button" className="session-section-new"
                         aria-current={rootView === 'project' && project.id === currentProjectId && !currentProjectRoleId && !currentProjectTerminalId ? 'page' : undefined}
                         aria-label={`${project.name} ${t('project.page.open')}`} title={t('project.page.open')}
                         onClick={event => { event.stopPropagation(); onSelectProject(project); }}><HomeIcon /></button>}
+                      {!desktopNavigation && addItem}
                       <button type="button" className="session-section-menu" aria-label={`${project.name} ${t('common.more')}`} title={t('common.more')}
                         onClick={event => { event.stopPropagation(); setProjectDeleteError(null); setMenuProjectId(project.id); }}><MoreHorizontalIcon /></button>
                     </SectionHeader>
@@ -1612,17 +1616,17 @@ export default function Drawer({
       {renameTarget && <RenameModal className="project-management-dialog" closeIcon={<XIcon/>} key={renameTarget.id} open title={t('common.rename')} currentName={renameTarget.name}
         validateName={name => name.length > 0 && name.length <= 120} nameRule={t('project.nameRule')} lockWhileBusy
         onClose={() => { if (!projectActionBusyRef.current) setRenameTarget(null); }} onSubmit={saveProjectName} />}
-      <ActionSheet className="project-management-dialog drawer-project-menu" key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
+      <ActionSheet className={showCreationActions ? 'project-management-dialog drawer-project-menu' : 'project-management-dialog'} key={menuProjectId || 'no-project'} open={!!menuProject} title={t('project.manage')} subtitle={menuProject?.name || ''}
         onClose={() => { if (!projectActionBusyRef.current) { setMenuProjectId(null); setProjectDeleteError(null); } }}
         actions={menuProject ? [
-          {key:'new-agent',icon:<AgentMark agent={null}/>,label:t('project.agent.create'),disabled:projectDeleteBusy,onClick:()=>{
+          ...(showCreationActions ? [{key:'new-agent',icon:<AgentMark agent={null}/>,label:t('project.agent.create'),disabled:projectDeleteBusy,onClick:()=>{
             setMenuProjectId(null);
             if (onCreateProjectAgent) onCreateProjectAgent(menuProject);
             else setAgentTarget({projectId:menuProject.id,role:null});
-          }},
-          ...(onCreateProjectTerminal ? [{key:'new-terminal',icon:<TerminalMark/>,label:t('project.terminal.new'),disabled:projectDeleteBusy,
+          }}] : []),
+          ...(showCreationActions && onCreateProjectTerminal ? [{key:'new-terminal',icon:<TerminalMark/>,label:t('project.terminal.new'),disabled:projectDeleteBusy,
             onClick:()=>{setMenuProjectId(null);onCreateProjectTerminal(menuProject);}}] : []),
-          ...(onAdoptProjectItem ? [
+          ...(showCreationActions && onAdoptProjectItem ? [
             {key:'adopt-agent',icon:<AgentMark agent={null}/>,label:t('project.agent.adopt'),disabled:projectDeleteBusy,
               onClick:()=>{setMenuProjectId(null);onAdoptProjectItem(menuProject,'agent');}},
             {key:'adopt-terminal',icon:<TerminalMark/>,label:t('project.terminal.adopt'),disabled:projectDeleteBusy,

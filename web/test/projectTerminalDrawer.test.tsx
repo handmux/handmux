@@ -38,6 +38,31 @@ it('renders one ordered mixed list, preserving existing role order and terminal 
  fireEvent.click(row);expect(select).toHaveBeenCalledWith(project,terminal);
  act(()=>{moveProjectItem('p',[{id:'r2'},{id:'r1'},{id:'t'}],'t','left')});expect(Array.from(container.querySelectorAll('.session-window-label')).map(row=>row.textContent)).toEqual(['Reviewer','debug','Builder']);
 });
+it.each([false, true])('keeps distinct drawer spacing and project actions (desktop=%s)', async desktop => {
+ const stylesheet = document.createElement('style');
+ stylesheet.textContent = ['src/styles.css', 'src/components/drawerNavigation.css'].map(file => readFileSync(file, 'utf8')).join('\n');
+ document.head.appendChild(stylesheet);
+ try {
+  const add = vi.fn();
+  const {container} = render(<Drawer {...props} desktopNavigation={desktop} onSelectProject={vi.fn()}
+    onAddProjectItem={add} onCreateProjectTerminal={vi.fn()} onAdoptProjectItem={vi.fn()} />);
+  await screen.findByText('debug');
+  const row = getComputedStyle(container.querySelector('[data-project-terminal-id="t"]')!);
+  expect(row.minHeight).toBe(desktop ? '44px' : '38px');
+  expect(row.gap).toBe(desktop ? '6px' : '10px');
+  const buttons = [...container.querySelectorAll('.session-section-header .session-window-actions button')];
+  expect(buttons.map(button => button.getAttribute('title'))).toEqual(desktop
+   ? ['添加', '打开项目主页', '更多操作'] : ['打开项目主页', '添加', '更多操作']);
+  fireEvent.click(buttons[desktop ? 0 : 1]!);
+  expect(add).toHaveBeenCalledWith(project);
+  fireEvent.click(buttons[2]!);
+  expect(!!screen.queryByRole('button',{name:'新建终端'})).toBe(desktop);
+  expect(screen.getByRole('button',{name:'重命名'})).toBeTruthy();
+ } finally {
+  stylesheet.remove();
+ }
+});
+
 it('offers creation and adoption before project management without selecting the project',async()=>{
  const agent=vi.fn(),terminal=vi.fn(),adopt=vi.fn(),select=vi.fn();
  const {container}=render(<Drawer {...props} rootView="session" onSelectProject={select}

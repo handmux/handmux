@@ -13,13 +13,20 @@
 #session-drawer .drawer-section-heading svg { width: 12px; height: 12px; }
 #session-drawer .drawer-section-count { font-variant-numeric: tabular-nums; font-size: 12px; }
 #session-drawer .session-sections { padding-block: 0 4px; }
-#session-drawer .session-section-header { padding-inline: 12px 2px; }
-#session-drawer .session-section-title { flex: 1; max-width: none; height: 44px; }
-#session-drawer .session-section-toggle { color: inherit; }
-#session-drawer :is(.session-section-new, .session-section-menu, .session-window-menu, .session-window-pane-trigger) {
+#session-drawer[data-navigation="desktop"] .session-section-header { padding-inline: 12px 2px; }
+#session-drawer[data-navigation="desktop"] .session-section-title { flex: 1; max-width: none; height: 44px; }
+#session-drawer[data-navigation="desktop"] .session-section-toggle { color: inherit; }
+#session-drawer[data-navigation="desktop"] :is(.session-section-new, .session-section-menu, .session-window-menu, .session-window-pane-trigger) {
   margin: 0; min-width: 44px; height: 44px;
 }
-#session-drawer .session-window-row { min-height: 44px; padding-block: 0; padding-right: 2px; gap: 6px; }
+#session-drawer[data-navigation="desktop"] .session-window-row { min-height: 44px; padding-block: 0; padding-right: 2px; gap: 6px; }
+/* Keep the phone's original icon spacing, extending taps only into the surrounding gaps. */
+#session-drawer:not([data-navigation="desktop"]) :is(.session-section-new, .session-section-menu, .session-window-menu) {
+  position: relative;
+}
+#session-drawer:not([data-navigation="desktop"]) :is(.session-section-new, .session-section-menu, .session-window-menu)::after {
+  content: ""; position: absolute; inset: -9px -6px;
+}
 #session-drawer .drawer-bind-footer { padding-inline: 6px; gap: 0; }
 #session-drawer .drawer-bind { flex: 1; gap: 6px; justify-content: center; line-height: 1.25; }
 #session-drawer .drawer-bind span { flex: 0 1 auto; overflow-wrap: anywhere; }
